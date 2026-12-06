@@ -99,8 +99,9 @@ const FORBIDDEN = [
   'unknown',
   'nowhere',
   'lanes',
-  'incoming',
   '%zz',
+  // Part of the call identifier in a webhook's query string.
+  'a1b2c3d4',
 ];
 
 function expectClean(capture: LineCapture): void {
@@ -145,13 +146,21 @@ describe('[T15] request logs carry no headers, cookies, signatures, query string
     expect(unknown.status).toBe(404);
     expect(await unknown.text()).toBe('{"error":"Not Found"}');
 
-    const webhook = await fetch(`${origin}/voice/incoming?CallSid=${'CA' + 'a1b2c3d4'.repeat(4)}`, {
+    const webhookQuery = `CallSid=${'CA' + 'a1b2c3d4'.repeat(4)}`;
+    const webhookInit = {
       method: 'POST',
       headers: { ...sensitiveHeaders, 'content-type': 'application/x-www-form-urlencoded' },
       body: `From=${encodeURIComponent(phone)}&Digits=${code}&To=${encodeURIComponent(phone)}`,
-    });
-    expect(webhook.status).toBe(404);
-    expect(await webhook.text()).toBe('{"error":"Not Found"}');
+    };
+    const unmatchedWebhook = await fetch(`${origin}/voice/nowhere?${webhookQuery}`, webhookInit);
+    expect(unmatchedWebhook.status).toBe(404);
+    expect(await unmatchedWebhook.text()).toBe('{"error":"Not Found"}');
+
+    // The signed webhook route refuses it: no signing secret is configured.
+    const webhook = await fetch(`${origin}/voice/incoming?${webhookQuery}`, webhookInit);
+    expect(webhook.status).toBe(403);
+    expect(await webhook.text()).toBe('');
+    expect(webhook.headers.get('content-type')).toBe('text/plain; charset=utf-8');
 
     const digitsInPath = await fetch(`${origin}/lanes/${code}`, { headers: sensitiveHeaders });
     expect(digitsInPath.status).toBe(404);
@@ -160,18 +169,32 @@ describe('[T15] request logs carry no headers, cookies, signatures, query string
     expectClean(capture);
 
     const requests = requestLines(capture);
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(5);
     for (const record of requests) {
       expect(Object.keys(record).sort()).toEqual(REQUEST_LINE_KEYS);
       expect(record.durationMs).toBe(0);
     }
-    expect(requests.map((record) => record.reqId)).toEqual(['reqa', 'reqb', 'reqc', 'reqd']);
+    expect(requests.map((record) => record.reqId)).toEqual([
+      'reqa',
+      'reqb',
+      'reqc',
+      'reqd',
+      'reqe',
+    ]);
     expect(requests.map((record) => [record.method, record.route, record.statusCode])).toEqual([
       ['GET', '/healthz', 200],
       ['GET', UNMATCHED_ROUTE, 404],
       ['POST', UNMATCHED_ROUTE, 404],
+      ['POST', '/voice/incoming', 403],
       ['GET', UNMATCHED_ROUTE, 404],
     ]);
+
+    const refusals = capture.records().filter((record) => record.msg === 'voice webhook refused');
+    expect(refusals).toHaveLength(1);
+    expect(Object.keys(refusals[0] ?? {}).sort()).toEqual(
+      ['level', 'msg', 'outcome', 'reason', 'time'].sort(),
+    );
+    expect(refusals[0]).toMatchObject({ outcome: 'refused', reason: 'not-configured' });
   });
 
   it('[T15] the listening line carries no address or port', async () => {
