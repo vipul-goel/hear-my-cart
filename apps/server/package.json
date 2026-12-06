@@ -1,0 +1,41 @@
+{
+  "name": "@hear-my-cart/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts",
+    "./plugins": "./src/plugins.ts",
+    "./config": "./src/config/index.ts",
+    "./logging": "./src/logging/index.ts",
+    "./http": "./src/http/index.ts",
+    "./register": "./src/register/index.ts",
+    "./services": "./src/services/index.ts",
+    "./voice/twilio": "./src/voice/twilio/index.ts",
+    "./voice/session": "./src/voice/session/index.ts",
+    "./voice/dialog": "./src/voice/dialog/index.ts",
+    "./voice/templates": "./src/voice/templates/index.ts",
+    "./ai": "./src/ai/index.ts",
+    "./solo": "./src/solo/index.ts",
+    "./dev": "./src/dev/index.ts",
+    "./dev/caller": "./src/dev/caller/index.ts",
+    "./metrics": "./src/metrics/index.ts",
+    "./wiring": "./src/wiring/index.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "~1.17.0",
+    "@fastify/cookie": "~11.1.0",
+    "@fastify/formbody": "~9.0.0",
+    "@fastify/rate-limit": "~11.3.0",
+    "@fastify/static": "~10.1.0",
+    "@fastify/websocket": "~11.3.0",
+    "@hear-my-cart/contracts": "*",
+    "@hear-my-cart/domain": "*",
+    "fastify": "~5.12.0",
+    "pino": "~10.4.0",
+    "twilio": "~6.4.0",
+    "zod": "~4.6.0"
+  }
+}
