@@ -1,0 +1,115 @@
+{
+  "store": { "id": "demo-store", "name": "Hear My Cart Demo Store" },
+  "currency": "INR",
+  "completeness": { "prices": true, "discounts": true },
+  "catalog": [
+    {
+      "sku": "COF-I",
+      "variant": "std",
+      "name": "Instant coffee",
+      "spokenName": "instant coffee",
+      "size": "200 g",
+      "unit": "packet",
+      "unitPlural": "packets",
+      "unitPricePaise": 24000
+    },
+    {
+      "sku": "RIC",
+      "variant": "std",
+      "name": "Rice",
+      "spokenName": "rice",
+      "size": "5 kg",
+      "unit": "bag",
+      "unitPlural": "bags",
+      "unitPricePaise": 40000
+    },
+    {
+      "sku": "BRD",
+      "variant": "std",
+      "name": "Bread",
+      "spokenName": "bread",
+      "size": "400 g",
+      "unit": "loaf",
+      "unitPlural": "loaves",
+      "unitPricePaise": 10000
+    },
+    {
+      "sku": "TEA",
+      "variant": "std",
+      "name": "Tea",
+      "spokenName": "tea",
+      "size": "250 g",
+      "unit": "box",
+      "unitPlural": "boxes",
+      "unitPricePaise": 16000
+    },
+    {
+      "sku": "COF-F",
+      "variant": "std",
+      "name": "Filter coffee",
+      "spokenName": "filter coffee",
+      "size": "200 g",
+      "unit": "packet",
+      "unitPlural": "packets",
+      "unitPricePaise": 26000
+    }
+  ],
+  "offers": [
+    {
+      "offerId": "rice-offer",
+      "sku": "RIC",
+      "variant": "std",
+      "kind": "fixedLineDiscount",
+      "spokenName": "rice offer",
+      "discountPaise": 4000
+    }
+  ],
+  "sampleLines": [
+    { "sku": "COF-I", "variant": "std", "quantity": 2 },
+    { "sku": "RIC", "variant": "std", "quantity": 1 },
+    { "sku": "BRD", "variant": "std", "quantity": 1 },
+    { "sku": "TEA", "variant": "std", "quantity": 1 }
+  ],
+  "checkpoints": {
+    "coffeeFirst": [
+      {
+        "label": "Initial",
+        "instantCoffeeQuantity": 2,
+        "riceDiscountPaise": 0,
+        "totalPaise": 114000
+      },
+      {
+        "label": "One coffee removed",
+        "instantCoffeeQuantity": 1,
+        "riceDiscountPaise": 0,
+        "totalPaise": 90000
+      },
+      {
+        "label": "Rice offer applied",
+        "instantCoffeeQuantity": 1,
+        "riceDiscountPaise": 4000,
+        "totalPaise": 86000
+      }
+    ],
+    "riceFirst": [
+      {
+        "label": "Initial",
+        "instantCoffeeQuantity": 2,
+        "riceDiscountPaise": 0,
+        "totalPaise": 114000
+      },
+      {
+        "label": "Rice offer applied",
+        "instantCoffeeQuantity": 2,
+        "riceDiscountPaise": 4000,
+        "totalPaise": 110000
+      },
+      {
+        "label": "One coffee removed",
+        "instantCoffeeQuantity": 1,
+        "riceDiscountPaise": 4000,
+        "totalPaise": 86000
+      }
+    ]
+  }
+}
