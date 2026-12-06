@@ -1,0 +1,573 @@
+# Technical requirements
+
+> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Nothing here claims an implemented feature or a completed test.
+
+Hear My Cart lets a blind or low-vision shopper phone a number at a staffed checkout, hear what the simulated register shows, ask for a correction, and hear whether the bill actually changed. This document is the technical design. Behaviour is specified in [FEATURES.md](FEATURES.md), verification in [TEST_PLAN.md](TEST_PLAN.md), awkward cases in [EDGE_CASES.md](EDGE_CASES.md) and demonstration in [DEMO_PLAN.md](DEMO_PLAN.md).
+
+## 1. Design principles
+
+1. **Status is a claim with evidence.** The system says a bill changed only after a fresh register snapshot shows it. Sending text is not proof that it was heard, and approving a change is not proof that it was applied.
+2. **Authority is enforced by structure, not by convention.** Each actor can reach only the code that matches its authority (section 2.2).
+3. **The language model proposes; the application decides.** Model output is one strict structured intent. It never writes to the bill, never confirms a request and is never spoken.
+4. **Fail closed.** When playback completion, data freshness, a signature or a version is uncertain, the system withholds the action or the fact and says so.
+5. **Deterministic core.** Register and request logic is pure code with injected time, so every timer and race can be tested exactly.
+6. **Temporary by design.** One process, one replica, state in memory. A restart invalidates every session. Nothing implies durability.
+
+## 2. Architecture
+
+### 2.1 Overview
+
+```mermaid
+flowchart LR
+  phone["Shopper's phone"] -->|PSTN call| twilio["Twilio Voice and ConversationRelay"]
+  twilio -->|"POST /voice/incoming, /voice/status (signed)"| server
+  twilio <-->|"WSS /voice/relay (signed handshake)"| server
+  browser["Cashier browser: React register"] <-->|"WSS /register/events (cookie session)"| server
+  server -->|"HTTPS: intent proposal only"| llm["Language model API"]
+  server["One Node.js process: Fastify server, in-memory state"]
+```
+
+One always-on Node.js process serves the built React app, the HTTP endpoints and both WebSocket endpoints. There is no database, message broker, second deployment or separate auth service. The design must change before real stores or more than one replica are added.
+
+### 2.2 Authority boundaries
+
+| Actor | Code it can reach | What stops it going further |
+|---|---|---|
+| Shopper (voice and keypad) | `voice/dialog` calling the query, draft, request and session facades | Voice code cannot import the cashier adapter or domain command modules (lint rule on imports, section 4.2). A request is sent only through the consent gate. |
+| Cashier (browser) | Register socket commands handled by `register/ws`, which calls the cashier adapter | Authority comes from the authenticated cookie session and its lane. Role, lane and price claimed by the client are never trusted. |
+| Language model | Returns a structured intent to `ai/` | Output is parsed against a strict schema, then validated against current state. It has no tools and no write path. |
+| Application | Validates, authorises, queries the register, routes confirmed cards, compares resulting state, speaks templated facts | Speech is produced only from templates fed with current snapshot data. |
+| Simulated cashier (solo mode) | `solo/actor`, calling the same cashier adapter with a solo-scoped capability | The capability is bound to one solo basket. It does not exist for staffed baskets. |
+
+### 2.3 Request path at a glance
+
+1. The caller speaks. Twilio sends a final `prompt`. The server redacts it, sends it with candidate product labels to the language model, and receives a structured intent.
+2. The server validates the intent against the current basket. A change request becomes a draft, which is read back.
+3. Only a consent keypress accepted by the consent gate turns the draft into a request and emits a card to the paired cashier.
+4. The cashier acts on the card. The server runs one conditional register command through the cashier adapter.
+5. The server compares a fresh snapshot with the request's postcondition and speaks the verified outcome.
+
+## 3. Technology stack
+
+Versions were checked against the npm registry and the Node.js release schedule on 6 December 2026. Exact versions are locked by `package-lock.json`.
+
+| Area | Choice | Version line | Why |
+|---|---|---|---|
+| Runtime | Node.js LTS | 24 (`.nvmrc` 24.21.0, `engines` `>=24.21 <25`) | Maintained to April 2028. Every package below supports it. |
+| Package manager | npm workspaces | npm 11 | One lockfile, no extra tooling. |
+| Language | TypeScript, `strict` | 6.0.3 | Newest line supported by typed lint rules (typescript-eslint supports versions below 6.1). |
+| Server | Fastify | 5.12 | Schema-first HTTP server with first-party WebSocket support. |
+| Server plugins | @fastify/websocket 11.3, @fastify/static 10.1, @fastify/cookie 11.1, @fastify/formbody 9.0, @fastify/rate-limit 11.3 | all target Fastify 5 | @fastify/static 11.0 was released on 26 November 2026; the 10.1 line is used until it has settled. |
+| Telephony SDK | twilio | 6.4 | Used for webhook signature validation and TwiML generation. |
+| Language model SDK | @anthropic-ai/sdk | 1.17 | Structured output helper for Zod schemas. The 1.x line began on 21 October 2026; 0.137 is the fallback if a defect appears. |
+| Validation | Zod | 4.6 | One schema source for contracts, configuration and model output. |
+| Logging | pino | 10.4 | Structured logs with field redaction. |
+| Web | React 19.3, react-dom 19.3, Vite 8.4, @vitejs/plugin-react 6.3 | | Plain CSS and semantic HTML; no UI framework, which keeps focus behaviour under direct control. |
+| Unit and integration tests | Vitest | 5.1 | Runs on Vite 8. |
+| Browser tests | @playwright/test 1.65, @axe-core/playwright 4.14 | | Keyboard, focus and accessibility assertions in a real browser. |
+| Lint and format | ESLint 9.39, typescript-eslint 8.74, eslint-plugin-jsx-a11y 6.10, eslint-plugin-react-hooks, Prettier 3.10 | | ESLint 9 rather than 10, because eslint-plugin-jsx-a11y 6.10 does not accept ESLint 10 yet (checked 6 December 2026). |
+| Development tools | tsx 4.23, concurrently 10.1 | | |
+| CI | GitHub Actions: actions/checkout v7, actions/setup-node v7, actions/upload-artifact v7 | | Read-only workflow permissions. |
+
+Rules: no dependency is added without a recorded reason; packages that install git hooks are not used; nothing calls the network during tests.
+
+## 4. Workspace layout
+
+### 4.1 Tree
+
+```
+package.json, package-lock.json, tsconfig.base.json, eslint.config.js, vitest.config.ts, playwright.config.ts, .nvmrc, .env.example
+packages/
+  contracts/        Zod schemas and inferred types shared by server, web and tests
+    src/            ids, records, intent, register (commands and server events), events, env, fixture
+  domain/           Pure logic. No I/O, no timers, no environment access
+    src/
+      kernel/       Clock and Scheduler interfaces, Result type, seeded randomness
+      money/        Integer paise arithmetic and validation
+      catalog/      Catalog built from the fixture
+      basket/       Lines, aggregation, tombstones, discounts, totals, revisions, line versions
+      commands/     Guarded conditional commands with immutable command IDs
+      executor/     Serial queue per basket and the command ledger
+      requests/     Request lifecycle reducer and deadlines
+      reconcile/    Postcondition matching, manual-fix and stale-target detection
+      pairing/      Codes, expiry, attempts, reservation, dual confirmation
+      events/       Event IDs, sequence, de-duplication, gap detection, source health
+      lane/         SCANNING, READY, CLOSED; Ready, End, Reset rules
+      testing/      Fake scheduler, fault-injecting adapter (test use only)
+    test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
+apps/
+  server/
+    src/
+      config/       Typed environment; production refusal rules
+      logging/      pino setup and redaction
+      http/         healthz, static files, cookie session, security headers
+      register/     POST /api/demo/lanes; WSS /register/events
+      services/     store, bus, cashier adapter, requests, pairing, query, draft
+      voice/
+        twilio/     Webhooks, TwiML, signature validation, relay socket, message schemas
+        session/    Input modes, turn serialiser, speech queue, playback tracker, consent gate, spoken-facts record
+        dialog/     Welcome, pairing, keypad maps, guided menu, queries, drafts, alerts, pause, help, outcomes, solo
+        templates/  Deterministic speech; rupees and paise in words
+      ai/           IntentProvider interface, fake provider, live provider, context builder
+      solo/         Solo session factory and the simulated cashier
+      dev/          Development-only typed caller and fault injection (never registered in production)
+      metrics/      Latency measurements
+      wiring/       Composition root: the only place that connects voice to services
+    test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
+  web/
+    src/            net (socket client), state (event reducer), components, a11y
+fixtures/           basket.json; relay/ (synthetic and, later, sanitised observed event sequences)
+tests/
+  support/          Test harness, mock relay caller
+  integration/      voice, staffed, solo, security, faults
+  e2e/              register, staffed, a11y (Playwright)
+scripts/            Secret scan, bundle scan, clean-clone check, latency summary
+docs/               These documents; evidence/ templates
+```
+
+### 4.2 Dependency rules
+
+- `contracts` imports nothing from the workspace. `domain` imports `contracts` only. `web` imports `contracts` only. `server` imports `contracts` and `domain`.
+- `domain` has no import of Node I/O modules, timers, `process.env` or the network. Time and randomness arrive as arguments.
+- Code under `voice/` may import four service facades: query, draft, request and session. The session facade covers the pairing steps, starting a solo demo and the solo 8 and 9 signals. None of the four can write to the register. A call is ended by the call session itself, which sends the platform's `end` message. Voice code may not import `services/cashier`, `domain/commands`, `domain/executor` or `solo/`. An ESLint `no-restricted-imports` rule enforces this.
+- Only `config/` reads the environment. Everything else receives a typed configuration object.
+- All state lives inside the object returned by `buildApp(deps)`. There are no module-level singletons, so tests can run several isolated apps in one process.
+
+## 5. Data model
+
+All records are defined once as Zod schemas in `packages/contracts`. Objects are strict: unknown properties are rejected.
+
+| Record | Fields |
+|---|---|
+| Basket | `id`, `generation`, `mode` (`staffed` or `solo`), `lane` (null in solo mode), `revision`, `state` (`SCANNING`, `READY`, `CLOSED`), `lines`, `totalPaise`, `sourceHealth` (`live` or `stale`) |
+| Line | `lineId`, `sku`, `variant`, `version`, `size`, `quantity`, `unitPricePaise`, `discountPaise`, `extendedNetPaise` |
+| Call | internal `handle`, trusted `callSid`, linked `basketId` and `generation`, `pairingState`, `inputMode`, `turnId`, `preferences`, `watchedLineId`, recent resolved references |
+| Draft | `draftId`, target `lineId` and line version, exact request kind, proposed quantity if relevant, `expiresAt`, readback state |
+| Request | `requestId`, `version`, basket and line references, intent, expected state, proposed value, `status`, decision, `commandId`, observed outcome and revision, timestamps |
+| Event | `eventId`, `basketId`, `generation`, `sequence`, `kind`, `payload`, `emittedAt`, optional `requestId` and `revision` |
+
+Identifiers and counters:
+
+- IDs are opaque random strings with branded types, so a line ID cannot be passed where a request ID is expected.
+- `revision` increases by one on every basket change. `line.version` increases on every change to that line. `request.version` increases on every status change. `generation` increases on Reset.
+- A line removed to quantity zero stays in the active session as a tombstone for reconciliation. Scanning the same SKU and variant again creates a new line with a new `lineId`.
+- Money is an integer number of paise within the safe integer range. Amounts are converted to rupee words or `₹` strings only at the edges (speech templates and the register screen).
+
+## 6. Domain logic
+
+Domain functions are pure. A reducer takes the current state, an action and the current time, and returns the new state plus a list of effects: start or cancel a named timer, emit a card, publish an event, queue an announcement, run a register command. The server performs the effects.
+
+### 6.1 Basket arithmetic
+
+- Register total = sum of line `quantity × unitPricePaise` minus applied line discounts. No tax or fees are added. Prices are fixed for the demo.
+- Scans of the same SKU and variant aggregate on one active line.
+- The rice offer is a fixed 4000-paise line discount, applied at most once per line identity, only while quantity is positive, whatever the quantity. Removing the line removes the discount. A line's net amount is never negative.
+- Rejected inputs: negative amounts, non-integers, unknown SKUs, quantities outside 0 to 99, unsupported currency.
+- Checkpoints used by tests: 114000 initially; 90000 after one coffee is removed; 86000 after the rice offer. With the rice offer first, the intermediate total is 110000.
+
+### 6.2 Guarded commands
+
+Every register write is a conditional command with an immutable `commandId`.
+
+| Command | Guard, checked atomically with the write | Effect |
+|---|---|---|
+| `LoadSample()` | The basket is at revision 0 of its generation | Adds the four sample lines from the fixture |
+| `Scan(sku)` | Basket is `SCANNING` or `READY`; SKU is in the catalog; resulting quantity is at most 99 | Adds one to the active line, or creates a line |
+| `SetQuantity(lineId, expectedLineVersion, absoluteQuantity)` | The line exists and is not a tombstone; its version equals the expected version; quantity is 0 to 99 | Sets the absolute quantity. Zero makes a tombstone. Never a relative subtraction. |
+| `ApplyRiceOffer(lineId, expectedLineVersion)` | The line is the rice line with positive quantity, no offer yet, and the expected version | Sets `discountPaise` to 4000 |
+| `ApplyRequest(requestId, requestVersion)` | The request is open and unapproved at that version; its target line still matches the bound line ID and version | Marks the request `APPROVED_PENDING` and runs the bound command above |
+
+- A command that changes a `READY` basket returns it to `SCANNING` and withdraws the review total.
+- A request to set a quantity to its current value is a no-op and creates no card.
+
+### 6.3 Serial executor and ledger
+
+- All writes for a basket run one at a time, scoped by basket ID and generation.
+- The ledger records each `commandId` with its result (`applied`, `rejected` with a reason, or `unknown`). A repeated `commandId` returns the recorded result and applies nothing. Double clicks, reloads, retries and network redelivery therefore apply at most one change.
+- Withdrawal and approval enter the same queue. Whichever is processed first wins; the other is rejected. There is no implicit rollback.
+- Unrelated scans change the basket revision without invalidating a request bound to another line.
+
+### 6.4 Event log and freshness
+
+- Each basket generation has an event sequence. Consumers de-duplicate by `eventId` and track the last sequence seen.
+- On a gap, the consumer marks its projection stale, suspends factual replies and asks for a fresh snapshot.
+- Source health comes from a heartbeat, not from the time since the last scan: a quiet lane may still be live. In staffed mode the cashier console is the source (heartbeat every 5 seconds, stale after 15 seconds, both configurable). Solo mode is always live.
+
+### 6.5 Request lifecycle
+
+A draft is not a request. It becomes one only when the consent gate accepts a keypress.
+
+| From | Event | To |
+|---|---|---|
+| Draft | consent keypress accepted | `QUEUED` (card emitted) |
+| Draft | 45 seconds without consent; 2; pause; replacement by a new request; a change to its target line; the call ending or the lane being reset | discarded. Speech alone never discards a draft (section 9.4) |
+| `QUEUED` | the paired browser reports that it rendered this card on the active lane, or the simulated inbox accepts it | `DELIVERED` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | cashier chooses Check with shopper | `DISCUSS` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | cashier authorises the exact operation | `APPROVED_PENDING` (one conditional command is sent) |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | cashier declines | `DECLINED` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | shopper withdraws through the consent gate | `WITHDRAWN` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | cashier closes a review without adjustment | `REVIEWED_NO_CHANGE` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | the target line no longer matches the bound line ID or version in a way that conflicts with the request | `STALE` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | the bound line already meets the postcondition through a manual edit | `VERIFIED` with origin `MANUAL` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | 120 seconds since `QUEUED` | `EXPIRED` |
+| `QUEUED`, `DELIVERED`, `DISCUSS` | the call ends, or the lane is reset or cancelled | `EXPIRED`, with the reason recorded |
+| `APPROVED_PENDING` | a committed, fresh snapshot meets the postcondition | `VERIFIED` |
+| `APPROVED_PENDING` | the write is rejected because the line changed, and the bound line already meets the postcondition | `VERIFIED` with origin `MANUAL` |
+| `APPROVED_PENDING` | the write is known to be rejected for any other reason | `FAILED`, or `STALE` when the line changed to something that does not meet the postcondition |
+| `APPROVED_PENDING` | 10 seconds without a verified commit | `UNCERTAIN` |
+| `UNCERTAIN` | a verified result | `VERIFIED` |
+| `UNCERTAIN` | a definitive failure from the ledger | `FAILED` |
+
+- Open states: `QUEUED`, `DELIVERED`, `DISCUSS`, `APPROVED_PENDING`, `UNCERTAIN`. One open request per basket.
+- Terminal states cannot be overwritten. A late delivery receipt after a terminal state is ignored.
+- A possibly applied edit is never retried blindly. `UNCERTAIN` is left only with a verified result or a definitive failure.
+- A request that is `APPROVED_PENDING` or `UNCERTAIN` when the call ends is not expired. It is reconciled on the same cashier session (section 6.6).
+- `EXPIRED` records its reason: timeout, call ended, lane reset or lane cancelled. A cashier session never expires under an active caller, so there is no session-expiry reason.
+
+Deadlines. These are fixed by the specification and are not configuration. Configurable intervals are in section 15.
+
+| Deadline | Value | What happens |
+|---|---|---|
+| Draft expiry | 45 s | The draft is discarded. A fresh readback is needed. |
+| Receipt notice | 5 s after `QUEUED` | The shopper hears that the screen acknowledgement is outstanding. The same card ID is sent again on reconnect. |
+| Pre-approval expiry | 120 s after `QUEUED` | The request expires and all its controls are disabled. Not reset by Check with shopper. |
+| Approved notice | 2 s after approval without a result | "Approved. I'm waiting for the register." |
+| Uncertain | 10 s after approval without a verified commit | The request becomes `UNCERTAIN` and reconciliation starts from a fresh snapshot and the command result. |
+| Pairing code validity | 90 s | The code is void. |
+
+### 6.6 Reconciliation
+
+| Request kind | Postcondition for `VERIFIED` |
+|---|---|
+| Set quantity | The line with the bound `lineId` shows the requested absolute quantity in a fresh, committed snapshot |
+| Remove | The original line is a tombstone. A re-added line is a different line and does not satisfy the request. |
+| Discount review, approved | The exact allocation observed on the bound line matches the applied offer |
+| Review closed with no change | The cashier resolved it explicitly, and the bill is checked to confirm that nothing changed |
+
+- A manual edit that satisfies the postcondition before approval closes the request as `VERIFIED` with origin `MANUAL` and invalidates any queued approval action. This includes a removal request whose target line the cashier removes by hand; a line re-added afterwards is a different line and needs its own request.
+- If the target is fixed by hand while a request is `APPROVED_PENDING`, the conditional command changes nothing and reconciliation closes the request as `VERIFIED` with origin `MANUAL`.
+- A price change alone never proves that the cashier reviewed a question.
+- When several changes intervene, a basket difference is not described as an item saving.
+- On hang-up, reset or expiry, the pairing is revoked, drafts are cleared and unapproved cards are cancelled. A command that may already be committed is reconciled on the same cashier session without new shopper disclosures. It is never applied to a new generation.
+
+### 6.7 Pairing
+
+- Codes are six random digits from a cryptographic source, one-use, valid for 90 seconds and unique among open codes.
+- A call gets three attempts. Sources are rate limited (calls by a keyed hash of the caller number held for a limited time; browsers by IP address). Neither key is logged.
+- States: issued on a lane, reserved by a call that entered it, confirmed by the shopper after hearing store and lane, accepted by the cashier, linked. Refusal, timeout or failure at any step reveals nothing about the basket and voids the code. A reserved code cannot be used by another call.
+- After the shopper confirms, the cashier has 30 seconds (configurable) to accept. After that the code is void and the caller hears that pairing did not complete.
+- The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. Digits typed as part of the code are never read as this choice.
+- A partial code entry is cleared after 10 seconds without a digit. That is not an attempt.
+- After any void (expiry, rejection by either side, three failed attempts, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
+- Rate-limit defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
+- The link, the relay token, cards and action versions are bound to the basket generation.
+
+### 6.8 Lane states
+
+- `SCANNING` to `READY` on Ready, only when no request is open. A blocked Ready is announced to the shopper once for a given open request, with the reason.
+- A request can still be sent on a `READY` basket. The basket stays `READY`, and End is refused while that request is open. The shopper's request never changes the basket state by itself; if the cashier applies a change, the next rule applies.
+- An edit in `READY` returns to `SCANNING`, withdraws the previous review total and is announced.
+- End from `READY` completes the simulated checkout and moves to `CLOSED`. End from `SCANNING`, and Reset, are cancellations: they invalidate requests explicitly and are never reported as a successful checkout.
+- Reset starts a new generation on the same lane and browser session. Load sample is available only at revision 0 of a generation.
+- Nothing ever says paid or payment verified.
+
+## 7. Interfaces
+
+### 7.1 Endpoints
+
+| Interface | Contract |
+|---|---|
+| `POST /voice/incoming` | Validates the Twilio signature and the expected account SID. Returns TwiML with `<Connect>` and `<ConversationRelay>` pointing at the secure relay socket (section 8.1). |
+| `WSS /voice/relay` | Validates the handshake signature. The first message must be `setup`, and its call and one-use relay token must match a call announced by a signed webhook. One socket per call. |
+| `POST /voice/status` | Validates the signature. Handles the `<Connect action>` callback and the number's status callback. Terminal status is handled idempotently, including when the socket has already closed. |
+| `POST /api/demo/lanes` | Allocates one synthetic register and a private cashier session for that browser. Rate limited. There is no endpoint that lists lanes. |
+| `WSS /register/events` | Authenticates the cookie session, scopes to its lane and validates `Origin`. Sends a snapshot, updates, pairing offers and cards. Receives typed actions with an action ID and expected versions. |
+| `GET /healthz` | Liveness only: `{"ok":true}`. Exposes no session identifiers or secrets. |
+| `GET /` and assets | The built React app. |
+
+### 7.2 Register protocol
+
+Cashier commands (browser to server). Every command carries a client-generated `actionId` and the versions it expects:
+
+`Scan`, `SetQuantity`, `ApplyRiceOffer`, `IssueCode`, `AcceptPair`, `RejectPair`, `CardRendered`, `ApplyRequest`, `Discuss`, `Decline`, `CloseReview`, `Ready`, `End`, `Reset`, plus `LoadSample` (accepted only at revision 0 of a generation), `ExtendSession` (the "stay signed in" control) and `Heartbeat`.
+
+Server events (server to browser): `Snapshot`, `Delta`, `Card`, `CardUpdate`, `PairingOffer`, `PairingState`, `Ack` (per `actionId`, with the result), `SessionWarning`, `Error`.
+
+Rules:
+
+- The server derives authority from the authenticated channel. Commands contain no role, lane or price fields, and unknown properties are rejected.
+- A repeated `actionId` returns the first result.
+- The server rechecks the line and the authorisation inside the write operation, not only when the command arrives.
+- After a reconnect the server sends the current snapshot and every open card again with the same card ID.
+- `CardRendered` proves that the browser rendered the card, never that a person saw it.
+- For price reviews there is no custom price editor. A discount review without a fixture offer can only be closed with no change.
+
+## 8. Twilio voice adapter
+
+### 8.1 TwiML
+
+```xml
+<Response>
+  <Connect action="https://PUBLIC_HOST/voice/status">
+    <ConversationRelay
+        url="wss://PUBLIC_HOST/voice/relay"
+        language="en-US"
+        ttsProvider="ElevenLabs"
+        voice="CONFIGURED_VOICE_ID"
+        transcriptionProvider="Deepgram"
+        speechModel="nova-3-general"
+        dtmfDetection="true"
+        interruptible="any"
+        reportInputDuringAgentSpeech="any"
+        events="speaker-events tokens-played"
+        hints="CATALOG_WORDS">
+      <Parameter name="relayToken" value="ONE_USE_TOKEN" />
+    </ConversationRelay>
+  </Connect>
+</Response>
+```
+
+- Speech providers are set explicitly because platform defaults depend on account age.
+- `reportInputDuringAgentSpeech` defaults to `none`. It is set to `any` so that keypresses and speech during agent speech reach the server, where early keys are detected and discarded.
+- No `welcomeGreeting` is used. The server sends the welcome as ordinary speech so that it is tracked like every other message.
+- `<Parameter>` values arrive in the `customParameters` of the `setup` message. The one-use relay token is checked there.
+- Speech settings are configured in one place.
+
+### 8.2 Signature validation
+
+- Webhooks: the `X-Twilio-Signature` header is validated with the Twilio SDK and the account auth token against the externally visible URL, built from `PUBLIC_BASE_URL`, never from the `Host` header. The account SID in the request must match the configured account.
+- WebSocket handshake: the same header is validated before the connection is accepted. The documentation does not state which URL form is signed, so the validator accepts only an explicit, configured list of candidate forms of the relay URL, and the form that validates is confirmed on the first live call.
+- Invalid signatures are rejected in every mode. Validation is never disabled to work around a proxy mismatch. The mock caller used in tests signs its requests with a test token.
+
+### 8.3 Relay socket rules
+
+- Inbound messages are parsed with strict schemas: `setup`, `prompt`, `dtmf`, `interrupt`, `info`, `error`. A message of an unknown or undocumented shape is recorded as an observed event (type and field names only, no values) and never crashes the session.
+- Outbound messages are built by typed builders that refuse unknown fields: `text`, `play`, `sendDigits`, `language`, `config`, `hints`, `end`. The platform rejects messages with unknown fields.
+- Only final prompts (`last: true`) are used for proposals.
+- A keypad digit never reaches a log.
+- Closing the socket raises one teardown event. To end a call deliberately the server sends `end`.
+
+### 8.4 Call end
+
+Call end reaches the server through the socket closing, the `<Connect action>` callback (`SessionStatus` of `ended`, `failed` or `completed`) and the number's status callback. All three lead to the same idempotent teardown (section 6.6).
+
+## 9. Call session
+
+### 9.1 Input modes and turns
+
+- One input mode at a time: menu choice, code digits, quantity digits, or open conversation. Code and quantity digits are collected before hotkeys are interpreted.
+- Turns are processed one at a time per call. Each turn has a `turnId`. An interruption, pause, new input or session reset invalidates earlier turns, so a late model reply for an old turn is dropped.
+- Speech before a mode is chosen, or before pairing completes, is never sent to the language model.
+
+### 9.2 Speech queue
+
+Priorities, highest first: safety or feed-loss notice; confirmed request outcome; direct answer; optional alerts.
+
+- The queue never talks over the caller. Optional alerts wait while the caller is speaking, and for a quiet window of 1.5 seconds afterwards (configurable). In pause mode optional alerts are not spoken; request outcomes still are.
+- Updates within 750 milliseconds (configurable) are coalesced. One logical change produces one announcement even when a watch and a request both match.
+- Repeat re-renders the last answer from the latest state, so amounts are fresh.
+- An outcome that was interrupted is kept and replayed at the next pause in the conversation, before any optional alert, and on keys 6 and 7.
+- A platform `error` message is recorded without values and unsent speech is queued again. Three errors in a row produce the feed-loss notice.
+- Help and repeat work without the language model.
+- All speech is short, complete text produced after server validation. Model text is never streamed to the caller.
+
+### 9.3 Playback tracker
+
+The tracker answers one question: has this utterance finished playing?
+
+| Variant | Use | Behaviour |
+|---|---|---|
+| Fail-closed | Default on live calls until event shapes are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
+| Scripted | Tests | Completion and interruption are driven by the test. |
+| Event-observing | Live calls, after the first live call confirms the event shapes | Derives completion from the platform's speaker and tokens-played events. Answers "unknown" whenever the evidence is incomplete. |
+
+Sending the final text token is never treated as proof that playback completed.
+
+### 9.4 Consent gate
+
+The gate is the only path from a draft to a sent request, and from an open request to a withdrawal.
+
+- A confirmation is single-use and bound to the call, the subject (a draft, or a withdrawal of a request), the target version and the readback utterance.
+- States: reading, armed, consumed, cancelled, expired.
+- The gate arms only when the tracker reports that the readback finished, plus a guard window (default 300 ms). Digits that arrive earlier are discarded: an early or buffered 1 sends nothing.
+- When armed: 1 sends once, 2 cancels, 7 repeats the readback and re-arms after it finishes. Other digits send nothing.
+- Speech that interrupts a readback cancels the confirmation, and the readback is replayed before the gate can arm again. The draft itself stays, unless the speech is a new request, which replaces it. After three interrupted readbacks of one draft the call stops replaying, says nothing was sent, and offers 7, 2 or the keypad menu.
+- A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
+- While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not read as hotkeys.
+- The same gate guards withdrawal. Pairing does not use it (section 6.7), so with the fail-closed tracker a live call can still pair, ask questions and hear alerts. Only sending and withdrawing a request are blocked.
+- Spoken "yes", partial transcripts and ambient speech never confirm anything. No terminal action is reachable by voice.
+- If completion is uncertain the gate stays closed and the caller is re-prompted.
+
+### 9.5 Pause mode
+
+- New speech is discarded in the application and pending drafts are cancelled.
+- Messages are sent as not interruptible by speech. Requested updates and keypad controls keep working.
+- The caller is told that the microphone may still send audio to providers.
+
+## 10. Dialog and services
+
+- Keypad maps per context are data tables. The same tables drive the tests, and the keypad documentation is checked against them. The maps are specified in [FEATURES.md](FEATURES.md).
+- A key with no action in the current context gets one short fixed prompt pointing to 0 for help, at most once in 10 seconds. Keys 8 and 9 in staffed mode are the exception: they are ignored silently.
+- Exact keys, totals, request status, alert events and all confirmations bypass the language model.
+- Voice code reaches the rest of the system only through four facades: query (read-only facts with freshness guards), draft (create, read back, expire, cancel), request (submit through the gate, status, withdraw through the gate) and session (pairing steps, starting a solo demo, the solo 8 and 9 signals). None of them can write to the register.
+- While a request is open, a new change request is not drafted: the caller is told a request is already open and that 6 gives its status. A request for an item that is not on the bill is not drafted either. Two tasks in one utterance get a prompt to do one thing at a time.
+- A separate probe flow (greeting, one question through the model, the spoken sample total, and a consent probe that sends nothing) runs only when `VOICE_FLOW` is `probe`. It exists for the first live-call checks in section 20.
+- Queries answer from the current snapshot. Unknown data and zero are different answers. "No item discount is listed" is said only with fresh and complete discount data. Totals are never hard-coded.
+- A record of facts already spoken, by revision, lets the session correct a value that was stale when it was said.
+- Relative changes ("one fewer") arrive as a `relativeQuantityDraft` carrying only the count the caller said. The application computes the absolute target from the current quantity and checks it is between 0 and 99. With no count, the caller is asked "How many should remain?". The readback always states the absolute target.
+- The development-only typed caller drives the same dialog through a fake relay port.
+
+## 11. Language model adapter
+
+### 11.1 Interface
+
+`IntentProvider.propose(context, signal)` returns a parsed intent or a typed failure (`timeout`, `invalid`, `refused`, `unavailable`). Two implementations exist: a scriptable fake for local mode and tests, and a live provider. Production refuses to start with the fake.
+
+### 11.2 Intent schema
+
+```ts
+type Intent =
+  | { kind: "query"; field: "quantity" | "unitPrice" | "linePrice" | "size" | "discount" | "total" | "repeats" | "changes" | "status"; ref?: string }
+  | { kind: "watch"; ref: string }
+  | { kind: "alerts"; repeats?: boolean; discounts?: boolean }
+  | { kind: "quantityDraft"; ref: string; absoluteQuantity: number }
+  | { kind: "relativeQuantityDraft"; ref: string; delta: number }
+  | { kind: "removeDraft"; ref: string }
+  | { kind: "reviewDraft"; ref: string; subject: "price" | "discount" }
+  | { kind: "help" | "repeat" | "stopWatch" | "clarify" | "unsupported" };
+```
+
+### 11.3 Request and validation
+
+- Context sent: recent relevant turns, candidate product labels with short-lived references (`r1`, `r2`, ...), any pending clarification, and the redacted utterance. Phone numbers, codes, session keys and long digit runs are never sent. A transcript is never used as a cashier note.
+- The live provider uses the Anthropic API through the official SDK's structured-output helper with a Zod schema, so the reply is constrained to the intent shape. If the provider's schema subset cannot express a constraint, the schema sent is a relaxed form and the strict schema still decides.
+- Validation after the reply, in this order: strict parse (unknown properties rejected); per-kind field requirements; quantity range 0 to 99; the reference is one of the candidates that were sent; the line's current state. An invented reference is rejected. For a relative draft, `delta` must be a non-zero whole number and the computed target must be between 0 and 99.
+- A discount query without an item lists all discounts. Other item-specific queries need a unique reference. A follow-up such as "the instant one" can resolve an outstanding clarification. A new item reference or an ambiguous pronoun discards the previous assumption. One task is handled at a time.
+- The request uses a low reasoning-effort setting, a small output limit that still leaves room for the reply, a client timeout of `MODEL_TIMEOUT_MS` (default 3000) and no automatic retries, so a slow reply cannot exceed the budget. The request is aborted when its turn is invalidated.
+- The stop reason is checked before the content is read. A refusal or a truncated reply is a typed failure.
+- On timeout, invalid output, or two consecutive clarifications on the same task, the caller gets a short recovery prompt and the keypad options.
+- Raw model payloads are never written to application logs. Logs record latency, outcome class and intent kind only.
+
+### 11.4 Model choice
+
+The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model. Candidates on the provider's current list: `claude-haiku-5-5` (fastest tier, recommended starting point), `claude-sonnet-5-5` and `claude-opus-5-5` (highest quality of the three). The choice is made from a small comparison on scripted utterances that measures intent accuracy and response time, and the deployed model ID is recorded. See section 19.
+
+## 12. Cashier register (web)
+
+- Screen: lane label, pairing state, catalog and scan buttons, itemised basket, discount control, running total, a persistent request panel, and Ready, End and Reset controls. A visible "simulated register, synthetic data" label is always shown. A caller transcript is never rendered.
+- A request card shows the item and size, unit price, existing and requested quantities, status and actions. Card types and actions are specified in [FEATURES.md](FEATURES.md).
+- State is a reducer over server events that checks revisions and ignores duplicates. After a reconnect the snapshot replaces local state.
+- `CardRendered` is sent after the card is painted. A chime is optional; its failure never affects delivery.
+- Accessibility: semantic HTML and native controls; every action reachable by keyboard in a logical order; a polite live region announces new cards and status changes; a new card never moves keyboard focus and is never shown in a disappearing toast; meaning is never carried by colour or sound alone; visible focus and sufficient contrast.
+- Controls for an expired or stale request are disabled. An unresolved marker stays visible while scanning continues.
+- All text from the server and the catalog is rendered escaped.
+
+## 13. Solo mode
+
+- Each solo call gets a fresh fixture basket (114000 paise) with no lane and no browser. Nothing on the web side can address it.
+- The simulated cashier is a backend actor with a capability scoped to solo mode and to one basket. It acknowledges delivery into its own inbox, and acts only after the caller presses 9 following a confirmed submission. It uses the normal approval and commit path and cannot bypass authorisation.
+- Policy: approve valid quantity and removal requests; for a rice discount review apply the fixture offer if it is eligible and not already present; close any other review with no change. It never declines.
+- Key 8 marks the synthetic checkout ready only when no request is open. Keys 8 and 9 are ignored in staffed mode, and no simulated actor exists for a staffed call.
+- Keys 8 and 9 reach the simulated cashier as signals through the session facade. Voice code never imports the solo module.
+- After the review total and a repeat offer the call ends after about 10 seconds of quiet. Any speech or keypress cancels the countdown.
+- The call says explicitly that the cashier is simulated.
+
+## 14. Security and privacy controls
+
+| Area | Control |
+|---|---|
+| Telephony endpoints | Signature validation on every webhook and on the socket handshake; account SID check; one-use relay token; one socket per call |
+| Browser endpoints | Opaque session in a cookie that is `HttpOnly`, `Secure` in production and `SameSite=Strict`; `Origin` allowlist on the register socket; strict command parsing; rate limits |
+| Separation | Signed telephony endpoints are separate from cashier controls. Commands from an unexpected source are blocked. |
+| Pairing | Section 6.7. No product audio before both sides confirm. |
+| Sessions | Each visitor gets only their own sandbox. Idle sessions expire after 30 minutes with a warning 2 minutes before. A session with an active caller is extended automatically: the idle timer does not run while a call is linked. The warning offers a control to stay signed in. The shopper is told about an unresolved request before the session ends (End, Reset or cancellation by the cashier), when the call is still up. Orphaned lane data is removed promptly. |
+| Data minimisation | No customer data beyond what telephony requires. No application-level recording, persistent transcripts or payment fields. Provider processing and retention may still occur, and the call says to avoid personal or payment details. |
+| Untrusted text | Caller text and catalog text are untrusted: escaped when rendered, and passed to the model only as data. The model has no tools. |
+| Production surface | No debug routes, development tools, arbitrary dialling or shell or model tools in production. The probe flow runs only when `VOICE_FLOW` is `probe` and follows every production rule. Security headers and a content security policy on the web app. |
+| Secrets | Read from the environment only. `.env.example` holds placeholder names only. Real `.env` files are never committed. Production refuses to start with mock providers, missing secrets or a non-HTTPS public URL. |
+| Logs | Headers, cookies, signatures, query strings, pairing-code digits, keypad digits and phone numbers are redacted. No raw model payloads. |
+
+## 15. Configuration
+
+| Key | Purpose | Default in local mode |
+|---|---|---|
+| `APP_MODE` | `local` or `production` | `local` |
+| `PORT` | Listening port | 3000 |
+| `PUBLIC_BASE_URL` | Externally visible HTTPS origin, used for signature validation and TwiML | none; required in production |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | Telephony account, signing secret and published number | none; required in production |
+| `AI_PROVIDER` | `fake` or `anthropic` | `fake` |
+| `AI_MODEL`, `AI_API_KEY` | Live model ID and key | none; required in production |
+| `SESSION_SECRET` | Cookie signing secret | generated per start in local mode; required in production |
+| `PLAYBACK_TRACKER` | `fail-closed` or `event` | `fail-closed` |
+| `VOICE_FLOW` | `full`, or `probe` for the first live-call checks | `full` |
+| `MODEL_TIMEOUT_MS` | Language model timeout | 3000 |
+| `CONSENT_GUARD_MS` | Guard window after playback before the gate arms | 300 |
+| `PAIR_ACCEPT_MS` | Time the cashier has to accept a pending caller | 30000 |
+| `WELCOME_REPEAT_MS`, `CODE_ENTRY_IDLE_MS` | Silence before the welcome menu repeats; idle time before a partial code is cleared | 8000, 10000 |
+| `ALERT_QUIET_MS`, `COALESCE_MS` | Quiet window before an optional alert; window for coalescing updates | 1500, 750 |
+| `HEARTBEAT_MS`, `STALE_AFTER_MS` | Console heartbeat interval and staleness threshold | 5000, 15000 |
+| `SESSION_IDLE_MS`, `SESSION_WARN_MS` | Idle expiry and warning lead time | 1800000, 120000 |
+| `SOLO_END_QUIET_MS` | Quiet time before a solo call ends after the review total | 10000 |
+| `RATE_WINDOW_MS`, `PAIR_ATTEMPTS_PER_WINDOW`, `LANES_PER_IP_PER_WINDOW` | Rate-limit window and limits | 600000, 5, 10 |
+
+The request deadlines of section 6.5 (45, 5, 2, 10 and 120 seconds, and the 90-second code validity) are fixed by the specification. They are constants, not configuration.
+
+Local mock mode (`npm run dev:mock`) starts with no secrets. Scripts: `dev:mock`, `dev`, `lint`, `typecheck`, `test`, `test:e2e`, `test:blockers`, `build`, `start`, `dev:caller`.
+
+## 16. Logging and metrics
+
+- Structured logs with a per-call internal handle. No call SID, phone number or code digit appears in logs.
+- Two latency measurements are taken in the server: from a final caller prompt to the first outbound text of the reply, and from a verified register change to the outbound correction text. Phone-audio latency is observed separately by a person (see [TEST_PLAN.md](TEST_PLAN.md)).
+- Metrics are aggregate log lines and a summary script. There is no metrics HTTP route in production.
+
+## 17. Deployment
+
+- One container built from a pinned `node:24` slim image: `npm ci`, `npm run build`, `npm start`. The fixture is bundled into the build.
+- Host requirements: always on (no sleep on idle), exactly one instance, HTTPS and long-lived secure WebSockets, a stable public URL, secrets held in the host's secret store, a health check on `/healthz`.
+- Deploys are triggered manually or from a dedicated `release` branch, never automatically from `main`.
+- The container sets no call-flow or tracker value. A release deployment runs with `VOICE_FLOW` unset or `full`, and with `PLAYBACK_TRACKER=event` only after the first-live-call observations are recorded. The value `probe` is set on the host only for the first live-call checks and removed afterwards. A start-up log line states both values.
+- A deploy or restart ends every call and session in progress. Callers who can still hear are told to pair again; new sessions start clean.
+- A passing health check does not prove that calls work. A test call is the only proof.
+
+## 18. Performance targets
+
+Engineering targets, not claims: a median under 2 seconds from the caller's final question to the first spoken response, and under 2 seconds from a verified register change to the correction audio when the caller is quiet. Measurement is defined in [TEST_PLAN.md](TEST_PLAN.md): at least 10 calls, reporting sample size, median and slowest, with server-emission latency kept separate from observed phone-audio latency.
+
+## 19. Open decisions
+
+Decisions that cost money or need an account belong to the project owner.
+
+| Decision | Recommendation | Why | Owner decision |
+|---|---|---|---|
+| Host | Railway (Hobby plan, about $5 per month including usage credit) | Its documentation states that WebSocket connections are exempt from duration and inactivity limits; services do not sleep unless serverless mode is enabled; a stable subdomain is provided. Render ($7 per month for an always-on instance) is the alternative. Fly.io is cheaper, but its WebSocket timeouts were not confirmed. | Yes |
+| Language model | Start with `claude-haiku-5-5`; compare with `claude-sonnet-5-5` and `claude-opus-5-5` on scripted utterances before the first live call | A phone conversation needs low latency. List prices per million input and output tokens, as of 3 November 2026: $0.10 and $0.50, $2 and $10, $4 and $20. | Yes |
+| Speech language and voice | `en-US` recognition, a clear English ElevenLabs voice | Solo callers are most likely to be judges; Indian English recognition and voice (`en-IN`) are available by configuration and are compared by ear on the first live call. | No |
+| Phone number | A US local number | Simple pricing: $1.15 per month and $0.0085 per minute inbound. Calls from India are international calls for the caller. | Yes |
+| Licence | MIT | Already in the repository. | Decided |
+
+## 20. Unverified items and first-live-call observations
+
+These could not be settled from documentation and are recorded on the first live call before the consent gate is trusted:
+
+1. The payload shapes of the speaker events and the tokens-played events.
+2. Whether any event reliably indicates that an utterance finished playing, and how an interrupted utterance is reported.
+3. Whether a keypress during playback produces an `interrupt` message, and whether such digits are delivered immediately or buffered.
+4. Whether a per-message non-interruptible setting also blocks keypad interruption (pause mode needs the keypad to keep working).
+5. Which form of the relay URL validates the WebSocket handshake signature.
+6. Whether trial accounts can use ConversationRelay, and the maximum call duration.
+7. Recognition quality for the catalog words with the chosen language setting.
+
+Until items 1 to 3 are observed and the event-observing tracker passes the consent-gate tests against recorded sequences, live calls run with the fail-closed tracker and cannot send requests.
+
+## 21. Sources
+
+Checked on 6 December 2026 unless a date is given.
+
+- Twilio ConversationRelay: TwiML reference <https://www.twilio.com/docs/voice/twiml/connect/conversationrelay>; WebSocket messages <https://www.twilio.com/docs/voice/conversationrelay/websocket-messages>; onboarding <https://www.twilio.com/docs/voice/conversationrelay/onboarding>; best practices <https://www.twilio.com/docs/voice/conversationrelay/best-practices>; voice configuration <https://www.twilio.com/docs/voice/conversationrelay/voice-configuration>
+- Twilio webhook security <https://www.twilio.com/docs/usage/webhooks/webhooks-security>
+- Twilio US voice pricing <https://www.twilio.com/en-us/voice/pricing/us>; India voice guidelines <https://www.twilio.com/en-us/guidelines/in/voice>
+- Node.js release schedule <https://github.com/nodejs/release#release-schedule>
+- npm registry, for every package version in section 3
+- Railway <https://railway.com/pricing> and <https://docs.railway.com/networking/public-networking/specs-and-limits>; Render <https://render.com/pricing> and <https://render.com/docs/websocket>; Fly.io <https://docs.fly.io/about/pricing>
+- Playwright continuous integration guide <https://playwright.dev/docs/ci>
+- Anthropic API reference for structured outputs, models and prices <https://platform.claude.com/docs> (reference dated 3 November 2026; model IDs and prices are rechecked when the key is set up)

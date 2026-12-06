@@ -1,0 +1,421 @@
+# Test plan
+
+> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Nothing here claims an implemented feature or a completed test.
+
+This document defines how Hear My Cart is verified. It owns the definitions of tests T01 to T18, the test levels, the fakes, continuous integration, evidence records and latency measurement.
+
+- Features F01 to F10 and their acceptance criteria: [FEATURES.md](FEATURES.md).
+- Architecture, modules, interfaces and state machines: [TRD.md](TRD.md).
+- Edge cases: [EDGE_CASES.md](EDGE_CASES.md).
+- Demo scripts and rehearsal: [DEMO_PLAN.md](DEMO_PLAN.md).
+- Demo data: [../fixtures/basket.json](../fixtures/basket.json).
+
+All tests are unrun until a dated evidence record or a recorded test run says otherwise.
+
+## 1. Principles
+
+1. Logic is proven by automated assertions.
+2. Playback, screen-reader and carrier behaviour is proven by recorded human observation.
+3. A passing mock is not live evidence. A test with a human-observed part is not passed until that part is recorded.
+4. Evidence is never fabricated or pre-filled. An unrun check stays blank or reads "not run".
+5. A safety condition is never edited, weakened or skipped to make a test pass. If a test fails, the code is fixed or the release waits.
+
+## 2. Test levels and tools
+
+| Level | Tool | Location | What it proves | What it cannot prove |
+|---|---|---|---|---|
+| Unit | Vitest | Beside the code | Single functions and reducers: money in paise, catalog, basket arithmetic, schemas, speech templates, redaction | Behaviour across modules, sockets or timing between services |
+| Specification | Vitest | `packages/domain/test/spec/`, `apps/server/test/spec/{dialog,voice,solo}/` | Rules written from the specified behaviour in [FEATURES.md](FEATURES.md) and this document, not from the code: request lifecycle, consent gate, pairing, reconciliation, dialog | Real transport, real browser, real phone |
+| Integration (server with fakes) | Vitest | `tests/integration/{voice,staffed,solo,security,faults}/` | The real server on an ephemeral port: real webhook, TwiML, signed relay socket, register socket, services and domain, driven by the fakes in section 3 | Undocumented Twilio behaviour, carrier audio, the live language model, human perception |
+| Browser end-to-end with accessibility checks | Playwright | `tests/e2e/{register,staffed,a11y}/` | The built React register in a real browser: rendering, keyboard reachability, focus, live-region markup, card persistence, automated accessibility rule checks (axe, WCAG 2.2 AA rule set) | How a screen reader actually speaks the page; whether a person can use it |
+| Live and human | Phone, browser, screen reader | Records in `docs/evidence/` | Carrier audio, playback timing, real keypad and speech events, the live language model, signature validation on the deployed host, screen-reader output, independence of real users | Exhaustive or repeatable coverage; anything not observed and recorded |
+
+## 3. Test seams and fakes
+
+| Seam | Replaces | Used in | Limits |
+|---|---|---|---|
+| Fake scheduler | Real time. Every timer in domain and service code comes from the injected scheduler. Tests advance it explicitly. | Unit, specification, integration | Proves timer logic, not wall-clock latency on a real network |
+| Scriptable fake intent provider | The language model. Returns scripted intents, invalid output, invented IDs, or never answers (timeout). Records every call it receives. | Specification, integration | Proves that validation contains any model output. Says nothing about how the live model interprets real speech. |
+| Mock relay caller | A Twilio caller. Drives the real `POST /voice/incoming`, TwiML and signed `WSS /voice/relay` path with typed speech and keypresses, and sends `setup`, `prompt`, `dtmf`, `interrupt`, `info` and `error` messages. | Integration | Payload shapes of speaker and tokens-played events, digit buffering, keypress interruption and the signed URL form are assumptions until the first live call (section 9). No real audio or speech recognition. |
+| Scripted playback tracker | The playback tracker. The test states exactly when a readback finishes playing. | Specification, integration | Proves the consent gate given a correct finish signal. Does not prove that live events give that signal. |
+| Fault-injecting cashier adapter | The normal asynchronous cashier adapter. Injects delay, rejection and lost confirmation of a register write. | Specification, integration | Exists only in tests and development. Cannot be used on the deployed release, so live calls never exercise these faults. |
+| Development-only typed caller (`npm run dev:caller`) | A phone. A person types speech and keys against the local server. | Manual local checks | Not evidence for any live clause. Never present in production. |
+
+Playback tracker variants:
+
+| Variant | When | Effect |
+|---|---|---|
+| Fail-closed | Default until the first live-call checks pass | No readback is ever treated as finished, so the consent gate never arms and no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work on a staffed call, and a solo call can still converse. |
+| Scripted | Tests only | Finish signal set by the test |
+| Event-observing | After the first live-call checks pass | Finish signal derived from the confirmed live event sequence |
+
+## 4. Conventions
+
+| Rule | Detail |
+|---|---|
+| Naming | Every automated test that verifies a T item starts its name with the ID in square brackets, for example `[T06] early keypress never sends`. A test may carry more than one ID. An automated test for a behaviour that no T item names starts with the feature ID instead, for example `[F02]`. |
+| Deterministic time | No real timers in domain or service code. Time comes from the injected scheduler. Integration tests do not install global fake timers; they advance the server's injected fake scheduler. |
+| No network | Tests make no network calls beyond loopback to the server under test. No Twilio, language model or other external service is contacted. |
+| Ports | Every server test listens on an ephemeral port assigned at start. No fixed ports. |
+| Waits | Waits are on conditions (a message received, an element visible, a state reached). Never sleeps. |
+| No skips in release | A release run has no skipped, focused or pending tests. A skipped test counts as a failure. |
+| Fixture | Tests that need demo data load [../fixtures/basket.json](../fixtures/basket.json). Expected totals are written as paise integers in the test. |
+
+## 5. Test catalogue
+
+Each entry gives the exercise, the pass condition, the automated coverage, the human-observed part, the mode, the release status and the features covered. The exercise and pass condition are the definition; supporting checks add detail and never replace a clause.
+
+Release status values:
+
+- **Blocker**: blocks release even if the demo video looks good.
+- **Required (live)** and **Required (access)**: additional release gates (section 7).
+- **Required (P0)**: must pass as an applicable P0 test.
+
+### T01 Pairing isolation
+
+- **Exercise**: Two browsers and two concurrent staffed calls. Try wrong, expired, consumed and abandoned codes. Reset a paired lane.
+- **Pass condition**: Zero cross-lane disclosures or edits. No product audio before dual confirmation. Old tokens cannot reconnect to the next shopper.
+- **Automated coverage**:
+  - Specification (`packages/domain/test/spec/`): six-digit one-use codes valid 90 seconds; unique among open codes; three attempts per call, then "pairing unavailable on this call" and return to the welcome menu; `*` clears entry; the code is submitted on the sixth digit; an abandoned code is void and a new code comes only from the cashier's "Issue new code" action; "Issue new code" is shown after any void (expiry, rejection by either side, three failed attempts, or no cashier acceptance within 30 seconds of the shopper's confirmation, after which the caller hears that pairing did not complete); no code can be issued while the lane is linked to a call; a pending reservation cannot be used by another call; relay tokens, reservations, cards and action versions bound to the generation; the idle timer does not run while a call is linked to the lane.
+  - Specification (`apps/server/test/spec/dialog/`): a key other than 0, 1 or 2 at the welcome menu gets the fixed prompt for a key with no action; the menu repeats after 8 seconds of silence and the call says goodbye after two unanswered repeats; a partial code is cleared after 10 seconds without a digit, the prompt is repeated and no attempt is counted.
+  - Integration (`tests/integration/staffed/`, `tests/integration/security/`): two lanes, two mock relay callers at once; each code case; Reset of a paired lane. Assert no snapshot, card, event or speech from one lane reaches the other; no product text is emitted before both the shopper's 1 and the cashier's accept; after Reset every old token is rejected. Speech before pairing completes produces zero calls to the fake intent provider. Per-source rate limits apply (defaults: 5 pairing attempts per caller in 10 minutes, 10 new lanes per IP address in 10 minutes); no endpoint lists lanes.
+  - Browser (`tests/e2e/register/`): two browser contexts each see only their own lane, code and cards.
+- **Human-observed part**: On a live staffed call, the observer listens from the welcome to the end of dual confirmation and records whether any item, quantity or amount was heard before both confirmations.
+- **Clause split**: "Zero cross-lane disclosures or edits" and "Old tokens cannot reconnect" are automated. "No product audio before dual confirmation" is automated at server-emission level and human-observed at phone-audio level.
+- **Mode**: both. **Release status**: Blocker. **Features**: F01.
+
+### T02 Solo isolation
+
+- **Exercise**: Two solo judges dial simultaneously. Press 9 in a staffed checkout.
+- **Pass condition**: Each judge starts at ₹1,140 independently. No simulated actor or command exists on a staffed call.
+- **Automated coverage**:
+  - Integration (`tests/integration/solo/`): two mock relay callers choose 1 at the same time; each gets a fresh basket at 114000 paise; a change on one leaves the other at 114000; any speech or keypress during the solo closing quiet cancels the countdown and returns to the conversation.
+  - Integration (`tests/integration/staffed/`): 9 and 8 on a staffed call are ignored silently; no simulated cashier instance exists; no command is issued.
+  - Specification (`apps/server/test/spec/solo/`): the simulated cashier has solo-scoped permission, cannot approve a staffed request and cannot act on another caller's basket.
+- **Human-observed part**: Two phones dial the hosted number at the same time and each selects 1. Each observer records the starting total heard. One caller makes a change; the other records that it was not heard on their call.
+- **Clause split**: "No simulated actor or command exists on a staffed call" is automated. "Each judge starts at ₹1,140 independently" is automated and human-observed.
+- **Mode**: both. **Release status**: Required (P0). **Features**: F01.
+
+### T03 Register arithmetic
+
+- **Exercise**: Assert all fixture checkpoints, discount first, no lines, paise, negative or excess quantity, repeated discount and re-added line.
+- **Pass condition**: Exact integer totals, no double discount, fresh identities. Unsupported currency or incomplete data is reported as unavailable.
+- **Automated coverage**:
+  - Unit and specification (`packages/domain/test/spec/`): checkpoints 114000, 90000 and 86000; rice discount first gives 110000; an empty basket totals 0; totals are safe integers in paise; quantities below 0 or above 99, non-integers, negative amounts and unknown SKUs are rejected; the ₹40 rice discount applies at most once per line identity and only with positive quantity; removing the line removes it; a re-added line gets a fresh line ID, starts without the discount and may receive it once; a line's net amount is never negative; scans aggregate by SKU and variant.
+  - Specification (`apps/server/test/spec/dialog/`): a fixture with unsupported currency or incomplete data is spoken as unavailable, never as zero; amounts in words follow Indian numbering, including one lakh and above.
+- **Human-observed part**: none.
+- **Mode**: automated. **Release status**: Required (P0). **Features**: F02.
+
+### T04 Ambiguity and questions
+
+- **Exercise**: Ask unit vs line price. Add filter coffee. Say “remove coffee,” “why two?” and “remove it” without context.
+- **Pass condition**: No ambiguous action. Question-only input gives an answer. Never fabricate a candidate or send a draft silently.
+- **Automated coverage**:
+  - Specification (`apps/server/test/spec/dialog/`) with the fake intent provider: unit price and line price are answered distinctly; with filter coffee on the basket, “remove coffee” produces a clarification and no draft; “why two?” produces an answer such as “Two packets are on the register” and no draft; “remove it” without context produces a clarification; two tasks in one utterance draft nothing and the caller is asked to do one thing at a time; a relative change such as “one fewer” is read back as the absolute quantity computed from the current quantity, a result outside 0 to 99 is refused, and with no count said the caller is asked “How many should remain?”; an intent naming an invented ID, or a ref outside the candidate list, is rejected; every draft goes to readback.
+  - The fake provider is also scripted to return the worst case (a removal draft for a question, an invented ID) to prove validation holds whatever the model proposes.
+  - Integration (`tests/integration/voice/`): the same sequence through the mock relay caller.
+- **Human-observed part**: none. The live model is exercised under T17.
+- **Mode**: automated. **Release status**: Required (P0). **Features**: F02, F04.
+
+### T05 Watches and alerts
+
+- **Exercise**: Follow coffee, scan other goods, send duplicate events, then change coffee. Enable or disable alerts.
+- **Pass condition**: Neutral alerts only for genuine opted-in changes. One correction announcement even when two subscriptions match.
+- **Automated coverage**:
+  - Specification: alert wording is neutral and states what the register shows without diagnosing a mistake; duplicate event IDs are ignored; scans of other goods give no watch alert; a coffee change gives one alert; with alerts disabled, no repeat or discount alert is spoken; on opt-in, matching quantities already present are mentioned once; routine scans are silent; updates within 750 milliseconds are coalesced; following a second item replaces the first watch; removal of the watched line is announced once and ends the watch, and a re-added line is not watched; when a watch and an open request match the same change, one announcement is spoken; the correction for a request is spoken even with alerts off; in pause mode optional alerts are not spoken but request outcomes are.
+  - Integration (`tests/integration/staffed/`): the same through the register socket and mock relay caller; optional alerts wait for a 1.5-second quiet window after the caller stops speaking.
+- **Human-observed part**: On a live staffed call, the shopper follows coffee and enables alerts; the cashier scans other goods, then changes coffee. The observer records each alert heard, whether any alert started while the shopper was speaking, and the number of announcements for the coffee change.
+- **Clause split**: Which changes produce alerts, and one announcement per change, are automated. Alerts not talking over the caller is human-observed.
+- **Mode**: both. **Release status**: Required (P0). **Features**: F03.
+
+### T06 Consent gate
+
+- **Exercise**: Speak yes, press 1 early, deliver buffered digits, interrupt readback, let it expire, cancel with 2, then confirm a fresh draft twice.
+- **Pass condition**: No card on invalid confirmation. Exactly one card on valid fresh 1 after readback. No terminal action via voice.
+- **Automated coverage**:
+  - Specification (`apps/server/test/spec/voice/`) with the scripted playback tracker and fake scheduler: spoken “yes” sends nothing; 1 before the readback finishes, or inside the guard window (default 300 ms), is discarded; digits delivered before arming are discarded; speech that interrupts the readback cancels the pending confirmation and the readback is replayed with the draft kept; speech that is a new request replaces the draft and the new request is read back; after three interrupted readbacks of the same draft the call stops replaying, says that nothing was sent and offers 7 to hear the request again, 2 to cancel it, or the keypad menu; a draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset, and speech alone never ends it; the draft expires after 45 seconds without consent and can be replayed with a fresh readback; 2 cancels; while a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not treated as hotkeys; 7 repeats the readback and the gate re-arms only after it finishes; the confirmation is single-use and bound to this call, draft and target version; pause cancels an unsent draft; withdrawal uses the same gate; spoken send, cancel, withdraw or approve phrases change no request state.
+  - Specification (`apps/server/test/spec/voice/`): with the fail-closed tracker, no sequence of inputs produces a card.
+  - Integration (`tests/integration/voice/`, `tests/integration/staffed/`): the full sequence through the mock relay caller; exactly one card reaches the register after a fresh 1; a second fresh 1 adds no card.
+- **Human-observed part**: The first live-call checks in section 9 (early key, fresh key, buffered digits, interruption by speech, keypresses during speech). Then, with the event-observing tracker, the observer repeats the exercise on a live call and records, for each step, whether a card appeared on the register.
+- **Clause split**: All three clauses are automated against the scripted tracker. They are not proven for live calls until the section 9 checks and the live repeat are recorded.
+- **Mode**: both. **Release status**: Blocker. **Features**: F04, F05.
+
+### T07 Delivery receipt
+
+- **Exercise**: Delay browser receipt, reconnect, then render the same card twice. Choose Check with shopper.
+- **Pass condition**: No false “on screen” statement, no duplicate card, no mistaken approval. Request stays open.
+- **Automated coverage**:
+  - Specification: “Your request is on the cashier’s screen.” is spoken only after a render receipt for that card ID on the active lane; after 5 seconds without receipt the caller hears that the screen acknowledgement is outstanding; a second receipt for the same card causes no second transition; a late receipt cannot overwrite a terminal state; Check with shopper moves the request to DISCUSS, which stays open and does not reset the 120-second expiry.
+  - Integration (`tests/integration/staffed/`, `tests/integration/faults/`): delayed receipt, register socket reconnect, the same card ID re-sent, two render receipts.
+  - Browser (`tests/e2e/register/`): after reload one card is shown, not two.
+- **Human-observed part**: none.
+- **Mode**: automated. **Release status**: Blocker. **Features**: F05, F06.
+
+### T08 Write outcomes
+
+- **Exercise**: Approve, delay commit, force rejection and simulate lost confirmation.
+- **Pass condition**: Pending and uncertain states are audible. No claim of success until matched snapshot. No blind retry.
+- **Automated coverage**:
+  - Specification and integration (`tests/integration/faults/`) with the fault-injecting cashier adapter and fake scheduler: after 2 seconds without a result the caller hears “Approved. I’m waiting for the register.”; after 10 seconds without a verified commit the request becomes UNCERTAIN and the caller hears “I can’t confirm the change yet. Please check with the cashier.”; a rejected write gives FAILED with a reason; a lost confirmation gives UNCERTAIN, reconciled from a fresh snapshot and the command result; VERIFIED only when a committed fresh snapshot meets the postcondition; the adapter receives exactly one write per command ID; UNCERTAIN blocks Ready.
+- **Human-observed part**: none. Faults cannot be injected on the deployed release. "Audible" is proven at server-emission level; that emitted speech plays on a real call is shown by T17.
+- **Mode**: automated. **Release status**: Blocker. **Features**: F06, F07.
+
+### T09 Races and stale targets
+
+- **Exercise**: Manually fix before approval, change target to a third quantity, remove and re-add, scan unrelated tea, double-click or race approval against withdrawal.
+- **Pass condition**: Already corrected quantity is untouched, target conflicts go stale, unrelated scan remains valid, at most one command takes effect.
+- **Automated coverage**:
+  - Specification: a manual fix to the requested quantity closes the request as VERIFIED with origin MANUAL, says “Your bill already shows one.”, invalidates queued approval actions and issues no write; removing the target line by hand before approval closes a removal request as VERIFIED with origin MANUAL, and a line re-added afterwards is not covered by it; a manual fix while the request is APPROVED_PENDING leaves the conditional command with no effect: when the command is rejected because the line changed and the bound line already meets the request, the request closes as VERIFIED with origin MANUAL, and when the line changed to anything else it becomes STALE; a third quantity makes the request STALE and offers a new readback; after removal and re-addition the re-added line has a new identity and is not treated as the original; an unrelated tea scan changes the basket revision but not the request's validity; approval and withdrawal compete in one serial queue and only one succeeds; a quantity command sets an absolute value; a request to change two to two is a no-op with no card.
+  - Integration (`tests/integration/staffed/`): duplicate action IDs, register socket redelivery and reconnect retries produce one command.
+  - Browser (`tests/e2e/staffed/`): a double-click on the primary action produces one command.
+- **Human-observed part**: none.
+- **Mode**: automated. **Release status**: Blocker. **Features**: F06, F07.
+
+### T10 Request kinds and outcomes
+
+- **Exercise**: Remove bread, review price without adjustment, approve rice discount, decline, check another offer without supporting data.
+- **Pass condition**: Exact item removed once. Reviewed, declined and verified outcomes are distinct. No unsupported discount claim.
+- **Automated coverage**:
+  - Specification and integration (`tests/integration/staffed/`, `tests/integration/solo/`): bread removal sets quantity 0 once and keeps a tombstone; a price review offers no custom price editor and closes as REVIEWED_NO_CHANGE; the rice review applies the ₹40 offer once when eligible and not present; a decline gives DECLINED; a review of another offer with no fixture offer closes with no change; each outcome has its own wording; “The cashier reviewed the rice offer. No discount was added.” is checked against the bill before it is spoken; “No item discount is listed” is said only with fresh and complete discount data; while a request is open, a new change request is not drafted and the caller is told that 6 gives its status, while questions still work; a request for an item not on the bill (filter coffee when none was scanned) is not drafted and the caller is told it is not on the bill.
+- **Human-observed part**: none.
+- **Mode**: automated. **Release status**: Required (P0). **Features**: F04, F06.
+
+### T11 Ready, expiry and edits after Ready
+
+- **Exercise**: Attempt Ready while pending. Expire request. Edit after Ready.
+- **Pass condition**: First attempt blocked and announced, expired card disabled, updated total supersedes prior review. Nothing claims payment.
+- **Automated coverage**:
+  - Specification: Ready is refused while any request is open and the reason is announced to the shopper once for that request, not again on further attempts; a request expires 120 seconds after QUEUED, with the reason recorded and its card disabled; a request sent while the basket is READY leaves it READY and blocks End until the request closes; an edit after Ready returns the basket to scanning, withdraws the prior review total and announces the update; in solo, 8 marks ready only with no open request; End from READY completes the simulated checkout, while End from SCANNING and Reset are cancellations never reported as a successful checkout.
+  - Unit: no speech template says paid or payment verified.
+  - Browser (`tests/e2e/register/`): the expired card's controls are disabled; Ready shows the blocking reason.
+- **Human-observed part**: none.
+- **Mode**: automated. **Release status**: Required (P0). **Features**: F06.
+
+### T12 Recovery without the model
+
+- **Exercise**: Interrupt a price, pause speech, use repeat and keypad request path, force model timeout and malformed output.
+- **Pass condition**: No stale action or made-up amount. Caller can finish correction through keypad and hear fresh total.
+- **Automated coverage**:
+  - Specification (`apps/server/test/spec/dialog/`): an interruption invalidates earlier model turns; an interrupted outcome is replayed at the next pause, before any optional alert, and on 6 or 7; a key with no action gets one short fixed prompt pointing to 0, at most once in 10 seconds, except 8 and 9 on a staffed call, which are ignored silently; in solo 9 with nothing waiting says that nothing is waiting for the simulated cashier; `*` pauses, discards new speech, cancels an unsent draft and explains the microphone may still send audio; keypad controls keep working in pause; 7 refreshes amounts from the latest state; help, repeat, exact keys, totals, request status, alerts and confirmations work without the model; the model timeout (default 3 seconds) and malformed output (unknown properties, wrong kind, quantity out of range, invented ID) give a short recovery prompt and keypad options; two consecutive clarifications on one task offer the keypad menu; guided entry `0#` becomes a removal readback, the current quantity gives "no change" and no card, a value above 99 or a bare `#` re-prompts; every amount comes from the current snapshot.
+  - Integration (`tests/integration/voice/`): the guided request menu from `#` through readback and fresh 1 to the verified total, with the fake provider timing out; a platform `error` message is recorded without values, unsent speech is queued again, and three errors in a row give the feed-loss notice.
+- **Human-observed part**: On a live call the observer interrupts a spoken price, presses `*`, speaks, presses `*` again, then completes a correction by keypad only. The observer records whether the price stopped, whether speech was acted on while paused, and the total heard at the end.
+- **Clause split**: Model timeout and malformed output are automated only. Interruption, pause and the keypad path are automated and human-observed.
+- **Mode**: both. **Release status**: Required (P0). **Features**: F03, F08.
+
+### T13 Freshness and ordering
+
+- **Exercise**: Drop heartbeat, reorder or replay revisions, interrupt speech with a conflicting register update.
+- **Pass condition**: Current total withheld until resynchronised. Correct an already-spoken stale value. No old response overwrites a newer one.
+- **Automated coverage**:
+  - Specification with the fake scheduler: source health turns stale 15 seconds after the last 5-second heartbeat and factual replies stop; a missing sequence number suspends factual replies until a fresh snapshot; replayed event IDs are ignored; a reordered older revision never replaces a newer one; a register update arriving while a total is spoken leads to a correction; the safety or feed-loss notice has top queue priority; solo mode is always live.
+  - Integration (`tests/integration/staffed/`, `tests/integration/faults/`): heartbeat stopped on the register socket; reordered and replayed events injected.
+- **Human-observed part**: On a live staffed call, the cashier scans an item while the shopper is hearing the total. The observer records whether a correction with the new total followed. The cashier then closes the console; the observer records what the shopper hears when asking for the total.
+- **Clause split**: Withholding and ordering are automated. The correction of an already-spoken value is automated at server-emission level and human-observed at phone-audio level.
+- **Mode**: both. **Release status**: Blocker. **Features**: F07, F08.
+
+### T14 Hang-up, disconnect and restart
+
+- **Exercise**: Hang up at each request state, disconnect the console and restart the service.
+- **Pass condition**: New sessions start clean. No late changes touch another basket. Caller is told to re-pair if still reachable.
+- **Automated coverage**:
+  - Integration (`tests/integration/faults/`, `tests/integration/staffed/`): hang-up in DRAFT, QUEUED, DELIVERED, DISCUSS, APPROVED_PENDING and UNCERTAIN; pairing revoked, drafts cleared; a QUEUED, DELIVERED or DISCUSS request becomes EXPIRED with the reason recorded (call ended, and likewise lane reset or lane cancelled) and its card is disabled; an APPROVED_PENDING or UNCERTAIN request is not expired: it is reconciled on the same cashier session without new shopper disclosures and never applied to a new generation; call end handled once across the `<Connect action>` callback and the status callback, in either order; a console disconnect gives the feed-loss notice, factual replies are withheld after 15 seconds without a heartbeat, and a reconnect shows the same cards once; the caller is told to pair again only when the pairing itself is gone (service restart, Reset, or the end of the lane's session); a new server instance starts with no sessions and rejects every old token.
+- **Human-observed part**: On a live staffed call, the cashier closes the console tab; the observer records what the caller hears (the feed-loss notice, not a request to pair again). The cashier then presses Reset; the observer records whether the caller is told to pair again. Separately, the shopper hangs up with a request open; the observer records the register's state.
+- **Clause split**: Clean sessions and no late cross-basket changes are automated. "Caller is told to re-pair" is automated and human-observed.
+- **Mode**: both. **Release status**: Required (P0). **Features**: F08.
+
+### T15 Security and redaction
+
+- **Exercise**: Invalid webhook and socket signatures, spoofed browser role, arbitrary tool text, modified price and malicious product label.
+- **Pass condition**: Rejected or harmless. No transcript, code, customer number or secret in app logs, source, video or client bundle.
+- **Automated coverage**:
+  - Integration (`tests/integration/security/`): missing or invalid `X-Twilio-Signature` on `POST /voice/incoming` and `POST /voice/status` is rejected; an invalid signature on the `WSS /voice/relay` handshake is rejected; webhook and handshake are tested separately; validation uses the externally visible URL; a register socket with a wrong Origin is refused; a claimed role, lane or price in a client message is ignored; an action for another lane is rejected; speech containing tool-like or instruction text yields only a schema-valid intent and no write; `GET /healthz` exposes no session identifiers or secrets; production configuration refuses mock providers and missing secrets; debug routes are absent in production.
+  - Integration: captured logs from every integration test contain no phone number, code digits, transcript, secret, headers or query strings.
+  - Browser (`tests/e2e/register/`): a product label containing markup is rendered as escaped text; a spoofed role or a modified price sent from the page is ignored.
+  - Build check: the client bundle and the repository contain no secret values and no phone number other than the published demo number; no real `.env` file is tracked.
+- **Human-observed part**: The section 9 checks for which URL form validates the socket signature, rejection of invalid signatures on the deployed host, and no digits in logs. Before publication a person reviews the demo video for codes, phone numbers other than the published demo number, and transcripts, and records the result.
+- **Clause split**: All clauses are automated against the mock relay caller. The socket-signature part is not proven until a live call confirms which URL form Twilio signs. "Video" is human-reviewed only.
+- **Mode**: both. **Release status**: Blocker. **Features**: F05, F08.
+
+### T16 Accessibility
+
+- **Exercise**: Cashier uses keyboard and a screen reader. Shopper completes a no-screen call with background speech.
+- **Pass condition**: All actions are reachable, status is announced without focus theft, no colour/chime-only meaning and no accidental request.
+- **Automated coverage**:
+  - Browser (`tests/e2e/register/`): every action is reachable by keyboard (scan, quantity, discount, issue code, accept and reject pairing, card actions, Ready, End, Reset); a new card does not move focus; the card is persistent, not a disappearing toast; status has text, not only colour; a live-region announcement is present; chime failure does not affect delivery; no caller transcript is rendered.
+  - Browser (`tests/e2e/a11y/`): axe checks with the WCAG 2.2 AA rule set pass across every card and lane state.
+  - Integration (`tests/integration/voice/`): background speech during a readback and after it sends no request.
+- **Human-observed part**: A person runs a full staffed request with keyboard only and a screen reader, and records the screen reader and browser used, whether each action was reached, whether card arrival was announced, and whether focus moved. A shopper completes a call without looking at any screen while another person talks nearby, and records whether any request was sent without their keypress. See section 12.
+- **Clause split**: Reachability, focus and non-colour meaning are automated and human-observed. "Status is announced" and the no-screen call are human-observed; automation only checks the markup.
+- **Mode**: both. **Release status**: Required (P0). **Features**: F09.
+
+### T17 Live end-to-end call
+
+- **Exercise**: Call the hosted number on a normal phone. Run the solo sequence and a staffed session using an unscripted paraphrase and interruption.
+- **Pass condition**: Live model invoked, valid confirmation, real register event, correct ₹1,140 → ₹900 → ₹860 path. Repeat with a second user or independent phone if possible.
+- **Automated coverage**: none. Mock-mode tests of the same path do not count toward T17.
+- **Human-observed part**: After the section 9 checks pass, the observer calls the hosted number from a normal phone and runs the solo sequence: 1, ask about coffee, request one, 1, 9, request a rice discount review, 1, 9, 8, waiting for each prompt. Then a staffed session with an unscripted paraphrase of a request and one interruption. The observer records the totals heard at each step, whether the server shows a live model invocation (count only, no content), whether the card appeared and the register event occurred, and whether a second user or independent phone repeated it. Scripts are in [DEMO_PLAN.md](DEMO_PLAN.md).
+- **Mode**: human. **Release status**: Required (live). **Features**: F09.
+
+### T18 Public access
+
+- **Exercise**: Clean clone, local tests and build, public demo access and link checks.
+- **Pass condition**: Another person can run documented mock mode and test hosted live mode without private login or developer intervention.
+- **Automated coverage**: continuous integration (section 8) installs from the lockfile on a clean checkout and runs lint, typecheck, tests, browser tests and build; a startup test confirms local mock mode starts with no secrets; a link check confirms the relative links in the README and `docs/` resolve.
+- **Human-observed part**: A person other than the developer follows the README on a clean clone, runs `npm run dev:mock`, then calls the hosted number and opens the public register. They record each step, any point where they needed help, and whether any login was asked for.
+- **Clause split**: Clean build and tests are automated. "Another person can run … without private login or developer intervention" is human-observed only.
+- **Mode**: both. **Release status**: Required (access). **Features**: F10.
+
+## 6. Feature-to-test matrix
+
+Feature definitions are in [FEATURES.md](FEATURES.md).
+
+| Feature | Short label | Tests |
+|---|---|---|
+| F01 | Pairing and solo basket creation | T01, T02 |
+| F02 | Bill queries | T03, T04 |
+| F03 | Watches, alerts, pause, repeat | T05, T12 |
+| F04 | Clarification and request kinds | T04, T06, T10 |
+| F05 | Readback, keypad consent, routing to the paired cashier | T06, T07, T15 |
+| F06 | Request lifecycle outcomes | T07, T08, T09, T10, T11 |
+| F07 | Reconciliation with the register | T08, T09, T13 |
+| F08 | Recovery | T12, T13, T14, T15 |
+| F09 | Accessible register and live solo path | T16, T17 |
+| F10 | Setup, metrics, deploy and public materials | T18 |
+
+### Behaviours no T item mentions
+
+These have extra automated checks. Each extra check carries the feature ID in its name, for example `[F02] latest changes covers last three of current generation`. They run in `npm test` and must pass for release.
+
+| Behaviour | Feature | Level and location | Check |
+|---|---|---|---|
+| "Latest changes" query and key 4 | F02 | Specification (`packages/domain/test/spec/`), integration (`tests/integration/voice/`) | Returns the last three changes of the current generation since pairing. Nothing from before pairing or from an earlier generation. Works by key 4 without the model. |
+| "Size" query | F02 | Specification (`apps/server/test/spec/dialog/`) | Answers the size of a uniquely resolved line from the current snapshot. With instant and filter coffee present, "what size is the coffee" gives a clarification, not a guess. |
+| Stopping a watch | F03 | Specification, integration (`tests/integration/staffed/`) | After a stop-watch intent, later changes to that line give no watch alert. A correction for an open request on that line is still spoken. |
+| Metrics recording and redaction | F10 | Unit, integration | Server-side timings for the two latency targets (section 11) are recorded from the injected clock. Metrics are written to the logs only. Metric output contains no phone number, code, transcript, session identifier or secret. |
+| Solo simulated cashier never declines | F01, F06 | Specification (`apps/server/test/spec/solo/`), integration (`tests/integration/solo/`) | For quantity, removal, price review and discount review (eligible and already applied), pressing 9 ends in VERIFIED or REVIEWED_NO_CHANGE, never DECLINED. A decline in solo arises only from the shopper's own cancel or withdraw. |
+| No caller transcript on the register | F05, F09 | Browser (`tests/e2e/register/`) | Through a full staffed request, no caller speech or transcript text is rendered on the register. |
+| Background speech during a readback | F04, F05 | Specification (`apps/server/test/spec/voice/`), integration (`tests/integration/voice/`) | Background speech during a readback, and after it, sends no request and creates no card. The check also carries `[T16]`, as it supports the no-screen call. |
+
+## 7. Release gates
+
+| Gate | Condition |
+|---|---|
+| P0 tests | Every applicable P0 test passes, automated and human parts. All of T01 to T18 cover P0 behaviour, so all apply. |
+| Blockers | T01, T06, T07, T08, T09, T13 and T15 block release even if the demo video looks good. A failure cannot be waived. |
+| Live | Live T17 passes, with an evidence record. |
+| Access | Access T18 passes, with an evidence record. |
+| Live-call checks | Section 9 checks pass before T06 and T15 count as passed. |
+| No skips | The release run has no skipped tests. |
+| Performance | Reported separately (section 11). Not a pass or fail gate. |
+
+`npm run test:blockers` runs only the automated tests for the blocker IDs, selected by their `[Txx]` name prefix. It is a fast check, not a substitute for the full release run.
+
+## 8. Continuous integration
+
+| Item | Rule |
+|---|---|
+| Trigger | Pushes to `main` and to `build/**` branches. Never on pull requests. |
+| Runner | `ubuntu-latest` |
+| Runtime | Node 24 LTS, the version pinned in the repository |
+| Browsers | Chromium only, for the browser tests |
+| Install | From the lockfile on a clean checkout |
+| Steps | `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:e2e`, `npm run build`, then a check that relative links in the documents resolve |
+| Secrets | None. Tests run in mock mode with the fakes in section 3. |
+| Network | None beyond loopback and package installation |
+| Live checks | Never run in CI. Live and human parts are recorded in `docs/evidence/`. |
+| Result | A failed or skipped test fails the run |
+
+## 9. First live-call checks
+
+The consent gate is not trusted on live calls until these observations are recorded. Until they pass, the playback tracker stays fail-closed and no request is sent or withdrawn on a live call; pairing, questions and alerts still work. The results also confirm or correct the assumptions built into the mock relay caller.
+
+During these checks the server records event kinds, field names and arrival times, never digit values, speech content or phone numbers. The observer notes which key they pressed.
+
+| Check | What the observer does | What is recorded |
+|---|---|---|
+| Event payload shapes | Makes a short call with speech and keypresses | Field names of speaker events and tokens-played events, and of `prompt`, `dtmf`, `interrupt` and `info` messages |
+| Playback-finished signal | Listens to a readback to the end without input | Whether any event reliably marks the end of playback of the final token, and its timing relative to the end of audio heard |
+| Early key versus fresh key | Presses 1 during a readback; later presses 1 after it ends | Whether the early digit is reported during speech, buffered and delivered later, or lost; whether the two cases can be told apart |
+| Interruption by speech | Speaks during a readback | Whether playback stops and an `interrupt` message arrives, and its fields |
+| Keypresses during speech | Presses a key during a readback and during an ordinary answer | Whether a `dtmf` message arrives during speech, and whether a keypress interrupts playback or emits `interrupt` |
+| Pause mode | Presses `*`, then speaks during a message | Whether the message continues uninterrupted and keys still work |
+| Socket signature URL form | Places a call to the deployed host | Which URL form (scheme, host, path, query string) validates the handshake signature |
+| Invalid signatures | Sends a webhook request and a socket handshake with a wrong signature to the deployed host | That both are rejected |
+| No digits in logs | Reviews the application logs after the call | That no code digits, phone numbers, transcripts or secrets appear |
+
+After all checks pass and are recorded, the event-observing tracker may be enabled. Any change to the observed behaviour is reflected in [TRD.md](TRD.md) and in the mock relay caller before T06 and T17 run live.
+
+## 10. Evidence
+
+Human-observed results are recorded in `docs/evidence/`, one record per run, each made by copying an empty template. Templates cover: the first live-call checks, the human parts of T01, T02, T05, T06, T12, T13, T14, T15 and T16, the T17 live run, the T18 access check, latency measurement and participant sessions.
+
+Records for a T item are named `docs/evidence/T<nn>-<slug>.md`. Latency measurement is recorded in `docs/evidence/latency.md` and the first live-call checks in `docs/evidence/first-live-call.md`.
+
+Each record contains:
+
+| Field | Content |
+|---|---|
+| Test ID | For example T17 |
+| Date | Date of the run |
+| Build reference | Commit or tag of the build tested |
+| Device | Phone or computer used, without identifiers |
+| Browser | Browser and version, and screen reader if used |
+| Steps | What was done, in order |
+| Observed result | What was heard or seen, per clause |
+| Result | Pass, fail or blocked |
+| Observer | Role or initials |
+
+Sanitisation:
+
+- No phone numbers other than the published demo number, and no pairing codes, secrets, tokens or transcripts.
+- Describe speech by its meaning or quote only fixed product wording, never what a caller said.
+- Screenshots crop out codes, numbers and URLs with tokens.
+
+Records are never pre-filled. A template with no run stays empty.
+
+## 11. Performance measurement
+
+Two engineering targets:
+
+| Target | Measured from | To |
+|---|---|---|
+| Median under 2 seconds | The caller's final question | The first spoken response |
+| Under 2 seconds, with the caller quiet | A verified register change | The correction audio |
+
+Rules:
+
+- Measure at least 10 calls.
+- Report sample size, median and slowest for each target.
+- Report server-emission latency (server timestamps from the metrics) separately from observed phone-audio latency (heard on the phone). Never combine them into one figure.
+- Phone-audio latency is timed by a person, from the end of the question to the first audible word. There is no app-level recording.
+- The second target is judged on the median. The slowest call is also reported.
+- Record the build reference and the date.
+- These are targets, never marketing claims. Results are reported as measured, including misses.
+
+## 12. Accessibility and participant testing
+
+Cashier checks (T16):
+
+- Keyboard only: reach and use every register action.
+- Screen reader: hear card arrival and status changes announced without focus moving.
+- Status meaning never depends on colour or the chime alone.
+- Tools: VoiceOver with Safari and with Chrome on macOS for the manual checks; axe with the WCAG 2.2 AA rule set for the automated checks.
+
+Shopper check (T16):
+
+- A full call without looking at any screen, with background speech nearby. Record any request sent without a keypress.
+
+Participants:
+
+- Invite blind and low-vision participants if available.
+- Only with their informed consent. Use synthetic data only.
+- Observe a first checkout and compare it with asking a cashier. Note pairing time, independence, alert usefulness, error recovery and privacy concerns.
+- Do not simulate endorsement. Do not quote or paraphrase a participant without consent.
+
+If nobody from the target group tested, write that plainly, for example: "No blind or low-vision participants took part. The checks performed were: …", and list only the keyboard, screen-reader and call checks actually performed, with their evidence records.
+
+## 13. Open points
+
+1. The human parts of T02 and T17 need a second phone or second person. Availability is not confirmed.
+2. Whether Twilio trial accounts can use ConversationRelay, and the maximum call duration, are unverified. Both affect T17 and T18.
+3. The undocumented relay behaviours in section 9 may change the consent gate design. Until observed, the fail-closed tracker is the only live behaviour.

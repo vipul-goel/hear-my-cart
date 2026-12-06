@@ -1,0 +1,924 @@
+# Hear My Cart feature specification
+
+> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Nothing here claims an implemented feature or a completed test.
+
+This document states what Hear My Cart does for the people who use it. Related documents:
+
+- [TRD.md](TRD.md): architecture, data model, interfaces, security controls, configuration and deployment.
+- [TEST_PLAN.md](TEST_PLAN.md): the definitions of tests T01 to T18 and how each is verified.
+- [EDGE_CASES.md](EDGE_CASES.md): the edge-case catalogue.
+- [DEMO_PLAN.md](DEMO_PLAN.md): demo scripts and fallbacks.
+
+## 1. Outcome and scope
+
+### Who it is for
+
+- A blind or low-vision shopper at a staffed grocery checkout, using an ordinary phone.
+- The cashier at that checkout, using the register.
+- A hackathon judge calling alone with only a phone.
+
+### Outcome
+
+The shopper uses an ordinary phone to:
+
+- find out what the register shows;
+- request a correction;
+- hear whether the bill actually changed.
+
+The cashier keeps scanning and approves the exact change from the register. The shopper needs no app, visual code, account or browser.
+
+### Core test
+
+1. Hear that two packets of coffee are on the bill.
+2. Request one.
+3. Receive an acknowledgement while the quantity is still two.
+4. Hear that it became one after the cashier acts.
+5. Ask about the rice discount.
+6. Hear the final register total.
+7. Complete the same sequence as a judge calling alone (solo mode).
+
+### P0 release scope
+
+| Area | In scope |
+|---|---|
+| Store and data | One fictional store, English, INR, whole-unit packaged goods, tax-inclusive fixed prices, item discounts |
+| Sessions | One active call per basket, one open request at a time, multiple isolated baskets |
+| Delivered parts | A real Twilio phone number, a live language model, a React register simulator, solo mode, local mock adapters |
+
+Every feature in this document is P0 unless it is listed in [section 9](#9-optional-features-p1).
+
+### Real and simulated
+
+| Part | Real or simulated |
+|---|---|
+| Phone call | Real. An ordinary call to a Twilio number, connected through ConversationRelay. |
+| Speech recognition and speech synthesis | Real, through the speech providers configured for the call. |
+| Language model | Real on hosted calls. A fake intent provider is used only in local mock mode and tests. |
+| Store, products, prices and discounts | Simulated. One fictional store with synthetic data from [../fixtures/basket.json](../fixtures/basket.json). |
+| Register | Simulated. A web register simulator, not a point-of-sale system. |
+| Cashier | A real person in staffed mode. A backend simulated cashier in solo mode. |
+| Checkout | Simulated. The call ends before payment. Nothing is paid. |
+
+The price rules apply to this demo only. They are not a general model of real retail pricing.
+
+## 2. Actors and authority
+
+| Actor | Can do | Cannot do |
+|---|---|---|
+| Shopper | Query their own bill; set alerts; prepare requests and confirm them by keypad; withdraw a request that is not yet approved | Change the register; approve prices; pay; access another basket |
+| Cashier | Edit the synthetic bill; review, decline or apply an exact change; mark the basket ready; end the session | Mark a change verified without a matching register update |
+| AI (the language model) | Interpret spoken requests, context and preferences; propose a structured intent | State facts on its own; write to the bill; confirm a request; choose a session; send any action to a cashier |
+| Application | Validate; authorise; query the current register; route confirmed cards; compare the resulting state; speak templated facts | Infer a shelf price, product eligibility, a shopper's purchases or a separate payment-terminal amount |
+| Simulated cashier | Exercise the same cashier rules in an isolated solo demo | Operate in staffed mode; access another caller's data |
+
+Consequences of this table:
+
+- Every fact the caller hears is a fixed template filled from the current register state. Model text is never streamed to the caller.
+- Exact keys, totals, request status, alert events and all confirmations work without the language model.
+- Only the cashier, or the simulated cashier in solo mode, can approve, decline, apply or close a request. Voice input cannot.
+- Authority comes from the authenticated channel. A role, lane or price claimed by a browser is never trusted.
+- The simulated cashier uses the same approval and commit path as a human cashier. It cannot bypass authorisation.
+
+## 3. Journeys
+
+### 3.1 Staffed checkout with a real call
+
+1. The cashier opens the demo register. It allocates one private lane for that browser.
+2. The cashier creates a synthetic basket and chooses Start empty or Load sample.
+3. The cashier offers to read the published demo phone number and a one-time pairing code aloud. The code is shown only on this cashier's register. The shopper can save the number for future use.
+4. The shopper calls. The welcome identifies the AI and the store simulation, asks the caller to avoid personal or payment details, and offers 1 for a solo demo or 2 for a staffed checkout. No items are disclosed before pairing.
+5. The shopper presses 2 and enters the six-digit code on the keypad.
+6. The call reads the store and lane back. The shopper presses 1 to connect or 2 to reject.
+7. The register shows a pending caller. The cashier accepts it on the matching lane. The link goes live only after both confirmations. Refusal, timeout or failed pairing reveals nothing.
+8. The call says “Connected. Ask about your bill or press 0 for help.” It stays quiet during routine scans. It offers opt-in repeat and discount alerts and watches. On opt-in it briefly mentions any matching quantities already present.
+9. The shopper asks “How many coffees?” and hears the quantity on the register.
+10. The shopper says “Ask them to make it one.” The call reads back the exact item, unit and change.
+11. The shopper presses 1 after the readback has finished. Only this keypad confirmation sends the request.
+12. The cashier sees a persistent card without losing keyboard focus. The caller hears “Sending your request.” and then, once the register confirms it rendered the card, “Your request is on the cashier’s screen.”
+13. The cashier chooses Change to 1, Check with shopper or Decline.
+14. Only a matching register update produces “Your bill now shows one.” The correction is announced even if alerts are otherwise off.
+15. The cashier marks the basket Ready. The call reads the review total and allows a repeat.
+16. If the cashier edits a ready basket, it returns to scanning, the previous review total is withdrawn, and the update is announced.
+17. The cashier presses End. The call speaks closing words and then ends, before payment. The call never says paid or payment verified.
+
+### 3.2 Solo judge, phone only
+
+There is no sign-in, pairing, second player or website.
+
+1. The judge calls and presses 1 at the welcome.
+2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
+3. The judge asks about coffee and hears that two packets are on the register.
+4. The judge asks for one. The call reads the request back. The judge presses 1 after the readback finishes.
+5. The call says “The simulated cashier received your request. Press 9 to have them review it.”
+6. The judge presses 9. The simulated cashier approves through the normal approval and commit path. The call reports the verified result with the new total, ₹900.
+7. The call says “Ask about another item, or press 8 for a review total.”
+8. The judge requests a rice discount review, presses 1 after the readback, hears the receipt line and presses 9. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
+9. The judge presses 8. The synthetic checkout is marked ready, the review total is read and a repeat is offered.
+10. The call ends after about 10 seconds of quiet.
+
+The expected key path is: 1, ask about coffee, request one, 1, 9, request a rice discount review, 1, 9, 8. Wait for each prompt before pressing. A 1 pressed before a readback has finished is discarded.
+
+Unscripted questions, clarification, declines and corrections are supported. Solo rules are in [F06](#f06-request-outcomes).
+
+### 3.3 Local development
+
+1. A developer starts local mock mode. It needs no secrets.
+2. The developer opens the register in a browser and creates a lane.
+3. A development-only typed caller and keypad simulator stands in for the phone. It drives the same orchestrator, register projections and cashier screen as a real call.
+4. Tests use a fake intent provider and a deterministic fake clock.
+5. Production never exposes debug endpoints, never presents a mocked call as a real one, and refuses to start with mock providers or missing secrets.
+
+Commands and configuration are in [TRD.md](TRD.md).
+
+## 4. Demo data
+
+### Catalog
+
+The data comes from [../fixtures/basket.json](../fixtures/basket.json). Item names carry sizes and units. Every catalog item has a variant; the demo uses the single variant `std`.
+
+| SKU | Product | Unit price | Paise | Starting quantity in the sample basket |
+|---|---|---:|---:|---:|
+| COF-I | Instant coffee, 200 g packet | ₹240 | 24000 | 2 |
+| RIC | Rice, 5 kg bag | ₹400 | 40000 | 1 |
+| BRD | Bread, 400 g loaf | ₹100 | 10000 | 1 |
+| TEA | Tea, 250 g box | ₹160 | 16000 | 1 |
+| COF-F | Filter coffee, 200 g packet | ₹260 | 26000 | 0 (catalog only; used to create an ambiguity) |
+
+### Starting basket
+
+- Load sample creates four lines: instant coffee ×2, rice ×1, bread ×1, tea ×1. The total is 114000 paise (₹1,140).
+- Start empty creates a basket with no lines and a running total of zero.
+- A fresh basket is revision 0 of the current generation. Load sample is offered only then.
+- Each solo call starts its own fresh sample basket.
+- To demonstrate a new repeat while scanning: start empty, scan an item once, enable alerts, then scan it again.
+- The fixture declares its currency (INR) and whether its data is complete. Unsupported currency or incomplete data is spoken as unavailable, never as zero.
+
+### Arithmetic rules
+
+- Amounts are stored as integer paise.
+- Line amount = quantity × unit price, less any applied line discount. A line's net amount is never negative.
+- Register total = sum of extended line prices less applied line discounts. There is no additional tax or fee. Prices are tax-inclusive and fixed for this demo.
+- Scans of the same SKU and variant add to one active line.
+- Removal sets the quantity to zero. The removed line is kept as a tombstone in the active session for reconciliation.
+- A line re-added after full removal gets a fresh identity.
+- Rice offer: a fixed ₹40 (4000 paise) discount on the rice line, whatever its quantity. It applies at most once per line identity and only while the quantity is positive. Removing the line removes the discount. A re-added rice line starts without it and may receive it once.
+- The register rejects negative amounts, non-integers, unknown SKUs and quantities outside 0 to 99.
+- Spoken replies never contain a hardcoded total. They read the current snapshot. A register record can itself be wrong, and the call reports what the register shows.
+
+### Checkpoint totals
+
+Coffee corrected first:
+
+| Checkpoint | Instant coffee quantity | Rice discount (paise) | Total (paise) |
+|---|---:|---:|---:|
+| Initial | 2 | 0 | 114000 |
+| One coffee removed | 1 | 0 | 90000 |
+| Rice offer applied | 1 | 4000 | 86000 |
+
+Rice corrected first:
+
+| Checkpoint | Instant coffee quantity | Rice discount (paise) | Total (paise) |
+|---|---:|---:|---:|
+| Initial | 2 | 0 | 114000 |
+| Rice offer applied | 2 | 4000 | 110000 |
+| One coffee removed | 1 | 4000 | 86000 |
+
+## 5. Features
+
+Each feature lists the requirement, its behaviour, acceptance criteria and the tests that verify it. Test definitions are in [TEST_PLAN.md](TEST_PLAN.md).
+
+### F01 Pairing and isolated baskets
+
+**Requirement.** A call pairs with exactly one isolated basket, or creates a fresh solo demo basket.
+
+**Behaviour**
+
+- The welcome offers 1 for solo, 2 for staffed, and 0 to repeat the choices. Any other key gets the fixed prompt for a key with no action.
+- With no choice, the welcome menu is repeated after 8 seconds of silence. After two unanswered repeats the call says goodbye and ends.
+- Before a mode is chosen, and in staffed mode before pairing completes, no item is disclosed and caller speech is never sent to the language model. The caller hears a fixed prompt.
+- Staffed pairing takes a six-digit code, then reads store and lane back for the shopper to confirm. A partial code entry is cleared after 10 seconds without a digit and the prompt is repeated; this does not count as an attempt.
+- The connect-or-reject choice is an ordinary menu key. Digits typed as part of the six-digit code are never read as this choice.
+- The cashier must then accept the pending caller on the matching lane, within 30 seconds (configurable). Otherwise the code is void and the caller hears that pairing did not complete. The link is live only after both confirmations.
+- Code rules, attempt limits, rate limits and code reissue are in [section 8](#8-privacy-and-safety).
+- Each basket has one active call at most. Many baskets can run at once, each isolated from the others.
+- Relay tokens, pairing reservations, cards and action versions belong to one basket generation. After Reset none of them works.
+- Solo mode creates a fresh sample basket for each call. The simulated cashier exists only in solo mode and only for that basket.
+- Keys 8 and 9 are ignored silently in staffed mode. No prompt is spoken for them.
+
+**Acceptance criteria**
+
+1. Before pairing completes, no item name, quantity, price or total is spoken on a staffed call.
+2. Speech spoken at the welcome or during pairing produces the fixed prompt and no request to the language model.
+3. The code is checked only when the sixth digit is entered; a `*` before then clears the digits entered so far.
+4. A wrong, expired, consumed or void code links no basket and the call reveals no product details.
+5. After three failed attempts the call says pairing is unavailable on this call and returns to the welcome menu.
+6. After a correct code the call reads back store and lane; pressing 2 at that point links nothing and reveals nothing.
+7. After the shopper presses 1, no product audio plays until the cashier accepts the pending caller.
+8. A cashier rejection, or a pairing that is never accepted, leaves the caller with no product information.
+9. With two lanes and two staffed calls in progress, neither call hears or changes the other lane's basket.
+10. A pairing reservation held by one call cannot be used by a second call.
+11. After Reset on a paired lane, the previous call cannot reconnect to the new generation and its old cards and actions are refused.
+12. Two solo calls placed at the same time each start at ₹1,140 and changes on one do not affect the other.
+13. Pressing 9 or 8 on a staffed call creates no simulated cashier and no command.
+14. A key other than 0, 1 or 2 at the welcome gets the fixed prompt for a key with no action and selects no mode.
+15. With no choice at the welcome, the menu is repeated after 8 seconds; after two unanswered repeats the call says goodbye and ends.
+16. A partial code left for 10 seconds without a digit is cleared, the prompt is repeated, and no attempt is counted.
+17. Digits typed as part of the six-digit code are never read as the connect-or-reject choice.
+18. If the cashier does not accept the pending caller within 30 seconds, the code is void, the caller hears that pairing did not complete, and the register offers “Issue new code”.
+19. While the lane is linked to a call, no new code can be issued.
+
+**Verified by:** T01, T02.
+
+### F02 Bill queries
+
+**Requirement.** The shopper can ask for quantity, size, unit price, line price, running total, repeated quantities, discounts and latest changes.
+
+**Behaviour**
+
+- Every answer reads the current register snapshot. Speaking rules are in [section 6.1](#61-speaking-rules).
+- Unit price and line price are separate answers.
+- A repeated quantity is stated as a fact, for example “Two packets are on the register”, never as a diagnosis of a duplicate scan.
+- A discount question without an item lists all discounts. Every other item question needs a unique item reference; otherwise the call asks which item (see [F04](#f04-clarification-and-request-types)).
+- A question about the bill considers only items on the bill. A question about “coffee” when only instant coffee is on the bill is answered for instant coffee. Catalog items that are not on the bill are not offered as candidates.
+- “No item discount is listed” is said only when discount data are fresh and complete. Unknown data and zero are different.
+- Latest changes cover the last three changes of the current generation since pairing.
+- A difference between two totals is never described as an item saving when more than one change happened in between.
+- When register data are stale or incomplete, factual answers are withheld (see [F07](#f07-register-truth-and-reconciliation)).
+- Keys 3 (total), 4 (last changes) and 5 (discounts) answer without the language model.
+- A question never creates a request.
+- Arithmetic follows [section 4](#arithmetic-rules).
+
+**Acceptance criteria**
+
+1. On the sample basket, the unit price of instant coffee is spoken as ₹240 and its line price as ₹480, in words, as two distinct answers.
+2. Pressing 3 on the sample basket speaks the total ₹1,140 in words; after coffee is set to one it speaks ₹900 in words.
+3. On an empty basket the total is spoken as zero.
+4. When the fixture declares incomplete data or a currency other than INR, the total is spoken as unavailable, not as zero.
+5. A total of one lakh rupees or more is spoken using Indian numbering.
+6. “Why two?” about coffee produces an answer stating the register quantity and creates no draft.
+7. A discount question without an item lists every applied discount.
+8. “No item discount is listed” is never spoken while discount data are stale or incomplete.
+9. Pressing 4 speaks at most three changes, none from before pairing or from an earlier generation.
+10. All fixture checkpoints in [section 4](#checkpoint-totals) produce exact integer totals in both orders.
+11. Applying the rice offer twice to the same line leaves exactly one 4000-paise discount.
+12. A rice line removed and re-added has a new identity, no discount, and can receive the offer once.
+13. A negative amount, a non-integer, an unknown SKU, or a quantity above 99 is rejected and leaves the basket unchanged.
+14. On the sample basket, a question about “coffee” is answered for instant coffee with no clarifying question, and filter coffee is not offered.
+
+**Verified by:** T03, T04.
+
+### F03 Watches, alerts, pause and repeat
+
+**Requirement.** The shopper can follow one item, turn repeat and discount alerts on or off, stop a watch, pause speech interpretation and repeat an answer.
+
+**Behaviour**
+
+- The call stays quiet during routine scans unless the shopper has opted in.
+- Repeat alerts and discount alerts are opt-in and can be turned off.
+- On opt-in, the call briefly mentions matching quantities already present.
+- The shopper can follow (watch) one item at a time and stop the watch. Following a second item replaces the first.
+- If the watched line is removed, that is announced once and the watch ends. A re-added line is not watched.
+- Alerts are neutral and are spoken only for genuine changes the shopper opted into. Duplicate events produce no alert.
+- Alerts are switched on and off by speech only, so they cannot be changed while speech is paused.
+- Fast updates are coalesced: updates within 750 milliseconds (configurable) produce one announcement. One logical change produces one announcement, even when a watch and a request both match it.
+- A request outcome is announced even when alerts are off.
+- Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
+- In pause mode optional alerts are not spoken; request outcomes still are.
+- `*` pauses or resumes speech interpretation. Pause rules are in [section 6.7](#67-pause-mode).
+- 7 repeats the last answer with amounts refreshed from the latest state.
+- Help (0) and repeat (7) work without the language model.
+
+**Acceptance criteria**
+
+1. With alerts off, scanning an item produces no speech.
+2. With repeat alerts on and a basket started empty, scanning bread a second time produces exactly one alert.
+3. Redelivering the same register event produces no second alert.
+4. Turning on repeat alerts on the sample basket produces a brief mention that two packets of instant coffee are present.
+5. While coffee is watched, scanning other goods produces no alert and a change to coffee produces one.
+6. When a watched item is also the target of a verified request, exactly one announcement is spoken.
+7. After the watch is stopped, a change to that item produces no alert.
+8. With alerts off, a verified request outcome is still announced.
+9. An optional alert is not spoken while the caller is speaking.
+10. Pressing 7 after the total has changed speaks the new total, not the earlier one.
+11. With the language model unavailable, pressing 0 gives help and pressing 7 repeats.
+12. After `*`, spoken input is not acted on and keypad keys still work; pressing `*` again restores speech.
+13. Following a second item replaces the watch on the first; a change to the first item then produces no alert.
+14. Removing the watched line produces one announcement and ends the watch; re-adding that item produces no watch alert.
+15. While paused, a matching scan produces no optional alert, and a request outcome is still announced.
+16. An optional alert is not spoken until 1.5 seconds after the caller stops speaking.
+
+**Verified by:** T05, T12.
+
+### F04 Clarification and request types
+
+**Requirement.** The call clarifies ambiguous or missing targets and offers four request types: absolute quantity, removal, price review and discount review.
+
+**Behaviour**
+
+- The language model proposes one structured intent. The application checks the intent kind, required fields, quantity range, candidate membership and current line state before anything is spoken or drafted.
+- Only items in the current basket or catalog can be candidates. An invented item or ID is never accepted.
+- An ambiguous or missing target produces a clarifying question, never an action.
+- A follow-up such as “the instant one” can resolve an outstanding clarification. A new item reference or an ambiguous pronoun cancels the previous assumption.
+- A request for an item that is not on the bill (for example filter coffee when none was scanned) is not drafted. The caller is told the item is not on the bill.
+- A relative change (“one fewer”) has its own intent kind, `relativeQuantityDraft`, carrying the item reference and a non-zero whole-number change (for example -1 for “one fewer”). The language model reports only what the caller said. The application computes the absolute target from the current quantity and checks that it is between 0 and 99. When no count was said, the model returns a clarification and the call asks “How many should remain?”. The readback always states the absolute target.
+- One task is handled at a time. If one utterance contains two tasks, the caller is asked to do one thing at a time and nothing is drafted.
+- After two consecutive clarifications on the same task, the call offers the keypad menu.
+- If the language model times out (starting value 3 seconds), returns invalid output or stays ambiguous, the call gives a short recovery prompt with keypad options.
+- Request types:
+
+| Type | Proposal | Readback states |
+|---|---|---|
+| Quantity | An absolute quantity from 0 to 99 | Exact item and variant, current quantity, proposed quantity |
+| Removal | Quantity 0 | Exact item and variant, current quantity, removal |
+| Price review | Cashier reviews the price against the demo catalog | Exact item and review type |
+| Discount review | Cashier reviews whether an item discount applies | Exact item and review type |
+
+- A request to set a quantity it already has (for example two to two) is a no-op: no draft and no card.
+- The P0 price review has no custom price editor. It ends with “Reviewed, no change”, a decline, or a discussion.
+- The keypad path (`#`) is described in [section 6.4](#64-guided-request-keypad).
+
+**Acceptance criteria**
+
+1. With instant and filter coffee both in the basket, “remove coffee” produces a clarifying question and no draft.
+2. “Remove it” with no item in context produces a clarifying question and no draft.
+3. After that clarification, “the instant one” produces a readback for instant coffee.
+4. “Ask them to make it one” with coffee at two produces a readback stating current quantity two and proposed quantity one.
+5. A relative request without an explicit count produces “How many should remain?” and no draft.
+6. A request for coffee's current quantity produces a no-change message and no card.
+7. A request for a quantity above 99 produces no draft.
+8. A product that is not in the catalog is never offered as a candidate.
+9. A second clarification on the same task is followed by an offer of the keypad menu.
+10. A model timeout or malformed model output produces a recovery prompt with keypad options and no draft.
+11. A question with no request in it produces an answer and no draft.
+12. Each of the four request types can be prepared by voice and by keypad, and each produces a readback.
+13. With coffee at two, “one fewer” produces a readback stating current quantity two and proposed quantity one.
+14. A relative change whose target would fall outside 0 to 99 produces no draft.
+15. On the sample basket, a request to remove filter coffee produces a message that the item is not on the bill and no draft.
+16. An utterance containing two tasks produces a request to do one thing at a time and no draft.
+
+**Verified by:** T04, T06, T10.
+
+### F05 Readback, consent and routing
+
+**Requirement.** Every request needs a readback and a fresh keypad consent, and its card goes only to the paired cashier.
+
+**Behaviour**
+
+- The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with the instruction to press 1 after the prompt.
+- The consent keypress is a fresh press of 1 after the readback has finished playing plus a guard window (default 300 ms). Rules are in [section 6.5](#65-confirmation-discipline).
+- After a finished readback: 1 sends, 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
+- Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
+- A consent is single-use and bound to this call, this draft and the target version.
+- There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
+- A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
+- On consent the request becomes QUEUED and the caller hears “Sending your request.”
+- The card goes only to the register of the paired lane and generation. Card delivery uses the authenticated register channel; a browser cannot claim another role, lane or price.
+- Only one request can be open per basket. While a request is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
+- No voice input can approve, decline, apply or close a request.
+
+**Acceptance criteria**
+
+1. Saying “yes” after a finished readback sends nothing.
+2. A press of 1 before the readback finishes sends nothing, and does not count later.
+3. A press of 1 inside the guard window after the readback finishes sends nothing.
+4. Digits pressed during the readback and delivered after it ends send nothing.
+5. Interrupting the readback cancels it; a later 1 sends nothing until the readback has been replayed in full.
+6. A fresh 1 after a finished readback creates exactly one card.
+7. A second 1 after a valid consent creates no second card.
+8. Pressing 2 after the readback cancels the draft and a later 1 sends nothing.
+9. Pressing 7 after the readback replays it, and consent is accepted only after the replay finishes.
+10. Any digit other than 1, 2 or 7 after a finished readback sends nothing.
+11. A draft left for 45 seconds without consent expires, and a later 1 sends nothing.
+12. On a live call where playback completion cannot be confirmed, no card is sent and the caller is prompted again.
+13. A card appears on the paired lane's register only; no other register receives it.
+14. A browser message claiming a different role, lane or price is rejected and changes nothing.
+15. A webhook or relay connection with an invalid Twilio signature is rejected.
+16. While a request is open, no second request for the same basket can be queued.
+17. While a request is open, a new change request produces the message that a request is already open, with 6 for its status, and no draft; a question is still answered.
+18. Speech that interrupts a readback and is not a new request leaves the draft in place and the readback is replayed.
+19. Speech that interrupts a readback with a new request replaces the draft, and the new request is read back.
+20. After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu.
+21. While a confirmation is pending, a digit other than 1, 2 or 7 (for example 3 for the total) does nothing and triggers no hotkey.
+
+**Verified by:** T06, T07, T15.
+
+### F06 Request outcomes
+
+**Requirement.** A request reports delivery receipt, discussion, decline, withdrawal, approval, verified outcome and unresolved status, each as a distinct, truthful message.
+
+**Behaviour**
+
+- The request states, entry conditions, messages and timers are in [section 7](#7-cashier-screen-and-request-lifecycle).
+- DELIVERED requires the register to acknowledge that it rendered that specific card on the active lane. A receipt proves rendering, never human attention.
+- If no receipt arrives within 5 seconds, the caller is told the screen acknowledgement is outstanding. On register reconnect the same card ID is sent again.
+- Check with shopper keeps the request open.
+- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it.
+- Approval sends one conditional register command. VERIFIED needs a committed, fresh snapshot that meets the request.
+- A review closed with no change is reported as reviewed, and the statement is checked against the bill.
+- Declined, withdrawn, reviewed and verified outcomes are spoken differently.
+- Ready is blocked while any submitted request is unresolved. The reason is announced to the shopper once for a given open request; further blocked attempts for the same request are not announced again.
+- A request can still be sent while the basket is READY. The basket stays READY, and End is blocked while that request is open, just as Ready is. The shopper's request never changes the basket state by itself.
+- Editing a ready basket, including applying a requested change, returns it to scanning, withdraws the previous review total and announces the update.
+- A request that ends without a cashier decision becomes EXPIRED with the reason recorded (see [section 7.6](#76-state-rules)).
+- Nothing ever says paid or payment verified.
+
+**Solo mode**
+
+- After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request. Press 9 to have them review it.”
+- Only after a confirmed submission does 9 trigger the simulated cashier. With nothing waiting, 9 says that nothing is waiting for the simulated cashier.
+- It approves valid quantity and removal requests.
+- In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends “Reviewed, no change.”
+- It never declines. In solo mode a decline is the shopper's own cancel or withdrawal.
+- After a resolved request the call says “Ask about another item, or press 8 for a review total.”
+- Key 8 marks the synthetic checkout ready only when no request is open.
+- After the review total and a repeat offer, the call ends after about 10 seconds of quiet. Any speech or keypress during that quiet cancels the countdown and returns to the conversation.
+
+**Acceptance criteria**
+
+1. Until the register acknowledges rendering the card, the caller never hears “Your request is on the cashier’s screen.”
+2. With the receipt delayed beyond 5 seconds, the caller is told the screen acknowledgement is outstanding.
+3. After the register reconnects, the card is shown once with the same ID, and a second render acknowledgement produces no second announcement.
+4. Check with shopper produces “The cashier would like to check the item with you.” and the request stays open.
+5. Decline produces a message that says the cashier declined, with a quantity only if the data are fresh.
+6. Pressing 6 on an unapproved request gives its status and an offer to withdraw; a fresh 1 after the offer withdraws it; 2 keeps it.
+7. Once a request is approved, no withdraw offer is made.
+8. With the register commit delayed beyond 2 seconds after approval, the caller hears “Approved. I’m waiting for the register.”
+9. “Your bill now shows one packet.” is spoken only after a fresh committed snapshot shows one packet, and the total spoken with it comes from that snapshot.
+10. A rejected register write produces a failure explanation and no claim of success.
+11. Removing bread removes the bread line once and lowers the total by 10000 paise.
+12. A price review closed as Reviewed, no change leaves the bill unchanged and is reported as reviewed, not as verified.
+13. An approved rice discount review lowers the total by exactly 4000 paise once.
+14. A discount review for an item with no fixture offer can be closed with no change, and no discount is claimed.
+15. Ready pressed while a request is open is refused, and the shopper hears the reason once.
+16. A request not approved within 120 seconds of QUEUED expires and its card controls are disabled.
+17. An edit after Ready returns the basket to scanning, and the caller hears that the earlier review total no longer stands and hears the update.
+18. No message in any state contains “paid” or “payment verified”.
+19. In solo mode, 9 pressed before a confirmed submission starts no review and the call says that nothing is waiting for the simulated cashier; 9 after it starts the review.
+20. In solo mode, 8 pressed while a request is open does not mark the checkout ready.
+21. In solo mode, no request ends as DECLINED by the simulated cashier.
+22. Ready pressed a second time for the same open request is refused and produces no second announcement.
+23. A request sent while the basket is READY leaves the basket READY, and End is refused while that request is open.
+24. If the cashier applies that request, the basket returns to scanning, the review total is withdrawn and the update is announced.
+25. In solo mode, speech or a keypress during the closing quiet cancels the countdown and the call continues.
+
+**Verified by:** T07, T08, T09, T10, T11.
+
+### F07 Register truth and reconciliation
+
+**Requirement.** Every outcome is compared with the authoritative register state, and manual edits and stale versions are handled safely.
+
+**Behaviour**
+
+- The race and reconciliation rules are in [section 7.7](#77-races-and-reconciliation).
+- In staffed mode the cashier's register is the source of truth. It sends a heartbeat every 5 seconds. Source health turns stale after 15 seconds without one. Solo mode is always live.
+- Freshness depends on the heartbeat, not on time since the last scan. A quiet lane may still be live.
+- While the source is stale, or after a gap in register event sequence numbers, factual replies are withheld until a fresh snapshot arrives.
+- A value already spoken that turns out stale is corrected.
+- An older response never overwrites a newer one.
+- Register writes are asynchronous: approval and commit are separate steps. Fault injection (delay, rejection, lost confirmation) exists only in tests and development.
+- A possibly applied edit is never retried blindly. UNCERTAIN ends only with a verified result or a definitive failure.
+- A manual fix to the target before approval closes the request as VERIFIED with a manual origin. While the request is APPROVED_PENDING, if the approved command is rejected because the line changed and the bound line already meets the request, the request closes as VERIFIED with a manual origin; if the line changed to anything else, the request becomes STALE. For a removal request, the cashier removing the line by hand counts as that fix.
+
+**Acceptance criteria**
+
+1. If the cashier manually sets coffee to one before approving, the request closes as verified (manual), the caller hears “Your bill already shows one.”, and coffee stays at one.
+2. After that manual fix, Change to 1 can no longer be applied.
+3. If the cashier changes coffee to three before approving, the request becomes STALE, Change to 1 is refused, and the caller is offered a new readback.
+4. Scanning tea while a coffee request is open does not invalidate the request.
+5. A request bound to a line that was removed and re-added is not applied to the new line.
+6. A double click or repeated delivery of Change to 1 results in coffee at one, not zero.
+7. When approval and withdrawal race, exactly one succeeds.
+8. A late render acknowledgement after a terminal state does not change the state.
+9. With a lost commit confirmation, the request becomes UNCERTAIN after 10 seconds, the caller hears “I can’t confirm the change yet. Please check with the cashier.”, and no second command is sent.
+10. With no heartbeat for 15 seconds, a total question is answered as unavailable until a fresh snapshot arrives.
+11. After a missing event sequence number, no factual reply is given until a fresh snapshot arrives.
+12. A replayed or reordered register event does not change any spoken value.
+13. A lane with no scans but a healthy heartbeat is reported as live.
+14. A manually applied discount is reported with the exact amount observed on the register.
+15. If the cashier removes bread by hand before approving a request to remove it, the request closes as verified (manual); bread re-added afterwards is not covered by that request.
+16. If the cashier sets coffee to one by hand while the request is APPROVED_PENDING, the conditional command is rejected and changes nothing and the request closes as verified (manual); if the cashier sets it to three instead, the request becomes STALE.
+
+**Verified by:** T08, T09, T13.
+
+### F08 Recovery
+
+**Requirement.** The call recovers from noise, interruptions, service failure, hang-up and reset without stale actions or made-up amounts.
+
+**Behaviour**
+
+- Background speech and ambient cashier speech never count as consent.
+- An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
+- Earlier model turns are discarded on interruption, pause, new input or reset.
+- On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt and keypad options. The whole correction can be finished by keypad.
+- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared, and a request that is QUEUED, DELIVERED or DISCUSS becomes EXPIRED with the reason recorded and its card disabled.
+- A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired. If a command may already have been committed, it is reconciled on the same cashier session without new disclosures to the shopper. It is never applied to a new generation.
+- Call-end handling is the same whichever call-end signal arrives first, and runs once.
+- If the relay socket drops while the phone call is still up, the platform ends the call and the normal call-end handling runs.
+- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. Three errors in a row produce the feed-loss notice.
+- Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
+- A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
+- The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, or the end of the lane's session.
+- A service restart ends every session. Callers who are still reachable are told to pair again. Nothing is presented as durable.
+- The shopper is told about an unresolved request before the session ends, while the call is still up. A session with an active caller does not expire through idleness, so this applies when the cashier ends, resets or cancels the lane.
+- Untrusted input (caller speech, product labels, tool-like text, modified prices from a browser) is rejected or rendered harmless. Text on the register is escaped.
+
+**Acceptance criteria**
+
+1. Interrupting a price answer stops it, and no action results from the interruption.
+2. An outcome interrupted mid-sentence can be replayed with 7.
+3. With the language model failing, the caller can prepare, confirm and complete a quantity change by keypad and hear the fresh total.
+4. No amount is spoken that is not in the current snapshot.
+5. After a hang-up in each request state, no unapproved card remains active on the register.
+6. After a hang-up while a command may be committed, the cashier's register reconciles it and no other basket changes.
+7. After Reset, no card, action or token from the previous generation has any effect.
+8. After a restart, a new call starts clean and old sessions cannot reconnect.
+9. When the register disconnects, the caller hears a feed-loss notice, factual replies are withheld once 15 seconds pass without a heartbeat, and the caller is not told to pair again.
+10. A product label containing markup or instructions is displayed as plain text and causes no action.
+11. Application logs contain no transcript, pairing code, caller number or secret.
+12. After a hang-up while a request is DELIVERED, the request is EXPIRED with the reason “call ended” recorded and its card is disabled.
+13. An interrupted request outcome is replayed at the next pause, before any optional alert.
+14. Three platform error messages in a row produce the feed-loss notice, and speech that could not be sent is queued again.
+15. After the register reconnects, each open card is shown once.
+
+**Verified by:** T12, T13, T14, T15.
+
+### F09 Accessible register and full solo path
+
+**Requirement.** The cashier register is accessible, and a judge can complete the full solo path with a real phone and the live language model.
+
+**Behaviour**
+
+- Every register action is reachable by keyboard and works with a screen reader.
+- New cards are announced through an accessible live announcement, a visual indicator and one optional chime, without moving keyboard focus.
+- No meaning depends on colour or the chime alone.
+- Cards persist until resolved; they are never disappearing toasts.
+- The shopper needs no screen at any point.
+- The solo path runs on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path.
+
+**Acceptance criteria**
+
+1. Every cashier action, including card actions, Ready, End and Reset, can be completed with the keyboard alone.
+2. A new card is announced by a screen reader while keyboard focus stays where it was.
+3. Each status shown by colour also has a text label.
+4. With the chime disabled or failing, the card is still shown and announced.
+5. A shopper completes a request with no screen, with background speech playing, and no accidental request is sent.
+6. A call to the hosted number in solo mode, using an unscripted paraphrase and one interruption, reaches ₹900 and then ₹860 through valid keypad consent.
+
+**Verified by:** T16, T17.
+
+### F10 Reproducible setup and materials
+
+**Requirement.** The project provides reproducible setup, metrics, deployment and public submission materials.
+
+**Behaviour**
+
+- A clean clone installs, builds and runs local mock mode with no secrets.
+- A `.env.example` lists placeholder key names only.
+- Production refuses mock providers or missing secrets and exposes no debug routes.
+- Another person can run the documented mock mode and test the hosted live mode without a private login or help from the developer.
+- The documentation describes actual built behaviour, the keypad map and recovery paths.
+- Latency is reported separately from features, with sample size, median and slowest call. Targets are engineering targets, not claims. Measurement is in [TEST_PLAN.md](TEST_PLAN.md).
+- Test evidence is published with sensitive data removed.
+
+**Acceptance criteria**
+
+1. Following the documented steps on a clean clone starts mock mode without any secret.
+2. The documented test and build commands run on a clean clone.
+3. Starting in production mode with a mock provider or a missing secret fails.
+4. Someone other than the developer can call the hosted number and complete the solo path without a login.
+5. Every link in the public documents resolves.
+
+**Verified by:** T18.
+
+## 6. Speech and keypad
+
+### 6.1 Speaking rules
+
+- Normal replies are one or two short sentences.
+- Rupees and paise are spoken in words, using Indian numbering, including amounts of one lakh and above.
+- Unit price and line price are always distinguished.
+- Repeats are stated as facts: “Two packets are on the register”, not a diagnosis of a duplicate mistake.
+- “No item discount is listed” is spoken only with fresh and complete discount data. Unknown data and zero are different.
+- Totals are read from the current snapshot, never hardcoded.
+- Every spoken fact comes from a template filled after validation.
+- Each menu says its relevant keys aloud.
+
+### 6.2 Key map
+
+| Context | Key | Action |
+|---|---|---|
+| Welcome | 1 | Solo demo |
+| Welcome | 2 | Staffed checkout |
+| Welcome | 0 | Repeat the choices |
+| Welcome | any other key | Fixed prompt for a key with no action |
+| Pairing code | 0–9 | Exactly six digits; the code is submitted on the sixth digit |
+| Pairing code | `*` | Clear the entry |
+| Pairing readback | 1 | Connect |
+| Pairing readback | 2 | Reject |
+| Linked call | 0 | Help |
+| Linked call | 3 | Total |
+| Linked call | 4 | Last changes |
+| Linked call | 5 | Discounts |
+| Linked call | 6 | Request status |
+| Linked call | 7 | Repeat |
+| Linked call | `*` | Pause or resume speech interpretation |
+| Linked call | `#` | Guided request menu |
+| Guided request: item list | 1 | Choose this item |
+| Guided request: item list | 2 | Next item; at the last item, return to the first and say so |
+| Guided request: item list | 0 | Back (from the item list, this leaves the guided menu) |
+| Guided request: action | 1 | Quantity |
+| Guided request: action | 2 | Remove |
+| Guided request: action | 3 | Price review |
+| Guided request: action | 4 | Discount review |
+| Guided request: quantity | digits then `#` | New quantity |
+| Readback complete | 1 | Send |
+| Readback complete | 2 | Cancel |
+| Readback complete | 7 | Repeat the readback |
+| Confirmation pending | any other digit | Does nothing; not treated as a hotkey |
+| Open request | 6 | Status, then an explicit offer to withdraw while still unapproved |
+| Withdraw offer complete | 1 (fresh) | Withdraw |
+| Withdraw offer complete | 2 | Keep the request |
+| Solo only | 9 | Advance the simulated cashier if it is waiting; otherwise say that nothing is waiting for it |
+| Solo only | 8 | Request the review total when no request is open |
+| Staffed | 8, 9 | Ignored silently; no prompt |
+
+The normal-call 1 never sends or withdraws a request.
+
+A key with no action in the current context gets one short fixed prompt that points to 0 for help, at most once in 10 seconds. The one exception is 8 and 9 in staffed mode, which are ignored silently.
+
+### 6.3 Input modes
+
+- One input mode is active at a time.
+- Code digits and quantity digits are collected before any key is read as a hotkey.
+
+### 6.4 Guided request (keypad)
+
+1. `#` opens the guided request menu.
+2. The call pages through active items: 1 chooses, 2 moves to the next, 0 goes back one level, which from the item list leaves the guided menu. 2 at the last item returns to the first item and says so.
+3. The call offers 1 quantity, 2 remove, 3 price review, 4 discount review.
+4. For quantity, the shopper enters the new quantity followed by `#`.
+5. Any change still goes to readback and needs consent.
+
+Quantity entry rules:
+
+| Entry | Result |
+|---|---|
+| `0#` | A removal readback |
+| The current quantity then `#` | A no-change message and no card |
+| A value above 99 then `#` | Prompt again |
+| `#` alone | Prompt again |
+
+### 6.5 Confirmation discipline
+
+- The readback states the exact item and variant, the current quantity and proposed absolute quantity, or the exact review type. It ends with the instruction to press 1 after the prompt.
+- The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits that arrive before the gate arms are discarded.
+- A consent is single-use and bound to this call, this draft and the target version.
+- Spoken “yes”, partial transcripts, ambient cashier speech, and stale or pre-entered keys are never consent.
+- An interruption cancels the readback and the pending confirmation, and the readback is replayed.
+- Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
+- If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
+- There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
+- After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu.
+- A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
+- While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not treated as hotkeys.
+- Withdrawal uses the same gate: the fresh 1 counts only after the withdraw offer has finished plus the guard window.
+
+### 6.6 Announcement queue
+
+Priority, highest first:
+
+1. Safety or feed-loss notice.
+2. Confirmed request outcome.
+3. Direct answer.
+4. Optional alerts.
+
+Rules:
+
+- The call never talks over the customer. Optional alerts are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
+- Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match.
+- Repeat refreshes amounts from the latest state.
+- An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
+- Help and repeat work without the language model.
+- The welcome is ordinary tracked speech, like every other message.
+
+### 6.7 Pause mode
+
+- `*` pauses or resumes speech interpretation.
+- In pause mode the application discards new speech, and messages are not interruptible by speech where the platform allows. This is confirmed on the first live call.
+- Request outcomes and keypad controls keep working. Optional alerts are not spoken.
+- Entering pause cancels any unsent draft.
+- The pause message explains that the microphone may still send audio to the speech providers.
+- Alerts are switched by speech only, so they cannot be changed while speech is paused. The pause message says so.
+
+## 7. Cashier screen and request lifecycle
+
+### 7.1 Register screen
+
+The register shows:
+
+- the lane label and pairing state;
+- the catalog and scan buttons;
+- the itemised basket and discount controls;
+- the running total;
+- a persistent request panel;
+- Ready and End controls, and Reset;
+- an “Issue new code” button after a code becomes void, while no call is linked to the lane;
+- an idle-session warning before expiry, with a control to stay signed in.
+
+Rules:
+
+- The register never shows a caller transcript, and a transcript is never used as a cashier note.
+- A new card shows the item and size, unit price, existing and requested quantities, status and actions.
+- A new card triggers one optional chime, a visual indicator and an accessible live announcement. A chime failure does not affect delivery.
+- The register never steals keyboard focus and never hides a card in a disappearing toast.
+- After a reconnect the register receives the current state and every open card again.
+
+### 7.2 Request cards
+
+| Card | Primary action | Alternatives |
+|---|---|---|
+| Instant coffee, 200 g, 2 → 1 | Change to 1 | Check with shopper, Decline |
+| Remove bread, one loaf → 0 | Remove bread | Check with shopper, Decline |
+| Review price | Review against demo catalog and select Reviewed, no change | Check with shopper, Decline |
+| Check rice discount | After review, Apply ₹40 rice discount if available | Reviewed, no change, Check with shopper, Decline |
+
+### 7.3 Cashier action rules
+
+- A cashier action needs an active lane capability and the current request version. The line and authorisation are checked again inside the write.
+- The P0 price review offers no custom price editor.
+- A discount review for an item with no fixture offer can be closed with no change.
+- An unresolved request shows a visible marker. Scanning continues.
+- Ready is blocked while any submitted request is unresolved. The shopper hears the reason once for a given open request; further blocked attempts for the same request are not announced again.
+- A request can still be sent while the basket is READY. The basket stays READY, and End is blocked while that request is open. If the cashier then applies a change, the basket returns to SCANNING, the review total is withdrawn and the update is announced. The shopper's request never changes the basket state by itself.
+- End from READY completes the simulated checkout. In staffed mode it triggers closing words, then the call ends.
+- End from SCANNING, and Reset, cancel the whole synthetic lane. They explicitly invalidate requests and are never reported as a successful checkout. Reset starts a new generation on the same lane.
+
+### 7.4 Request states
+
+A status is a claim with evidence.
+
+| State | Entry condition and permitted next action | Shopper message |
+|---|---|---|
+| DRAFT | Item resolved, parameters validated, unsent. Next: cancel (2 or pause), expire, be replaced by a new request, clarify or confirm. | “Ask the cashier to change two packets to one?” |
+| QUEUED | A fresh 1 accepted once. The card is emitted. Next: wait for receipt. | “Sending your request.” |
+| DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request. Press 9 to have them review it.” |
+| DISCUSS | The cashier selects Check with shopper. The request stays open. | “The cashier would like to check the item with you.” |
+| APPROVED_PENDING | The cashier authorises an exact operation. One conditional register command is sent. | After 2 seconds without a result: “Approved. I’m waiting for the register.” |
+| VERIFIED | A committed, fresh snapshot meets the request. The request closes. | “Your bill now shows one packet. Your current total is nine hundred rupees.” (amounts from the snapshot). If the register already matched: “Your bill already shows one.” |
+| REVIEWED_NO_CHANGE | The cashier resolves a review without adjustment. The statement is checked against the bill. | “The cashier reviewed the rice offer. No discount was added.” |
+| DECLINED / WITHDRAWN | The cashier declines, or the shopper withdraws before approval. | Says which happened. Reports the quantity only if fresh. |
+| STALE / EXPIRED / FAILED | Target conflict, pre-approval timeout, an open request that ends without a cashier decision, or a known rejected write. The obsolete operation closes. | Explains the reason. Offers a fresh request if still paired. |
+| UNCERTAIN | Approval may have been applied but no verified result is available. Open and blocking. | “I can’t confirm the change yet. Please check with the cashier.” |
+
+Open states: QUEUED, DELIVERED, DISCUSS, APPROVED_PENDING and UNCERTAIN. Any of these counts as unresolved. Only one open request is allowed per basket. While one is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
+
+### 7.5 Timers
+
+The request deadlines and the pairing code validity are fixed by this specification and are not configuration. Values marked configurable are defaults.
+
+| Timer | Value | Fixed or configurable | Starts | Effect |
+|---|---|---|---|---|
+| Draft expiry | 45 s | Fixed | Draft open without a consent keypress | Draft expires; the shopper can ask for a fresh readback |
+| Receipt notice | 5 s | Fixed | QUEUED with no render receipt | Caller told the screen acknowledgement is outstanding; same card ID re-sent on reconnect |
+| Approved notice | 2 s | Fixed | APPROVED_PENDING with no result | “Approved. I’m waiting for the register.” |
+| Uncertain | 10 s | Fixed | APPROVED_PENDING with no verified commit | Moves to UNCERTAIN; reconciled through a fresh snapshot and the command result |
+| Pre-approval expiry | 120 s | Fixed | Entry to QUEUED; not reset by Check with shopper | EXPIRED; every stale control on the card is disabled |
+| Pairing code validity | 90 s | Fixed | Code issued | Code no longer accepted |
+| Welcome repeat | 8 s of silence | Configurable | Welcome menu spoken with no choice made | Menu repeated; after two unanswered repeats the call says goodbye and ends |
+| Code-entry clear | 10 s without a digit | Configurable | Last digit of a partial code | Entry cleared and prompt repeated; not counted as an attempt |
+| Cashier acceptance | 30 s | Configurable | Shopper confirms the store and lane readback | Code void; the caller hears that pairing did not complete |
+| Consent guard window | 300 ms | Configurable | Readback or withdraw offer finished | Consent gate arms |
+| Register heartbeat | every 5 s | Configurable | Staffed mode | Keeps source health live |
+| Source stale | 15 s without heartbeat | Configurable | Last heartbeat | Factual replies withheld |
+| Idle cashier session | 30 min, warning 2 min before | Configurable | Last cashier action; does not run while a call is linked to the lane | Session expires |
+| Model timeout | 3 s starting value | Configurable | Request to the language model | Recovery prompt with keypad options |
+| Alert quiet window | 1.5 s | Configurable | Caller stops speaking | A held optional alert may be spoken |
+| Coalescing window | 750 ms | Configurable | A register update | Updates within the window produce one announcement |
+| Solo call end | about 10 s of quiet | Configurable | Review total and repeat offer spoken | Call ends; any speech or keypress cancels the countdown |
+
+### 7.6 State rules
+
+- UNCERTAIN ends only with a verified result or a definitive failure.
+- A possibly applied edit is never retried blindly.
+- Terminal states cannot be overwritten by late delivery acknowledgements.
+- After expiry, every control on that card is disabled.
+- A request that is QUEUED, DELIVERED or DISCUSS when the call ends or the lane is reset or cancelled becomes EXPIRED with the reason recorded (timeout, call ended, lane reset, lane cancelled), and its card is disabled. A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired: it is reconciled on the same cashier session.
+
+### 7.7 Races and reconciliation
+
+- All writes to one basket run one at a time, scoped by basket and generation.
+- A card is bound to the original line, the expected line version, the request version and the absolute target.
+- Unrelated scans change the basket revision without invalidating a valid request.
+- A click is rejected if any relevant value has changed. A stale target becomes STALE and the shopper is offered a new readback.
+- If the matching line reaches the requested quantity by a manual edit before approval, the request closes as VERIFIED with a manual origin, the caller hears “Your bill already shows one.”, and every queued approval action is invalidated.
+- If the line is changed by a manual edit while the request is APPROVED_PENDING, the conditional command is rejected. If the bound line already meets the request, the request closes as VERIFIED with a manual origin. If the line changed to anything else, the request becomes STALE.
+- For removal, the original line must be gone. If the cashier removes the target line by hand before approving, the request closes as VERIFIED with a manual origin. A line re-added afterwards is a different line; it is not covered by the old request and needs its own.
+- For a manual discount, the call reports the exact amount observed.
+- A price change alone does not prove the cashier reviewed an arbitrary question.
+- A quantity command sets a value; it never subtracts a relative amount. The check and the write happen together.
+- Each approved action has one immutable command ID. Duplicate taps, reloads, retries and network redelivery never apply a second change.
+- A request to change a quantity to its current value (two to two) is a no-op with no card.
+- Register events carry IDs for deduplication and increasing basket revisions. On a gap, factual replies are suspended until a fresh snapshot arrives.
+- A difference between totals is never described as an item saving when several changes intervened.
+- Withdrawal and approval compete in the same queue. Only one succeeds. There is no implicit rollback.
+- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared and open requests without a cashier decision expire as set out in [section 7.6](#76-state-rules). A command that may already be committed is reconciled on the same cashier session without new disclosures to the shopper, and is never applied to a new generation.
+
+## 8. Privacy and safety
+
+### At the start of the call
+
+- The welcome identifies the AI and the store simulation.
+- It asks the caller to avoid personal or payment details.
+- Solo mode says explicitly that the cashier is simulated.
+
+### Before pairing
+
+- No item is disclosed before pairing.
+- Speech before a mode is chosen, or before pairing completes, is never sent to the language model. The caller hears a fixed prompt.
+- Refusal, timeout or failed pairing reveals nothing.
+
+### Pairing codes
+
+- A code is six random digits, single-use and valid for 90 seconds.
+- It is unique among open codes and shown only on the issuing cashier's register.
+- The code is submitted on the sixth digit. `*` clears the entry. A partial entry is also cleared after 10 seconds without a digit; this does not count as an attempt.
+- A call has three attempts. After three failures the call says pairing is unavailable on this call and returns to the welcome menu.
+- Pairing needs two confirmations: the shopper presses 1 after the store and lane readback, and the cashier accepts the pending caller.
+- The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void and the caller hears that pairing did not complete.
+- A pending reservation cannot be reused by another call.
+- After any void (expiry, rejection by either side, three failed attempts, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.
+- Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number. Browsers are keyed by IP address. Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
+- A code spoken aloud in a queue is not suitable as the only proof of identity in a real deployment.
+
+### Sessions and lanes
+
+- Each new browser visitor gets only its own sandbox lane.
+- Lane labels are random and unique among active lanes. Nothing lists the lanes.
+- Relay tokens, pairing reservations, cards and action versions belong to one basket generation. After Reset none of them works, and an old call cannot reach the next shopper.
+- Idle cashier sessions expire after 30 minutes, with a warning 2 minutes before (configurable). The idle timer does not run while a call is linked to the lane, so a session never expires under an active caller. With no caller linked, any cashier action resets the timer, and the warning offers a control to stay signed in. Stale tabs, expired sessions and orphaned lane data are cleared promptly.
+- All state is temporary. A service restart ends every session and needs fresh calls.
+
+### What the application keeps
+
+- No call recordings, persistent transcripts or payment fields.
+- No customer data beyond what telephony requires.
+- No phone numbers, codes or session keys are sent to the language model.
+- The published demo phone number is the only phone number in the repository and the documents. Personal numbers never appear.
+- Application logs contain no transcript, pairing code, caller number or secret. Logs scrub headers, pairing-code digits and query strings.
+- Raw language-model payloads are never stored in application logs.
+- Speech and model providers may still process and retain audio and text under their own terms. This includes audio sent while speech interpretation is paused.
+
+### Service safeguards
+
+- Platform signature verification is never disabled, including to work around a proxy mismatch.
+- Only final speech turns are used for proposals. Partial transcripts never are.
+- Arbitrary dialling is disabled, and so are shell tools and language-model tools.
+- The service runs as one process with one replica.
+
+### What is never said
+
+- “Paid” or “payment verified”.
+- A changed bill without a matching register update.
+- That a request is on the cashier's screen before the register acknowledges rendering it.
+- “No item discount is listed” without fresh and complete discount data.
+- Zero for an unknown amount.
+- A diagnosis of a duplicate scan.
+- Any amount not read from the current snapshot.
+
+## 9. Optional features (P1)
+
+These are outside the P0 release scope and are built only if time permits.
+
+- A slower speech preference.
+- Extended item browsing.
+- Basket-level discounts with no item allocation.
+- An optional architecture diagram.
+
+## 10. Exclusions
+
+Not part of Hear My Cart:
+
+- Real point-of-sale integration.
+- Payment of any kind.
+- QR-only onboarding.
+- Image recognition.
+- Loyalty schemes.
+- SMS.
+- Outbound dialling.
+- Stored recordings.
+- Multilingual speech.
+- Variable-weight goods.
+- Returns.
+- Fraud claims.
+- A custom price editor in the price review.
+- Additional tax or fees.
+- Durable storage of sessions.
+- Generalising the demo price rules to real retail.
+
+## 11. Open points
+
+1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. These are observed on the first live call. Until then no request can be sent or withdrawn on a live call.
+2. Pause mode on live calls. Whether messages can be made non-interruptible by speech while paused is confirmed on the first live call.
+3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
+4. Unfixed wording. The exact words are not yet fixed for: the welcome, the press-1 instruction at the end of a readback, the outstanding-acknowledgement notice, the pause explanation, the Ready-blocked reason, the STALE, EXPIRED and FAILED explanations, the pairing-unavailable message, the no-change message, the solo sample question and the closing words. The same applies to the prompt for a key with no action, the welcome goodbye, the pairing-did-not-complete message, the request-already-open message, the not-on-the-bill message, the one-thing-at-a-time prompt, the nothing-was-sent message after three interrupted readbacks, and the solo nothing-is-waiting message.
+5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. A keypad toggle for alerts is a possible later addition.
