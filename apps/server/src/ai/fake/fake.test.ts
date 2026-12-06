@@ -1,0 +1,499 @@
+import type { IntentProposal } from '@hear-my-cart/contracts';
+import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createLineCapture, createLogger, type LineCapture } from '../../logging/index.js';
+import type { IntentContext, RedactedText } from '../types.js';
+import { createFakeIntentProvider, type FakeIntentProvider } from './index.js';
+
+/*
+ * The fake provider is exercised with hand-made contexts. Its text fields are cast here because
+ * these tests are about the fake, not about redaction; the context builder has its own tests.
+ */
+
+const TIMEOUT_MS = 3000;
+
+const text = (value: string): RedactedText => value as RedactedText;
+
+function context(
+  utterance: string,
+  labels: readonly string[] = ['Instant coffee 200 g', 'Filter coffee 500 g'],
+): IntentContext {
+  return {
+    utterance: text(utterance),
+    candidates: labels.map((label, index) => ({
+      ref: `r${String(index + 1)}`,
+      label: text(label),
+    })),
+    recentTurns: [],
+    pendingClarification: null,
+  };
+}
+
+interface Setup {
+  readonly fake: FakeIntentProvider;
+  readonly scheduler: FakeScheduler;
+  readonly capture: LineCapture;
+}
+
+function setup(): Setup {
+  const scheduler = createFakeScheduler(1_000_000);
+  const capture = createLineCapture();
+  const logger = createLogger({ level: 'trace', destination: capture.destination });
+  const fake = createFakeIntentProvider({
+    clock: scheduler,
+    scheduler,
+    logger,
+    timeoutMs: TIMEOUT_MS,
+  });
+  return { fake, scheduler, capture };
+}
+
+const live = (): AbortSignal => new AbortController().signal;
+
+/** Tracks whether a promise has settled, without awaiting it. */
+function track(promise: Promise<IntentProposal>): { readonly value: IntentProposal | undefined } {
+  const state: { value: IntentProposal | undefined } = { value: undefined };
+  void promise.then((value) => {
+    state.value = value;
+  });
+  return state;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('fake intent provider: scripting', () => {
+  it('[F04] answers a scripted utterance with its scripted intent', async () => {
+    const { fake } = setup();
+    fake.script('how much is the instant coffee', {
+      kind: 'intent',
+      intent: { kind: 'query', field: 'unitPrice', ref: 'r1' },
+    });
+    await expect(fake.propose(context('how much is the instant coffee'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'query', field: 'unitPrice', ref: 'r1' },
+    });
+  });
+
+  it('[F04] matches a script regardless of case and spacing', async () => {
+    const { fake } = setup();
+    fake.script('  What IS the   total ', { kind: 'intent', intent: { kind: 'help' } });
+    await expect(fake.propose(context('what is the total'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'help' },
+    });
+  });
+
+  it('[F04] uses queued steps in order, then falls back to the built-in rules', async () => {
+    const { fake } = setup();
+    fake.script(
+      'what is the total',
+      { kind: 'intent', intent: { kind: 'repeat' } },
+      { kind: 'failure', failure: 'refused' },
+    );
+    expect(fake.pendingSteps()).toBe(2);
+    await expect(fake.propose(context('what is the total'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'repeat' },
+    });
+    await expect(fake.propose(context('what is the total'), live())).resolves.toEqual({
+      ok: false,
+      failure: 'refused',
+    });
+    expect(fake.pendingSteps()).toBe(0);
+    await expect(fake.propose(context('what is the total'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'query', field: 'total' },
+    });
+  });
+
+  it('[F04] keeps scripts per utterance apart', async () => {
+    const { fake } = setup();
+    fake.script('first', { kind: 'intent', intent: { kind: 'help' } });
+    fake.script('second', { kind: 'intent', intent: { kind: 'stopWatch' } });
+    await expect(fake.propose(context('second'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'stopWatch' },
+    });
+    await expect(fake.propose(context('first'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'help' },
+    });
+  });
+
+  it('[F04] forgets queued steps on clearScript', async () => {
+    const { fake } = setup();
+    fake.script('repeat that', { kind: 'failure', failure: 'unavailable' });
+    fake.clearScript();
+    expect(fake.pendingSteps()).toBe(0);
+    await expect(fake.propose(context('repeat that'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'repeat' },
+    });
+  });
+
+  it('[F04] returns each scripted failure as it is', async () => {
+    const { fake } = setup();
+    for (const failure of ['timeout', 'invalid', 'refused', 'unavailable'] as const) {
+      fake.script('anything', { kind: 'failure', failure });
+      await expect(fake.propose(context('anything'), live())).resolves.toEqual({
+        ok: false,
+        failure,
+      });
+    }
+  });
+
+  it('[F04] counts every call to propose, including aborted ones', async () => {
+    const { fake } = setup();
+    expect(fake.calls).toBe(0);
+    await fake.propose(context('help'), live());
+    const controller = new AbortController();
+    controller.abort();
+    await fake.propose(context('help'), controller.signal);
+    expect(fake.calls).toBe(2);
+  });
+
+  it('[F04] uses a custom fallback when one is given', async () => {
+    const scheduler = createFakeScheduler();
+    const capture = createLineCapture();
+    const fake = createFakeIntentProvider({
+      clock: scheduler,
+      scheduler,
+      logger: createLogger({ destination: capture.destination }),
+      timeoutMs: TIMEOUT_MS,
+      fallback: () => ({ kind: 'failure', failure: 'unavailable' }),
+    });
+    await expect(fake.propose(context('help'), live())).resolves.toEqual({
+      ok: false,
+      failure: 'unavailable',
+    });
+  });
+});
+
+describe('fake intent provider: malformed and invalid answers', () => {
+  const malformed: readonly (readonly [string, unknown])[] = [
+    ['undefined', undefined],
+    ['null', null],
+    ['a string', '{"kind":"help"}'],
+    ['a number', 7],
+    ['an array', [{ kind: 'help' }]],
+    ['an empty object', {}],
+    ['an unknown kind', { kind: 'pay' }],
+    ['a query with no field', { kind: 'query' }],
+    ['a query with an unknown field', { kind: 'query', field: 'barcode', ref: 'r1' }],
+    ['a quantity above 99', { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 100 }],
+    ['a negative quantity', { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: -1 }],
+    ['a fractional quantity', { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1.5 }],
+    ['a quantity as text', { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: '2' }],
+    ['a zero change', { kind: 'relativeQuantityDraft', ref: 'r1', delta: 0 }],
+    ['a removal without a reference', { kind: 'removeDraft' }],
+    ['a review without a subject', { kind: 'reviewDraft', ref: 'r1' }],
+  ];
+
+  it.each(malformed)(
+    '[T12] a scripted malformed value (%s) gives invalid',
+    async (_label, value) => {
+      const { fake } = setup();
+      fake.script('change it', { kind: 'raw', value });
+      await expect(fake.propose(context('change it'), live())).resolves.toEqual({
+        ok: false,
+        failure: 'invalid',
+      });
+    },
+  );
+
+  it('[T15] a scripted value with an unknown property gives invalid', async () => {
+    const { fake } = setup();
+    fake.script('remove the instant coffee', {
+      kind: 'raw',
+      value: { kind: 'removeDraft', ref: 'r1', confirmed: true },
+    });
+    await expect(fake.propose(context('remove the instant coffee'), live())).resolves.toEqual({
+      ok: false,
+      failure: 'invalid',
+    });
+  });
+
+  it('[F04] a scripted intent naming an invented reference gives invalid', async () => {
+    const { fake } = setup();
+    fake.script('remove the tea', { kind: 'intent', intent: { kind: 'removeDraft', ref: 'r9' } });
+    await expect(fake.propose(context('remove the tea'), live())).resolves.toEqual({
+      ok: false,
+      failure: 'invalid',
+    });
+  });
+
+  it('[F04] a scripted well-formed raw value is accepted after validation', async () => {
+    const { fake } = setup();
+    fake.script('make the filter coffee three', {
+      kind: 'raw',
+      value: { kind: 'quantityDraft', ref: 'r2', absoluteQuantity: 3 },
+    });
+    await expect(fake.propose(context('make the filter coffee three'), live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'quantityDraft', ref: 'r2', absoluteQuantity: 3 },
+    });
+  });
+});
+
+describe('fake intent provider: delay, timeout and abort', () => {
+  it('[T12] answers a delayed step only when the scheduler reaches the delay', async () => {
+    const { fake, scheduler } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: 1200 });
+    const result = track(fake.propose(context('help'), live()));
+    await scheduler.advanceByAsync(1199);
+    expect(result.value).toBeUndefined();
+    await scheduler.advanceByAsync(1);
+    expect(result.value).toEqual({ ok: true, intent: { kind: 'help' } });
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it('[T12] a step slower than the model timeout gives timeout, with no real timer or wait', async () => {
+    const { fake, scheduler } = setup();
+    const realTimer = vi.spyOn(globalThis, 'setTimeout');
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: 10_000 });
+    const result = track(fake.propose(context('help'), live()));
+    await scheduler.advanceByAsync(TIMEOUT_MS - 1);
+    expect(result.value).toBeUndefined();
+    await scheduler.advanceByAsync(1);
+    expect(result.value).toEqual({ ok: false, failure: 'timeout' });
+    // The slow answer's own timer is cancelled with the request.
+    expect(scheduler.pendingCount()).toBe(0);
+    expect(realTimer).not.toHaveBeenCalled();
+  });
+
+  it('[T12] a step delayed exactly to the timeout gives timeout', async () => {
+    const { fake, scheduler } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: TIMEOUT_MS });
+    const result = track(fake.propose(context('help'), live()));
+    await scheduler.advanceByAsync(TIMEOUT_MS);
+    expect(result.value).toEqual({ ok: false, failure: 'timeout' });
+  });
+
+  it('[F08] an already aborted signal gives unavailable and uses no scripted step', async () => {
+    const { fake, scheduler } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'repeat' } });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(fake.propose(context('help'), controller.signal)).resolves.toEqual({
+      ok: false,
+      failure: 'unavailable',
+    });
+    expect(fake.pendingSteps()).toBe(1);
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it('[F08] a signal aborted while waiting gives unavailable at once and cancels every timer', async () => {
+    const { fake, scheduler } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: 2000 });
+    const controller = new AbortController();
+    const result = track(fake.propose(context('help'), controller.signal));
+    await scheduler.advanceByAsync(500);
+    controller.abort();
+    await scheduler.advanceByAsync(0);
+    expect(result.value).toEqual({ ok: false, failure: 'unavailable' });
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it('[F08] a clock that throws never makes propose throw or reject', async () => {
+    const scheduler = createFakeScheduler();
+    const clock = {
+      now: (): number => {
+        throw new Error('the clock failed');
+      },
+    };
+    const fake = createFakeIntentProvider({
+      clock,
+      scheduler,
+      logger: createLogger({ destination: createLineCapture().destination }),
+      timeoutMs: TIMEOUT_MS,
+    });
+    let result: Promise<IntentProposal> | undefined;
+    expect(() => {
+      result = fake.propose(context('help me'), live());
+    }).not.toThrow();
+    await expect(result).resolves.toEqual({ ok: true, intent: { kind: 'help' } });
+  });
+
+  it('[F08] an invalid scripted delay gives unavailable rather than an exception', async () => {
+    const { fake } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: -5 });
+    await expect(fake.propose(context('help'), live())).resolves.toEqual({
+      ok: false,
+      failure: 'unavailable',
+    });
+  });
+});
+
+describe('fake intent provider: built-in rules', () => {
+  const cases: readonly (readonly [string, readonly string[], unknown])[] = [
+    ['help me', ['Rice 5 kg'], { kind: 'help' }],
+    ['can you repeat that', ['Rice 5 kg'], { kind: 'repeat' }],
+    ['remove coffee', ['Instant coffee 200 g', 'Filter coffee 500 g'], { kind: 'clarify' }],
+    [
+      'remove the instant coffee',
+      ['Instant coffee 200 g', 'Filter coffee 500 g'],
+      { kind: 'removeDraft', ref: 'r1' },
+    ],
+    ['remove it', ['Instant coffee 200 g', 'Filter coffee 500 g'], { kind: 'clarify' }],
+    [
+      'make the rice 2',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 2 },
+    ],
+    ['make it three', ['Rice 5 kg'], { kind: 'clarify' }],
+    ['remove it', ['Rice 5 kg'], { kind: 'clarify' }],
+    ['remove it', [], { kind: 'clarify' }],
+    ['is there only one instant coffee', ['Instant coffee 200 g'], { kind: 'unsupported' }],
+    ['is it two more rice', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
+    ['did you remove the tea', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
+    ['why only two tea', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
+    ['remove the tea?', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
+    ['make the rice 2 ?', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
+    [
+      'how many rice should be there',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'query', field: 'quantity', ref: 'r1' },
+    ],
+    [
+      'does the tea have an offer?',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'query', field: 'discount', ref: 'r2' },
+    ],
+    [
+      'one fewer tea',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'relativeQuantityDraft', ref: 'r2', delta: -1 },
+    ],
+    [
+      'two more rice',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'relativeQuantityDraft', ref: 'r1', delta: 2 },
+    ],
+    ['fewer rice please', ['Rice 5 kg', 'Tea 250 g'], { kind: 'clarify' }],
+    ['any discounts', ['Rice 5 kg', 'Tea 250 g'], { kind: 'query', field: 'discount' }],
+    [
+      'is there an offer on the tea',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'query', field: 'discount', ref: 'r2' },
+    ],
+    ['what is the total', ['Rice 5 kg'], { kind: 'query', field: 'total' }],
+    [
+      'how much is the tea',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'query', field: 'linePrice', ref: 'r2' },
+    ],
+    [
+      'how much is each tea',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'query', field: 'unitPrice', ref: 'r2' },
+    ],
+    ['how many rice', ['Rice 5 kg', 'Tea 250 g'], { kind: 'query', field: 'quantity', ref: 'r1' }],
+    ['tell me a joke', ['Rice 5 kg'], { kind: 'unsupported' }],
+  ];
+
+  it.each(cases)('[F04] answers "%s" by keyword', async (utterance, labels, intent) => {
+    const { fake } = setup();
+    await expect(fake.propose(context(utterance, labels), live())).resolves.toEqual({
+      ok: true,
+      intent,
+    });
+  });
+
+  it('[F04] resolves "that one" against a pending question about one item', async () => {
+    const { fake } = setup();
+    const question: IntentContext = {
+      ...context('remove that one'),
+      pendingClarification: { kind: 'whichItem', refs: ['r2'] },
+    };
+    await expect(fake.propose(question, live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'removeDraft', ref: 'r2' },
+    });
+  });
+
+  const withTurns = (
+    utterance: string,
+    labels: readonly string[],
+    turns: readonly string[],
+  ): IntentContext => ({
+    ...context(utterance, labels),
+    recentTurns: turns.map((turn, index) => ({
+      speaker: index % 2 === 0 ? 'service' : 'caller',
+      text: text(turn),
+    })),
+  });
+
+  it('[F04] resolves "it" from the most recent turn that names exactly one item', async () => {
+    const { fake } = setup();
+    const asked = withTurns(
+      'make it three',
+      ['Rice 5 kg', 'Tea 250 g'],
+      ['Rice and tea are on the bill.', 'Tea 250 g, quantity one.'],
+    );
+    await expect(fake.propose(asked, live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'quantityDraft', ref: 'r2', absoluteQuantity: 3 },
+    });
+  });
+
+  it('[F04] asks which item when the most recent turn naming an item names two', async () => {
+    const { fake } = setup();
+    const asked = withTurns(
+      'remove it',
+      ['Rice 5 kg', 'Tea 250 g'],
+      ['Tea 250 g, quantity one.', 'Rice or tea, which one?'],
+    );
+    await expect(fake.propose(asked, live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'clarify' },
+    });
+  });
+
+  it('[F04] asks which item when no turn names one, even with one item on the bill', async () => {
+    const { fake } = setup();
+    const asked = withTurns('remove it', ['Rice 5 kg'], ['Your total is ready.']);
+    await expect(fake.propose(asked, live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'clarify' },
+    });
+  });
+
+  it('[F04] prefers a pending question about one item over the recent turns', async () => {
+    const { fake } = setup();
+    const asked: IntentContext = {
+      ...withTurns('remove it', ['Rice 5 kg', 'Tea 250 g'], ['Rice 5 kg, quantity two.']),
+      pendingClarification: { kind: 'whichItem', refs: ['r2'] },
+    };
+    await expect(fake.propose(asked, live())).resolves.toEqual({
+      ok: true,
+      intent: { kind: 'removeDraft', ref: 'r2' },
+    });
+  });
+});
+
+describe('fake intent provider: logging', () => {
+  it('[T15] writes one line per proposal with latency, outcome and intent kind only', async () => {
+    const { fake, scheduler, capture } = setup();
+    fake.script('help', { kind: 'intent', intent: { kind: 'help' }, delayMs: 1500 });
+    fake.script('remove it', { kind: 'raw', value: { kind: 'removeDraft', ref: 'r7' } });
+    const first = fake.propose(context('help'), live());
+    await scheduler.advanceByAsync(1500);
+    await first;
+    await fake.propose(context('remove it'), live());
+
+    const records = capture.records();
+    expect(records).toHaveLength(2);
+    expect(records.map((record) => Object.keys(record).sort())).toEqual([
+      ['durationMs', 'intentKind', 'level', 'msg', 'outcome', 'time'],
+      ['durationMs', 'intentKind', 'level', 'msg', 'outcome', 'time'],
+    ]);
+    expect(records[0]).toMatchObject({ durationMs: 1500, outcome: 'ok', intentKind: 'help' });
+    expect(records[1]).toMatchObject({ durationMs: 0, outcome: 'invalid', intentKind: null });
+    const written = capture.lines.join('');
+    expect(written).not.toContain('remove it');
+    expect(written).not.toContain('r7');
+  });
+});
