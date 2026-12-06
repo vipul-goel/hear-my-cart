@@ -1,1 +1,2 @@
-export {};
+export type { FakeSchedulerOptions } from './fake-scheduler.js';
+export { FakeScheduler, createFakeScheduler } from './fake-scheduler.js';
