@@ -1,0 +1,109 @@
+import { INTENT_FAILURES, INTENT_KINDS } from '@hear-my-cart/contracts';
+import { toPaise, type Paise } from '@hear-my-cart/domain/money';
+import { describe, expect, it } from 'vitest';
+
+import {
+  PROBE_CONSENT_RESULTS,
+  fullFlowUnavailable,
+  probeAmountUnavailable,
+  probeConsentReadback,
+  probeConsentResult,
+  probeGoodbye,
+  probeGreeting,
+  probeNotUnderstood,
+  probeSampleTotal,
+  probeUnderstood,
+} from './probe.js';
+
+function p(value: number): Paise {
+  const result = toPaise(value);
+  if (!result.ok) throw new Error(`not paise: ${value}`);
+  return result.value;
+}
+
+describe('probe prompts', () => {
+  it('[F10] the greeting identifies the AI and the simulation and invites one short question', () => {
+    const text = probeGreeting();
+    expect(text).toContain('automated AI assistant');
+    expect(text).toContain('simulation');
+    expect(text).toContain('do not say personal or payment details');
+    expect(text).toContain('what is the total?');
+  });
+
+  it.each(INTENT_KINDS)('[F10] has a line for the intent kind %s that changes nothing', (kind) => {
+    const text = probeUnderstood(kind);
+    expect(text.length).toBeGreaterThan(0);
+    expect(text.startsWith('I understood that as ')).toBe(true);
+    expect(text.endsWith('. Nothing was changed.')).toBe(true);
+  });
+
+  it('[F10] both quantity drafts share one phrase', () => {
+    expect(probeUnderstood('quantityDraft')).toBe(probeUnderstood('relativeQuantityDraft'));
+    expect(probeUnderstood('quantityDraft')).toBe(
+      'I understood that as a request to change a quantity. Nothing was changed.',
+    );
+  });
+
+  it.each(INTENT_FAILURES)(
+    '[F10] has a line for the failure %s that changes nothing',
+    (failure) => {
+      const text = probeNotUnderstood(failure);
+      expect(text.length).toBeGreaterThan(0);
+      expect(text.startsWith('The language service ')).toBe(true);
+      expect(text.endsWith(' Nothing was changed.')).toBe(true);
+    },
+  );
+
+  it('[F10] the failure lines are all different', () => {
+    const lines = new Set(INTENT_FAILURES.map((failure) => probeNotUnderstood(failure)));
+    expect(lines.size).toBe(INTENT_FAILURES.length);
+  });
+
+  it('[F10] the sample total speaks 114000 paise in words', () => {
+    const text = probeSampleTotal(p(114000));
+    expect(text).toContain('one thousand one hundred forty rupees');
+    expect(text).toBe('The sample bill total is one thousand one hundred forty rupees.');
+  });
+
+  it('[F10] the unavailable total gives no amount', () => {
+    expect(probeAmountUnavailable()).toBe('The sample bill total is not available.');
+  });
+
+  it('[F10] the consent readback ends with the instruction to press 1', () => {
+    const text = probeConsentReadback();
+    expect(text.endsWith('press 1.')).toBe(true);
+    expect(text).toContain('Nothing will be sent.');
+  });
+
+  it.each(PROBE_CONSENT_RESULTS)('[F10] the consent result %s says nothing was sent', (result) => {
+    expect(probeConsentResult(result)).toContain('Nothing was sent.');
+  });
+
+  it('[F10] the consent results are all different', () => {
+    const lines = new Set(PROBE_CONSENT_RESULTS.map((result) => probeConsentResult(result)));
+    expect(lines.size).toBe(PROBE_CONSENT_RESULTS.length);
+  });
+
+  it('[F10] the goodbye and the full-flow line are fixed', () => {
+    expect(probeGoodbye()).toBe('That is the end of the test. Goodbye.');
+    expect(fullFlowUnavailable()).toContain('automated AI assistant');
+    expect(fullFlowUnavailable()).toContain('simulation');
+    expect(fullFlowUnavailable().endsWith('Goodbye.')).toBe(true);
+  });
+
+  it('[F10] every template returns the same text for the same input', () => {
+    expect(probeGreeting()).toBe(probeGreeting());
+    for (const kind of INTENT_KINDS) expect(probeUnderstood(kind)).toBe(probeUnderstood(kind));
+    for (const failure of INTENT_FAILURES) {
+      expect(probeNotUnderstood(failure)).toBe(probeNotUnderstood(failure));
+    }
+    expect(probeSampleTotal(p(12345))).toBe(probeSampleTotal(p(12345)));
+    expect(probeAmountUnavailable()).toBe(probeAmountUnavailable());
+    expect(probeConsentReadback()).toBe(probeConsentReadback());
+    for (const result of PROBE_CONSENT_RESULTS) {
+      expect(probeConsentResult(result)).toBe(probeConsentResult(result));
+    }
+    expect(probeGoodbye()).toBe(probeGoodbye());
+    expect(fullFlowUnavailable()).toBe(fullFlowUnavailable());
+  });
+});
