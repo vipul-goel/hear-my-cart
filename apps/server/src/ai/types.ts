@@ -1,0 +1,94 @@
+import type { AiProvider, IntentProposal, IntentRef } from '@hear-my-cart/contracts';
+import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
+
+import type { AppConfig } from '../config/index.js';
+import type { AppLogger } from '../logging/index.js';
+
+/*
+ * The contracts of the language-model adapter. The model interprets and proposes. It never
+ * states a fact, writes to the bill, confirms a request or chooses a session, and it has no
+ * tools. Its reply is untrusted input: one strict intent, or a typed failure.
+ */
+
+/**
+ * Text that has passed the redaction of the context builder: no phone number, pairing code,
+ * session key or long run of digits. Only the context builder makes a value of this type, so
+ * nothing else can put text into a request to the model.
+ */
+export type RedactedText = string & { readonly __redacted: 'RedactedText' };
+
+/** One product the caller may mean, under a short-lived reference such as `r1`. */
+export interface IntentCandidate {
+  /** Valid for this one request only. The model answers with a reference, never with an ID. */
+  readonly ref: IntentRef;
+  /** The product's label from the catalog. Untrusted text: sent as data, never as instruction. */
+  readonly label: RedactedText;
+}
+
+/** One earlier exchange that is still relevant to the question. */
+export interface IntentContextTurn {
+  readonly speaker: 'caller' | 'service';
+  readonly text: RedactedText;
+}
+
+/** A question the service asked and the caller has not answered yet. */
+export interface PendingClarification {
+  /** `whichItem`: several candidates matched. `howManyRemain`: a relative change had no count. */
+  readonly kind: 'whichItem' | 'howManyRemain';
+  /** The candidates the question was about. */
+  readonly refs: readonly IntentRef[];
+}
+
+/**
+ * Everything that is sent to the model for one question, and nothing else: the redacted
+ * utterance, the candidates, the recent relevant turns and any pending clarification.
+ */
+export interface IntentContext {
+  readonly utterance: RedactedText;
+  readonly candidates: readonly IntentCandidate[];
+  /** Oldest first. */
+  readonly recentTurns: readonly IntentContextTurn[];
+  readonly pendingClarification: PendingClarification | null;
+}
+
+/**
+ * Turns a final caller utterance into one proposed intent.
+ *
+ * `propose` never rejects and never throws. Every way of not producing an intent is a typed
+ * failure:
+ * - `timeout`: no reply within the configured time, measured on the injected scheduler;
+ * - `invalid`: a reply that is not exactly one intent (malformed, an unknown property, a value
+ *   out of range), or one that names a reference that was not among the candidates sent;
+ * - `refused`: the model declined, or its reply was cut short;
+ * - `unavailable`: the provider could not be reached, answered with an error, or the request
+ *   was aborted through `signal`.
+ *
+ * A returned intent has passed the strict schema and names only references from
+ * `context.candidates`. The caller still checks it against the current state of the bill.
+ * Nothing about the request or the reply is logged except latency, outcome class and intent
+ * kind.
+ */
+export interface IntentProvider {
+  /** Which implementation this is. */
+  readonly provider: AiProvider;
+  /**
+   * @param signal aborted when the caller's turn is invalidated; the request stops and the
+   *   result is `unavailable`.
+   */
+  propose(context: IntentContext, signal: AbortSignal): Promise<IntentProposal>;
+}
+
+export interface IntentProviderDeps {
+  readonly config: Pick<AppConfig, 'mode' | 'ai' | 'timing'>;
+  readonly clock: Clock;
+  /** The model timeout is a timer on this scheduler. */
+  readonly scheduler: Scheduler;
+  readonly logger: AppLogger;
+}
+
+/**
+ * Builds the provider the configuration names: the scriptable fake for local mode and tests, or
+ * the live provider. Throws when the live provider is configured without a model or a key, and
+ * when the fake is configured in production.
+ */
+export type CreateIntentProvider = (deps: IntentProviderDeps) => IntentProvider;

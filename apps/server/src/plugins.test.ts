@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { httpPlugin } from './http/index.js';
 import { PLUGINS, selectPlugins } from './plugins.js';
+import { voicePlugin } from './voice/plugin.js';
 
 describe('[F10] plugin list', () => {
   it('[F10] lists http, register, voice and dev once each, in that order', () => {
@@ -12,6 +13,10 @@ describe('[F10] plugin list', () => {
 
   it('[F10] the http entry is the real http plugin', () => {
     expect(PLUGINS[0]?.plugin).toBe(httpPlugin);
+  });
+
+  it('[F10] the voice entry is the real voice plugin', () => {
+    expect(PLUGINS[2]?.plugin).toBe(voicePlugin);
   });
 
   it('[F10] local mode registers every plugin, dev included', () => {

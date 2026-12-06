@@ -1,0 +1,550 @@
+import type {
+  CallHandle,
+  DraftId,
+  InputMode,
+  PlaybackTracker as ConfiguredTracker,
+  ReadbackState,
+  RequestId,
+  TurnId,
+  Version,
+} from '@hear-my-cart/contracts';
+import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
+
+import type { IntentProvider } from '../../ai/types.js';
+import type { AppConfig, TimingConfig } from '../../config/index.js';
+import type { AppLogger } from '../../logging/index.js';
+import type {
+  AcceptedCall,
+  CallEndSource,
+  DtmfKey,
+  ObservedShape,
+  RelayCallHandler,
+  RelayCallMessage,
+  RelayMessageCodec,
+  RelaySocketPort,
+} from '../twilio/types.js';
+
+/*
+ * The contracts of the call session: input modes and turns, the speech queue, the playback
+ * tracker and the consent gate, and the call flow that sits on top of them.
+ *
+ * The rules these contracts exist to keep:
+ * - every word spoken is template output, rendered after validation; model text is never spoken;
+ * - nothing is sent or withdrawn without a fresh key 1 after a readback has finished playing;
+ * - no spoken word, partial transcript, early key or buffered key ever counts as consent;
+ * - when it is not certain that a readback finished playing, the gate stays closed.
+ */
+
+/* ------------------------------------------------------------------------------------------ *
+ * Speech
+ * ------------------------------------------------------------------------------------------ */
+
+declare const utteranceIdBrand: unique symbol;
+/**
+ * One spoken message of one call. Unique within the call, never reused: a replay is a new
+ * utterance. Short and safe to log.
+ */
+export type UtteranceId = string & { readonly [utteranceIdBrand]: true };
+
+/** Highest first. */
+export const SPEECH_PRIORITIES = ['safety', 'outcome', 'answer', 'alert'] as const;
+/**
+ * - `safety`: a safety or feed-loss notice;
+ * - `outcome`: the outcome of a confirmed request;
+ * - `answer`: a direct answer, a prompt, a menu or a readback;
+ * - `alert`: an optional alert. Held while the caller speaks and for the quiet window after;
+ *   not spoken in pause mode.
+ */
+export type SpeechPriority = (typeof SPEECH_PRIORITIES)[number];
+
+/** Something to say. */
+export interface Utterance {
+  readonly priority: SpeechPriority;
+  /**
+   * Produces the text when the utterance is about to be sent, so amounts come from the latest
+   * state. Template output only: complete, short, and never text from the model or the caller.
+   */
+  readonly render: () => string;
+  /**
+   * Utterances with the same key that are queued within the coalescing window are spoken once,
+   * as the latest of them: one logical change gives one announcement.
+   */
+  readonly coalesceKey?: string;
+}
+
+/** An utterance whose last text token has been handed to the socket. */
+export interface SentUtterance {
+  readonly id: UtteranceId;
+  readonly priority: SpeechPriority;
+  /** The text as sent. Never logged. */
+  readonly text: string;
+  /** Clock time at which the last token was sent. */
+  readonly sentAt: number;
+}
+
+/**
+ * The order in which a call speaks. One utterance is sent at a time, highest priority first,
+ * oldest first within a priority. The queue never talks over the caller with an alert, keeps an
+ * outcome that was interrupted and says it again at the next pause in the conversation before
+ * any alert, and queues unsent speech again after a platform error.
+ */
+export interface SpeechQueue {
+  /** Queues an utterance and returns the id it is sent under. */
+  say(utterance: Utterance): UtteranceId;
+  /**
+   * Says the last direct answer again, rendered from the latest state, and any interrupted
+   * outcome before it. Returns the id of the repeated answer, or null when there is nothing to
+   * repeat.
+   */
+  repeat(): UtteranceId | null;
+  /** Drops an utterance that has not been sent yet. False when it was already sent or is unknown. */
+  cancel(id: UtteranceId): boolean;
+  /** How many utterances are waiting to be sent. */
+  waiting(): number;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Playback
+ * ------------------------------------------------------------------------------------------ */
+
+export const PLAYBACK_ANSWERS = ['finished', 'not-finished', 'interrupted', 'unknown'] as const;
+/**
+ * The answer to "has this utterance finished playing?".
+ * - `finished`: yes, on evidence;
+ * - `not-finished`: not yet: queued, being sent or still playing;
+ * - `interrupted`: it was cut off and will not finish;
+ * - `unknown`: there is no way to tell. Treated exactly like "no".
+ */
+export type PlaybackAnswer = (typeof PLAYBACK_ANSWERS)[number];
+
+/** `scripted` exists for tests only and can never be configured. */
+export type PlaybackTrackerVariant = ConfiguredTracker | 'scripted';
+
+/**
+ * Answers one question: has this utterance finished playing? Sending the last token of an
+ * utterance is never taken as proof that it did.
+ */
+export interface PlaybackTracker {
+  readonly variant: PlaybackTrackerVariant;
+  /** The speech queue reports every utterance it has handed to the socket in full. */
+  utteranceSent(utterance: SentUtterance): void;
+  /** The session reports every inbound message of the call, in arrival order. */
+  observe(message: RelayCallMessage): void;
+  answer(id: UtteranceId): PlaybackAnswer;
+  /**
+   * Registers a listener that is called with an utterance's id whenever its answer may have
+   * changed. Returns the function that removes it.
+   */
+  onChange(listener: (id: UtteranceId) => void): () => void;
+  /** The shapes of the event messages seen so far, with every value removed. */
+  observedShapes(): readonly ObservedShape[];
+}
+
+/**
+ * The tracker for tests: an utterance is `not-finished` from the moment it is sent until the
+ * test says otherwise. It ignores every inbound message.
+ */
+export interface ScriptedPlaybackTracker extends PlaybackTracker {
+  readonly variant: 'scripted';
+  /** Every utterance reported as sent, oldest first. */
+  sent(): readonly SentUtterance[];
+  /** The utterance sent most recently, or null. */
+  lastSent(): SentUtterance | null;
+  /**
+   * Declares that an utterance finished playing: the given one, or the one sent most recently.
+   * Throws when the utterance was never sent.
+   */
+  finish(id?: UtteranceId): void;
+  /**
+   * Declares that an utterance was cut off: the given one, or the one sent most recently.
+   * Throws when the utterance was never sent.
+   */
+  interrupt(id?: UtteranceId): void;
+}
+
+/** The tracker that always answers `unknown`: the default on live calls. */
+export type CreateFailClosedPlaybackTracker = () => PlaybackTracker;
+export type CreateScriptedPlaybackTracker = () => ScriptedPlaybackTracker;
+
+export interface EventPlaybackTrackerDeps {
+  readonly clock: Clock;
+  readonly logger: AppLogger;
+}
+/**
+ * The tracker that derives its answers from the platform's speaker and tokens-played events. It
+ * answers `unknown` for every event shape it has not been taught.
+ */
+export type CreateEventPlaybackTracker = (deps: EventPlaybackTrackerDeps) => PlaybackTracker;
+
+/** Builds the tracker the configuration names. */
+export type CreatePlaybackTracker = (
+  variant: ConfiguredTracker,
+  deps: EventPlaybackTrackerDeps,
+) => PlaybackTracker;
+
+/* ------------------------------------------------------------------------------------------ *
+ * Consent
+ * ------------------------------------------------------------------------------------------ */
+
+/** What a confirmation would do: send the request of a draft, or withdraw an open request. */
+export type ConfirmationSubject =
+  | { readonly kind: 'draft'; readonly draftId: DraftId }
+  | { readonly kind: 'withdrawal'; readonly requestId: RequestId };
+
+/** What the call flow hands to the gate to open a confirmation. */
+export interface ConfirmationRequest {
+  readonly subject: ConfirmationSubject;
+  /**
+   * The version the readback was built from: the target line's version for a draft, the
+   * request's version for a withdrawal.
+   */
+  readonly targetVersion: Version;
+  /**
+   * Reads the target's version now, or null when the target no longer exists. The gate asks at
+   * the moment of consent; any answer other than `targetVersion` means nothing is sent.
+   */
+  readonly currentTargetVersion: () => Version | null;
+  /**
+   * Renders the readback. It ends with the instruction to press 1 after the prompt. Rendered
+   * again for every replay.
+   */
+  readonly readback: () => string;
+  /** Clock time at which the subject expires; a draft lives 45 seconds. */
+  readonly expiresAt: number;
+}
+
+declare const confirmationIdBrand: unique symbol;
+/** One confirmation of one call. Never reused. Short and safe to log. */
+export type ConfirmationId = string & { readonly [confirmationIdBrand]: true };
+
+/**
+ * A confirmation as it stands. It is single-use and bound to its call, subject, target version
+ * and the readback utterance named here.
+ */
+export interface Confirmation {
+  readonly id: ConfirmationId;
+  readonly call: CallHandle;
+  readonly subject: ConfirmationSubject;
+  readonly targetVersion: Version;
+  /**
+   * `reading` until the bound readback has finished playing and the guard window has passed,
+   * then `armed`; `consumed` after the one consent; `cancelled` or `expired` otherwise.
+   */
+  readonly state: ReadbackState;
+  /**
+   * The readback this confirmation is waiting for or armed by. Null when no readback is in
+   * flight: after the replays stopped.
+   */
+  readonly utteranceId: UtteranceId | null;
+  /** How many readbacks of this confirmation were interrupted. */
+  readonly interruptions: number;
+  readonly expiresAt: number;
+}
+
+/** After this many interrupted readbacks of one confirmation the gate stops replaying. */
+export const MAX_INTERRUPTED_READBACKS = 3;
+
+export const CONFIRMATION_END_REASONS = [
+  'cancelled',
+  'expired',
+  'paused',
+  'replaced',
+  'targetChanged',
+  'callEnded',
+  'laneReset',
+] as const;
+/**
+ * Why a confirmation ended without consent.
+ * - `cancelled`: the caller pressed 2;
+ * - `expired`: its time ran out;
+ * - `paused`: the caller paused speech interpretation;
+ * - `replaced`: another confirmation was opened;
+ * - `targetChanged`: the target's version is no longer the one that was read back;
+ * - `callEnded`, `laneReset`: the call or the lane's basket is gone.
+ * Speech alone is never a reason.
+ */
+export type ConfirmationEndReason = (typeof CONFIRMATION_END_REASONS)[number];
+
+/** The reasons something other than the gate itself can give. */
+export type ExternalEndReason = Exclude<ConfirmationEndReason, 'cancelled' | 'expired'>;
+
+export const GATE_KEY_RESULTS = [
+  'not-pending',
+  'released',
+  'discarded',
+  'reprompted',
+  'ignored',
+  'consented',
+  'stale',
+  'cancelled',
+  'repeating',
+] as const;
+/**
+ * What the gate did with a key.
+ * - `not-pending`: no confirmation is pending; the key is not the gate's.
+ * - `released`: a confirmation is pending but its replays have stopped and the key is one the
+ *   gate leaves to the call flow (the keypad menu).
+ * - `discarded`: the key arrived before the gate armed. It did nothing and never counts later.
+ * - `reprompted`: as `discarded`, and because it cannot be told whether the readback finished
+ *   the caller was prompted again.
+ * - `ignored`: armed, and the key is not 1, 2 or 7. Nothing happens; it is not read as a hotkey.
+ * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once.
+ * - `stale`: armed and 1, but the target's version changed: nothing sent, ended `targetChanged`.
+ * - `cancelled`: 2: ended `cancelled`.
+ * - `repeating`: 7: the readback is read again and the gate arms only after that finishes.
+ * Every result except `not-pending` and `released` means the key was consumed.
+ */
+export type GateKeyResult = (typeof GATE_KEY_RESULTS)[number];
+
+/** The lines the session itself speaks. The call flow supplies the wording from its templates. */
+export interface SessionPrompts {
+  /**
+   * It cannot be told whether the readback finished playing, so nothing was sent. Said before
+   * the readback is read again.
+   */
+  consentUncertain(): string;
+  /**
+   * The readback was interrupted for the third time: nothing was sent; 7 reads the request
+   * again, 2 cancels it, and the keypad menu is available.
+   */
+  readbackStopped(): string;
+  /** The feed-loss notice, after three platform errors in a row. */
+  feedLoss(): string;
+}
+
+/** What the gate reports. Each is called synchronously, at most once per confirmation. */
+export interface ConsentEffects {
+  /** The one fresh consent. This call is the only way a request is sent or withdrawn. */
+  consented(confirmation: Confirmation): void;
+  /** The confirmation ended without consent. */
+  ended(confirmation: Confirmation, reason: ConfirmationEndReason): void;
+}
+
+/**
+ * The only path from a draft to a sent request, and from an open request to a withdrawal.
+ *
+ * One confirmation is pending at a time. It arms only when the tracker answers `finished` for
+ * its readback and the guard window has then passed without interruption; any other answer keeps
+ * it closed. While armed, 1 consents once, 2 cancels and 7 repeats.
+ */
+export interface ConsentGate {
+  /**
+   * Opens a confirmation and queues its readback. A confirmation that is still pending ends as
+   * `replaced` first.
+   */
+  begin(request: ConfirmationRequest): Confirmation;
+  /** The pending confirmation (`reading` or `armed`), or null. */
+  pending(): Confirmation | null;
+  /** Offers a key to the gate. */
+  key(key: DtmfKey): GateKeyResult;
+  /**
+   * Caller input cut into the readback. A confirmation that is `reading` loses its readback and
+   * the readback is read again, up to the limit; one that is `armed` stays armed. Speech never
+   * consents and never ends a confirmation.
+   */
+  interrupted(): void;
+  /** Ends the pending confirmation for a reason from outside the gate. No-op when none is pending. */
+  end(reason: ExternalEndReason): void;
+}
+
+export interface ConsentGateDeps {
+  readonly call: CallHandle;
+  readonly clock: Clock;
+  /** The guard window and the expiry are timers on this scheduler. */
+  readonly scheduler: Scheduler;
+  /** The guard window after playback, in milliseconds. */
+  readonly guardMs: number;
+  readonly tracker: PlaybackTracker;
+  readonly speech: Pick<SpeechQueue, 'say' | 'cancel'>;
+  readonly prompts: Pick<SessionPrompts, 'consentUncertain' | 'readbackStopped'>;
+  readonly effects: ConsentEffects;
+}
+
+export type CreateConsentGate = (deps: ConsentGateDeps) => ConsentGate;
+
+/* ------------------------------------------------------------------------------------------ *
+ * Turns and input modes
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * One piece of caller speech being handled. A later turn, an interruption, a pause, a reset or
+ * the end of the call invalidates it, and an invalidated turn can no longer act.
+ */
+export interface Turn {
+  readonly id: TurnId;
+  /** Aborted when the turn is invalidated. A model request for the turn takes this signal. */
+  readonly signal: AbortSignal;
+  isCurrent(): boolean;
+  /** Runs `action` only while the turn is current. Returns whether it ran. */
+  act(action: () => void): boolean;
+}
+
+export const TURN_INVALIDATIONS = [
+  'interruption',
+  'pause',
+  'newInput',
+  'reset',
+  'callEnded',
+] as const;
+export type TurnInvalidation = (typeof TURN_INVALIDATIONS)[number];
+
+/** Keeps a call to one live turn at a time. */
+export interface TurnSerialiser {
+  /** The live turn, or null. */
+  current(): Turn | null;
+  /** Invalidates the live turn as `newInput` and starts the next one. */
+  begin(): Turn;
+  /** Invalidates the live turn without starting another. */
+  invalidate(reason: TurnInvalidation): void;
+}
+
+/** A final caller utterance handed to the call flow as one turn. */
+export interface SpeechTurn {
+  readonly turn: Turn;
+  /** The transcript. Untrusted and never logged. */
+  readonly text: string;
+  /**
+   * The input mode when the speech arrived. Only speech that arrives in `conversation` mode may
+   * be sent to the model.
+   */
+  readonly mode: InputMode;
+}
+
+/** A run of digits to collect before any key is read as a hotkey. */
+export type DigitCollection =
+  | {
+      /** A code of exactly `length` digits, complete on the last digit. `*` clears the entry. */
+      readonly mode: 'codeDigits';
+      readonly length: number;
+      /** Clears a partial entry after this long without a key. */
+      readonly idleClearMs?: number;
+    }
+  | {
+      /** A quantity of up to `maxDigits` digits, complete on `#`. */
+      readonly mode: 'quantityDigits';
+      readonly maxDigits: number;
+    };
+
+/** A completed entry. The digits are caller input: never logged. */
+export interface CollectedDigits {
+  readonly mode: 'codeDigits' | 'quantityDigits';
+  /** The digits entered; may be empty for a quantity ended with `#` alone. */
+  readonly digits: string;
+}
+
+/** One input mode is active at a time. */
+export interface InputModes {
+  mode(): InputMode;
+  /** Switches to `menu` or `conversation`, dropping any partial entry. */
+  setMode(mode: Extract<InputMode, 'menu' | 'conversation'>): void;
+  /**
+   * Switches to collecting digits. Until the entry is complete every key belongs to it; the
+   * completed entry goes to the call flow's `digitsCollected`, and the mode stays as it is until
+   * the flow changes it.
+   */
+  collect(collection: DigitCollection): void;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The call session and the call flow
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The conversation on top of a session: the welcome, menus, questions and requests. The session
+ * calls these one at a time, in order. A method must not throw; work that takes time (a model
+ * request) is started here and acts later through its turn.
+ */
+export interface CallFlow {
+  readonly prompts: SessionPrompts;
+  /** The call is connected. Called once, by `CallSession.start`. */
+  started(session: CallSession): void;
+  /** A key that neither the consent gate nor a digit entry consumed. */
+  key(key: DtmfKey, session: CallSession): void;
+  /** A completed digit entry. */
+  digitsCollected(entry: CollectedDigits, session: CallSession): void;
+  /** A final caller utterance. Not called while speech interpretation is paused. */
+  speech(turn: SpeechTurn, session: CallSession): void;
+  /** The one fresh consent for a confirmation this flow opened. */
+  consented(confirmation: Confirmation, session: CallSession): void;
+  /** A confirmation this flow opened ended without consent. */
+  confirmationEnded(
+    confirmation: Confirmation,
+    reason: ConfirmationEndReason,
+    session: CallSession,
+  ): void;
+  /** The call is over. Called once; nothing can be said any more. */
+  ended(source: CallEndSource, session: CallSession): void;
+}
+
+/**
+ * One call: the relay socket's handler and everything the call flow works with.
+ *
+ * How inbound messages are routed:
+ * - `dtmf`: first to the consent gate; unless the gate answers `not-pending` or `released` the
+ *   key is consumed. Otherwise to a digit entry in progress. Otherwise to the flow's `key`.
+ * - `prompt`: never consent. While a confirmation is `reading`, any prompt counts as an
+ *   interruption of the readback. A partial prompt does nothing else. A final prompt is dropped
+ *   while paused; otherwise it starts a new turn, which invalidates the earlier one, and goes to
+ *   the flow's `speech`.
+ * - `interrupt`: counts as an interruption of a readback that is `reading`, and invalidates the
+ *   live turn.
+ * - `info` and `observed`: evidence for the playback tracker only.
+ * - `error`: recorded without values; unsent speech is queued again; three in a row give the
+ *   feed-loss notice.
+ * Every inbound message is also shown to the playback tracker.
+ */
+export interface CallSession extends RelayCallHandler {
+  /** The call's internal handle: the only identifier of the call the flow sees. */
+  readonly handle: CallHandle;
+  readonly turns: TurnSerialiser;
+  readonly input: InputModes;
+  readonly speech: SpeechQueue;
+  readonly playback: PlaybackTracker;
+  readonly gate: ConsentGate;
+  /** True once the call is over. */
+  readonly ended: boolean;
+  /** Starts the conversation: calls the flow's `started`. Once. */
+  start(): void;
+  /** True while speech interpretation is paused. */
+  paused(): boolean;
+  /**
+   * Pauses or resumes speech interpretation. Pausing invalidates the live turn and ends a
+   * pending confirmation as `paused`. While paused, final prompts are dropped, alerts are not
+   * spoken, and speech is sent as not interruptible by the caller's voice.
+   */
+  setPaused(paused: boolean): void;
+  /**
+   * Ends the call deliberately: once the speech already queued has been sent, sends the
+   * platform's `end` message. Idempotent.
+   */
+  end(): void;
+}
+
+export interface CallSessionDeps {
+  readonly call: AcceptedCall;
+  readonly port: RelaySocketPort;
+  readonly messages: Pick<RelayMessageCodec, 'outbound'>;
+  readonly clock: Clock;
+  readonly scheduler: Scheduler;
+  /** Lines carry the call's handle and never a key, a transcript or spoken text. */
+  readonly logger: AppLogger;
+  readonly timing: Pick<TimingConfig, 'consentGuardMs' | 'alertQuietMs' | 'coalesceMs'>;
+  readonly tracker: PlaybackTracker;
+  readonly flow: CallFlow;
+}
+
+/** Builds the session of one call. Nothing is said until `start`. */
+export type CreateCallSession = (deps: CallSessionDeps) => CallSession;
+
+export interface CallFlowDeps {
+  /** The call's internal handle. */
+  readonly call: CallHandle;
+  readonly config: AppConfig;
+  readonly logger: AppLogger;
+  readonly clock: Clock;
+  readonly scheduler: Scheduler;
+  readonly intents: IntentProvider;
+}
+
+/** Builds the call flow the configuration names for one call. */
+export type CreateCallFlow = (deps: CallFlowDeps) => CallFlow;

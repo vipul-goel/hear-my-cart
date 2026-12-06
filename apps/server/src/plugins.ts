@@ -4,6 +4,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { AppConfig } from './config/index.js';
 import { httpPlugin } from './http/index.js';
 import type { AppLogger } from './logging/index.js';
+import { voicePlugin } from './voice/plugin.js';
 
 /**
  * What every plugin receives besides the Fastify instance. Plugins take configuration, logging,
@@ -33,7 +34,6 @@ export interface PluginEntry {
 
 // Stubs, one line each. Later work replaces a line with an import of the real plugin.
 const registerPlugin: AppPlugin = () => Promise.resolve();
-const voicePlugin: AppPlugin = () => Promise.resolve();
 const devPlugin: AppPlugin = () => Promise.resolve();
 
 /** Every plugin, one line each, in registration order. */
