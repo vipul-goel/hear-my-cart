@@ -11,6 +11,7 @@ import { expect } from 'vitest';
 
 import { createLineCapture, createLogger, type LineCapture } from '../../../src/logging/index.js';
 import {
+  REPLAY_HOLD_LIMIT_MS,
   createCallSession,
   createFailClosedPlaybackTracker,
   createScriptedPlaybackTracker,
@@ -20,6 +21,7 @@ import {
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationRequest,
+  type ConsumedKeyResult,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SessionPrompts,
@@ -48,6 +50,14 @@ export const START_MS = 1_000_000;
 export const GUARD_MS = 300;
 /** The quiet window after caller speech. */
 export const QUIET_MS = 1500;
+/**
+ * How long after a sign that the caller is speaking (an `interrupt`, a partial prompt, the tracker
+ * reporting the readback cut off) an interrupted readback is read again when nothing else follows:
+ * the hold limit, or the quiet window when that is longer.
+ */
+export const HOLD_WAIT_MS = Math.max(REPLAY_HOLD_LIMIT_MS, QUIET_MS);
+/** How long a caller utterance over a readback lasts, from its `interrupt` to its final prompt. */
+export const UTTERANCE_MS = 800;
 /** How long a draft lives. */
 export const DRAFT_LIFETIME_MS = 45_000;
 
@@ -170,56 +180,118 @@ export interface Ending {
   readonly reason: ConfirmationEndReason;
 }
 
-type SessionHook = (session: CallSession) => void;
+/**
+ * What a call flow may use of its session: the call session without the members through which the
+ * relay delivers messages and starts the call. Declared here so that these tests hold whatever
+ * the session names this type.
+ */
+export type FlowSessionLike = Omit<CallSession, 'onMessage' | 'onClosed' | 'start'>;
+
+type SessionHook = (session: FlowSessionLike) => void;
+
+/** The flow methods, by name. */
+export const FLOW_METHODS = [
+  'started',
+  'key',
+  'digitsCollected',
+  'speech',
+  'consented',
+  'confirmationEnded',
+  'gateKey',
+  'ended',
+] as const;
+export type FlowMethod = (typeof FLOW_METHODS)[number];
+
+/** One call of a flow method, with the session object it was handed, kept as it was received. */
+export interface Handed {
+  readonly method: FlowMethod;
+  readonly session: unknown;
+}
 
 /**
- * A call flow that records every call it receives. Tests set the `on…` hooks to act the way a real
- * flow would: open, end or replace a confirmation, or pause.
+ * A call flow that records every call it receives, and the session object each call was handed.
+ * Tests set the `on…` hooks to act the way a real flow would: open, end or replace a
+ * confirmation, or pause.
  */
 export class RecordingFlow implements CallFlow {
   readonly prompts = PROMPTS;
   readonly keys: DtmfKey[] = [];
   readonly speeches: string[] = [];
+  /** Every speech turn handed to the flow, in order, kept as a flow keeps one while it works. */
+  readonly speechTurns: SpeechTurn[] = [];
   readonly digitEntries: CollectedDigits[] = [];
   readonly consents: Confirmation[] = [];
   readonly endings: Ending[] = [];
+  readonly gateKeys: ConsumedKeyResult[] = [];
   readonly callEnds: CallEndSource[] = [];
+  /** Every flow call in order, with the session it was handed. */
+  readonly handed: Handed[] = [];
+  /** The session the most recent flow call was handed, as a flow would keep it. */
+  lastSession: FlowSessionLike | null = null;
   startedCount = 0;
 
   onStarted: SessionHook = () => undefined;
-  onKey: (key: DtmfKey, session: CallSession) => void = () => undefined;
-  onSpeech: (text: string, session: CallSession) => void = () => undefined;
-  onConsented: (confirmation: Confirmation, session: CallSession) => void = () => undefined;
+  onKey: (key: DtmfKey, session: FlowSessionLike) => void = () => undefined;
+  onSpeech: (text: string, session: FlowSessionLike) => void = () => undefined;
+  onConsented: (confirmation: Confirmation, session: FlowSessionLike) => void = () => undefined;
+  onGateKey: (
+    result: ConsumedKeyResult,
+    pending: Confirmation | null,
+    session: FlowSessionLike,
+  ) => void = () => undefined;
 
-  started(session: CallSession): void {
+  #record(method: FlowMethod, session: FlowSessionLike): void {
+    this.handed.push({ method, session });
+    this.lastSession = session;
+  }
+
+  started(session: FlowSessionLike): void {
+    this.#record('started', session);
     this.startedCount += 1;
     this.onStarted(session);
   }
 
-  key(key: DtmfKey, session: CallSession): void {
+  key(key: DtmfKey, session: FlowSessionLike): void {
+    this.#record('key', session);
     this.keys.push(key);
     this.onKey(key, session);
   }
 
-  digitsCollected(entry: CollectedDigits): void {
+  digitsCollected(entry: CollectedDigits, session: FlowSessionLike): void {
+    this.#record('digitsCollected', session);
     this.digitEntries.push(entry);
   }
 
-  speech(turn: SpeechTurn, session: CallSession): void {
+  speech(turn: SpeechTurn, session: FlowSessionLike): void {
+    this.#record('speech', session);
     this.speeches.push(turn.text);
+    this.speechTurns.push(turn);
     this.onSpeech(turn.text, session);
   }
 
-  consented(confirmation: Confirmation, session: CallSession): void {
+  consented(confirmation: Confirmation, session: FlowSessionLike): void {
+    this.#record('consented', session);
     this.consents.push(confirmation);
     this.onConsented(confirmation, session);
   }
 
-  confirmationEnded(confirmation: Confirmation, reason: ConfirmationEndReason): void {
+  confirmationEnded(
+    confirmation: Confirmation,
+    reason: ConfirmationEndReason,
+    session: FlowSessionLike,
+  ): void {
+    this.#record('confirmationEnded', session);
     this.endings.push({ confirmation, reason });
   }
 
-  ended(source: CallEndSource): void {
+  gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSessionLike): void {
+    this.#record('gateKey', session);
+    this.gateKeys.push(result);
+    this.onGateKey(result, pending, session);
+  }
+
+  ended(source: CallEndSource, session: FlowSessionLike): void {
+    this.#record('ended', session);
     this.callEnds.push(source);
   }
 
@@ -368,21 +440,70 @@ export function arm(h: Harness<ScriptedPlaybackTracker>): void {
   expect(pendingOf(h).state).toBe('armed');
 }
 
+/** A transcript that is a question, not a new request. */
+export const QUESTION = 'what is the total';
+
 /**
- * Interrupts the readback in flight with an `interrupt` message and waits out the quiet window,
- * as many times as given.
+ * One caller utterance over a readback, as the platform reports it: an `interrupt` when the caller
+ * starts to speak and, `UTTERANCE_MS` later, the final prompt when the utterance is complete. The
+ * wait for the replay ends `QUIET_MS` after the final prompt.
  */
-export function interruptReadbacks(h: Harness<ScriptedPlaybackTracker>, times: number): void {
+export function utteranceOver(h: Harness<PlaybackTracker>, text = QUESTION): void {
+  interruptCall(h);
+  h.scheduler.advanceBy(UTTERANCE_MS);
+  speak(h, text, true);
+}
+
+/**
+ * Talks over the readback in flight with one caller utterance (see `utteranceOver`) and waits out
+ * the quiet window after it, as many times as given. Each round is one interrupted readback; the
+ * readback is read again, or the stopped line said, at the end of each round.
+ */
+export function speakOverReadbacks(h: Harness<PlaybackTracker>, times: number): void {
+  for (let round = 0; round < times; round += 1) {
+    settle(h);
+    readbackInFlight(h);
+    h.scheduler.advanceBy(100);
+    utteranceOver(h);
+    h.scheduler.advanceBy(QUIET_MS);
+  }
+}
+
+/**
+ * Interrupts the readback in flight with an `interrupt` message that no final prompt follows, and
+ * waits out the hold wait, as many times as given. Each round is one interrupted readback; the
+ * readback is read again, or the stopped line said, at the end of each round.
+ */
+export function interruptReadbacksAlone(h: Harness<PlaybackTracker>, times: number): void {
   for (let round = 0; round < times; round += 1) {
     settle(h);
     readbackInFlight(h);
     h.scheduler.advanceBy(100);
     interruptCall(h);
-    h.scheduler.advanceBy(QUIET_MS);
+    h.scheduler.advanceBy(HOLD_WAIT_MS);
   }
 }
 
+/**
+ * Starts a session whose flow pauses on `*` and opens a confirmation for readback A from `#`, as
+ * the guided keypad request does, pauses, and lets the readback go out.
+ */
+export function openPausedKeypadRequest(): Harness<ScriptedPlaybackTracker> {
+  const h = scriptedHarness();
+  h.flow.onKey = (key, session) => {
+    pauseOnStar(key, session);
+    if (key === '#') session.gate.begin(draftRequest(h.scheduler, { readback: READBACK_A }));
+  };
+  h.session.start();
+  settle(h);
+  press(h, '*');
+  expect(h.session.paused()).toBe(true);
+  press(h, '#');
+  expect(h.port.count(READBACK_A)).toBe(1);
+  return h;
+}
+
 /** A flow hook that pauses or resumes on `*`, as the normal call does. */
-export function pauseOnStar(key: DtmfKey, session: CallSession): void {
+export function pauseOnStar(key: DtmfKey, session: FlowSessionLike): void {
   if (key === '*') session.setPaused(!session.paused());
 }

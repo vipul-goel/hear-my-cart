@@ -1,15 +1,18 @@
 import { createSeededRandom, type RandomSource } from '@hear-my-cart/domain/kernel';
 import { describe, expect, it } from 'vitest';
 
-import type { CallSession, PlaybackTracker } from '../../../src/voice/session/index.js';
+import type { PlaybackTracker } from '../../../src/voice/session/index.js';
 import { DTMF_KEYS, type DtmfKey, type RelayCallMessage } from '../../../src/voice/twilio/types.js';
 import {
   GUARD_MS,
+  HOLD_WAIT_MS,
   INTERRUPT_MESSAGE,
+  QUIET_MS,
   READBACK_A,
   UNCERTAIN_LINE,
   draftRequest,
   failClosedHarness,
+  interruptCall,
   openDraftA,
   pendingOf,
   press,
@@ -17,7 +20,9 @@ import {
   readbackInFlight,
   settle,
   target,
+  utteranceOver,
   withdrawalRequest,
+  type FlowSessionLike,
   type Harness,
 } from './consent-harness.js';
 
@@ -83,6 +88,69 @@ describe('[T06] consent gate with the fail-closed tracker', () => {
     expect(h.flow.keys).toEqual([]);
     expect(pendingOf(h).id).toBe(opened.id);
   });
+
+  const INTERRUPTED_WAYS = [
+    {
+      way: 'an interrupt and then the final prompt of the same utterance',
+      interrupt: (h: FailClosed) => {
+        utteranceOver(h);
+      },
+      wait: QUIET_MS,
+    },
+    {
+      way: 'a lone interrupt',
+      interrupt: (h: FailClosed) => {
+        interruptCall(h);
+      },
+      wait: HOLD_WAIT_MS,
+    },
+  ] as const;
+
+  for (const { way, interrupt, wait } of INTERRUPTED_WAYS) {
+    it(`[T06] after ${way} the readback is read again, nothing ever arms and a 1 never consents`, () => {
+      const h = failClosedHarness();
+      const opened = openDraftA(h);
+      const first = readbackInFlight(h);
+      h.scheduler.advanceBy(500);
+
+      interrupt(h);
+      let pending = pendingOf(h);
+      expect(pending.interruptions).toBe(1);
+      expect(pending.utteranceId).toBeNull();
+
+      // A 1 during the wait is discarded: nothing is said and nothing is sent.
+      h.scheduler.advanceBy(100);
+      const before = h.port.messages.length;
+      press(h, '1');
+      expect(h.port.texts(before)).toEqual([]);
+      expect(h.flow.consents).toEqual([]);
+      expect(h.flow.keys).toEqual([]);
+
+      h.scheduler.advanceBy(wait - 100 - 1);
+      expect(h.port.count(READBACK_A)).toBe(1);
+      h.scheduler.advanceBy(1);
+      expect(h.port.count(READBACK_A)).toBe(2);
+      pending = pendingOf(h);
+      expect(pending.id).toBe(opened.id);
+      expect(pending.interruptions).toBe(1);
+      expect(pending.utteranceId).not.toBeNull();
+      expect(pending.utteranceId).not.toBe(first);
+
+      for (let step = 0; step < 30; step += 1) {
+        h.scheduler.advanceBy(1000);
+        expect(pendingOf(h).state, `after ${String(step + 1)} s`).toBe('reading');
+      }
+
+      const again = h.port.messages.length;
+      press(h, '1');
+      expect(h.port.texts(again)).toEqual([UNCERTAIN_LINE, READBACK_A]);
+      h.scheduler.advanceBy(GUARD_MS * 10);
+      press(h, '1');
+      expect(h.flow.consents).toEqual([]);
+      expect(h.flow.endings).toEqual([]);
+      expect(pendingOf(h).state).toBe('reading');
+    });
+  }
 
   it('[T06] a withdrawal offer with the fail-closed tracker never withdraws', () => {
     const h = failClosedHarness();
@@ -172,7 +240,7 @@ describe('[T06] consent gate with the fail-closed tracker: no sequence of inputs
       const line: { version: number | null } = target();
       let opened = 0;
 
-      const begin = (session: CallSession): void => {
+      const begin = (session: FlowSessionLike): void => {
         opened += 1;
         const readback = `Walk readback ${String(opened)}. Press 1.`;
         session.gate.begin(

@@ -9,6 +9,7 @@ import type { CallEndSource, DtmfKey } from '../../../src/voice/twilio/types.js'
 import {
   DRAFT_LIFETIME_MS,
   GUARD_MS,
+  HOLD_WAIT_MS,
   INTERRUPT_MESSAGE,
   QUIET_MS,
   READBACK_A,
@@ -16,12 +17,12 @@ import {
   START_MS,
   STOPPED_LINE,
   UNCERTAIN_LINE,
+  UTTERANCE_MS,
   WITHDRAW_OFFER,
   arm,
   draftRequest,
   finishReadback,
   interruptCall,
-  interruptReadbacks,
   openConfirmation,
   openDraftA,
   pauseOnStar,
@@ -32,6 +33,7 @@ import {
   scriptedHarness,
   settle,
   speak,
+  speakOverReadbacks,
   target,
   withdrawalRequest,
   type Harness,
@@ -265,16 +267,49 @@ describe('[T06] consent gate: sending the readback never arms on its own', () =>
 
 type Signal = (h: Scripted) => void;
 
-const INTERRUPTIONS: readonly (readonly [string, Signal])[] = [
-  ['an interrupt message', (h) => h.session.onMessage(INTERRUPT_MESSAGE)],
-  ['a partial prompt', (h) => h.session.onMessage(promptMessage('wait', false))],
-  ['a final prompt', (h) => h.session.onMessage(promptMessage('what is the total', true))],
-  ['the tracker reporting the readback cut off', (h) => h.tracker.interrupt(readbackInFlight(h))],
+/**
+ * Caller input that cuts into the readback, and how long after the last of it the readback is read
+ * again: the quiet window after a final prompt, the hold wait after a sign that the caller is
+ * still speaking.
+ */
+const INTERRUPTIONS: readonly (readonly [string, Signal, number])[] = [
+  ['an interrupt message', (h) => h.session.onMessage(INTERRUPT_MESSAGE), HOLD_WAIT_MS],
+  ['a partial prompt', (h) => h.session.onMessage(promptMessage('wait', false)), HOLD_WAIT_MS],
+  [
+    'a final prompt',
+    (h) => h.session.onMessage(promptMessage('what is the total', true)),
+    QUIET_MS,
+  ],
+  [
+    'the tracker reporting the readback cut off',
+    (h) => h.tracker.interrupt(readbackInFlight(h)),
+    HOLD_WAIT_MS,
+  ],
+  [
+    'an interrupt message and then the final prompt of the same utterance',
+    (h) => {
+      h.session.onMessage(INTERRUPT_MESSAGE);
+      settle(h);
+      h.scheduler.advanceBy(UTTERANCE_MS);
+      h.session.onMessage(promptMessage('what is the total', true));
+    },
+    QUIET_MS,
+  ],
+  [
+    'a final prompt and then an interrupt message',
+    (h) => {
+      h.session.onMessage(promptMessage('what is the total', true));
+      settle(h);
+      h.scheduler.advanceBy(200);
+      h.session.onMessage(INTERRUPT_MESSAGE);
+    },
+    HOLD_WAIT_MS,
+  ],
 ];
 
 describe('[T06] consent gate: interruption of the readback', () => {
   for (const phase of ['while it plays', 'inside the guard window'] as const) {
-    for (const [name, signal] of INTERRUPTIONS) {
+    for (const [name, signal, wait] of INTERRUPTIONS) {
       it(`[T06] ${name} ${phase}: the draft stays, the readback is replayed, and only a fresh 1 after the replay consents`, () => {
         const h = scriptedHarness();
         const opened = openDraftA(h);
@@ -310,8 +345,9 @@ describe('[T06] consent gate: interruption of the readback', () => {
         expect(pendingOf(h).state).toBe('reading');
         expect(h.port.count(READBACK_A)).toBe(1);
 
-        // The replay comes once the quiet window has passed since the interruption.
-        h.scheduler.advanceBy(QUIET_MS - 100 - GUARD_MS - 1);
+        // The replay comes once the wait the last caller input called for has passed, and the
+        // keys pressed during it did not move it.
+        h.scheduler.advanceBy(wait - 100 - GUARD_MS - 1);
         expect(h.port.count(READBACK_A)).toBe(1);
         h.scheduler.advanceBy(1);
         expect(h.port.count(READBACK_A)).toBe(2);
@@ -462,7 +498,7 @@ describe('[T06] consent gate: three interrupted readbacks stop the replays', () 
   function stopped(): { h: Scripted; openedId: string } {
     const h = scriptedHarness();
     const opened = openDraftA(h);
-    interruptReadbacks(h, 3);
+    speakOverReadbacks(h, 3);
     return { h, openedId: opened.id };
   }
 
@@ -474,12 +510,12 @@ describe('[T06] consent gate: three interrupted readbacks stop the replays', () 
     const h = scriptedHarness();
     const opened = openDraftA(h);
 
-    interruptReadbacks(h, 1);
+    speakOverReadbacks(h, 1);
     expect(h.port.count(READBACK_A)).toBe(2);
-    interruptReadbacks(h, 1);
+    speakOverReadbacks(h, 1);
     expect(h.port.count(READBACK_A)).toBe(3);
     expect(h.port.count(STOPPED_LINE)).toBe(0);
-    interruptReadbacks(h, 1);
+    speakOverReadbacks(h, 1);
 
     expect(h.port.count(READBACK_A)).toBe(3);
     expect(h.port.count(STOPPED_LINE)).toBe(1);
@@ -579,7 +615,10 @@ describe('[T06] consent gate: three interrupted readbacks stop the replays', () 
     h.scheduler.advanceBy(100);
     interruptCall(h);
     expect(pendingOf(h).interruptions).toBe(4);
-    h.scheduler.advanceBy(QUIET_MS);
+    // No final prompt follows: the stopped line comes when the hold wait runs out.
+    h.scheduler.advanceBy(HOLD_WAIT_MS - 1);
+    expect(h.port.count(STOPPED_LINE)).toBe(1);
+    h.scheduler.advanceBy(1);
 
     expect(h.port.count(READBACK_A)).toBe(4);
     expect(h.port.count(STOPPED_LINE)).toBe(2);
@@ -627,7 +666,7 @@ describe('[T06] consent gate: expiry after 45 seconds', () => {
         h.scheduler.advanceTo(opened.expiresAt - 500);
         interruptCall(h);
       } else if (phase === 'stopped') {
-        interruptReadbacks(h, 3);
+        speakOverReadbacks(h, 3);
       }
 
       h.scheduler.advanceTo(opened.expiresAt - 1);
@@ -1138,7 +1177,7 @@ describe('[T06] consent gate: a request made by keypad while speech is paused', 
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
   });
 
-  it('[T06] an interrupt message while paused still loses the readback, which is read again after the quiet window', () => {
+  it('[T06] an interrupt message while paused still loses the readback, which is read again when the hold wait runs out', () => {
     const h = pausedKeypadRequest();
     const opened = pendingOf(h);
     const first = readbackInFlight(h);
@@ -1156,7 +1195,8 @@ describe('[T06] consent gate: a request made by keypad while speech is paused', 
     press(h, '1');
     expect(h.flow.consents).toEqual([]);
 
-    h.scheduler.advanceBy(QUIET_MS - GUARD_MS - 1);
+    // While paused no prompt reports the end of the caller's utterance, so the hold wait runs out.
+    h.scheduler.advanceBy(HOLD_WAIT_MS - GUARD_MS - 1);
     expect(h.port.count(READBACK_A)).toBe(1);
     h.scheduler.advanceBy(1);
     expect(h.port.count(READBACK_A)).toBe(2);

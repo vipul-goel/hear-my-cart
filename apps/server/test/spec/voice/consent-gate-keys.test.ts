@@ -3,7 +3,9 @@ import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/te
 import { describe, expect, it } from 'vitest';
 
 import {
+  INTERRUPTION_SIGNALS,
   MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
   createConsentGate,
   createFailClosedPlaybackTracker,
   createScriptedPlaybackTracker,
@@ -12,6 +14,7 @@ import {
   type ConsentGate,
   type ExternalEndReason,
   type GateKeyResult,
+  type InterruptionSignal,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SpeechQueue,
@@ -21,6 +24,7 @@ import {
 import { DTMF_KEYS, type DtmfKey } from '../../../src/voice/twilio/types.js';
 import {
   GUARD_MS,
+  HOLD_WAIT_MS,
   PROMPTS,
   QUIET_MS,
   READBACK_A,
@@ -149,10 +153,11 @@ function into(state: State): Rig {
       r.gate.interrupted();
       break;
     case 'replays stopped':
+      // With no signal given the caller may still be speaking: each replay waits out the hold.
       for (let round = 0; round < MAX_INTERRUPTED_READBACKS; round += 1) {
         r.scheduler.advanceBy(100);
         r.gate.interrupted();
-        r.scheduler.advanceBy(QUIET_MS);
+        r.scheduler.advanceBy(HOLD_WAIT_MS);
       }
       expect(r.said.map((said) => said.text)).toEqual([
         READBACK_A,
@@ -395,5 +400,264 @@ describe('[T06] consent gate on its own: opening, binding and ending', () => {
     r.scheduler.advanceBy(QUIET_MS * 2);
     expect(r.said).toEqual([]);
     expect(r.gate.pending()).toBeNull();
+  });
+});
+
+type Report = (gate: ConsentGate) => void;
+
+/** Each way caller input can be reported to the gate, and how long the wait after it lasts. */
+const REPORTS: readonly (readonly [string, Report, number])[] = [
+  ['speaking', (gate) => gate.interrupted('speaking'), HOLD_WAIT_MS],
+  ['no signal', (gate) => gate.interrupted(), HOLD_WAIT_MS],
+  [
+    'a value that is not a signal',
+    (gate) => gate.interrupted('loud' as unknown as InterruptionSignal),
+    HOLD_WAIT_MS,
+  ],
+  ['utteranceEnded', (gate) => gate.interrupted('utteranceEnded'), QUIET_MS],
+];
+
+/** The two signals, and how long the wait after each lasts. */
+const SIGNAL_WAITS: readonly (readonly [InterruptionSignal, number])[] = [
+  ['speaking', HOLD_WAIT_MS],
+  ['utteranceEnded', QUIET_MS],
+];
+
+function spokenTexts(r: Rig): string[] {
+  return r.said.map((said) => said.text);
+}
+
+describe('[T06] consent gate on its own: the wait for the replay after an interruption', () => {
+  it('[T06] the signals are speaking and utteranceEnded, and the hold limit is not shorter than the quiet window used in these tests', () => {
+    expect(INTERRUPTION_SIGNALS).toEqual(['speaking', 'utteranceEnded']);
+    expect(REPLAY_HOLD_LIMIT_MS).toBeGreaterThanOrEqual(QUIET_MS);
+    expect(HOLD_WAIT_MS).toBe(REPLAY_HOLD_LIMIT_MS);
+  });
+
+  for (const [name, report, wait] of REPORTS) {
+    it(`[T06] interrupted with ${name} while reading counts one interruption at once, and the readback is read again ${String(wait)} ms later, not a millisecond earlier`, () => {
+      const r = rig(createScriptedPlaybackTracker());
+      const opened = begin(r);
+      const first = inFlight(r);
+      r.scheduler.advanceBy(500);
+
+      report(r.gate);
+      let pending = r.gate.pending();
+      expect(pending?.id).toBe(opened.id);
+      expect(pending?.state).toBe('reading');
+      expect(pending?.interruptions).toBe(1);
+      expect(pending?.utteranceId).toBeNull();
+
+      r.scheduler.advanceBy(wait - 1);
+      expect(spokenTexts(r)).toEqual([READBACK_A]);
+      r.scheduler.advanceBy(1);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+      pending = r.gate.pending();
+      expect(pending?.id).toBe(opened.id);
+      expect(pending?.state).toBe('reading');
+      expect(pending?.interruptions).toBe(1);
+      expect(pending?.utteranceId).toBe(r.said.at(-1)?.id);
+      expect(pending?.utteranceId).not.toBe(first);
+
+      // No timer of the wait reads anything more.
+      r.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+      expect(r.endings).toEqual([]);
+      expect(r.consents).toEqual([]);
+    });
+  }
+
+  it('[T06] further signals while no readback is in flight are not further interruptions, and each starts the wait again', () => {
+    const r = rig(createScriptedPlaybackTracker());
+    begin(r);
+    r.scheduler.advanceBy(500);
+    r.gate.interrupted('speaking');
+
+    for (let round = 0; round < 3; round += 1) {
+      r.scheduler.advanceBy(1000);
+      r.gate.interrupted('speaking');
+      expect(r.gate.pending()?.interruptions).toBe(1);
+      expect(spokenTexts(r)).toEqual([READBACK_A]);
+    }
+
+    r.scheduler.advanceBy(HOLD_WAIT_MS - 1);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    r.scheduler.advanceBy(1);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    expect(r.gate.pending()?.interruptions).toBe(1);
+  });
+
+  it('[T06] the latest signal decides: speaking and then utteranceEnded end the wait the quiet window after the second', () => {
+    const r = rig(createScriptedPlaybackTracker());
+    begin(r);
+    r.scheduler.advanceBy(500);
+    r.gate.interrupted('speaking');
+    r.scheduler.advanceBy(1000);
+    r.gate.interrupted('utteranceEnded');
+    expect(r.gate.pending()?.interruptions).toBe(1);
+
+    r.scheduler.advanceBy(QUIET_MS - 1);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    r.scheduler.advanceBy(1);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+
+    // The wait the first signal started does not end later with a second replay.
+    r.scheduler.advanceBy(HOLD_WAIT_MS);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    expect(r.gate.pending()?.interruptions).toBe(1);
+  });
+
+  it('[T06] the latest signal decides: utteranceEnded and then speaking end the wait the hold wait after the second', () => {
+    const r = rig(createScriptedPlaybackTracker());
+    begin(r);
+    r.scheduler.advanceBy(500);
+    r.gate.interrupted('utteranceEnded');
+    r.scheduler.advanceBy(200);
+    r.gate.interrupted('speaking');
+    const second = r.scheduler.now();
+    expect(r.gate.pending()?.interruptions).toBe(1);
+
+    // The quiet window after the first signal passes without a replay.
+    r.scheduler.advanceBy(QUIET_MS);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    r.scheduler.advanceTo(second + HOLD_WAIT_MS - 1);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    r.scheduler.advanceBy(1);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    expect(r.gate.pending()?.interruptions).toBe(1);
+  });
+
+  it('[T06] the tracker answering interrupted for the readback in flight counts as speaking', () => {
+    const tracker = createScriptedPlaybackTracker();
+    const r = rig(tracker);
+    begin(r);
+    r.scheduler.advanceBy(500);
+
+    tracker.interrupt(inFlight(r));
+    expect(r.gate.pending()?.interruptions).toBe(1);
+    expect(r.gate.pending()?.utteranceId).toBeNull();
+
+    r.scheduler.advanceBy(HOLD_WAIT_MS - 1);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    r.scheduler.advanceBy(1);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    expect(r.gate.pending()?.interruptions).toBe(1);
+  });
+
+  for (const [signal, wait] of SIGNAL_WAITS) {
+    it(`[T06] keys during the wait after ${signal} are discarded, 2 and 7 included, * is released, and none of them moves the replay`, () => {
+      const r = rig(createScriptedPlaybackTracker());
+      begin(r);
+      r.scheduler.advanceBy(500);
+      r.gate.interrupted(signal);
+      r.scheduler.advanceBy(100);
+      const before = r.gate.pending();
+
+      for (const key of DTMF_KEYS) {
+        expect(r.gate.key(key), `key ${key}`).toBe(key === '*' ? 'released' : 'discarded');
+      }
+      r.scheduler.advanceBy(0);
+      expect(r.gate.pending()).toEqual(before);
+      expect(r.endings).toEqual([]);
+      expect(r.consents).toEqual([]);
+
+      r.scheduler.advanceBy(wait - 100 - 1);
+      expect(spokenTexts(r)).toEqual([READBACK_A]);
+      r.scheduler.advanceBy(1);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    });
+
+    it(`[T06] the third interruption reported with ${signal} gives the stopped line once, ${String(wait)} ms later, and nothing is read`, () => {
+      const r = rig(createScriptedPlaybackTracker());
+      const opened = begin(r);
+      for (let round = 0; round < MAX_INTERRUPTED_READBACKS - 1; round += 1) {
+        r.scheduler.advanceBy(100);
+        r.gate.interrupted(signal);
+        r.scheduler.advanceBy(wait);
+      }
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A, READBACK_A]);
+
+      r.scheduler.advanceBy(100);
+      r.gate.interrupted(signal);
+      expect(r.gate.pending()?.interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+      r.scheduler.advanceBy(wait - 1);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A, READBACK_A]);
+      r.scheduler.advanceBy(1);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A, READBACK_A, STOPPED_LINE]);
+
+      r.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A, READBACK_A, STOPPED_LINE]);
+      const pending = r.gate.pending();
+      expect(pending?.id).toBe(opened.id);
+      expect(pending?.state).toBe('reading');
+      expect(pending?.utteranceId).toBeNull();
+      expect(pending?.interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+      expect(r.consents).toEqual([]);
+      expect(r.endings).toEqual([]);
+    });
+
+    it(`[T06] no ${signal} signal and no timer of the wait arms the gate: only the finish of the replay plus the guard does`, () => {
+      const tracker = createScriptedPlaybackTracker();
+      const r = rig(tracker);
+      begin(r);
+      const first = inFlight(r);
+      tracker.finish(first);
+      r.scheduler.advanceBy(GUARD_MS / 2);
+
+      r.gate.interrupted(signal);
+      expect(r.gate.pending()?.interruptions).toBe(1);
+      expect(r.gate.pending()?.utteranceId).toBeNull();
+      r.scheduler.advanceBy(GUARD_MS);
+      expect(r.gate.pending()?.state).toBe('reading');
+      expect(r.gate.key('1')).toBe('discarded');
+
+      r.scheduler.advanceBy(wait - GUARD_MS);
+      expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+      r.scheduler.advanceBy(GUARD_MS * 3);
+      expect(r.gate.pending()?.state).toBe('reading');
+      expect(r.gate.key('1')).toBe('discarded');
+
+      tracker.finish(inFlight(r));
+      r.scheduler.advanceBy(GUARD_MS - 1);
+      expect(r.gate.pending()?.state).toBe('reading');
+      r.scheduler.advanceBy(1);
+      expect(r.gate.pending()?.state).toBe('armed');
+      expect(r.gate.key('1')).toBe('consented');
+      expect(r.consents).toHaveLength(1);
+    });
+  }
+
+  it('[T06] an armed confirmation ignores every signal: it stays armed, nothing is counted or read again, and 1 consents', () => {
+    const tracker = createScriptedPlaybackTracker();
+    const r = rig(tracker);
+    const opened = begin(r);
+    tracker.finish(inFlight(r));
+    r.scheduler.advanceBy(GUARD_MS);
+    const armed = r.gate.pending();
+    expect(armed?.state).toBe('armed');
+
+    for (const [, report] of REPORTS) report(r.gate);
+    expect(r.gate.pending()).toEqual(armed);
+
+    r.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+    expect(r.gate.pending()).toEqual(armed);
+    expect(spokenTexts(r)).toEqual([READBACK_A]);
+    expect(r.gate.key('1')).toBe('consented');
+    expect(r.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
+  });
+
+  it('[T06] begin during the hold wait ends the waiting confirmation as replaced, and its readback is never read again', () => {
+    const r = rig(createScriptedPlaybackTracker());
+    const first = begin(r);
+    r.scheduler.advanceBy(500);
+    r.gate.interrupted('speaking');
+    const second = begin(r, READBACK_B);
+
+    expect(r.endings.map((ending) => ending.reason)).toEqual(['replaced']);
+    expect(r.endings[0]?.confirmation.id).toBe(first.id);
+    r.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+    expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_B]);
+    expect(r.gate.pending()?.id).toBe(second.id);
+    expect(r.gate.pending()?.interruptions).toBe(0);
   });
 });
