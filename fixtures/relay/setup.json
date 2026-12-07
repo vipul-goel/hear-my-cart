@@ -1,0 +1,15 @@
+{
+  "type": "setup",
+  "sessionId": "{{sessionId}}",
+  "accountSid": "{{accountSid}}",
+  "parentCallSid": "",
+  "callSid": "{{callSid}}",
+  "from": "+15005550006",
+  "to": "+15005550006",
+  "forwardedFrom": "",
+  "callType": "PSTN",
+  "callerName": "",
+  "direction": "inbound",
+  "callStatus": "RINGING",
+  "customParameters": { "relayToken": "{{relayToken}}" }
+}

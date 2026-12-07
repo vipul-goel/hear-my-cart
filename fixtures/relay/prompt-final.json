@@ -1,0 +1,6 @@
+{
+  "type": "prompt",
+  "voicePrompt": "{{text}}",
+  "lang": "en-US",
+  "last": true
+}

@@ -1,0 +1,283 @@
+import {
+  DraftIdSchema,
+  VersionSchema,
+  type IntentFailure,
+  type IntentProposal,
+} from '@hear-my-cart/contracts';
+
+import basket from '../../../../../../fixtures/basket.json' with { type: 'json' };
+import { buildIntentContext } from '../../../ai/index.js';
+import type { AppLogger } from '../../../logging/index.js';
+import type {
+  CallFlow,
+  CallFlowDeps,
+  CallSession,
+  Confirmation,
+  ConfirmationEndReason,
+  ConsumedKeyResult,
+  SpeechTurn,
+} from '../../session/types.js';
+import {
+  fullFlowUnavailable,
+  probeConsentReadback,
+  probeConsentResult,
+  probeGoodbye,
+  probeGreeting,
+  probeNotUnderstood,
+  probeUnderstood,
+  sessionPrompts,
+  type ProbeConsentResult,
+} from '../../templates/index.js';
+import { sampleCandidates, sampleTotalLine } from './sample.js';
+
+/*
+ * The two call flows of this build.
+ *
+ * The probe flow serves the first live-call checks: a greeting, one question through the
+ * language service, the spoken total of the sample bill, and a keypad test on the real consent
+ * gate. The keypad test opens a confirmation for a draft that exists nowhere: a consent ends the
+ * call with a line that says nothing was sent. The flow sends nothing, creates no request or card
+ * and calls no service.
+ *
+ * The unavailable flow tells the caller that the full conversation is not available yet and ends
+ * the call.
+ *
+ * Every spoken line is a template. Model text is never spoken: only the intent's kind or the
+ * failure class picks a line. Log lines carry fixed words and names only: never a key, a
+ * transcript, spoken text, a model reply, an amount or an identifier of the call.
+ */
+
+/**
+ * How long the keypad test's confirmation stays open, in milliseconds: the life of a draft, 45
+ * seconds.
+ */
+export const PROBE_DRAFT_LIFE_MS = 45_000;
+
+/** The draft the keypad test's confirmation names. No such draft exists anywhere. */
+export const PROBE_DRAFT_ID = DraftIdSchema.parse('probe-keypad-test');
+
+/** The target version the keypad test's readback is bound to. It never changes. */
+export const PROBE_TARGET_VERSION = VersionSchema.parse(1);
+
+/** One coalescing key for the lines about an ignored key, so a burst of keys gives one line. */
+export const PROBE_KEY_RESULT_COALESCE_KEY = 'probeKeyResult';
+
+/**
+ * Where the probe call stands.
+ * - `waiting`: not started yet;
+ * - `question`: the caller may ask one question;
+ * - `consent`: the total has been said and the keypad test is open;
+ * - `done`: the call is ending or over.
+ */
+export type ProbeStage = 'waiting' | 'question' | 'consent' | 'done';
+
+const UNAVAILABLE_FAILURE: IntentFailure = 'unavailable';
+
+function safeLog(logger: AppLogger, fields: object, message: string): void {
+  try {
+    logger.info(fields, message);
+  } catch {
+    // A failing log line never stops the call.
+  }
+}
+
+/** The flow of the first live-call checks. */
+export function createProbeFlow(deps: CallFlowDeps): CallFlow {
+  const { logger, clock } = deps;
+  let stage: ProbeStage = 'waiting';
+  let wentOn = false;
+  let finished = false;
+
+  const log = (fields: object, message: string): void => {
+    safeLog(logger, fields, message);
+  };
+
+  const enter = (next: ProbeStage): void => {
+    if (stage === next) return;
+    stage = next;
+    log({ event: 'probeStage', stage: next }, 'probe stage changed');
+  };
+
+  const say = (session: CallSession, render: () => string, coalesceKey?: string): void => {
+    session.speech.say(
+      coalesceKey === undefined
+        ? { priority: 'answer', render }
+        : { priority: 'answer', render, coalesceKey },
+    );
+  };
+
+  const sayResult = (session: CallSession, result: ProbeConsentResult): void => {
+    say(session, () => probeConsentResult(result));
+  };
+
+  /** Says goodbye and ends the call, once. */
+  const finish = (session: CallSession): void => {
+    if (finished) return;
+    finished = true;
+    enter('done');
+    say(session, probeGoodbye);
+    session.end();
+  };
+
+  /** From the question to the total and the keypad test, once per call. */
+  const goOn = (session: CallSession): void => {
+    if (wentOn) return;
+    wentOn = true;
+    enter('consent');
+    session.input.setMode('menu');
+    say(session, () => sampleTotalLine(basket));
+    try {
+      session.gate.begin({
+        subject: { kind: 'draft', draftId: PROBE_DRAFT_ID },
+        targetVersion: PROBE_TARGET_VERSION,
+        currentTargetVersion: () => PROBE_TARGET_VERSION,
+        readback: probeConsentReadback,
+        expiresAt: clock.now() + PROBE_DRAFT_LIFE_MS,
+      });
+    } catch {
+      log({ event: 'probeKeypadTestFailed' }, 'the probe keypad test could not start');
+      finish(session);
+    }
+  };
+
+  /** Speaks what the language service made of the question, then goes on. */
+  const answer = (turn: SpeechTurn, proposal: IntentProposal, session: CallSession): void => {
+    log(
+      proposal.ok
+        ? { event: 'probeModelOutcome', outcome: 'intent', intentKind: proposal.intent.kind }
+        : { event: 'probeModelOutcome', outcome: proposal.failure },
+      'probe model outcome',
+    );
+    const acted = turn.turn.act(() => {
+      if (stage !== 'question') return;
+      const line = proposal.ok
+        ? probeUnderstood(proposal.intent.kind)
+        : probeNotUnderstood(proposal.failure);
+      say(session, () => line);
+      goOn(session);
+    });
+    if (!acted) log({ event: 'probeAnswerDropped' }, 'a probe answer came for a turn that is over');
+  };
+
+  const ask = (turn: SpeechTurn, session: CallSession): void => {
+    const built = buildIntentContext({
+      utterance: turn.text,
+      candidates: sampleCandidates(basket),
+      recentTurns: [],
+      pendingClarification: null,
+    });
+    log({ event: 'probeQuestion' }, 'probe question sent to the language service');
+    const failed = (): void => {
+      answer(turn, { ok: false, failure: UNAVAILABLE_FAILURE }, session);
+    };
+    let pending: Promise<IntentProposal>;
+    try {
+      pending = deps.intents.propose(built.context, turn.turn.signal);
+    } catch {
+      failed();
+      return;
+    }
+    pending.then((proposal) => {
+      answer(turn, proposal, session);
+    }, failed);
+  };
+
+  return {
+    prompts: sessionPrompts,
+
+    started(session) {
+      session.input.setMode('conversation');
+      enter('question');
+      say(session, probeGreeting);
+    },
+
+    key(_key, session) {
+      // The key itself is caller input: only the stage is logged.
+      log({ event: 'probeKey', stage }, 'a key reached the probe flow');
+      if (stage !== 'question') return;
+      // A late model answer for the question can no longer speak.
+      session.turns.invalidate('newInput');
+      goOn(session);
+    },
+
+    digitsCollected() {
+      // The probe never collects digits.
+    },
+
+    speech(turn, session) {
+      // One question per call, and only speech heard in conversation mode goes to the model.
+      if (stage !== 'question' || turn.mode !== 'conversation') return;
+      ask(turn, session);
+    },
+
+    consented(_confirmation: Confirmation, session) {
+      if (stage !== 'consent') return;
+      sayResult(session, 'fresh');
+      finish(session);
+    },
+
+    confirmationEnded(_confirmation: Confirmation, reason: ConfirmationEndReason, session) {
+      if (stage !== 'consent') return;
+      switch (reason) {
+        case 'callEnded':
+          enter('done');
+          return;
+        case 'expired':
+          sayResult(session, 'expired');
+          break;
+        default:
+          // `cancelled`; no other reason can occur in this flow, and any other is said as one.
+          sayResult(session, 'cancelled');
+          break;
+      }
+      finish(session);
+    },
+
+    gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session) {
+      log({ event: 'probeGateKey', gateResult: result }, 'the consent gate reported a key');
+      if (stage !== 'consent' || result !== 'discarded' || pending === null) return;
+      // A readback in flight means the key came before the gate armed; none in flight means the
+      // readback had been interrupted. Every other result is said by the session or above.
+      const line: ProbeConsentResult = pending.utteranceId !== null ? 'early' : 'interrupted';
+      say(session, () => probeConsentResult(line), PROBE_KEY_RESULT_COALESCE_KEY);
+    },
+
+    ended(_source, session) {
+      enter('done');
+      // The configured trackers record the shapes of event messages; this is where they are logged.
+      for (const shape of session.playback.observedShapes()) {
+        log(
+          {
+            event: 'probeEventShape',
+            reportedType: shape.reportedType,
+            fieldNames: [...shape.fieldNames],
+          },
+          'probe event shape',
+        );
+      }
+    },
+  };
+}
+
+/** The flow when the full conversation is configured: it says so and ends the call. */
+export function createUnavailableFlow(deps: CallFlowDeps): CallFlow {
+  const nothing = (): void => undefined;
+  return {
+    prompts: sessionPrompts,
+    started(session) {
+      safeLog(
+        deps.logger,
+        { event: 'fullFlowUnavailable' },
+        'the full conversation is not available',
+      );
+      session.speech.say({ priority: 'answer', render: fullFlowUnavailable });
+      session.end();
+    },
+    key: nothing,
+    digitsCollected: nothing,
+    speech: nothing,
+    consented: nothing,
+    confirmationEnded: nothing,
+    ended: nothing,
+  };
+}

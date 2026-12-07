@@ -1,0 +1,5 @@
+{
+  "type": "info",
+  "name": "configUpdated",
+  "value": { "session": { "dtmfDetection": true } }
+}

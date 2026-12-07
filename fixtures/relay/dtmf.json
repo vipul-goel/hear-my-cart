@@ -1,0 +1,4 @@
+{
+  "type": "dtmf",
+  "digit": "{{digit}}"
+}
