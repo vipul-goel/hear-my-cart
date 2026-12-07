@@ -6,6 +6,7 @@ import { createIdSequence } from '../ids.js';
 import {
   CONFIRMATION_END_REASONS,
   MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationId,
@@ -16,6 +17,7 @@ import {
   type CreateConsentGate,
   type ExternalEndReason,
   type GateKeyResult,
+  type InterruptionSignal,
   type PlaybackAnswer,
   type UtteranceId,
 } from '../types.js';
@@ -30,6 +32,16 @@ import {
  * back. Time alone never arms it: the guard window starts at the moment the tracker reported the
  * finish, and arming checks that answer again. Speech never consents and never ends it. A
  * tracker that refuses the gate's listener leaves it closed for good.
+ *
+ * Caller input that cuts into a reading confirmation loses the readback in flight at once: one
+ * interrupted readback, which can never arm the gate. The replay then waits for the end of the
+ * caller's utterance. Each signal starts that wait again, and the latest alone sets its length:
+ * after `speaking` (an `interrupt` message, a partial prompt, the tracker reporting the readback
+ * cut off, or no signal given) it is REPLAY_HOLD_LIMIT_MS, or the quiet window when that is
+ * longer; after `utteranceEnded` (a final prompt) it is the quiet window. So nothing is read
+ * while the caller may still be speaking, and one utterance reported first as an `interrupt` and
+ * then as a final prompt counts once. The wait only ever reads the readback again or says the
+ * stopped line; it never arms anything. An armed confirmation ignores every signal.
  *
  * Every confirmation ends exactly once: by consent, or by one end reason. The state is final
  * before the effect is called, so an effect that throws, or that calls back into the gate, can
@@ -94,6 +106,15 @@ function isWholeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+/**
+ * The signal a call to `interrupted` gave. Only `utteranceEnded`, which a final prompt gives, says
+ * that the caller's utterance is complete; anything else, no signal or an unknown one included,
+ * means the caller may still be speaking.
+ */
+function signalOf(value: unknown): InterruptionSignal {
+  return value === 'utteranceEnded' ? 'utteranceEnded' : 'speaking';
+}
+
 /** A frozen copy of a subject, or a TypeError. */
 function copySubject(subject: ConfirmationSubject): ConfirmationSubject {
   const value: unknown = subject;
@@ -142,6 +163,8 @@ export function createGate(
     throw new RangeError('The guard and quiet windows must be whole milliseconds, zero or more.');
   }
   const nextId = createIdSequence('c');
+  /** How long the replay waits after a `speaking` signal: the hold limit, or the quiet window. */
+  const holdMs = Math.max(REPLAY_HOLD_LIMIT_MS, deps.quietMs);
   let pending: Pending | null = null;
   /** How far the call has gone towards its end. */
   let stage: 'open' | 'ending' | 'over' = 'open';
@@ -279,10 +302,16 @@ export function createGate(
     });
   };
 
-  /** Starts, or starts again, the wait after an interruption. */
-  const restartWait = (p: Pending): void => {
+  /**
+   * Starts, or starts again, the wait for the replay after an interruption. The signal given now
+   * alone sets how long it is: the caller may still be speaking, or has just finished. When it
+   * ends, the readback is read again, or, at the limit of interrupted readbacks, the stopped line
+   * is said once. It never arms anything.
+   */
+  const restartWait = (p: Pending, signal: InterruptionSignal): void => {
     stopWait(p);
-    p.waitTimer = deps.scheduler.schedule(deps.quietMs, () => {
+    const waitMs = signal === 'utteranceEnded' ? deps.quietMs : holdMs;
+    p.waitTimer = deps.scheduler.schedule(waitMs, () => {
       guarded(() => {
         p.waitTimer = null;
         if (pending !== p || p.state !== 'reading' || p.utteranceId !== null) return;
@@ -296,22 +325,31 @@ export function createGate(
     });
   };
 
-  /** The readback in flight was cut off: one interrupted readback, which can arm nothing now. */
-  const loseReadback = (p: Pending): void => {
+  /**
+   * The readback in flight was cut off: one interrupted readback, which can arm nothing now. The
+   * replay waits as the signal says.
+   */
+  const loseReadback = (p: Pending, signal: InterruptionSignal): void => {
     const lost = p.utteranceId;
     if (lost === null) return;
     stopGuard(p);
     p.utteranceId = null;
     p.interruptions += 1;
     dropUnsent(lost);
-    restartWait(p);
+    restartWait(p, signal);
   };
 
-  const interrupted = (): void => {
+  /**
+   * Caller input, as the session or the flow reports it. Only a reading confirmation hears it: the
+   * first signal loses the readback in flight, and every signal starts the wait again. A signal
+   * while no readback is in flight is not another interruption.
+   */
+  const interrupted = (given?: InterruptionSignal): void => {
+    const signal = signalOf(given);
     const p = pending;
     if (p === null || p.state !== 'reading') return;
-    if (p.utteranceId !== null) loseReadback(p);
-    else restartWait(p);
+    if (p.utteranceId !== null) loseReadback(p, signal);
+    else restartWait(p, signal);
   };
 
   /**
@@ -361,7 +399,8 @@ export function createGate(
         if (p === null || p.state !== 'reading' || p.utteranceId !== id) return;
         const answer = answerOf(id);
         if (answer === 'finished') startGuard(p);
-        else if (answer === 'interrupted') loseReadback(p);
+        // A readback the tracker says was cut off: the caller may still be speaking.
+        else if (answer === 'interrupted') loseReadback(p, 'speaking');
         else stopGuard(p);
       });
     });
@@ -462,7 +501,8 @@ export function createGate(
           reprompt(p);
           return 'reprompted';
         }
-        if (answer === 'interrupted') loseReadback(p);
+        // A readback the tracker says was cut off: the caller may still be speaking.
+        if (answer === 'interrupted') loseReadback(p, 'speaking');
         else if (answer === 'finished') startGuard(p);
         return 'discarded';
       }

@@ -3,6 +3,7 @@ import {
   DTMF_KEYS,
   type CallEndSource,
   type DtmfKey,
+  type ObservedShape,
   type RelayCallMessage,
   type RelayPrompt,
 } from '../../twilio/types.js';
@@ -16,13 +17,16 @@ import type {
   Confirmation,
   ConfirmationEndReason,
   ConfirmationRequest,
-  ConsentGate,
   ConsumedKeyResult,
   CreateCallSession,
   DigitCollection,
   ExternalEndReason,
+  FlowConsentGate,
+  FlowPlaybackView,
+  FlowSession,
   GateKeyResult,
   InputModes,
+  InterruptionSignal,
   SpeechQueue,
   SpeechTurn,
   Utterance,
@@ -34,6 +38,12 @@ import { createSerialRunner } from './serial.js';
  * The session of one call: it routes the relay socket's messages to the consent gate, the digit
  * entry, the playback tracker, the speech queue and the call flow, and it is the flow's only way
  * to speak, to open a confirmation, to pause and to end the call.
+ *
+ * Every flow method is handed the flow's view of the session (`FlowSession`): one frozen object,
+ * the same on every call, without the relay's handler (`onMessage`, `onClosed`) and without
+ * `start`. In it the gate has no `key` and the tracker shows only the shapes it recorded. So a key
+ * reaches the gate only from the socket, through `handleKey`, and the tracker hears of an inbound
+ * message only from the socket and of a send only from the speech queue.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -86,18 +96,21 @@ export const createCallSession: CreateCallSession = (deps) => {
     log('error', { event: 'sessionTaskFailed' }, 'a call session task failed');
   });
 
-  // The session object is built last; the flow is only ever called after that.
-  let session: CallSession | null = null;
-  const self = (): CallSession => {
-    if (session === null) throw new Error('The call session is not built yet.');
-    return session;
+  // The flow's view of the session is built last; the flow is only ever called after that.
+  let flowView: FlowSession | null = null;
+  const viewForFlow = (): FlowSession => {
+    if (flowView === null) throw new Error('The call session is not built yet.');
+    return flowView;
   };
 
-  /** Calls the flow: one call at a time, in order. A flow that throws is logged and passed by. */
-  const toFlow = (step: FlowStep, call: (target: CallSession) => void): void => {
+  /**
+   * Calls the flow, handing it its view of the session: one call at a time, in order. A flow that
+   * throws is logged and passed by.
+   */
+  const toFlow = (step: FlowStep, call: (target: FlowSession) => void): void => {
     runner.post(() => {
       try {
-        call(self());
+        call(viewForFlow());
       } catch {
         log('error', { event: 'flowFailed', flowStep: step }, 'the call flow failed');
       }
@@ -185,17 +198,29 @@ export const createCallSession: CreateCallSession = (deps) => {
     waiting: (): number => queue.waiting(),
   });
 
-  /** What the flow sees of the gate: its contract, and not the session's end-of-call control. */
-  const gateView: ConsentGate = Object.freeze({
+  /**
+   * What the flow sees of the gate: `begin`, `pending`, `interrupted` and `end`. There is no `key`
+   * on it, not even one that refuses, and the flow's view of the session has no `onMessage`: a key
+   * reaches the gate only from the socket, through `handleKey` below. Nor is the session's
+   * end-of-call control on it.
+   */
+  const gateView: FlowConsentGate = Object.freeze({
     begin: (request: ConfirmationRequest): Confirmation => gate.begin(request),
     pending: (): Confirmation | null => gate.pending(),
-    key: (key: DtmfKey): GateKeyResult => gate.key(key),
-    interrupted: (): void => {
-      gate.interrupted();
+    interrupted: (signal?: InterruptionSignal): void => {
+      gate.interrupted(signal);
     },
     end: (reason: ExternalEndReason): void => {
       gate.end(reason);
     },
+  });
+
+  /**
+   * What the flow sees of the playback tracker: the shapes it recorded. The tracker itself stays
+   * with the session, so a flow can neither feed it evidence nor read its answers.
+   */
+  const playbackView: FlowPlaybackView = Object.freeze({
+    observedShapes: (): readonly ObservedShape[] => tracker.observedShapes(),
   });
 
   const input: InputModes = Object.freeze({
@@ -228,7 +253,13 @@ export const createCallSession: CreateCallSession = (deps) => {
     toFlow('gateKey', (target) => flow.gateKey?.(result, after, target));
   };
 
+  /**
+   * A key is new caller input: the live turn is invalidated first, whoever takes the key, so an
+   * answer still being worked out for earlier speech can no longer act. Then the gate is asked;
+   * a key it does not consume goes to a digit entry in progress, and otherwise to the flow.
+   */
   const handleKey = (key: DtmfKey): void => {
+    turns.invalidate('newInput');
     let result: GateKeyResult;
     try {
       result = gate.key(key);
@@ -248,7 +279,10 @@ export const createCallSession: CreateCallSession = (deps) => {
   const handlePrompt = (prompt: RelayPrompt): void => {
     // While speech interpretation is paused, a prompt is dropped and nothing else happens.
     if (paused) return;
-    gate.interrupted();
+    // A partial prompt means the caller is still speaking. A final prompt ends the utterance:
+    // unless the caller speaks again, an interrupted readback is read again after the quiet
+    // window from now.
+    gate.interrupted(prompt.final ? 'utteranceEnded' : 'speaking');
     // The caller is speaking: alerts and replays wait for the quiet window after this.
     queue.callerSpoke(prompt.final);
     if (!prompt.final) return;
@@ -258,7 +292,8 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   const handleInterrupt = (): void => {
-    gate.interrupted();
+    // The caller has started to speak, paused or not; the end of the utterance is not known yet.
+    gate.interrupted('speaking');
     turns.invalidate('interruption');
     queue.callerInterrupted();
   };
@@ -329,12 +364,12 @@ export const createCallSession: CreateCallSession = (deps) => {
     });
   };
 
-  session = {
+  const session: CallSession = {
     handle: deps.call.handle,
     turns,
     input,
     speech,
-    playback: tracker,
+    playback: playbackView,
     gate: gateView,
     get ended(): boolean {
       return closed;
@@ -414,5 +449,30 @@ export const createCallSession: CreateCallSession = (deps) => {
       toFlow('ended', (target) => flow.ended(source, target));
     },
   };
+
+  /**
+   * What every flow method is handed: the session without `onMessage`, `onClosed` and `start`.
+   * One frozen object, the same on every call. `ended` is read when asked; the parts are the
+   * session's own, and the controls call the session's own.
+   */
+  flowView = Object.freeze({
+    handle: session.handle,
+    turns,
+    input,
+    speech,
+    playback: playbackView,
+    gate: gateView,
+    get ended(): boolean {
+      return closed;
+    },
+    paused: (): boolean => session.paused(),
+    setPaused: (next: boolean): void => {
+      session.setPaused(next);
+    },
+    end: (): void => {
+      session.end();
+    },
+  });
+
   return Object.freeze(session);
 };

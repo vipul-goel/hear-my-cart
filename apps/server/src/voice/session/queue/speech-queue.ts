@@ -29,8 +29,14 @@ import {
  *   outcome still waiting to be said again;
  * - the call not having started yet.
  *
+ * Utterances with one coalescing key make one announcement. A newer one replaces the one still
+ * waiting when its priority is the same or higher; when the waiting one has the higher priority,
+ * the waiting one stays as it is and the newer one is never sent.
+ *
  * Every utterance is sent as one text message holding the whole rendered text, marked as the
- * last token. Rendering happens at send time, so amounts come from the latest state.
+ * last token. Rendering happens at send time, so amounts come from the latest state. Each
+ * utterance the socket accepts gives one `speechSent` line with its id, its priority and whether
+ * it is the gate's, and never its text.
  */
 
 /** How many times one outcome is said again after interruptions before it is let go. */
@@ -69,7 +75,8 @@ export interface SayOptions {
   /**
    * A waiting utterance with the same replace key, a copy queued again after a platform error
    * included, is dropped in favour of this one, so one notice is never said twice in a row.
-   * Unlike a coalescing key it adds no wait.
+   * Unlike a coalescing key it adds no wait. An utterance that is never sent because a waiting
+   * one with its coalescing key outranks it drops nothing.
    */
   readonly replaceKey?: string;
 }
@@ -314,6 +321,13 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       return 'dropped';
     }
     if (!accepted) return 'refused';
+    // One line per utterance the socket accepted: which one, how urgent, whether it is the
+    // gate's. Never its text or its length.
+    log(
+      'info',
+      { event: 'speechSent', sentId: entry.id, priority: entry.priority, gate: entry.gate },
+      'speech was sent',
+    );
 
     const sentAt = clock.now();
     remember({
@@ -429,17 +443,17 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     say(utterance: Utterance, options: SayOptions = {}): UtteranceId {
       checkUtterance(utterance);
       if (closed || endSent) return nextId() as UtteranceId;
-      const { coalesceKey } = utterance;
-      let { priority } = utterance;
+      const { coalesceKey, priority } = utterance;
       if (coalesceKey !== undefined) {
-        // One logical change, one announcement: a newer utterance with the same key replaces
-        // the one still waiting, and is said at the higher of their priorities, so an alert
-        // never holds back an outcome it replaced.
-        for (const entry of entries) {
-          if (entry.coalesceKey === coalesceKey && RANK[entry.priority] < RANK[priority]) {
-            priority = entry.priority;
-          }
-        }
+        // One logical change, one announcement. A waiting utterance with the same key and a
+        // higher priority stays exactly as it is, words, place and window included, and this one
+        // is never sent: an alert never replaces an outcome's words. Its id is new and names
+        // nothing that will be sent. Otherwise this one replaces every waiting utterance with the
+        // key, at its own priority.
+        const outranked = entries.some(
+          (entry) => entry.coalesceKey === coalesceKey && RANK[entry.priority] < RANK[priority],
+        );
+        if (outranked) return nextId() as UtteranceId;
         entries = entries.filter((entry) => entry.coalesceKey !== coalesceKey);
       }
       const { replaceKey } = options;

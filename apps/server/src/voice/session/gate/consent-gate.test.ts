@@ -16,10 +16,12 @@ import {
 } from '../playback/index.js';
 import {
   MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationRequest,
   type ConsentGate,
+  type InterruptionSignal,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type Utterance,
@@ -154,7 +156,7 @@ function fixture(options: FixtureOptions = {}): Fixture {
     },
     pending: () => raw.pending(),
     key: (key: DtmfKey) => raw.key(key),
-    interrupted: () => raw.interrupted(),
+    interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
     end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
     stop: (stage: 'ending' | 'over') => raw.stop(stage),
   });
@@ -214,9 +216,12 @@ function armed(fx: Fixture, overrides: Partial<ConfirmationRequest> = {}): Confi
   return confirmation;
 }
 
-/** Interrupts the readback in flight and waits out the quiet window. */
+/**
+ * One caller utterance, reported complete, interrupts the readback in flight; then the quiet
+ * window after it passes.
+ */
 function interruptAndWait(fx: Fixture): void {
-  fx.gate.interrupted();
+  fx.gate.interrupted('utteranceEnded');
   fx.scheduler.advanceBy(QUIET_MS);
 }
 
@@ -630,7 +635,7 @@ describe('[T06] consent gate: interruptions and replays', () => {
     const fx = fixture();
     const first = fx.gate.begin(fx.request());
     fx.send(first.utteranceId!);
-    fx.gate.interrupted();
+    fx.gate.interrupted('utteranceEnded');
     expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 1 });
     // A finish for the lost readback arms nothing.
     (fx.tracker as ScriptedPlaybackTracker).finish(first.utteranceId!);
@@ -679,9 +684,9 @@ describe('[T06] consent gate: interruptions and replays', () => {
   it('[T06] more speech while no readback is in flight only starts the wait again', () => {
     const fx = fixture();
     fx.gate.begin(fx.request());
-    fx.gate.interrupted();
+    fx.gate.interrupted('utteranceEnded');
     fx.scheduler.advanceBy(1_000);
-    fx.gate.interrupted();
+    fx.gate.interrupted('utteranceEnded');
     fx.scheduler.advanceBy(QUIET_MS - 1);
     expect(fx.texts()).toEqual([]);
     fx.scheduler.advanceBy(1);
@@ -763,6 +768,409 @@ describe('[T06] consent gate: interruptions and replays', () => {
     interruptAndWait(fx);
     expect(fx.current()).toMatchObject({ interruptions: MAX_INTERRUPTED_READBACKS + 1 });
     expect(fx.texts()).toEqual([STOPPED, STOPPED]);
+  });
+});
+
+/** Caller input as the gate hears it; `cutOff` is the tracker reporting the readback cut off. */
+type CallerInput = InterruptionSignal | 'cutOff';
+
+interface WorkedTime {
+  readonly name: string;
+  /** Each input, at a time in milliseconds after the readback was sent. */
+  readonly inputs: readonly (readonly [number, CallerInput])[];
+  /** When the readback is read again, in milliseconds after it was first sent. */
+  readonly replayAt: number;
+}
+
+/**
+ * When an interrupted readback is read again, with a quiet window of 1500 ms and a hold limit of
+ * 5000 ms. An `interrupt` message and a partial prompt are both `speaking`; a final prompt is
+ * `utteranceEnded`.
+ */
+const WORKED_TIMES: readonly WorkedTime[] = [
+  { name: 'an interrupt at 1000 and nothing else', inputs: [[1_000, 'speaking']], replayAt: 6_000 },
+  {
+    name: 'an interrupt at 1000 and the final prompt at 3500',
+    inputs: [
+      [1_000, 'speaking'],
+      [3_500, 'utteranceEnded'],
+    ],
+    replayAt: 5_000,
+  },
+  {
+    name: 'the final prompt at 1000 only',
+    inputs: [[1_000, 'utteranceEnded']],
+    replayAt: 2_500,
+  },
+  {
+    name: 'an interrupt at 1000, partial prompts at 1500 and 2000 and the final prompt at 2500',
+    inputs: [
+      [1_000, 'speaking'],
+      [1_500, 'speaking'],
+      [2_000, 'speaking'],
+      [2_500, 'utteranceEnded'],
+    ],
+    replayAt: 4_000,
+  },
+  {
+    name: 'the final prompt at 1000 and an interrupt at 1200',
+    inputs: [
+      [1_000, 'utteranceEnded'],
+      [1_200, 'speaking'],
+    ],
+    replayAt: 6_200,
+  },
+  {
+    name: 'the tracker reporting the readback cut off at 1000',
+    inputs: [[1_000, 'cutOff']],
+    replayAt: 6_000,
+  },
+];
+
+/** Opens a confirmation and sends its readback. */
+function sentReadback(fx: Fixture): { readonly readback: UtteranceId; readonly sentAt: number } {
+  const { utteranceId } = fx.gate.begin(fx.request());
+  if (utteranceId === null) throw new Error('no readback was said');
+  fx.send(utteranceId);
+  return { readback: utteranceId, sentAt: fx.scheduler.now() };
+}
+
+/** Hands one caller input to the gate, or to the tracker for a cut-off readback. */
+function hear(fx: Fixture, input: CallerInput, readback: UtteranceId): void {
+  if (input === 'cutOff') (fx.tracker as ScriptedPlaybackTracker).interrupt(readback);
+  else fx.gate.interrupted(input);
+}
+
+/** A scripted tracker that can answer `interrupted` without telling its listeners. */
+function quietlyCutOffTracker(): {
+  readonly tracker: PlaybackTracker;
+  readonly cutOff: Set<UtteranceId>;
+} {
+  const scripted = createScriptedPlaybackTracker();
+  const cutOff = new Set<UtteranceId>();
+  const tracker: PlaybackTracker = {
+    variant: scripted.variant,
+    utteranceSent: (utterance) => scripted.utteranceSent(utterance),
+    observe: (message) => scripted.observe(message),
+    answer: (id) => (cutOff.has(id) ? 'interrupted' : scripted.answer(id)),
+    onChange: (listener) => scripted.onChange(listener),
+    observedShapes: () => scripted.observedShapes(),
+  };
+  return { tracker, cutOff };
+}
+
+describe('[T06] consent gate: the replay waits for the end of the caller’s utterance', () => {
+  it('[T06] the worked times assume a quiet window of 1500 ms and a hold limit of 5000 ms', () => {
+    expect(QUIET_MS).toBe(1_500);
+    expect(REPLAY_HOLD_LIMIT_MS).toBe(5_000);
+  });
+
+  it.each(WORKED_TIMES)(
+    '[T06] $name: nothing is read before $replayAt ms, the readback is read again then, and it is one interrupted readback',
+    ({ inputs, replayAt }) => {
+      const fx = fixture();
+      const { readback, sentAt } = sentReadback(fx);
+      for (const [at, input] of inputs) {
+        fx.scheduler.advanceTo(sentAt + at);
+        hear(fx, input, readback);
+        expect(fx.current()).toMatchObject({
+          state: 'reading',
+          utteranceId: null,
+          interruptions: 1,
+        });
+        expect(fx.texts()).toEqual([READBACK]);
+      }
+      fx.scheduler.advanceTo(sentAt + replayAt - 1);
+      expect(fx.texts()).toEqual([READBACK]);
+      expect(fx.current().utteranceId).toBeNull();
+      fx.scheduler.advanceTo(sentAt + replayAt);
+      expect(fx.texts()).toEqual([READBACK, READBACK]);
+      const replay = fx.current();
+      expect(replay).toMatchObject({ state: 'reading', interruptions: 1 });
+      expect(replay.utteranceId).toBe(fx.said.at(-1)?.id);
+      expect(replay.utteranceId).not.toBe(readback);
+      expect(fx.effects).toEqual([]);
+    },
+  );
+
+  it.each(WORKED_TIMES)(
+    '[T06] $name: a late finish of the lost readback arms nothing during the wait, and only the replay finished plus the guard window arms',
+    ({ inputs, replayAt }) => {
+      const fx = fixture();
+      const scripted = fx.tracker as ScriptedPlaybackTracker;
+      const { readback, sentAt } = sentReadback(fx);
+      for (const [at, input] of inputs) {
+        fx.scheduler.advanceTo(sentAt + at);
+        hear(fx, input, readback);
+      }
+      // The tracker now says the lost readback finished; the guard window passes; 1 is pressed.
+      scripted.finish(readback);
+      fx.scheduler.advanceBy(GUARD_MS);
+      expect(fx.gate.key('1')).toBe('discarded');
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+      fx.scheduler.advanceTo(sentAt + replayAt - 1);
+      expect(fx.gate.key('1')).toBe('discarded');
+      expect(fx.current().state).toBe('reading');
+      // The replay is read; a 1 while it plays, and inside the guard window after it, is discarded.
+      fx.scheduler.advanceTo(sentAt + replayAt);
+      const replay = fx.current().utteranceId;
+      expect(replay).not.toBeNull();
+      expect(fx.gate.key('1')).toBe('discarded');
+      fx.playOut();
+      fx.scheduler.advanceBy(GUARD_MS - 1);
+      expect(fx.gate.key('1')).toBe('discarded');
+      expect(consents(fx)).toEqual([]);
+      fx.scheduler.advanceBy(1);
+      expect(fx.current()).toMatchObject({ state: 'armed', utteranceId: replay });
+      expect(fx.gate.key('1')).toBe('consented');
+      expect(consents(fx)).toHaveLength(1);
+    },
+  );
+
+  it('[T06] one utterance reported as an interrupt and later as a final prompt counts once, even when the final prompt comes after the quiet window', () => {
+    const fx = fixture();
+    const { sentAt } = sentReadback(fx);
+    fx.scheduler.advanceTo(sentAt + 1_200);
+    fx.gate.interrupted('speaking');
+    // Later than the quiet window after the interrupt: the caller was still speaking.
+    fx.scheduler.advanceTo(sentAt + 4_000);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.gate.interrupted('utteranceEnded');
+    expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: 1 });
+    fx.scheduler.advanceTo(sentAt + 4_000 + QUIET_MS - 1);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.scheduler.advanceBy(1);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    expect(fx.current()).toMatchObject({ state: 'reading', interruptions: 1 });
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] three utterances, each an interrupt and then a final prompt, reach the stopped line', () => {
+    const fx = fixture();
+    sentReadback(fx);
+    for (let utterance = 1; utterance <= MAX_INTERRUPTED_READBACKS; utterance += 1) {
+      fx.scheduler.advanceBy(1_000);
+      fx.gate.interrupted('speaking');
+      fx.scheduler.advanceBy(2_000);
+      fx.gate.interrupted('utteranceEnded');
+      expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: utterance });
+      fx.scheduler.advanceBy(QUIET_MS);
+      // Each replay goes out before the next utterance starts.
+      const latest = fx.said.at(-1);
+      if (latest !== undefined && !latest.sent) fx.send(latest.id);
+    }
+    expect(fx.texts()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: null,
+      interruptions: MAX_INTERRUPTED_READBACKS,
+    });
+    // The stopped line is said once; more speech reads nothing.
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.texts()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    expect(fx.effects).toEqual([]);
+  });
+
+  it('[T06] a signal while no readback is in flight is not another interruption; it starts the wait again for its own length', () => {
+    const fx = fixture();
+    const { sentAt } = sentReadback(fx);
+    fx.scheduler.advanceTo(sentAt + 1_000);
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceTo(sentAt + 2_000);
+    fx.gate.interrupted('speaking');
+    expect(fx.current().interruptions).toBe(1);
+    // The quiet window after the final prompt has passed, but the caller spoke again.
+    fx.scheduler.advanceTo(sentAt + 2_000 + REPLAY_HOLD_LIMIT_MS - 1);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.scheduler.advanceBy(1);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    expect(fx.current()).toMatchObject({ state: 'reading', interruptions: 1 });
+  });
+
+  it('[T06] an armed confirmation ignores both signals: it stays armed, nothing is counted and nothing is read again', () => {
+    const fx = fixture();
+    armed(fx);
+    fx.gate.interrupted('speaking');
+    fx.gate.interrupted('utteranceEnded');
+    fx.gate.interrupted();
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.current()).toMatchObject({ state: 'armed', interruptions: 0 });
+    expect(fx.texts()).toEqual([READBACK]);
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] no signal, or one the gate does not know, is read as the caller still speaking', () => {
+    for (const signal of [undefined, 'shouting' as InterruptionSignal]) {
+      const fx = fixture();
+      const { sentAt } = sentReadback(fx);
+      fx.gate.interrupted(signal);
+      expect(fx.current().interruptions).toBe(1);
+      fx.scheduler.advanceTo(sentAt + REPLAY_HOLD_LIMIT_MS - 1);
+      expect(fx.texts()).toEqual([READBACK]);
+      fx.scheduler.advanceBy(1);
+      expect(fx.texts()).toEqual([READBACK, READBACK]);
+    }
+  });
+
+  it('[T06] a quiet window longer than the hold limit is the wait after speaking too', () => {
+    const scheduler = createFakeScheduler(0);
+    const said: string[] = [];
+    const gate = createGate({
+      call: CallHandleSchema.parse('call-handle'),
+      clock: scheduler,
+      scheduler,
+      guardMs: GUARD_MS,
+      quietMs: REPLAY_HOLD_LIMIT_MS + 1_000,
+      tracker: createScriptedPlaybackTracker(),
+      speech: {
+        say: (utterance) => {
+          said.push(utterance.render());
+          return `s${'x'.repeat(said.length)}` as UtteranceId;
+        },
+        cancel: () => false,
+      },
+      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      effects: { consented: () => undefined, ended: () => undefined },
+    });
+    gate.begin({
+      subject: { kind: 'draft', draftId: DraftIdSchema.parse('draft-a') },
+      targetVersion: VERSION,
+      currentTargetVersion: () => VERSION,
+      readback: () => READBACK,
+      expiresAt: DRAFT_LIFE_MS,
+    });
+    gate.interrupted('speaking');
+    scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS + 999);
+    expect(said).toEqual([READBACK]);
+    scheduler.advanceBy(1);
+    expect(said).toEqual([READBACK, READBACK]);
+  });
+
+  it('[T06] a key that finds the readback cut off loses it as the caller still speaking, and is discarded', () => {
+    const { tracker, cutOff } = quietlyCutOffTracker();
+    const fx = fixture({ tracker });
+    const { readback, sentAt } = sentReadback(fx);
+    fx.scheduler.advanceTo(sentAt + 1_000);
+    cutOff.add(readback);
+    expect(fx.gate.key('1')).toBe('discarded');
+    expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: 1 });
+    fx.scheduler.advanceTo(sentAt + 1_000 + REPLAY_HOLD_LIMIT_MS - 1);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.scheduler.advanceBy(1);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    expect(fx.current().interruptions).toBe(1);
+  });
+
+  it('[T06] keys during the wait are discarded, 2 and 7 included, star is released, and none moves the replay', () => {
+    const fx = fixture();
+    const { sentAt } = sentReadback(fx);
+    fx.scheduler.advanceTo(sentAt + 1_000);
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceTo(sentAt + 3_000);
+    for (const key of DTMF_KEYS) {
+      expect(fx.gate.key(key)).toBe(key === '*' ? 'released' : 'discarded');
+    }
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 1 });
+    fx.scheduler.advanceTo(sentAt + 6_000 - 1);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.scheduler.advanceBy(1);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    expect(fx.effects).toEqual([]);
+  });
+
+  it('[T06] seeded random walks of signals, keys, playback reports and time: consent only ever comes from a 1 while armed, and arming only from a finish plus the guard window', () => {
+    const signals = [undefined, 'speaking', 'utteranceEnded', 'shouting'] as const;
+    const waits = [
+      0,
+      1,
+      GUARD_MS - 1,
+      GUARD_MS,
+      QUIET_MS - 1,
+      QUIET_MS,
+      REPLAY_HOLD_LIMIT_MS - 1,
+      REPLAY_HOLD_LIMIT_MS,
+    ];
+    const reasons = ['paused', 'targetChanged', 'laneReset'] as const;
+    let consented = 0;
+    let armings = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const random = seeded(seed);
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const fx = fixture();
+      const scripted = fx.tracker as ScriptedPlaybackTracker;
+      const sent: UtteranceId[] = [];
+      /** When the tracker first reported each utterance finished. */
+      const finishedAt = new Map<UtteranceId, number>();
+      const seenArmed = new Set<string>();
+      fx.gate.begin(fx.request());
+      for (let step = 0; step < 300; step += 1) {
+        const roll = random();
+        if (roll < 0.3) {
+          const key = pick(DTMF_KEYS);
+          const before = fx.gate.pending();
+          const count = consents(fx).length;
+          const result = fx.gate.key(key);
+          if (consents(fx).length > count) {
+            consented += 1;
+            expect(before?.state).toBe('armed');
+            expect(key).toBe('1');
+            expect(result).toBe('consented');
+          } else {
+            expect(result).not.toBe('consented');
+          }
+        } else if (roll < 0.45) {
+          fx.gate.interrupted(pick(signals) as InterruptionSignal | undefined);
+        } else if (roll < 0.65) {
+          fx.scheduler.advanceBy(pick(waits));
+        } else if (roll < 0.75) {
+          const said = fx.said.filter((item) => !item.sent && !item.cancelled);
+          if (said.length > 0) {
+            const next = pick(said);
+            fx.send(next.id);
+            sent.push(next.id);
+          }
+        } else if (roll < 0.87) {
+          // The tracker says a sent utterance finished: the readback in flight, or any other.
+          const inFlight = fx.gate.pending()?.utteranceId;
+          const id =
+            inFlight !== null && inFlight !== undefined && sent.includes(inFlight) && random() < 0.6
+              ? inFlight
+              : sent.length > 0
+                ? pick(sent)
+                : null;
+          if (id !== null) {
+            if (!finishedAt.has(id)) finishedAt.set(id, fx.scheduler.now());
+            scripted.finish(id);
+          }
+        } else if (roll < 0.93) {
+          if (sent.length > 0) scripted.interrupt(pick(sent));
+        } else if (roll < 0.97) {
+          fx.gate.begin(fx.request());
+        } else {
+          fx.gate.end(pick(reasons));
+        }
+        const after = fx.gate.pending();
+        if (after?.state === 'armed') {
+          const id = after.utteranceId;
+          expect(id).not.toBeNull();
+          const armedBy = `${after.id}:${String(id)}`;
+          if (!seenArmed.has(armedBy)) {
+            // Newly armed: by a readback the tracker says finished, a guard window ago or more.
+            seenArmed.add(armedBy);
+            armings += 1;
+            expect(fx.tracker.answer(id!)).toBe('finished');
+            expect(fx.scheduler.now()).toBeGreaterThanOrEqual(finishedAt.get(id!)! + GUARD_MS);
+          }
+        }
+      }
+      expectEachEndedOnce(fx);
+    }
+    // The walks did reach the armed state and consent, so the checks above were exercised.
+    expect(armings).toBeGreaterThan(0);
+    expect(consented).toBeGreaterThan(0);
   });
 });
 

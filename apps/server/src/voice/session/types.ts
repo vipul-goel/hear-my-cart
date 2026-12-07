@@ -390,7 +390,7 @@ export interface ConsentGate {
    * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
    * for the readback in flight as a `speaking` signal. Speech never consents and never ends a
    * confirmation, and no signal makes the gate arm: arming needs the tracker's `finished` for the
-   * readback in flight and the guard window after it, as before.
+   * readback in flight and the guard window after it.
    */
   interrupted(signal?: InterruptionSignal): void;
   /** Ends the pending confirmation for a reason from outside the gate. No-op when none is pending. */
@@ -398,14 +398,16 @@ export interface ConsentGate {
 }
 
 /**
- * What a call flow sees of the consent gate: everything but `key`. A key reaches the gate only
- * from the call's socket, through the session; nothing a flow can call consents.
+ * What a call flow sees of the consent gate, inside its view of the session (`FlowSession`):
+ * everything but `key`. That view has no `onMessage` either, so a key reaches the gate only from
+ * the call's socket, through the session's own routing.
  */
 export type FlowConsentGate = Omit<ConsentGate, 'key'>;
 
 /**
- * What a call flow sees of the playback tracker: the shapes it recorded. A flow cannot report a
- * sent utterance or an inbound message to it.
+ * What a call flow sees of the playback tracker, inside its view of the session: the shapes it
+ * recorded. The tracker hears of an inbound message only from the call's socket, and of a sent
+ * utterance only from the speech queue once the socket accepted it.
  */
 export type FlowPlaybackView = Pick<PlaybackTracker, 'observedShapes'>;
 
@@ -528,20 +530,20 @@ export interface InputModes {
 export interface CallFlow {
   readonly prompts: SessionPrompts;
   /** The call is connected. Called once, by `CallSession.start`. */
-  started(session: CallSession): void;
+  started(session: FlowSession): void;
   /** A key that neither the consent gate nor a digit entry consumed. */
-  key(key: DtmfKey, session: CallSession): void;
+  key(key: DtmfKey, session: FlowSession): void;
   /** A completed digit entry. */
-  digitsCollected(entry: CollectedDigits, session: CallSession): void;
+  digitsCollected(entry: CollectedDigits, session: FlowSession): void;
   /** A final caller utterance. Not called while speech interpretation is paused. */
-  speech(turn: SpeechTurn, session: CallSession): void;
+  speech(turn: SpeechTurn, session: FlowSession): void;
   /** The one fresh consent for a confirmation this flow opened. */
-  consented(confirmation: Confirmation, session: CallSession): void;
+  consented(confirmation: Confirmation, session: FlowSession): void;
   /** A confirmation this flow opened ended without consent. */
   confirmationEnded(
     confirmation: Confirmation,
     reason: ConfirmationEndReason,
-    session: CallSession,
+    session: FlowSession,
   ): void;
   /**
    * Optional. The consent gate consumed a key: what the gate did with it, and the confirmation as
@@ -553,9 +555,9 @@ export interface CallFlow {
    * of it. A `discarded` key with a readback in flight (`utteranceId` not null) came before the
    * gate armed; with none in flight the readback had been interrupted.
    */
-  gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: CallSession): void;
+  gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /** The call is over. Called once; nothing can be said any more. */
-  ended(source: CallEndSource, session: CallSession): void;
+  ended(source: CallEndSource, session: FlowSession): void;
 }
 
 /**
@@ -584,8 +586,17 @@ export interface CallSession extends RelayCallHandler {
   readonly turns: TurnSerialiser;
   readonly input: InputModes;
   readonly speech: SpeechQueue;
-  readonly playback: PlaybackTracker;
-  readonly gate: ConsentGate;
+  /**
+   * What the flow sees of the playback tracker: the event shapes it recorded, and nothing else.
+   * The tracker hears of inbound messages only through `onMessage`, which the flow's view of the
+   * session (`FlowSession`) does not have, and of sends only from the speech queue.
+   */
+  readonly playback: FlowPlaybackView;
+  /**
+   * What the flow sees of the consent gate: everything but `key`. A key reaches the gate only
+   * through `onMessage`, from the call's socket; the flow's view of the session has neither.
+   */
+  readonly gate: FlowConsentGate;
   /** True once the call is over. */
   readonly ended: boolean;
   /** Starts the conversation: calls the flow's `started`. Once. */
@@ -605,6 +616,13 @@ export interface CallSession extends RelayCallHandler {
    */
   end(): void;
 }
+
+/**
+ * What every call flow method is handed: the session without the relay's handler (`onMessage`,
+ * `onClosed`) and without `start`. It is one frozen object, the same on every call; `ended` is
+ * read when asked, and every other member is the session's own part or control.
+ */
+export type FlowSession = Omit<CallSession, 'onMessage' | 'onClosed' | 'start'>;
 
 export interface CallSessionDeps {
   readonly call: AcceptedCall;

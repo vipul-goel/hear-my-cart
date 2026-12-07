@@ -5,13 +5,16 @@ import {
   VersionSchema,
   type Version,
 } from '@hear-my-cart/contracts';
+import type { Clock } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  KEYPAD_CHARACTER,
   createLineCapture,
   createLogger,
   joinSeparatedDigits,
+  type AppLogger,
   type LineCapture,
 } from '../../../logging/index.js';
 import { relayMessages } from '../../twilio/messages/index.js';
@@ -27,17 +30,24 @@ import {
   createFailClosedPlaybackTracker,
   createScriptedPlaybackTracker,
 } from '../playback/index.js';
-import type {
-  CallFlow,
-  CallSession,
-  CollectedDigits,
-  Confirmation,
-  ConfirmationEndReason,
-  ConfirmationRequest,
-  ConsumedKeyResult,
-  PlaybackTracker,
-  ScriptedPlaybackTracker,
-  SpeechTurn,
+import {
+  INTERRUPTION_SIGNALS,
+  MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
+  type CallFlow,
+  type CallSession,
+  type CollectedDigits,
+  type Confirmation,
+  type ConfirmationEndReason,
+  type ConfirmationRequest,
+  type ConsumedKeyResult,
+  type FlowSession,
+  type PlaybackTracker,
+  type ScriptedPlaybackTracker,
+  type SentUtterance,
+  type SpeechTurn,
+  type Turn,
+  type UtteranceId,
 } from '../types.js';
 import {
   ERRORS_FOR_FEED_LOSS,
@@ -55,6 +65,57 @@ const READBACK = 'Ask the cashier to change two packets to one? Press 1 after th
 const UNCERTAIN = 'I could not confirm that the message finished playing, so nothing was sent.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 const FEED_LOSS = 'There is a connection problem.';
+
+/* ------------------------------------------------------------------------------------------ *
+ * The strict keypad check of every log line
+ * ------------------------------------------------------------------------------------------ */
+
+/** Every line capture a harness made during the running test. */
+const capturesOfThisTest: LineCapture[] = [];
+
+/** A count the session gives for messages dropped before the start: 1 to the most it counts. */
+function isDroppedCount(value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_COUNTED_EARLY_MESSAGES
+  );
+}
+
+/**
+ * The text the strict keypad check reads: every line without the logger's own numbers. The one
+ * exception is the count on the line about messages dropped before the start, which is removed
+ * when it is a count the session gives there; any other value stays in the text.
+ */
+function strictKeypadText(capture: LineCapture): string {
+  const text = capture.textWithoutLoggerNumbers();
+  if (text === '') return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      if (record.event !== 'earlyMessagesDropped' || !isDroppedCount(record.count)) return line;
+      const copy: Record<string, unknown> = { ...record };
+      delete copy.count;
+      return JSON.stringify(copy);
+    })
+    .join('\n');
+}
+
+/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
+function expectNoKeypadCharacter(capture: LineCapture): void {
+  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+}
+
+/** Checks, then forgets, every capture the running test made. */
+function checkCapturesOfThisTest(): void {
+  for (const capture of capturesOfThisTest.splice(0)) expectNoKeypadCharacter(capture);
+}
+
+afterEach(() => {
+  checkCapturesOfThisTest();
+});
 
 /* ------------------------------------------------------------------------------------------ *
  * Harness
@@ -99,20 +160,23 @@ type FlowCall =
     }
   | { readonly step: 'ended'; readonly source: CallEndSource };
 
-/** What the test flow does besides recording each call. Set by each test. */
+/**
+ * What the test flow does besides recording each call. Set by each test. Each is handed what the
+ * session hands the flow: its view of the session.
+ */
 interface Behaviour {
-  started?: (session: CallSession) => void;
-  key?: (key: DtmfKey, session: CallSession) => void;
-  digitsCollected?: (entry: CollectedDigits, session: CallSession) => void;
-  speech?: (turn: SpeechTurn, session: CallSession) => void;
-  consented?: (confirmation: Confirmation, session: CallSession) => void;
+  started?: (session: FlowSession) => void;
+  key?: (key: DtmfKey, session: FlowSession) => void;
+  digitsCollected?: (entry: CollectedDigits, session: FlowSession) => void;
+  speech?: (turn: SpeechTurn, session: FlowSession) => void;
+  consented?: (confirmation: Confirmation, session: FlowSession) => void;
   confirmationEnded?: (
     confirmation: Confirmation,
     reason: ConfirmationEndReason,
-    session: CallSession,
+    session: FlowSession,
   ) => void;
-  gateKey?: (result: ConsumedKeyResult, pending: Confirmation | null, session: CallSession) => void;
-  ended?: (source: CallEndSource, session: CallSession) => void;
+  gateKey?: (result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession) => void;
+  ended?: (source: CallEndSource, session: FlowSession) => void;
 }
 
 interface Harness {
@@ -121,6 +185,8 @@ interface Harness {
   readonly port: FakePort;
   readonly tracker: PlaybackTracker;
   readonly capture: LineCapture;
+  /** The logger the session writes to; its lines go to `capture`. */
+  readonly logger: AppLogger;
   readonly calls: FlowCall[];
   readonly behaviour: Behaviour;
   readonly callSid: string;
@@ -135,6 +201,11 @@ interface Harness {
   readonly request: (overrides?: Partial<ConfirmationRequest>) => ConfirmationRequest;
   /** Sends what is due and declares that the readback in flight finished playing. */
   readonly finishReadback: () => void;
+  /**
+   * Runs each time the session reads its clock, while set. A hook that throws makes that reading
+   * fail, which is how a test makes the consent gate fail on a key.
+   */
+  readonly clockHook: { current: (() => void) | null };
   version: Version | null;
 }
 
@@ -151,6 +222,8 @@ function harness(options: HarnessOptions = {}): Harness {
   const scheduler = createFakeScheduler(1_000_000);
   const port = fakePort();
   const capture = createLineCapture();
+  // Every line of the test is checked for keypad characters after it.
+  capturesOfThisTest.push(capture);
   const handle = CallHandleSchema.parse('callhandle');
   const logger = createLogger({ destination: capture.destination }).child({ call: handle });
   // Built at run time: a well-formed identifier, never a real one.
@@ -165,6 +238,13 @@ function harness(options: HarnessOptions = {}): Harness {
           : createScriptedPlaybackTracker();
   const calls: FlowCall[] = [];
   const behaviour: Behaviour = {};
+  const clockHook: Harness['clockHook'] = { current: null };
+  const clock: Clock = {
+    now: () => {
+      clockHook.current?.();
+      return scheduler.now();
+    },
+  };
   let depth = 0;
   let deepest = 0;
 
@@ -218,7 +298,7 @@ function harness(options: HarnessOptions = {}): Harness {
     call: { handle, callSid: CallSidSchema.parse(callSid) },
     port,
     messages: relayMessages,
-    clock: scheduler,
+    clock,
     scheduler,
     logger,
     timing: { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: COALESCE_MS },
@@ -232,6 +312,7 @@ function harness(options: HarnessOptions = {}): Harness {
     port,
     tracker,
     capture,
+    logger,
     calls,
     behaviour,
     callSid,
@@ -265,6 +346,7 @@ function harness(options: HarnessOptions = {}): Harness {
       if (id === null || id === undefined) throw new Error('no readback in flight');
       (tracker as ScriptedPlaybackTracker).finish(id);
     },
+    clockHook,
   };
   if (options.start !== false) session.start();
   return h;
@@ -287,6 +369,135 @@ function armedConfirmation(h: Harness): Confirmation {
 
 const keysToFlow = (h: Harness): string[] =>
   h.calls.flatMap((call) => (call.step === 'key' ? [call.key] : []));
+
+const consentCount = (h: Harness): number =>
+  h.calls.filter((call) => call.step === 'consented').length;
+
+/** What the gate did with each key it consumed, as the flow was told. */
+const reports = (h: Harness): string[] =>
+  h.calls.flatMap((call) => (call.step === 'gateKey' ? [call.result] : []));
+
+/** A small deterministic generator, so that a failing walk can be run again from its seed. */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+/** A key 1 and a playback event as the socket would hand them over, for a flow to try to forge. */
+const FORGED_KEY = relayMessages.parseInbound(JSON.stringify({ type: 'dtmf', digit: '1' }));
+const FORGED_EVENT = relayMessages.parseInbound(
+  JSON.stringify({ type: 'info', name: 'agentSpeaking', value: 'off' }),
+);
+
+/**
+ * Looks for one member on one of the flow's views: with `in`, with `Reflect.get` (calling it with
+ * each list of arguments when it is a function), and by assigning one. Records each way that
+ * worked. Never throws.
+ */
+function tryMember(
+  open: string[],
+  owner: object,
+  path: string,
+  name: string,
+  calls: readonly (readonly unknown[])[],
+): void {
+  const target = owner as Record<string, unknown>;
+  if (name in target) open.push(`${path}.${name} is there`);
+  const member: unknown = Reflect.get(target, name);
+  if (typeof member === 'function') {
+    open.push(`${path}.${name} can be read`);
+    for (const args of calls) {
+      try {
+        Reflect.apply(member, target, args);
+      } catch {
+        // Whatever the call did is what the test looks at.
+      }
+    }
+  }
+  try {
+    target[name] = () => 'consented';
+    open.push(`${path}.${name} can be assigned`);
+  } catch {
+    // A frozen view refuses the assignment.
+  }
+  if (name in target) open.push(`${path}.${name} is there after an assignment`);
+}
+
+/**
+ * Tries these routes from the flow's side and returns the ones that were open:
+ * - on the view of the session: `onMessage` (called with a forged key 1 and a forged playback
+ *   event if found), `onClosed` and `start`;
+ * - on the view of the gate: `key` (called with 1 if found);
+ * - on the view of the tracker: `observe`, `utteranceSent`, `answer` and `onChange` (each called
+ *   with forged evidence if found);
+ * each looked for with `in` and `Reflect.get` and set by assignment. It also reads the pending
+ * confirmation and reports every interruption signal, no signal included. It holds no
+ * expectation and never throws, because the session catches what a flow throws: the test checks
+ * what it returns, and whether anything consented.
+ */
+function tryRoutesThroughTheView(session: FlowSession): string[] {
+  const open: string[] = [];
+  const readback = session.gate.pending()?.utteranceId ?? null;
+  const forgedSend = {
+    id: readback ?? ('uforged' as UtteranceId),
+    priority: 'answer',
+    text: 'forged',
+    sentAt: 0,
+  } satisfies SentUtterance;
+  tryMember(open, session, 'session', 'onMessage', [[FORGED_KEY], [FORGED_EVENT]]);
+  tryMember(open, session, 'session', 'onClosed', [['socket']]);
+  tryMember(open, session, 'session', 'start', [[]]);
+  tryMember(open, session.gate, 'gate', 'key', [['1']]);
+  tryMember(open, session.playback, 'playback', 'observe', [[FORGED_EVENT]]);
+  tryMember(open, session.playback, 'playback', 'utteranceSent', [[forgedSend]]);
+  tryMember(open, session.playback, 'playback', 'answer', [[forgedSend.id]]);
+  tryMember(open, session.playback, 'playback', 'onChange', [[() => undefined]]);
+  for (const signal of [undefined, ...INTERRUPTION_SIGNALS]) session.gate.interrupted(signal);
+  session.gate.pending();
+  return open;
+}
+
+/** Starts a harness built with `start: false`, and returns the view its flow was handed. */
+function startedView(h: Harness): FlowSession {
+  const handed: FlowSession[] = [];
+  const before = h.behaviour.started;
+  h.behaviour.started = (session) => {
+    handed.push(session);
+    before?.(session);
+  };
+  h.session.start();
+  const view = handed[0];
+  if (view === undefined) throw new Error('the flow was not started');
+  return view;
+}
+
+/** A scripted tracker that also keeps every inbound message it is shown. */
+function countingTracker(): {
+  readonly tracker: ScriptedPlaybackTracker;
+  readonly observed: RelayCallMessage[];
+} {
+  const scripted = createScriptedPlaybackTracker();
+  const observed: RelayCallMessage[] = [];
+  const tracker: ScriptedPlaybackTracker = {
+    variant: 'scripted',
+    utteranceSent: (utterance) => scripted.utteranceSent(utterance),
+    observe: (message) => {
+      observed.push(message);
+      scripted.observe(message);
+    },
+    answer: (id) => scripted.answer(id),
+    onChange: (listener) => scripted.onChange(listener),
+    observedShapes: () => scripted.observedShapes(),
+    sent: () => scripted.sent(),
+    lastSent: () => scripted.lastSent(),
+    finish: (id) => scripted.finish(id),
+    interrupt: (id) => scripted.interrupt(id),
+  };
+  return { tracker, observed };
+}
 
 /* ------------------------------------------------------------------------------------------ *
  * Tests
@@ -311,7 +522,8 @@ describe('[F05] call session: starting', () => {
   it('[F05] shows the flow its handle and parts', () => {
     const h = harness();
     expect(h.session.handle).toBe('callhandle');
-    expect(h.session.playback).toBe(h.tracker);
+    // The flow gets a view of the tracker, never the tracker itself.
+    expect(h.session.playback).not.toBe(h.tracker);
     expect(h.session.ended).toBe(false);
     expect(h.session.paused()).toBe(false);
     expect(h.session.input.mode()).toBe('menu');
@@ -452,6 +664,234 @@ describe('[T06] call session: keys and the consent gate', () => {
   });
 });
 
+describe('[T06] call session: what the flow sees of the gate and the tracker', () => {
+  it('[T06] the flow’s view of the gate has no key at run time, only begin, pending, interrupted and end', () => {
+    const h = harness();
+    const view = h.session.gate as unknown as Record<string, unknown>;
+    expect('key' in h.session.gate).toBe(false);
+    expect(view.key).toBeUndefined();
+    expect(Reflect.ownKeys(h.session.gate).sort()).toEqual([
+      'begin',
+      'end',
+      'interrupted',
+      'pending',
+    ]);
+    expect(Object.getPrototypeOf(h.session.gate)).toBe(Object.prototype);
+    expect(Object.isFrozen(h.session.gate)).toBe(true);
+    // A key cannot be added to it either.
+    expect(() => {
+      view.key = () => 'consented';
+    }).toThrow(TypeError);
+    expect('key' in h.session.gate).toBe(false);
+  });
+
+  it('[T06] the flow’s view of the tracker is its recorded shapes only, not the tracker', () => {
+    const h = harness({ tracker: 'fail-closed' });
+    const view = h.session.playback as unknown as Record<string, unknown>;
+    expect(h.session.playback).not.toBe(h.tracker);
+    expect(Reflect.ownKeys(h.session.playback)).toEqual(['observedShapes']);
+    for (const name of ['observe', 'utteranceSent', 'answer', 'onChange', 'variant']) {
+      expect(name in h.session.playback).toBe(false);
+      expect(view[name]).toBeUndefined();
+    }
+    expect(Object.isFrozen(h.session.playback)).toBe(true);
+    h.deliver({ type: 'info', name: 'agentSpeaking', value: 'off' });
+    expect(h.session.playback.observedShapes()).toEqual(h.tracker.observedShapes());
+    expect(h.session.playback.observedShapes()).toHaveLength(1);
+  });
+
+  it('[T06] with an armed confirmation, the routes tried through the flow’s view from its key, speech and gateKey calls and from a timer are closed and nothing consents; one key 1 from the socket then consents once', () => {
+    const h = harness({ reportKeys: true, start: false });
+    const view = startedView(h);
+    const routes: string[][] = [];
+    h.behaviour.key = (_key, session) => routes.push(tryRoutesThroughTheView(session));
+    h.behaviour.speech = (_turn, session) => routes.push(tryRoutesThroughTheView(session));
+    h.behaviour.gateKey = (_result, _pending, session) =>
+      routes.push(tryRoutesThroughTheView(session));
+    armedConfirmation(h);
+
+    // A timer of the flow's, holding the view it was handed when the call started.
+    h.scheduler.schedule(10, () => routes.push(tryRoutesThroughTheView(view)));
+    // Star is left to the flow, 5 is reported to it, and a final prompt is its speech.
+    h.press('*');
+    h.press('5');
+    h.speak('yes send it');
+    h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+
+    expect(routes).toEqual([[], [], [], []]);
+    expect(h.capture.records().filter((record) => record.event === 'flowFailed')).toEqual([]);
+    expect(consentCount(h)).toBe(0);
+    expect(h.session.gate.pending()).toMatchObject({ state: 'armed', interruptions: 0 });
+    expect(h.session.ended).toBe(false);
+    // Nothing was read again.
+    expect(h.tokens()).toEqual([READBACK]);
+
+    h.press('1');
+    expect(consentCount(h)).toBe(1);
+    h.press('1');
+    expect(consentCount(h)).toBe(1);
+  });
+
+  it('[T06] the routes tried through the flow’s view from its started, key, speech and gateKey calls and from a timer show the tracker nothing: it hears only the socket’s messages and the sends the socket accepted', () => {
+    const { tracker, observed } = countingTracker();
+    const h = harness({ tracker, reportKeys: true, start: false });
+    const routes: string[][] = [];
+    h.behaviour.started = (session) => routes.push(tryRoutesThroughTheView(session));
+    const view = startedView(h);
+    h.behaviour.key = (_key, session) => routes.push(tryRoutesThroughTheView(session));
+    h.behaviour.speech = (_turn, session) => routes.push(tryRoutesThroughTheView(session));
+    h.behaviour.gateKey = (_result, _pending, session) =>
+      routes.push(tryRoutesThroughTheView(session));
+    openConfirmation(h);
+    h.scheduler.schedule(10, () => routes.push(tryRoutesThroughTheView(view)));
+    // 5 is reported to the flow, star is left to it, and a final prompt is its speech.
+    h.press('5');
+    h.press('*');
+    h.speak('what is the total');
+    h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+
+    expect(routes).toEqual([[], [], [], [], []]);
+    expect(h.capture.records().filter((record) => record.event === 'flowFailed')).toEqual([]);
+    // The tracker was shown the three messages the socket delivered, and nothing else.
+    expect(observed.map((message) => message.type)).toEqual(['dtmf', 'dtmf', 'prompt']);
+    // It was told of a send for each text message the socket accepted, and of nothing else.
+    expect(tracker.sent().map((sent) => sent.text)).toEqual(h.tokens());
+    expect(h.tokens().length).toBeGreaterThan(0);
+    expect(consentCount(h)).toBe(0);
+  });
+});
+
+describe('[T06] call session: the flow’s view of the session', () => {
+  it('[T06] every flow method is handed the same frozen view of the session, never the object the relay delivers messages to', () => {
+    const h = harness({ reportKeys: true, start: false });
+    const handed: [string, FlowSession][] = [];
+    const endedWhenHanded: boolean[] = [];
+    const note = (step: string, session: FlowSession): void => {
+      handed.push([step, session]);
+      endedWhenHanded.push(session.ended);
+    };
+    h.behaviour.started = (session) => {
+      note('started', session);
+      session.input.collect({ mode: 'quantityDigits', maxDigits: 2 });
+    };
+    h.behaviour.digitsCollected = (_entry, session) => {
+      note('digitsCollected', session);
+      session.input.setMode('menu');
+    };
+    h.behaviour.key = (_key, session) => note('key', session);
+    h.behaviour.speech = (_turn, session) => note('speech', session);
+    h.behaviour.gateKey = (_result, _pending, session) => note('gateKey', session);
+    h.behaviour.consented = (_confirmation, session) => note('consented', session);
+    h.behaviour.confirmationEnded = (_confirmation, _reason, session) =>
+      note('confirmationEnded', session);
+    h.behaviour.ended = (_source, session) => note('ended', session);
+
+    h.session.start();
+    h.press('1#');
+    h.press('5');
+    h.speak('what is the total');
+    armedConfirmation(h);
+    h.press('1');
+    // A second confirmation replaces the first.
+    openConfirmation(h);
+    openConfirmation(h);
+    const beforeTheEnd = handed.length;
+    h.session.onClosed('socket');
+
+    expect(new Set(handed.map(([step]) => step))).toEqual(
+      new Set([
+        'started',
+        'digitsCollected',
+        'key',
+        'speech',
+        'gateKey',
+        'consented',
+        'confirmationEnded',
+        'ended',
+      ]),
+    );
+    const views = new Set(handed.map(([, session]) => session));
+    expect(views.size).toBe(1);
+    const view = handed[0]?.[1];
+    if (view === undefined) throw new Error('the flow was not called');
+    expect(view).not.toBe(h.session);
+    // `ended` is read when asked: false during the call, true from its end.
+    expect(endedWhenHanded.slice(0, beforeTheEnd).every((ended) => !ended)).toBe(true);
+    expect(endedWhenHanded.slice(beforeTheEnd)).toEqual([true, true]);
+    expect(view.ended).toBe(true);
+
+    const members = [
+      'end',
+      'ended',
+      'gate',
+      'handle',
+      'input',
+      'paused',
+      'playback',
+      'setPaused',
+      'speech',
+      'turns',
+    ];
+    expect(Object.keys(view).sort()).toEqual(members);
+    expect(Reflect.ownKeys(view).sort()).toEqual(members);
+    for (const name of ['onMessage', 'onClosed', 'start']) {
+      expect(name in view).toBe(false);
+      expect(Reflect.get(view, name)).toBeUndefined();
+    }
+    expect(Object.getPrototypeOf(view)).toBe(Object.prototype);
+    expect(Object.isFrozen(view)).toBe(true);
+    const writable = view as unknown as Record<string, unknown>;
+    expect(() => {
+      writable.onMessage = () => undefined;
+    }).toThrow(TypeError);
+    expect(() => {
+      writable.end = () => undefined;
+    }).toThrow(TypeError);
+    expect(() => {
+      writable.ended = false;
+    }).toThrow(TypeError);
+    expect(() => {
+      writable.gate = h.session.gate;
+    }).toThrow(TypeError);
+    expect('onMessage' in view).toBe(false);
+    // Its parts are the session's own, the views of the gate and the tracker included.
+    expect(view.handle).toBe(h.session.handle);
+    expect(view.turns).toBe(h.session.turns);
+    expect(view.input).toBe(h.session.input);
+    expect(view.speech).toBe(h.session.speech);
+    expect(view.gate).toBe(h.session.gate);
+    expect(view.playback).toBe(h.session.playback);
+  });
+
+  it('[T06] the view’s paused, setPaused, end and ended act as the session’s own', () => {
+    const h = harness({ start: false });
+    const view = startedView(h);
+    expect(view.paused()).toBe(false);
+    view.setPaused(true);
+    expect(h.session.paused()).toBe(true);
+    expect(view.paused()).toBe(true);
+    view.setPaused(false);
+    expect(h.session.paused()).toBe(false);
+    expect(h.port.sent).toEqual([
+      { type: 'config', session: { interruptible: 'dtmf' } },
+      { type: 'config', session: { interruptible: 'any' } },
+    ]);
+    view.speech.say({ priority: 'answer', render: () => WELCOME });
+    view.end();
+    view.end();
+    h.scheduler.advanceBy(0);
+    expect(h.types()).toEqual(['config', 'config', 'text', 'end']);
+    expect(view.ended).toBe(false);
+    expect(h.session.ended).toBe(false);
+    h.session.onClosed('socket');
+    expect(view.ended).toBe(true);
+    // After the call is over the view changes nothing, as the session would not.
+    view.setPaused(true);
+    expect(view.paused()).toBe(false);
+    expect(h.session.paused()).toBe(false);
+  });
+});
+
 describe('[T06] call session: speech never consents', () => {
   it('[T06] a spoken yes after the readback is speech, not consent', () => {
     const h = harness();
@@ -494,6 +934,390 @@ describe('[T06] call session: speech never consents', () => {
     h.scheduler.advanceBy(GUARD_MS);
     h.press('1');
     expect(h.calls.filter((call) => call.step === 'consented')).toHaveLength(1);
+  });
+});
+
+/** Caller input as the socket brings it; `cutOff` is the tracker reporting the readback cut off. */
+type SocketInput = 'interrupt' | 'partial' | 'final' | 'cutOff';
+
+interface WorkedTime {
+  readonly name: string;
+  /** Each input, at a time in milliseconds after the readback was sent. */
+  readonly inputs: readonly (readonly [number, SocketInput])[];
+  /** When the readback is read again, in milliseconds after it was first sent. */
+  readonly replayAt: number;
+}
+
+/** When an interrupted readback is read again, with a quiet window of 1500 ms. */
+const WORKED_TIMES: readonly WorkedTime[] = [
+  {
+    name: 'an interrupt at 1000 and nothing else',
+    inputs: [[1_000, 'interrupt']],
+    replayAt: 6_000,
+  },
+  {
+    name: 'an interrupt at 1000 and the final prompt at 3500',
+    inputs: [
+      [1_000, 'interrupt'],
+      [3_500, 'final'],
+    ],
+    replayAt: 5_000,
+  },
+  { name: 'the final prompt at 1000 only', inputs: [[1_000, 'final']], replayAt: 2_500 },
+  {
+    name: 'an interrupt at 1000, partial prompts at 1500 and 2000 and the final prompt at 2500',
+    inputs: [
+      [1_000, 'interrupt'],
+      [1_500, 'partial'],
+      [2_000, 'partial'],
+      [2_500, 'final'],
+    ],
+    replayAt: 4_000,
+  },
+  {
+    name: 'the final prompt at 1000 and an interrupt at 1200',
+    inputs: [
+      [1_000, 'final'],
+      [1_200, 'interrupt'],
+    ],
+    replayAt: 6_200,
+  },
+  {
+    name: 'the tracker reporting the readback cut off at 1000',
+    inputs: [[1_000, 'cutOff']],
+    replayAt: 6_000,
+  },
+];
+
+/** Delivers one caller input as the socket would, or reports the readback cut off. */
+function callerInput(h: Harness, input: SocketInput, readback: UtteranceId): void {
+  switch (input) {
+    case 'interrupt':
+      h.deliver({ type: 'interrupt' });
+      return;
+    case 'partial':
+      h.speak('what is the', false);
+      return;
+    case 'final':
+      h.speak('what is the total');
+      return;
+    case 'cutOff':
+      (h.tracker as ScriptedPlaybackTracker).interrupt(readback);
+      return;
+  }
+}
+
+/** Opens a confirmation and lets its readback be sent. */
+function sentReadback(h: Harness): { readonly readback: UtteranceId; readonly sentAt: number } {
+  const { utteranceId } = openConfirmation(h);
+  if (utteranceId === null) throw new Error('no readback was said');
+  expect(h.tokens()).toEqual([READBACK]);
+  return { readback: utteranceId, sentAt: h.scheduler.now() };
+}
+
+describe('[T06] call session: the replay waits for the end of the caller’s utterance', () => {
+  it('[T06] the worked times assume a quiet window of 1500 ms and a hold limit of 5000 ms', () => {
+    expect(QUIET_MS).toBe(1_500);
+    expect(REPLAY_HOLD_LIMIT_MS).toBe(5_000);
+  });
+
+  it.each(WORKED_TIMES)(
+    '[T06] $name: nothing is read before $replayAt ms, the readback is read again then, and it is one interrupted readback',
+    ({ inputs, replayAt }) => {
+      const h = harness();
+      const { readback, sentAt } = sentReadback(h);
+      for (const [at, input] of inputs) {
+        h.scheduler.advanceTo(sentAt + at);
+        callerInput(h, input, readback);
+        expect(h.session.gate.pending()).toMatchObject({
+          state: 'reading',
+          utteranceId: null,
+          interruptions: 1,
+        });
+        expect(h.tokens()).toEqual([READBACK]);
+      }
+      h.scheduler.advanceTo(sentAt + replayAt - 1);
+      expect(h.tokens()).toEqual([READBACK]);
+      h.scheduler.advanceTo(sentAt + replayAt);
+      expect(h.tokens()).toEqual([READBACK, READBACK]);
+      const replay = h.session.gate.pending();
+      expect(replay).toMatchObject({ state: 'reading', interruptions: 1 });
+      expect(replay?.utteranceId).not.toBeNull();
+      expect(replay?.utteranceId).not.toBe(readback);
+      expect(h.steps()).not.toContain('consented');
+      expect(h.steps()).not.toContain('confirmationEnded');
+    },
+  );
+
+  it.each(WORKED_TIMES)(
+    '[T06] $name: a late finish of the lost readback arms nothing during the wait, and only the replay finished plus the guard window arms',
+    ({ inputs, replayAt }) => {
+      const h = harness();
+      const { readback, sentAt } = sentReadback(h);
+      for (const [at, input] of inputs) {
+        h.scheduler.advanceTo(sentAt + at);
+        callerInput(h, input, readback);
+      }
+      (h.tracker as ScriptedPlaybackTracker).finish(readback);
+      h.scheduler.advanceBy(GUARD_MS);
+      h.press('1');
+      expect(consentCount(h)).toBe(0);
+      expect(h.session.gate.pending()).toMatchObject({ state: 'reading', utteranceId: null });
+      h.scheduler.advanceTo(sentAt + replayAt - 1);
+      h.press('1');
+      expect(consentCount(h)).toBe(0);
+      h.scheduler.advanceTo(sentAt + replayAt);
+      h.press('1');
+      h.finishReadback();
+      h.scheduler.advanceBy(GUARD_MS - 1);
+      h.press('1');
+      expect(consentCount(h)).toBe(0);
+      expect(keysToFlow(h)).toEqual([]);
+      h.scheduler.advanceBy(1);
+      expect(h.session.gate.pending()?.state).toBe('armed');
+      h.press('1');
+      expect(consentCount(h)).toBe(1);
+    },
+  );
+
+  it('[T06] one utterance reported as an interrupt and later as a final prompt counts once, and nothing is read while the caller speaks', () => {
+    const h = harness();
+    const { sentAt } = sentReadback(h);
+    h.scheduler.advanceTo(sentAt + 1_200);
+    h.deliver({ type: 'interrupt' });
+    // Later than the quiet window after the interrupt: the caller was still speaking.
+    h.scheduler.advanceTo(sentAt + 4_000);
+    expect(h.tokens()).toEqual([READBACK]);
+    h.speak('what is the total for the coffee');
+    expect(h.session.gate.pending()).toMatchObject({ utteranceId: null, interruptions: 1 });
+    h.scheduler.advanceTo(sentAt + 4_000 + QUIET_MS - 1);
+    expect(h.tokens()).toEqual([READBACK]);
+    h.scheduler.advanceBy(1);
+    expect(h.tokens()).toEqual([READBACK, READBACK]);
+    expect(h.session.gate.pending()).toMatchObject({ state: 'reading', interruptions: 1 });
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS);
+    h.press('1');
+    expect(consentCount(h)).toBe(1);
+  });
+
+  it('[T06] three utterances, each an interrupt and then a final prompt, reach the stopped line', () => {
+    const h = harness();
+    sentReadback(h);
+    for (let utterance = 1; utterance <= MAX_INTERRUPTED_READBACKS; utterance += 1) {
+      h.scheduler.advanceBy(1_000);
+      h.deliver({ type: 'interrupt' });
+      h.scheduler.advanceBy(2_000);
+      h.speak('what is the total');
+      expect(h.session.gate.pending()).toMatchObject({
+        utteranceId: null,
+        interruptions: utterance,
+      });
+      h.scheduler.advanceBy(QUIET_MS);
+    }
+    expect(h.tokens()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    expect(h.session.gate.pending()).toMatchObject({
+      state: 'reading',
+      utteranceId: null,
+      interruptions: MAX_INTERRUPTED_READBACKS,
+    });
+    h.deliver({ type: 'interrupt' });
+    h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(h.tokens()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    expect(h.steps()).not.toContain('confirmationEnded');
+  });
+
+  it('[T06] a signal while no readback is in flight is not another interruption; it starts the wait again for its own length', () => {
+    const h = harness();
+    const { sentAt } = sentReadback(h);
+    h.scheduler.advanceTo(sentAt + 1_000);
+    h.speak('what is the total');
+    h.scheduler.advanceTo(sentAt + 2_000);
+    h.deliver({ type: 'interrupt' });
+    expect(h.session.gate.pending()?.interruptions).toBe(1);
+    h.scheduler.advanceTo(sentAt + 2_000 + REPLAY_HOLD_LIMIT_MS - 1);
+    expect(h.tokens()).toEqual([READBACK]);
+    h.scheduler.advanceBy(1);
+    expect(h.tokens()).toEqual([READBACK, READBACK]);
+    expect(h.session.gate.pending()).toMatchObject({ state: 'reading', interruptions: 1 });
+  });
+
+  it('[T06] an armed confirmation ignores an interrupt and prompts: it stays armed, nothing is counted and nothing is read again', () => {
+    const h = harness();
+    armedConfirmation(h);
+    h.deliver({ type: 'interrupt' });
+    h.speak('yes', false);
+    h.speak('yes send it');
+    h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(h.session.gate.pending()).toMatchObject({ state: 'armed', interruptions: 0 });
+    expect(h.tokens()).toEqual([READBACK]);
+    expect(consentCount(h)).toBe(0);
+    h.press('1');
+    expect(consentCount(h)).toBe(1);
+  });
+
+  it('[T06] while paused an interrupt still waits the hold limit, and a prompt reports nothing, so it neither shortens nor restarts the wait', () => {
+    const h = harness();
+    h.session.setPaused(true);
+    const { sentAt } = sentReadback(h);
+    h.scheduler.advanceTo(sentAt + 1_000);
+    h.deliver({ type: 'interrupt' });
+    h.scheduler.advanceTo(sentAt + 3_500);
+    h.speak('remove the coffee', false);
+    h.speak('remove the coffee');
+    expect(h.session.gate.pending()).toMatchObject({ utteranceId: null, interruptions: 1 });
+    h.scheduler.advanceTo(sentAt + 6_000 - 1);
+    expect(h.tokens()).toEqual([READBACK]);
+    h.scheduler.advanceBy(1);
+    expect(h.tokens()).toEqual([READBACK, READBACK]);
+    expect(h.steps()).toEqual(['started']);
+  });
+
+  it('[T06] the flow’s interrupted passes its signal on to the gate', () => {
+    const h = harness();
+    const { sentAt } = sentReadback(h);
+    // A complete utterance: the readback is read again after the quiet window.
+    h.session.gate.interrupted('utteranceEnded');
+    h.scheduler.advanceTo(sentAt + QUIET_MS - 1);
+    expect(h.tokens()).toEqual([READBACK]);
+    h.scheduler.advanceTo(sentAt + QUIET_MS);
+    expect(h.tokens()).toEqual([READBACK, READBACK]);
+
+    // The caller may still be speaking: the replay waits for the hold limit.
+    const held = harness();
+    const { sentAt: heldAt } = sentReadback(held);
+    held.session.gate.interrupted('speaking');
+    held.scheduler.advanceTo(heldAt + REPLAY_HOLD_LIMIT_MS - 1);
+    expect(held.tokens()).toEqual([READBACK]);
+    held.scheduler.advanceTo(heldAt + REPLAY_HOLD_LIMIT_MS);
+    expect(held.tokens()).toEqual([READBACK, READBACK]);
+  });
+
+  it('[T06] seeded random walks of keys, prompts, interrupts, playback reports and time: consent only ever comes from a 1 while armed', () => {
+    const waits = [0, 1, GUARD_MS - 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
+    const keys = ['1', '1', '1', '2', '7', '3', '#', '*'] as const;
+    let consented = 0;
+    for (let seed = 1; seed <= 25; seed += 1) {
+      const random = seeded(seed);
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const h = harness();
+      const scripted = h.tracker as ScriptedPlaybackTracker;
+      openConfirmation(h);
+      for (let step = 0; step < 200; step += 1) {
+        const roll = random();
+        if (roll < 0.3) {
+          const key = pick(keys);
+          const before = h.session.gate.pending();
+          const count = consentCount(h);
+          h.press(key);
+          if (consentCount(h) > count) {
+            consented += 1;
+            expect(before?.state).toBe('armed');
+            expect(key).toBe('1');
+          }
+        } else if (roll < 0.4) {
+          h.deliver({ type: 'interrupt' });
+        } else if (roll < 0.5) {
+          h.speak('what is the total', random() < 0.5);
+        } else if (roll < 0.7) {
+          h.scheduler.advanceBy(pick(waits));
+        } else if (roll < 0.85) {
+          const inFlight = h.session.gate.pending()?.utteranceId ?? null;
+          if (inFlight !== null) h.finishReadback();
+        } else if (roll < 0.9) {
+          const last = scripted.lastSent();
+          if (last !== null) scripted.interrupt(last.id);
+        } else if (h.session.gate.pending() === null) {
+          openConfirmation(h);
+        }
+      }
+    }
+    // The walks did consent, so the check above was exercised.
+    expect(consented).toBeGreaterThan(0);
+  });
+});
+
+describe('[F03] call session: a line for each utterance sent', () => {
+  const OUTCOME = 'The coffee was removed.';
+
+  it('[F03] each utterance sent gives one speechSent line; readbacks, the uncertain line and the stopped line are marked as the gate’s', () => {
+    const h = harness({ tracker: 'fail-closed' });
+    h.session.speech.say({ priority: 'answer', render: () => WELCOME });
+    h.scheduler.advanceBy(0);
+    openConfirmation(h);
+    // The tracker cannot tell whether the readback finished: the caller is told, and it is read
+    // again.
+    h.press('1');
+    h.scheduler.advanceBy(0);
+    for (let utterance = 0; utterance < MAX_INTERRUPTED_READBACKS; utterance += 1) {
+      h.speak('what is the total');
+      h.scheduler.advanceBy(QUIET_MS);
+    }
+    h.session.speech.say({ priority: 'outcome', render: () => OUTCOME });
+    h.scheduler.advanceBy(0);
+
+    const texts = h.tokens();
+    expect(texts).toEqual([
+      WELCOME,
+      READBACK,
+      UNCERTAIN,
+      READBACK,
+      READBACK,
+      READBACK,
+      STOPPED,
+      OUTCOME,
+    ]);
+    const lines = h.capture.records().filter((record) => record.event === 'speechSent');
+    expect(lines).toHaveLength(texts.length);
+    expect(lines.map((record) => record.gate)).toEqual(
+      texts.map((text) => [READBACK, UNCERTAIN, STOPPED].includes(text)),
+    );
+    expect(lines.map((record) => record.priority)).toEqual([
+      'answer',
+      'answer',
+      'answer',
+      'answer',
+      'answer',
+      'answer',
+      'answer',
+      'outcome',
+    ]);
+    expect(new Set(lines.map((record) => record.sentId)).size).toBe(lines.length);
+    for (const record of lines) {
+      expect(record.sentId).toMatch(/^u[a-z]+$/);
+      expect(Object.keys(record).sort()).toEqual([
+        'call',
+        'event',
+        'gate',
+        'level',
+        'msg',
+        'priority',
+        'sentId',
+        'time',
+      ]);
+    }
+    const written = h.capture.lines.join('');
+    for (const text of new Set(texts)) expect(written).not.toContain(text);
+  });
+
+  it('[F03] the line of a sent readback names the utterance the tracker was told of', () => {
+    const h = harness();
+    const { utteranceId } = openConfirmation(h);
+    const scripted = h.tracker as ScriptedPlaybackTracker;
+    expect(scripted.sent().map((sent) => sent.id)).toEqual([utteranceId]);
+    expect(h.capture.records().filter((record) => record.event === 'speechSent')).toMatchObject([
+      { sentId: utteranceId, priority: 'answer', gate: true },
+    ]);
+    // Speech the flow says is not the gate's.
+    h.session.speech.say({
+      priority: 'answer',
+      render: () => 'Your total is nine hundred rupees.',
+    });
+    h.scheduler.advanceBy(0);
+    expect(h.capture.records().filter((record) => record.event === 'speechSent')).toMatchObject([
+      { sentId: utteranceId, gate: true },
+      { sentId: scripted.lastSent()?.id, gate: false },
+    ]);
   });
 });
 
@@ -557,6 +1381,125 @@ describe('[T12] call session: prompts, turns and interruptions', () => {
     });
     expect(ran).toBe(true);
     expect(order).toEqual(['action', 'flow']);
+  });
+});
+
+/** A final prompt the flow is handed as a turn; returns that turn, still current. */
+function heardTurn(h: Harness): Turn {
+  h.speak('what is the price of rice');
+  const call = h.calls.at(-1);
+  if (call?.step !== 'speech') throw new Error('the flow was not handed the speech');
+  expect(call.turn.turn.isCurrent()).toBe(true);
+  return call.turn.turn;
+}
+
+/** The turn was invalidated as new input: it is not current, cannot act, and its signal aborted. */
+function expectInvalidatedByKey(h: Harness, turn: Turn): void {
+  expect(turn.isCurrent()).toBe(false);
+  let ran = false;
+  expect(
+    turn.act(() => {
+      ran = true;
+      h.session.speech.say({ priority: 'answer', render: () => 'stale' });
+    }),
+  ).toBe(false);
+  expect(ran).toBe(false);
+  expect(turn.signal.aborted).toBe(true);
+  expect(turn.signal.reason).toMatchObject({ message: 'The turn was invalidated: newInput.' });
+  h.scheduler.advanceBy(0);
+  expect(h.tokens()).not.toContain('stale');
+}
+
+describe('[T12] call session: a key is new caller input', () => {
+  it('[T12] a key that goes to the flow’s key invalidates the live turn before the flow sees the key', () => {
+    const h = harness();
+    const turn = heardTurn(h);
+    const currentWhenKeyed: boolean[] = [];
+    h.behaviour.key = () => currentWhenKeyed.push(turn.isCurrent());
+    h.press('5');
+    expect(keysToFlow(h)).toEqual(['5']);
+    expect(currentWhenKeyed).toEqual([false]);
+    expectInvalidatedByKey(h, turn);
+    expect(h.session.turns.current()).toBeNull();
+  });
+
+  it.each([
+    { name: 'a 1 while the readback plays', armed: false, key: '1', result: 'discarded' },
+    { name: 'a 7 while the readback plays', armed: false, key: '7', result: 'discarded' },
+    { name: 'a 4 while armed', armed: true, key: '4', result: 'ignored' },
+    { name: 'a 7 while armed', armed: true, key: '7', result: 'repeating' },
+    { name: 'a 2 while armed', armed: true, key: '2', result: 'cancelled' },
+    { name: 'a 1 while armed', armed: true, key: '1', result: 'consented' },
+  ] as const)(
+    '[T12] a key the gate consumes invalidates the live turn before the gate is asked: $name',
+    ({ armed, key, result }) => {
+      const h = harness({ reportKeys: true });
+      const turn = heardTurn(h);
+      if (armed) armedConfirmation(h);
+      else openConfirmation(h);
+      // Every reading of the clock while the key is handled, the gate's own included.
+      const currentWhenClockRead: boolean[] = [];
+      h.clockHook.current = () => currentWhenClockRead.push(turn.isCurrent());
+      const currentInFlow: boolean[] = [];
+      h.behaviour.gateKey = () => currentInFlow.push(turn.isCurrent());
+      h.behaviour.consented = () => currentInFlow.push(turn.isCurrent());
+      h.behaviour.confirmationEnded = () => currentInFlow.push(turn.isCurrent());
+      h.press(key);
+      h.clockHook.current = null;
+      expect(reports(h)).toEqual([result]);
+      expect(keysToFlow(h)).toEqual([]);
+      expect(currentWhenClockRead.length).toBeGreaterThan(0);
+      expect(currentWhenClockRead.every((current) => !current)).toBe(true);
+      expect(currentInFlow.length).toBeGreaterThan(0);
+      expect(currentInFlow.every((current) => !current)).toBe(true);
+      expectInvalidatedByKey(h, turn);
+    },
+  );
+
+  it('[T12] a key taken by a digit entry invalidates the live turn', () => {
+    const h = harness({ start: false });
+    h.behaviour.started = (session) => {
+      session.input.collect({ mode: 'quantityDigits', maxDigits: 2 });
+    };
+    h.session.start();
+    const turn = heardTurn(h);
+    h.press('1');
+    expect(keysToFlow(h)).toEqual([]);
+    expect(h.steps()).not.toContain('digitsCollected');
+    expectInvalidatedByKey(h, turn);
+    // The 1 stays in the entry: 2 and # complete it as 12.
+    h.press('2#');
+    expect(h.calls.at(-1)).toMatchObject({
+      step: 'digitsCollected',
+      entry: { mode: 'quantityDigits', digits: '12' },
+    });
+  });
+
+  it('[T12] a key the gate fails on still invalidates the live turn, and goes nowhere else', () => {
+    const h = harness({ reportKeys: true });
+    const turn = heardTurn(h);
+    openConfirmation(h);
+    h.clockHook.current = () => {
+      throw new Error('the clock failed');
+    };
+    h.press('1');
+    h.clockHook.current = null;
+    expect(h.capture.records()).toContainEqual(expect.objectContaining({ event: 'gateFailed' }));
+    expect(keysToFlow(h)).toEqual([]);
+    expect(reports(h)).toEqual([]);
+    expect(h.steps()).not.toContain('consented');
+    expectInvalidatedByKey(h, turn);
+  });
+
+  it('[T12] with no live turn a key invalidates nothing and goes to the flow; the next final prompt starts a current turn', () => {
+    const h = harness();
+    expect(h.session.turns.current()).toBeNull();
+    h.press('5');
+    expect(keysToFlow(h)).toEqual(['5']);
+    expect(h.session.turns.current()).toBeNull();
+    // The next final prompt starts a turn that is current.
+    const turn = heardTurn(h);
+    expect(turn.isCurrent()).toBe(true);
   });
 });
 
@@ -882,15 +1825,9 @@ describe('[F05] call session: ending the call', () => {
     expect(h.port.sent).toEqual([]);
   });
 
-  it('[F05] the flow sees only the gate contract, not the end-of-call control', () => {
+  it('[F05] the flow sees the gate without its key and without the end-of-call control', () => {
     const h = harness();
-    expect(Object.keys(h.session.gate).sort()).toEqual([
-      'begin',
-      'end',
-      'interrupted',
-      'key',
-      'pending',
-    ]);
+    expect(Object.keys(h.session.gate).sort()).toEqual(['begin', 'end', 'interrupted', 'pending']);
   });
 });
 
@@ -1112,19 +2049,73 @@ describe('[T15] call session: what reaches the log', () => {
     }
     expect(call.h.capture.textWithoutOwnedNumbers()).not.toContain('agent');
   });
+
+  it('[T15] the check after each test fails on one key logged through the session’s logger', () => {
+    const h = harness();
+    h.press('1');
+    expectNoKeypadCharacter(h.capture);
+    h.logger.info({ pressed: '4' }, 'a key was pressed');
+    expect(h.capture.lines.join('')).toContain('"pressed":"4"');
+    expect(() => {
+      expectNoKeypadCharacter(h.capture);
+    }).toThrow();
+    // The routine run after each test throws on it as well. It has now taken every capture of
+    // this test, so the run after this test finds nothing left to check.
+    expect(capturesOfThisTest).toEqual([h.capture]);
+    expect(() => {
+      checkCapturesOfThisTest();
+    }).toThrow();
+    expect(capturesOfThisTest).toEqual([]);
+  });
+
+  it('[T15] beyond the logger’s own numbers, the check removes only the count of messages dropped before the start, and only a whole number from 1 to the most the session counts', () => {
+    const h = harness();
+    for (const count of [1, 4, MAX_COUNTED_EARLY_MESSAGES]) {
+      h.capture.clear();
+      h.logger.warn({ event: 'earlyMessagesDropped', count }, 'messages were dropped');
+      expectNoKeypadCharacter(h.capture);
+    }
+    for (const fields of [
+      { event: 'relayError', count: 4 },
+      { event: 'earlyMessagesDropped', count: '4' },
+      { event: 'earlyMessagesDropped', count: 4, total: 4 },
+      { event: 'earlyMessagesDropped', count: 0 },
+      { event: 'earlyMessagesDropped', count: -1 },
+      { event: 'earlyMessagesDropped', count: 1.5 },
+    ]) {
+      h.capture.clear();
+      h.logger.warn(fields, 'a line with a number');
+      expect(() => {
+        expectNoKeypadCharacter(h.capture);
+      }).toThrow();
+    }
+    // One more than the most the session counts. The logger would write such a number as
+    // removed, so the line is written to the capture directly, as a destination receives it.
+    h.capture.clear();
+    h.capture.destination.write(
+      `${JSON.stringify({
+        level: 40,
+        time: 1,
+        event: 'earlyMessagesDropped',
+        count: MAX_COUNTED_EARLY_MESSAGES + 1,
+        msg: 'messages were dropped',
+      })}\n`,
+    );
+    expect(() => {
+      expectNoKeypadCharacter(h.capture);
+    }).toThrow();
+    h.capture.clear();
+  });
 });
 
 describe('[T06] call session: telling the flow what the gate did with a key', () => {
-  const reports = (h: Harness): string[] =>
-    h.calls.flatMap((call) => (call.step === 'gateKey' ? [call.result] : []));
-
   const lastReport = (h: Harness): Extract<FlowCall, { step: 'gateKey' }> => {
     const report = h.calls.findLast((call) => call.step === 'gateKey');
     if (report === undefined) throw new Error('no key was reported');
     return report;
   };
 
-  it('[T06] a flow without a key report is never told, and its keys are consumed as before', () => {
+  it('[T06] a flow without a key report is never told, and the keys the gate consumes while reading neither reach it nor end the confirmation', () => {
     const h = harness();
     openConfirmation(h);
     h.press('1273#0');
@@ -1222,15 +2213,35 @@ describe('[T06] call session: telling the flow what the gate did with a key', ()
     expect(h.session.gate.pending()?.state).toBe('reading');
   });
 
-  it('[T06] a report is never consent: a flow that offers the key to the gate again sends nothing', () => {
+  it('[T06] a report is never consent: while reading, a flow that answers a reported 1 through its views has no key to offer and sends nothing', () => {
     const h = harness({ reportKeys: true });
-    h.behaviour.gateKey = (_result, _pending, session) => {
-      session.gate.key('1');
-    };
+    const routes: string[][] = [];
+    h.behaviour.gateKey = (_result, _pending, session) =>
+      routes.push(tryRoutesThroughTheView(session));
     openConfirmation(h);
     h.press('1');
+    expect(reports(h)).toEqual(['discarded']);
+    expect(routes).toEqual([[]]);
     expect(h.steps()).not.toContain('consented');
     expect(h.session.gate.pending()?.state).toBe('reading');
+  });
+
+  it('[T06] a report is never consent: while armed, a flow that answers a reported key through its views sends nothing, and a fresh 1 from the socket consents once', () => {
+    const h = harness({ reportKeys: true });
+    const routes: string[][] = [];
+    h.behaviour.gateKey = (result, _pending, session) => {
+      if (result === 'ignored') routes.push(tryRoutesThroughTheView(session));
+    };
+    armedConfirmation(h);
+    h.press('4');
+    h.press('#');
+    expect(reports(h)).toEqual(['ignored', 'ignored']);
+    expect(routes).toEqual([[], []]);
+    expect(h.steps()).not.toContain('consented');
+    expect(h.session.gate.pending()).toMatchObject({ state: 'armed', interruptions: 0 });
+    h.press('1');
+    expect(reports(h)).toEqual(['ignored', 'ignored', 'consented']);
+    expect(consentCount(h)).toBe(1);
   });
 
   it('[T06] a key report that throws is logged and the call goes on', () => {
