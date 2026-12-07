@@ -287,11 +287,10 @@ export const GATE_KEY_RESULTS = [
  *
  * - `not-pending`: no confirmation is pending; the key is not the gate's.
  * - `released`: a confirmation is pending and the key is one the gate leaves to the call flow:
- *   the pause key `*` at any time, and, once the replays have stopped, every key other than 1, 2
- *   and 7 (the keypad menu).
+ *   the pause key `*` at any time, and, once the replays have stopped, `#` (the keypad menu).
  * - `discarded`: the key arrived before the gate armed. It did nothing and never counts later.
  *   Before arming this is the answer to every key except `*`, 2 and 7 included; once the replays
- *   have stopped it is the answer to 1 only.
+ *   have stopped it is the answer to every digit other than 2 and 7.
  * - `reprompted`: as `discarded`, and because the tracker's answer for the readback is `unknown`
  *   the caller was told that nothing was sent and the readback is read again at once. Not an
  *   interruption.
@@ -439,7 +438,11 @@ export type DigitCollection =
       readonly idleClearMs?: number;
     }
   | {
-      /** A quantity of up to `maxDigits` digits, complete on `#`. */
+      /**
+       * A quantity, complete on `#`. `maxDigits` is the most digits a valid quantity has. A longer
+       * entry is never cut short, because that would change the number the caller entered: it is
+       * handed over whole, up to a fixed limit, and the call flow refuses it.
+       */
       readonly mode: 'quantityDigits';
       readonly maxDigits: number;
     };
@@ -534,8 +537,9 @@ export interface CallSession extends RelayCallHandler {
    */
   setPaused(paused: boolean): void;
   /**
-   * Ends the call deliberately: once the speech already queued has been sent, sends the
-   * platform's `end` message. Idempotent.
+   * Ends the call deliberately: a pending confirmation ends as `callEnded` at once, and once the
+   * speech already queued has been sent the platform's `end` message is sent. Idempotent. From
+   * this call on, and after the call is over, `gate.begin` opens nothing and reads nothing back.
    */
   end(): void;
 }
