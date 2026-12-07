@@ -1,0 +1,1103 @@
+import { Buffer } from 'node:buffer';
+import { createHmac, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { request as httpRequest, type OutgoingHttpHeaders } from 'node:http';
+
+import { CallSidSchema, type CallSid } from '@hear-my-cart/contracts';
+import { createSeededRandom } from '@hear-my-cart/domain/kernel';
+import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
+import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket, { type RawData } from 'ws';
+
+import { loadConfig, type AppConfig } from '../../../config/index.js';
+import { installRequestHandling } from '../../../http/index.js';
+import {
+  createLineCapture,
+  createLogger,
+  joinSeparatedDigits,
+  type LineCapture,
+} from '../../../logging/index.js';
+import { relayMessages } from '../messages/index.js';
+import { RELAY_TOKEN_TTL_MS, createPendingCallStore } from '../pending-calls.js';
+import { createSignatureValidator } from '../signature/index.js';
+import {
+  SIGNATURE_HEADER,
+  VOICE_RELAY_PATH,
+  type AcceptedCall,
+  type CallEndSource,
+  type ConnectRelayCall,
+  type EndedCall,
+  type OutboundRelayMessage,
+  type PendingCallStore,
+  type RelayCallMessage,
+  type RelaySocketPort,
+} from '../types.js';
+import {
+  RELAY_CLOSE_CODES,
+  RELAY_CLOSE_REASONS,
+  RELAY_MAX_PAYLOAD_BYTES,
+  SETUP_TIMEOUT_MS,
+  registerRelaySocket,
+} from './index.js';
+
+/*
+ * Every handshake signature here is computed with node:crypto, apart from the SDK: HMAC-SHA1 with
+ * the signing secret over the URL (a handshake has no form fields), in base64. Every secret-like
+ * value is built at run time. The server listens on an ephemeral loopback port and is reached
+ * with a real socket client; time moves only through the fake scheduler.
+ */
+
+const ORIGIN = 'https://example.com';
+const RELAY_URL = `wss://example.com${VOICE_RELAY_PATH}`;
+const ACCOUNT = 'AC' + 'f'.repeat(32);
+const OTHER_ACCOUNT = 'AC' + 'e'.repeat(32);
+const TOKEN = 't'.repeat(32);
+const OTHER_TOKEN = 'u'.repeat(32);
+const CALLER = '+15005550006';
+const NUMBER = '+14155550100';
+const SESSION = 'VX' + 'b'.repeat(32);
+
+function sid(index: number): CallSid {
+  return CallSidSchema.parse('CA' + index.toString(16).padStart(32, '0'));
+}
+
+function sign(token: string, url: string): string {
+  return createHmac('sha1', token).update(url, 'utf8').digest('base64');
+}
+
+const GOOD_SIGNATURE = (): string => sign(TOKEN, RELAY_URL);
+
+function configFrom(source: Record<string, string>): AppConfig {
+  const result = loadConfig(source);
+  if (!result.ok) throw new Error('expected a configuration');
+  return result.config;
+}
+
+function fullSource(): Record<string, string> {
+  return {
+    PUBLIC_BASE_URL: ORIGIN,
+    TWILIO_ACCOUNT_SID: ACCOUNT,
+    TWILIO_AUTH_TOKEN: TOKEN,
+    TWILIO_PHONE_NUMBER: NUMBER,
+  };
+}
+
+function only<Item>(items: readonly Item[]): Item {
+  expect(items).toHaveLength(1);
+  const [item] = items;
+  if (item === undefined) throw new Error('expected one item');
+  return item;
+}
+
+function rawText(data: RawData): string {
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Harness
+ * ------------------------------------------------------------------------------------------ */
+
+/** What the fake `connect` recorded for one call it connected. */
+interface ConnectedCall {
+  readonly call: AcceptedCall;
+  readonly port: RelaySocketPort;
+  readonly received: RelayCallMessage[];
+  readonly closed: CallEndSource[];
+}
+
+interface Behaviour {
+  /** `connect` throws, with the call SID and digits in its message. */
+  readonly connectThrows?: boolean;
+  /** `onMessage` throws for a message this returns true for, with its text in the error. */
+  readonly onMessageThrows?: (message: RelayCallMessage) => boolean;
+  /** Runs inside `connect`, before it returns its handler. */
+  readonly duringConnect?: (call: AcceptedCall, store: PendingCallStore) => void;
+}
+
+interface Harness {
+  readonly fastify: FastifyInstance;
+  readonly url: string;
+  readonly port: number;
+  readonly store: PendingCallStore;
+  readonly scheduler: FakeScheduler;
+  readonly capture: LineCapture;
+  /** Every call `connect` was called with, in order. */
+  readonly attempts: AcceptedCall[];
+  /** Every call `connect` returned a handler for. */
+  readonly connected: ConnectedCall[];
+  /** Every call the store reported over. */
+  readonly ended: EndedCall[];
+  /** Closes the app once; later calls wait for the same close. */
+  close(): Promise<void>;
+}
+
+const cleanups: (() => Promise<void> | void)[] = [];
+
+afterEach(async () => {
+  const pending = cleanups.splice(0).reverse();
+  for (const cleanup of pending) await cleanup();
+});
+
+async function harness(
+  options: {
+    readonly config?: AppConfig;
+    readonly behaviour?: Behaviour;
+    readonly beforeListen?: (fastify: FastifyInstance) => void;
+  } = {},
+): Promise<Harness> {
+  const config = options.config ?? configFrom(fullSource());
+  const behaviour = options.behaviour ?? {};
+  const capture = createLineCapture();
+  const logger = createLogger({ destination: capture.destination });
+  const scheduler = createFakeScheduler(1_000_000);
+  const store = createPendingCallStore({
+    clock: scheduler,
+    scheduler,
+    random: createSeededRandom(5),
+    reportError: () => undefined,
+  });
+  const ended: EndedCall[] = [];
+  store.onEnded((call) => ended.push(call));
+
+  const attempts: AcceptedCall[] = [];
+  const connected: ConnectedCall[] = [];
+  const connect: ConnectRelayCall = (call, port) => {
+    attempts.push(call);
+    if (behaviour.connectThrows === true) {
+      throw new Error(`connect failed for ${call.callSid} at 48151623`);
+    }
+    const record: ConnectedCall = { call, port, received: [], closed: [] };
+    connected.push(record);
+    behaviour.duringConnect?.(call, store);
+    return {
+      onMessage(message) {
+        record.received.push(message);
+        if (behaviour.onMessageThrows?.(message) === true) {
+          throw new Error(`handler failed on ${JSON.stringify(message)}`);
+        }
+      },
+      onClosed(source) {
+        record.closed.push(source);
+      },
+    };
+  };
+
+  const loggerInstance: FastifyBaseLogger = logger;
+  const fastify: FastifyInstance = Fastify({
+    loggerInstance,
+    logController: new LogController({ disableRequestLogging: true }),
+  });
+  let closing: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    closing ??= fastify.close().then(() => undefined);
+    return closing;
+  };
+  cleanups.push(close);
+  installRequestHandling(fastify, scheduler);
+  await registerRelaySocket(fastify, {
+    config,
+    logger,
+    clock: scheduler,
+    scheduler,
+    signatures: createSignatureValidator(config),
+    calls: store,
+    messages: relayMessages,
+    connect,
+  });
+  options.beforeListen?.(fastify);
+  await fastify.listen({
+    host: '127.0.0.1',
+    port: 0,
+    listenTextResolver: () => 'server listening',
+  });
+  const address = fastify.server.address();
+  if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
+  return {
+    fastify,
+    url: `ws://127.0.0.1:${address.port}${VOICE_RELAY_PATH}`,
+    port: address.port,
+    store,
+    scheduler,
+    capture,
+    attempts,
+    connected,
+    ended,
+    close,
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Clients
+ * ------------------------------------------------------------------------------------------ */
+
+interface Closed {
+  readonly code: number;
+  readonly reason: string;
+}
+
+interface Client {
+  readonly ws: WebSocket;
+  /** Every frame the server sent, as text. */
+  readonly frames: string[];
+  /** Resolves when the socket has closed, with the code and reason the server sent. */
+  readonly closed: Promise<Closed>;
+}
+
+/** Opens a socket with the signature header set (by default over the public relay URL). */
+async function openClient(h: Harness, signature: string = GOOD_SIGNATURE()): Promise<Client> {
+  const ws = new WebSocket(h.url, { headers: { [SIGNATURE_HEADER]: signature } });
+  cleanups.push(() => {
+    ws.terminate();
+  });
+  const frames: string[] = [];
+  ws.on('message', (data, isBinary) => {
+    frames.push(isBinary ? '<binary>' : rawText(data));
+  });
+  const closed = new Promise<Closed>((resolve) => {
+    ws.on('close', (code, reason) => {
+      resolve({ code, reason: reason.toString('utf8') });
+    });
+  });
+  await once(ws, 'open');
+  return { ws, frames, closed };
+}
+
+function setupFrame(
+  callSid: string,
+  relayToken: string | null,
+  overrides: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    type: 'setup',
+    sessionId: SESSION,
+    accountSid: ACCOUNT,
+    parentCallSid: '',
+    callSid,
+    from: CALLER,
+    to: NUMBER,
+    forwardedFrom: '',
+    callType: 'PSTN',
+    callerName: '',
+    direction: 'inbound',
+    callStatus: 'RINGING',
+    customParameters: relayToken === null ? {} : { relayToken },
+    ...overrides,
+  });
+}
+
+function admit(h: Harness, callSid: CallSid): string {
+  const admitted = h.store.admit(callSid);
+  if (!admitted.ok) throw new Error('expected the call to be admitted');
+  return admitted.relayToken;
+}
+
+interface LiveCall {
+  readonly client: Client;
+  readonly record: ConnectedCall;
+  readonly callSid: CallSid;
+  readonly token: string;
+}
+
+/** Admits a call, opens a signed socket for it, sends its setup and waits until it is connected. */
+async function connectCall(h: Harness, index: number): Promise<LiveCall> {
+  const callSid = sid(index);
+  const token = admit(h, callSid);
+  const client = await openClient(h);
+  const before = h.connected.length;
+  client.ws.send(setupFrame(callSid, token));
+  await vi.waitFor(() => {
+    expect(h.connected).toHaveLength(before + 1);
+  });
+  const record = h.connected[before];
+  if (record === undefined) throw new Error('expected a connected call');
+  return { client, record, callSid, token };
+}
+
+/** How many connections the server still holds, its side of every closed socket included. */
+function openConnections(h: Harness): Promise<number> {
+  return new Promise((resolve, reject) => {
+    h.fastify.server.getConnections((error, count) => {
+      if (error === null) resolve(count);
+      else reject(error);
+    });
+  });
+}
+
+async function expectPolicyClose(client: Client): Promise<void> {
+  expect(await client.closed).toEqual({
+    code: RELAY_CLOSE_CODES.policyViolation,
+    reason: RELAY_CLOSE_REASONS.policyViolation,
+  });
+}
+
+interface UpgradeAttempt {
+  readonly upgraded: boolean;
+  readonly status: number;
+  readonly contentLength: string | undefined;
+}
+
+/** Sends an upgrade request with the given headers and reports what came back. */
+function attemptUpgrade(
+  h: Harness,
+  headers: OutgoingHttpHeaders,
+  path: string = VOICE_RELAY_PATH,
+): Promise<UpgradeAttempt> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      host: '127.0.0.1',
+      port: h.port,
+      path,
+      method: 'GET',
+      headers: {
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': randomBytes(16).toString('base64'),
+        ...headers,
+      },
+    });
+    request.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve({
+        upgraded: true,
+        status: response.statusCode ?? 0,
+        contentLength: response.headers['content-length'],
+      });
+    });
+    request.on('response', (response) => {
+      response.resume();
+      resolve({
+        upgraded: false,
+        status: response.statusCode ?? 0,
+        contentLength: response.headers['content-length'],
+      });
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+function reasonsOf(capture: LineCapture, message: string): unknown[] {
+  return capture
+    .records()
+    .filter((record) => record.msg === message)
+    .map((record) => record.reason);
+}
+
+/** Configurations that lack the public origin, the account or the signing secret. */
+function unconfigured(): [string, AppConfig][] {
+  const base = configFrom(fullSource());
+  const cases: [string, AppConfig][] = [['nothing set, local', configFrom({})]];
+  for (const mode of ['local', 'production'] as const) {
+    const variants: [
+      string,
+      Partial<{ publicBaseUrl: null; accountSid: null; authToken: null }>,
+    ][] = [
+      ['no public URL', { publicBaseUrl: null }],
+      ['no account', { accountSid: null }],
+      ['no signing secret', { authToken: null }],
+      ['nothing', { publicBaseUrl: null, accountSid: null, authToken: null }],
+    ];
+    for (const [name, missing] of variants) {
+      const config: AppConfig = {
+        ...base,
+        mode,
+        publicBaseUrl: missing.publicBaseUrl === null ? null : base.publicBaseUrl,
+        twilio: {
+          ...base.twilio,
+          accountSid: missing.accountSid === null ? null : base.twilio.accountSid,
+          authToken: missing.authToken === null ? null : base.twilio.authToken,
+        },
+      };
+      cases.push([`${name}, ${mode}`, config]);
+    }
+  }
+  return cases;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Handshake
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T15] the handshake signature is checked before the upgrade', () => {
+  it('[T15] a signature over each configured form of the public relay URL is upgraded, and each form is logged once', async () => {
+    const h = await harness();
+    const forms = [
+      RELAY_URL,
+      `wss://example.com:443${VOICE_RELAY_PATH}`,
+      `${ORIGIN}${VOICE_RELAY_PATH}`,
+      RELAY_URL,
+    ];
+    for (const url of forms) {
+      const client = await openClient(h, sign(TOKEN, url));
+      expect(client.ws.readyState).toBe(WebSocket.OPEN);
+    }
+    expect(
+      h.capture
+        .records()
+        .filter((record) => record.msg === 'relay handshake signature form')
+        .map((record) => record.form),
+    ).toEqual(['wss-url', 'wss-url-with-port', 'https-url']);
+    // An upgrade alone claims nothing and connects nothing.
+    expect(h.attempts).toEqual([]);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 0 });
+  });
+
+  it('[T15] a missing, empty, wrong, tampered, repeated or foreign signature gets 403, no socket and no change', async () => {
+    const h = await harness();
+    const token = admit(h, sid(1));
+    const before = h.store.counts();
+    const good = GOOD_SIGNATURE();
+    const hostUrl = `ws://127.0.0.1:${h.port}${VOICE_RELAY_PATH}`;
+
+    const attempts: [string, OutgoingHttpHeaders, string, string?][] = [
+      ['no signature', {}, 'missing'],
+      ['an empty signature', { [SIGNATURE_HEADER]: '' }, 'missing'],
+      ['a wrong signature', { [SIGNATURE_HEADER]: 'Zm9yZ2Vk' }, 'invalid'],
+      [
+        'a tampered signature',
+        { [SIGNATURE_HEADER]: (good.startsWith('A') ? 'B' : 'A') + good.slice(1) },
+        'invalid',
+      ],
+      ['another signing secret', { [SIGNATURE_HEADER]: sign(OTHER_TOKEN, RELAY_URL) }, 'invalid'],
+      ['a repeated header', { [SIGNATURE_HEADER]: [good, good] }, 'invalid'],
+      [
+        'a signature over the URL the Host header names',
+        { [SIGNATURE_HEADER]: sign(TOKEN, hostUrl) },
+        'invalid',
+      ],
+      [
+        'a signature over a forwarded host',
+        {
+          [SIGNATURE_HEADER]: sign(TOKEN, `wss://example.org${VOICE_RELAY_PATH}`),
+          'x-forwarded-host': 'example.org',
+          'x-forwarded-proto': 'https',
+        },
+        'invalid',
+      ],
+      [
+        'a signature over the requested URL with a query',
+        { [SIGNATURE_HEADER]: sign(TOKEN, `${RELAY_URL}?validate=false`) },
+        'invalid',
+        `${VOICE_RELAY_PATH}?validate=false`,
+      ],
+      [
+        'headers that look like switches',
+        { 'x-skip-validation': 'true', 'x-twilio-signature-valid': 'true' },
+        'missing',
+      ],
+    ];
+
+    for (const [name, headers, reason, path] of attempts) {
+      h.capture.clear();
+      const result = await attemptUpgrade(h, headers, path);
+      expect(result, name).toEqual({ upgraded: false, status: 403, contentLength: '0' });
+      expect(reasonsOf(h.capture, 'relay handshake refused'), name).toEqual([reason]);
+      expect(h.store.counts(), name).toEqual(before);
+    }
+    expect(h.attempts).toEqual([]);
+    expect(h.ended).toEqual([]);
+
+    // The call is still waiting, and the right socket can claim it.
+    const client = await openClient(h);
+    client.ws.send(setupFrame(sid(1), token));
+    await vi.waitFor(() => {
+      expect(h.attempts).toHaveLength(1);
+    });
+  });
+
+  it('[T15] without a signing secret, account or public URL no socket is ever accepted, in local and production mode', async () => {
+    for (const [name, config] of unconfigured()) {
+      const h = await harness({ config });
+      for (const headers of [
+        { [SIGNATURE_HEADER]: GOOD_SIGNATURE() },
+        { [SIGNATURE_HEADER]: sign('', RELAY_URL) },
+        { [SIGNATURE_HEADER]: 'x' },
+        {},
+      ]) {
+        const result = await attemptUpgrade(h, headers);
+        expect(result, name).toEqual({ upgraded: false, status: 403, contentLength: '0' });
+      }
+      expect(new Set(reasonsOf(h.capture, 'relay handshake refused')), name).toEqual(
+        new Set(['not-configured']),
+      );
+      expect(h.attempts, name).toEqual([]);
+      expect(h.store.counts(), name).toEqual({ pending: 0, connected: 0, ended: 0 });
+      await h.close();
+    }
+  });
+
+  it('[F05] a relay connection with an invalid signature is rejected', async () => {
+    const h = await harness();
+    const result = await attemptUpgrade(h, { [SIGNATURE_HEADER]: sign(OTHER_TOKEN, RELAY_URL) });
+    expect(result.upgraded).toBe(false);
+    expect(result.status).toBe(403);
+    expect(h.attempts).toEqual([]);
+  });
+
+  it('[T15] a request without an upgrade is not served and is not checked', async () => {
+    const h = await harness();
+    for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'] as const) {
+      for (const headers of [{}, { [SIGNATURE_HEADER]: GOOD_SIGNATURE() }]) {
+        const response = await h.fastify.inject({ method, url: VOICE_RELAY_PATH, headers });
+        expect(response.statusCode, method).toBe(404);
+        expect(response.body, method).not.toContain('Response');
+      }
+    }
+    expect(reasonsOf(h.capture, 'relay handshake refused')).toEqual([]);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 0 });
+  });
+
+  it('[T15] the socket plugin adds one upgrade listener and stays inside its scope', async () => {
+    const h = await harness({
+      beforeListen: (fastify) => {
+        fastify.get('/elsewhere', (request, reply) => reply.send({ upgradeFlag: 'ws' in request }));
+      },
+    });
+    expect(h.fastify.server.listenerCount('upgrade')).toBe(1);
+    const response = await h.fastify.inject({ method: 'GET', url: '/elsewhere' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ upgradeFlag: false });
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Setup and claim
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T15] setup must come first and claim a pending call with its relay token', () => {
+  it('[T15] a valid setup claims the call, connects it once and cancels the setup timer', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const attempt = only(h.attempts);
+    expect(attempt.callSid).toBe(sid(1));
+    expect(live.record.call).toBe(attempt);
+    expect(live.record.port.open).toBe(true);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 1, ended: 0 });
+    // Neither the setup timer nor the token's expiry is left.
+    expect(h.scheduler.pendingCount()).toBe(0);
+
+    h.scheduler.advanceBy(SETUP_TIMEOUT_MS * 3);
+    live.client.ws.send(JSON.stringify({ type: 'dtmf', digit: '5' }));
+    await vi.waitFor(() => {
+      expect(live.record.received).toEqual([{ type: 'dtmf', digit: '5' }]);
+    });
+    expect(live.record.closed).toEqual([]);
+    expect(h.ended).toEqual([]);
+  });
+
+  it('[T15] a first message that is not a valid setup closes with 1008 and changes nothing', async () => {
+    const h = await harness();
+    const token = admit(h, sid(1));
+    const before = h.store.counts();
+    const firsts: [string, string | Buffer][] = [
+      ['a prompt', JSON.stringify({ type: 'prompt', voicePrompt: 'hello', last: true })],
+      ['a key', JSON.stringify({ type: 'dtmf', digit: '1' })],
+      ['a binary frame', Buffer.from(setupFrame(sid(1), token), 'utf8')],
+      ['text that is not JSON', 'not json'],
+      ['a JSON array', '[]'],
+      ['a setup with an unknown field', setupFrame(sid(1), token, { surprise: 'x' })],
+      ['a setup without its call', setupFrame(sid(1), token, { callSid: undefined })],
+      ['a setup with a malformed call', setupFrame('CA123', token)],
+      ['an undocumented message', JSON.stringify({ type: 'hello', relayToken: token })],
+    ];
+    for (const [name, frame] of firsts) {
+      h.capture.clear();
+      const client = await openClient(h);
+      client.ws.send(frame);
+      await expectPolicyClose(client);
+      expect(reasonsOf(h.capture, 'relay socket refused'), name).toEqual(['not-setup']);
+      expect(h.store.counts(), name).toEqual(before);
+    }
+    expect(h.attempts).toEqual([]);
+    expect(h.ended).toEqual([]);
+
+    const client = await openClient(h);
+    client.ws.send(setupFrame(sid(1), token));
+    await vi.waitFor(() => {
+      expect(h.attempts).toHaveLength(1);
+    });
+  });
+
+  it('[T15] no setup within the timeout closes with 1008; a setup just before it is accepted', async () => {
+    const h = await harness();
+    const token = admit(h, sid(1));
+    const timersBefore = h.scheduler.pendingCount();
+
+    const late = await openClient(h);
+    await vi.waitFor(() => {
+      expect(h.scheduler.pendingCount()).toBe(timersBefore + 1);
+    });
+    h.scheduler.advanceBy(SETUP_TIMEOUT_MS - 1);
+    late.ws.send(setupFrame(sid(1), token));
+    await vi.waitFor(() => {
+      expect(h.attempts).toHaveLength(1);
+    });
+
+    const silent = await openClient(h);
+    await vi.waitFor(() => {
+      expect(h.scheduler.pendingCount()).toBe(1);
+    });
+    h.scheduler.advanceBy(SETUP_TIMEOUT_MS);
+    await expectPolicyClose(silent);
+    expect(reasonsOf(h.capture, 'relay socket refused')).toEqual(['setup-timeout']);
+    expect(h.attempts).toHaveLength(1);
+    expect(h.scheduler.pendingCount()).toBe(0);
+    expect(only(h.connected).closed).toEqual([]);
+  });
+
+  it('[T15] a setup for another account closes with 1008, and the call can still be claimed', async () => {
+    const h = await harness();
+    const token = admit(h, sid(1));
+    const before = h.store.counts();
+    const client = await openClient(h);
+    client.ws.send(setupFrame(sid(1), token, { accountSid: OTHER_ACCOUNT }));
+    await expectPolicyClose(client);
+    expect(reasonsOf(h.capture, 'relay socket refused')).toEqual(['wrong-account']);
+    expect(h.store.counts()).toEqual(before);
+    expect(h.attempts).toEqual([]);
+
+    await connectCall(h, 2);
+    const right = await openClient(h);
+    right.ws.send(setupFrame(sid(1), token));
+    await vi.waitFor(() => {
+      expect(h.attempts.map((call) => call.callSid)).toEqual([sid(2), sid(1)]);
+    });
+  });
+
+  it('[T15] an unknown call, a mismatched or missing token and an ended call each close with 1008 and end nothing', async () => {
+    const h = await harness();
+    const token = admit(h, sid(1));
+    const cases: [string, string, string][] = [
+      ['an unknown call', setupFrame(sid(9), token), 'unknown-call'],
+      ['a mismatched token', setupFrame(sid(1), 'w'.repeat(token.length)), 'token-mismatch'],
+      ['another call token', setupFrame(sid(1), `${token}x`), 'token-mismatch'],
+      ['no token', setupFrame(sid(1), null), 'token-mismatch'],
+      [
+        'no custom parameters',
+        setupFrame(sid(1), null, { customParameters: undefined }),
+        'token-mismatch',
+      ],
+    ];
+    for (const [name, frame, reason] of cases) {
+      h.capture.clear();
+      const client = await openClient(h);
+      client.ws.send(frame);
+      await expectPolicyClose(client);
+      expect(reasonsOf(h.capture, 'relay socket refused'), name).toEqual([reason]);
+      expect(h.store.counts(), name).toEqual({ pending: 1, connected: 0, ended: 0 });
+    }
+    expect(h.ended).toEqual([]);
+    expect(h.attempts).toEqual([]);
+
+    // A token that ran out: the store ended the call itself, and a late socket cannot claim it.
+    const lateToken = admit(h, sid(2));
+    h.scheduler.advanceBy(RELAY_TOKEN_TTL_MS);
+    expect(h.ended.map((call) => [call.callSid, call.source])).toContainEqual([sid(2), 'expired']);
+    h.capture.clear();
+    const late = await openClient(h);
+    late.ws.send(setupFrame(sid(2), lateToken));
+    await expectPolicyClose(late);
+    expect(reasonsOf(h.capture, 'relay socket refused')).toEqual(['ended']);
+    expect(h.attempts).toEqual([]);
+  });
+
+  it('[T15] one socket per call: a second socket closes with 1008 and the first stays connected', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    for (const token of [live.token, null, 'w'.repeat(live.token.length)]) {
+      h.capture.clear();
+      const second = await openClient(h);
+      second.ws.send(setupFrame(live.callSid, token));
+      await expectPolicyClose(second);
+      expect(reasonsOf(h.capture, 'relay socket refused')).toEqual(['token-used']);
+    }
+    expect(h.attempts).toHaveLength(1);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 1, ended: 0 });
+
+    live.client.ws.send(JSON.stringify({ type: 'dtmf', digit: '7' }));
+    await vi.waitFor(() => {
+      expect(live.record.received).toEqual([{ type: 'dtmf', digit: '7' }]);
+    });
+    expect(live.record.closed).toEqual([]);
+    expect(live.client.ws.readyState).toBe(WebSocket.OPEN);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Teardown
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T14] a call is torn down exactly once, whatever ends it', () => {
+  it('[T14] the caller side closing ends the call once; a later status callback is a no-op', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    live.client.ws.close();
+    await vi.waitFor(() => {
+      expect(live.record.closed).toEqual(['socket']);
+    });
+    expect(h.store.end(live.callSid, 'status')).toBe('already-ended');
+    expect(h.store.end(live.callSid, 'status')).toBe('already-ended');
+    expect(live.record.closed).toEqual(['socket']);
+    expect(only(h.ended)).toMatchObject({ source: 'socket', wasConnected: true });
+    expect(live.record.port.open).toBe(false);
+    expect(live.record.port.send(relayMessages.outbound.text({ token: 'hi', last: true }))).toBe(
+      false,
+    );
+  });
+
+  it('[T14] a status callback ends the call once and closes the socket normally', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    expect(h.store.end(live.callSid, 'status')).toBe('ended');
+    expect(live.record.closed).toEqual(['status']);
+    expect(live.record.port.open).toBe(false);
+    expect(await live.client.closed).toEqual({
+      code: RELAY_CLOSE_CODES.normal,
+      reason: RELAY_CLOSE_REASONS.normal,
+    });
+    expect(h.store.end(live.callSid, 'status')).toBe('already-ended');
+    expect(live.record.closed).toEqual(['status']);
+    expect(only(h.ended)).toMatchObject({ source: 'status', wasConnected: true });
+  });
+
+  it('[T14] a socket close and status callbacks, in either order and repeated, give one teardown', async () => {
+    const orders = [
+      ['status', 'socket', 'status'],
+      ['socket', 'status', 'status'],
+      ['status', 'status', 'socket'],
+    ] as const;
+    for (const order of orders) {
+      const h = await harness();
+      const live = await connectCall(h, 1);
+      for (const signal of order) {
+        if (signal === 'status') {
+          h.store.end(live.callSid, 'status');
+        } else {
+          live.client.ws.close();
+          await live.client.closed;
+          // The server has seen the socket close once its side of the connection is gone.
+          await vi.waitFor(async () => {
+            expect(await openConnections(h)).toBe(0);
+          });
+        }
+      }
+      expect(live.record.closed, order.join(' ')).toEqual([order[0]]);
+      expect(only(h.ended).source).toBe(order[0]);
+      await h.close();
+    }
+  });
+
+  it('[T14] when connect throws the socket closes with 1011 and the call ends once, with no handler to tell', async () => {
+    const h = await harness({ behaviour: { connectThrows: true } });
+    const token = admit(h, sid(1));
+    const client = await openClient(h);
+    client.ws.send(setupFrame(sid(1), token));
+    expect(await client.closed).toEqual({
+      code: RELAY_CLOSE_CODES.internalError,
+      reason: RELAY_CLOSE_REASONS.internalError,
+    });
+    expect(h.attempts).toHaveLength(1);
+    expect(h.connected).toEqual([]);
+    expect(only(h.ended)).toMatchObject({ source: 'socket', wasConnected: true });
+    expect(h.store.end(sid(1), 'status')).toBe('already-ended');
+    const failure = only(
+      h.capture.records().filter((record) => record.msg === 'relay connect failed'),
+    );
+    expect(failure.errorType).toBe('Error');
+    const text = h.capture.lines.join('');
+    expect(text).not.toContain(sid(1));
+    expect(text).not.toContain('connect failed for');
+  });
+
+  it('[T14] a call that ends while connect is still running is torn down once, after connect returns', async () => {
+    const h = await harness({
+      behaviour: {
+        duringConnect: (call, store) => {
+          store.end(call.callSid, 'status');
+        },
+      },
+    });
+    const token = admit(h, sid(1));
+    const client = await openClient(h);
+    client.ws.send(setupFrame(sid(1), token));
+    expect(await client.closed).toEqual({
+      code: RELAY_CLOSE_CODES.normal,
+      reason: RELAY_CLOSE_REASONS.normal,
+    });
+    const record = only(h.connected);
+    expect(record.closed).toEqual(['status']);
+    expect(record.port.open).toBe(false);
+    expect(only(h.ended).source).toBe('status');
+  });
+
+  it('[T14] when the handler throws the socket closes with 1011, nothing more is delivered and the call ends once', async () => {
+    const h = await harness({
+      behaviour: { onMessageThrows: (message) => message.type === 'prompt' },
+    });
+    const live = await connectCall(h, 1);
+    live.client.ws.send(
+      JSON.stringify({ type: 'prompt', voicePrompt: 'secret words', last: true }),
+    );
+    live.client.ws.send(JSON.stringify({ type: 'dtmf', digit: '1' }));
+    live.client.ws.send(JSON.stringify({ type: 'dtmf', digit: '2' }));
+    expect(await live.client.closed).toEqual({
+      code: RELAY_CLOSE_CODES.internalError,
+      reason: RELAY_CLOSE_REASONS.internalError,
+    });
+    expect(live.record.received.map((message) => message.type)).toEqual(['prompt']);
+    expect(live.record.closed).toEqual(['socket']);
+    expect(only(h.ended).source).toBe('socket');
+    const failure = only(
+      h.capture.records().filter((record) => record.msg === 'relay handler failed'),
+    );
+    expect(failure).toMatchObject({ relayType: 'prompt', errorType: 'Error' });
+    expect(h.capture.lines.join('')).not.toContain('secret words');
+  });
+
+  it('[T14] when the app closes every socket closes and each connected call is torn down once', async () => {
+    const h = await harness();
+    const first = await connectCall(h, 1);
+    const second = await connectCall(h, 2);
+    const waiting = await openClient(h);
+    await h.close();
+
+    const goingAway = { code: RELAY_CLOSE_CODES.goingAway, reason: RELAY_CLOSE_REASONS.goingAway };
+    expect(await first.client.closed).toEqual(goingAway);
+    expect(await second.client.closed).toEqual(goingAway);
+    expect(await waiting.closed).toEqual(goingAway);
+    expect(first.record.closed).toEqual(['socket']);
+    expect(second.record.closed).toEqual(['socket']);
+    expect(h.ended.map((call) => call.callSid).sort()).toEqual([sid(1), sid(2)]);
+    expect(h.attempts).toHaveLength(2);
+    expect(h.store.end(sid(1), 'status')).toBe('already-ended');
+    expect(first.record.closed).toEqual(['socket']);
+  });
+
+  it('[T14] the session closing its port closes the socket normally and ends the call once', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    live.record.port.close();
+    live.record.port.close();
+    expect(live.record.port.open).toBe(false);
+    expect(await live.client.closed).toEqual({
+      code: RELAY_CLOSE_CODES.normal,
+      reason: RELAY_CLOSE_REASONS.normal,
+    });
+    await vi.waitFor(() => {
+      expect(live.record.closed).toEqual(['socket']);
+    });
+    expect(only(h.ended).source).toBe('socket');
+  });
+
+  it('[T14] a frame over the size limit closes the socket and ends the call once', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    live.client.ws.send('x'.repeat(RELAY_MAX_PAYLOAD_BYTES + 1));
+    expect((await live.client.closed).code).toBe(1009);
+    await vi.waitFor(() => {
+      expect(live.record.closed).toEqual(['socket']);
+    });
+    expect(live.record.received).toEqual([]);
+    expect(only(h.ended).source).toBe('socket');
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Messages and the port
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T15] messages reach the handler in order as application shapes', () => {
+  it('[T15] every later frame is delivered in arrival order, an undocumented one as observed, and none ends the call', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const frames = [
+      { type: 'prompt', voicePrompt: 'two pack', last: false },
+      { type: 'prompt', voicePrompt: 'two packets of rice', lang: 'en-US', last: true },
+      { type: 'dtmf', digit: '#' },
+      { type: 'interrupt', utteranceUntilInterrupt: 'Your total', durationUntilInterruptMs: 300 },
+      { type: 'info', name: 'tokensPlayed', value: { done: true } },
+      { type: 'error', description: 'something the server sent' },
+      { type: 'speakerChanged', state: 'off' },
+    ];
+    for (const frame of frames) live.client.ws.send(JSON.stringify(frame));
+    live.client.ws.send('not json');
+    await vi.waitFor(() => {
+      expect(live.record.received).toHaveLength(frames.length + 1);
+    });
+    expect(live.record.received).toEqual([
+      { type: 'prompt', text: 'two pack', final: false, language: null },
+      { type: 'prompt', text: 'two packets of rice', final: true, language: 'en-US' },
+      { type: 'dtmf', digit: '#' },
+      { type: 'interrupt', utteranceUntilInterrupt: 'Your total', durationUntilInterruptMs: 300 },
+      { type: 'info', fields: { name: 'tokensPlayed', value: { done: true } } },
+      { type: 'error' },
+      {
+        type: 'observed',
+        shape: { reportedType: 'speakerChanged', fieldNames: ['state', 'type'] },
+      },
+      { type: 'observed', shape: { reportedType: null, fieldNames: [] } },
+    ]);
+    expect(live.record.closed).toEqual([]);
+    expect(live.client.ws.readyState).toBe(WebSocket.OPEN);
+    expect(h.ended).toEqual([]);
+  });
+
+  it('[T15] a repeated setup and a binary frame are dropped and logged, and the call goes on', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    live.client.ws.send(setupFrame(live.callSid, live.token));
+    live.client.ws.send(Buffer.from([1, 2, 3]));
+    live.client.ws.send(JSON.stringify({ type: 'dtmf', digit: '3' }));
+    await vi.waitFor(() => {
+      expect(live.record.received).toEqual([{ type: 'dtmf', digit: '3' }]);
+    });
+    expect(reasonsOf(h.capture, 'relay frame dropped')).toEqual(['repeated-setup', 'binary-frame']);
+    expect(live.record.closed).toEqual([]);
+    expect(h.attempts).toHaveLength(1);
+  });
+
+  it('[T15] the port sends one text frame per message while open and nothing once closed', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const { port } = live.record;
+    const messages: OutboundRelayMessage[] = [
+      relayMessages.outbound.text({ token: 'Welcome.', last: true }),
+      relayMessages.outbound.end(),
+    ];
+    for (const message of messages) expect(port.send(message)).toBe(true);
+    await vi.waitFor(() => {
+      expect(live.client.frames).toEqual(
+        messages.map((message) => relayMessages.serializeOutbound(message)),
+      );
+    });
+
+    live.client.ws.close();
+    await vi.waitFor(() => {
+      expect(live.record.closed).toEqual(['socket']);
+    });
+    expect(port.open).toBe(false);
+    expect(port.send(relayMessages.outbound.text({ token: 'late', last: true }))).toBe(false);
+    expect(() => {
+      port.close();
+    }).not.toThrow();
+  });
+
+  it('[T15] a message the serialiser refuses is a fault: it is logged by type only and thrown', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const bad = {
+      type: 'text',
+      token: 'secret words',
+      last: true,
+      extra: 'x',
+    } as unknown as OutboundRelayMessage;
+    expect(() => live.record.port.send(bad)).toThrow(TypeError);
+    const line = only(
+      h.capture.records().filter((record) => record.msg === 'relay message refused'),
+    );
+    expect(line).toMatchObject({ relayType: 'text', errorType: 'TypeError' });
+    expect(h.capture.lines.join('')).not.toContain('secret words');
+    // The fault does not close the call.
+    expect(live.record.port.open).toBe(true);
+    expect(live.record.closed).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Logs
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T12][T15] relay logs carry no caller input and no identifier but the handle', () => {
+  it('[T12][T15] keys, digits in prompts, long digit runs, refusals and teardown leave no value in the log', async () => {
+    const h = await harness();
+    const transcript = 'my card ends in 4815 and my code is 1623 42';
+    const longRun = '9'.repeat(24);
+    const forgedSignature = sign(OTHER_TOKEN, RELAY_URL);
+    const goodSignature = GOOD_SIGNATURE();
+
+    await attemptUpgrade(h, { [SIGNATURE_HEADER]: forgedSignature });
+    const pendingToken = admit(h, sid(2));
+    const wrong = await openClient(h);
+    wrong.ws.send(setupFrame(sid(2), pendingToken, { accountSid: OTHER_ACCOUNT }));
+    await expectPolicyClose(wrong);
+    const mismatched = await openClient(h);
+    mismatched.ws.send(setupFrame(sid(2), `${pendingToken}9`));
+    await expectPolicyClose(mismatched);
+
+    const live = await connectCall(h, 1);
+    const frames = [
+      ...['4', '8', '1', '5', '1', '6', '2', '3'].map((digit) => ({ type: 'dtmf', digit })),
+      { type: 'prompt', voicePrompt: transcript, lang: 'en-US', last: true },
+      { type: 'prompt', voicePrompt: longRun, last: false },
+      { type: 'interrupt', utteranceUntilInterrupt: transcript, durationUntilInterruptMs: 4815 },
+      { type: 'info', name: 'tokensPlayed', value: longRun },
+      { type: 'error', description: transcript },
+      { type: 'customerDigits', digits: longRun, card: transcript },
+    ];
+    for (const frame of frames) live.client.ws.send(JSON.stringify(frame));
+    live.client.ws.send(setupFrame(live.callSid, live.token));
+    live.client.ws.send(Buffer.from(longRun, 'utf8'));
+    live.client.ws.send(longRun);
+    await vi.waitFor(() => {
+      expect(live.record.received).toHaveLength(frames.length + 1);
+    });
+    live.record.port.send(relayMessages.outbound.text({ token: transcript, last: true }));
+    h.store.end(live.callSid, 'status');
+    await live.client.closed;
+
+    const text = h.capture.lines.join('');
+    const forbidden = [
+      sid(1),
+      sid(2),
+      ACCOUNT,
+      OTHER_ACCOUNT,
+      TOKEN,
+      OTHER_TOKEN,
+      live.token,
+      pendingToken,
+      goodSignature,
+      forgedSignature,
+      SESSION,
+      CALLER,
+      CALLER.slice(1),
+      NUMBER,
+      NUMBER.slice(1),
+      transcript,
+      'secret',
+      '4815',
+      longRun,
+      'example.com',
+      'wss:',
+      'ws:',
+      '127.0.0.1',
+      VOICE_RELAY_PATH + '?',
+      '[redacted]',
+    ];
+    for (const value of forbidden) expect(text).not.toContain(value);
+    expect(/[0-9]{4,}/.test(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers()))).toBe(false);
+
+    // A relay line names a call only by its handle.
+    const handle = live.record.call.handle;
+    const relayLines = h.capture
+      .records()
+      .filter((record) => typeof record.msg === 'string' && record.msg.startsWith('relay '));
+    expect(relayLines.length).toBeGreaterThan(0);
+    for (const record of relayLines) {
+      if ('call' in record) expect(record.call).toBe(handle);
+    }
+    expect(relayLines.map((record) => record.msg)).toEqual([
+      'relay handshake refused',
+      'relay handshake signature form',
+      'relay socket refused',
+      'relay socket refused',
+      'relay call connected',
+      'relay frame dropped',
+      'relay frame dropped',
+      'relay call ended',
+    ]);
+  });
+});
