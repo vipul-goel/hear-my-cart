@@ -1,19 +1,21 @@
 # Twilio setup and first live call
 
-This guide shows how to run the server as a container on a public host and point a Twilio phone number at it. It describes the server as built today. Nothing here deploys anything for you.
+This guide shows how to run the server as a container on a public host and point a Twilio phone number at it. It describes the server as built today. No live call has been made with it yet, so nothing here has been seen working on a real call. Nothing here deploys anything for you.
 
 ## What the server does on a call today
 
 The server answers an incoming call with TwiML that connects the call to a ConversationRelay socket at `wss://<your public origin>/voice/relay`. Two call flows exist. The `VOICE_FLOW` setting picks one.
 
 - `VOICE_FLOW` unset, or `full`: the caller hears one line saying that the full conversation is not available yet. The call then ends. This is the default.
-- `VOICE_FLOW=probe`: a short test call for the first live-call checks. The caller hears a greeting and may ask one question. The question goes to the language model, and the caller hears what kind of request it was understood as, or which class of failure happened. A key pressed at this stage skips the question. Then the caller hears the total of the sample bill, computed from the demo basket. Then a keypad test starts: a message asks for the 1 key, and the test stays open for 45 seconds. Last, the caller hears a result line and a goodbye, and the call ends. Nothing is sent anywhere by the keypad test.
+- `VOICE_FLOW=probe`: a short test call for the first live-call checks. The caller hears a greeting and may ask one question. The question goes to the language model, and the caller hears what kind of request it was understood as, or which class of failure happened. A key other than `*` pressed at this stage skips the question; `*` pauses speech interpretation, as described below. Then the caller hears the total of the sample bill, computed from the demo basket. Then a keypad test starts: a message asks for the 1 key, and the test stays open for 45 seconds. Last, the caller hears a result line and a goodbye, and the call ends. Nothing is sent anywhere by the keypad test.
 
 With `PLAYBACK_TRACKER` unset (the value `fail-closed`) the keypad test cannot succeed. The server never learns that a message finished playing, so the gate never arms. Keys behave like this:
 
 - A key other than `*`, pressed during the test message or after it, as long as that reading was not interrupted, gets the line "I could not confirm that the message finished playing, so nothing was sent. I will read it again." and the test message is read again. This holds for 1, 2, 7, `#` and every other digit.
-- `*` does nothing in the test call. No line is spoken.
-- If the caller speaks during the test message, the server counts that reading as interrupted and reads the message again after about 1.5 seconds of quiet. A key other than `*` pressed inside that gap gets "The message was interrupted, so the key did not count. Nothing was sent." This depends on the platform reporting the caller's speech while the assistant is speaking, which is one of the things the first call checks.
+- `*` pauses speech interpretation, and a second `*` resumes it. This works during the question and during the keypad test. On pause the caller hears "Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Press star to resume." On resume the caller hears "Speech is on again."
+- While paused, the server drops every recognised sentence (`prompt` message), so nothing the caller says is acted on. Keys still work. The server also sends the platform a `config` message that lets only keys interrupt its speech (`interruptible` set to `dtmf`), and sets it back to `any` on resume. The vendor's mid-call configuration page says this applies to speech that starts after the change. An `interrupt` message from the platform still counts as speech over the test message, paused or not.
+- `*` pressed to pause during the keypad test ends the open test. The caller hears no "cancelled" line and the call does not end. A new keypad test starts at once, after the pause line: the test message is read again, and the test stays open for a fresh 45 seconds. Resuming leaves an open keypad test as it is.
+- If the caller speaks during the test message, the server counts that reading as interrupted. It reads the message again once the platform has reported the caller's finished sentence (a final `prompt` message) and the quiet window has passed. The quiet window is `ALERT_QUIET_MS`, 1.5 seconds by default. If the platform never reports the end of the sentence, the message is read again 5 seconds after the last sign that the caller is speaking, such as an `interrupt` message, or after the quiet window if that is set longer. A key other than `*` pressed inside that gap gets "The message was interrupted, so the key did not count. Nothing was sent." This depends on the platform reporting the caller's speech while the assistant is speaking, which is one of the things the first call checks.
 - After three interrupted readings, the caller hears a line saying so. That line also offers the hash key for a keypad menu; the test call has no such menu, so `#` does nothing. Then 2 cancels the test and the call ends, 7 reads the message again, `#` does nothing, and any other digit, 1 included, gets the "interrupted" line.
 - With no accepted key, the test ends after 45 seconds with "The keypad test timed out. Nothing was sent." and the goodbye.
 
@@ -90,12 +92,22 @@ The answer must be `{"ok":true}`. The image has no health check of its own, beca
 
 ## Webhook URLs
 
-In the console, open the voice configuration of the number and enter these. Menu labels may differ from the ones in this guide.
+The server registers two webhooks. Both accept POST only.
 
 | Webhook | Method | URL |
 |---|---|---|
 | A call comes in | POST | `<your public origin>/voice/incoming` |
 | Call status changes | POST | `<your public origin>/voice/status` |
+
+These steps follow the vendor's tutorial on answering incoming calls, for the current console. Console labels may differ from the ones used here.
+
+1. Open Numbers & senders and select the number.
+2. Open the number's Configuration details tab.
+3. Under Voice and emergency address, choose Edit configuration details, then select the region to configure.
+4. In the voice configuration dialog, choose the option that covers webhooks, TwiML Bins, Functions and Studio Flows.
+5. For the primary method, choose to use webhooks, and enter `<your public origin>/voice/incoming` as the URL. Make sure the method is POST. The tutorial does not show where the method is set.
+6. Enter `<your public origin>/voice/status` as the status callback URL, with the method POST. The tutorial does not cover this field, so its label in the console may differ.
+7. Save.
 
 The relay socket is not entered in the console. The TwiML the server returns names it as `wss://<your public origin>/voice/relay`. The same status path is also the action URL in that TwiML. It always answers with a hang-up.
 
@@ -124,11 +136,16 @@ Every webhook and the socket handshake must carry a valid `X-Twilio-Signature` h
 
 4. Test call: with `VOICE_FLOW=probe`, call the number. Walk through the checks in [the first live-call record](evidence/first-live-call.md), which also lists what the test call can and cannot show.
 
-The logs carry no key digit, transcript, phone number or call identifier. Log messages worth knowing:
+The logs carry no key digit, transcript, phone number or call identifier. Lines about a call carry a `call` field: a short handle of lower-case letters that the server makes up, not the platform's call identifier. Every line has the logger's `time` field. Log messages worth knowing:
 
 - `incoming call admitted`, `incoming call not connected`, `voice webhook refused`, `call status received`
 - `relay handshake refused`, `relay handshake signature form`, `relay socket refused`, `relay call connected`, `relay connect failed`, `relay call ended`
-- from the test call, events `probeStage`, `probeQuestion`, `probeModelOutcome`, `probeAnswerDropped`, `probeKey` (stage only), `probeGateKey`, and at the end of the call one `probeEventShape` line per distinct shape of an `info` message or of a message the server's schema does not know. For an `info` message the line holds only its top-level field names, because the event's name is a value and is not logged. A well-formed `setup`, `prompt`, `dtmf`, `interrupt` or `error` message leaves no such line
+- `relay message received`: one line for every message from the relay after `setup`, in arrival order, written before the server acts on the message. Fields: `event` `relayMessage`; `relayType`, the type as the server read it (`prompt`, `dtmf`, `interrupt`, `info`, `error`, or `observed` for a message whose type or fields the server does not list); `fieldNames`, the message's own top-level field names as sent, sorted. For an `info` message the line also has `valueFieldNames`, the field names one level inside its `value`. For an `observed` message it also has `reportedType`, the type the message gave. The line never holds a value: not the words heard, not the key, not the `name` of an `info` event. So the log shows which messages arrived, in which order and when, but two `info` events can be told apart only by their field names, not by their names.
+- `speech was sent`: one line for every utterance the socket accepted. Fields: `event` `speechSent`, `sentId`, `priority`, and `gate`, which is true for the keypad-test message and for the lines the confirmation gate speaks itself. Never the text.
+- `speech interpretation changed`: event `speechInterpretation`, with `state` `paused` or `resumed`, each time `*` pauses or resumes.
+- from the test call, events `probeStage`, `probeQuestion`, `probeModelOutcome`, `probeAnswerDropped`, `probeKey` (stage only), `probeGateKey`, `probePause` (`state` `paused` or `resumed`), and at the end of the call one `probeEventShape` line per distinct shape of an `info` message or of a message the server's schema does not know. These shape lines hold top-level field names only, once per shape, with no order or count.
+
+Field names in these lines are letters only. A name that is not letters only, or is longer than 40 letters, is left out. A name of 32 to 40 letters is shown as `[redacted]`.
 
 ## Troubleshooting
 
@@ -136,11 +153,11 @@ The logs carry no key digit, transcript, phone number or call identifier. Log me
 |---|---|
 | `voice webhook refused` or 403 on the webhooks | The URL in the console must equal `PUBLIC_BASE_URL` plus the path, character for character. Check the scheme, host, port, trailing slash and letter case. Check that `TWILIO_AUTH_TOKEN` and `TWILIO_ACCOUNT_SID` belong to the account that owns the number. |
 | `relay handshake refused` | The same URL and secret checks apply. Check that `PUBLIC_BASE_URL` is the origin the platform reaches for the socket. |
-| `relay socket refused` | The reason field says why: `not-setup`, `setup-timeout`, `wrong-account`, or a refusal by the call store such as a token mismatch. A first `setup` message with a top-level field the server does not know is also refused. Report the reason and the fields seen. |
+| `relay socket refused` | The `reason` field says why: `not-setup`, `setup-timeout`, `wrong-account`, or a refusal by the call store such as a token mismatch. The socket is closed with code 1008. For `not-setup`, the same line says what the first message was: `frameKind` is `text` or `binary`. For a text frame it also has the fields of `relay message received`: `relayType`, `fieldNames`, and `reportedType` when `relayType` is `observed`. A `setup` the server could not read shows as `relayType` `observed` with `reportedType` `setup`. When the message's own type is `setup`, the line also has three lists: `unlistedFields` (fields the server does not list), `mistypedFields` (listed fields whose value has the wrong type) and `missingFields` (required fields that are absent). No value is logged. A first `setup` message with a top-level field the server does not list is refused this way. Report the reason and those field lists from this one line. Two limits: a field name of 32 to 40 letters shows as `[redacted]`, and a name that is not letters only, or is longer than 40 letters, is left out, so a `setup` refused only for such a field gives three empty lists. |
 | `relay connect failed` | The call was accepted but could not be started. Look at the lines just before it, and at the configuration. |
-| No keypad events | The TwiML sets keypad detection and input reporting while the assistant is speaking. A key that reached the server shows as `probeKey` or `probeGateKey`. If neither appears, no key message arrived in a form the server knows. Check the platform's call diagnostics. A message of an unknown shape would show as a `probeEventShape` line at the end of the call. |
+| No keypad events | The TwiML sets keypad detection and input reporting while the assistant is speaking. A key message that reached the server shows as `relay message received` with `relayType` `dtmf`, followed by `probeKey` or `probeGateKey`. If no `dtmf` line appears, no key message arrived in a form the server knows. A key message of another shape shows as `relayType` `observed`, with its `reportedType` and `fieldNames`, and as a `probeEventShape` line at the end of the call. Check the platform's call diagnostics. |
 | The call fails to dial in | Check that the account is upgraded, that the number can receive voice calls, and that carrier access from the caller's country is allowed. |
-| The call connects and drops at once | Look for `relay socket refused`, `relay handshake refused` or `relay connect failed`. The first live call may also show that the platform rejects the TwiML, for example because no voice is configured; the TwiML carries no `voice` attribute and the speech provider's default is used. |
+| The call connects and drops at once | Look for `relay socket refused`, `relay handshake refused` or `relay connect failed`. Then check the platform's call diagnostics for an error about the TwiML. This build sets no voice: the TwiML names the text-to-speech provider and has no `voice` attribute. The vendor's TwiML reference says that a default voice of the named provider is used when none is given. This has not been seen on a live call yet. |
 | The caller hears that the full conversation is not available yet | `VOICE_FLOW` is unset or `full`. Set it to `probe` for the test call. |
 | The caller hears "The language service is not available right now", "took too long", "gave an answer I could not use" or "declined to answer" | The language-model call failed in one of four ways: unavailable, timeout, invalid or refused. Check `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, the model account's budget, and the host's network access. Do not add custom headers to the model client through the host's environment. The log line `probeModelOutcome` has an `outcome` field. |
 | The server does not start | Read the `KEY: message` lines on standard error. Each names one key and what is wrong with it. |
@@ -153,3 +170,5 @@ Vendor pages this guide relies on:
 - https://www.twilio.com/docs/usage/webhooks/webhooks-security
 - https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
 - https://www.twilio.com/docs/voice/twiml/connect/conversationrelay
+- https://www.twilio.com/docs/voice/conversationrelay/dynamic-configuration
+- https://www.twilio.com/docs/voice/tutorials/how-to-respond-to-incoming-phone-calls

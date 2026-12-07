@@ -4,7 +4,7 @@ Hear My Cart is a phone voice agent that lets blind and low-vision shoppers hear
 
 ## Status: under construction
 
-This project is under construction. It cannot take a phone call yet.
+This project is under construction. The server can answer a phone call, but only with a short test call or with a line that says the full conversation is not available yet. No live call has been made yet. The phone parts have been run only in automated tests with simulated calls.
 
 What exists today:
 
@@ -13,17 +13,20 @@ What exists today:
 - The demo basket, in [`fixtures/basket.json`](fixtures/basket.json).
 - Exact paise arithmetic and the scheduler kernel.
 - An accessible page shell.
-- A server skeleton with a health check.
+- A server with a health check.
+- A telephony adapter for Twilio ConversationRelay: signed webhooks for incoming calls and call status, the relay socket, a call session with a speech queue, and a keypad confirmation gate.
+- A language-model adapter that turns one spoken question into a proposed request kind, plus a fake provider for local mode.
+- Two call flows: one that says the full conversation is not available yet, and a short test call for the first live call. [Twilio setup](docs/twilio-setup.md) gives the steps for that call.
+- A `Dockerfile` for the server.
 
 What does not exist yet:
 
-- The phone flow.
+- The full phone conversation: hearing the bill, asking about items, alerts and requests.
 - The register screen.
 - Pairing a caller with a cashier.
-- Requests and their confirmation.
-- The live telephony and language-model connections.
+- Requests to the cashier. The keypad confirmation gate is used only by the keypad test in the test call, which sends nothing.
 
-The documents in [`docs/`](docs/) describe intended behaviour. They are specifications, not a description of what runs today.
+Most documents in [`docs/`](docs/) are specifications of the intended product, and much of what they describe is not built. Two describe the build as it is: [Twilio setup](docs/twilio-setup.md), and [the first live-call record](docs/evidence/first-live-call.md), which stays empty until that call is made.
 
 ## Requirements
 
@@ -72,7 +75,7 @@ npm test
 
 ## Configuration
 
-Local mode needs no secrets and no environment file. [`.env.example`](.env.example) lists every configuration key with its allowed values and local default. Keys that hold secrets are left empty there. Never put real values in that file, and never commit a real `.env` file. Live mode, with real telephony and a live language model, is not built yet.
+Local mode needs no secrets and no environment file. [`.env.example`](.env.example) lists every configuration key with its allowed values and local default. Keys that hold secrets are left empty there. Never put real values in that file, and never commit a real `.env` file. Production mode needs the telephony and language-model keys; [Twilio setup](docs/twilio-setup.md) lists them. No live call has been made in production mode yet.
 
 ## Folders
 
@@ -82,7 +85,7 @@ Local mode needs no secrets and no environment file. [`.env.example`](.env.examp
 - `packages/domain`: money arithmetic and the scheduler kernel.
 - `fixtures`: the demo basket.
 - `tests`: shared test support.
-- `docs`: specifications.
+- `docs`: specifications, the Twilio setup guide and the first live-call record.
 
 ## Specifications
 
@@ -91,6 +94,11 @@ Local mode needs no secrets and no environment file. [`.env.example`](.env.examp
 - [Test plan](docs/TEST_PLAN.md)
 - [Edge cases](docs/EDGE_CASES.md)
 - [Demo plan](docs/DEMO_PLAN.md)
+
+## Setup and records
+
+- [Twilio setup and first live call](docs/twilio-setup.md)
+- [First live call: record](docs/evidence/first-live-call.md)
 
 ## Licence
 

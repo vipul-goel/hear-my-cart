@@ -563,7 +563,8 @@ Until items 1 to 3 are observed and the event-observing tracker passes the conse
 
 Checked on 6 December 2026 unless a date is given.
 
-- Twilio ConversationRelay: TwiML reference <https://www.twilio.com/docs/voice/twiml/connect/conversationrelay>; WebSocket messages <https://www.twilio.com/docs/voice/conversationrelay/websocket-messages>; onboarding <https://www.twilio.com/docs/voice/conversationrelay/onboarding>; best practices <https://www.twilio.com/docs/voice/conversationrelay/best-practices>; voice configuration <https://www.twilio.com/docs/voice/conversationrelay/voice-configuration>
+- Twilio ConversationRelay: TwiML reference <https://www.twilio.com/docs/voice/twiml/connect/conversationrelay>; WebSocket messages <https://www.twilio.com/docs/voice/conversationrelay/websocket-messages>; onboarding <https://www.twilio.com/docs/voice/conversationrelay/onboarding>; best practices <https://www.twilio.com/docs/voice/conversationrelay/best-practices>; voice configuration <https://www.twilio.com/docs/voice/conversationrelay/voice-configuration>; mid-call configuration <https://www.twilio.com/docs/voice/conversationrelay/dynamic-configuration> (checked on 7 December 2026)
+- Twilio tutorial for responding to incoming calls <https://www.twilio.com/docs/voice/tutorials/how-to-respond-to-incoming-phone-calls> (checked on 7 December 2026)
 - Twilio webhook security <https://www.twilio.com/docs/usage/webhooks/webhooks-security>
 - Twilio US voice pricing <https://www.twilio.com/en-us/voice/pricing/us>; India voice guidelines <https://www.twilio.com/en-us/guidelines/in/voice>
 - Node.js release schedule <https://github.com/nodejs/release#release-schedule>
