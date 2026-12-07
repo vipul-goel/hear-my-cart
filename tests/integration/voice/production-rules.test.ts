@@ -7,7 +7,8 @@ import { INTENT_FAILURES } from '@hear-my-cart/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRODUCTION_VALUES, productionSource } from '../../support/environments.js';
-import { closeAllTestApps, createTestApp, type TestApp } from '../../support/harness.js';
+import { closeAllTestApps, type TestApp } from '../../support/harness.js';
+import { isNetworkBlockInstalled } from '../../support/network.js';
 import {
   HandshakeRefusedError,
   type MockRelayCaller,
@@ -18,10 +19,12 @@ import {
   DIGIT_CALL_SID,
   RELAY_URL,
   callerFor,
+  checkWatchedLogs,
   closeCallers,
   expectCleanLog,
   flush,
   linesWith,
+  voiceTestApp,
 } from './voice-call.js';
 
 /*
@@ -40,10 +43,12 @@ const OTHER_SECRET = 'v'.repeat(40);
 afterEach(async () => {
   closeCallers();
   await closeAllTestApps();
+  // The strict keypad check of every app this test created, after the apps have closed.
+  checkWatchedLogs();
 });
 
 async function productionProbe(): Promise<TestApp> {
-  const testApp = await createTestApp({ env: { ...productionSource(), VOICE_FLOW: 'probe' } });
+  const testApp = await voiceTestApp({ env: { ...productionSource(), VOICE_FLOW: 'probe' } });
   expect(testApp.config.mode).toBe('production');
   expect(testApp.config.voiceFlow).toBe('probe');
   return testApp;
@@ -239,6 +244,8 @@ describe('[T15] the probe in production serves a correctly signed call', () => {
     });
     await flush(call, testApp.scheduler);
     const [, notUnderstood, total, readback] = call.utterances();
+    // The failure is the network block's: no request can have reached the provider.
+    expect(isNetworkBlockInstalled()).toBe(true);
     expect(INTENT_FAILURES.map((failure) => probeNotUnderstood(failure))).toContain(notUnderstood);
     expect(total).toContain('one thousand one hundred forty rupees');
     expect(readback).toBe(probeConsentReadback());

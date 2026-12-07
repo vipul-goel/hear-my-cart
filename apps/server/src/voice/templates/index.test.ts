@@ -23,9 +23,29 @@ const noFreeText: [
   TakesNoFreeText<typeof templates.probeAmountUnavailable>,
   TakesNoFreeText<typeof templates.probeConsentReadback>,
   TakesNoFreeText<typeof templates.probeConsentResult>,
+  TakesNoFreeText<typeof templates.probePaused>,
+  TakesNoFreeText<typeof templates.probeResumed>,
   TakesNoFreeText<typeof templates.probeGoodbye>,
   TakesNoFreeText<typeof templates.fullFlowUnavailable>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+];
 
 // The check itself reports a template that takes a string.
 const detectsString: TakesNoFreeText<(text: string) => string> = false;
@@ -43,6 +63,8 @@ describe('template barrel', () => {
         'probeGoodbye',
         'probeGreeting',
         'probeNotUnderstood',
+        'probePaused',
+        'probeResumed',
         'probeSampleTotal',
         'probeUnderstood',
         'sessionPrompts',
@@ -60,6 +82,8 @@ describe('template barrel', () => {
   it('[T03] the parameterless templates return the same text each time', () => {
     expect(templates.welcome()).toBe(templates.welcome());
     expect(templates.probeGoodbye()).toBe(templates.probeGoodbye());
+    expect(templates.probePaused()).toBe(templates.probePaused());
+    expect(templates.probeResumed()).toBe(templates.probeResumed());
     expect(templates.sessionPrompts.feedLoss()).toBe(templates.sessionPrompts.feedLoss());
   });
 });

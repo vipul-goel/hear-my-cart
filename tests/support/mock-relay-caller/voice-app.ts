@@ -2,6 +2,7 @@ import type { EnvSource } from '@hear-my-cart/contracts';
 import { createSeededRandom } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { createFakeIntentProvider, type FakeIntentProvider } from '@hear-my-cart/server/ai';
+import { requestIdFor } from '@hear-my-cart/server/app';
 import { formatConfigIssues, loadConfig, type AppConfig } from '@hear-my-cart/server/config';
 import { installRequestHandling } from '@hear-my-cart/server/http';
 import { createLineCapture, createLogger, type LineCapture } from '@hear-my-cart/server/logging';
@@ -86,9 +87,15 @@ export async function createScriptedVoiceApp(
   const trackers: ScriptedPlaybackTracker[] = [];
 
   const loggerInstance: FastifyBaseLogger = logger;
+  let requestCount = 0;
   const fastify = Fastify({
     loggerInstance,
     logController: new LogController({ disableRequestLogging: true }),
+    // The real app's request identifiers: letters only, so request lines never carry a digit.
+    genReqId: () => {
+      requestCount += 1;
+      return requestIdFor(requestCount);
+    },
   });
   installRequestHandling(fastify, clock);
 

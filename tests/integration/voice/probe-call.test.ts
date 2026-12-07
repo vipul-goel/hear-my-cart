@@ -7,20 +7,32 @@ import {
   probeUnderstood,
   sessionPrompts,
 } from '@hear-my-cart/server/voice/templates';
+import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { closeAllTestApps, createTestApp } from '../../support/harness.js';
+import { closeAllTestApps } from '../../support/harness.js';
 import {
   DIGIT_CALL_SID,
   LOCAL_VALUES,
   RELAY_URL,
   STATUS_URL,
+  TRACE_INFO_NAMES,
+  TRACE_VALUES,
   callerFor,
+  checkWatchedLogs,
   closeCallers,
+  connectedHandle,
   expectCleanLog,
+  expectNoKeypadCharacter,
+  expectSpeechTrace,
+  expectedTrace,
   flush,
   linesWith,
   localVoiceEnv,
+  sendTraceMessages,
+  traceLines,
+  voiceTestApp,
+  watchedLogs,
 } from './voice-call.js';
 
 /*
@@ -37,11 +49,13 @@ const DRAFT_LIFE_MS = 45_000;
 afterEach(async () => {
   closeCallers();
   await closeAllTestApps();
+  // The strict keypad check of every app this test created, after the apps have closed.
+  checkWatchedLogs();
 });
 
 describe('[F10] the probe call through the real app', () => {
   it('[F10] the TwiML names the secure socket of the public origin, the status action and a relay token', async () => {
-    const testApp = await createTestApp({ env: localVoiceEnv() });
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES);
     const answer = await caller.dial();
     expect(answer.status).toBe(200);
@@ -53,7 +67,7 @@ describe('[F10] the probe call through the real app', () => {
   });
 
   it('[F10] the caller hears the greeting, the understood line and the spoken total', async () => {
-    const testApp = await createTestApp({ env: localVoiceEnv() });
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
     const answer = await caller.dial();
     const call = await caller.connect();
@@ -88,7 +102,7 @@ describe('[F10] the probe call through the real app', () => {
 
 describe('[T06] the probe keypad test through the real app with the fail-closed tracker', () => {
   it('[T06] a 1 gets the uncertain line and the readback again, nothing consents, and the test expires after 45 seconds', async () => {
-    const testApp = await createTestApp({ env: localVoiceEnv() });
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
     const answer = await caller.dial();
     const call = await caller.connect();
@@ -136,7 +150,7 @@ describe('[T06] the probe keypad test through the real app with the fail-closed 
   });
 
   it('[T15] the shapes of event messages are logged as names only when the call ends', async () => {
-    const testApp = await createTestApp({ env: localVoiceEnv() });
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES);
     await caller.dial();
     const call = await caller.connect();
@@ -162,6 +176,98 @@ describe('[T06] the probe keypad test through the real app with the fail-closed 
   });
 });
 
+describe('[T15] the message trace of a probe call through the real app', () => {
+  it('[T15] each relay message leaves one line with its type and field names in arrival order, and each utterance one line, with no value', async () => {
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
+    const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
+    const answer = await caller.dial();
+    const call = await caller.connect();
+    await flush(call, testApp.scheduler);
+    call.say('what is the total for the pineapple marmalade');
+    await flush(call, testApp.scheduler);
+    expect(call.utterances().at(-1)).toBe(READBACK);
+
+    sendTraceMessages(call, '4');
+    await flush(
+      call,
+      testApp.scheduler,
+      Math.max(REPLAY_HOLD_LIMIT_MS, testApp.config.timing.alertQuietMs),
+    );
+    call.hangUp();
+    await call.closed;
+    await vi.waitFor(() => {
+      expect(linesWith(testApp.capture, 'relay call ended')).toBe(1);
+    });
+
+    const handle = connectedHandle(testApp.capture);
+    expect(traceLines(testApp.capture)).toEqual(expectedTrace(handle));
+    expectSpeechTrace(
+      testApp.capture,
+      call,
+      handle,
+      (utterance) => utterance === READBACK || utterance === UNCERTAIN,
+    );
+    expectCleanLog(testApp.capture, [
+      'pineapple',
+      'marmalade',
+      ...TRACE_INFO_NAMES,
+      ...TRACE_VALUES,
+      answer.twiml?.relayToken ?? 'missing token',
+      DIGIT_CALL_SID,
+      LOCAL_VALUES.accountSid,
+      LOCAL_VALUES.signingSecret,
+    ]);
+  });
+
+  it('[T15] a call when the full conversation is configured leaves a trace line for a key', async () => {
+    const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
+    const caller = callerFor(testApp.origin, LOCAL_VALUES);
+    await caller.dial();
+    const call = await caller.connect({ closeOnEnd: false });
+    call.press('4');
+    await flush(call, testApp.scheduler);
+    expect(call.utterances()).toEqual([fullFlowUnavailable()]);
+    call.hangUp();
+    await call.closed;
+    await vi.waitFor(() => {
+      expect(linesWith(testApp.capture, 'relay call ended')).toBe(1);
+    });
+    const handle = connectedHandle(testApp.capture);
+    expect(traceLines(testApp.capture)).toEqual([
+      { call: handle, event: 'relayMessage', relayType: 'dtmf', fieldNames: ['digit', 'type'] },
+    ]);
+    expectCleanLog(testApp.capture, [LOCAL_VALUES.accountSid, LOCAL_VALUES.signingSecret]);
+  });
+});
+
+describe('[T15] the strict keypad check of the app log', () => {
+  it('[T15] the check after each test fails on one key logged through the app’s logger', async () => {
+    const testApp = await voiceTestApp({ env: localVoiceEnv() });
+    const caller = callerFor(testApp.origin, LOCAL_VALUES);
+    await caller.dial();
+    const call = await caller.connect();
+    call.press('1');
+    await flush(call, testApp.scheduler);
+    expectNoKeypadCharacter(testApp.capture);
+
+    testApp.app.fastify.log.info({ pressed: '4' }, 'a key was pressed');
+    expect(testApp.capture.lines.join('')).toContain('"pressed":"4"');
+    expect(() => {
+      expectNoKeypadCharacter(testApp.capture);
+    }).toThrow();
+    expect(() => {
+      expectCleanLog(testApp.capture, []);
+    }).toThrow();
+    // The routine run after each test throws on it as well. It has now taken every capture of
+    // this test, so the run after this test finds nothing left to check.
+    expect(watchedLogs()).toEqual([testApp.capture]);
+    expect(() => {
+      checkWatchedLogs();
+    }).toThrow();
+    expect(watchedLogs()).toEqual([]);
+  });
+});
+
 describe('[F10] a call when the full conversation is configured', () => {
   it.each([
     ['unset', null],
@@ -169,7 +275,7 @@ describe('[F10] a call when the full conversation is configured', () => {
   ] as const)(
     '[F10] with the voice flow %s the caller hears that it is not available and the call ends',
     async (_name, voiceFlow) => {
-      const testApp = await createTestApp({ env: localVoiceEnv(voiceFlow) });
+      const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
       const caller = callerFor(testApp.origin, LOCAL_VALUES);
       await caller.dial();

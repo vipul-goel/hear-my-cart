@@ -11,10 +11,10 @@ import type { AppLogger } from '../../../logging/index.js';
 import type {
   CallFlow,
   CallFlowDeps,
-  CallSession,
   Confirmation,
   ConfirmationEndReason,
   ConsumedKeyResult,
+  FlowSession,
   SpeechTurn,
 } from '../../session/types.js';
 import {
@@ -24,6 +24,8 @@ import {
   probeGoodbye,
   probeGreeting,
   probeNotUnderstood,
+  probePaused,
+  probeResumed,
   probeUnderstood,
   sessionPrompts,
   type ProbeConsentResult,
@@ -38,6 +40,12 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  * gate. The keypad test opens a confirmation for a draft that exists nowhere: a consent ends the
  * call with a line that says nothing was sent. The flow sends nothing, creates no request or card
  * and calls no service.
+ *
+ * The star key pauses and resumes speech interpretation while the caller may ask the question or
+ * try the keypad test, so that pause mode can be observed on a live call. Pausing ends a pending
+ * keypad test as `paused`; the flow then opens a new one at once, with a fresh life, so that keys
+ * can still be tried while speech is paused. The new one starts unarmed like any other, and only
+ * the gate decides when it arms. Star never cancels the keypad test and never ends the call.
  *
  * The unavailable flow tells the caller that the full conversation is not available yet and ends
  * the call.
@@ -98,7 +106,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     log({ event: 'probeStage', stage: next }, 'probe stage changed');
   };
 
-  const say = (session: CallSession, render: () => string, coalesceKey?: string): void => {
+  const say = (session: FlowSession, render: () => string, coalesceKey?: string): void => {
     session.speech.say(
       coalesceKey === undefined
         ? { priority: 'answer', render }
@@ -106,12 +114,12 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     );
   };
 
-  const sayResult = (session: CallSession, result: ProbeConsentResult): void => {
+  const sayResult = (session: FlowSession, result: ProbeConsentResult): void => {
     say(session, () => probeConsentResult(result));
   };
 
   /** Says goodbye and ends the call, once. */
-  const finish = (session: CallSession): void => {
+  const finish = (session: FlowSession): void => {
     if (finished) return;
     finished = true;
     enter('done');
@@ -119,13 +127,11 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     session.end();
   };
 
-  /** From the question to the total and the keypad test, once per call. */
-  const goOn = (session: CallSession): void => {
-    if (wentOn) return;
-    wentOn = true;
-    enter('consent');
-    session.input.setMode('menu');
-    say(session, () => sampleTotalLine(basket));
+  /**
+   * Opens the keypad test's confirmation, which lives 45 seconds from now. When the gate refuses,
+   * the call says goodbye and ends.
+   */
+  const openKeypadTest = (session: FlowSession): void => {
     try {
       session.gate.begin({
         subject: { kind: 'draft', draftId: PROBE_DRAFT_ID },
@@ -140,8 +146,36 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     }
   };
 
+  /** From the question to the total and the keypad test, once per call. */
+  const goOn = (session: FlowSession): void => {
+    if (wentOn) return;
+    wentOn = true;
+    enter('consent');
+    session.input.setMode('menu');
+    say(session, () => sampleTotalLine(basket));
+    openKeypadTest(session);
+  };
+
+  /**
+   * The star key in the question or keypad-test stage: pauses speech interpretation, or resumes
+   * it. Pausing ends a pending keypad test as `paused` (the session does that), and a new one is
+   * opened at once, after the pause line, so the keypad test can still be tried while paused.
+   * Resuming leaves an open keypad test exactly as it is.
+   */
+  const togglePause = (session: FlowSession): void => {
+    const pausing = !session.paused();
+    session.setPaused(pausing);
+    // The session ignores the change once the call is over.
+    if (session.paused() !== pausing) return;
+    log({ event: 'probePause', state: pausing ? 'paused' : 'resumed' }, 'probe pause changed');
+    say(session, pausing ? probePaused : probeResumed);
+    if (pausing && stage === 'consent' && session.gate.pending() === null) {
+      openKeypadTest(session);
+    }
+  };
+
   /** Speaks what the language service made of the question, then goes on. */
-  const answer = (turn: SpeechTurn, proposal: IntentProposal, session: CallSession): void => {
+  const answer = (turn: SpeechTurn, proposal: IntentProposal, session: FlowSession): void => {
     log(
       proposal.ok
         ? { event: 'probeModelOutcome', outcome: 'intent', intentKind: proposal.intent.kind }
@@ -159,7 +193,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     if (!acted) log({ event: 'probeAnswerDropped' }, 'a probe answer came for a turn that is over');
   };
 
-  const ask = (turn: SpeechTurn, session: CallSession): void => {
+  const ask = (turn: SpeechTurn, session: FlowSession): void => {
     const built = buildIntentContext({
       utterance: turn.text,
       candidates: sampleCandidates(basket),
@@ -191,9 +225,14 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       say(session, probeGreeting);
     },
 
-    key(_key, session) {
+    key(key, session) {
       // The key itself is caller input: only the stage is logged.
       log({ event: 'probeKey', stage }, 'a key reached the probe flow');
+      // Star pauses or resumes, and does nothing else, while there is a question or a keypad test.
+      if (key === '*') {
+        if (stage === 'question' || stage === 'consent') togglePause(session);
+        return;
+      }
       if (stage !== 'question') return;
       // A late model answer for the question can no longer speak.
       session.turns.invalidate('newInput');
@@ -221,6 +260,10 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       switch (reason) {
         case 'callEnded':
           enter('done');
+          return;
+        case 'paused':
+          // Star ended it; the key handler has already opened the next keypad test. Nothing is
+          // said here and the call goes on.
           return;
         case 'expired':
           sayResult(session, 'expired');

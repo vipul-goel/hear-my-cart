@@ -1,16 +1,19 @@
 import { INTENT_FAILURES, CallHandleSchema, CallSidSchema } from '@hear-my-cart/contracts';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { createFakeIntentProvider, type FakeIntentProvider } from '../../../ai/index.js';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
 import {
+  KEYPAD_CHARACTER,
   createLineCapture,
   createLogger,
   joinSeparatedDigits,
+  type AppLogger,
   type LineCapture,
 } from '../../../logging/index.js';
 import {
+  REPLAY_HOLD_LIMIT_MS,
   createCallSession,
   createFailClosedPlaybackTracker,
   createScriptedPlaybackTracker,
@@ -26,6 +29,8 @@ import {
   probeGoodbye,
   probeGreeting,
   probeNotUnderstood,
+  probePaused,
+  probeResumed,
   probeUnderstood,
   sessionPrompts,
 } from '../../templates/index.js';
@@ -33,6 +38,56 @@ import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import { createCallFlow } from './index.js';
 import { PROBE_DRAFT_LIFE_MS } from './flow.js';
+
+/* ------------------------------------------------------------------------------------------ *
+ * The strict keypad check of every log line
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The numbers on a log line that are not caller input, beyond the logger's own: each names the
+ * line by its `event` and the one numeric field removed from it. The only one is the count of
+ * relay messages that arrived before the call started, which the session logs.
+ */
+const NUMBERS_THAT_ARE_NOT_INPUT: readonly { readonly event: string; readonly field: string }[] = [
+  { event: 'earlyMessagesDropped', field: 'count' },
+];
+
+/** Every line capture a harness made during the running test. */
+const capturesOfThisTest: LineCapture[] = [];
+
+/**
+ * The text the strict keypad check reads: every line without the logger's own numbers, and
+ * without the numbers named in NUMBERS_THAT_ARE_NOT_INPUT.
+ */
+function strictKeypadText(capture: LineCapture): string {
+  const text = capture.textWithoutLoggerNumbers();
+  if (text === '') return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      const copy: Record<string, unknown> = { ...record };
+      for (const { event, field } of NUMBERS_THAT_ARE_NOT_INPUT) {
+        if (record.event === event && typeof record[field] === 'number') delete copy[field];
+      }
+      return JSON.stringify(copy);
+    })
+    .join('\n');
+}
+
+/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
+function expectNoKeypadCharacter(capture: LineCapture): void {
+  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+}
+
+/** Checks, then forgets, every capture the running test made. */
+function checkCapturesOfThisTest(): void {
+  for (const capture of capturesOfThisTest.splice(0)) expectNoKeypadCharacter(capture);
+}
+
+afterEach(() => {
+  checkCapturesOfThisTest();
+});
 
 /*
  * The probe flow and the unavailable flow on the real call session, with a fake port, the fake
@@ -45,6 +100,10 @@ const TOTAL_LINE = 'The sample bill total is one thousand one hundred forty rupe
 const READBACK = probeConsentReadback();
 const UNCERTAIN = sessionPrompts.consentUncertain();
 const CONSENT_LOG = 'consent was given';
+const PAUSED = probePaused();
+const RESUMED = probeResumed();
+const PAUSE_CONFIG = { type: 'config', session: { interruptible: 'dtmf' } };
+const RESUME_CONFIG = { type: 'config', session: { interruptible: 'any' } };
 
 interface FakePort extends RelaySocketPort {
   readonly sent: OutboundRelayMessage[];
@@ -83,6 +142,8 @@ interface Harness {
   readonly tracker: PlaybackTracker;
   readonly intents: FakeIntentProvider;
   readonly capture: LineCapture;
+  /** The logger the session and the flow write to. */
+  readonly logger: AppLogger;
   readonly config: AppConfig;
   /** Every spoken utterance, in order. */
   spoken(): string[];
@@ -109,6 +170,7 @@ function harness(
   const scheduler = createFakeScheduler(1_000_000);
   const port = fakePort();
   const capture = createLineCapture();
+  capturesOfThisTest.push(capture);
   const handle = CallHandleSchema.parse('probecall');
   const logger = createLogger({ destination: capture.destination }).child({ call: handle });
   const config = configFor(options.env ?? { VOICE_FLOW: 'probe' });
@@ -159,6 +221,7 @@ function harness(
     tracker,
     intents,
     capture,
+    logger,
     config,
     spoken,
     count: (line) => spoken().filter((text) => text === line).length,
@@ -213,6 +276,27 @@ async function toArmed(h: Harness): Promise<void> {
   finishReadback(h);
   await h.settle(h.config.timing.consentGuardMs);
   expect(h.session.gate.pending()?.state).toBe('armed');
+}
+
+/** Every `config` message sent to the socket, in order. */
+function configs(h: Harness): OutboundRelayMessage[] {
+  return h.port.sent.filter((message) => message.type === 'config');
+}
+
+/** The reasons of every confirmation that ended without consent, in order. */
+function endReasons(h: Harness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'confirmationEnded')
+    .map((record) => record.reason);
+}
+
+/** The states of every pause line in the log, in order. */
+function pauseStates(h: Harness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'probePause')
+    .map((record) => record.state);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -506,11 +590,11 @@ describe('[T06] the probe keypad test', () => {
     expect(h.types().filter((type) => type === 'end')).toHaveLength(1);
   });
 
-  it('[T06] star, hash and other digits do nothing while the keypad test is armed', async () => {
+  it('[T06] hash and other digits do nothing while the keypad test is armed', async () => {
     const h = harness();
     await toArmed(h);
     const before = h.spoken().length;
-    h.press('*#0');
+    h.press('#0');
     await h.settle(h.config.timing.coalesceMs);
     expect(h.spoken()).toHaveLength(before);
     expect(h.session.gate.pending()?.state).toBe('armed');
@@ -609,6 +693,305 @@ describe('[T06] the probe keypad test', () => {
     expect(h.spoken().slice(-2)).toEqual([probeConsentResult('expired'), probeGoodbye()]);
     expect(h.types().at(-1)).toBe('end');
     expect(h.count(probeConsentResult('fresh'))).toBe(0);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Pause in the probe call
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F03] star pauses and resumes speech interpretation in the probe call', () => {
+  it('[F03] in the question stage star pauses, a second star resumes, and the question is still open', async () => {
+    const h = harness();
+    h.intents.script(QUESTION, { kind: 'intent', intent: { kind: 'query', field: 'total' } });
+    await h.settle();
+    h.press('*');
+    await h.settle();
+    expect(h.session.paused()).toBe(true);
+    expect(configs(h)).toEqual([PAUSE_CONFIG]);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED]);
+    expect(h.session.gate.pending()).toBeNull();
+
+    h.press('*');
+    await h.settle();
+    expect(h.session.paused()).toBe(false);
+    expect(configs(h)).toEqual([PAUSE_CONFIG, RESUME_CONFIG]);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED, RESUMED]);
+    expect(h.session.gate.pending()).toBeNull();
+    expect(h.intents.calls).toBe(0);
+    expect(pauseStates(h)).toEqual(['paused', 'resumed']);
+
+    h.speak(QUESTION);
+    await h.settle();
+    expect(h.spoken()).toEqual([
+      probeGreeting(),
+      PAUSED,
+      RESUMED,
+      probeUnderstood('query'),
+      TOTAL_LINE,
+      READBACK,
+    ]);
+    expect(h.intents.calls).toBe(1);
+  });
+
+  it('[F03] while paused in the question stage a spoken question does nothing and a digit goes on to the total', async () => {
+    const h = harness();
+    await h.settle();
+    h.press('*');
+    await h.settle();
+    h.speak('what is', false);
+    h.speak(QUESTION);
+    await h.settle(h.config.timing.modelTimeoutMs);
+    expect(h.intents.calls).toBe(0);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED]);
+
+    h.press('5');
+    await h.settle();
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED, TOTAL_LINE, READBACK]);
+    expect(h.session.paused()).toBe(true);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+    expect(h.session.input.mode()).toBe('menu');
+  });
+
+  it('[F03] star while the model works on the question drops its answer, and goes on to nothing else', async () => {
+    const h = harness();
+    h.intents.script(QUESTION, {
+      kind: 'intent',
+      intent: { kind: 'query', field: 'total' },
+      delayMs: 1_000,
+    });
+    await h.settle();
+    h.speak(QUESTION);
+    await h.settle();
+    h.press('*');
+    await h.settle(2_000);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED]);
+    expect(h.intents.calls).toBe(1);
+    expect(h.session.gate.pending()).toBeNull();
+  });
+
+  it('[F03] in the keypad-test stage star pauses, ends the keypad test as paused and opens a new one at once with a fresh 45 seconds', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    const first = h.session.gate.pending();
+    expect(first?.state).toBe('reading');
+    await h.settle(10_000);
+    const pressedAt = h.scheduler.now();
+    h.press('*');
+    await h.settle();
+
+    expect(h.session.paused()).toBe(true);
+    expect(configs(h)).toEqual([PAUSE_CONFIG]);
+    // The caller hears the pause line, then the keypad-test message again.
+    expect(h.spoken().slice(-2)).toEqual([PAUSED, READBACK]);
+    expect(h.count(READBACK)).toBe(2);
+    const second = h.session.gate.pending();
+    expect(second).not.toBeNull();
+    expect(second?.id).not.toBe(first?.id);
+    expect(second?.state).toBe('reading');
+    expect(second?.expiresAt).toBe(pressedAt + PROBE_DRAFT_LIFE_MS);
+    expect(endReasons(h)).toEqual(['paused']);
+    expect(h.count(probeConsentResult('cancelled'))).toBe(0);
+    expect(h.count(probeGoodbye())).toBe(0);
+    expect(h.types()).not.toContain('end');
+    expect(h.consents()).toBe(0);
+  });
+
+  it('[T06] after star in the keypad-test stage, a 1 while paused is early until the new message finished and the guard passed, then consents once', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    const [oldReadback] = scripted(h)
+      .sent()
+      .filter((utterance) => utterance.text === READBACK);
+    if (oldReadback === undefined) throw new Error('no readback was sent');
+    h.press('*');
+    await h.settle();
+
+    h.press('1');
+    await h.settle(h.config.timing.coalesceMs);
+    expect(h.spoken().at(-1)).toBe(probeConsentResult('early'));
+    expect(h.consents()).toBe(0);
+
+    // Speech while paused does nothing: no interruption, no model request.
+    h.speak('yes send it');
+    await h.settle(h.config.timing.alertQuietMs);
+    expect(h.intents.calls).toBe(1);
+    expect(h.count(READBACK)).toBe(2);
+
+    // The message that was read before the star is no evidence for the new keypad test.
+    scripted(h).finish(oldReadback.id);
+    await h.settle(h.config.timing.consentGuardMs);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+    h.press('1');
+    await h.settle(h.config.timing.coalesceMs);
+    expect(h.consents()).toBe(0);
+
+    finishReadback(h);
+    await h.settle(h.config.timing.consentGuardMs);
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    expect(h.session.paused()).toBe(true);
+    h.press('1');
+    await h.settle();
+    expect(h.consents()).toBe(1);
+    expect(h.count(probeConsentResult('fresh'))).toBe(1);
+    expect(h.spoken().slice(-2)).toEqual([probeConsentResult('fresh'), probeGoodbye()]);
+    expect(h.types().at(-1)).toBe('end');
+  });
+
+  it('[F03] a second star in the keypad-test stage resumes and leaves the open keypad test exactly as it is', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    h.press('*');
+    await h.settle();
+    const open = h.session.gate.pending();
+    expect(open?.state).toBe('reading');
+
+    h.press('*');
+    await h.settle();
+    expect(h.session.paused()).toBe(false);
+    expect(configs(h)).toEqual([PAUSE_CONFIG, RESUME_CONFIG]);
+    expect(h.spoken().at(-1)).toBe(RESUMED);
+    expect(h.count(READBACK)).toBe(2);
+    expect(h.session.gate.pending()).toEqual(open);
+    expect(endReasons(h)).toEqual(['paused']);
+    expect(h.count(probeConsentResult('cancelled'))).toBe(0);
+    expect(h.types()).not.toContain('end');
+
+    finishReadback(h);
+    await h.settle(h.config.timing.consentGuardMs);
+    h.press('1');
+    await h.settle();
+    expect(h.consents()).toBe(1);
+  });
+
+  it('[F03] star while the keypad test is armed ends it as paused, consents nothing, and the new keypad test is unarmed', async () => {
+    const h = harness();
+    await toArmed(h);
+    h.press('*');
+    await h.settle();
+    expect(h.session.paused()).toBe(true);
+    expect(endReasons(h)).toEqual(['paused']);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+    expect(h.spoken().slice(-2)).toEqual([PAUSED, READBACK]);
+    h.press('1');
+    await h.settle(h.config.timing.coalesceMs);
+    expect(h.spoken().at(-1)).toBe(probeConsentResult('early'));
+    expect(h.consents()).toBe(0);
+  });
+
+  it('[T06] a keypad test opened by star expires 45 seconds after the star while paused, with the expired line', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    await h.settle(20_000);
+    h.press('*');
+    await h.settle();
+    await h.settle(PROBE_DRAFT_LIFE_MS - 1);
+    expect(h.count(probeConsentResult('expired'))).toBe(0);
+    expect(h.types()).not.toContain('end');
+    await h.settle(1);
+    expect(h.spoken().slice(-2)).toEqual([probeConsentResult('expired'), probeGoodbye()]);
+    expect(h.types().at(-1)).toBe('end');
+    expect(h.session.paused()).toBe(true);
+    expect(endReasons(h)).toEqual(['paused', 'expired']);
+    expect(h.consents()).toBe(0);
+  });
+
+  it('[F03] star pressed again and again never gives the cancelled line, the goodbye or a hang-up', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    for (let press = 0; press < 5; press += 1) {
+      h.press('*');
+      await h.settle();
+    }
+    expect(h.session.paused()).toBe(true);
+    expect(pauseStates(h)).toEqual(['paused', 'resumed', 'paused', 'resumed', 'paused']);
+    expect(endReasons(h)).toEqual(['paused', 'paused', 'paused']);
+    expect(h.count(READBACK)).toBe(4);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+    expect(h.count(probeConsentResult('cancelled'))).toBe(0);
+    expect(h.count(probeGoodbye())).toBe(0);
+    expect(h.types()).not.toContain('end');
+    expect(h.consents()).toBe(0);
+  });
+
+  it('[F03] star after the keypad test is over does nothing but its log line', async () => {
+    const h = harness();
+    await toArmed(h);
+    h.press('1');
+    await h.settle();
+    expect(h.consents()).toBe(1);
+    const before = h.spoken().length;
+    h.press('*');
+    await h.settle(PROBE_DRAFT_LIFE_MS);
+    expect(h.session.paused()).toBe(false);
+    expect(configs(h)).toEqual([]);
+    expect(h.spoken()).toHaveLength(before);
+    expect(pauseStates(h)).toEqual([]);
+    expect(h.capture.records().filter((record) => record.event === 'probeKey')).toHaveLength(1);
+  });
+});
+
+describe('[T06] the probe keypad test after an interrupt message alone', () => {
+  it('[T06] the keypad-test message is read again only at the hold limit after the interrupt, not after the quiet window', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    const { alertQuietMs } = h.config.timing;
+    const replayAt = Math.max(REPLAY_HOLD_LIMIT_MS, alertQuietMs);
+    expect(alertQuietMs).toBeLessThan(replayAt);
+    h.interrupt();
+    await h.settle(alertQuietMs);
+    expect(h.count(READBACK)).toBe(1);
+    await h.settle(replayAt - alertQuietMs - 1);
+    expect(h.count(READBACK)).toBe(1);
+    await h.settle(1);
+    expect(h.count(READBACK)).toBe(2);
+    expect(h.spoken().at(-1)).toBe(READBACK);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The strict keypad check
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T15] the strict keypad check of the probe flow log', () => {
+  it('[T15] the check after each test fails on one key logged through the flow’s logger', async () => {
+    const h = harness();
+    await h.settle();
+    h.press('*');
+    await h.settle();
+    expectNoKeypadCharacter(h.capture);
+    h.logger.info({ pressed: '4' }, 'a key was pressed');
+    expect(h.capture.lines.join('')).toContain('"pressed":"4"');
+    expect(() => {
+      expectNoKeypadCharacter(h.capture);
+    }).toThrow();
+    // The routine run after each test throws on it as well. It has now taken every capture of
+    // this test, so the run after this test finds nothing left to check.
+    expect(capturesOfThisTest).toEqual([h.capture]);
+    expect(() => {
+      checkCapturesOfThisTest();
+    }).toThrow();
+    expect(capturesOfThisTest).toEqual([]);
+  });
+
+  it('[T15] beyond the logger’s own numbers, the check removes only the count of messages dropped before the start', () => {
+    const h = harness();
+    h.logger.warn({ event: 'earlyMessagesDropped', count: 4 }, 'messages were dropped');
+    expectNoKeypadCharacter(h.capture);
+    for (const fields of [
+      { event: 'relayError', count: 4 },
+      { event: 'earlyMessagesDropped', count: '4' },
+      { event: 'earlyMessagesDropped', count: 4, total: 4 },
+      { event: 'probeKey', stage: '*' },
+    ]) {
+      h.capture.clear();
+      h.logger.warn(fields, 'a line with a keypad character');
+      expect(() => {
+        expectNoKeypadCharacter(h.capture);
+      }).toThrow();
+    }
+    h.capture.clear();
   });
 });
 

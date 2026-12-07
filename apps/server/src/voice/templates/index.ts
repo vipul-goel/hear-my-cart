@@ -10,6 +10,8 @@ export {
   probeGoodbye,
   probeGreeting,
   probeNotUnderstood,
+  probePaused,
+  probeResumed,
   probeSampleTotal,
   probeUnderstood,
   type ProbeConsentResult,

@@ -1,7 +1,12 @@
 import type { FakeScheduler } from '@hear-my-cart/domain/testing';
-import { joinSeparatedDigits, type LineCapture } from '@hear-my-cart/server/logging';
+import {
+  KEYPAD_CHARACTER,
+  joinSeparatedDigits,
+  type LineCapture,
+} from '@hear-my-cart/server/logging';
 import { expect } from 'vitest';
 
+import { createTestApp, type TestApp, type TestAppOptions } from '../../support/harness.js';
 import {
   createMockRelayCaller,
   type MockRelayCaller,
@@ -11,7 +16,8 @@ import {
 
 /*
  * What the voice integration tests share: a local probe environment with test values built at
- * run time, a way to let the server's fake time move and the socket settle, and the log oracle.
+ * run time, a way to let the server's fake time move and the socket settle, the log oracles, and
+ * the message trace a call leaves in the log.
  */
 
 export const PUBLIC_BASE_URL = 'https://example.com';
@@ -80,9 +86,73 @@ export function linesWith(capture: LineCapture, message: string): number {
   return capture.records().filter((record) => record.msg === message).length;
 }
 
+/* ------------------------------------------------------------------------------------------ *
+ * The strict keypad check of every log line
+ * ------------------------------------------------------------------------------------------ */
+
 /**
- * The log oracle: no run of four or more digits once separated digits are joined, and none of the
- * given values (the caller's words, the relay token, identifiers, the signing secret).
+ * The numbers on a log line that are not caller input, beyond the logger's own: each names the
+ * line by its `event` and the one numeric field removed from it. The only one is the count of
+ * relay messages that arrived before the call started, which the call session logs.
+ */
+const NUMBERS_THAT_ARE_NOT_INPUT: readonly { readonly event: string; readonly field: string }[] = [
+  { event: 'earlyMessagesDropped', field: 'count' },
+];
+
+/** Every line capture of an app the running test created. */
+const watched: LineCapture[] = [];
+
+/** Puts a capture under the strict keypad check that `checkWatchedLogs` runs after each test. */
+export function watchLog(capture: LineCapture): void {
+  watched.push(capture);
+}
+
+/** The captures waiting for the check after the running test. */
+export function watchedLogs(): readonly LineCapture[] {
+  return [...watched];
+}
+
+/**
+ * The text the strict keypad check reads: every line without the logger's own numbers, and
+ * without the numbers named in NUMBERS_THAT_ARE_NOT_INPUT.
+ */
+function strictKeypadText(capture: LineCapture): string {
+  const text = capture.textWithoutLoggerNumbers();
+  if (text === '') return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      const copy: Record<string, unknown> = { ...record };
+      for (const { event, field } of NUMBERS_THAT_ARE_NOT_INPUT) {
+        if (record.event === event && typeof record[field] === 'number') delete copy[field];
+      }
+      return JSON.stringify(copy);
+    })
+    .join('\n');
+}
+
+/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
+export function expectNoKeypadCharacter(capture: LineCapture): void {
+  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+}
+
+/** Checks, then forgets, every watched capture. A test file runs this after each test. */
+export function checkWatchedLogs(): void {
+  for (const capture of watched.splice(0)) expectNoKeypadCharacter(capture);
+}
+
+/** The real app on a loopback port, with its log under the strict keypad check. */
+export async function voiceTestApp(options: TestAppOptions): Promise<TestApp> {
+  const testApp = await createTestApp(options);
+  watchLog(testApp.capture);
+  return testApp;
+}
+
+/**
+ * The log oracle: the strict keypad check, no run of four or more digits once separated digits
+ * are joined, and none of the given values (the caller's words, the relay token, identifiers, the
+ * signing secret).
  */
 export function expectCleanLog(capture: LineCapture, forbidden: readonly string[]): void {
   const text = capture.lines.join('');
@@ -91,4 +161,143 @@ export function expectCleanLog(capture: LineCapture, forbidden: readonly string[
     expect(text).not.toContain(value);
   }
   expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\d{4,}/);
+  expectNoKeypadCharacter(capture);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The message trace
+ * ------------------------------------------------------------------------------------------ */
+
+/** The names of the two info events the trace tests send. Neither may reach the log. */
+export const TRACE_INFO_NAMES = ['agentSpeaking', 'speakerEvent'] as const;
+
+/** Values the trace tests send inside messages. None may reach the log. */
+export const TRACE_VALUES = [
+  'This is a keypad',
+  'The sample bill',
+  'synthetic platform fault',
+  'xylophone',
+] as const;
+
+/**
+ * Sends, after the question, the messages of a trace test: a key, an interrupt, two info messages
+ * with different fields inside `value`, one message of a type the server does not know, and one
+ * platform error.
+ */
+export function sendTraceMessages(call: RelayCall, key: string): void {
+  call.press(key);
+  call.interrupt('This is a keypad');
+  call.sendInfo({
+    name: TRACE_INFO_NAMES[0],
+    value: { utteranceId: '4815162342', speaking: true },
+  });
+  call.sendInfo({
+    name: TRACE_INFO_NAMES[1],
+    value: {
+      playedTokens: 'The sample bill 4815',
+      sequence: 4815,
+      final: false,
+      note: 'xylophone',
+    },
+  });
+  call.sendFrame({ type: 'tokensPlayed', played: 'The sample bill 4815' });
+  call.platformError('synthetic platform fault 4815');
+}
+
+/**
+ * The trace lines `sendTraceMessages` leaves after the line of a final prompt, as
+ * `traceLines` gives them.
+ */
+export function expectedTrace(call: string): Record<string, unknown>[] {
+  const line = (fields: Record<string, unknown>): Record<string, unknown> => ({
+    call,
+    event: 'relayMessage',
+    ...fields,
+  });
+  return [
+    line({ relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] }),
+    line({ relayType: 'dtmf', fieldNames: ['digit', 'type'] }),
+    line({
+      relayType: 'interrupt',
+      fieldNames: ['durationUntilInterruptMs', 'type', 'utteranceUntilInterrupt'],
+    }),
+    line({
+      relayType: 'info',
+      fieldNames: ['name', 'type', 'value'],
+      valueFieldNames: ['speaking', 'utteranceId'],
+    }),
+    line({
+      relayType: 'info',
+      fieldNames: ['name', 'type', 'value'],
+      valueFieldNames: ['final', 'note', 'playedTokens', 'sequence'],
+    }),
+    line({ relayType: 'observed', reportedType: 'tokensPlayed', fieldNames: ['played', 'type'] }),
+    line({ relayType: 'error', fieldNames: ['description', 'type'] }),
+  ];
+}
+
+/** The call handle the log gives the one connected call of an app. */
+export function connectedHandle(capture: LineCapture): string {
+  const handles = capture
+    .records()
+    .filter((record) => record.msg === 'relay call connected')
+    .map((record) => record.call);
+  expect(handles).toHaveLength(1);
+  const [handle] = handles;
+  if (typeof handle !== 'string') throw new Error('the connected call has no handle');
+  return handle;
+}
+
+/** A record without the logger's level and time and without its message. */
+function withoutLoggerFields(record: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...record };
+  delete copy.level;
+  delete copy.time;
+  delete copy.msg;
+  return copy;
+}
+
+/**
+ * Every line about a relay message received, in log order. Each must carry the logger's numeric
+ * time, and the times never go back; the lines come without level, time and message.
+ */
+export function traceLines(capture: LineCapture): Record<string, unknown>[] {
+  const records = capture.records().filter((record) => record.msg === 'relay message received');
+  let previous = Number.NEGATIVE_INFINITY;
+  for (const record of records) {
+    expect(typeof record.time).toBe('number');
+    const time = record.time as number;
+    expect(time).toBeGreaterThanOrEqual(previous);
+    previous = time;
+  }
+  return records.map(withoutLoggerFields);
+}
+
+/**
+ * Checks the line of every utterance the call received: one `speechSent` line each, in order,
+ * with the call, an id of its own, the priority and whether it is the gate's, and nothing else.
+ * `isGateSpeech` says which of the heard utterances are the gate's.
+ */
+export function expectSpeechTrace(
+  capture: LineCapture,
+  call: RelayCall,
+  handle: string,
+  isGateSpeech: (utterance: string) => boolean,
+): void {
+  const sent = capture.records().filter((record) => record.event === 'speechSent');
+  const heard = call.utterances();
+  expect(sent).toHaveLength(heard.length);
+  for (const record of sent) {
+    expect(record.msg).toBe('speech was sent');
+    const fields = withoutLoggerFields(record);
+    expect(Object.keys(fields).sort()).toEqual(['call', 'event', 'gate', 'priority', 'sentId']);
+    expect(fields.call).toBe(handle);
+    expect(typeof fields.sentId).toBe('string');
+    expect(typeof fields.priority).toBe('string');
+  }
+  expect(new Set(sent.map((record) => record.sentId)).size).toBe(sent.length);
+  const marks = sent.map((record) => record.gate);
+  expect(marks).toEqual(heard.map(isGateSpeech));
+  expect(marks).toContain(true);
+  expect(marks).toContain(false);
 }

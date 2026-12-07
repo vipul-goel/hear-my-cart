@@ -85,6 +85,16 @@ export function probeConsentResult(result: ProbeConsentResult): string {
   return CONSENT_RESULT_LINES[result];
 }
 
+/** Said when the caller presses star to pause speech interpretation. */
+export function probePaused(): string {
+  return 'Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Press star to resume.';
+}
+
+/** Said when the caller presses star again to resume speech interpretation. */
+export function probeResumed(): string {
+  return 'Speech is on again.';
+}
+
 /** The end of the test call. */
 export function probeGoodbye(): string {
   return 'That is the end of the test. Goodbye.';

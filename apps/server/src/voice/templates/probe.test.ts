@@ -11,6 +11,8 @@ import {
   probeGoodbye,
   probeGreeting,
   probeNotUnderstood,
+  probePaused,
+  probeResumed,
   probeSampleTotal,
   probeUnderstood,
 } from './probe.js';
@@ -91,6 +93,23 @@ describe('probe prompts', () => {
     expect(fullFlowUnavailable().endsWith('Goodbye.')).toBe(true);
   });
 
+  it('[F03] the pause line says the microphone may still send audio, that keys work and how to resume', () => {
+    expect(probePaused()).toBe(
+      'Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Press star to resume.',
+    );
+  });
+
+  it('[F03] the resume line is fixed', () => {
+    expect(probeResumed()).toBe('Speech is on again.');
+  });
+
+  it('[F03] the pause and resume lines name no amount and no digit', () => {
+    for (const line of [probePaused(), probeResumed()]) {
+      expect(line).not.toMatch(/[\p{Nd}*#]/u);
+      expect(line).not.toContain('rupee');
+    }
+  });
+
   it('[F10] every template returns the same text for the same input', () => {
     expect(probeGreeting()).toBe(probeGreeting());
     for (const kind of INTENT_KINDS) expect(probeUnderstood(kind)).toBe(probeUnderstood(kind));
@@ -103,6 +122,8 @@ describe('probe prompts', () => {
     for (const result of PROBE_CONSENT_RESULTS) {
       expect(probeConsentResult(result)).toBe(probeConsentResult(result));
     }
+    expect(probePaused()).toBe(probePaused());
+    expect(probeResumed()).toBe(probeResumed());
     expect(probeGoodbye()).toBe(probeGoodbye());
     expect(fullFlowUnavailable()).toBe(fullFlowUnavailable());
   });
