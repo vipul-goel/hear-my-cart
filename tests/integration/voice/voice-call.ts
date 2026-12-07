@@ -90,15 +90,6 @@ export function linesWith(capture: LineCapture, message: string): number {
  * The strict keypad check of every log line
  * ------------------------------------------------------------------------------------------ */
 
-/**
- * The numbers on a log line that are not caller input, beyond the logger's own: each names the
- * line by its `event` and the one numeric field removed from it. The only one is the count of
- * relay messages that arrived before the call started, which the call session logs.
- */
-const NUMBERS_THAT_ARE_NOT_INPUT: readonly { readonly event: string; readonly field: string }[] = [
-  { event: 'earlyMessagesDropped', field: 'count' },
-];
-
 /** Every line capture of an app the running test created. */
 const watched: LineCapture[] = [];
 
@@ -113,28 +104,11 @@ export function watchedLogs(): readonly LineCapture[] {
 }
 
 /**
- * The text the strict keypad check reads: every line without the logger's own numbers, and
- * without the numbers named in NUMBERS_THAT_ARE_NOT_INPUT.
+ * Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. It reads every
+ * line without the logger's own numbers and removes nothing else.
  */
-function strictKeypadText(capture: LineCapture): string {
-  const text = capture.textWithoutLoggerNumbers();
-  if (text === '') return text;
-  return text
-    .split('\n')
-    .map((line) => {
-      const record = JSON.parse(line) as Record<string, unknown>;
-      const copy: Record<string, unknown> = { ...record };
-      for (const { event, field } of NUMBERS_THAT_ARE_NOT_INPUT) {
-        if (record.event === event && typeof record[field] === 'number') delete copy[field];
-      }
-      return JSON.stringify(copy);
-    })
-    .join('\n');
-}
-
-/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
 export function expectNoKeypadCharacter(capture: LineCapture): void {
-  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+  expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
 }
 
 /** Checks, then forgets, every watched capture. A test file runs this after each test. */

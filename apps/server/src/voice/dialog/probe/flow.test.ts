@@ -43,41 +43,15 @@ import { PROBE_DRAFT_LIFE_MS } from './flow.js';
  * The strict keypad check of every log line
  * ------------------------------------------------------------------------------------------ */
 
-/**
- * The numbers on a log line that are not caller input, beyond the logger's own: each names the
- * line by its `event` and the one numeric field removed from it. The only one is the count of
- * relay messages that arrived before the call started, which the session logs.
- */
-const NUMBERS_THAT_ARE_NOT_INPUT: readonly { readonly event: string; readonly field: string }[] = [
-  { event: 'earlyMessagesDropped', field: 'count' },
-];
-
 /** Every line capture a harness made during the running test. */
 const capturesOfThisTest: LineCapture[] = [];
 
 /**
- * The text the strict keypad check reads: every line without the logger's own numbers, and
- * without the numbers named in NUMBERS_THAT_ARE_NOT_INPUT.
+ * Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. It reads every
+ * line without the logger's own numbers and removes nothing else.
  */
-function strictKeypadText(capture: LineCapture): string {
-  const text = capture.textWithoutLoggerNumbers();
-  if (text === '') return text;
-  return text
-    .split('\n')
-    .map((line) => {
-      const record = JSON.parse(line) as Record<string, unknown>;
-      const copy: Record<string, unknown> = { ...record };
-      for (const { event, field } of NUMBERS_THAT_ARE_NOT_INPUT) {
-        if (record.event === event && typeof record[field] === 'number') delete copy[field];
-      }
-      return JSON.stringify(copy);
-    })
-    .join('\n');
-}
-
-/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
 function expectNoKeypadCharacter(capture: LineCapture): void {
-  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+  expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
 }
 
 /** Checks, then forgets, every capture the running test made. */
@@ -975,11 +949,10 @@ describe('[T15] the strict keypad check of the probe flow log', () => {
     expect(capturesOfThisTest).toEqual([]);
   });
 
-  it('[T15] beyond the logger’s own numbers, the check removes only the count of messages dropped before the start', () => {
+  it('[T15] the check removes nothing beyond the logger’s own numbers, not even the count of messages dropped before the start', () => {
     const h = harness();
-    h.logger.warn({ event: 'earlyMessagesDropped', count: 4 }, 'messages were dropped');
-    expectNoKeypadCharacter(h.capture);
     for (const fields of [
+      { event: 'earlyMessagesDropped', count: 4 },
       { event: 'relayError', count: 4 },
       { event: 'earlyMessagesDropped', count: '4' },
       { event: 'earlyMessagesDropped', count: 4, total: 4 },
