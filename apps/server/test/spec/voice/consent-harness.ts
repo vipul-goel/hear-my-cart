@@ -1,0 +1,388 @@
+import {
+  CallHandleSchema,
+  CallSidSchema,
+  DraftIdSchema,
+  RequestIdSchema,
+  type Version,
+} from '@hear-my-cart/contracts';
+import type { Clock } from '@hear-my-cart/domain/kernel';
+import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
+import { expect } from 'vitest';
+
+import { createLineCapture, createLogger, type LineCapture } from '../../../src/logging/index.js';
+import {
+  createCallSession,
+  createFailClosedPlaybackTracker,
+  createScriptedPlaybackTracker,
+  type CallFlow,
+  type CallSession,
+  type CollectedDigits,
+  type Confirmation,
+  type ConfirmationEndReason,
+  type ConfirmationRequest,
+  type PlaybackTracker,
+  type ScriptedPlaybackTracker,
+  type SessionPrompts,
+  type SpeechTurn,
+  type UtteranceId,
+} from '../../../src/voice/session/index.js';
+import { relayMessages } from '../../../src/voice/twilio/messages/index.js';
+import type {
+  AcceptedCall,
+  CallEndSource,
+  ConfigMessage,
+  DtmfKey,
+  OutboundRelayMessage,
+  RelayCallMessage,
+  RelaySocketPort,
+} from '../../../src/voice/twilio/types.js';
+
+/*
+ * Shared set-up for the consent-gate specification tests. Every test builds its own session from
+ * these helpers; nothing here holds state between tests.
+ */
+
+/** The clock time at which every test starts. */
+export const START_MS = 1_000_000;
+/** The guard window after a finished readback. */
+export const GUARD_MS = 300;
+/** The quiet window after caller speech. */
+export const QUIET_MS = 1500;
+/** How long a draft lives. */
+export const DRAFT_LIFETIME_MS = 45_000;
+
+export const TIMING = { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: 750 };
+
+/** The lines the session speaks on its own, as this test flow words them. */
+export const UNCERTAIN_LINE =
+  'Test line: it is not certain the request was heard, nothing was sent.';
+export const STOPPED_LINE = 'Test line: the request was interrupted again, nothing was sent.';
+export const FEED_LOSS_LINE = 'Test line: the register feed was lost.';
+
+export const PROMPTS: SessionPrompts = {
+  consentUncertain: () => UNCERTAIN_LINE,
+  readbackStopped: () => STOPPED_LINE,
+  feedLoss: () => FEED_LOSS_LINE,
+};
+
+/** Distinct readbacks, one per kind of request in these tests. */
+export const READBACK_A =
+  'Test readback A: change instant coffee from two packets to one. Press 1.';
+export const READBACK_B = 'Test readback B: remove the bread. Press 1.';
+export const WITHDRAW_OFFER = 'Test offer: withdraw the open request. Press 1.';
+
+/** The version every target starts at in these tests. */
+export const TARGET_VERSION: Version = 4;
+
+/** A target the request was built from; tests change `version` to model a register change. */
+export interface Target {
+  version: Version | null;
+}
+
+export function target(version: Version | null = TARGET_VERSION): Target {
+  return { version };
+}
+
+export interface DraftSpec {
+  readonly readback: string;
+  readonly draftId?: string;
+  readonly target?: Target;
+  readonly targetVersion?: Version;
+}
+
+/** A draft confirmation request that expires 45 seconds after the clock time it is made at. */
+export function draftRequest(clock: Clock, spec: DraftSpec): ConfirmationRequest {
+  const current = spec.target ?? target();
+  const text = spec.readback;
+  return {
+    subject: { kind: 'draft', draftId: DraftIdSchema.parse(spec.draftId ?? 'draftA') },
+    targetVersion: spec.targetVersion ?? TARGET_VERSION,
+    currentTargetVersion: () => current.version,
+    readback: () => text,
+    expiresAt: clock.now() + DRAFT_LIFETIME_MS,
+  };
+}
+
+export interface WithdrawalSpec {
+  readonly readback: string;
+  readonly requestId?: string;
+  readonly target?: Target;
+  readonly targetVersion?: Version;
+}
+
+/** A withdrawal confirmation request that expires 45 seconds after the clock time it is made at. */
+export function withdrawalRequest(clock: Clock, spec: WithdrawalSpec): ConfirmationRequest {
+  const current = spec.target ?? target();
+  const text = spec.readback;
+  return {
+    subject: {
+      kind: 'withdrawal',
+      requestId: RequestIdSchema.parse(spec.requestId ?? 'requestA'),
+    },
+    targetVersion: spec.targetVersion ?? TARGET_VERSION,
+    currentTargetVersion: () => current.version,
+    readback: () => text,
+    expiresAt: clock.now() + DRAFT_LIFETIME_MS,
+  };
+}
+
+/** A socket port that keeps every message it accepted. It closes only when told to. */
+export class RecordingPort implements RelaySocketPort {
+  #open = true;
+  readonly messages: OutboundRelayMessage[] = [];
+
+  get open(): boolean {
+    return this.#open;
+  }
+
+  send(message: OutboundRelayMessage): boolean {
+    if (!this.#open) return false;
+    this.messages.push(message);
+    return true;
+  }
+
+  close(): void {
+    this.#open = false;
+  }
+
+  /** The tokens of the text messages accepted from index `from` on. */
+  texts(from = 0): string[] {
+    return this.messages
+      .slice(from)
+      .flatMap((message) => (message.type === 'text' ? [message.token] : []));
+  }
+
+  /** How many text messages carried exactly `text`. */
+  count(text: string): number {
+    return this.texts().filter((token) => token === text).length;
+  }
+
+  /** The config messages accepted from index `from` on. */
+  configs(from = 0): ConfigMessage[] {
+    return this.messages
+      .slice(from)
+      .flatMap((message) => (message.type === 'config' ? [message] : []));
+  }
+}
+
+export interface Ending {
+  readonly confirmation: Confirmation;
+  readonly reason: ConfirmationEndReason;
+}
+
+type SessionHook = (session: CallSession) => void;
+
+/**
+ * A call flow that records every call it receives. Tests set the `on…` hooks to act the way a real
+ * flow would: open, end or replace a confirmation, or pause.
+ */
+export class RecordingFlow implements CallFlow {
+  readonly prompts = PROMPTS;
+  readonly keys: DtmfKey[] = [];
+  readonly speeches: string[] = [];
+  readonly digitEntries: CollectedDigits[] = [];
+  readonly consents: Confirmation[] = [];
+  readonly endings: Ending[] = [];
+  readonly callEnds: CallEndSource[] = [];
+  startedCount = 0;
+
+  onStarted: SessionHook = () => undefined;
+  onKey: (key: DtmfKey, session: CallSession) => void = () => undefined;
+  onSpeech: (text: string, session: CallSession) => void = () => undefined;
+  onConsented: (confirmation: Confirmation, session: CallSession) => void = () => undefined;
+
+  started(session: CallSession): void {
+    this.startedCount += 1;
+    this.onStarted(session);
+  }
+
+  key(key: DtmfKey, session: CallSession): void {
+    this.keys.push(key);
+    this.onKey(key, session);
+  }
+
+  digitsCollected(entry: CollectedDigits): void {
+    this.digitEntries.push(entry);
+  }
+
+  speech(turn: SpeechTurn, session: CallSession): void {
+    this.speeches.push(turn.text);
+    this.onSpeech(turn.text, session);
+  }
+
+  consented(confirmation: Confirmation, session: CallSession): void {
+    this.consents.push(confirmation);
+    this.onConsented(confirmation, session);
+  }
+
+  confirmationEnded(confirmation: Confirmation, reason: ConfirmationEndReason): void {
+    this.endings.push({ confirmation, reason });
+  }
+
+  ended(source: CallEndSource): void {
+    this.callEnds.push(source);
+  }
+
+  /** The reasons of every ending so far, in order. */
+  reasons(): ConfirmationEndReason[] {
+    return this.endings.map((ending) => ending.reason);
+  }
+}
+
+export interface Harness<Tracker extends PlaybackTracker> {
+  readonly scheduler: FakeScheduler;
+  readonly port: RecordingPort;
+  readonly tracker: Tracker;
+  readonly flow: RecordingFlow;
+  readonly session: CallSession;
+  readonly call: AcceptedCall;
+  readonly log: LineCapture;
+}
+
+function build<Tracker extends PlaybackTracker>(tracker: Tracker): Harness<Tracker> {
+  const scheduler = createFakeScheduler(START_MS);
+  const port = new RecordingPort();
+  const flow = new RecordingFlow();
+  const log = createLineCapture();
+  const call: AcceptedCall = {
+    handle: CallHandleSchema.parse('specCallOne'),
+    callSid: CallSidSchema.parse('CA' + '0'.repeat(31) + '1'),
+  };
+  const session = createCallSession({
+    call,
+    port,
+    messages: relayMessages,
+    clock: scheduler,
+    scheduler,
+    logger: createLogger({ level: 'debug', destination: log.destination }),
+    timing: TIMING,
+    tracker,
+    flow,
+  });
+  return { scheduler, port, tracker, flow, session, call, log };
+}
+
+/** A session with the scripted tracker: the test says when an utterance finished playing. */
+export function scriptedHarness(): Harness<ScriptedPlaybackTracker> {
+  return build(createScriptedPlaybackTracker());
+}
+
+/** A session with the fail-closed tracker: no utterance is ever known to have finished. */
+export function failClosedHarness(): Harness<PlaybackTracker> {
+  return build(createFailClosedPlaybackTracker());
+}
+
+/** Runs the timers due at the current instant: speech queued now has been sent afterwards. */
+export function settle(h: Harness<PlaybackTracker>): void {
+  h.scheduler.advanceBy(0);
+}
+
+/**
+ * Starts the session with a flow that opens one confirmation from `started`, as a real flow does
+ * after a request has been drafted, and lets the readback go out. Returns the snapshot `begin`
+ * returned.
+ */
+export function openConfirmation<Tracker extends PlaybackTracker>(
+  h: Harness<Tracker>,
+  make: (clock: Clock) => ConfirmationRequest,
+): Confirmation {
+  const opened: Confirmation[] = [];
+  h.flow.onStarted = (session) => {
+    opened.push(session.gate.begin(make(h.scheduler)));
+  };
+  h.session.start();
+  settle(h);
+  const first = opened[0];
+  if (first === undefined) throw new Error('The flow did not open a confirmation.');
+  return first;
+}
+
+/** Opens a confirmation for draft A with readback A and the given target. */
+export function openDraftA<Tracker extends PlaybackTracker>(
+  h: Harness<Tracker>,
+  current: Target = target(),
+): Confirmation {
+  return openConfirmation(h, (clock) =>
+    draftRequest(clock, { readback: READBACK_A, target: current }),
+  );
+}
+
+/** The pending confirmation; fails the test when there is none. */
+export function pendingOf(h: Harness<PlaybackTracker>): Confirmation {
+  const pending = h.session.gate.pending();
+  expect(pending, 'a confirmation should be pending').not.toBeNull();
+  if (pending === null) throw new Error('No confirmation is pending.');
+  return pending;
+}
+
+/** The readback in flight of the pending confirmation; fails the test when there is none. */
+export function readbackInFlight(h: Harness<PlaybackTracker>): UtteranceId {
+  const id = pendingOf(h).utteranceId;
+  expect(id, 'a readback should be in flight').not.toBeNull();
+  if (id === null) throw new Error('No readback is in flight.');
+  return id;
+}
+
+/** Delivers keys one by one, letting the timers due at each instant run after each. */
+export function press(h: Harness<PlaybackTracker>, ...keys: DtmfKey[]): void {
+  for (const digit of keys) {
+    h.session.onMessage({ type: 'dtmf', digit });
+    settle(h);
+  }
+}
+
+export function promptMessage(text: string, final: boolean): RelayCallMessage {
+  return { type: 'prompt', text, final, language: null };
+}
+
+export const INTERRUPT_MESSAGE: RelayCallMessage = {
+  type: 'interrupt',
+  utteranceUntilInterrupt: null,
+  durationUntilInterruptMs: null,
+};
+
+/** Delivers caller speech, then lets the timers due at that instant run. */
+export function speak(h: Harness<PlaybackTracker>, text: string, final: boolean): void {
+  h.session.onMessage(promptMessage(text, final));
+  settle(h);
+}
+
+/** Delivers an `interrupt` message, then lets the timers due at that instant run. */
+export function interruptCall(h: Harness<PlaybackTracker>): void {
+  h.session.onMessage(INTERRUPT_MESSAGE);
+  settle(h);
+}
+
+/** Declares the readback in flight finished. Returns its id. */
+export function finishReadback(h: Harness<ScriptedPlaybackTracker>): UtteranceId {
+  settle(h);
+  const id = readbackInFlight(h);
+  h.tracker.finish(id);
+  return id;
+}
+
+/** Finishes the readback in flight and waits out the guard window: the gate is armed after. */
+export function arm(h: Harness<ScriptedPlaybackTracker>): void {
+  finishReadback(h);
+  h.scheduler.advanceBy(GUARD_MS);
+  expect(pendingOf(h).state).toBe('armed');
+}
+
+/**
+ * Interrupts the readback in flight with an `interrupt` message and waits out the quiet window,
+ * as many times as given.
+ */
+export function interruptReadbacks(h: Harness<ScriptedPlaybackTracker>, times: number): void {
+  for (let round = 0; round < times; round += 1) {
+    settle(h);
+    readbackInFlight(h);
+    h.scheduler.advanceBy(100);
+    interruptCall(h);
+    h.scheduler.advanceBy(QUIET_MS);
+  }
+}
+
+/** A flow hook that pauses or resumes on `*`, as the normal call does. */
+export function pauseOnStar(key: DtmfKey, session: CallSession): void {
+  if (key === '*') session.setPaused(!session.paused());
+}
