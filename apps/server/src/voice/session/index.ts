@@ -1,3 +1,11 @@
+import { createCallSession as buildCallSession } from './call/index.js';
+import { createConsentGate as buildConsentGate } from './gate/index.js';
+import {
+  createEventPlaybackTracker as buildEventPlaybackTracker,
+  createFailClosedPlaybackTracker as buildFailClosedPlaybackTracker,
+  createPlaybackTracker as buildPlaybackTracker,
+  createScriptedPlaybackTracker as buildScriptedPlaybackTracker,
+} from './playback/index.js';
 import type {
   CreateCallSession,
   CreateConsentGate,
@@ -9,15 +17,13 @@ import type {
 
 export * from './types.js';
 
-function notBuilt(): never {
-  throw new Error('The call session is not built yet.');
-}
+/* The call session's factories, each under the name and type its contract gives it. */
 
-/* Placeholders for the call session. Each keeps its name and type when it is built. */
-
-export const createCallSession: CreateCallSession = notBuilt;
-export const createConsentGate: CreateConsentGate = notBuilt;
-export const createFailClosedPlaybackTracker: CreateFailClosedPlaybackTracker = notBuilt;
-export const createScriptedPlaybackTracker: CreateScriptedPlaybackTracker = notBuilt;
-export const createEventPlaybackTracker: CreateEventPlaybackTracker = notBuilt;
-export const createPlaybackTracker: CreatePlaybackTracker = notBuilt;
+export const createCallSession: CreateCallSession = buildCallSession;
+export const createConsentGate: CreateConsentGate = buildConsentGate;
+export const createFailClosedPlaybackTracker: CreateFailClosedPlaybackTracker =
+  buildFailClosedPlaybackTracker;
+export const createScriptedPlaybackTracker: CreateScriptedPlaybackTracker =
+  buildScriptedPlaybackTracker;
+export const createEventPlaybackTracker: CreateEventPlaybackTracker = buildEventPlaybackTracker;
+export const createPlaybackTracker: CreatePlaybackTracker = buildPlaybackTracker;

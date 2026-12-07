@@ -1,0 +1,563 @@
+import type { Clock, Scheduler, TimerHandle } from '@hear-my-cart/domain/kernel';
+
+import type { AppLogger } from '../../../logging/index.js';
+import type {
+  OutboundBuilders,
+  OutboundRelayMessage,
+  RelaySocketPort,
+} from '../../twilio/types.js';
+import { createIdSequence } from '../ids.js';
+import {
+  SPEECH_PRIORITIES,
+  type PlaybackAnswer,
+  type PlaybackTracker,
+  type SentUtterance,
+  type SpeechPriority,
+  type SpeechQueue,
+  type Utterance,
+  type UtteranceId,
+} from '../types.js';
+
+/*
+ * The speech queue of one call. It decides what is sent and in which order; it never waits for
+ * an utterance to finish playing, because nothing on the server can know that for certain.
+ *
+ * What holds an utterance back:
+ * - a higher-priority utterance ahead of it, or an older one of the same priority;
+ * - its coalescing window, when it has a coalescing key;
+ * - for an alert: caller speech, the quiet window after it, pause mode, and an interrupted
+ *   outcome still waiting to be said again;
+ * - the call not having started yet.
+ *
+ * Every utterance is sent as one text message holding the whole rendered text, marked as the
+ * last token. Rendering happens at send time, so amounts come from the latest state.
+ */
+
+/** How many times one outcome is said again after interruptions before it is let go. */
+export const MAX_OUTCOME_REPLAYS = 3;
+
+/** How many sent utterances are remembered for replays and for errors. */
+const SENT_HISTORY = 32;
+
+const RANK: Readonly<Record<SpeechPriority, number>> = Object.freeze({
+  safety: 0,
+  outcome: 1,
+  answer: 2,
+  alert: 3,
+});
+
+export interface SpeechQueueDeps {
+  readonly port: RelaySocketPort;
+  readonly outbound: Pick<OutboundBuilders, 'text' | 'end'>;
+  readonly clock: Clock;
+  readonly scheduler: Scheduler;
+  readonly tracker: PlaybackTracker;
+  /** Lines carry fixed words only: never spoken text. */
+  readonly logger: AppLogger;
+  /** The coalescing window, in milliseconds. */
+  readonly coalesceMs: number;
+  /** The quiet window after caller speech, in milliseconds. */
+  readonly quietMs: number;
+}
+
+export interface SayOptions {
+  /**
+   * Speech of the consent gate: readbacks and the gate's own lines. `repeat` never says it
+   * again and it is never queued again after a platform error; the gate does its own replays.
+   */
+  readonly gate?: boolean;
+  /**
+   * A waiting utterance with the same replace key, a copy queued again after a platform error
+   * included, is dropped in favour of this one, so one notice is never said twice in a row.
+   * Unlike a coalescing key it adds no wait.
+   */
+  readonly replaceKey?: string;
+}
+
+/** The queue plus what the call session needs to drive it. */
+export interface CallSpeechQueue extends SpeechQueue {
+  say(utterance: Utterance, options?: SayOptions): UtteranceId;
+  /** Lets speech go out. Until then everything waits. */
+  start(): void;
+  /**
+   * Caller speech was heard now: a prompt while speech interpretation is not paused. A final
+   * prompt also ends the caller's turn, so outcomes sent before it are no longer taken as
+   * interrupted by a later interruption.
+   */
+  callerSpoke(final: boolean): void;
+  /**
+   * The platform reported that the caller interrupted agent speech. Every outcome sent since the
+   * caller's last final prompt that is not known to have finished is kept and said again at the
+   * next pause in the conversation.
+   */
+  callerInterrupted(): void;
+  /** Pause mode: alerts wait while it is on. */
+  setPaused(paused: boolean): void;
+  /**
+   * The platform refused something. The utterance sent most recently is queued again, once, unless
+   * it is the gate's or the tracker knows it finished or was cut off.
+   */
+  platformError(): void;
+  /** Sends a control message at once, ahead of speech still waiting. False when nothing was sent. */
+  sendControl(message: OutboundRelayMessage): boolean;
+  /**
+   * Sends the speech still waiting, alerts excepted and coalescing windows cut short, then the
+   * platform's `end` message. Nothing is sent after that. Idempotent.
+   */
+  finish(): void;
+  /** The call is over: everything waiting is dropped, every timer stops, nothing is sent. */
+  close(): void;
+}
+
+interface Entry {
+  readonly id: UtteranceId;
+  readonly seq: number;
+  readonly priority: SpeechPriority;
+  readonly render: () => string;
+  readonly coalesceKey: string | undefined;
+  readonly replaceKey: string | undefined;
+  readonly readyAt: number;
+  readonly gate: boolean;
+  /** True for a copy queued again after a platform error: it is never queued again itself. */
+  readonly copy: boolean;
+  /** For an outcome: how many times it has already been said again after interruptions. */
+  readonly replays: number;
+}
+
+interface SentRecord {
+  readonly id: UtteranceId;
+  readonly priority: SpeechPriority;
+  readonly render: () => string;
+  readonly replaceKey: string | undefined;
+  readonly gate: boolean;
+  readonly copy: boolean;
+  readonly replays: number;
+  requeued: boolean;
+  kept: boolean;
+}
+
+interface KeptOutcome {
+  readonly render: () => string;
+  readonly replays: number;
+}
+
+function isPriority(value: unknown): value is SpeechPriority {
+  return typeof value === 'string' && (SPEECH_PRIORITIES as readonly string[]).includes(value);
+}
+
+/** Throws a TypeError for anything that is not an utterance. Names no value. */
+function checkUtterance(utterance: Utterance): void {
+  if (typeof utterance !== 'object' || utterance === null) {
+    throw new TypeError('An utterance must be an object.');
+  }
+  if (!isPriority(utterance.priority)) {
+    throw new TypeError('An utterance must have one of the speech priorities.');
+  }
+  if (typeof utterance.render !== 'function') {
+    throw new TypeError('An utterance must have a render function.');
+  }
+  if (utterance.coalesceKey !== undefined && typeof utterance.coalesceKey !== 'string') {
+    throw new TypeError('A coalescing key must be a string.');
+  }
+}
+
+export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
+  const { clock, scheduler, tracker, port } = deps;
+  const nextId = createIdSequence('u');
+  let nextSeq = 0;
+
+  /** Waiting entries, sorted by priority and then by the order they were queued. */
+  let entries: Entry[] = [];
+  let kept: KeptOutcome[] = [];
+  const history: SentRecord[] = [];
+  /** Outcomes sent since the caller's last final prompt. */
+  let outcomesThisTurn = new Set<UtteranceId>();
+  let lastAnswer: (() => string) | null = null;
+
+  let started = false;
+  let paused = false;
+  let finishing = false;
+  let endSent = false;
+  let closed = false;
+  let lastCallerSpeechAt: number | null = null;
+
+  let flushTimer: TimerHandle | null = null;
+  let flushAt = Number.POSITIVE_INFINITY;
+
+  const log = (level: 'info' | 'warn' | 'error', fields: object, message: string): void => {
+    try {
+      deps.logger[level](fields, message);
+    } catch {
+      // A failing log line never stops the call.
+    }
+  };
+
+  const answerOf = (id: UtteranceId): PlaybackAnswer => {
+    try {
+      return tracker.answer(id);
+    } catch {
+      log('warn', { event: 'playbackTrackerFailed' }, 'the playback tracker failed to answer');
+      return 'unknown';
+    }
+  };
+
+  const canSend = (): boolean => started && !closed && !endSent;
+
+  const quietFrom = (): number =>
+    lastCallerSpeechAt === null ? Number.NEGATIVE_INFINITY : lastCallerSpeechAt + deps.quietMs;
+
+  const insert = (entry: Entry): void => {
+    let index = entries.length;
+    while (index > 0) {
+      const before = entries[index - 1];
+      if (before === undefined || RANK[before.priority] <= RANK[entry.priority]) break;
+      index -= 1;
+    }
+    entries.splice(index, 0, entry);
+  };
+
+  const enqueue = (
+    priority: SpeechPriority,
+    render: () => string,
+    extra: {
+      readonly coalesceKey?: string;
+      readonly replaceKey?: string;
+      readonly gate?: boolean;
+      readonly copy?: boolean;
+      readonly replays?: number;
+    } = {},
+  ): Entry => {
+    const now = clock.now();
+    const entry: Entry = {
+      id: nextId() as UtteranceId,
+      seq: nextSeq,
+      priority,
+      render,
+      coalesceKey: extra.coalesceKey,
+      replaceKey: extra.replaceKey,
+      readyAt: extra.coalesceKey === undefined ? now : now + deps.coalesceMs,
+      gate: extra.gate === true,
+      copy: extra.copy === true,
+      replays: extra.replays ?? 0,
+    };
+    nextSeq += 1;
+    insert(entry);
+    return entry;
+  };
+
+  const releaseKept = (): void => {
+    const waiting = kept;
+    kept = [];
+    for (const outcome of waiting) {
+      enqueue('outcome', outcome.render, { replays: outcome.replays });
+    }
+  };
+
+  const keep = (record: SentRecord): void => {
+    if (record.kept) return;
+    record.kept = true;
+    outcomesThisTurn.delete(record.id);
+    if (record.replays >= MAX_OUTCOME_REPLAYS) {
+      log(
+        'info',
+        { event: 'outcomeReplayLimit' },
+        'an interrupted outcome reached its replay limit',
+      );
+      return;
+    }
+    kept.push({ render: record.render, replays: record.replays + 1 });
+  };
+
+  const remember = (record: SentRecord): void => {
+    history.push(record);
+    if (history.length > SENT_HISTORY) history.shift();
+  };
+
+  const findSent = (id: UtteranceId): SentRecord | undefined =>
+    history.find((record) => record.id === id);
+
+  /** Holds that only time can lift, as the clock time they lift at; null when time cannot. */
+  const eligibleAt = (entry: Entry): number | null => {
+    if (finishing) return Number.NEGATIVE_INFINITY;
+    if (entry.priority !== 'alert') return entry.readyAt;
+    if (paused || kept.length > 0) return null;
+    return Math.max(entry.readyAt, quietFrom());
+  };
+
+  type Transmitted = 'sent' | 'dropped' | 'refused';
+
+  const transmit = (entry: Entry): Transmitted => {
+    let text: unknown;
+    try {
+      text = entry.render();
+    } catch {
+      log(
+        'warn',
+        { event: 'speechRenderFailed', priority: entry.priority },
+        'speech was not rendered',
+      );
+      return 'dropped';
+    }
+    if (typeof text !== 'string' || text.length === 0) {
+      log(
+        'warn',
+        { event: 'speechRenderEmpty', priority: entry.priority },
+        'speech rendered empty',
+      );
+      return 'dropped';
+    }
+    let accepted: boolean;
+    try {
+      accepted = port.send(deps.outbound.text({ token: text, last: true }));
+    } catch {
+      log('warn', { event: 'speechSendFailed', priority: entry.priority }, 'speech was not sent');
+      return 'dropped';
+    }
+    if (!accepted) return 'refused';
+
+    const sentAt = clock.now();
+    remember({
+      id: entry.id,
+      priority: entry.priority,
+      render: entry.render,
+      replaceKey: entry.replaceKey,
+      gate: entry.gate,
+      copy: entry.copy,
+      replays: entry.replays,
+      requeued: false,
+      kept: false,
+    });
+    if (entry.priority === 'outcome') outcomesThisTurn.add(entry.id);
+    if (entry.priority === 'answer' && !entry.gate) lastAnswer = entry.render;
+    const sent: SentUtterance = Object.freeze({
+      id: entry.id,
+      priority: entry.priority,
+      text,
+      sentAt,
+    });
+    try {
+      tracker.utteranceSent(sent);
+    } catch {
+      log('warn', { event: 'playbackTrackerFailed' }, 'the playback tracker failed to take a send');
+    }
+    return 'sent';
+  };
+
+  const sendEnd = (): void => {
+    endSent = true;
+    try {
+      port.send(deps.outbound.end());
+      log('info', { event: 'callEndSent' }, 'the call end was sent');
+    } catch {
+      log('warn', { event: 'callEndFailed' }, 'the call end was not sent');
+    }
+  };
+
+  /** The earliest clock time at which a flush could send something more, or null. */
+  const nextWake = (now: number): number | null => {
+    let wake: number | null = null;
+    const consider = (at: number | null): void => {
+      if (at === null || at <= now) return;
+      wake = wake === null ? at : Math.min(wake, at);
+    };
+    if (kept.length > 0) consider(quietFrom());
+    const head = entries[0];
+    if (head !== undefined) consider(eligibleAt(head));
+    return wake;
+  };
+
+  function requestFlush(at: number): void {
+    if (!canSend()) return;
+    if (entries.length === 0 && kept.length === 0 && !finishing) return;
+    if (flushTimer !== null && flushAt <= at) return;
+    flushTimer?.cancel();
+    flushAt = at;
+    flushTimer = scheduler.schedule(Math.max(0, at - clock.now()), () => {
+      flushTimer = null;
+      flushAt = Number.POSITIVE_INFINITY;
+      try {
+        flush();
+      } catch {
+        log('error', { event: 'speechFlushFailed' }, 'the speech queue failed to send');
+      }
+    });
+  }
+
+  function flush(): void {
+    if (!canSend()) return;
+    const now = clock.now();
+    if (kept.length > 0 && (finishing || now >= quietFrom())) releaseKept();
+    if (finishing) entries = entries.filter((entry) => entry.priority !== 'alert');
+
+    while (entries.length > 0) {
+      const head = entries[0];
+      if (head === undefined) break;
+      const at = eligibleAt(head);
+      if (at === null || at > now) break;
+      entries.shift();
+      if (transmit(head) === 'refused') {
+        // The socket is not open: nothing more can be sent, so nothing is retried.
+        entries.unshift(head);
+        return;
+      }
+      if (!canSend()) return;
+    }
+
+    if (finishing && entries.length === 0 && kept.length === 0) {
+      sendEnd();
+      return;
+    }
+    const wake = nextWake(now);
+    if (wake !== null) requestFlush(wake);
+  }
+
+  let unsubscribe: () => void = () => undefined;
+  try {
+    unsubscribe = tracker.onChange((id) => {
+      if (closed) return;
+      const record = findSent(id);
+      if (record?.priority !== 'outcome' || record.kept) return;
+      if (answerOf(id) !== 'interrupted') return;
+      keep(record);
+      requestFlush(clock.now());
+    });
+  } catch {
+    log('warn', { event: 'playbackTrackerFailed' }, 'the playback tracker took no listener');
+  }
+
+  const queue: CallSpeechQueue = {
+    say(utterance: Utterance, options: SayOptions = {}): UtteranceId {
+      checkUtterance(utterance);
+      if (closed || endSent) return nextId() as UtteranceId;
+      const { coalesceKey } = utterance;
+      let { priority } = utterance;
+      if (coalesceKey !== undefined) {
+        // One logical change, one announcement: a newer utterance with the same key replaces
+        // the one still waiting, and is said at the higher of their priorities, so an alert
+        // never holds back an outcome it replaced.
+        for (const entry of entries) {
+          if (entry.coalesceKey === coalesceKey && RANK[entry.priority] < RANK[priority]) {
+            priority = entry.priority;
+          }
+        }
+        entries = entries.filter((entry) => entry.coalesceKey !== coalesceKey);
+      }
+      const { replaceKey } = options;
+      if (replaceKey !== undefined) {
+        entries = entries.filter((entry) => entry.replaceKey !== replaceKey);
+      }
+      const entry = enqueue(priority, utterance.render, {
+        coalesceKey,
+        replaceKey,
+        gate: options.gate === true,
+      });
+      requestFlush(entry.readyAt);
+      return entry.id;
+    },
+
+    repeat(): UtteranceId | null {
+      if (closed || endSent) return null;
+      if (kept.length > 0) releaseKept();
+      const render = lastAnswer;
+      const entry = render === null ? null : enqueue('answer', render);
+      requestFlush(clock.now());
+      return entry?.id ?? null;
+    },
+
+    cancel(id: UtteranceId): boolean {
+      const index = entries.findIndex((entry) => entry.id === id);
+      if (index === -1) return false;
+      entries.splice(index, 1);
+      requestFlush(clock.now());
+      return true;
+    },
+
+    waiting: (): number => entries.length + kept.length,
+
+    start(): void {
+      if (started || closed) return;
+      started = true;
+      requestFlush(clock.now());
+    },
+
+    callerSpoke(final: boolean): void {
+      if (closed) return;
+      const now = clock.now();
+      lastCallerSpeechAt = now;
+      if (final) outcomesThisTurn = new Set();
+      requestFlush(now + deps.quietMs);
+    },
+
+    callerInterrupted(): void {
+      if (closed) return;
+      const now = clock.now();
+      lastCallerSpeechAt = now;
+      for (const id of [...outcomesThisTurn]) {
+        const record = findSent(id);
+        if (record === undefined || record.kept) continue;
+        if (answerOf(id) === 'finished') continue;
+        keep(record);
+      }
+      outcomesThisTurn = new Set();
+      requestFlush(now + deps.quietMs);
+    },
+
+    setPaused(next: boolean): void {
+      if (paused === next) return;
+      paused = next;
+      requestFlush(clock.now());
+    },
+
+    platformError(): void {
+      if (closed || endSent) return;
+      const record = history.at(-1);
+      if (record === undefined || record.gate || record.copy || record.requeued) return;
+      const answer = answerOf(record.id);
+      if (answer === 'finished' || answer === 'interrupted') return;
+      record.requeued = true;
+      const entry = enqueue(record.priority, record.render, {
+        replaceKey: record.replaceKey,
+        copy: true,
+        replays: record.replays,
+      });
+      log(
+        'info',
+        { event: 'speechQueuedAgain', priority: record.priority },
+        'speech was queued again after a platform error',
+      );
+      requestFlush(entry.readyAt);
+    },
+
+    sendControl(message: OutboundRelayMessage): boolean {
+      if (!canSend()) return false;
+      try {
+        return port.send(message);
+      } catch {
+        log('warn', { event: 'controlSendFailed' }, 'a control message was not sent');
+        return false;
+      }
+    },
+
+    finish(): void {
+      if (finishing || closed) return;
+      finishing = true;
+      requestFlush(clock.now());
+    },
+
+    close(): void {
+      if (closed) return;
+      closed = true;
+      flushTimer?.cancel();
+      flushTimer = null;
+      entries = [];
+      kept = [];
+      outcomesThisTurn = new Set();
+      try {
+        unsubscribe();
+      } catch {
+        // The tracker is going away with the call.
+      }
+    },
+  };
+  return Object.freeze(queue);
+}

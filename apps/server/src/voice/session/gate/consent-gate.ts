@@ -1,0 +1,506 @@
+import type { DraftId, ReadbackState, RequestId, Version } from '@hear-my-cart/contracts';
+import type { TimerHandle } from '@hear-my-cart/domain/kernel';
+
+import type { DtmfKey } from '../../twilio/types.js';
+import { createIdSequence } from '../ids.js';
+import {
+  CONFIRMATION_END_REASONS,
+  MAX_INTERRUPTED_READBACKS,
+  type Confirmation,
+  type ConfirmationEndReason,
+  type ConfirmationId,
+  type ConfirmationRequest,
+  type ConfirmationSubject,
+  type ConsentGate,
+  type ConsentGateDeps,
+  type CreateConsentGate,
+  type ExternalEndReason,
+  type GateKeyResult,
+  type PlaybackAnswer,
+  type UtteranceId,
+} from '../types.js';
+
+/*
+ * The consent gate: the only path from a draft to a sent request and from an open request to a
+ * withdrawal. When it is not certain, it stays closed.
+ *
+ * A confirmation is `reading` until the tracker answers `finished` for the readback in flight and
+ * the guard window has then passed; only then is it `armed`, and only an armed confirmation
+ * consents, to a key 1 before it expires and while its target still has the version that was read
+ * back. Time alone never arms it: the guard window starts at the moment the tracker reported the
+ * finish, and arming checks that answer again. Speech never consents and never ends it. A
+ * tracker that refuses the gate's listener leaves it closed for good.
+ *
+ * Every confirmation ends exactly once: by consent, or by one end reason. The state is final
+ * before the effect is called, so an effect that throws, or that calls back into the gate, can
+ * never let a confirmation consent. Once the call is ending or over, nothing more is opened.
+ */
+
+export interface ConsentGateOptions {
+  /** Receives an error thrown inside a gate timer, which has no caller to throw to. */
+  readonly reportError?: (error: unknown) => void;
+}
+
+/**
+ * The most confirmations one `begin` ends as `replaced`. An effect may open a confirmation from
+ * inside its own call; past this many, `begin` throws instead of going round for ever.
+ */
+export const MAX_REPLACED_PER_BEGIN = 8;
+
+/** The gate, plus what the call session needs once the call is ending or over. */
+export interface CallConsentGate extends ConsentGate {
+  /**
+   * The call is ending (`ending`) or over (`over`). The pending confirmation ends as `callEnded`,
+   * and from then on `begin` opens nothing, schedules nothing and says nothing: it returns a
+   * confirmation in state `cancelled`. While the call is ending, that refused confirmation is
+   * reported as ended with `callEnded`; once the call is over nothing is reported, because
+   * nothing follows the end of the call. A call that is over never goes back to ending.
+   */
+  stop(stage: 'ending' | 'over'): void;
+}
+
+const EXTERNAL_END_REASONS: readonly ExternalEndReason[] = CONFIRMATION_END_REASONS.filter(
+  (reason): reason is ExternalEndReason => reason !== 'cancelled' && reason !== 'expired',
+);
+
+const STOP_STAGES: readonly string[] = ['ending', 'over'];
+
+interface Pending {
+  readonly id: ConfirmationId;
+  readonly request: ConfirmationRequest;
+  readonly subject: ConfirmationSubject;
+  readonly targetVersion: Version;
+  readonly expiresAt: number;
+  state: 'reading' | 'armed';
+  /** The readback in flight, or that armed the confirmation; null between replays. */
+  utteranceId: UtteranceId | null;
+  interruptions: number;
+  /** When the guard window after the readback's reported finish ends; null until then. */
+  armAt: number | null;
+  guardTimer: TimerHandle | null;
+  waitTimer: TimerHandle | null;
+  expiryTimer: TimerHandle | null;
+  /** Everything said for this confirmation, so what is still unsent can be dropped at its end. */
+  readonly spoken: UtteranceId[];
+  /** Whether the stopped line was said since the last readback. */
+  stoppedLineSaid: boolean;
+}
+
+type Ending =
+  | { readonly kind: 'consented' }
+  | { readonly kind: 'ended'; readonly reason: ConfirmationEndReason };
+
+function isWholeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** A frozen copy of a subject, or a TypeError. */
+function copySubject(subject: ConfirmationSubject): ConfirmationSubject {
+  const value: unknown = subject;
+  if (typeof value === 'object' && value !== null) {
+    const { kind, draftId, requestId } = value as {
+      kind?: unknown;
+      draftId?: unknown;
+      requestId?: unknown;
+    };
+    if (kind === 'draft' && typeof draftId === 'string') {
+      return Object.freeze({ kind: 'draft', draftId: draftId as DraftId });
+    }
+    if (kind === 'withdrawal' && typeof requestId === 'string') {
+      return Object.freeze({ kind: 'withdrawal', requestId: requestId as RequestId });
+    }
+  }
+  throw new TypeError('A confirmation subject is a draft or a withdrawal.');
+}
+
+/** Throws for a request the gate cannot hold. Names no value. */
+function checkRequest(request: ConfirmationRequest): void {
+  const value: unknown = request;
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError('A confirmation request must be an object.');
+  }
+  if (!isWholeNumber(request.targetVersion)) {
+    throw new RangeError('A target version must be a whole number, zero or more.');
+  }
+  if (!isWholeNumber(request.expiresAt)) {
+    throw new RangeError('An expiry must be a clock time in whole milliseconds.');
+  }
+  if (
+    typeof request.currentTargetVersion !== 'function' ||
+    typeof request.readback !== 'function'
+  ) {
+    throw new TypeError('A confirmation request must read its target and render its readback.');
+  }
+}
+
+/** The gate, with a place to report errors thrown inside its timers. */
+export function createGate(
+  deps: ConsentGateDeps,
+  options: ConsentGateOptions = {},
+): CallConsentGate {
+  if (!isWholeNumber(deps.guardMs) || !isWholeNumber(deps.quietMs)) {
+    throw new RangeError('The guard and quiet windows must be whole milliseconds, zero or more.');
+  }
+  const nextId = createIdSequence('c');
+  let pending: Pending | null = null;
+  /** How far the call has gone towards its end. */
+  let stage: 'open' | 'ending' | 'over' = 'open';
+  /** False when the tracker refused the listener: without its news the gate never arms. */
+  let trackerHeard = true;
+
+  const now = (): number => deps.clock.now();
+
+  const report = (error: unknown): void => {
+    try {
+      options.reportError?.(error);
+    } catch {
+      // Nothing more can be done with it.
+    }
+  };
+
+  /** Runs a timer's work; a timer has no caller to throw to. */
+  const guarded = (task: () => void): void => {
+    try {
+      task();
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const snapshot = (p: Pending, state: ReadbackState = p.state): Confirmation =>
+    Object.freeze({
+      id: p.id,
+      call: deps.call,
+      subject: p.subject,
+      targetVersion: p.targetVersion,
+      state,
+      utteranceId: p.utteranceId,
+      interruptions: p.interruptions,
+      expiresAt: p.expiresAt,
+    });
+
+  /** The tracker's answer; a tracker that fails answers `unknown`. */
+  const answerOf = (id: UtteranceId): PlaybackAnswer => {
+    try {
+      return deps.tracker.answer(id);
+    } catch {
+      return 'unknown';
+    }
+  };
+
+  const dropUnsent = (id: UtteranceId): void => {
+    try {
+      deps.speech.cancel(id);
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const stopGuard = (p: Pending): void => {
+    p.guardTimer?.cancel();
+    p.guardTimer = null;
+    p.armAt = null;
+  };
+
+  const stopWait = (p: Pending): void => {
+    p.waitTimer?.cancel();
+    p.waitTimer = null;
+  };
+
+  const say = (p: Pending, render: () => string): UtteranceId => {
+    const id = deps.speech.say({ priority: 'answer', render });
+    p.spoken.push(id);
+    return id;
+  };
+
+  /** Drops every line of this confirmation that has not been sent yet, and forgets them all. */
+  const dropAllUnsent = (p: Pending): void => {
+    for (const id of p.spoken.splice(0)) dropUnsent(id);
+  };
+
+  /**
+   * Reads the readback (again) at once; the confirmation arms only after this one finishes. Lines
+   * of this confirmation still waiting to be sent are dropped first, so they never pile up.
+   */
+  const sayReadback = (p: Pending): void => {
+    stopGuard(p);
+    p.utteranceId = null;
+    dropAllUnsent(p);
+    p.stoppedLineSaid = false;
+    p.utteranceId = say(p, () => p.request.readback());
+  };
+
+  /**
+   * Ends a pending confirmation once. Its state is final before the effect runs. False, and
+   * nothing reported, when it is no longer the pending one: it has ended already.
+   */
+  const close = (p: Pending, ending: Ending): boolean => {
+    if (pending !== p) return false;
+    pending = null;
+    stopGuard(p);
+    stopWait(p);
+    p.expiryTimer?.cancel();
+    p.expiryTimer = null;
+    dropAllUnsent(p);
+    if (ending.kind === 'consented') {
+      deps.effects.consented(snapshot(p, 'consumed'));
+    } else {
+      const state: ReadbackState = ending.reason === 'expired' ? 'expired' : 'cancelled';
+      deps.effects.ended(snapshot(p, state), ending.reason);
+    }
+    return true;
+  };
+
+  /** Arms a reading confirmation whose guard window has passed, if the readback still finished. */
+  const armIfDue = (p: Pending, at: number): void => {
+    if (p.state !== 'reading' || p.utteranceId === null || p.armAt === null) return;
+    if (at < p.armAt) return;
+    if (answerOf(p.utteranceId) !== 'finished') {
+      stopGuard(p);
+      return;
+    }
+    p.guardTimer?.cancel();
+    p.guardTimer = null;
+    p.state = 'armed';
+  };
+
+  /** The tracker reported that the readback in flight finished: the guard window starts now. */
+  const startGuard = (p: Pending): void => {
+    if (!trackerHeard) return;
+    if (p.state !== 'reading' || p.utteranceId === null || p.armAt !== null) return;
+    const readback = p.utteranceId;
+    p.armAt = now() + deps.guardMs;
+    p.guardTimer = deps.scheduler.schedule(deps.guardMs, () => {
+      guarded(() => {
+        p.guardTimer = null;
+        if (pending !== p || p.utteranceId !== readback) return;
+        armIfDue(p, now());
+      });
+    });
+  };
+
+  /** Starts, or starts again, the wait after an interruption. */
+  const restartWait = (p: Pending): void => {
+    stopWait(p);
+    p.waitTimer = deps.scheduler.schedule(deps.quietMs, () => {
+      guarded(() => {
+        p.waitTimer = null;
+        if (pending !== p || p.state !== 'reading' || p.utteranceId !== null) return;
+        if (p.interruptions < MAX_INTERRUPTED_READBACKS) {
+          sayReadback(p);
+        } else if (!p.stoppedLineSaid) {
+          p.stoppedLineSaid = true;
+          say(p, () => deps.prompts.readbackStopped());
+        }
+      });
+    });
+  };
+
+  /** The readback in flight was cut off: one interrupted readback, which can arm nothing now. */
+  const loseReadback = (p: Pending): void => {
+    const lost = p.utteranceId;
+    if (lost === null) return;
+    stopGuard(p);
+    p.utteranceId = null;
+    p.interruptions += 1;
+    dropUnsent(lost);
+    restartWait(p);
+  };
+
+  const interrupted = (): void => {
+    const p = pending;
+    if (p === null || p.state !== 'reading') return;
+    if (p.utteranceId !== null) loseReadback(p);
+    else restartWait(p);
+  };
+
+  /**
+   * It cannot be told whether the readback finished: say so, and read it again at once. The
+   * readback in flight is dropped if it has not been sent; the count of interruptions stays.
+   */
+  const reprompt = (p: Pending): void => {
+    stopGuard(p);
+    p.utteranceId = null;
+    dropAllUnsent(p);
+    say(p, () => deps.prompts.consentUncertain());
+    p.utteranceId = say(p, () => p.request.readback());
+    p.stoppedLineSaid = false;
+  };
+
+  const repeatReadback = (p: Pending): void => {
+    stopWait(p);
+    p.state = 'reading';
+    sayReadback(p);
+  };
+
+  const consent = (p: Pending): GateKeyResult => {
+    let current: unknown;
+    try {
+      current = p.request.currentTargetVersion();
+    } catch {
+      current = null;
+    }
+    // Reading the target may have called back into the gate. A result never claims an effect
+    // that was not reported, and only a confirmation that is still armed and unexpired consents.
+    if (pending !== p) return 'discarded';
+    if (current !== p.targetVersion) {
+      return close(p, { kind: 'ended', reason: 'targetChanged' }) ? 'stale' : 'discarded';
+    }
+    if (p.state !== 'armed' || now() >= p.expiresAt) return 'discarded';
+    return close(p, { kind: 'consented' }) ? 'consented' : 'discarded';
+  };
+
+  /** True once the readbacks of a reading confirmation have stopped. */
+  const replaysStopped = (p: Pending): boolean =>
+    p.interruptions >= MAX_INTERRUPTED_READBACKS && p.utteranceId === null;
+
+  try {
+    deps.tracker.onChange((id) => {
+      guarded(() => {
+        const p = pending;
+        if (p === null || p.state !== 'reading' || p.utteranceId !== id) return;
+        const answer = answerOf(id);
+        if (answer === 'finished') startGuard(p);
+        else if (answer === 'interrupted') loseReadback(p);
+        else stopGuard(p);
+      });
+    });
+  } catch (error) {
+    // Without the tracker's news the gate never arms, which is the safe side.
+    trackerHeard = false;
+    report(error);
+  }
+
+  return Object.freeze({
+    begin(request: ConfirmationRequest): Confirmation {
+      checkRequest(request);
+      const subject = copySubject(request.subject);
+      // The pending confirmation ends as replaced. An effect may open another one from inside
+      // its call: that one is replaced as well, so every confirmation opened ends exactly once.
+      for (let replaced = 0; ; replaced += 1) {
+        const previous = pending;
+        if (previous === null) break;
+        if (replaced === MAX_REPLACED_PER_BEGIN) {
+          throw new Error('Confirmations kept being opened while one was being replaced.');
+        }
+        close(previous, { kind: 'ended', reason: 'replaced' });
+      }
+
+      const p: Pending = {
+        id: nextId() as ConfirmationId,
+        request,
+        subject,
+        targetVersion: request.targetVersion,
+        expiresAt: request.expiresAt,
+        state: 'reading',
+        utteranceId: null,
+        interruptions: 0,
+        armAt: null,
+        guardTimer: null,
+        waitTimer: null,
+        expiryTimer: null,
+        spoken: [],
+        stoppedLineSaid: false,
+      };
+      if (stage !== 'open') {
+        // The call is ending or over: nothing is opened, scheduled or read back.
+        const refused = snapshot(p, 'cancelled');
+        if (stage === 'ending') deps.effects.ended(refused, 'callEnded');
+        return refused;
+      }
+      const at = now();
+      if (at >= p.expiresAt) {
+        // Expired before it opened: nothing is read back, so nothing can invite a key 1.
+        const expired = snapshot(p, 'expired');
+        deps.effects.ended(expired, 'expired');
+        return expired;
+      }
+      pending = p;
+      p.expiryTimer = deps.scheduler.schedule(p.expiresAt - at, () => {
+        guarded(() => {
+          p.expiryTimer = null;
+          close(p, { kind: 'ended', reason: 'expired' });
+        });
+      });
+      sayReadback(p);
+      return snapshot(p);
+    },
+
+    pending(): Confirmation | null {
+      const p = pending;
+      if (p === null) return null;
+      armIfDue(p, now());
+      return snapshot(p);
+    },
+
+    key(key: DtmfKey): GateKeyResult {
+      const p = pending;
+      if (p === null) return 'not-pending';
+      const at = now();
+      if (at >= p.expiresAt) {
+        close(p, { kind: 'ended', reason: 'expired' });
+        return 'not-pending';
+      }
+      armIfDue(p, at);
+      if (key === '*') return 'released';
+
+      if (p.state === 'armed') {
+        if (key === '1') return consent(p);
+        if (key === '2') {
+          return close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
+        }
+        if (key === '7') {
+          repeatReadback(p);
+          return 'repeating';
+        }
+        return 'ignored';
+      }
+
+      if (p.utteranceId !== null) {
+        const answer = answerOf(p.utteranceId);
+        if (answer === 'unknown') {
+          reprompt(p);
+          return 'reprompted';
+        }
+        if (answer === 'interrupted') loseReadback(p);
+        else if (answer === 'finished') startGuard(p);
+        return 'discarded';
+      }
+
+      if (!replaysStopped(p)) return 'discarded';
+      // The replays have stopped: 2 and 7 act, `#` opens the keypad menu, every other digit
+      // (1 included) does nothing.
+      if (key === '2') {
+        return close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
+      }
+      if (key === '7') {
+        repeatReadback(p);
+        return 'repeating';
+      }
+      return key === '#' ? 'released' : 'discarded';
+    },
+
+    interrupted,
+
+    end(reason: ExternalEndReason): void {
+      if (!EXTERNAL_END_REASONS.includes(reason)) {
+        throw new TypeError('That is not a reason a confirmation can be ended for from outside.');
+      }
+      const p = pending;
+      if (p !== null) close(p, { kind: 'ended', reason });
+    },
+
+    stop(next: 'ending' | 'over'): void {
+      if (!STOP_STAGES.includes(next)) {
+        throw new TypeError('A call can only be ending or over.');
+      }
+      if (stage === 'over') return;
+      // The stage changes first, so a confirmation opened from inside the effect is refused.
+      stage = next;
+      const p = pending;
+      if (p !== null) close(p, { kind: 'ended', reason: 'callEnded' });
+    },
+  });
+}
+
+export const createConsentGate: CreateConsentGate = (deps) => createGate(deps);
