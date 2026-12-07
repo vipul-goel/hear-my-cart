@@ -66,8 +66,12 @@ export interface Utterance {
    */
   readonly render: () => string;
   /**
-   * Utterances with the same key that are queued within the coalescing window are spoken once,
-   * as the latest of them: one logical change gives one announcement.
+   * Utterances with the same key that are queued within the coalescing window are spoken once:
+   * one logical change gives one announcement. The one spoken is the one of the highest priority
+   * among them, with its own words and at its own priority, and among several of that priority
+   * the latest. So an outcome and an alert under one key give the outcome, whichever came first.
+   * An utterance that gives way to a waiting one of higher priority is never sent: `say` returns
+   * an id for it that no message is sent under.
    */
   readonly coalesceKey?: string;
 }
@@ -324,6 +328,24 @@ export interface SessionPrompts {
   feedLoss(): string;
 }
 
+export const INTERRUPTION_SIGNALS = ['speaking', 'utteranceEnded'] as const;
+/**
+ * What is known about the caller input that cut into a readback.
+ * - `speaking`: the caller has started to speak, or is still speaking, and the end of the
+ *   utterance has not been reported: an `interrupt` message or a partial prompt.
+ * - `utteranceEnded`: a final prompt: the caller's utterance is complete.
+ */
+export type InterruptionSignal = (typeof INTERRUPTION_SIGNALS)[number];
+
+/**
+ * The longest the gate waits for the end of the caller's utterance before it reads an interrupted
+ * readback again, in milliseconds, counted from the last `speaking` signal. The platform reports
+ * the start of caller speech at once and the finished utterance only when it is complete, so
+ * until then the caller may still be talking. When the quiet window is longer than this, the
+ * quiet window is used.
+ */
+export const REPLAY_HOLD_LIMIT_MS = 5000;
+
 /** What the gate reports. Each is called synchronously, at most once per confirmation. */
 export interface ConsentEffects {
   /** The one fresh consent. This call is the only way a request is sent or withdrawn. */
@@ -352,16 +374,40 @@ export interface ConsentGate {
   /**
    * Caller input cut into the readback, or is still going on. A confirmation that is `reading`
    * loses the readback in flight at once: that is one interrupted readback, and it can no longer
-   * arm the gate. Once `quietMs` have passed without another call, the readback is read again,
-   * or, at the limit, the caller is told that nothing was sent. A call while no readback is in
-   * flight only starts that wait again. A confirmation that is `armed` stays armed. The gate
-   * treats a tracker answer of `interrupted` for the readback in flight the same way. Speech
-   * never consents and never ends a confirmation.
+   * arm the gate. A call while no readback is in flight is not another interruption.
+   *
+   * Every call starts the wait for the replay again, and the latest call alone decides how long
+   * it is:
+   * - `speaking` (also when no signal is given): the gate waits for the end of the utterance. If
+   *   no other call follows, the wait ends `REPLAY_HOLD_LIMIT_MS` after this call, or `quietMs`
+   *   after it when that is longer.
+   * - `utteranceEnded`: the wait ends `quietMs` after this call.
+   * When the wait ends the readback is read again, or, at the limit of interrupted readbacks, the
+   * caller is told that nothing was sent. So one caller utterance that the platform reports as an
+   * `interrupt` and, when it is complete, as a final prompt is one interrupted readback, and
+   * nothing is read while the caller may still be speaking.
+   *
+   * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
+   * for the readback in flight as a `speaking` signal. Speech never consents and never ends a
+   * confirmation, and no signal makes the gate arm: arming needs the tracker's `finished` for the
+   * readback in flight and the guard window after it, as before.
    */
-  interrupted(): void;
+  interrupted(signal?: InterruptionSignal): void;
   /** Ends the pending confirmation for a reason from outside the gate. No-op when none is pending. */
   end(reason: ExternalEndReason): void;
 }
+
+/**
+ * What a call flow sees of the consent gate: everything but `key`. A key reaches the gate only
+ * from the call's socket, through the session; nothing a flow can call consents.
+ */
+export type FlowConsentGate = Omit<ConsentGate, 'key'>;
+
+/**
+ * What a call flow sees of the playback tracker: the shapes it recorded. A flow cannot report a
+ * sent utterance or an inbound message to it.
+ */
+export type FlowPlaybackView = Pick<PlaybackTracker, 'observedShapes'>;
 
 export interface ConsentGateDeps {
   readonly call: CallHandle;
@@ -371,8 +417,8 @@ export interface ConsentGateDeps {
   /** The guard window after playback, in milliseconds. */
   readonly guardMs: number;
   /**
-   * How long no interruption must have been reported before an interrupted readback is read
-   * again, in milliseconds: the quiet window after caller speech.
+   * The quiet window after caller speech, in milliseconds: how long after the end of the
+   * caller's utterance an interrupted readback is read again. See `ConsentGate.interrupted`.
    */
   readonly quietMs: number;
   readonly tracker: PlaybackTracker;
@@ -516,16 +562,17 @@ export interface CallFlow {
  * One call: the relay socket's handler and everything the call flow works with.
  *
  * How inbound messages are routed:
- * - `dtmf`: first to the consent gate; unless the gate answers `not-pending` or `released` the
- *   key is consumed, and a flow that has a `gateKey` is told what the gate did with it. Otherwise
- *   to a digit entry in progress. Otherwise to the flow's `key`.
+ * - `dtmf`: a key is new caller input, so the live turn is invalidated first, whoever takes the
+ *   key. Then the key goes to the consent gate; unless the gate answers `not-pending` or
+ *   `released` the key is consumed, and a flow that has a `gateKey` is told what the gate did
+ *   with it. Otherwise to a digit entry in progress. Otherwise to the flow's `key`.
  * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped and
- *   nothing else happens. Otherwise any prompt, partial or final, is reported to the gate as an
- *   interruption, which matters only while a confirmation is `reading`. A partial prompt does
- *   nothing else. A final prompt then starts a new turn, which invalidates the earlier one, and
- *   goes to the flow's `speech`.
- * - `interrupt`: reported to the gate as an interruption, paused or not, and invalidates the
- *   live turn.
+ *   nothing else happens. Otherwise any prompt is reported to the gate as an interruption, which
+ *   matters only while a confirmation is `reading`: a partial prompt with the signal `speaking`,
+ *   a final prompt with `utteranceEnded`. A partial prompt does nothing else. A final prompt then
+ *   starts a new turn, which invalidates the earlier one, and goes to the flow's `speech`.
+ * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
+ *   not, and invalidates the live turn.
  * - `info` and `observed`: evidence for the playback tracker only.
  * - `error`: recorded without values; unsent speech is queued again; three in a row give the
  *   feed-loss notice.
