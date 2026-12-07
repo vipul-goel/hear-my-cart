@@ -34,6 +34,7 @@ import type {
   Confirmation,
   ConfirmationEndReason,
   ConfirmationRequest,
+  ConsumedKeyResult,
   PlaybackTracker,
   ScriptedPlaybackTracker,
   SpeechTurn,
@@ -91,6 +92,11 @@ type FlowCall =
       readonly confirmation: Confirmation;
       readonly reason: ConfirmationEndReason;
     }
+  | {
+      readonly step: 'gateKey';
+      readonly result: ConsumedKeyResult;
+      readonly pending: Confirmation | null;
+    }
   | { readonly step: 'ended'; readonly source: CallEndSource };
 
 /** What the test flow does besides recording each call. Set by each test. */
@@ -105,6 +111,7 @@ interface Behaviour {
     reason: ConfirmationEndReason,
     session: CallSession,
   ) => void;
+  gateKey?: (result: ConsumedKeyResult, pending: Confirmation | null, session: CallSession) => void;
   ended?: (source: CallEndSource, session: CallSession) => void;
 }
 
@@ -136,6 +143,8 @@ type TrackerName = 'scripted' | 'fail-closed' | 'event';
 interface HarnessOptions {
   readonly tracker?: TrackerName | PlaybackTracker;
   readonly start?: boolean;
+  /** True gives the test flow a `gateKey`, so the session reports consumed keys to it. */
+  readonly reportKeys?: boolean;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -170,7 +179,18 @@ function harness(options: HarnessOptions = {}): Harness {
     }
   };
 
+  const keyReports: Pick<CallFlow, 'gateKey'> =
+    options.reportKeys === true
+      ? {
+          gateKey: (result, pending, session) =>
+            enter({ step: 'gateKey', result, pending }, () =>
+              behaviour.gateKey?.(result, pending, session),
+            ),
+        }
+      : {};
+
   const flow: CallFlow = {
+    ...keyReports,
     prompts: {
       consentUncertain: () => UNCERTAIN,
       readbackStopped: () => STOPPED,
@@ -1091,5 +1111,151 @@ describe('[T15] call session: what reaches the log', () => {
       expect(events).toContain(event);
     }
     expect(call.h.capture.textWithoutOwnedNumbers()).not.toContain('agent');
+  });
+});
+
+describe('[T06] call session: telling the flow what the gate did with a key', () => {
+  const reports = (h: Harness): string[] =>
+    h.calls.flatMap((call) => (call.step === 'gateKey' ? [call.result] : []));
+
+  const lastReport = (h: Harness): Extract<FlowCall, { step: 'gateKey' }> => {
+    const report = h.calls.findLast((call) => call.step === 'gateKey');
+    if (report === undefined) throw new Error('no key was reported');
+    return report;
+  };
+
+  it('[T06] a flow without a key report is never told, and its keys are consumed as before', () => {
+    const h = harness();
+    openConfirmation(h);
+    h.press('1273#0');
+    expect(h.steps()).toEqual(['started']);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+  });
+
+  it('[T06] an early 1 is reported as discarded with the readback in flight, and consents nothing', () => {
+    const h = harness({ reportKeys: true });
+    const opened = openConfirmation(h);
+    h.press('1');
+    expect(reports(h)).toEqual(['discarded']);
+    expect(lastReport(h).pending).toEqual(
+      expect.objectContaining({ id: opened.id, state: 'reading', utteranceId: opened.utteranceId }),
+    );
+    expect(opened.utteranceId).not.toBeNull();
+    expect(h.steps()).not.toContain('consented');
+    expect(keysToFlow(h)).toEqual([]);
+    // The early key never counts later: only a fresh 1 after the finish and the guard consents.
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS);
+    expect(h.steps()).not.toContain('consented');
+    h.press('1');
+    expect(h.steps().filter((step) => step === 'consented')).toHaveLength(1);
+  });
+
+  it('[T06] a 1 inside the guard window is reported as discarded', () => {
+    const h = harness({ reportKeys: true });
+    openConfirmation(h);
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS - 1);
+    h.press('1');
+    expect(reports(h)).toEqual(['discarded']);
+    expect(lastReport(h).pending?.utteranceId).not.toBeNull();
+    expect(h.steps()).not.toContain('consented');
+  });
+
+  it('[T06] a key after an interruption is reported as discarded with no readback in flight', () => {
+    const h = harness({ reportKeys: true });
+    openConfirmation(h);
+    h.speak('wait', false);
+    h.press('1');
+    expect(reports(h)).toEqual(['discarded']);
+    expect(lastReport(h).pending).toEqual(
+      expect.objectContaining({ state: 'reading', utteranceId: null, interruptions: 1 }),
+    );
+    expect(h.steps()).not.toContain('consented');
+  });
+
+  it('[T06] the one consent is reported after the flow heard of it, with nothing pending', () => {
+    const h = harness({ reportKeys: true });
+    armedConfirmation(h);
+    h.press('1');
+    expect(h.steps()).toEqual(['started', 'consented', 'gateKey']);
+    expect(lastReport(h)).toEqual({ step: 'gateKey', result: 'consented', pending: null });
+    // A second 1 finds nothing pending: it is an ordinary key, not a second consent.
+    h.press('1');
+    expect(h.steps()).toEqual(['started', 'consented', 'gateKey', 'key']);
+  });
+
+  it('[T06] cancel, repeat and an ignored key are reported; star and a key with nothing pending are not', () => {
+    const h = harness({ reportKeys: true });
+    h.press('5');
+    armedConfirmation(h);
+    h.press('*');
+    h.press('5');
+    h.press('7');
+    expect(reports(h)).toEqual(['ignored', 'repeating']);
+    expect(lastReport(h).pending?.state).toBe('reading');
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS);
+    h.press('2');
+    expect(reports(h)).toEqual(['ignored', 'repeating', 'cancelled']);
+    expect(lastReport(h).pending).toBeNull();
+    expect(h.steps()).toEqual([
+      'started',
+      'key',
+      'key',
+      'gateKey',
+      'gateKey',
+      'confirmationEnded',
+      'gateKey',
+    ]);
+    expect(keysToFlow(h)).toEqual(['5', '*']);
+  });
+
+  it('[T06] with the fail-closed tracker every key is reported as reprompted and none consents', () => {
+    const h = harness({ reportKeys: true, tracker: 'fail-closed' });
+    openConfirmation(h);
+    h.press('1');
+    h.scheduler.advanceBy(0);
+    h.press('1');
+    expect(reports(h)).toEqual(['reprompted', 'reprompted']);
+    expect(h.steps()).not.toContain('consented');
+    expect(h.session.gate.pending()?.state).toBe('reading');
+  });
+
+  it('[T06] a report is never consent: a flow that offers the key to the gate again sends nothing', () => {
+    const h = harness({ reportKeys: true });
+    h.behaviour.gateKey = (_result, _pending, session) => {
+      session.gate.key('1');
+    };
+    openConfirmation(h);
+    h.press('1');
+    expect(h.steps()).not.toContain('consented');
+    expect(h.session.gate.pending()?.state).toBe('reading');
+  });
+
+  it('[T06] a key report that throws is logged and the call goes on', () => {
+    const h = harness({ reportKeys: true });
+    h.behaviour.gateKey = () => {
+      throw new Error('flow failure');
+    };
+    openConfirmation(h);
+    h.press('1');
+    const failed = h.capture.records().filter((record) => record.event === 'flowFailed');
+    expect(failed).toEqual([expect.objectContaining({ flowStep: 'gateKey' })]);
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS);
+    h.press('1');
+    expect(h.steps().filter((step) => step === 'consented')).toHaveLength(1);
+  });
+
+  it('[T15] a key report carries no key into the flow call, and the session logs none', () => {
+    const h = harness({ reportKeys: true });
+    openConfirmation(h);
+    h.press('8');
+    const report = lastReport(h);
+    expect(report.result).toBe('discarded');
+    expect(Object.keys(report).sort()).toEqual(['pending', 'result', 'step']);
+    expect(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers())).not.toMatch(/\p{Nd}{4,}/u);
+    expect(h.capture.records().some((record) => record.event === 'gateKey')).toBe(false);
   });
 });

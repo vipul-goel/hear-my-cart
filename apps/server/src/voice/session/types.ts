@@ -305,6 +305,9 @@ export const GATE_KEY_RESULTS = [
  */
 export type GateKeyResult = (typeof GATE_KEY_RESULTS)[number];
 
+/** What the gate did with a key it consumed: every result except `not-pending` and `released`. */
+export type ConsumedKeyResult = Exclude<GateKeyResult, 'not-pending' | 'released'>;
+
 /** The lines the session itself speaks. The call flow supplies the wording from its templates. */
 export interface SessionPrompts {
   /**
@@ -494,6 +497,17 @@ export interface CallFlow {
     reason: ConfirmationEndReason,
     session: CallSession,
   ): void;
+  /**
+   * Optional. The consent gate consumed a key: what the gate did with it, and the confirmation as
+   * it stood right afterwards, or null when the key ended it. The key itself is not given. When
+   * the key also led to `consented` or `confirmationEnded`, that call comes first.
+   *
+   * This is a report, so that a flow can tell the caller what happened to a key, such as that an
+   * early key was ignored. It is never consent: nothing is sent, withdrawn or cancelled because
+   * of it. A `discarded` key with a readback in flight (`utteranceId` not null) came before the
+   * gate armed; with none in flight the readback had been interrupted.
+   */
+  gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: CallSession): void;
   /** The call is over. Called once; nothing can be said any more. */
   ended(source: CallEndSource, session: CallSession): void;
 }
@@ -503,7 +517,8 @@ export interface CallFlow {
  *
  * How inbound messages are routed:
  * - `dtmf`: first to the consent gate; unless the gate answers `not-pending` or `released` the
- *   key is consumed. Otherwise to a digit entry in progress. Otherwise to the flow's `key`.
+ *   key is consumed, and a flow that has a `gateKey` is told what the gate did with it. Otherwise
+ *   to a digit entry in progress. Otherwise to the flow's `key`.
  * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped and
  *   nothing else happens. Otherwise any prompt, partial or final, is reported to the gate as an
  *   interruption, which matters only while a confirmation is `reading`. A partial prompt does

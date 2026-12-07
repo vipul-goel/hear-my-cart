@@ -17,6 +17,7 @@ import type {
   ConfirmationEndReason,
   ConfirmationRequest,
   ConsentGate,
+  ConsumedKeyResult,
   CreateCallSession,
   DigitCollection,
   ExternalEndReason,
@@ -53,7 +54,14 @@ function isDtmfKey(value: unknown): value is DtmfKey {
 }
 
 type FlowStep =
-  'started' | 'key' | 'digitsCollected' | 'speech' | 'consented' | 'confirmationEnded' | 'ended';
+  | 'started'
+  | 'key'
+  | 'digitsCollected'
+  | 'speech'
+  | 'consented'
+  | 'confirmationEnded'
+  | 'gateKey'
+  | 'ended';
 
 export const createCallSession: CreateCallSession = (deps) => {
   const { flow, clock, scheduler, tracker } = deps;
@@ -208,6 +216,18 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   /* Inbound messages. */
 
+  /**
+   * Tells a flow that asks for it what the gate did with a key it consumed, and how the
+   * confirmation stood right afterwards. The gate has already decided: this is a report only,
+   * it comes after any `consented` or `confirmationEnded` the key caused, and it never carries
+   * the key.
+   */
+  const reportGateKey = (result: ConsumedKeyResult): void => {
+    if (typeof flow.gateKey !== 'function') return;
+    const after = gate.pending();
+    toFlow('gateKey', (target) => flow.gateKey?.(result, after, target));
+  };
+
   const handleKey = (key: DtmfKey): void => {
     let result: GateKeyResult;
     try {
@@ -217,7 +237,10 @@ export const createCallSession: CreateCallSession = (deps) => {
       log('error', { event: 'gateFailed' }, 'the consent gate failed on a key');
       return;
     }
-    if (result !== 'not-pending' && result !== 'released') return;
+    if (result !== 'not-pending' && result !== 'released') {
+      reportGateKey(result);
+      return;
+    }
     if (digits.offer(key)) return;
     toFlow('key', (target) => flow.key(key, target));
   };
