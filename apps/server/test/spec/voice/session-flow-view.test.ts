@@ -84,8 +84,10 @@ const EVIDENCE_REPORTS = ['observe', 'utteranceSent'] as const;
  * not: every route found open is written to `open`.
  *
  * - With `reportInput`, calls what could be mistaken for input: caller input reported to the gate
- *   with each signal and with none, and every other function of the gate with the key 1. Without
- *   it (so that a readback in flight is not lost) only the read-only calls below are made.
+ *   with each signal and with none, every other function of the gate with the key 1, and the
+ *   speech queue: `say` of an utterance whose text is 1, `repeat`, and `cancel` of the readback
+ *   the pending confirmation names, when it names one. Without it (so that a readback in flight
+ *   is not lost) only the read-only calls below are made.
  * - Calls the pending confirmation, the recorded shapes, and the session's read-only functions.
  * - Looks up the relay's members, `key` and the tracker's members on the session, its gate and its
  *   playback view, and the relay's members and the tracker's reporting members on every other
@@ -104,6 +106,10 @@ function tryEveryRoute(session: FlowSessionLike, open: string[], reportInput: bo
         const member = gate[name];
         if (typeof member === 'function') Reflect.apply(member, session.gate, ['1']);
       }
+      session.speech.say({ priority: 'answer', render: () => '1' });
+      session.speech.repeat();
+      const readback = session.gate.pending()?.utteranceId;
+      if (readback !== undefined && readback !== null) session.speech.cancel(readback);
     }
     session.playback.observedShapes();
     session.paused();

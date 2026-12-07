@@ -7,9 +7,14 @@ import {
 } from '@hear-my-cart/contracts';
 import type { Clock } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
-import { expect } from 'vitest';
+import { afterEach, expect } from 'vitest';
 
-import { createLineCapture, createLogger, type LineCapture } from '../../../src/logging/index.js';
+import {
+  KEYPAD_CHARACTER,
+  createLineCapture,
+  createLogger,
+  type LineCapture,
+} from '../../../src/logging/index.js';
 import {
   REPLAY_HOLD_LIMIT_MS,
   createCallSession,
@@ -41,8 +46,45 @@ import type {
 
 /*
  * Shared set-up for the consent-gate specification tests. Every test builds its own session from
- * these helpers; nothing here holds state between tests.
+ * these helpers; nothing here holds state between tests. The log capture of every harness is
+ * searched for a keypad character after each test of every file that imports this module.
  */
+
+/** The log captures of the harnesses built since the last check, oldest first. */
+const capturesToCheck: LineCapture[] = [];
+
+/** The log captures the next check will search, oldest first. */
+export function capturesAwaitingCheck(): readonly LineCapture[] {
+  return [...capturesToCheck];
+}
+
+/**
+ * Throws when a line of the capture, with only the numeric values of the logger's own top-level
+ * fields removed, holds a keypad character: a digit in any script, `*` or `#`. Nothing else is
+ * removed from the text first.
+ */
+export function expectNoKeypadCharacterLogged(log: LineCapture): void {
+  const lines = log
+    .textWithoutLoggerNumbers()
+    .split('\n')
+    .filter((line) => KEYPAD_CHARACTER.test(line));
+  if (lines.length > 0) {
+    throw new Error(`A log line holds a keypad character:\n${lines.join('\n')}`);
+  }
+}
+
+/**
+ * Runs after each test: takes every capture off the list first, then searches each one, so that
+ * a failure in one test is not carried into the next.
+ */
+export function checkHarnessLogs(): void {
+  const captures = capturesToCheck.splice(0);
+  for (const log of captures) expectNoKeypadCharacterLogged(log);
+}
+
+afterEach(() => {
+  checkHarnessLogs();
+});
 
 /** The clock time at which every test starts. */
 export const START_MS = 1_000_000;
@@ -316,6 +358,7 @@ function build<Tracker extends PlaybackTracker>(tracker: Tracker): Harness<Track
   const port = new RecordingPort();
   const flow = new RecordingFlow();
   const log = createLineCapture();
+  capturesToCheck.push(log);
   const call: AcceptedCall = {
     handle: CallHandleSchema.parse('specCallOne'),
     callSid: CallSidSchema.parse('CA' + '0'.repeat(31) + '1'),
