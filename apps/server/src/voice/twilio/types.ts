@@ -81,9 +81,11 @@ export interface RelayInterrupt {
 }
 
 /**
- * A platform event message (speaker events, tokens-played events). Its payload shape is not
- * documented, so every field other than `type` is passed on as received for the playback tracker
- * to judge. Values are untrusted and never logged.
+ * A platform event message. The platform's message reference shows one form, a `name` and a
+ * `value`, for the configuration event, which this server does not subscribe to. The shape of the
+ * speaker and tokens-played events it does subscribe to is not documented. So every field other
+ * than `type` is passed on as received for the playback tracker to judge. Values are untrusted
+ * and never logged.
  */
 export interface RelayInfo {
   readonly type: 'info';
@@ -168,27 +170,65 @@ export interface SendDigitsMessage {
   readonly digits: string;
 }
 
-/** Switches the speech or transcription language. */
+/**
+ * Switches the speech language, the transcription language or both: at least one is present. The
+ * platform accepts further settings on this message; this server sends none of them, so a builder
+ * refuses them.
+ */
 export interface LanguageMessage {
   readonly type: 'language';
   readonly ttsLanguage?: string;
   readonly transcriptionLanguage?: string;
 }
 
+/** The kinds of caller input a session setting can name. */
+export const CALLER_INPUT_KINDS = ['none', 'dtmf', 'speech', 'any'] as const;
+export type CallerInputKinds = (typeof CALLER_INPUT_KINDS)[number];
+
 /**
- * Changes session settings. Only the discriminant is fixed here: the message builders own the
- * field list, taken from the platform's message reference, and refuse every other field.
+ * The settings of one language in a `config` message. `code` names the language to change;
+ * without it the change applies to the language in use. An entry carries at least one setting
+ * besides `code`.
  */
-export interface ConfigMessage {
-  readonly type: 'config';
+export interface ConfigLanguageSettings {
+  readonly code?: string;
+  readonly ttsProvider?: string;
+  readonly voice?: string;
+  readonly transcriptionProvider?: string;
+  readonly speechModel?: string;
+  /** Recognition hints, separated by commas. */
+  readonly hints?: string;
 }
 
 /**
- * Replaces the recognition hints. Only the discriminant is fixed here: the message builders own
- * the field list, taken from the platform's message reference, and refuse every other field.
+ * The session settings a `config` message may carry. The platform lets a session change more
+ * than these; the list is kept to the settings this server sets when it answers a call, and a
+ * builder refuses every other name.
  */
+export interface ConfigSessionSettings {
+  /** Which caller input stops agent speech. */
+  readonly interruptible?: CallerInputKinds;
+  /** Which caller input is reported while the agent speaks. */
+  readonly reportInputDuringAgentSpeech?: CallerInputKinds;
+  /** Whether keypad tones are detected and reported. */
+  readonly dtmfDetection?: boolean;
+}
+
+/**
+ * Changes settings during a call. A setting that is left out keeps its value. The message
+ * carries at least one setting, in `language` or in `session`.
+ */
+export interface ConfigMessage {
+  readonly type: 'config';
+  readonly language?: ConfigLanguageSettings;
+  readonly session?: ConfigSessionSettings;
+}
+
+/** Replaces the recognition hints of the language being recognised. */
 export interface HintsMessage {
   readonly type: 'hints';
+  /** Words and phrases, separated by commas. An empty string clears the hints. */
+  readonly hints: string;
 }
 
 /** Ends the relay session deliberately. */
