@@ -119,6 +119,291 @@ describe('redaction: digit runs, phone numbers and codes', () => {
   });
 });
 
+describe('redaction: a code split by an ordinary word or said with "o"', () => {
+  const NUMBER_WORD_LIST = [
+    'zero',
+    'oh',
+    'o',
+    'one',
+    'two',
+    'three',
+    'four',
+    'five',
+    'six',
+    'seven',
+    'eight',
+    'nine',
+  ];
+  const NUMBER_WORD_SET: ReadonlySet<string> = new Set(NUMBER_WORD_LIST);
+
+  /** True when no digit, no number word and no "o" for zero is left in the text. */
+  const noNumberLeft = (text: string): boolean =>
+    !/\p{Nd}/u.test(text) &&
+    text
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .every((word) => !NUMBER_WORD_SET.has(word));
+
+  // Built at run time from the shared code so that no test title holds the numbers.
+  const [h1, h2] = [code.slice(0, 3), code.slice(3)];
+  /** The word for one digit: "zero" for 0, "one" to "nine" for the rest. */
+  const wordFor = (digit: string): string =>
+    digit === '0' ? 'zero' : (NUMBER_WORD_LIST[Number(digit) + 2] ?? '');
+  const spoken = (digits: string): string => digits.split('').map(wordFor).join(' ');
+  const zeroCode = ['four', 'eight', 'one'].join(' o ') + ' o';
+  const areaNumber = `${'4'}${'1'}${'5'} area ${'5'.repeat(3)} 0${'1'}${'2'}${'3'}`;
+
+  const removed: readonly (readonly [string, string, string])[] = [
+    [
+      'two halves split by an ordinary word',
+      `${h1} sorry ${h2}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'two spoken halves split by an ordinary word',
+      `${spoken(h1)} sorry ${spoken(h2)}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    ['a code said with "o" for zero', zeroCode, REDACTION_MARKER],
+    [
+      'single digits each split by a letter',
+      code.split('').join(' x '),
+      Array.from({ length: 6 }, () => REDACTION_MARKER).join(' x '),
+    ],
+    [
+      'an area code split from the number by a word',
+      areaNumber,
+      `${REDACTION_MARKER} area ${REDACTION_MARKER}`,
+    ],
+    [
+      'split halves inside a longer sentence',
+      `my code is ${h1} sorry ${h2}, please remove the coffee`,
+      `my code is ${REDACTION_MARKER} sorry ${REDACTION_MARKER}, please remove the coffee`,
+    ],
+    [
+      'spoken halves inside a longer sentence',
+      `the code, I think, is ${spoken(h1)} sorry ${spoken(h2)} okay`,
+      `the code, I think, is ${REDACTION_MARKER} sorry ${REDACTION_MARKER} okay`,
+    ],
+    [
+      'a code with "o" inside a longer sentence',
+      `it is ${zeroCode} for the lane`,
+      `it is ${REDACTION_MARKER} for the lane`,
+    ],
+    [
+      'two ordinary words between the halves',
+      `${h1} no wait ${h2}`,
+      `${REDACTION_MARKER} no wait ${REDACTION_MARKER}`,
+    ],
+    [
+      'digits and number words mixed',
+      `${h1[0] ?? ''} eight ${h1[2] ?? ''} sorry one ${h2[1] ?? ''} one`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'number words in upper case',
+      `${spoken(h1)} sorry ${spoken(h2)}`.toUpperCase(),
+      `${REDACTION_MARKER} SORRY ${REDACTION_MARKER}`,
+    ],
+    ['a code with "o" in upper case', zeroCode.toUpperCase(), REDACTION_MARKER],
+    [
+      'a code split three ways',
+      `${a} sorry ${b} I mean ${c}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} I mean ${REDACTION_MARKER}`,
+    ],
+    [
+      'a spoken code split three ways',
+      `${spoken(a)} wait ${spoken(b)} sorry ${spoken(c)}`,
+      `${REDACTION_MARKER} wait ${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    ['"oh" and "o" mixed', 'four oh eight o one oh', REDACTION_MARKER],
+    [
+      '"o" and "oh" split by a word',
+      'four o eight sorry o one oh',
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'an "o" for zero cut off from the rest by the split word',
+      'o sorry one two three four five',
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'three small quantities that reach six digits together (over-redaction is the safe side)',
+      'make it 12 not 15 or maybe 20',
+      `make it ${REDACTION_MARKER} not ${REDACTION_MARKER} or maybe ${REDACTION_MARKER}`,
+    ],
+  ];
+
+  it.each(removed)('[F04] removes %s', (_label, input, expected) => {
+    const output = redact(input);
+    expect(output).toBe(expected);
+    expect(noNumberLeft(output)).toBe(true);
+  });
+
+  const kept: readonly (readonly [string, string])[] = [
+    ['a five-digit total across two numbers', 'make it 12 not 155'],
+    ['a five-digit total across two spoken numbers', 'four eight two sorry nine one'],
+    ['an ordinary "o" far from any number', 'o dear, remove the bread'],
+    ['an ordinary "o" with a small quantity', 'o dear, make it 12 not 15'],
+    ['kept sizes that do not count towards six digits', 'two 500 g packs and one 200 g packet'],
+  ];
+
+  it.each(kept)('[F04] keeps %s', (_label, input) => {
+    expect(redact(input)).toBe(input);
+  });
+
+  it('[F04] removes a split code and the count before a size, and keeps the size', () => {
+    const output = redact(`${h1} sorry ${h2}, I want two 500 g packs`);
+    expect(output).toBe(
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}, I want ${REDACTION_MARKER} 500 g packs`,
+    );
+  });
+
+  it('[F04] removes only the long run of a five-digit total, by the four-digit rule', () => {
+    expect(redact(`make it 1 not ${a}${b}`)).toBe(`make it 1 not ${REDACTION_MARKER}`);
+  });
+
+  it('[F04] removes every digit of a generated code split at a random place by an ordinary word', () => {
+    const words = ['sorry', 'wait', 'actually', 'area', 'x', 'no', 'okay', 'right', 'again', 'is'];
+    const zeroWords = ['zero', 'oh', 'o'];
+    const random = createSeededRandom(7);
+    for (let round = 0; round < 500; round += 1) {
+      const digits = Array.from({ length: 6 }, () => String(random.nextInt(10))).join('');
+      const at = 1 + random.nextInt(5);
+      const word = words[random.nextInt(words.length)] ?? 'sorry';
+      const typed = redact(`the code is ${digits.slice(0, at)} ${word} ${digits.slice(at)} thanks`);
+      expect(/\p{Nd}/u.test(typed), typed).toBe(false);
+
+      const said = digits
+        .split('')
+        .map((digit) =>
+          digit === '0' ? (zeroWords[random.nextInt(zeroWords.length)] ?? 'zero') : wordFor(digit),
+        );
+      said.splice(at, 0, word);
+      const output = redact(`the code is ${said.join(' ')} thanks`);
+      expect(noNumberLeft(output), output).toBe(true);
+    }
+  });
+
+  const besideCode: readonly (readonly [string, string, string])[] = [
+    [
+      'a one-digit quantity beside a complete code',
+      `my code is ${code}, make it 2`,
+      `my code is ${REDACTION_MARKER}, make it 2`,
+    ],
+    [
+      'a two-digit quantity beside a complete code',
+      `${code} sorry 12`,
+      `${REDACTION_MARKER} sorry 12`,
+    ],
+    [
+      'a spoken one-digit quantity beside a spoken complete code',
+      `the code is ${spoken(code)}, make it two`,
+      `the code is ${REDACTION_MARKER}, make it two`,
+    ],
+    [
+      'a spoken two-digit quantity before a complete code',
+      `make it twenty two, the code is ${spoken(code)}`,
+      `make it twenty two, the code is ${REDACTION_MARKER}`,
+    ],
+    [
+      'a quantity beside an unbroken mobile number with a country code',
+      `call +91${mobile.replace(' ', '')} and make it 2`,
+      `call ${REDACTION_MARKER} and make it 2`,
+    ],
+    [
+      'a quantity beside two complete codes',
+      `${code} sorry ${code} make it 3`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} make it 3`,
+    ],
+  ];
+
+  it.each(besideCode)('[F04] keeps %s and removes the code', (_label, input, expected) => {
+    expect(redact(input)).toBe(expected);
+  });
+
+  const notBesideCode: readonly (readonly [string, string, string])[] = [
+    [
+      'a left-over of three digits beside a longer run',
+      areaNumber,
+      `${REDACTION_MARKER} area ${REDACTION_MARKER}`,
+    ],
+    [
+      'a left-over of three digits beside an unbroken run of ten digits',
+      `${h1} area ${mobile.replace(' ', '')}`,
+      `${REDACTION_MARKER} area ${REDACTION_MARKER}`,
+    ],
+    [
+      'a left-over of three digits beside a long run of digits and symbols',
+      `${h1} sorry ${code.split('').join('--')} g`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} g`,
+    ],
+    [
+      'two left-over numbers beside a complete code',
+      `${code} sorry 1 sorry 2`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'left-overs of four digits in two numbers beside a ten-digit number',
+      `${'9'}${'8'.repeat(4)}${'4'} sorry ${'4'.repeat(3)} sorry ${'4'}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'a two-digit number beside a removed run shorter than six digits',
+      `${code.slice(0, 2)} sorry ${code.slice(2)}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'a spoken left-over of three digits beside a spoken complete code',
+      `${spoken(code)} sorry ${spoken(h1)}`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+    [
+      'an "o" and a digit as two left-over numbers beside a complete code',
+      `${code} sorry o sorry 2`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
+    ],
+  ];
+
+  it.each(notBesideCode)('[F04] removes %s', (_label, input, expected) => {
+    const output = redact(input);
+    expect(output).toBe(expected);
+    expect(noNumberLeft(output)).toBe(true);
+  });
+
+  it('[F04] lets at most two digits of a long number split by an ordinary word through, and only beside a removed run of six or more', () => {
+    const words = ['sorry', 'wait', 'actually', 'area', 'x', 'no', 'okay', 'right', 'again', 'is'];
+    const random = createSeededRandom(11);
+    let survived = 0;
+    for (let round = 0; round < 500; round += 1) {
+      const length = 8 + random.nextInt(5);
+      const digits = Array.from({ length }, () => String(random.nextInt(10))).join('');
+      const at = 1 + random.nextInt(length - 1);
+      const word = words[random.nextInt(words.length)] ?? 'sorry';
+      const [left, right] = [digits.slice(0, at), digits.slice(at)];
+      const output = redact(`call ${left} ${word} ${right} thanks`);
+      const survivors = output.match(/\p{Nd}/gu) ?? [];
+      expect(survivors.length, output).toBeLessThanOrEqual(2);
+      if (survivors.length > 0) {
+        survived += 1;
+        const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+        expect(survivors.join(''), output).toBe(short);
+        expect(long.length, output).toBeGreaterThanOrEqual(6);
+      }
+    }
+    // The residual case does occur in the sample, so the assertions inside the branch ran.
+    expect(survived).toBeGreaterThan(0);
+  });
+
+  it('[F04] handles long inputs of split numbers within the limit and without throwing', () => {
+    for (const unit of ['4 x ', 'o ', 'four sorry ', 'o x ', '( + ']) {
+      const output = redactForModel(unit.repeat(20_000), MAX_UTTERANCE_LENGTH);
+      expect(output.length).toBeLessThanOrEqual(MAX_UTTERANCE_LENGTH);
+      expect(noNumberLeft(output)).toBe(true);
+    }
+  });
+});
+
 describe('redaction: key-like tokens', () => {
   const removed: readonly (readonly [string, string])[] = [
     ['a long mixed token', `key sk-${'a1'.repeat(12)}`],

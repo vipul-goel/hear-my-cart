@@ -14,22 +14,45 @@ import type { RedactedText } from '../types.js';
  *   5. a key-like token is replaced (see `isKeyLike`): every identifier shape the service
  *      generates (opaque IDs of KEY_LIKE_LENGTH or more characters, call handles, relay tokens,
  *      UUIDs) and long base64 or signed values. Ordinary words, hyphenated or not ("sugar-free",
- *      "ready-to-eat", "COF-I"), stay;
+ *      "ready-to-eat", "COF-I"), stay. A token of digits and symbols with no letter and more than
+ *      four digits is left to rule 6, which removes it whole, so that its digits count towards
+ *      a split code under rule 7;
  *   6. a run of numbers holding four or more digits in total is replaced. A number is a group of
- *      digits in any script or a spoken number word ("four", "naught", "twenty", "double"). Two
- *      numbers belong to one run when nothing but characters that are neither letters nor digits
- *      (any punctuation, of any length) and filler words said aloud ("um", "and", "dash", "dot",
- *      "hash", ...) stand between them. A leading plus or parenthesis goes with the run. A size,
- *      a group of at most three digits followed by a unit ("200 g", "500ml", "1 kilo"), is kept
- *      and ends a run on both sides, unless it and the count before it hold more than
- *      SIZE_CONTEXT_DIGITS digits together ("448 811 g" is removed). One- and two-digit numbers
- *      on their own stay, so a quantity from 0 to 99 survives ("make it 2", "twenty two",
- *      "make it one 200 g packet").
+ *      digits in any script or a spoken number word ("four", "naught", "twenty", "double"). The
+ *      single letter "o", as said for zero, is a number word too: next to another number it joins
+ *      the run ("four o eight o one o" is one run of six digits); on its own it is a one-digit
+ *      number like any other ("o dear, remove the bread" stays). Two numbers belong to one run
+ *      when nothing but characters that are neither letters nor digits (any punctuation, of any
+ *      length) and filler words said aloud ("um", "and", "dash", "dot", "hash", ...) stand
+ *      between them. A leading plus or parenthesis goes with the run. A size, a group of at most
+ *      three digits followed by a unit ("200 g", "500ml", "1 kilo"), is kept and ends a run on
+ *      both sides, unless it and the count before it hold more than SIZE_CONTEXT_DIGITS digits
+ *      together ("448 811 g" is removed). One- and two-digit numbers on their own stay, so a
+ *      quantity from 0 to 99 survives ("make it 2", "twenty two", "make it one 200 g packet");
+ *   7. when all the runs of the text hold SPLIT_CODE_DIGITS (six, the length of a pairing code)
+ *      or more digits together, whatever words stand between them, every run is replaced, the
+ *      short ones too. Kept sizes do not count and stay. So a code split by an ordinary word is
+ *      removed whole: "482 sorry 915", "4 x 8 x 2 x 9 x 1 x 5", "415 area 555 0123". One
+ *      exception keeps a quantity said beside a whole code: when every run but one holds six or
+ *      more digits (a complete code or longer, removed whole by rule 6), and that one run holds
+ *      at most QUANTITY_BESIDE_CODE_DIGITS (two) digits, that one run stays ("my code is 448811,
+ *      make it 2" keeps "2"). It does not apply when the runs shorter than six digits hold three
+ *      or more digits together, when there are two or more of them ("448811 sorry 1 sorry 2"
+ *      loses both), or when the only longer run holds four or five digits ("48 sorry 2915").
  *
- * Out of reach: digits said as homophones or slang ("for", "to", "won", "ate"), number words in
- * other languages, digits spelled letter by letter, and numbers split by an ordinary word that
- * is not a filler ("four four, I think, eight eight"). Over-redaction is the safe direction, and
- * the model is told never to guess what a marker stood for.
+ * Over-redaction that follows from rule 7: several small quantities in one text are all removed
+ * once they reach six digits together ("make it 12 not 15 or maybe 20" loses all three), and so
+ * are two or more small quantities said in the same text as a removed code or phone number.
+ * Over-redaction is the safe direction, and the model is told never to guess what a marker stood
+ * for.
+ *
+ * Out of reach: up to two digits that stand alone beside a removed run of six or more digits
+ * stay, so the first or last one or two digits of a longer number split there by an ordinary
+ * word can reach the model ("98888444 sorry 44" keeps "44"); a code said only in part, fewer than
+ * six digits in all ("four eight two sorry nine one"); a code half that reads as a size, which is
+ * kept ("448 sorry 811 g"); digits said as homophones or slang ("for", "to", "won", "ate");
+ * number words in other languages; digits spelled letter by letter; and a number word joined to
+ * letters without a break ("fourfour").
  */
 
 /** What replaces removed text. It holds no digit and no number word. */
@@ -37,6 +60,12 @@ export const REDACTION_MARKER = '[removed]';
 
 /** A run of numbers with at least this many digits is removed. */
 export const MIN_REDACTED_DIGITS = 4;
+
+/** When all runs of a text hold at least this many digits together, every run is removed. */
+export const SPLIT_CODE_DIGITS = 6;
+
+/** The most digits a lone quantity beside complete codes may hold and still stay. */
+export const QUANTITY_BESIDE_CODE_DIGITS = 2;
 
 /** A token that is not an ordinary word, with at least this many characters, is removed. */
 export const KEY_LIKE_LENGTH = 10;
@@ -57,6 +86,8 @@ const RAW_INPUT_FACTOR = 4;
 const NUMBER_WORDS: ReadonlyMap<string, number> = new Map([
   ['zero', 1],
   ['oh', 1],
+  // The letter said for zero: "four o eight".
+  ['o', 1],
   ['nought', 1],
   ['naught', 1],
   ['aught', 1],
@@ -181,6 +212,8 @@ const SPACE_OR_CONTROL = /[\s\p{Cc}\p{Zl}\p{Zp}]+/gu;
 const EMAIL_LIKE = /[^\s@]+@[^\s@]+/gu;
 /** A candidate key: letters, digits and the characters of base64, URL-safe base64 and IDs. */
 const TOKEN = /[\p{L}\p{Nd}_+/=-]+/gu;
+const ANY_LETTER = /\p{L}/u;
+const ANY_DIGIT = /\p{Nd}/gu;
 /** One part of an ordinary word: capitalised or lower-case letters, or an all-capital acronym. */
 const WORD_PART = /^(?:\p{Lu}?\p{Ll}+|\p{Lu}+)$/u;
 const MARKER_RUN = /\[removed\](?:[^\p{L}\p{Nd}]*\[removed\])+/gu;
@@ -291,11 +324,16 @@ function nextJoinedNumber(tokens: readonly Token[], index: number): number | und
   return tokens[next]?.kind === 'number' ? next : undefined;
 }
 
-/** Replaces every run of numbers that holds MIN_REDACTED_DIGITS or more digits. */
-function redactNumberRuns(text: string): string {
-  const tokens = tokenize(text);
-  let out = '';
-  let cursor = 0;
+/** A run of numbers: the indexes of its first and last tokens and the digits it holds. */
+interface NumberRun {
+  readonly first: number;
+  readonly last: number;
+  readonly digits: number;
+}
+
+/** Finds every run of numbers, in order. A kept size belongs to no run. Linear. */
+function numberRuns(tokens: readonly Token[]): NumberRun[] {
+  const runs: NumberRun[] = [];
   let index = 0;
   while (index < tokens.length) {
     const first = tokens[index];
@@ -317,17 +355,52 @@ function redactNumberRuns(text: string): string {
       previousWasTens = number.tens;
       last = next;
     }
-    if (total >= MIN_REDACTED_DIGITS) {
-      let start = first.start;
-      for (let back = index - 1; back >= 0; back -= 1) {
-        const before = tokens[back];
-        if (before?.kind !== 'gap' || !LEADING_CHARACTERS.has(before.word)) break;
-        start = before.start;
-      }
-      out += `${text.slice(cursor, start)}${REDACTION_MARKER}`;
-      cursor = tokens[last]?.end ?? cursor;
-    }
+    runs.push({ first: index, last, digits: total });
     index = last + 1;
+  }
+  return runs;
+}
+
+/**
+ * The one run that stays when every other run holds SPLIT_CODE_DIGITS or more digits and it
+ * holds at most QUANTITY_BESIDE_CODE_DIGITS: a quantity said beside a complete code.
+ */
+function quantityBesideCodes(runs: readonly NumberRun[]): NumberRun | undefined {
+  let short: NumberRun | undefined;
+  for (const run of runs) {
+    if (run.digits >= SPLIT_CODE_DIGITS) continue;
+    if (short !== undefined) return undefined;
+    short = run;
+  }
+  return short !== undefined && short.digits <= QUANTITY_BESIDE_CODE_DIGITS ? short : undefined;
+}
+
+/**
+ * Replaces every run of numbers that holds MIN_REDACTED_DIGITS or more digits, and every run
+ * when all of them hold SPLIT_CODE_DIGITS or more together, except a quantity beside complete
+ * codes (see `quantityBesideCodes`).
+ */
+function redactNumberRuns(text: string): string {
+  const tokens = tokenize(text);
+  const runs = numberRuns(tokens);
+  let digits = 0;
+  for (const run of runs) digits += run.digits;
+  const removeAll = digits >= SPLIT_CODE_DIGITS;
+  const kept = removeAll ? quantityBesideCodes(runs) : undefined;
+  let out = '';
+  let cursor = 0;
+  for (const run of runs) {
+    if (run === kept) continue;
+    if (!removeAll && run.digits < MIN_REDACTED_DIGITS) continue;
+    let start = tokens[run.first]?.start ?? cursor;
+    for (let back = run.first - 1; back >= 0; back -= 1) {
+      const before = tokens[back];
+      if (before?.kind !== 'gap' || !LEADING_CHARACTERS.has(before.word)) break;
+      start = before.start;
+    }
+    start = Math.max(start, cursor);
+    out += `${text.slice(cursor, start)}${REDACTION_MARKER}`;
+    cursor = tokens[run.last]?.end ?? cursor;
   }
   return out + text.slice(cursor);
 }
@@ -349,7 +422,19 @@ export function isKeyLike(candidate: string): boolean {
   return candidate.length >= KEY_LIKE_LENGTH && !isOrdinaryWord(candidate);
 }
 
+/**
+ * Replaces a key-like token. A token of digits and symbols with no letter and more than
+ * MIN_REDACTED_DIGITS digits is left to the number rules, which always remove it whole (a size
+ * after it cannot split it off, since a count and size holding more than SIZE_CONTEXT_DIGITS
+ * together are removed), so that its digits count towards a split code (rule 7).
+ */
 function redactToken(candidate: string): string {
+  if (
+    !ANY_LETTER.test(candidate) &&
+    (candidate.match(ANY_DIGIT) ?? []).length > MIN_REDACTED_DIGITS
+  ) {
+    return candidate;
+  }
   return isKeyLike(candidate) ? REDACTION_MARKER : candidate;
 }
 
