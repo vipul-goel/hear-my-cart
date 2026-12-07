@@ -38,10 +38,16 @@ import {
  * caller's utterance. Each signal starts that wait again, and the latest alone sets its length:
  * after `speaking` (an `interrupt` message, a partial prompt, the tracker reporting the readback
  * cut off, or no signal given) it is REPLAY_HOLD_LIMIT_MS, or the quiet window when that is
- * longer; after `utteranceEnded` (a final prompt) it is the quiet window. So nothing is read
- * while the caller may still be speaking, and one utterance reported first as an `interrupt` and
- * then as a final prompt counts once. The wait only ever reads the readback again or says the
- * stopped line; it never arms anything. An armed confirmation ignores every signal.
+ * longer; after `utteranceEnded` (a final prompt) it is the quiet window. So one utterance
+ * reported first as an `interrupt` and then as a final prompt counts once when the final prompt
+ * arrives within the wait that follows `speaking` and nothing was read in between. Until that
+ * wait ends the gate reads nothing of its own accord; only a 7 pressed after the readbacks have
+ * stopped, or a new confirmation, reads sooner. The wait ends even if the utterance has not
+ * ended. When it has then read the readback again, the next signal the gate is given for that
+ * utterance cuts into that reading and counts as another interrupted readback, unless that
+ * reading has armed the confirmation by then, and the wait that follows is the one that signal
+ * sets. The wait only ever reads the readback again or says the stopped line; it never arms
+ * anything. An armed confirmation ignores every signal.
  *
  * Every confirmation ends exactly once: by consent, or by one end reason. The state is final
  * before the effect is called, so an effect that throws, or that calls back into the gate, can

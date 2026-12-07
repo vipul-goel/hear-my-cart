@@ -263,6 +263,13 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
     expect(redact(`make it 1 not ${a}${b}`)).toBe(`make it 1 not ${REDACTION_MARKER}`);
   });
 
+  it('[F04] limit of the split-code rule: an ordinary sentence with six number words loses every number, the quantity included', () => {
+    const output = redact('oh, one more, not that one, the big one, the instant one, make it two');
+    expect(output).toBe(
+      `${REDACTION_MARKER} more, not that ${REDACTION_MARKER}, the big ${REDACTION_MARKER}, the instant ${REDACTION_MARKER}, make it ${REDACTION_MARKER}`,
+    );
+  });
+
   it('[F04] removes every digit of a generated code split at a random place by an ordinary word', () => {
     const words = ['sorry', 'wait', 'actually', 'area', 'x', 'no', 'okay', 'right', 'again', 'is'];
     const zeroWords = ['zero', 'oh', 'o'];

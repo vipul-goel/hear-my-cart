@@ -384,8 +384,14 @@ export interface ConsentGate {
    * - `utteranceEnded`: the wait ends `quietMs` after this call.
    * When the wait ends the readback is read again, or, at the limit of interrupted readbacks, the
    * caller is told that nothing was sent. So one caller utterance that the platform reports as an
-   * `interrupt` and, when it is complete, as a final prompt is one interrupted readback, and
-   * nothing is read while the caller may still be speaking.
+   * `interrupt` and, when it is complete, as a final prompt is one interrupted readback when that
+   * final prompt arrives within the hold limit (the wait that follows `speaking`) and nothing was
+   * read in between. Until that wait ends the gate reads nothing of its own accord; only a 7
+   * pressed after the readbacks have stopped, or a new confirmation, reads sooner. The wait ends
+   * as described above even if the utterance has not ended. When it has then read the readback
+   * again, the next signal the gate is given for that utterance cuts into that reading and counts
+   * as another interrupted readback, unless that reading has armed the confirmation by then; the
+   * wait that follows is the one that signal sets.
    *
    * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
    * for the readback in flight as a `speaking` signal. Speech never consents and never ends a

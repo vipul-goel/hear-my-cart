@@ -43,16 +43,25 @@ import type { RedactedText } from '../types.js';
  * Over-redaction that follows from rule 7: several small quantities in one text are all removed
  * once they reach six digits together ("make it 12 not 15 or maybe 20" loses all three), and so
  * are two or more small quantities said in the same text as a removed code or phone number.
- * Over-redaction is the safe direction, and the model is told never to guess what a marker stood
- * for.
+ * Number words count as digits whatever they mean: "one" as a pronoun, "oh", a size said in
+ * words (only a size written in digits is kept). So an ordinary sentence that holds six digits'
+ * worth of them loses every number but a kept size, a real quantity included, unless the
+ * exception of rule 7 applies: "oh, one more, not that one, the big one, the instant one, make
+ * it two" becomes "[removed] more, not that [removed], the big [removed], the instant [removed],
+ * make it [removed]", and "change the five hundred gram pack to the two hundred gram pack"
+ * becomes "change the [removed] gram pack to the [removed] gram pack". Over-redaction is the
+ * safe direction, and the model is told never to guess what a marker stood for.
  *
  * Out of reach: up to two digits that stand alone beside a removed run of six or more digits
  * stay, so the first or last one or two digits of a longer number split there by an ordinary
  * word can reach the model ("98888444 sorry 44" keeps "44"); a code said only in part, fewer than
- * six digits in all ("four eight two sorry nine one"); a code half that reads as a size, which is
- * kept ("448 sorry 811 g"); digits said as homophones or slang ("for", "to", "won", "ate");
- * number words in other languages; digits spelled letter by letter; and a number word joined to
- * letters without a break ("fourfour").
+ * six digits in all ("four eight two sorry nine one"); a code split so that one half reads as a
+ * size, which keeps both halves ("448 sorry 811 g" stays whole: "811 g" is a size and starts no
+ * run, and "448" alone holds three digits, so all six digits reach the model); digits said as
+ * homophones or slang ("for", "to", "won", "ate"); number words in other languages; digits
+ * spelled letter by letter; and a number word joined to letters without a break ("fourfour").
+ * The digits are counted within one text: two texts in one request, or two requests, are counted
+ * apart, so a code split between them is judged in parts.
  */
 
 /** What replaces removed text. It holds no digit and no number word. */
