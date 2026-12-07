@@ -13,7 +13,7 @@ import {
   type RelayPrompt,
   type RelaySetup,
 } from '../types.js';
-import { EMPTY_SHAPE, isPlainObject, observedShapeOf } from './observed.js';
+import { EMPTY_SHAPE, isPlainObject, observedShapeOf, recordableFieldNames } from './observed.js';
 
 /*
  * Strict reading of the platform's inbound relay messages. A message is one of the documented
@@ -84,6 +84,52 @@ const SETUP = wireShape(
     customParameters: isCustomParameters,
   },
 );
+
+/**
+ * Why a `setup` frame was not read as `setup`, by field name only. Each list holds names of 1 to
+ * 40 ASCII letters, sorted, at most 32, frozen; a name of any other form is left out.
+ */
+export interface SetupMismatch {
+  /** Top-level fields the setup message does not list. */
+  readonly unlistedFields: readonly string[];
+  /** Listed fields that are present with a value that fails their check. */
+  readonly mistypedFields: readonly string[];
+  /** Required fields that are absent. */
+  readonly missingFields: readonly string[];
+}
+
+/** The value of an own data property. Runs no getter: an accessor reads as undefined. */
+function ownData(value: object, name: string): unknown {
+  return Object.getOwnPropertyDescriptor(value, name)?.value;
+}
+
+/**
+ * The field names that kept a frame from being read as `setup`, or null when the frame is not a
+ * JSON object whose own `type` is `setup`. It reads the same checks the parser uses, and returns
+ * names only: never a value. Never throws.
+ */
+export function setupMismatchOf(frame: string): SetupMismatch | null {
+  try {
+    if (typeof frame !== 'string') return null;
+    const message: unknown = JSON.parse(frame);
+    if (!isPlainObject(message) || ownData(message, 'type') !== 'setup') return null;
+    const unlisted: string[] = [];
+    const mistyped: string[] = [];
+    for (const name of Object.keys(message)) {
+      const check = SETUP.checks.get(name);
+      if (check === undefined) unlisted.push(name);
+      else if (!check(ownData(message, name))) mistyped.push(name);
+    }
+    const missing = SETUP.required.filter((name) => !Object.hasOwn(message, name));
+    return Object.freeze({
+      unlistedFields: recordableFieldNames(unlisted),
+      mistypedFields: recordableFieldNames(mistyped),
+      missingFields: recordableFieldNames(missing),
+    });
+  } catch {
+    return null;
+  }
+}
 
 const PROMPT = wireShape(
   'prompt',

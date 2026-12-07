@@ -2,7 +2,8 @@ import type { RelayMessageCodec } from '../types.js';
 import { parseInbound } from './inbound.js';
 import { outboundBuilders, serializeOutbound } from './outbound.js';
 
-export { logViewOf, type RelayLogView } from './log-view.js';
+export { setupMismatchOf, type SetupMismatch } from './inbound.js';
+export { logViewOf, traceViewOf, type RelayLogView, type RelayTraceView } from './log-view.js';
 export { observedShapeOf } from './observed.js';
 
 /**

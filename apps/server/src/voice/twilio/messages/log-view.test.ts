@@ -13,7 +13,14 @@ import {
   type OutboundRelayMessage,
   type RelayInbound,
 } from '../types.js';
-import { logViewOf, relayMessages, type RelayLogView } from './index.js';
+import {
+  logViewOf,
+  relayMessages,
+  setupMismatchOf,
+  traceViewOf,
+  type RelayLogView,
+  type RelayTraceView,
+} from './index.js';
 
 const CALL = 'CA' + 'a'.repeat(32);
 const ACCOUNT = 'AC' + 'f'.repeat(32);
@@ -239,5 +246,362 @@ describe('[T12][T15] a keypad digit never reaches a log', () => {
     }
     expect(seenTypes).toEqual(expectedTypes);
     expect(seenRefusals).toBe(refusals);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The trace view of an arriving frame
+ * ------------------------------------------------------------------------------------------ */
+
+/** The trace view of a frame, parsed by the real codec as the socket does. */
+function traceOf(frame: string): RelayTraceView {
+  return traceViewOf(frame, relayMessages.parseInbound(frame));
+}
+
+const traceOfValue = (value: unknown): RelayTraceView => traceOf(JSON.stringify(value));
+
+/** True when `view` and every list in it are frozen. */
+function isFrozenView(view: RelayTraceView): boolean {
+  return (
+    Object.isFrozen(view) &&
+    Object.isFrozen(view.fieldNames) &&
+    (view.valueFieldNames === undefined || Object.isFrozen(view.valueFieldNames))
+  );
+}
+
+describe('[F08] the trace view of each arriving frame', () => {
+  it('[F08] carries the type and the wire field names of every documented message', () => {
+    const cases: [unknown, RelayTraceView][] = [
+      [
+        {
+          type: 'setup',
+          callSid: CALL,
+          accountSid: ACCOUNT,
+          customParameters: { relayToken: 'x' },
+        },
+        { relayType: 'setup', fieldNames: ['accountSid', 'callSid', 'customParameters', 'type'] },
+      ],
+      [
+        { type: 'prompt', voicePrompt: 'Markerspeech', lang: 'en-US', last: true },
+        { relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] },
+      ],
+      [
+        { type: 'prompt', voicePrompt: 'Markerspeech', last: false, turnState: 'interim' },
+        { relayType: 'prompt', fieldNames: ['last', 'turnState', 'type', 'voicePrompt'] },
+      ],
+      [
+        { type: 'dtmf', digit: '5' },
+        { relayType: 'dtmf', fieldNames: ['digit', 'type'] },
+      ],
+      [
+        {
+          type: 'interrupt',
+          utteranceUntilInterrupt: 'Markerspoken',
+          durationUntilInterruptMs: 460,
+        },
+        {
+          relayType: 'interrupt',
+          fieldNames: ['durationUntilInterruptMs', 'type', 'utteranceUntilInterrupt'],
+        },
+      ],
+      [{ type: 'interrupt' }, { relayType: 'interrupt', fieldNames: ['type'] }],
+      [
+        { type: 'info', name: 'Markername', value: { session: { ttsLanguage: 'es-ES' } } },
+        { relayType: 'info', fieldNames: ['name', 'type', 'value'], valueFieldNames: ['session'] },
+      ],
+      [
+        { type: 'error', description: 'Markerdescription' },
+        { relayType: 'error', fieldNames: ['description', 'type'] },
+      ],
+      [{ type: 'error' }, { relayType: 'error', fieldNames: ['type'] }],
+    ];
+    for (const [value, expected] of cases) {
+      const view = traceOfValue(value);
+      expect(view, JSON.stringify(expected)).toEqual(expected);
+      expect(isFrozenView(view)).toBe(true);
+    }
+  });
+
+  it('[F08] carries the reported type and field names of an observed frame', () => {
+    expect(traceOfValue({ type: 'dtmf', digit: 5, extra: 'Markerextra' })).toEqual({
+      relayType: 'observed',
+      reportedType: 'dtmf',
+      fieldNames: ['digit', 'extra', 'type'],
+    });
+    expect(traceOfValue({ type: 'speakerChanged', state: 'off' })).toEqual({
+      relayType: 'observed',
+      reportedType: 'speakerChanged',
+      fieldNames: ['state', 'type'],
+    });
+    // A setup the parser refused is an observed setup.
+    expect(traceOfValue({ type: 'setup', callSid: 'CA5', accountSid: ACCOUNT })).toEqual({
+      relayType: 'observed',
+      reportedType: 'setup',
+      fieldNames: ['accountSid', 'callSid', 'type'],
+    });
+    expect(traceOfValue({ type: 'dtmf5', other: 1 })).toEqual({
+      relayType: 'observed',
+      reportedType: null,
+      fieldNames: ['other', 'type'],
+    });
+  });
+
+  it('[F08] has empty field names for text that is not a JSON object', () => {
+    const empty = { relayType: 'observed', reportedType: null, fieldNames: [] };
+    for (const frame of [
+      'not json',
+      '',
+      '[]',
+      '[{"type":"dtmf","digit":"5"}]',
+      'null',
+      '5',
+      '"Markerstring"',
+      'true',
+      '{"type":"dtmf"',
+    ]) {
+      const view = traceOf(frame);
+      expect(view, frame).toEqual(empty);
+      expect(isFrozenView(view)).toBe(true);
+    }
+  });
+
+  it('[F08] names the fields inside the value of an info message only when it is a plain object', () => {
+    const cases: [unknown, readonly string[]][] = [
+      ['Markervalue', []],
+      [4815, []],
+      [['Markeritem', { inner: 1 }], []],
+      [null, []],
+      [true, []],
+      [{}, []],
+      [{ utteranceId: '4815162342', played: true }, ['played', 'utteranceId']],
+      [{ outer: { inner: 'Markerdeep' }, list: [1, 2] }, ['list', 'outer']],
+    ];
+    for (const [value, names] of cases) {
+      const view = traceOfValue({ type: 'info', name: 'agentSpeaking', value });
+      expect(view, JSON.stringify(value)).toEqual({
+        relayType: 'info',
+        fieldNames: ['name', 'type', 'value'],
+        valueFieldNames: names,
+      });
+      expect(isFrozenView(view)).toBe(true);
+    }
+    // An info message with no value at all.
+    expect(traceOfValue({ type: 'info', name: 'agentSpeaking' })).toEqual({
+      relayType: 'info',
+      fieldNames: ['name', 'type'],
+      valueFieldNames: [],
+    });
+    // Only an info message has value field names.
+    expect(traceOfValue({ type: 'other', value: { inner: 1 } })).toEqual({
+      relayType: 'observed',
+      reportedType: 'other',
+      fieldNames: ['type', 'value'],
+    });
+  });
+
+  it('[F08] keeps names of 1 to 40 ASCII letters, sorted, at most 32, at both levels', () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [
+        String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26)),
+        index,
+      ]),
+    );
+    const odd = {
+      digit5: 1,
+      'two words': 2,
+      field_name: 3,
+      ['a'.repeat(40)]: 4,
+      ['b'.repeat(41)]: 5,
+      café: 6,
+    };
+    const top = traceOfValue({ type: 'unknownThing', ...many });
+    expect(top.fieldNames).toHaveLength(32);
+    expect(top.fieldNames).toEqual([...top.fieldNames].sort());
+    expect(traceOfValue({ type: 'unknownThing', ...odd }).fieldNames).toEqual([
+      'a'.repeat(40),
+      'type',
+    ]);
+    const info = traceOfValue({ type: 'info', value: { ...odd, ...many } });
+    expect(info.valueFieldNames).toHaveLength(32);
+    expect(info.valueFieldNames).not.toContain('digit5');
+    expect(info.valueFieldNames).not.toContain('b'.repeat(41));
+    expect(traceOfValue({ type: 'info', value: odd }).valueFieldNames).toEqual(['a'.repeat(40)]);
+  });
+});
+
+describe('[T15] the trace view reads names only and never throws', () => {
+  it('[T15] leaves out a field named __proto__ at both levels and changes no prototype', () => {
+    const frame =
+      '{"type":"info","__proto__":{"polluted":"yes"},"value":{"__proto__":{"polluted":"yes"},"ok":1}}';
+    expect(traceOf(frame)).toEqual({
+      relayType: 'info',
+      fieldNames: ['type', 'value'],
+      valueFieldNames: ['ok'],
+    });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('[T15] runs no getter or proxy trap of a hand-made message, and never throws', () => {
+    let calls = 0;
+    const getter = {};
+    Object.defineProperty(getter, 'type', {
+      enumerable: true,
+      get() {
+        calls += 1;
+        return 'info';
+      },
+    });
+    const trap = new Proxy(
+      { type: 'info' },
+      {
+        get() {
+          calls += 1;
+          throw new Error('trap');
+        },
+        getOwnPropertyDescriptor() {
+          calls += 1;
+          throw new Error('trap');
+        },
+        ownKeys() {
+          calls += 1;
+          throw new Error('trap');
+        },
+      },
+    );
+    const frame = JSON.stringify({ type: 'info', value: { inner: 1 } });
+    const messages: unknown[] = [
+      getter,
+      trap,
+      null,
+      undefined,
+      5,
+      'info',
+      [],
+      { type: 'Markertype5' },
+    ];
+    for (const message of messages) {
+      let view: RelayTraceView | undefined;
+      expect(() => {
+        view = traceViewOf(frame, message as RelayInbound);
+      }).not.toThrow();
+      // The type comes from the message only: without a readable one it is unknown.
+      expect(view).toEqual({ relayType: 'unknown', fieldNames: ['type', 'value'] });
+      expect(view === undefined ? false : isFrozenView(view)).toBe(true);
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('[T15] has empty field names for a frame that is not text, and never throws', () => {
+    const message = relayMessages.parseInbound('{"type":"error"}');
+    for (const frame of [undefined, null, 5, {}, { type: 'error' }, ['{}'], Symbol('x')]) {
+      let view: RelayTraceView | undefined;
+      expect(() => {
+        view = traceViewOf(frame as unknown as string, message);
+      }).not.toThrow();
+      expect(view).toEqual({ relayType: 'error', fieldNames: [] });
+    }
+    // A message that says info with a frame that has no value object.
+    const info = relayMessages.parseInbound('{"type":"info"}');
+    expect(traceViewOf('not json', info)).toEqual({
+      relayType: 'info',
+      fieldNames: [],
+      valueFieldNames: [],
+    });
+  });
+
+  it('[T15] holds no value, no type that is not a plain word and no keypad character', () => {
+    const marker = 'Markerspoken words';
+    const frames: unknown[] = [
+      ...DTMF_KEYS.map((digit) => ({ type: 'dtmf', digit })),
+      { type: 'prompt', voicePrompt: `${marker} 4815`, lang: 'en-US', last: true },
+      { type: 'interrupt', utteranceUntilInterrupt: marker, durationUntilInterruptMs: 4815 },
+      { type: 'info', name: 'agentSpeaking', value: { utteranceId: '4815162342' } },
+      { type: 'info', name: 'agentSpeaking', value: { nested: { id: '4815162342' } } },
+      { type: 'error', description: marker },
+      { type: 'dtmf5', digit: '5', '5': '5', '#': '#' },
+      { type: 'setup', callSid: CALL, accountSid: ACCOUNT, from: '+15005550006' },
+    ];
+    for (const frame of frames) {
+      const text = JSON.stringify(traceOfValue(frame));
+      expect(text).not.toMatch(KEYPAD_CHARACTER);
+      for (const value of [marker, 'Markerspoken', 'agentSpeaking', 'en-US', CALL, ACCOUNT]) {
+        expect(text, JSON.stringify(frame)).not.toContain(value);
+      }
+    }
+  });
+});
+
+describe('[T15] the trace and refusal fields pass through the real logger unchanged', () => {
+  const KEYS = [
+    'event',
+    'relayType',
+    'reportedType',
+    'fieldNames',
+    'valueFieldNames',
+    'frameKind',
+    'unlistedFields',
+    'mistypedFields',
+    'missingFields',
+  ];
+
+  it('[T15] uses key names the logger neither redacts nor writes itself', () => {
+    for (const key of KEYS) {
+      expect(isSensitiveKey(key), key).toBe(false);
+      expect(PINO_OWNED_KEYS.has(key), key).toBe(false);
+      expect(['msg', 'err', 'req', 'res'], key).not.toContain(key);
+    }
+  });
+
+  it('[T15] a line built from both views is written as built, holding wire field names', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const traced = traceOfValue({
+      type: 'info',
+      name: 'agentSpeaking',
+      value: { utteranceId: '4815162342', digit: '5' },
+    });
+    const prompt = traceOfValue({ type: 'prompt', voicePrompt: 'Markerspeech', last: true });
+    const refusedFrame = JSON.stringify({
+      type: 'setup',
+      callSid: 'CA5',
+      relayToken: 'r'.repeat(43),
+      from: 5,
+    });
+    const refused = traceViewOf(refusedFrame, relayMessages.parseInbound(refusedFrame));
+    const mismatch = setupMismatchOf(refusedFrame);
+    expect(mismatch).not.toBeNull();
+    logger.info({ call: 'callhandle', event: 'relayMessage', ...traced }, 'relay message received');
+    logger.info({ call: 'callhandle', event: 'relayMessage', ...prompt }, 'relay message received');
+    logger.warn(
+      { outcome: 'refused', reason: 'not-setup', frameKind: 'text', ...refused, ...mismatch },
+      'relay socket refused',
+    );
+    const [first, second, third] = capture.records();
+    expect(first).toMatchObject({
+      call: 'callhandle',
+      event: 'relayMessage',
+      relayType: 'info',
+      fieldNames: ['name', 'type', 'value'],
+      valueFieldNames: ['digit', 'utteranceId'],
+    });
+    expect(second).toMatchObject({
+      relayType: 'prompt',
+      fieldNames: ['last', 'type', 'voicePrompt'],
+    });
+    expect(third).toMatchObject({
+      frameKind: 'text',
+      relayType: 'observed',
+      reportedType: 'setup',
+      fieldNames: ['callSid', 'from', 'relayToken', 'type'],
+      unlistedFields: ['relayToken'],
+      mistypedFields: ['callSid', 'from'],
+      missingFields: ['accountSid'],
+    });
+    const text = capture.lines.join('');
+    expect(text).not.toContain('[redacted]');
+    expect(text).not.toContain('agentSpeaking');
+    expect(text).not.toContain('Markerspeech');
+    expect(text).not.toContain('r'.repeat(43));
+    expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
   });
 });

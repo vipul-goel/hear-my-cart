@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DTMF_KEYS, RELAY_TOKEN_PARAMETER, type RelayInbound } from '../types.js';
-import { relayMessages } from './index.js';
+import { relayMessages, setupMismatchOf, type SetupMismatch } from './index.js';
 
 /*
  * Identifiers and tokens are built at run time; the only phone number used is the reserved test
@@ -599,5 +599,195 @@ describe('[T15] any other frame is observed and never throws', () => {
       depth += 1;
     }
     expect(depth).toBe(DEPTH - 1);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Why a setup was not read as setup
+ * ------------------------------------------------------------------------------------------ */
+
+const mismatchOf = (value: unknown): SetupMismatch | null => setupMismatchOf(JSON.stringify(value));
+
+function mismatch(
+  lists: Partial<Record<keyof SetupMismatch, readonly string[]>> = {},
+): SetupMismatch {
+  return { unlistedFields: [], mistypedFields: [], missingFields: [], ...lists };
+}
+
+function isFrozenMismatch(result: SetupMismatch | null): boolean {
+  return (
+    result !== null &&
+    Object.isFrozen(result) &&
+    Object.isFrozen(result.unlistedFields) &&
+    Object.isFrozen(result.mistypedFields) &&
+    Object.isFrozen(result.missingFields)
+  );
+}
+
+describe('[F08] the field names that kept a setup from being read', () => {
+  it('[F08] names unlisted, mistyped and missing fields, each list sorted, and agrees with the parser', () => {
+    const cases: [string, unknown, SetupMismatch][] = [
+      ['the documented form', SETUP_DOCUMENTED, mismatch()],
+      ['the minimal form', SETUP_MINIMAL, mismatch()],
+      [
+        'one unlisted field',
+        { ...SETUP_DOCUMENTED, surprise: 'markerextra' },
+        mismatch({ unlistedFields: ['surprise'] }),
+      ],
+      [
+        'two unlisted fields',
+        { ...SETUP_MINIMAL, zeta: 1, alpha: { a: 1 } },
+        mismatch({ unlistedFields: ['alpha', 'zeta'] }),
+      ],
+      ['no call', { type: 'setup', accountSid: ACCOUNT }, mismatch({ missingFields: ['callSid'] })],
+      [
+        'neither call nor account',
+        { type: 'setup' },
+        mismatch({ missingFields: ['accountSid', 'callSid'] }),
+      ],
+      [
+        'a malformed call',
+        { ...SETUP_MINIMAL, callSid: 'CA123' },
+        mismatch({ mistypedFields: ['callSid'] }),
+      ],
+      [
+        'a call that is a number',
+        { ...SETUP_MINIMAL, callSid: 5 },
+        mismatch({ mistypedFields: ['callSid'] }),
+      ],
+      [
+        'an empty account',
+        { ...SETUP_MINIMAL, accountSid: '' },
+        mismatch({ mistypedFields: ['accountSid'] }),
+      ],
+      [
+        'a number where a string is listed',
+        { ...SETUP_DOCUMENTED, from: 5, callerName: null },
+        mismatch({ mistypedFields: ['callerName', 'from'] }),
+      ],
+      [
+        'a non-string custom parameter',
+        { ...SETUP_MINIMAL, customParameters: { [RELAY_TOKEN_PARAMETER]: 5 } },
+        mismatch({ mistypedFields: ['customParameters'] }),
+      ],
+      [
+        'a reconnect attempt as text',
+        { ...SETUP_MINIMAL, reconnectAttempt: '1' },
+        mismatch({ mistypedFields: ['reconnectAttempt'] }),
+      ],
+      [
+        'all three at once',
+        { type: 'setup', callSid: 'CA1', direction: 5, extra: 'x' },
+        mismatch({
+          unlistedFields: ['extra'],
+          mistypedFields: ['callSid', 'direction'],
+          missingFields: ['accountSid'],
+        }),
+      ],
+    ];
+    for (const [label, value, expected] of cases) {
+      const result = mismatchOf(value);
+      expect(result, label).toEqual(expected);
+      expect(isFrozenMismatch(result), label).toBe(true);
+      // Every name here is recordable, so no names means the parser read a setup.
+      const clean =
+        expected.unlistedFields.length +
+          expected.mistypedFields.length +
+          expected.missingFields.length ===
+        0;
+      expect(parse(value).type, label).toBe(clean ? 'setup' : 'observed');
+    }
+  });
+
+  it('[F08] is null for anything that is not a JSON object whose own type is setup', () => {
+    const frames = [
+      JSON.stringify({ type: 'prompt', voicePrompt: 'a', last: true }),
+      JSON.stringify({ type: 'dtmf', digit: '1' }),
+      JSON.stringify({ type: 'SETUP', callSid: CALL, accountSid: ACCOUNT }),
+      JSON.stringify({ type: ['setup'], callSid: CALL }),
+      JSON.stringify({ callSid: CALL, accountSid: ACCOUNT }),
+      JSON.stringify([SETUP_MINIMAL]),
+      '[]',
+      'not json',
+      '',
+      'null',
+      '"setup"',
+      '{"type":"setup"',
+    ];
+    for (const frame of frames) expect(setupMismatchOf(frame), frame).toBeNull();
+    const notText: unknown[] = [undefined, null, 5, {}, SETUP_MINIMAL, Symbol('x')];
+    for (const value of notText) expect(setupMismatchOf(value as string)).toBeNull();
+  });
+});
+
+describe('[T15] the setup mismatch holds names only and never throws', () => {
+  it('[T15] leaves out names that are not 1 to 40 ASCII letters and keeps at most 32', () => {
+    const odd = {
+      ...SETUP_MINIMAL,
+      f5: 1,
+      'two words': 2,
+      field_name: 3,
+      ['a'.repeat(40)]: 4,
+      ['b'.repeat(41)]: 5,
+      '5': '5',
+      '#': '#',
+    };
+    expect(mismatchOf(odd)).toEqual(mismatch({ unlistedFields: ['a'.repeat(40)] }));
+    const many = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`extra${'x'.repeat(index)}`, index]),
+    );
+    const result = mismatchOf({ ...SETUP_MINIMAL, ...many });
+    expect(result?.unlistedFields).toHaveLength(32);
+    expect(result?.unlistedFields).toEqual([...(result?.unlistedFields ?? [])].sort());
+  });
+
+  it('[T15] leaves out a field named __proto__ and changes no prototype', () => {
+    const frame = `{"type":"setup","callSid":"${CALL}","accountSid":"${ACCOUNT}","__proto__":{"polluted":"yes"}}`;
+    expect(setupMismatchOf(frame)).toEqual(mismatch());
+    // The parser refuses it all the same: the name is unlisted, only too odd to be recorded.
+    expect(relayMessages.parseInbound(frame).type).toBe('observed');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('[T15] copies no value of the frame, and no keypad character', () => {
+    const value = {
+      ...SETUP_DOCUMENTED,
+      callSid: 'CA4815',
+      from: 4815162342,
+      callerName: { first: CALLER_NAME },
+      customParameters: { [RELAY_TOKEN_PARAMETER]: RELAY_TOKEN, digits: 4815 },
+      markerfield: TEST_NUMBER,
+    };
+    const result = mismatchOf(value);
+    expect(result).toEqual(
+      mismatch({
+        unlistedFields: ['markerfield'],
+        mistypedFields: ['callSid', 'callerName', 'customParameters', 'from'],
+      }),
+    );
+    const text = JSON.stringify(result);
+    expect(text).not.toMatch(/[\p{Nd}*#]/u);
+    for (const dropped of [
+      CALL,
+      ACCOUNT,
+      RELAY_TOKEN,
+      TEST_NUMBER,
+      CALLER_NAME,
+      'Markercaller',
+      'PSTN',
+    ]) {
+      expect(text).not.toContain(dropped);
+    }
+  });
+
+  it('[T15] reads deep and very large frames without throwing', () => {
+    const deep =
+      `{"type":"setup","callSid":"${CALL}","accountSid":"${ACCOUNT}","deep":` +
+      '['.repeat(DEPTH) +
+      ']'.repeat(DEPTH) +
+      '}';
+    expect(setupMismatchOf(deep)).toEqual(mismatch({ unlistedFields: ['deep'] }));
+    const long = JSON.stringify({ ...SETUP_MINIMAL, callerName: 'markerlong'.repeat(200_000) });
+    expect(setupMismatchOf(long)).toEqual(mismatch());
   });
 });

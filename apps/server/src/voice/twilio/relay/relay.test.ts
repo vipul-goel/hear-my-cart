@@ -13,6 +13,7 @@ import WebSocket, { type RawData } from 'ws';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
 import { installRequestHandling } from '../../../http/index.js';
 import {
+  KEYPAD_CHARACTER,
   createLineCapture,
   createLogger,
   joinSeparatedDigits,
@@ -380,6 +381,36 @@ function attemptUpgrade(
   });
 }
 
+/** The wire field names of `setupFrame`, sorted in code-unit order. */
+const SETUP_FIELD_NAMES: readonly string[] = [
+  'accountSid',
+  'callSid',
+  'callStatus',
+  'callType',
+  'callerName',
+  'customParameters',
+  'direction',
+  'forwardedFrom',
+  'from',
+  'parentCallSid',
+  'sessionId',
+  'to',
+  'type',
+];
+
+/** Every captured line with this message, without the logger's own level and time. */
+function linesOf(capture: LineCapture, message: string): Record<string, unknown>[] {
+  return capture
+    .records()
+    .filter((record) => record.msg === message)
+    .map((record) => {
+      expect(typeof record.time).toBe('number');
+      return Object.fromEntries(
+        Object.entries(record).filter(([key]) => !['level', 'time', 'msg'].includes(key)),
+      );
+    });
+}
+
 function reasonsOf(capture: LineCapture, message: string): unknown[] {
   return capture
     .records()
@@ -593,23 +624,117 @@ describe('[T15] setup must come first and claim a pending call with its relay to
     const h = await harness();
     const token = admit(h, sid(1));
     const before = h.store.counts();
-    const firsts: [string, string | Buffer][] = [
-      ['a prompt', JSON.stringify({ type: 'prompt', voicePrompt: 'hello', last: true })],
-      ['a key', JSON.stringify({ type: 'dtmf', digit: '1' })],
-      ['a binary frame', Buffer.from(setupFrame(sid(1), token), 'utf8')],
-      ['text that is not JSON', 'not json'],
-      ['a JSON array', '[]'],
-      ['a setup with an unknown field', setupFrame(sid(1), token, { surprise: 'x' })],
-      ['a setup without its call', setupFrame(sid(1), token, { callSid: undefined })],
-      ['a setup with a malformed call', setupFrame('CA123', token)],
-      ['an undocumented message', JSON.stringify({ type: 'hello', relayToken: token })],
+    const observedSetup = (
+      fieldNames: readonly string[],
+      mismatch: {
+        unlistedFields?: string[];
+        mistypedFields?: string[];
+        missingFields?: string[];
+      },
+    ): Record<string, unknown> => ({
+      frameKind: 'text',
+      relayType: 'observed',
+      reportedType: 'setup',
+      fieldNames,
+      unlistedFields: [],
+      mistypedFields: [],
+      missingFields: [],
+      ...mismatch,
+    });
+    const setupValues = [sid(1), token, ACCOUNT, SESSION, CALLER, NUMBER, 'PSTN', 'RINGING'];
+    // Each case: the frame, what its refusal line adds, and values of the frame that must not
+    // appear in the log.
+    const firsts: [string, string | Buffer, Record<string, unknown>, string[]][] = [
+      [
+        'a prompt',
+        JSON.stringify({ type: 'prompt', voicePrompt: 'hello', last: true }),
+        { frameKind: 'text', relayType: 'prompt', fieldNames: ['last', 'type', 'voicePrompt'] },
+        ['hello'],
+      ],
+      [
+        'a key',
+        JSON.stringify({ type: 'dtmf', digit: '1' }),
+        { frameKind: 'text', relayType: 'dtmf', fieldNames: ['digit', 'type'] },
+        [],
+      ],
+      [
+        'a binary frame',
+        Buffer.from(setupFrame(sid(1), token), 'utf8'),
+        { frameKind: 'binary', relayType: 'unknown' },
+        // Not even the field names of a binary frame are read.
+        [...setupValues, 'callSid', 'customParameters'],
+      ],
+      [
+        'text that is not JSON',
+        'not json',
+        { frameKind: 'text', relayType: 'observed', reportedType: null, fieldNames: [] },
+        ['not json'],
+      ],
+      [
+        'a JSON array',
+        '[]',
+        { frameKind: 'text', relayType: 'observed', reportedType: null, fieldNames: [] },
+        [],
+      ],
+      [
+        'a setup with an unknown field',
+        setupFrame(sid(1), token, { surprise: 'markersurprise' }),
+        observedSetup([...SETUP_FIELD_NAMES, 'surprise'].sort(), { unlistedFields: ['surprise'] }),
+        [...setupValues, 'markersurprise'],
+      ],
+      [
+        'a setup without its call',
+        setupFrame(sid(1), token, { callSid: undefined }),
+        observedSetup(
+          SETUP_FIELD_NAMES.filter((name) => name !== 'callSid'),
+          { missingFields: ['callSid'] },
+        ),
+        setupValues,
+      ],
+      [
+        'a setup with a malformed call',
+        setupFrame('CA123', token),
+        observedSetup(SETUP_FIELD_NAMES, { mistypedFields: ['callSid'] }),
+        [...setupValues, 'CA123'],
+      ],
+      [
+        'a setup with a number where a string is listed',
+        setupFrame(sid(1), token, { from: 4815, callType: 162342 }),
+        observedSetup(SETUP_FIELD_NAMES, { mistypedFields: ['callType', 'from'] }),
+        [sid(1), token, ACCOUNT, SESSION, '4815', '162342'],
+      ],
+      [
+        'a setup with a custom parameter that is not a string',
+        setupFrame(sid(1), token, { customParameters: { relayToken: token, markerparam: 4815 } }),
+        observedSetup(SETUP_FIELD_NAMES, { mistypedFields: ['customParameters'] }),
+        [...setupValues, 'markerparam', '4815'],
+      ],
+      [
+        'an undocumented message',
+        JSON.stringify({ type: 'hello', relayToken: token }),
+        {
+          frameKind: 'text',
+          relayType: 'observed',
+          reportedType: 'hello',
+          fieldNames: ['relayToken', 'type'],
+        },
+        [token],
+      ],
     ];
-    for (const [name, frame] of firsts) {
+    for (const [name, frame, detail, values] of firsts) {
       h.capture.clear();
       const client = await openClient(h);
       client.ws.send(frame);
       await expectPolicyClose(client);
       expect(reasonsOf(h.capture, 'relay socket refused'), name).toEqual(['not-setup']);
+      expect(linesOf(h.capture, 'relay socket refused'), name).toEqual([
+        { outcome: 'refused', reason: 'not-setup', ...detail },
+      ]);
+      // The logger's own level and time are left out, so a digit run in the time cannot match.
+      const text = h.capture.textWithoutLoggerNumbers();
+      for (const value of values) expect(text, `${name}: ${value}`).not.toContain(value);
+      expect(text, name).not.toContain('[redacted]');
+      expect(text, name).not.toMatch(KEYPAD_CHARACTER);
       expect(h.store.counts(), name).toEqual(before);
     }
     expect(h.attempts).toEqual([]);
@@ -946,6 +1071,94 @@ describe('[T15] messages reach the handler in order as application shapes', () =
     expect(h.ended).toEqual([]);
   });
 
+  it('[T15] each message leaves one trace line in arrival order, with its type, its field names and the call handle', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const spoken = 'please read my total of 4815 rupees';
+    const frames = [
+      { type: 'prompt', voicePrompt: spoken, lang: 'en-IN', last: true },
+      { type: 'dtmf', digit: '7' },
+      {
+        type: 'interrupt',
+        utteranceUntilInterrupt: 'Your total is',
+        durationUntilInterruptMs: 1623,
+      },
+      { type: 'info', name: 'agentSpeaking', value: { utteranceId: '4815162342', speaking: true } },
+      { type: 'info', name: 'tokensPlayed', value: { played: 'Markerplayed words', position: 42 } },
+      { type: 'speakerChanged', speaker: 'Markerspeaker', at: 9 },
+      { type: 'error', description: 'Markerdescription 4815' },
+    ];
+    for (const frame of frames) live.client.ws.send(JSON.stringify(frame));
+    await vi.waitFor(() => {
+      expect(live.record.received).toHaveLength(frames.length);
+    });
+
+    const handle = live.record.call.handle;
+    const traced = { call: handle, event: 'relayMessage' };
+    const lines = linesOf(h.capture, 'relay message received');
+    expect(lines).toEqual([
+      { ...traced, relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] },
+      { ...traced, relayType: 'dtmf', fieldNames: ['digit', 'type'] },
+      {
+        ...traced,
+        relayType: 'interrupt',
+        fieldNames: ['durationUntilInterruptMs', 'type', 'utteranceUntilInterrupt'],
+      },
+      {
+        ...traced,
+        relayType: 'info',
+        fieldNames: ['name', 'type', 'value'],
+        valueFieldNames: ['speaking', 'utteranceId'],
+      },
+      {
+        ...traced,
+        relayType: 'info',
+        fieldNames: ['name', 'type', 'value'],
+        valueFieldNames: ['played', 'position'],
+      },
+      {
+        ...traced,
+        relayType: 'observed',
+        reportedType: 'speakerChanged',
+        fieldNames: ['at', 'speaker', 'type'],
+      },
+      { ...traced, relayType: 'error', fieldNames: ['description', 'type'] },
+    ]);
+    // The two info messages are told apart by the names inside their values.
+    expect(lines[3]?.valueFieldNames).not.toEqual(lines[4]?.valueFieldNames);
+    // Arrival times are the logger's own, in order.
+    const times = h.capture
+      .records()
+      .filter((record) => record.msg === 'relay message received')
+      .map((record) => record.time as number);
+    expect(times).toEqual([...times].sort((left, right) => left - right));
+
+    // No value of any frame, no event name and no keypad character reaches the log. The logger's
+    // own level and time are left out, so that a digit run inside the time cannot match.
+    const text = h.capture.textWithoutLoggerNumbers();
+    for (const value of [
+      spoken,
+      'please read',
+      'rupees',
+      'en-IN',
+      'Your total',
+      'agentSpeaking',
+      'tokensPlayed',
+      '4815162342',
+      'Markerplayed',
+      'Markerspeaker',
+      'Markerdescription',
+      '4815',
+      '1623',
+      sid(1),
+      live.token,
+      '[redacted]',
+    ]) {
+      expect(text, value).not.toContain(value);
+    }
+    expect(h.capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
+  });
+
   it('[T15] a repeated setup and a binary frame are dropped and logged, and the call goes on', async () => {
     const h = await harness();
     const live = await connectCall(h, 1);
@@ -1089,14 +1302,18 @@ describe('[T12][T15] relay logs carry no caller input and no identifier but the 
     for (const record of relayLines) {
       if ('call' in record) expect(record.call).toBe(handle);
     }
+    // One trace line per delivered message: the frames in order, then, after the two dropped
+    // frames, the text frame of digits, which is delivered as observed.
     expect(relayLines.map((record) => record.msg)).toEqual([
       'relay handshake refused',
       'relay handshake signature form',
       'relay socket refused',
       'relay socket refused',
       'relay call connected',
+      ...frames.map(() => 'relay message received'),
       'relay frame dropped',
       'relay frame dropped',
+      'relay message received',
       'relay call ended',
     ]);
   });

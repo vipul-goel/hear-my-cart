@@ -4,7 +4,13 @@ import type { Scheduler, TimerHandle } from '@hear-my-cart/domain/kernel';
 import WebSocket, { type RawData } from 'ws';
 
 import type { AppLogger } from '../../../logging/index.js';
-import { logViewOf } from '../messages/index.js';
+import {
+  logViewOf,
+  setupMismatchOf,
+  traceViewOf,
+  type RelayTraceView,
+  type SetupMismatch,
+} from '../messages/index.js';
 import type {
   AcceptedCall,
   CallEndSource,
@@ -47,8 +53,9 @@ export const RELAY_CLOSE_REASONS = Object.freeze({
 type ClaimRefusal = Extract<ClaimCallResult, { ok: false }>['reason'];
 
 /**
- * Why a socket was closed before it was connected to a call. Fixed words only; this is all a
- * refusal's log line says.
+ * Why a socket was closed before it was connected to a call. Fixed words only. A `not-setup`
+ * refusal's log line also names the frame's kind, type and field names (see NotSetupDetail); the
+ * other refusals' lines say the reason and nothing else.
  *
  * - `not-setup`: the first message was not a valid `setup` (a binary frame, text that does not
  *   parse, another message type or a `setup` of an unexpected shape).
@@ -57,6 +64,15 @@ type ClaimRefusal = Extract<ClaimCallResult, { ok: false }>['reason'];
  * - the rest: the call store refused the claim.
  */
 export type RelayRefusal = 'not-setup' | 'setup-timeout' | 'wrong-account' | ClaimRefusal;
+
+/**
+ * What the refusal line of a `not-setup` first frame adds, names only: whether the frame was
+ * binary or text, the trace view of a text frame, and for a frame of type `setup` the fields that
+ * kept it from being read. With these the log says which field a changed `setup` had.
+ */
+type NotSetupDetail =
+  | { readonly frameKind: 'binary'; readonly relayType: 'unknown' }
+  | ({ readonly frameKind: 'text' } & RelayTraceView & Partial<SetupMismatch>);
 
 export interface RelayConnectionDeps {
   readonly logger: AppLogger;
@@ -101,13 +117,13 @@ function ignoreSendError(): void {
  *   the account is checked, then the call is claimed with its relay token. Anything else closes
  *   the socket with a policy violation; such a socket never reaches `connect` and ends no call.
  * - After a claim, `connect` is called once with the socket's port. Every later text frame is
- *   parsed and handed to the handler in arrival order; a repeated `setup` and a binary frame are
- *   dropped and logged.
+ *   parsed, logged by its trace view (type and field names, never a value) and handed to the
+ *   handler in arrival order; a repeated `setup` and a binary frame are dropped and logged.
  * - The store's end-of-call listener is the only place the handler's `onClosed` is called: a
  *   socket close ends the call in the store, and a status callback ends it there too, so either
  *   order gives one teardown.
  * - A log line names the call by its handle and says fixed words; a message appears only as its
- *   log view.
+ *   log view or its trace view, which hold names and never a value.
  */
 export function openRelayConnection(
   socket: WebSocket,
@@ -174,11 +190,11 @@ export function openRelayConnection(
     teardown('socket');
   };
 
-  const refuse = (reason: RelayRefusal): void => {
+  const refuse = (reason: RelayRefusal, detail?: NotSetupDetail): void => {
     if (phase !== 'awaiting-setup') return;
     phase = 'done';
     forget();
-    logger.warn({ outcome: 'refused', reason }, 'relay socket refused');
+    logger.warn({ outcome: 'refused', reason, ...detail }, 'relay socket refused');
     closeSocket(RELAY_CLOSE_CODES.policyViolation, RELAY_CLOSE_REASONS.policyViolation);
   };
 
@@ -242,12 +258,17 @@ export function openRelayConnection(
 
   const readSetup = (data: RawData, isBinary: boolean): void => {
     if (isBinary) {
-      refuse('not-setup');
+      refuse('not-setup', { frameKind: 'binary', relayType: 'unknown' });
       return;
     }
-    const message = messages.parseInbound(textOf(data));
+    const frame = textOf(data);
+    const message = messages.parseInbound(frame);
     if (message.type !== 'setup') {
-      refuse('not-setup');
+      refuse('not-setup', {
+        frameKind: 'text',
+        ...traceViewOf(frame, message),
+        ...setupMismatchOf(frame),
+      });
       return;
     }
     setupTimer?.cancel();
@@ -273,7 +294,8 @@ export function openRelayConnection(
       );
       return;
     }
-    const message = messages.parseInbound(textOf(data));
+    const frame = textOf(data);
+    const message = messages.parseInbound(frame);
     if (message.type === 'setup') {
       logger.warn(
         { ...callFields(), outcome: 'dropped', reason: 'repeated-setup' },
@@ -281,6 +303,12 @@ export function openRelayConnection(
       );
       return;
     }
+    // One line per message, in arrival order, before the handler acts on it; the logger adds the
+    // time. Names only: the type and the frame's field names, never a value.
+    logger.info(
+      { ...callFields(), event: 'relayMessage', ...traceViewOf(frame, message) },
+      'relay message received',
+    );
     try {
       handler.onMessage(message);
     } catch (error) {
