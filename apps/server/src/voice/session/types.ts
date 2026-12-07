@@ -233,7 +233,7 @@ export interface Confirmation {
   readonly state: ReadbackState;
   /**
    * The readback this confirmation is waiting for or armed by. Null when no readback is in
-   * flight: after the replays stopped.
+   * flight: between an interruption and the replay, and after the replays stopped.
    */
   readonly utteranceId: UtteranceId | null;
   /** How many readbacks of this confirmation were interrupted. */
@@ -281,17 +281,27 @@ export const GATE_KEY_RESULTS = [
 ] as const;
 /**
  * What the gate did with a key.
+ *
+ * The replays of a confirmation have stopped when its interrupted readbacks have reached
+ * `MAX_INTERRUPTED_READBACKS` and no readback is in flight.
+ *
  * - `not-pending`: no confirmation is pending; the key is not the gate's.
- * - `released`: a confirmation is pending but its replays have stopped and the key is one the
- *   gate leaves to the call flow (the keypad menu).
+ * - `released`: a confirmation is pending and the key is one the gate leaves to the call flow:
+ *   the pause key `*` at any time, and, once the replays have stopped, every key other than 1, 2
+ *   and 7 (the keypad menu).
  * - `discarded`: the key arrived before the gate armed. It did nothing and never counts later.
- * - `reprompted`: as `discarded`, and because it cannot be told whether the readback finished
- *   the caller was prompted again.
- * - `ignored`: armed, and the key is not 1, 2 or 7. Nothing happens; it is not read as a hotkey.
+ *   Before arming this is the answer to every key except `*`, 2 and 7 included; once the replays
+ *   have stopped it is the answer to 1 only.
+ * - `reprompted`: as `discarded`, and because the tracker's answer for the readback is `unknown`
+ *   the caller was told that nothing was sent and the readback is read again at once. Not an
+ *   interruption.
+ * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
+ *   hotkey.
  * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once.
  * - `stale`: armed and 1, but the target's version changed: nothing sent, ended `targetChanged`.
- * - `cancelled`: 2: ended `cancelled`.
- * - `repeating`: 7: the readback is read again and the gate arms only after that finishes.
+ * - `cancelled`: 2, armed or after the replays stopped: ended `cancelled`.
+ * - `repeating`: 7, armed or after the replays stopped: the readback is read again at once and
+ *   the gate arms only after that finishes.
  * Every result except `not-pending` and `released` means the key was consumed.
  */
 export type GateKeyResult = (typeof GATE_KEY_RESULTS)[number];
@@ -338,9 +348,13 @@ export interface ConsentGate {
   /** Offers a key to the gate. */
   key(key: DtmfKey): GateKeyResult;
   /**
-   * Caller input cut into the readback. A confirmation that is `reading` loses its readback and
-   * the readback is read again, up to the limit; one that is `armed` stays armed. Speech never
-   * consents and never ends a confirmation.
+   * Caller input cut into the readback, or is still going on. A confirmation that is `reading`
+   * loses the readback in flight at once: that is one interrupted readback, and it can no longer
+   * arm the gate. Once `quietMs` have passed without another call, the readback is read again,
+   * or, at the limit, the caller is told that nothing was sent. A call while no readback is in
+   * flight only starts that wait again. A confirmation that is `armed` stays armed. The gate
+   * treats a tracker answer of `interrupted` for the readback in flight the same way. Speech
+   * never consents and never ends a confirmation.
    */
   interrupted(): void;
   /** Ends the pending confirmation for a reason from outside the gate. No-op when none is pending. */
@@ -354,6 +368,11 @@ export interface ConsentGateDeps {
   readonly scheduler: Scheduler;
   /** The guard window after playback, in milliseconds. */
   readonly guardMs: number;
+  /**
+   * How long no interruption must have been reported before an interrupted readback is read
+   * again, in milliseconds: the quiet window after caller speech.
+   */
+  readonly quietMs: number;
   readonly tracker: PlaybackTracker;
   readonly speech: Pick<SpeechQueue, 'say' | 'cancel'>;
   readonly prompts: Pick<SessionPrompts, 'consentUncertain' | 'readbackStopped'>;
@@ -482,11 +501,12 @@ export interface CallFlow {
  * How inbound messages are routed:
  * - `dtmf`: first to the consent gate; unless the gate answers `not-pending` or `released` the
  *   key is consumed. Otherwise to a digit entry in progress. Otherwise to the flow's `key`.
- * - `prompt`: never consent. While a confirmation is `reading`, any prompt counts as an
- *   interruption of the readback. A partial prompt does nothing else. A final prompt is dropped
- *   while paused; otherwise it starts a new turn, which invalidates the earlier one, and goes to
- *   the flow's `speech`.
- * - `interrupt`: counts as an interruption of a readback that is `reading`, and invalidates the
+ * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped and
+ *   nothing else happens. Otherwise any prompt, partial or final, is reported to the gate as an
+ *   interruption, which matters only while a confirmation is `reading`. A partial prompt does
+ *   nothing else. A final prompt then starts a new turn, which invalidates the earlier one, and
+ *   goes to the flow's `speech`.
+ * - `interrupt`: reported to the gate as an interruption, paused or not, and invalidates the
  *   live turn.
  * - `info` and `observed`: evidence for the playback tracker only.
  * - `error`: recorded without values; unsent speech is queued again; three in a row give the
