@@ -1,0 +1,13 @@
+*
+# Only what the image needs.
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!tsconfig.json
+!apps
+!packages
+!fixtures
+# Never copied, even inside the folders above.
+**/node_modules
+apps/web/dist
+**/.env*

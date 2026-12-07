@@ -1,0 +1,155 @@
+# Twilio setup and first live call
+
+This guide shows how to run the server as a container on a public host and point a Twilio phone number at it. It describes the server as built today. Nothing here deploys anything for you.
+
+## What the server does on a call today
+
+The server answers an incoming call with TwiML that connects the call to a ConversationRelay socket at `wss://<your public origin>/voice/relay`. Two call flows exist. The `VOICE_FLOW` setting picks one.
+
+- `VOICE_FLOW` unset, or `full`: the caller hears one line saying that the full conversation is not available yet. The call then ends. This is the default.
+- `VOICE_FLOW=probe`: a short test call for the first live-call checks. The caller hears a greeting and may ask one question. The question goes to the language model, and the caller hears what kind of request it was understood as, or which class of failure happened. A key pressed at this stage skips the question. Then the caller hears the total of the sample bill, computed from the demo basket. Then a keypad test starts: a message asks for the 1 key, and the test stays open for 45 seconds. Last, the caller hears a result line and a goodbye, and the call ends. Nothing is sent anywhere by the keypad test.
+
+With `PLAYBACK_TRACKER` unset (the value `fail-closed`) the keypad test cannot succeed. The server never learns that a message finished playing, so the gate never arms. Keys behave like this:
+
+- A key other than `*`, pressed during the test message or after it, as long as that reading was not interrupted, gets the line "I could not confirm that the message finished playing, so nothing was sent. I will read it again." and the test message is read again. This holds for 1, 2, 7, `#` and every other digit.
+- `*` does nothing in the test call. No line is spoken.
+- If the caller speaks during the test message, the server counts that reading as interrupted and reads the message again after about 1.5 seconds of quiet. A key other than `*` pressed inside that gap gets "The message was interrupted, so the key did not count. Nothing was sent." This depends on the platform reporting the caller's speech while the assistant is speaking, which is one of the things the first call checks.
+- After three interrupted readings, the caller hears a line saying so. That line also offers the hash key for a keypad menu; the test call has no such menu, so `#` does nothing. Then 2 cancels the test and the call ends, 7 reads the message again, `#` does nothing, and any other digit, 1 included, gets the "interrupted" line.
+- With no accepted key, the test ends after 45 seconds with "The keypad test timed out. Nothing was sent." and the goodbye.
+
+The results "arrived after the message finished" and "arrived before the message finished" exist in the code, but they cannot be heard with this tracker. Do not expect them on a live call.
+
+The server places no outbound calls.
+
+## Account prerequisites
+
+- An upgraded Twilio account is assumed. Whether a trial account can use ConversationRelay is not verified by this project.
+- In the console's voice settings, accept the addendum for the predictive and generative AI/ML features. The vendor's onboarding page lists this as a required step for ConversationRelay. Console labels may differ from the ones used here.
+- A voice-capable phone number that can receive calls, reachable by the people who will call it.
+- Usage notifications and spend limits on the Twilio account and on the language-model account, so a mistake cannot run up cost.
+- The server places no outbound calls, so no outbound permissions are needed.
+
+## Server configuration for production
+
+Set these on the host. Never write a value into a file in the repository, and keep every secret in the host's secret store. [`.env.example`](../.env.example) lists every key with its allowed values.
+
+| Key | What to put there |
+|---|---|
+| `APP_MODE` | `production`. The image already sets it. Production mode listens on every interface. |
+| `PORT` | Leave unset to listen on 3000, which the image exposes. Set it only if the host requires another port. |
+| `PUBLIC_BASE_URL` | The public https origin of the host, with no path, query or fragment, for example `https://voice.example.com`. The webhook URLs entered in the console must start with exactly this origin. |
+| `TWILIO_ACCOUNT_SID` | The account identifier. It starts with `AC`. |
+| `TWILIO_AUTH_TOKEN` | The account's signing secret. At least 32 characters. Secret. |
+| `TWILIO_PHONE_NUMBER` | The published number, in international format. |
+| `SESSION_SECRET` | A long random secret, at least 32 characters, with no spaces. Secret. |
+| `AI_PROVIDER` | The live provider value listed in `.env.example`. The fake provider is refused in production. |
+| `AI_MODEL` | The identifier of the language model to use. |
+| `AI_API_KEY` | The key for that model account. Secret. |
+| `VOICE_FLOW` | Leave unset for a normal deployment, which gives the `full` flow and its "not available yet" line. Set to `probe` only for the first live-call checks, and remove it afterwards. |
+| `PLAYBACK_TRACKER` | Leave unset, which gives `fail-closed`. Do not change it until the first-call observations are recorded. |
+
+If a required key is missing or malformed, the server refuses to start. It prints one `KEY: message` line per problem to standard error, never a value, and exits with code 1.
+
+The other keys in `.env.example` are timing and rate settings with working defaults.
+
+## Host requirements
+
+- Always on. No sleeping when idle.
+- Exactly one instance. State lives in memory, so two instances or a load balancer across instances will break calls.
+- HTTPS, and long-lived secure WebSockets.
+- A stable public URL.
+- Secrets held in the host's secret store.
+- A health check on `GET /healthz`, which answers exactly `{"ok":true}`.
+- Deploys started by hand, or from a dedicated `release` branch, never automatically from `main`.
+
+A deploy or restart ends every call in progress. A passing health check does not prove that calls work. A test call does.
+
+## Building and running the container
+
+The image must be built once, and `/healthz` checked, before a number points at it. The project's automated checks do not build the image.
+
+Build it from the repository root:
+
+```
+docker build -t hear-my-cart .
+```
+
+Run it with the keys above supplied by your host or, for a local trial, by an environment file you keep outside the repository. Use placeholder values for a local trial, never real ones:
+
+```
+docker run --rm -p 3000:3000 --env-file <your env file> hear-my-cart
+```
+
+Then check the health route:
+
+```
+curl -s http://127.0.0.1:3000/healthz
+```
+
+The answer must be `{"ok":true}`. The image has no health check of its own, because it has no HTTP client. Use the host's health check on `/healthz`.
+
+## Webhook URLs
+
+In the console, open the voice configuration of the number and enter these. Menu labels may differ from the ones in this guide.
+
+| Webhook | Method | URL |
+|---|---|---|
+| A call comes in | POST | `<your public origin>/voice/incoming` |
+| Call status changes | POST | `<your public origin>/voice/status` |
+
+The relay socket is not entered in the console. The TwiML the server returns names it as `wss://<your public origin>/voice/relay`. The same status path is also the action URL in that TwiML. It always answers with a hang-up.
+
+The speech settings are fixed in the server: language `en-US`, keypad detection on, input reported while the assistant is speaking. Nothing about them is set in the console.
+
+## How signatures are checked
+
+Every webhook and the socket handshake must carry a valid `X-Twilio-Signature` header. The server checks it with the account's signing secret.
+
+- The URL that is checked is built from `PUBLIC_BASE_URL` and the fixed path. It is never built from the request's `Host` header or any forwarded header. So the URL entered in the console must be exactly the public origin plus the path, with the same scheme, host, port and letter case.
+- The account named in a webhook must match `TWILIO_ACCOUNT_SID`.
+- A failure gets a 403 with an empty body.
+- What must match is the URL entered in the console and `PUBLIC_BASE_URL` plus the path. The console URL carries no query string and no trailing slash.
+- No setting turns the check off.
+- The socket handshake is checked against three forms of the relay URL, because the documentation does not say which form is signed. The labels are `wss-url`, `wss-url-with-port` and `https-url`. The first match of each form is logged once as `relay handshake signature form`, with a `form` field.
+
+## Checking that it works
+
+1. Health: `GET <your public origin>/healthz` answers `{"ok":true}`.
+2. Start-up line: the log shows `server started` with the fields `mode`, `port`, `voiceFlow`, `playbackTracker`, `aiProvider` and `webBuild`. Check that `mode` is `production` and that the two flow values are the ones you intend.
+3. Unsigned webhook: this request must get a 403 with an empty body, and the log must show `voice webhook refused`:
+
+   ```
+   curl -i -X POST <your public origin>/voice/incoming -d 'CallSid=placeholder'
+   ```
+
+4. Test call: with `VOICE_FLOW=probe`, call the number. Walk through the checks in [the first live-call record](evidence/first-live-call.md), which also lists what the test call can and cannot show.
+
+The logs carry no key digit, transcript, phone number or call identifier. Log messages worth knowing:
+
+- `incoming call admitted`, `incoming call not connected`, `voice webhook refused`, `call status received`
+- `relay handshake refused`, `relay handshake signature form`, `relay socket refused`, `relay call connected`, `relay connect failed`, `relay call ended`
+- from the test call, events `probeStage`, `probeQuestion`, `probeModelOutcome`, `probeAnswerDropped`, `probeKey` (stage only), `probeGateKey`, and at the end of the call one `probeEventShape` line per distinct shape of an `info` message or of a message the server's schema does not know. For an `info` message the line holds only its top-level field names, because the event's name is a value and is not logged. A well-formed `setup`, `prompt`, `dtmf`, `interrupt` or `error` message leaves no such line
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `voice webhook refused` or 403 on the webhooks | The URL in the console must equal `PUBLIC_BASE_URL` plus the path, character for character. Check the scheme, host, port, trailing slash and letter case. Check that `TWILIO_AUTH_TOKEN` and `TWILIO_ACCOUNT_SID` belong to the account that owns the number. |
+| `relay handshake refused` | The same URL and secret checks apply. Check that `PUBLIC_BASE_URL` is the origin the platform reaches for the socket. |
+| `relay socket refused` | The reason field says why: `not-setup`, `setup-timeout`, `wrong-account`, or a refusal by the call store such as a token mismatch. A first `setup` message with a top-level field the server does not know is also refused. Report the reason and the fields seen. |
+| `relay connect failed` | The call was accepted but could not be started. Look at the lines just before it, and at the configuration. |
+| No keypad events | The TwiML sets keypad detection and input reporting while the assistant is speaking. A key that reached the server shows as `probeKey` or `probeGateKey`. If neither appears, no key message arrived in a form the server knows. Check the platform's call diagnostics. A message of an unknown shape would show as a `probeEventShape` line at the end of the call. |
+| The call fails to dial in | Check that the account is upgraded, that the number can receive voice calls, and that carrier access from the caller's country is allowed. |
+| The call connects and drops at once | Look for `relay socket refused`, `relay handshake refused` or `relay connect failed`. The first live call may also show that the platform rejects the TwiML, for example because no voice is configured; the TwiML carries no `voice` attribute and the speech provider's default is used. |
+| The caller hears that the full conversation is not available yet | `VOICE_FLOW` is unset or `full`. Set it to `probe` for the test call. |
+| The caller hears "The language service is not available right now", "took too long", "gave an answer I could not use" or "declined to answer" | The language-model call failed in one of four ways: unavailable, timeout, invalid or refused. Check `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, the model account's budget, and the host's network access. Do not add custom headers to the model client through the host's environment. The log line `probeModelOutcome` has an `outcome` field. |
+| The server does not start | Read the `KEY: message` lines on standard error. Each names one key and what is wrong with it. |
+
+## Sources
+
+Vendor pages this guide relies on:
+
+- https://www.twilio.com/docs/voice/conversationrelay/onboarding
+- https://www.twilio.com/docs/usage/webhooks/webhooks-security
+- https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
+- https://www.twilio.com/docs/voice/twiml/connect/conversationrelay
