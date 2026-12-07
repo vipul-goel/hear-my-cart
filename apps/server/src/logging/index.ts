@@ -1,4 +1,9 @@
-export { createLineCapture, joinSeparatedDigits } from './capture.js';
+export {
+  KEYPAD_CHARACTER,
+  LOGGER_NUMERIC_FIELDS,
+  createLineCapture,
+  joinSeparatedDigits,
+} from './capture.js';
 export type { LineCapture } from './capture.js';
 export { createLogger, prepareLogCall } from './logger.js';
 export type { AppLogger, CreateLoggerOptions, PreparedLogCall } from './logger.js';

@@ -21,9 +21,33 @@ export interface LineCapture {
    * `joinSeparatedDigits`, it must hold no run of four or more digits.
    */
   textWithoutOwnedNumbers(): string;
+  /**
+   * Every line with the numeric values of the logger's own top-level fields
+   * (LOGGER_NUMERIC_FIELDS) removed, joined by newlines. The strict keypad oracle of a test that
+   * presses keys: this text must hold no keypad character at all (KEYPAD_CHARACTER), so that a
+   * single key logged on a line of its own is seen. Nothing else is removed: a string, a nested
+   * number and a number under any other name all stay.
+   */
+  textWithoutLoggerNumbers(): string;
   /** Forgets the lines written so far. */
   clear(): void;
 }
+
+/**
+ * The top-level fields under which the logger and the request line write numbers of their own:
+ * the level, the time, a duration, a response status and the listening port. The strict keypad
+ * oracle removes a numeric value under these names and nothing else.
+ */
+export const LOGGER_NUMERIC_FIELDS: readonly string[] = Object.freeze([
+  'level',
+  'time',
+  'durationMs',
+  'statusCode',
+  'port',
+]);
+
+/** One keypad character: a decimal digit in any script, `*` or `#`. */
+export const KEYPAD_CHARACTER = /[\p{Nd}*#]/u;
 
 /**
  * Removes JSON punctuation and whitespace that sits between two keypad characters (digits in any
@@ -56,6 +80,7 @@ export function createLineCapture(): LineCapture {
     records,
     textWithoutTime: () => textWithout(['time']),
     textWithoutOwnedNumbers: () => textWithout([...TOP_LEVEL_NUMBER_ALLOWLIST]),
+    textWithoutLoggerNumbers: () => textWithout(LOGGER_NUMERIC_FIELDS),
     clear(): void {
       lines.length = 0;
     },

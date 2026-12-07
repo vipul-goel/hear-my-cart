@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 
 import { loadConfig } from '../config/index.js';
 import {
+  KEYPAD_CHARACTER,
   LOGGABLE_IDENTIFIER_MAX_LENGTH,
+  LOGGER_NUMERIC_FIELDS,
   REDACTED,
   createLineCapture,
   createLogger,
@@ -616,6 +618,39 @@ describe('[T15] logger base fields', () => {
     expect(text).not.toMatch(/\d{4,}/);
     expect(text).toContain('"msg":"numbers"');
     expect(capture.textWithoutTime()).toContain('12345');
+  });
+
+  it("[T15] the strict keypad oracle removes only the logger's own numeric fields", () => {
+    const { logger, capture } = setup();
+    logger.info({ statusCode: 200, durationMs: 12, port: 40_000 }, 'request completed');
+    logger.warn({ event: 'relayError', outcome: 'refused' }, 'no number of its own');
+    expect(LOGGER_NUMERIC_FIELDS).toEqual(['level', 'time', 'durationMs', 'statusCode', 'port']);
+    const text = capture.textWithoutLoggerNumbers();
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+    expect(text).toContain('"msg":"request completed"');
+    expect(text).toContain('"event":"relayError"');
+    // The level and the time are still on the lines as written.
+    expect(capture.textWithoutOwnedNumbers()).toMatch(/"level":\d+/);
+  });
+
+  it.each([
+    ['one key as a string', { pressed: '4' }],
+    ['one key as a number', { pressed: 4 }],
+    ['the star key', { pressed: '*' }],
+    ['the hash key', { pressed: '#' }],
+    ['a digit in another script', { pressed: '٤' }],
+    ['a count under another name', { count: 2 }],
+    ['a number nested under an owned name', { detail: { statusCode: 5 } }],
+    ['a digit inside a word', { stage: 'step2' }],
+    ['a digit string under an owned name', { statusCode: '4' }],
+  ])('[T15] the strict keypad oracle sees %s on a line of its own', (_label, fields) => {
+    const { logger, capture } = setup();
+    logger.info({ event: 'probeKey' }, 'a key reached the flow');
+    logger.info(fields, 'one more line');
+    logger.info({ event: 'probeKey' }, 'a key reached the flow');
+    // The four-digit oracle does not see it: this is the gap the strict oracle closes.
+    expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\p{Nd}{4,}/u);
+    expect(capture.textWithoutLoggerNumbers()).toMatch(KEYPAD_CHARACTER);
   });
 
   it('[T15] the level filter applies', () => {
