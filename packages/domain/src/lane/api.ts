@@ -23,6 +23,42 @@
  *   to terminate (lane cancelled or reset) and pairing to revoke the link; the server routes it.
  *   This module never changes a request itself.
  * - `loadSampleOffered` is true only for a SCANNING basket at revision 0.
+ * - Checks run in this order: the generation (`staleGeneration`), then a CLOSED basket
+ *   (`basketClosed`, for Ready and End), then the open request, then the state rule. So Ready on a
+ *   READY basket is refused with `requestOpen` while a request is open, and ignored otherwise; End
+ *   looks at the open request only on a READY basket; Reset is refused only for another
+ *   generation, and is allowed with a request open.
+ * - A refusal for another generation or for a CLOSED basket, and an ignored Ready, return the
+ *   input state with no effects.
+ * - A Ready or End blocked by an open request returns a rejected step with the same basket. Its
+ *   effects publish `closeBlocked` (the request ID and the action) every time, then announce
+ *   `closeBlocked` to the generation's call only when `blockAnnouncedFor` is not already that
+ *   request. The returned state records the request in `blockAnnouncedFor`; when it already did,
+ *   the step returns the input state. So a further blocked Ready or End for the same request is
+ *   published but not announced, and a different open request is announced once in its turn.
+ * - Only a blocked Ready or End sets `blockAnnouncedFor`, and every applied step clears it. Ready,
+ *   and End from READY, are applied only with no request open; End from SCANNING leaves a CLOSED
+ *   basket, which refuses every later Ready and End before the open request is looked at; Reset
+ *   starts a new generation. So clearing it never repeats an announcement.
+ * - Effects, in order. Ready: `basketStateChanged` (`ready`), then `basketReady`. End from READY:
+ *   `basketStateChanged` (`checkoutCompleted`), then `checkoutCompleted`. End from SCANNING:
+ *   `basketStateChanged` (`laneCancelled`), then `laneEnded` (`laneCancelled`). Reset of a
+ *   SCANNING or READY basket: the old generation's `basketStateChanged` (`laneReset`), then
+ *   `laneEnded` (`laneReset`) to the old generation's call, then the new generation's
+ *   `basketStarted`. Every announcement goes to `{ kind: 'basket', basketId, generation }` of the
+ *   generation the action named.
+ * - Reset of a basket that is already CLOSED publishes only the new generation's `basketStarted`:
+ *   no close event, and nothing is announced to the old generation. Its call already heard how
+ *   that basket ended when it closed (`checkoutCompleted`, or `laneEnded` with `laneCancelled`),
+ *   and one end gives one announcement.
+ * - The new generation is the old one plus one, on the same mode and lane, with a basket ID from
+ *   `ctx.ids.basketId()`, at revision 0, SCANNING, with no lines, a zero total and
+ *   `blockAnnouncedFor` null; nothing in it refers to the old generation. An identifier source
+ *   that gives the current basket's ID again is a programming mistake and throws, and so does a
+ *   `LaneStart` whose lane does not match its mode.
+ * - The lane only publishes events and announces: it never starts a timer, shows a card, runs a
+ *   command or links a call, and it reads neither `ctx.now` nor `ctx.random`. Every state, step,
+ *   effect and event it returns is frozen.
  */
 import type { Basket, BasketMode, Generation, LaneLabel, RequestId } from '@hear-my-cart/contracts';
 import type { DomainContext, Effect, Step } from '../effects.js';
