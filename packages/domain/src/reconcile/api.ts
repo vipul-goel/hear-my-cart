@@ -8,11 +8,18 @@
  * request turns UNCERTAIN, and for its command's result inside the executor's `onRecorded` hook,
  * so that the snapshot is exactly the basket the write left.
  *
+ * The server also calls `reconcile` when the source of the request's basket turns `live` again:
+ * nothing else would look at a request again after a `sourceStale` verdict.
+ *
  * Rules the implementation keeps:
  * - Evidence first. The verdict is `pending` unless the request is open, the snapshot is the
  *   request's basket and generation, and the snapshot's source health is `live`. The bound line is
  *   the line with the request's original line ID; a re-added line is a different line and never
  *   counts.
+ * - The basket's state is not read: a CLOSED basket of the request's generation settles the request
+ *   as any other basket of that generation does. The server therefore keeps the last basket of a
+ *   generation, so that an approved request can still be reconciled after its lane closes or is
+ *   reset.
  * - What a request asks for is `meetsRequest` from the requests module; this module never
  *   restates it. A price review is never met by a line change: a price change alone never proves
  *   the cashier reviewed the question.
