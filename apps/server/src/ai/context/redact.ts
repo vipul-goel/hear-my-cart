@@ -2,7 +2,8 @@ import type { RedactedText } from '../types.js';
 
 /*
  * Redaction of text before it can reach the language model. Phone numbers, codes, session keys
- * and long digit runs are never sent. The rules, applied in this order:
+ * and long digit runs are never sent, except as listed under "Out of reach" below.
+ * The rules, applied in this order:
  *
  *   1. bound the raw input to RAW_INPUT_FACTOR times the limit; when that cuts it, the word or
  *      number at the end is dropped whole, as at any cut;
