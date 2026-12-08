@@ -33,6 +33,15 @@
  *   or the approved command rejected because the line changed.
  * - `observed` is always the bound line as the snapshot shows it, with the snapshot's revision.
  * - Pure: no retries, no writes, no clock. A possibly applied write is never sent again.
+ * - The evidence checks run in the order above, and the first that fails names the reason:
+ *   `notOpen`, `otherBasket`, `sourceStale`, then `lineMissing`. Before approval the ledger record
+ *   is not read.
+ * - A settlement is returned only when the requests reducer's `settle` accepts it for the same
+ *   entry: `verified` and `stale` need the bound line at a later version than the request expects.
+ *   Where a rule above would settle without that (a snapshot older than the request, or a ledger
+ *   record that says the write applied or the line changed while the snapshot shows the bound line
+ *   at or below its expected version), the verdict is `pending` with reason `snapshotBehind`. An
+ *   older snapshot can show the requested value from before the request; it never verifies it.
  */
 import type {
   Basket,
@@ -57,7 +66,10 @@ export type PendingReason =
   | 'unchanged'
   /** The approved command has no recorded result yet. */
   | 'awaitingResult'
-  /** The snapshot is older than the revision the applied write produced. */
+  /**
+   * The snapshot is older than the revision the applied write produced, or it does not show the
+   * bound line at a later version than expected where a settlement needs one.
+   */
   | 'snapshotBehind'
   /** The command's outcome is unknown and the snapshot does not settle it. */
   | 'unconfirmed';
