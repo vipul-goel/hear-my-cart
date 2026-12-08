@@ -47,7 +47,7 @@
  *   and `stale`. After approval (APPROVED_PENDING, UNCERTAIN) it accepts `verified` with either
  *   origin, `stale` and `failed`. A `verified` verdict needs an observed line at a later version
  *   than expected that meets the request (`meetsRequest`); a `stale` one an observed line at a
- *   later version. Anything else is `unproven`.
+ *   later version that does not meet the request (`meetsRequest`). Anything else is `unproven`.
  * - Terminate (call ended, lane reset, lane cancelled): discards the draft; a request without a
  *   cashier approval becomes EXPIRED with that reason; an approved one stays open for
  *   reconciliation and is never expired.
