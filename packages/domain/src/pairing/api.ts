@@ -23,6 +23,9 @@
  *   lane's code is ever voided for `attemptsExhausted`.
  * - A code has expired once `ctx.now` reaches its `codeExpiresAt`, and the acceptance window has
  *   closed once `ctx.now` reaches `offerExpiresAt`, even before the deadline is delivered.
+ * - An action on a lane past such a limit, or on the lane a call holds, first voids the code as
+ *   the deadline would, so a late `cashierAccept` links nothing and is `staleOffer`; a code entry
+ *   never voids. A refused step that records an attempt or such a void returns its new book.
  * - After a reservation the call hears the store and lane read back. `shopperConfirm` moves the
  *   lane to confirmed, shows the cashier the offer, cancels the code-validity timer and starts the
  *   acceptance window (configurable, `PairingConfig`). `shopperReject` voids the code
@@ -31,9 +34,10 @@
  *   same step (a `link` effect and `pairingLinked`); `cashierReject` voids the code
  *   (`cashierRejected`). The acceptance deadline voids it (`notAccepted`); the code-validity
  *   deadline voids an issued or reserved code (`expired`). After the shopper confirmed, any void
- *   tells the call `pairingNotCompleted`.
+ *   tells the call `pairingNotCompleted`, except a void that comes from that call hanging up.
  * - `callEnded` while the call holds a reservation or confirmation voids the code (`abandoned`);
- *   for a linked call it removes the link and returns the lane to idle.
+ *   for a linked call it removes the link and returns the lane to idle. The ended call is
+ *   forgotten and told nothing.
  * - `laneReset` voids everything bound to the old generation (`laneReset`), removes a linked
  *   call's link with `laneEnded`, and starts the new generation idle. `laneClosed` (the lane's
  *   session ended) does the same and forgets the lane.
@@ -152,7 +156,11 @@ export const PAIRING_REFUSALS = [
   'notConfirmed',
   'staleOffer',
 ] as const;
-/** Why a pairing action was refused. `codeNotAccepted` is the only refusal for a code entry. */
+/**
+ * Why a pairing action was refused. A code entry whose code is checked and fails is always
+ * `codeNotAccepted`; `attemptsExhausted` and `callBusy` depend only on the call's own record and
+ * check no code.
+ */
 export type PairingRefusal = (typeof PAIRING_REFUSALS)[number];
 
 export type CreatePairingBook = () => PairingBook;

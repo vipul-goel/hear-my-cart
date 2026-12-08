@@ -69,7 +69,9 @@ export interface Ignored<S> {
 /**
  * The action was refused and nothing it asked for happened. `state` is the input state and
  * `effects` is empty, except where a module's rules report the refusal itself: a lane records and
- * announces a Ready or End blocked by an open request.
+ * announces a Ready or End blocked by an open request, and pairing returns its book with a failed
+ * code entry counted against the call, and with any code voided because its time limit had
+ * already passed. A caller that keeps its old state on a refusal loses those changes.
  */
 export interface Rejected<S, R> {
   readonly outcome: 'rejected';
