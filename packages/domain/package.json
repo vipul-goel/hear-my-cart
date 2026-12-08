@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./kernel": "./src/kernel/index.ts",
     "./money": "./src/money/index.ts",
+    "./effects": "./src/effects.ts",
     "./catalog": "./src/catalog/index.ts",
     "./basket": "./src/basket/index.ts",
     "./commands": "./src/commands/index.ts",

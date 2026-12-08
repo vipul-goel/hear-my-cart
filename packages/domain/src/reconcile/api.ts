@@ -1,0 +1,86 @@
+/**
+ * Reconciliation: the only judge of whether an open request is VERIFIED, STALE or FAILED.
+ *
+ * `reconcile` reads one open request, the committed basket of the request's generation and the
+ * ledger record of the request's command, and returns a verdict. The requests reducer applies a
+ * verdict with its `settle` action and refuses any verdict its own checks cannot confirm. The
+ * server calls `reconcile` after every committed basket change of that generation, when the
+ * request turns UNCERTAIN, and for its command's result inside the executor's `onRecorded` hook,
+ * so that the snapshot is exactly the basket the write left.
+ *
+ * Rules the implementation keeps:
+ * - Evidence first. The verdict is `pending` unless the request is open, the snapshot is the
+ *   request's basket and generation, and the snapshot's source health is `live`. The bound line is
+ *   the line with the request's original line ID; a re-added line is a different line and never
+ *   counts.
+ * - What a request asks for is `meetsRequest` from the requests module; this module never
+ *   restates it. A price review is never met by a line change: a price change alone never proves
+ *   the cashier reviewed the question.
+ * - Before approval (QUEUED, DELIVERED, DISCUSS): bound line at the expected version: `pending`.
+ *   Changed and meeting the request: `verified` with origin MANUAL. Changed in any other way:
+ *   `stale`. A removal whose line the cashier removed by hand is met.
+ * - After approval (APPROVED_PENDING, UNCERTAIN), by the ledger record:
+ *   - none yet: `pending`;
+ *   - `applied`: `pending` while the snapshot's revision is below the applied revision; then
+ *     `verified` with origin COMMAND when the bound line meets the request, else `stale`;
+ *   - `rejected` because the line changed (see `classifyRejection`): `verified` with origin MANUAL
+ *     when the bound line meets the request, else `stale`;
+ *   - `rejected` for any other reason: `failed` with the classified reason;
+ *   - `unknown`: `pending` while APPROVED_PENDING (the 10-second deadline makes it UNCERTAIN);
+ *     while UNCERTAIN, `verified` with origin COMMAND when the bound line meets the request, and
+ *     otherwise `pending`. UNCERTAIN is left only with a verified result or a definitive failure.
+ * - Origin MANUAL is claimed only with evidence of the cashier's hand: a change before approval,
+ *   or the approved command rejected because the line changed.
+ * - `observed` is always the bound line as the snapshot shows it, with the snapshot's revision.
+ * - Pure: no retries, no writes, no clock. A possibly applied write is never sent again.
+ */
+import type {
+  Basket,
+  FailedReason,
+  RequestObservedLine,
+  VerifiedOrigin,
+} from '@hear-my-cart/contracts';
+import type { LedgerRecord } from '../executor/api.js';
+import type { RequestEntry } from '../requests/api.js';
+
+/** Why there is no verdict yet. */
+export type PendingReason =
+  /** The request is not open. */
+  | 'notOpen'
+  /** The snapshot belongs to another basket or generation. */
+  | 'otherBasket'
+  /** The source is stale, so the snapshot is not fresh. */
+  | 'sourceStale'
+  /** The bound line is not in the snapshot. */
+  | 'lineMissing'
+  /** Before approval, the bound line is still at its expected version. */
+  | 'unchanged'
+  /** The approved command has no recorded result yet. */
+  | 'awaitingResult'
+  /** The snapshot is older than the revision the applied write produced. */
+  | 'snapshotBehind'
+  /** The command's outcome is unknown and the snapshot does not settle it. */
+  | 'unconfirmed';
+
+/** A verdict that settles the request. */
+export type Settlement =
+  | {
+      readonly verdict: 'verified';
+      readonly origin: VerifiedOrigin;
+      readonly observed: RequestObservedLine;
+    }
+  | { readonly verdict: 'stale'; readonly observed: RequestObservedLine }
+  | { readonly verdict: 'failed'; readonly reason: FailedReason };
+
+export type Verdict = { readonly verdict: 'pending'; readonly reason: PendingReason } | Settlement;
+
+export interface ReconcileInput {
+  /** The request with the line and card facts captured when it was submitted. */
+  readonly entry: RequestEntry;
+  /** The committed basket of the request's generation, as fresh as the caller has it. */
+  readonly snapshot: Basket;
+  /** The ledger record of the request's command; null before approval or before any result. */
+  readonly command: LedgerRecord | null;
+}
+
+export type Reconcile = (input: ReconcileInput) => Verdict;

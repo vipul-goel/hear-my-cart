@@ -1,0 +1,166 @@
+/**
+ * Basket: lines, aggregation, tombstones, the rice offer, totals, revisions and line versions.
+ *
+ * The basket is the contracts `Basket` record. Every function here is pure: it returns a new,
+ * frozen basket and the events that describe the change, and never mutates its input. A refusal
+ * leaves lines, revision and total exactly as they were.
+ *
+ * Rules the implementation keeps:
+ * - Money: a line's net is `quantity × unitPricePaise − discountPaise`, never negative; the total
+ *   is the sum of the nets. All arithmetic goes through the money module; a result outside the
+ *   safe integer range is refused with `amountUnsafe`. No tax or fee is ever added.
+ * - Aggregation: a scan adds one to the active line (quantity above zero) with the same SKU and
+ *   `STANDARD_VARIANT`, or creates a line with a new ID from `ids.lineId()`, quantity 1, no
+ *   discount. A result above 99 is refused with `quantityOutOfRange`.
+ * - Tombstones: quantity zero keeps the line in `lines` with its ID and drops its discount. A
+ *   tombstone is never edited again; scanning the item again creates a new line with a new ID and
+ *   no discount.
+ * - Quantities are absolute, 0 to 99, never relative. Setting the quantity a line already has is
+ *   refused with `noChange`.
+ * - The offer: the catalog's fixed line discount applies at most once per line identity, only
+ *   while the quantity is positive and the line has no discount, whatever the quantity. It stays
+ *   with the line through later quantity changes and goes when the line is removed.
+ * - Guards, in this order: basket not CLOSED (`basketClosed`); line exists (`lineNotFound`); line
+ *   version equals the expected version (`lineChanged`); line not a tombstone (`lineRemoved`);
+ *   then the rule of the operation.
+ * - Versions: a new line starts at version 1; every change to a line adds one to its version.
+ * - Revisions: a new basket is revision 0. Every basket-change event takes the next revision, so
+ *   revisions strictly increase within a generation and the basket's revision is the revision of
+ *   its last event. `loadSample` is one `sampleLoaded` event; a scan, quantity change or offer is
+ *   one `lineChanged` event.
+ * - Editing a READY basket first returns it to SCANNING: a `basketStateChanged` event
+ *   (READY to SCANNING, reason `edited`) at the next revision, then the `lineChanged` event at the
+ *   one after. The review total is the total of a READY basket and is never stored.
+ * - `loadSample` is accepted only at revision 0, adds every catalog sample line at version 1 in
+ *   fixture order, and is refused with `emptySample` when the catalog has none.
+ * - Event drafts carry the basket ID and generation, the revision, the command ID and the full
+ *   lines and total the contracts event schemas require; every draft must pass them.
+ */
+import type {
+  Basket,
+  BasketId,
+  BasketMode,
+  BasketState,
+  CommandId,
+  Generation,
+  LaneLabel,
+  Line,
+  LineId,
+  Quantity,
+  Sku,
+  Variant,
+  Version,
+} from '@hear-my-cart/contracts';
+import type { Catalog } from '../catalog/api.js';
+import type { EventDraft } from '../effects.js';
+import type { IdSource, Result } from '../kernel/index.js';
+
+/** What a new basket generation needs. `lane` is null exactly when the mode is `solo`. */
+export interface BasketInit {
+  readonly id: BasketId;
+  readonly generation: Generation;
+  readonly mode: BasketMode;
+  readonly lane: LaneLabel | null;
+}
+
+/** The events a basket change can produce: the ones that carry a basket revision. */
+export type BasketEventDraft = Extract<
+  EventDraft,
+  { readonly kind: 'basketStarted' | 'sampleLoaded' | 'lineChanged' | 'basketStateChanged' }
+>;
+
+/** A new basket and the events, in order, that produced it from the previous one. */
+export interface BasketChange {
+  readonly basket: Basket;
+  readonly events: readonly BasketEventDraft[];
+}
+
+export const BASKET_REFUSALS = [
+  'basketClosed',
+  'notAtRevisionZero',
+  'emptySample',
+  'unknownItem',
+  'lineNotFound',
+  'lineChanged',
+  'lineRemoved',
+  'quantityOutOfRange',
+  'noChange',
+  'offerNotApplicable',
+  'notScanning',
+  'notReady',
+  'amountUnsafe',
+] as const;
+/** Why a basket operation was refused. */
+export type BasketRefusal = (typeof BASKET_REFUSALS)[number];
+
+/** A quantity change bound to the line version the caller saw. */
+export interface SetQuantityInput {
+  readonly lineId: LineId;
+  readonly expectedLineVersion: Version;
+  /** The absolute quantity, 0 to 99. Zero removes the line and leaves a tombstone. */
+  readonly absoluteQuantity: Quantity;
+}
+
+/** An edit of one line bound to the line version the caller saw. */
+export interface LineEditInput {
+  readonly lineId: LineId;
+  readonly expectedLineVersion: Version;
+}
+
+/** Why a basket closes: End from READY, End from SCANNING, or Reset. */
+export type CloseReason = 'checkoutCompleted' | 'laneCancelled' | 'laneReset';
+
+/** An empty basket at revision 0, SCANNING, total 0, source live, with its `basketStarted` event. */
+export type CreateBasket = (init: BasketInit) => BasketChange;
+
+/** Adds the catalog's sample lines. Only at revision 0. */
+export type LoadSample = (
+  basket: Basket,
+  catalog: Catalog,
+  commandId: CommandId,
+) => Result<BasketChange, BasketRefusal>;
+
+/** Adds one of an item: aggregates on its active line or creates a line. */
+export type ScanItem = (
+  basket: Basket,
+  catalog: Catalog,
+  sku: Sku,
+  commandId: CommandId,
+  ids: IdSource,
+) => Result<BasketChange, BasketRefusal>;
+
+/** Sets a line's absolute quantity. */
+export type SetLineQuantity = (
+  basket: Basket,
+  input: SetQuantityInput,
+  commandId: CommandId,
+) => Result<BasketChange, BasketRefusal>;
+
+/** Applies the catalog offer of the line's item. Refused with `offerNotApplicable` when not eligible. */
+export type ApplyLineOffer = (
+  basket: Basket,
+  catalog: Catalog,
+  input: LineEditInput,
+  commandId: CommandId,
+) => Result<BasketChange, BasketRefusal>;
+
+/** SCANNING to READY (`notScanning` otherwise; `basketClosed` when CLOSED). Lane policy is not here. */
+export type MarkReady = (basket: Basket) => Result<BasketChange, BasketRefusal>;
+
+/**
+ * Closes the basket: `checkoutCompleted` only from READY (`notReady`), `laneCancelled` only from
+ * SCANNING (`notScanning`), `laneReset` from either; a CLOSED basket is `basketClosed`.
+ */
+export type CloseBasket = (
+  basket: Basket,
+  reason: CloseReason,
+) => Result<BasketChange, BasketRefusal>;
+
+/** The line with this ID, tombstone or not, or null. */
+export type FindLine = (basket: Basket, lineId: LineId) => Line | null;
+
+/** The active line (quantity above zero) for an item, or null. */
+export type ActiveLineFor = (basket: Basket, sku: Sku, variant?: Variant) => Line | null;
+
+/** True when the basket's state accepts edits: SCANNING or READY. */
+export type IsEditable = (state: BasketState) => boolean;
