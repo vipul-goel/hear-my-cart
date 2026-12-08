@@ -81,6 +81,25 @@ export type RegisterCommandType = RegisterCommand['type'];
 export type CommandRejection =
   'staleGeneration' | Exclude<BasketRefusal, 'notScanning' | 'notReady'>;
 
+/**
+ * Every `CommandRejection`, in guard order: `staleGeneration`, then the basket module's reasons in
+ * the order of `BASKET_REFUSALS`. For checking a rejection read from outside, such as a port result.
+ */
+export const COMMAND_REJECTIONS = [
+  'staleGeneration',
+  'basketClosed',
+  'notAtRevisionZero',
+  'emptySample',
+  'unknownItem',
+  'lineNotFound',
+  'lineChanged',
+  'lineRemoved',
+  'quantityOutOfRange',
+  'noChange',
+  'offerNotApplicable',
+  'amountUnsafe',
+] as const satisfies readonly CommandRejection[];
+
 /** An applied command: the new basket and the effects to perform. */
 export interface CommandApplied {
   readonly basket: Basket;

@@ -16,8 +16,27 @@
  *   without calling the port; a command ID already in flight returns the same pending result.
  *   The port receives at most one write per command ID, ever. Nothing is retried, and an
  *   `unknown` result is never replaced by a second write.
+ * - A port that throws, rejects, or resolves with anything other than one of the three records
+ *   cannot say whether the write took effect: the executor records `unknown` for the command ID,
+ *   calls `onRecorded` with it, and `execute` resolves with it. The port is never called again
+ *   for that ID.
+ * - A port reports a definite rejection only with a `CommandRejection`; any other answer is
+ *   recorded `unknown`. So a cashier adapter maps every definite rejection onto one, or the
+ *   request ends UNCERTAIN instead of FAILED.
+ * - A repeat is matched by command ID alone: a command whose ID is recorded or in flight gets that
+ *   result whatever its other fields say, and is never written.
+ * - `onRecorded` must be synchronous. Its return value is ignored, so an awaited part of it would
+ *   run after the queue task, alongside later tasks of the scope, and a rejection from it would go
+ *   unhandled.
+ * - The commands in flight belong to one executor: two executors sharing a ledger could each
+ *   write the same command ID before either records it. The server creates one executor per
+ *   register port and ledger.
  * - The executor does not time writes out: a port must always settle. The 10-second deadline
  *   belongs to the request, not to the queue.
+ * - A write holds its scope until the port settles, so a later task of that scope waits out a
+ *   slow write. Only register writes and the steps that must be ordered with them (approval and
+ *   withdrawal) are queue tasks. A request's deadline steps are not queued behind a pending write,
+ *   so the 2-second notice and the 10-second UNCERTAIN arrive on time while a write is slow.
  * - No I/O of its own: the port does the writing. Promises are the only asynchrony.
  */
 import type { BasketId, CommandId, Generation, Revision } from '@hear-my-cart/contracts';
