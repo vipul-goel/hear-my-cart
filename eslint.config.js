@@ -16,6 +16,8 @@ const SOURCE = '{ts,tsx,mts,cts,js,mjs,cjs}';
 const ROOT_CONFIG_FILES = [`*.config.${SOURCE}`];
 // JavaScript files outside any package with a module type: Node runs them as CommonJS.
 const COMMONJS_FILES = ['eslint.config.js', 'scripts/**/*.js'];
+// Test files and test helpers. They may use the domain's test support; production code may not.
+const TEST_FILES = [`**/*.test.${SOURCE}`, `**/test-support.${SOURCE}`];
 
 // Folder depth for which exact relative-import rules are generated. Deeper files may not use
 // parent-relative imports at all.
@@ -29,6 +31,12 @@ const IO_MESSAGE =
   'Domain code is pure: no Node modules, timers, network, sockets or process access.';
 const VOICE_MESSAGE =
   'Voice code may use only the query, draft, request and session service facades; it never reaches the cashier service, the solo module, or the domain commands and executor.';
+const TEST_SUPPORT_MESSAGE = 'Test support is for tests only; production code never imports it.';
+
+// The domain's test support: its entry point as the apps name it, and, from the domain's own
+// files, a relative path through a folder named `testing`, the name of its test support folder.
+const TEST_SUPPORT_PACKAGE = '^@hear-my-cart\\/domain\\/testing(?:\\/|$)';
+const TEST_SUPPORT_RELATIVE = '^\\.{1,2}\\/(?:[^/]+\\/)*testing(?:\\/|$)';
 
 /** Workspace packages each workspace may not import, as a regular expression on the specifier. */
 const FORBIDDEN_PACKAGES = {
@@ -147,6 +155,25 @@ function importZone(folder, baseDepth, options) {
   return blocks;
 }
 
+/**
+ * `no-restricted-syntax` entries that refuse every import of a module whose specifier matches
+ * `pattern`, a regular expression source: import and export declarations, type-only ones
+ * included; `import()` and `import()` types; `import x = require()`; and `require()`. The import
+ * rules above check only the declarations.
+ */
+function moduleSyntax(pattern, message) {
+  const regex = `/${pattern}/`;
+  return [
+    `ImportDeclaration[source.value=${regex}]`,
+    `ExportAllDeclaration[source.value=${regex}]`,
+    `ExportNamedDeclaration[source.value=${regex}]`,
+    `ImportExpression[source.value=${regex}]`,
+    `TSImportType[source.value=${regex}]`,
+    `TSExternalModuleReference[expression.value=${regex}]`,
+    `CallExpression[callee.name='require'][arguments.0.value=${regex}]`,
+  ].map((selector) => ({ selector, message }));
+}
+
 const domainIoGlobals = [
   'process',
   'setTimeout',
@@ -164,6 +191,12 @@ const domainIoGlobals = [
   'global',
   '__dirname',
   '__filename',
+];
+
+/** Syntax the domain may not use: it takes the current time from the injected clock. */
+const DOMAIN_SYNTAX = [
+  { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: TIME_MESSAGE },
+  { selector: "CallExpression[callee.name='Date']", message: TIME_MESSAGE },
 ];
 
 module.exports = defineConfig(
@@ -264,14 +297,7 @@ module.exports = defineConfig(
         { object: 'globalThis', property: 'performance', message: TIME_MESSAGE },
         { object: 'globalThis', property: 'crypto', message: RANDOM_MESSAGE },
       ],
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "NewExpression[callee.name='Date'][arguments.length=0]",
-          message: TIME_MESSAGE,
-        },
-        { selector: "CallExpression[callee.name='Date']", message: TIME_MESSAGE },
-      ],
+      'no-restricted-syntax': ['error', ...DOMAIN_SYNTAX],
     },
   },
 
@@ -280,5 +306,31 @@ module.exports = defineConfig(
     files: [`apps/web/**/*.{ts,tsx}`],
     extends: [reactHooks.configs.flat.recommended, jsxA11y.flatConfigs.recommended],
     languageOptions: { globals: globals.browser },
+  },
+
+  // Test support stays out of production code: the apps may not import the domain's test support,
+  // and the domain's own files may not reach its testing folder by a relative path. Test files,
+  // test helpers and the testing folder itself may. No other block sets `no-restricted-syntax` for
+  // the apps; for the domain these options replace the purity block's, so they carry them.
+  {
+    files: [`apps/*/src/**/*.${SOURCE}`],
+    ignores: TEST_FILES,
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...moduleSyntax(TEST_SUPPORT_PACKAGE, TEST_SUPPORT_MESSAGE),
+      ],
+    },
+  },
+  {
+    files: [`packages/domain/src/**/*.${SOURCE}`],
+    ignores: [...TEST_FILES, 'packages/domain/src/testing/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...DOMAIN_SYNTAX,
+        ...moduleSyntax(TEST_SUPPORT_RELATIVE, TEST_SUPPORT_MESSAGE),
+      ],
+    },
   },
 );

@@ -846,7 +846,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 - Pairing needs two confirmations: the shopper presses 1 after the store and lane readback, and the cashier accepts the pending caller.
 - The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void and the caller hears that pairing did not complete.
 - A pending reservation cannot be reused by another call.
-- After any void (expiry, rejection by either side, three failed attempts, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.
+- After any void (expiry, rejection by either side, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.
 - Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number. Browsers are keyed by IP address. Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
 - A code spoken aloud in a queue is not suitable as the only proof of identity in a real deployment.
 

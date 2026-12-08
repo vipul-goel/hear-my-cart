@@ -216,7 +216,8 @@ A draft is not a request. It becomes one only when the consent gate accepts a ke
 | `APPROVED_PENDING` | the write is known to be rejected for any other reason | `FAILED`, or `STALE` when the line changed to something that does not meet the postcondition |
 | `APPROVED_PENDING` | 10 seconds without a verified commit | `UNCERTAIN` |
 | `UNCERTAIN` | a verified result | `VERIFIED` |
-| `UNCERTAIN` | a definitive failure from the ledger | `FAILED` |
+| `UNCERTAIN` | the write is definitively rejected because the line changed to something that does not meet the postcondition | `STALE` |
+| `UNCERTAIN` | any other definitive failure from the ledger | `FAILED` |
 
 - Open states: `QUEUED`, `DELIVERED`, `DISCUSS`, `APPROVED_PENDING`, `UNCERTAIN`. One open request per basket.
 - Terminal states cannot be overwritten. A late delivery receipt after a terminal state is ignored.
@@ -258,7 +259,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 - After the shopper confirms, the cashier has 30 seconds (configurable) to accept. After that the code is void and the caller hears that pairing did not complete.
 - The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. Digits typed as part of the code are never read as this choice.
 - A partial code entry is cleared after 10 seconds without a digit. That is not an attempt.
-- After any void (expiry, rejection by either side, three failed attempts, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
+- After any void (expiry, rejection by either side, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
 - Rate-limit defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
 - The link, the relay token, cards and action versions are bound to the basket generation.
 

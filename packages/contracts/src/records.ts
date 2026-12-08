@@ -150,16 +150,14 @@ export type LanePairingStatus = z.infer<typeof LanePairingStatusSchema>;
 /**
  * Why a lane's pairing code became void: its 90 seconds ran out; the shopper pressed 2 at the
  * store and lane readback; the cashier rejected the pending caller; the cashier did not accept in
- * time; the call used up its attempts; the caller hung up after the code matched and before the
- * link went live (an abandoned pairing); or the lane was reset, which voids everything bound to the
- * old generation.
+ * time; the caller hung up after the code matched and before the link went live (an abandoned
+ * pairing); or the lane was reset, which voids everything bound to the old generation.
  */
 export const PAIRING_VOID_REASONS = [
   'expired',
   'shopperRejected',
   'cashierRejected',
   'notAccepted',
-  'attemptsExhausted',
   'abandoned',
   'laneReset',
 ] as const;

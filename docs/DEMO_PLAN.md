@@ -168,7 +168,7 @@ Use a new lane and **Start empty**. Scan instant coffee once (₹240). The calle
 |---|---|
 | A wrong code | Pairing does not complete. Nothing about any basket is said. |
 | Three wrong codes | The call says pairing is unavailable on this call and returns to the welcome menu. |
-| Wait over 90 seconds | The code is void. The console shows an "Issue new code" button. Codes are not reissued automatically. The button is shown after any void code: expiry, a rejection by either side, three failed attempts, or an acceptance that never came. It is not offered while the lane is linked to a call. |
+| Wait over 90 seconds | The code is void. The console shows an "Issue new code" button. Codes are not reissued automatically. The button is shown after any void code: expiry, a rejection by either side, or an acceptance that never came. It is not offered while the lane is linked to a call. |
 | Confirm with 1, then do not accept for 30 seconds | The code is void and the caller hears that pairing did not complete. The console shows "Issue new code". |
 | Press 2 at the pairing confirmation | The link is not made. Nothing is disclosed. |
 

@@ -571,7 +571,6 @@ describe('server events', () => {
       'shopperRejected',
       'cashierRejected',
       'notAccepted',
-      'attemptsExhausted',
       'abandoned',
       'laneReset',
     ]);
