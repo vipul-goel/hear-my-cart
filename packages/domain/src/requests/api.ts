@@ -13,7 +13,8 @@
  *   zero is a removal. A new draft replaces the previous one. A draft lives `DRAFT_EXPIRY_MS` and
  *   is discarded by its deadline, by `discardDraft` (2, pause, target changed) and by
  *   `terminate`. Speech alone never discards a draft; the gate owns the readback state and the
- *   book's copy stays `reading`.
+ *   book's copy stays `reading`. A draft has expired once `ctx.now` reaches its `expiresAt`, even
+ *   before its deadline is delivered: a submit at or after that time is `draftExpired`.
  * - Submit (the consent gate accepted a fresh 1): only the stored draft, before it expires, with
  *   the target line still at the draft's line ID and version (`targetChanged` otherwise) and no
  *   request open. It creates the request QUEUED at `FIRST_REQUEST_VERSION`, mints its ID, emits
@@ -28,7 +29,9 @@
  *   withdrawal carry the version they were made against; any other version is `staleVersion`.
  *   Serial order decides between a withdrawal and an approval: the first to reach the reducer wins
  *   and the second is refused.
- * - A second receipt, and Check with shopper while already in DISCUSS, are ignored.
+ * - A second receipt, and Check with shopper while already in DISCUSS, are ignored. A receipt
+ *   changes only a QUEUED request: in any other state it is ignored and never moves a request back
+ *   to DELIVERED.
  * - Approve: refused for a price review and for a discount review without an offer
  *   (`notAllowed`), and when the bound line is no longer at the expected version
  *   (`lineChanged`; the server then reconciles). It mints the command ID, emits exactly one bound

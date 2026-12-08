@@ -16,7 +16,8 @@
  *   tombstone is never edited again; scanning the item again creates a new line with a new ID and
  *   no discount.
  * - Quantities are absolute, 0 to 99, never relative. Setting the quantity a line already has is
- *   refused with `noChange`.
+ *   refused with `noChange`. A quantity that is not a whole number from 0 to 99 (a fraction, NaN,
+ *   a negative number, 100 or more) is refused with `quantityOutOfRange`.
  * - The offer: the catalog's fixed line discount applies at most once per line identity, only
  *   while the quantity is positive and the line has no discount, whatever the quantity. It stays
  *   with the line through later quantity changes and goes when the line is removed.
@@ -32,7 +33,8 @@
  *   (READY to SCANNING, reason `edited`) at the next revision, then the `lineChanged` event at the
  *   one after. The review total is the total of a READY basket and is never stored.
  * - `loadSample` is accepted only at revision 0, adds every catalog sample line at version 1 in
- *   fixture order, and is refused with `emptySample` when the catalog has none.
+ *   fixture order, each with a new ID from `ids.lineId()`, and is refused with `emptySample` when
+ *   the catalog has none.
  * - Event drafts carry the basket ID and generation, the revision, the command ID and the full
  *   lines and total the contracts event schemas require; every draft must pass them.
  */
@@ -113,11 +115,12 @@ export type CloseReason = 'checkoutCompleted' | 'laneCancelled' | 'laneReset';
 /** An empty basket at revision 0, SCANNING, total 0, source live, with its `basketStarted` event. */
 export type CreateBasket = (init: BasketInit) => BasketChange;
 
-/** Adds the catalog's sample lines. Only at revision 0. */
+/** Adds the catalog's sample lines, each with a new line ID from `ids`. Only at revision 0. */
 export type LoadSample = (
   basket: Basket,
   catalog: Catalog,
   commandId: CommandId,
+  ids: IdSource,
 ) => Result<BasketChange, BasketRefusal>;
 
 /** Adds one of an item: aggregates on its active line or creates a line. */

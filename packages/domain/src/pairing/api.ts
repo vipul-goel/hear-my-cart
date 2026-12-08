@@ -16,6 +16,13 @@
  *   same refusal, `codeNotAccepted`, with no hint of why: a failure reveals nothing. Each such
  *   failure uses one of the call's `MAX_PAIRING_ATTEMPTS`; after the last one the call's pairing
  *   is over and every later entry is `attemptsExhausted`.
+ * - A failed attempt is a code entry that reserves nothing, whatever its form, including one that
+ *   is not six digits. Pressing 2 at the store and lane readback (`shopperReject`) is not an
+ *   attempt. An entry from a call that already holds a reservation, a confirmation or a link is
+ *   `callBusy`, checks no code and uses no attempt. A call whose entries fail holds no code, so no
+ *   lane's code is ever voided for `attemptsExhausted`.
+ * - A code has expired once `ctx.now` reaches its `codeExpiresAt`, and the acceptance window has
+ *   closed once `ctx.now` reaches `offerExpiresAt`, even before the deadline is delivered.
  * - After a reservation the call hears the store and lane read back. `shopperConfirm` moves the
  *   lane to confirmed, shows the cashier the offer, cancels the code-validity timer and starts the
  *   acceptance window (configurable, `PairingConfig`). `shopperReject` voids the code

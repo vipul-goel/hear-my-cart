@@ -90,7 +90,10 @@ export interface CommandApplied {
 /** What a rejection means for an approved request: the line changed, or the write failed. */
 export type RejectionClass = 'lineChanged' | FailedReason;
 
-/** Checks the guards and applies one command, atomically. `ctx.ids` mints line IDs for scans. */
+/**
+ * Checks the guards and applies one command, atomically. `ctx.ids` mints line IDs for scans and
+ * for the sample lines.
+ */
 export type ApplyCommand = (
   basket: Basket,
   command: RegisterCommand,
