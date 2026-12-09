@@ -37,6 +37,11 @@
  *   the catalog has none.
  * - Event drafts carry the basket ID and generation, the revision, the command ID and the full
  *   lines and total the contracts event schemas require; every draft must pass them.
+ * - Source health: this module knows nothing of heartbeats. `createBasket` gives every basket
+ *   `sourceHealth: 'live'` and no function here changes it, so the module's baskets always say
+ *   `live`. Nobody takes the source health from such a basket alone: the events module's `resync`
+ *   and the reconcile module's `reconcile` take it as an input from the lane's source-health
+ *   state, and count the source as live only when that input and the basket both say `live`.
  */
 import type {
   Basket,
@@ -112,7 +117,11 @@ export interface LineEditInput {
 /** Why a basket closes: End from READY, End from SCANNING, or Reset. */
 export type CloseReason = 'checkoutCompleted' | 'laneCancelled' | 'laneReset';
 
-/** An empty basket at revision 0, SCANNING, total 0, source live, with its `basketStarted` event. */
+/**
+ * An empty basket at revision 0, SCANNING, total 0, with its `basketStarted` event. Its
+ * `sourceHealth` says `live`, as every basket of this module does whatever the source's state:
+ * never read the source health from it alone (see the rules above).
+ */
 export type CreateBasket = (init: BasketInit) => BasketChange;
 
 /** Adds the catalog's sample lines, each with a new line ID from `ids`. Only at revision 0. */

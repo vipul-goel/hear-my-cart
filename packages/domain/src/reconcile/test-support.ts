@@ -161,8 +161,14 @@ export interface SnapshotOptions {
   readonly basketId?: BasketId;
   readonly generation?: Generation;
   readonly revision?: Revision;
+  /** The basket's own source health, live unless a test names another. */
   readonly sourceHealth?: SourceHealth;
   readonly state?: BasketState;
+  /**
+   * The source health given to reconcile with the snapshot, as the lane's source-health state has
+   * it; live unless a test names another. `basketWith` does not read it.
+   */
+  readonly sourceState?: SourceHealth;
 }
 
 /**
@@ -305,10 +311,11 @@ const NO_FAULT: Fault = { kind: 'none' };
  * scheduler; one serial queue for register writes and the steps ordered with them; the executor and
  * its ledger; the fault-injecting register over an in-memory register, on the same fake clock.
  * Reconcile is called inside `onRecorded` after every write of the generation (the cashier's own,
- * with no request, and the request's command), when the request turns UNCERTAIN and when the lane
- * is reset, against the committed basket of the request's generation: the one the register holds,
- * or the one kept when a reset moved the register on. Every settlement goes to `settle`, and every
- * effect of a settle step is performed, as the server performs the effects of every step.
+ * with no request, and the request's command), when the request turns UNCERTAIN, when the lane
+ * is reset and when the register source turns live again, against the committed basket of the
+ * request's generation (the one the register holds, or the one kept when a reset moved the
+ * register on) and the source health. Every settlement goes to `settle`, and every effect of a
+ * settle step is performed, as the server performs the effects of every step.
  */
 export class Checkout {
   readonly s: Scene;
@@ -327,6 +334,11 @@ export class Checkout {
   readonly sent: RegisterCommand[] = [];
   /** The last basket of each generation the register has left, as the server keeps it. */
   readonly kept = new Map<Generation, Basket>();
+  /**
+   * The health of the lane's register source, as its source-health state has it. Reconcile is
+   * given it with every snapshot; the register's baskets themselves always say live.
+   */
+  sourceHealth: SourceHealth = 'live';
   readonly #seed: number;
 
   constructor(seed = 1) {
@@ -456,6 +468,17 @@ export class Checkout {
   }
 
   /**
+   * The register source turns stale or live. When it turns live again the open request is
+   * reconciled, as the server does: nothing else would look at it again after `sourceStale`.
+   * Returns that verdict, or null when nothing was reconciled.
+   */
+  setSourceHealth(health: SourceHealth): Verdict | null {
+    const before = this.sourceHealth;
+    this.sourceHealth = health;
+    return health === 'live' && before !== 'live' ? this.reconcileOpen('source live') : null;
+  }
+
+  /**
    * The committed basket of the request's generation: the one the register holds while it is in
    * that generation, otherwise the one kept when the register left it.
    */
@@ -468,10 +491,10 @@ export class Checkout {
   }
 
   /**
-   * Reconciles the open request against the committed basket of its generation and the ledger
-   * record of its command, applies a settlement with `settle` and performs every effect of that
-   * step: a command it emitted is sent at once. Returns the verdict, or null when no request is
-   * open.
+   * Reconciles the open request against the committed basket of its generation, the ledger record
+   * of its command and the source health, applies a settlement with `settle` and performs every
+   * effect of that step: a command it emitted is sent at once. Returns the verdict, or null when no
+   * request is open.
    */
   reconcileOpen(trigger: string): Verdict | null {
     const entry = this.driver.book.open;
@@ -479,7 +502,12 @@ export class Checkout {
     const { request } = entry;
     const writesBefore = this.sent.length;
     const command = request.commandId === null ? null : this.executor.recorded(request.commandId);
-    const verdict = reconcile({ entry, snapshot: this.snapshotFor(request), command });
+    const verdict = reconcile({
+      entry,
+      snapshot: this.snapshotFor(request),
+      command,
+      sourceHealth: this.sourceHealth,
+    });
     if (verdict.verdict !== 'pending') {
       const step = this.driver.run({
         type: 'settle',

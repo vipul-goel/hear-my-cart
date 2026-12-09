@@ -8,7 +8,7 @@ import {
 } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 import { activeLineFor } from '../basket/index.js';
-import { createProjection, projectEvent, resync, type Projection } from './index.js';
+import { createProjection, projectEvent, resync, type Projection, type Snapshot } from './index.js';
 import {
   BREAD,
   COFFEE,
@@ -86,6 +86,7 @@ describe('before the first snapshot', () => {
       fresh: false,
       seenEventIds: new Set(),
       awaitedGeneration: null,
+      highestShownSequence: null,
     });
     expect(Object.isFrozen(projection)).toBe(true);
     expect(createProjection().seenEventIds).not.toBe(projection.seenEventIds);
@@ -98,20 +99,25 @@ describe('before the first snapshot', () => {
     const empty = createProjection();
     const { projection, outcomes } = projectAll(empty, session.events);
     expect(outcomes).toEqual(['gap', 'gap', 'gap']);
-    // Nothing is applied; only the generation of the events is recorded.
+    // Nothing is applied; only the generation of the events and the highest sequence of it shown
+    // are recorded.
     expect(projection).toEqual({
       basket: null,
       lastSequence: null,
       fresh: false,
       seenEventIds: new Set(),
       awaitedGeneration: 1,
+      highestShownSequence: 2,
     });
     expect(projection.seenEventIds).toBe(empty.seenEventIds);
     for (const event of session.events) {
       const step = projectEvent(empty, event);
       expect(step.outcome, event.kind).toBe('gap');
-      expect(step.projection, event.kind).toEqual(projection);
-      // Once that generation is recorded, more of its events change nothing at all.
+      expect(step.projection, event.kind).toEqual({
+        ...projection,
+        highestShownSequence: event.sequence,
+      });
+      // Once shown all of them, none of them changes anything again.
       const again = projectEvent(projection, event);
       expect(again.outcome, event.kind).toBe('gap');
       expect(again.projection, event.kind).toBe(projection);
@@ -139,6 +145,32 @@ describe('before the first snapshot', () => {
     expect(first.awaitedGeneration).toBeNull();
     expect(first.basket).toEqual(session.basket);
     expect(basketOf(first).generation).toBe(2);
+  });
+
+  it('[T13] before the first snapshot it keeps the highest sequence it has been shown, and a first snapshot below it is refused', () => {
+    const session = new Session();
+    done(session.loadSample());
+    const scan = only(done(session.scan(TEA)));
+    const step = projectEvent(createProjection(), scan);
+    expect(step.outcome).toBe('gap');
+    expect(step.projection).toMatchObject({
+      fresh: false,
+      awaitedGeneration: 1,
+      highestShownSequence: scan.sequence,
+    });
+    for (const sequence of [0, 1]) {
+      expect(resync(step.projection, session.snapshotAt(1, sequence)), String(sequence)).toBe(
+        step.projection,
+      );
+    }
+    const first = resync(step.projection, session.snapshotAt(1, scan.sequence));
+    expect(first).toMatchObject({
+      fresh: true,
+      lastSequence: scan.sequence,
+      awaitedGeneration: null,
+      highestShownSequence: scan.sequence,
+    });
+    expect(first.basket).toEqual(session.basket);
   });
 
   it('[T13] the first snapshot makes the projection fresh at its sequence', () => {
@@ -259,11 +291,17 @@ describe('gaps', () => {
     const beyond = only(done(session.scan(FILTER_COFFEE)));
     const later = only(done(session.scan(BREAD)));
     const stale = projectEvent(projection, beyond).projection;
-    for (const event of [skipped, beyond, later]) {
+    expect(stale.highestShownSequence).toBe(beyond.sequence);
+    for (const event of [skipped, beyond]) {
       const step = projectEvent(stale, event);
       expect(step.outcome, String(event.sequence)).toBe('gap');
       expect(step.projection).toBe(stale);
     }
+    // An event past the highest sequence shown raises it, and is not applied either.
+    const step = projectEvent(stale, later);
+    expect(step.outcome).toBe('gap');
+    expect(step.projection).toEqual({ ...stale, highestShownSequence: later.sequence });
+    expect(step.projection.seenEventIds).toBe(stale.seenEventIds);
     expect(basketOf(stale)).toEqual(session.truthAt(1, 1));
   });
 
@@ -298,32 +336,76 @@ describe('gaps', () => {
     }
   });
 
-  it('[T13] a snapshot at the last sequence does not end a gap, but a fresh projection takes the same state again', () => {
+  it('[T13] after several gap events only a snapshot at or after the highest of them makes it fresh', () => {
+    const { session, projection } = loaded();
+    done(session.scan(TEA));
+    const third = only(done(session.scan(BREAD)));
+    done(session.scan(COFFEE));
+    const fifth = only(done(session.scan(FILTER_COFFEE)));
+    const stale = projectEvent(projection, fifth).projection;
+    expect(stale).toMatchObject({ fresh: false, lastSequence: 1, highestShownSequence: 5 });
+    // An event shown later but lower leaves the highest sequence where it is.
+    const step = projectEvent(stale, third);
+    expect(step.outcome).toBe('gap');
+    expect(step.projection).toBe(stale);
+    for (const sequence of [1, 2, 3, 4]) {
+      expect(resync(stale, session.snapshotAt(1, sequence)), String(sequence)).toBe(stale);
+    }
+    const healed = resync(stale, session.snapshotAt(1, fifth.sequence));
+    expect(healed).toMatchObject({ fresh: true, lastSequence: 5, highestShownSequence: 5 });
+    expect(healed.basket).toEqual(session.basket);
+  });
+
+  it('[T13] a copy edited to say fresh after a gap is treated as not fresh, and still refuses a snapshot older than the gap event', () => {
+    const { session, projection } = loaded();
+    const second = only(done(session.scan(TEA)));
+    const third = only(done(session.scan(BREAD)));
+    const edited: Projection = { ...projectEvent(projection, third).projection, fresh: true };
+    const step = projectEvent(edited, second);
+    expect(step.outcome).toBe('gap');
+    expect(step.projection).toMatchObject({
+      fresh: false,
+      lastSequence: 1,
+      highestShownSequence: third.sequence,
+    });
+    expect(basketOf(step.projection)).toBe(basketOf(projection));
+    expect(resync(edited, session.snapshotAt(1, second.sequence))).toBe(edited);
+    expect(resync(edited, session.snapshotAt(1, third.sequence)).fresh).toBe(true);
+  });
+
+  it('[T13] a snapshot at the last sequence does not end a gap, nor one before the event that revealed it, but a fresh projection takes the same state again', () => {
     const { session, projection } = loaded();
     done(session.scan(TEA));
     const stale = projectEvent(projection, only(done(session.scan(BREAD)))).projection;
     expect(resync(stale, session.snapshotAt(1, 1))).toBe(stale);
-    const healed = resync(stale, session.snapshotAt(1, 2));
+    expect(resync(stale, session.snapshotAt(1, 2))).toBe(stale);
+    const healed = resync(stale, session.snapshotAt(1, 3));
     expect(healed.fresh).toBe(true);
-    expect(healed.lastSequence).toBe(2);
+    expect(healed.lastSequence).toBe(3);
 
-    const again = resync(healed, session.snapshotAt(1, 2));
+    const again = resync(healed, session.snapshotAt(1, 3));
     expect(again.fresh).toBe(true);
-    expect(again.lastSequence).toBe(2);
+    expect(again.lastSequence).toBe(3);
     expect(again.basket).toEqual(healed.basket);
   });
 
-  it('[T13] an event that was not applied is not recorded, so it applies when delivered again after a resync', () => {
+  it('[T13] an event that was not applied is not recorded, and a snapshot older than it leaves the projection not fresh', () => {
     const { session, projection } = loaded();
     const second = only(done(session.scan(TEA)));
     const third = only(done(session.scan(BREAD)));
     const stale = projectEvent(projection, third).projection;
     expect(projectEvent(stale, second).outcome).toBe('gap');
     expect(stale.seenEventIds.has(third.eventId)).toBe(false);
-    const resynced = resync(stale, session.snapshotAt(1, second.sequence));
+    // A snapshot taken before the event that revealed the gap does not make it fresh.
+    const older = resync(stale, session.snapshotAt(1, second.sequence));
+    expect(older).toBe(stale);
+    expect(older.fresh).toBe(false);
+    // One at that event does; the event, never recorded, is then older rather than a duplicate.
+    const resynced = resync(stale, session.snapshotAt(1, third.sequence));
     expect(resynced.fresh).toBe(true);
-    const caughtUp = apply(resynced, third);
-    expect(caughtUp.basket).toEqual(session.basket);
+    expect(resynced.basket).toEqual(session.basket);
+    expect(resynced.seenEventIds.has(third.eventId)).toBe(false);
+    expect(projectEvent(resynced, third)).toEqual({ projection: resynced, outcome: 'older' });
   });
 });
 
@@ -350,31 +432,41 @@ describe('a later generation', () => {
     const [closed, started] = session.reset();
     if (closed === undefined || started === undefined) throw new Error('expected two events');
     const scan = only(done(session.scan(TEA)));
+    const next = only(done(session.scan(BREAD)));
     const atClose = apply(projection, closed);
-    let current = projectEvent(atClose, started).projection;
-    // More events of the new generation, and snapshots of the old one, change nothing.
-    const step = projectEvent(current, scan);
+    const waiting = projectEvent(atClose, started).projection;
+    expect(waiting.highestShownSequence).toBe(started.sequence);
+    // A later event of the new generation is not applied: it only raises the highest sequence of
+    // that generation shown.
+    const step = projectEvent(waiting, scan);
     expect(step.outcome).toBe('newGeneration');
-    expect(step.projection).toBe(current);
+    expect(step.projection).toEqual({ ...waiting, highestShownSequence: scan.sequence });
+    let current = step.projection;
+    expect(projectEvent(current, scan).projection).toBe(current);
+    // Snapshots of the old generation change nothing, nor does one of the new generation taken
+    // before the event it was shown.
     for (const event of generationOne) {
       expect(resync(current, session.snapshotAt(1, event.sequence))).toBe(current);
     }
     expect(resync(current, session.snapshotAt(1, closed.sequence))).toBe(current);
+    expect(resync(current, session.snapshotAt(2, started.sequence))).toBe(current);
     expect(current.awaitedGeneration).toBe(2);
 
-    current = resync(current, session.snapshotAt(2, 0));
+    current = resync(current, session.snapshotAt(2, scan.sequence));
     expect(current.fresh).toBe(true);
     expect(current.awaitedGeneration).toBeNull();
     expect(basketOf(current).generation).toBe(2);
-    expect(current.lastSequence).toBe(0);
+    expect(current.lastSequence).toBe(1);
     expect(current.seenEventIds.size).toBe(0);
-    // The old generation is older now, and the new one applies in order.
-    expect(projectAll(current, [...generationOne, closed]).outcomes).toEqual([
+    // The old generation is older now, as is the event the snapshot includes, and the new
+    // generation applies in order.
+    expect(projectAll(current, [...generationOne, closed, scan]).outcomes).toEqual([
+      'older',
       'older',
       'older',
       'older',
     ]);
-    current = apply(current, scan);
+    current = apply(current, next);
     expect(current.basket).toEqual(session.basket);
   });
 
@@ -459,7 +551,12 @@ describe('a later generation', () => {
     const three = projectEvent(two.projection, startedThree);
     expect(three.outcome).toBe('newGeneration');
     expect(three.projection.awaitedGeneration).toBe(3);
-    expect(three.projection).toEqual({ ...projection, fresh: false, awaitedGeneration: 3 });
+    expect(three.projection).toEqual({
+      ...projection,
+      fresh: false,
+      awaitedGeneration: 3,
+      highestShownSequence: startedThree.sequence,
+    });
     // Shown in the other order, it keeps the larger one and nothing changes.
     const threeFirst = projectEvent(projection, startedThree).projection;
     const thenTwo = projectEvent(threeFirst, startedTwo);
@@ -722,23 +819,36 @@ describe('resync', () => {
     done(session.scan(TEA));
     const latest = session.latest();
     const basket = latest.basket;
-    const refused: Record<string, { readonly basket: Basket; readonly sequence: number }> = {
+    const refused: Record<string, Snapshot> = {
       'another basket of the generation': {
+        ...latest,
         basket: { ...basket, id: BasketIdSchema.parse('basket-elsewhere') },
-        sequence: latest.sequence,
       },
-      'another lane': { basket: { ...basket, generation: 2, lane: OTHER_LANE }, sequence: 0 },
+      'another lane': {
+        ...latest,
+        basket: { ...basket, generation: 2, lane: OTHER_LANE },
+        sequence: 0,
+      },
       'another mode': {
+        ...latest,
         basket: { ...basket, generation: 2, mode: 'solo', lane: null },
         sequence: 0,
       },
-      'a lower revision': { basket: { ...basket, revision: 0 }, sequence: latest.sequence + 3 },
-      'a total that is not the sum': {
-        basket: { ...basket, totalPaise: basket.totalPaise + 1 },
-        sequence: latest.sequence,
+      'a lower revision': {
+        ...latest,
+        basket: { ...basket, revision: 0 },
+        sequence: latest.sequence + 3,
       },
-      'a negative sequence': { basket, sequence: -1 },
-      'a fractional sequence': { basket, sequence: 2.5 },
+      'a total that is not the sum': {
+        ...latest,
+        basket: { ...basket, totalPaise: basket.totalPaise + 1 },
+      },
+      'a basket source health that is not one': {
+        ...latest,
+        basket: { ...basket, sourceHealth: 'unknown' } as unknown as Basket,
+      },
+      'a negative sequence': { ...latest, sequence: -1 },
+      'a fractional sequence': { ...latest, sequence: 2.5 },
     };
     for (const [name, snapshot] of Object.entries(refused)) {
       expect(resync(projection, snapshot), name).toBe(projection);
@@ -762,14 +872,70 @@ describe('resync', () => {
   });
 });
 
+describe('the source health a snapshot gives', () => {
+  it('[T13] a snapshot taken while the source is stale gives a stale projected basket even when its basket says live; fresh speaks only of the sequence', () => {
+    const session = new Session();
+    done(session.loadSample());
+    const latest = session.latest();
+    // The basket module's basket says live whatever the source's state.
+    expect(latest.basket.sourceHealth).toBe('live');
+    const projection = resync(createProjection(), { ...latest, sourceHealth: 'stale' });
+    expect(projection.fresh).toBe(true);
+    expect(projection.lastSequence).toBe(latest.sequence);
+    expect(projection.basket).toEqual({ ...latest.basket, sourceHealth: 'stale' });
+    expect(BasketSchema.safeParse(projection.basket).success).toBe(true);
+    expect(Object.isFrozen(projection.basket)).toBe(true);
+  });
+
+  it('[T13] the projected basket is live only when the source state and the snapshot basket both say live; a source health left out gives stale', () => {
+    const session = new Session();
+    done(session.loadSample());
+    const latest = session.latest();
+    const staleBasket: Basket = { ...latest.basket, sourceHealth: 'stale' };
+    const cases: readonly (readonly [Snapshot, string])[] = [
+      [{ ...latest, sourceHealth: 'live' }, 'live'],
+      [{ ...latest, sourceHealth: 'stale' }, 'stale'],
+      [{ ...latest, basket: staleBasket, sourceHealth: 'live' }, 'stale'],
+      [{ ...latest, basket: staleBasket, sourceHealth: 'stale' }, 'stale'],
+      [{ basket: latest.basket, sequence: latest.sequence } as unknown as Snapshot, 'stale'],
+      [{ ...latest, sourceHealth: 'unknown' } as unknown as Snapshot, 'stale'],
+    ];
+    for (const [snapshot, health] of cases) {
+      const projection = resync(createProjection(), snapshot);
+      expect(projection.fresh).toBe(true);
+      expect(basketOf(projection).sourceHealth, JSON.stringify(snapshot.sourceHealth)).toBe(health);
+    }
+  });
+
+  it('[T13] a snapshot taken while the source is stale never turns a stale projection live', () => {
+    const { session, projection } = loaded();
+    const stale = apply(projection, session.sourceHealth('stale'));
+    expect(basketOf(stale).sourceHealth).toBe('stale');
+    done(session.scan(TEA));
+    const latest = session.latest();
+    // The register's basket, as the basket module keeps it, says live; the source state says stale.
+    const registerBasket: Basket = { ...latest.basket, sourceHealth: 'live' };
+    const snapshot: Snapshot = {
+      basket: registerBasket,
+      sequence: latest.sequence,
+      sourceHealth: 'stale',
+    };
+    const resynced = resync(stale, snapshot);
+    expect(resynced.fresh).toBe(true);
+    expect(resynced.lastSequence).toBe(latest.sequence);
+    expect(resynced.basket).toEqual({ ...registerBasket, sourceHealth: 'stale' });
+    // Taken again while the source is stale, it still gives stale; once the source is live, live.
+    expect(basketOf(resync(resynced, snapshot)).sourceHealth).toBe('stale');
+    const live = resync(resynced, { ...snapshot, sourceHealth: 'live' });
+    expect(live.basket).toEqual(registerBasket);
+  });
+});
+
 describe('records', () => {
   it('[F07] projections and their baskets are frozen copies that share nothing with their inputs', () => {
     const session = new Session();
     done(session.loadSample());
-    const snapshot = JSON.parse(JSON.stringify(session.latest())) as {
-      readonly basket: Basket;
-      readonly sequence: number;
-    };
+    const snapshot = JSON.parse(JSON.stringify(session.latest())) as Snapshot;
     const text = JSON.stringify(snapshot);
     const projection = resync(createProjection(), snapshot);
     expect(JSON.stringify(snapshot)).toBe(text);

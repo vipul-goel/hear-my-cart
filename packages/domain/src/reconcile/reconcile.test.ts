@@ -109,14 +109,19 @@ function restOf(line: Line): Line[] {
   return SAMPLE_LINES.filter((other) => other.sku !== line.sku);
 }
 
-/** Reconciles the request against a committed basket holding `lines`. */
+/** Reconciles the request against a committed basket holding `lines`, the source live by default. */
 function judge(
   at: AtStatus,
   lines: readonly Line[],
   command: LedgerRecord | null = null,
   options: SnapshotOptions = {},
 ): Verdict {
-  return reconcile({ entry: at.entry, snapshot: basketWith(at.entry, lines, options), command });
+  return reconcile({
+    entry: at.entry,
+    snapshot: basketWith(at.entry, lines, options),
+    command,
+    sourceHealth: options.sourceState ?? 'live',
+  });
 }
 
 function observedAt(line: Line, revision: number = REVISION): RequestObservedLine {
@@ -236,6 +241,50 @@ describe('evidence first', () => {
     }
   });
 
+  it('[T08] a stale source given with the snapshot settles nothing, even when the snapshot itself says live and the bound line meets the request', () => {
+    for (const subject of ALL_SUBJECTS) {
+      for (const status of openStatusesOf(subject)) {
+        const at = requestAt(subject, status);
+        for (const line of [subject.meeting ?? subject.conflicting, subject.conflicting]) {
+          for (const command of RECORDS) {
+            for (const sourceHealth of ['live', 'stale'] as const) {
+              const options: SnapshotOptions = { sourceHealth, sourceState: 'stale' };
+              expect(judge(at, [line, ...restOf(line)], command, options)).toEqual(
+                pendingFor('sourceStale'),
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[T08] an approved write whose snapshot says live and meets the request is not verified while the source is stale, so settle has nothing to apply', () => {
+    for (const subject of APPROVABLE) {
+      for (const status of AFTER_APPROVAL) {
+        const at = requestAt(subject, status);
+        const meeting = meetingOf(subject);
+        const snapshot = basketWith(at.entry, [meeting, ...restOf(meeting)]);
+        expect(snapshot.sourceHealth).toBe('live');
+        for (const command of [appliedAt(REVISION), rejectedFor('lineChanged'), UNKNOWN]) {
+          expect(reconcile({ entry: at.entry, snapshot, command, sourceHealth: 'stale' })).toEqual(
+            pendingFor('sourceStale'),
+          );
+        }
+        // A caller that leaves the source health out, or gives something else, gets no verdict.
+        const command = appliedAt(REVISION);
+        const forgotten = { entry: at.entry, snapshot, command } as unknown as ReconcileInput;
+        expect(reconcile(forgotten)).toEqual(pendingFor('sourceStale'));
+        const unknown = { ...forgotten, sourceHealth: 'unknown' } as unknown as ReconcileInput;
+        expect(reconcile(unknown)).toEqual(pendingFor('sourceStale'));
+        // With the source live, the same snapshot and record verify the request.
+        const verdict = reconcile({ entry: at.entry, snapshot, command, sourceHealth: 'live' });
+        expect(verdict).toEqual(verifiedBy('COMMAND', meeting));
+        expectSettles(at, verdict);
+      }
+    }
+  });
+
   it('[T09] without the bound line there is no verdict, even when another line of the same item meets the request', () => {
     const again = makeLine({
       lineId: 'line-coffee-again',
@@ -268,7 +317,13 @@ describe('evidence first', () => {
     expect(judge(open, noBoundLine, record, { generation: 2, sourceHealth: 'stale' })).toEqual(
       pendingFor('otherBasket'),
     );
+    expect(judge(open, noBoundLine, record, { generation: 2, sourceState: 'stale' })).toEqual(
+      pendingFor('otherBasket'),
+    );
     expect(judge(open, noBoundLine, record, { sourceHealth: 'stale' })).toEqual(
+      pendingFor('sourceStale'),
+    );
+    expect(judge(open, noBoundLine, record, { sourceState: 'stale' })).toEqual(
       pendingFor('sourceStale'),
     );
     expect(judge(open, noBoundLine, record)).toEqual(pendingFor('lineMissing'));
@@ -771,7 +826,12 @@ describe('purity', () => {
       command: LedgerRecord | null,
       options: SnapshotOptions = {},
     ): void => {
-      inputs.push({ entry: at.entry, snapshot: basketWith(at.entry, lines, options), command });
+      inputs.push({
+        entry: at.entry,
+        snapshot: basketWith(at.entry, lines, options),
+        command,
+        sourceHealth: options.sourceState ?? 'live',
+      });
     };
     const coffee = SUBJECTS.setQuantity;
     const meeting = meetingOf(coffee);
@@ -781,6 +841,8 @@ describe('purity', () => {
     add(requestAt(coffee, 'VERIFIED'), [meeting], null);
     add(queued, [meeting], null, { basketId: OTHER_BASKET_ID });
     add(queued, [meeting], null, { sourceHealth: 'stale' });
+    add(queued, [meeting], null, { sourceState: 'stale' });
+    add(approved, [meeting], appliedAt(REVISION), { sourceState: 'stale' });
     add(queued, restOf(COFFEE), null);
     add(queued, [COFFEE], null);
     add(queued, [meeting, ...restOf(meeting)], appliedAt(3));

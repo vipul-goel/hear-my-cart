@@ -11,6 +11,15 @@
  * - Guards: the command's basket ID and generation must be the basket's (`staleGeneration`); then
  *   the basket module's guards in its order. A quantity is always absolute; nothing subtracts a
  *   relative amount.
+ * - A command bound to a request carries the request ID, the line ID, the line version it expects
+ *   and its absolute target: the quantity for `SetQuantity` (zero for a removal); `ApplyRiceOffer`
+ *   names no amount, because the offer comes from the catalog. It does not carry the request
+ *   version. The approval step checks that version: the requests module refuses an approval at any
+ *   other version with `staleVersion` before `approve` emits the command. Under the executor
+ *   contract, approval is a task of the basket generation's serial queue and the write it emits
+ *   runs as a later task of the same queue, so the version is checked in that queue before the
+ *   write. A register that rechecks the request inside the write, as the `ApplyRequest` guard of
+ *   docs/TRD.md section 6.2 asks, must read the request version from the request book.
  * - A command never names a price, a discount amount or a line total: prices come from the
  *   catalog and the offer amount from its offer.
  * - Effects: one `publish` per event of the change, in order, and when the change returned a

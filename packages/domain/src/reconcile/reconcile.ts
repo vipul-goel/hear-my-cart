@@ -3,7 +3,8 @@
  * request's command. The rules are in `api.ts`.
  *
  * Choices this implementation makes where the contract leaves room:
- * - Freshness is the snapshot's source health alone: anything other than `live` is `sourceStale`.
+ * - Freshness is the source health alone: anything other than `live`, in the given `sourceHealth`
+ *   or on the snapshot, is `sourceStale`, a value that is missing or not a source health included.
  *   The basket's state is not read, so a READY or CLOSED basket of the request's generation settles
  *   the request as a SCANNING one does, and an approved write can be reconciled after its lane
  *   closes or is reset.
@@ -123,14 +124,15 @@ function afterApproval(
 }
 
 export function reconcileRequest(input: ReconcileInput): Verdict {
-  const { entry, snapshot, command } = input;
+  const { entry, snapshot, command, sourceHealth } = input;
   const { request } = entry;
   const status = request.status;
   if (!isOpenRequestStatus(status)) return pending('notOpen');
   if (snapshot.id !== request.basketId || snapshot.generation !== request.generation) {
     return pending('otherBasket');
   }
-  if (snapshot.sourceHealth !== 'live') return pending('sourceStale');
+  // The basket module's baskets always say live: the source-health state given decides as well.
+  if (sourceHealth !== 'live' || snapshot.sourceHealth !== 'live') return pending('sourceStale');
   const line = findBoundLine(snapshot, request.lineId);
   if (line === null) return pending('lineMissing');
 

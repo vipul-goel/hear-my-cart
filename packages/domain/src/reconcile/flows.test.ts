@@ -2,8 +2,9 @@
  * Reconciliation where the server does it, through the real requests reducer, serial queue,
  * executor and ledger, with the fault-injecting register over an in-memory register and the fake
  * scheduler: inside `onRecorded` after every write of the basket generation, the cashier's own and
- * the request's command, when the request turns UNCERTAIN and when the lane is reset. Every
- * settlement goes to `settle`, and every effect of the settle step is performed. Each flow ends by
+ * the request's command, when the request turns UNCERTAIN, when the lane is reset and when the
+ * register source turns live again. Every settlement goes to `settle`, and every effect of the
+ * settle step is performed. Each flow ends by
  * checking that the register port received one write per command ID, and only the writes the flow
  * sent.
  */
@@ -114,10 +115,14 @@ describe('a manual fix before approval', () => {
     expect(rig.calls).toHaveLength(callsBefore);
     const closed = rig.driver.book.closed.at(-1);
     if (closed === undefined) throw new Error('the request did not close');
-    expect(reconcile({ entry: closed, snapshot: rig.register.basket, command: null })).toEqual({
-      verdict: 'pending',
-      reason: 'notOpen',
-    });
+    expect(
+      reconcile({
+        entry: closed,
+        snapshot: rig.register.basket,
+        command: null,
+        sourceHealth: rig.sourceHealth,
+      }),
+    ).toEqual({ verdict: 'pending', reason: 'notOpen' });
 
     // The new line needs its own request, bound to its own line ID and carried out by its own command.
     const second = rig.submit(REMOVE_BREAD);
@@ -423,6 +428,126 @@ describe('a lost confirmation', () => {
   });
 });
 
+describe('a stale register source', () => {
+  const SOURCE_STALE: Verdict = { verdict: 'pending', reason: 'sourceStale' };
+
+  it('[T08] a write that commits while the source is stale is not verified, and settle is never called, until the source is live again', async () => {
+    const rig = new Checkout();
+    rig.submit(COFFEE_TO_ONE);
+    const coffee = rig.active(COFFEE);
+    const command = await rig.approve();
+    expect(rig.setSourceHealth('stale')).toBeNull();
+
+    expect(await rig.send(command)).toEqual({ outcome: 'applied', revision: 2 });
+    // The basket the write left meets the request and, built by the basket module, says live.
+    expect(rig.register.basket.sourceHealth).toBe('live');
+    expect(rig.line(coffee.lineId)).toMatchObject({ quantity: 1, version: 2 });
+    expect(rig.calls.map((call) => [call.trigger, call.status, call.verdict])).toEqual([
+      ['request SetQuantity recorded', 'APPROVED_PENDING', SOURCE_STALE],
+    ]);
+    expect(rig.settles).toEqual([]);
+
+    // Ten seconds on the request is UNCERTAIN, and still nothing settles while the source is stale.
+    await rig.advance(UNCERTAIN_AFTER_MS);
+    expect(rig.latest.status).toBe('UNCERTAIN');
+    expect(rig.calls.at(-1)).toMatchObject({ trigger: 'uncertain', verdict: SOURCE_STALE });
+    expect(rig.reconcileOpen('test')).toEqual(SOURCE_STALE);
+    expect(rig.settles).toEqual([]);
+
+    // The source turns live again: the request is reconciled at once and verified by its command.
+    const settled = observed(2, 2, 1);
+    expect(rig.setSourceHealth('live')).toEqual({
+      verdict: 'verified',
+      origin: 'COMMAND',
+      observed: settled,
+    });
+    expect(rig.settles).toHaveLength(1);
+    expect(rig.latest).toMatchObject({ status: 'VERIFIED', origin: 'COMMAND', observed: settled });
+    expect(rig.changes()).toEqual([
+      'none > QUEUED',
+      'QUEUED > APPROVED_PENDING',
+      'APPROVED_PENDING > UNCERTAIN',
+      'UNCERTAIN > VERIFIED',
+    ]);
+    expect(spokenStatuses(rig)).toEqual(['QUEUED', 'UNCERTAIN', 'VERIFIED']);
+    rig.expectOneWritePerCommand();
+  });
+
+  it('[T13] a manual fix made while the source is stale is not verified (MANUAL) until the source is live again', async () => {
+    const rig = new Checkout();
+    const { request } = rig.submit(COFFEE_TO_ONE);
+    const coffee = rig.active(COFFEE);
+    rig.setSourceHealth('stale');
+
+    expect(await rig.send(rig.s.setQuantity(coffee, 1))).toEqual({
+      outcome: 'applied',
+      revision: 2,
+    });
+    expect(rig.calls.map((call) => [call.status, call.verdict])).toEqual([
+      ['QUEUED', SOURCE_STALE],
+    ]);
+    expect(rig.settles).toEqual([]);
+    expect(rig.latest).toMatchObject({ requestId: request.requestId, status: 'QUEUED' });
+
+    rig.setSourceHealth('live');
+    expect(rig.latest).toMatchObject({
+      requestId: request.requestId,
+      status: 'VERIFIED',
+      origin: 'MANUAL',
+      observed: observed(2, 2, 1),
+    });
+    rig.expectOneWritePerCommand();
+  });
+
+  it('[T08] a request whose generation was reset while the source was stale is settled from the kept basket once the source is live again, not left UNCERTAIN', async () => {
+    const rig = new Checkout();
+    rig.submit(COFFEE_TO_ONE);
+    const coffee = rig.active(COFFEE);
+    const command = await rig.approve();
+    rig.setSourceHealth('stale');
+    expect(await rig.send(command)).toEqual({ outcome: 'applied', revision: 2 });
+
+    // The lane is reset while the source is stale: the request's generation closes and is kept.
+    const { last, next } = rig.resetLane();
+    expect(last).toMatchObject({ revision: 3, state: 'CLOSED', sourceHealth: 'live' });
+    expect(lineById(last, coffee.lineId)).toMatchObject({ quantity: 1, version: 2 });
+    await rig.advance(UNCERTAIN_AFTER_MS);
+    expect(rig.latest.status).toBe('UNCERTAIN');
+    expect(rig.calls.map((call) => [call.trigger, call.status, call.verdict])).toEqual([
+      ['request SetQuantity recorded', 'APPROVED_PENDING', SOURCE_STALE],
+      ['lane reset', 'APPROVED_PENDING', SOURCE_STALE],
+      ['uncertain', 'UNCERTAIN', SOURCE_STALE],
+    ]);
+    expect(rig.settles).toEqual([]);
+
+    // The kept basket no longer changes, so it is judged with the source health at the time of the
+    // call: stale, as when the generation closed, settles nothing; live, the command's change counts.
+    const open = rig.driver.open;
+    const record = rig.executor.recorded(command.commandId);
+    const settled = observed(3, 2, 1);
+    const verified: Verdict = { verdict: 'verified', origin: 'COMMAND', observed: settled };
+    const kept = { entry: open, snapshot: last, command: record };
+    expect(reconcile({ ...kept, sourceHealth: 'stale' })).toEqual(SOURCE_STALE);
+    expect(reconcile({ ...kept, sourceHealth: 'live' })).toEqual(verified);
+
+    // The source turns live again: the open request is reconciled against the kept basket.
+    expect(rig.setSourceHealth('live')).toEqual(verified);
+    expect(rig.calls.at(-1)).toMatchObject({ trigger: 'source live', status: 'UNCERTAIN' });
+    expect(rig.settles).toHaveLength(1);
+    expect(rig.latest).toMatchObject({ status: 'VERIFIED', origin: 'COMMAND', observed: settled });
+    expect(rig.changes()).toEqual([
+      'none > QUEUED',
+      'QUEUED > APPROVED_PENDING',
+      'APPROVED_PENDING > UNCERTAIN',
+      'UNCERTAIN > VERIFIED',
+    ]);
+    // The new generation is never written.
+    expect(rig.register.basket).toBe(next);
+    expect(rig.register.writes).toEqual([command]);
+    rig.expectOneWritePerCommand();
+  });
+});
+
 describe('a lane reset while the approved write is in flight', () => {
   it("[T08] the delayed write reaches the register after the reset, is rejected and changes nothing in the new generation; the request is FAILED (basketClosed) against its own generation's last basket, CLOSED", async () => {
     const rig = new Checkout();
@@ -475,11 +600,12 @@ describe('a lane reset while the approved write is in flight', () => {
     });
     // Only the request's own generation decides: its last basket fails it, the new one settles nothing.
     const record = rig.executor.recorded(command.commandId);
-    expect(reconcile({ entry: open, snapshot: last, command: record })).toEqual({
+    const sourceHealth = rig.sourceHealth;
+    expect(reconcile({ entry: open, snapshot: last, command: record, sourceHealth })).toEqual({
       verdict: 'failed',
       reason: 'basketClosed',
     });
-    expect(reconcile({ entry: open, snapshot: next, command: record })).toEqual({
+    expect(reconcile({ entry: open, snapshot: next, command: record, sourceHealth })).toEqual({
       verdict: 'pending',
       reason: 'otherBasket',
     });

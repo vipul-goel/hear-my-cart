@@ -13,9 +13,18 @@
  *
  * Rules the implementation keeps:
  * - Evidence first. The verdict is `pending` unless the request is open, the snapshot is the
- *   request's basket and generation, and the snapshot's source health is `live`. The bound line is
- *   the line with the request's original line ID; a re-added line is a different line and never
- *   counts.
+ *   request's basket and generation, and the source is `live`: the `sourceHealth` given with the
+ *   snapshot and the snapshot's own `sourceHealth` must both say `live`, or the reason is
+ *   `sourceStale`. The bound line is the line with the request's original line ID; a re-added line
+ *   is a different line and never counts.
+ * - The source health is an input because the basket module's baskets always say `live`: that
+ *   module knows nothing of heartbeats, so nobody takes the source health from such a basket
+ *   alone. The server passes the lane's source-health state (`SourceHealthState.health`) at the
+ *   time of the call; a solo source is always live. A kept basket of a closed generation no longer
+ *   changes, because every later write to that generation is refused (`staleGeneration` or
+ *   `basketClosed`), so the current state applies to it too: once the source is live again, what
+ *   the kept basket shows counts by the rules below, whatever the source's health when the
+ *   generation closed.
  * - The basket's state is not read: a CLOSED basket of the request's generation settles the request
  *   as any other basket of that generation does. The server therefore keeps the last basket of a
  *   generation, so that an approved request can still be reconciled after its lane closes or is
@@ -35,7 +44,10 @@
  *   - `rejected` for any other reason: `failed` with the classified reason;
  *   - `unknown`: `pending` while APPROVED_PENDING (the 10-second deadline makes it UNCERTAIN);
  *     while UNCERTAIN, `verified` with origin COMMAND when the bound line meets the request, and
- *     otherwise `pending`. UNCERTAIN is left only with a verified result or a definitive failure.
+ *     otherwise `pending`. UNCERTAIN is left only by a settlement from the evidence above:
+ *     VERIFIED, with the origin given above; STALE when the write applied, or was rejected
+ *     because the line changed, and the bound line does not meet the request; or FAILED for any
+ *     other definitive rejection.
  * - Origin MANUAL is claimed only with evidence of the cashier's hand: a change before approval,
  *   or the approved command rejected because the line changed.
  * - `observed` is always the bound line as the snapshot shows it, with the snapshot's revision.
@@ -54,6 +66,7 @@ import type {
   Basket,
   FailedReason,
   RequestObservedLine,
+  SourceHealth,
   VerifiedOrigin,
 } from '@hear-my-cart/contracts';
 import type { LedgerRecord } from '../executor/api.js';
@@ -65,7 +78,7 @@ export type PendingReason =
   | 'notOpen'
   /** The snapshot belongs to another basket or generation. */
   | 'otherBasket'
-  /** The source is stale, so the snapshot is not fresh. */
+  /** The source is stale, by the given `sourceHealth` or the snapshot's own, so it is not fresh. */
   | 'sourceStale'
   /** The bound line is not in the snapshot. */
   | 'lineMissing'
@@ -100,6 +113,13 @@ export interface ReconcileInput {
   readonly snapshot: Basket;
   /** The ledger record of the request's command; null before approval or before any result. */
   readonly command: LedgerRecord | null;
+  /**
+   * The health of the basket's register source at the time of the call, from the lane's
+   * source-health state (`SourceHealthState.health`); a solo source is always live. Anything but
+   * `live`, here or on the snapshot, gives `sourceStale`. For a kept basket of a closed generation
+   * it is the current state as well, because that basket no longer changes.
+   */
+  readonly sourceHealth: SourceHealth;
 }
 
 export type Reconcile = (input: ReconcileInput) => Verdict;

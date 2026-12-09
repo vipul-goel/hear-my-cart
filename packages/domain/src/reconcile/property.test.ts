@@ -2,8 +2,9 @@
  * Seeded random inputs to reconcile: every open status and the closed ones, every kind of request,
  * the bound line below, at or above its expected version or missing, values that do and do not meet
  * the request, the same item under a new line ID, snapshots behind and past an applied revision,
- * live and stale sources, baskets in each state, other baskets and generations, and no record or a
- * record of each outcome with every rejection. Every verdict is checked against the rules below and every settlement is
+ * live and stale sources (given with the snapshot and on the snapshot itself), baskets in each
+ * state, other baskets and generations, and no record or a record of each outcome with every
+ * rejection. Every verdict is checked against the rules below and every settlement is
  * handed to the requests reducer's `settle` for the same request. The inputs are the same on every
  * run.
  */
@@ -220,7 +221,16 @@ function ledgerRecord(random: RandomSource, revision: number): LedgerRecord | nu
   return { outcome: 'unknown' };
 }
 
-function generate(random: RandomSource, cases: Cases, index: number): Generated {
+/**
+ * One input. `sources` draws the source health given with the snapshot, from a stream of its own,
+ * so the other draws are the same whatever it gives.
+ */
+function generate(
+  random: RandomSource,
+  sources: RandomSource,
+  cases: Cases,
+  index: number,
+): Generated {
   const group = random.nextInt(20);
   const c = pick(
     random,
@@ -285,7 +295,12 @@ function generate(random: RandomSource, cases: Cases, index: number): Generated 
     c,
     relation,
     scope,
-    input: { entry: c.entry, snapshot, command: ledgerRecord(random, revision) },
+    input: {
+      entry: c.entry,
+      snapshot,
+      command: ledgerRecord(random, revision),
+      sourceHealth: sources.nextInt(8) === 0 ? 'stale' : 'live',
+    },
   };
 }
 
@@ -359,7 +374,7 @@ function check(g: Generated, results: Results): void {
   const { c, input } = g;
   const { request } = c.entry;
   const { snapshot, command } = input;
-  const label = `input ${String(g.index)} (${c.kind} ${request.status}, line ${g.relation}, ${g.scope}, ${snapshot.sourceHealth}, record ${recordKey(command)})`;
+  const label = `input ${String(g.index)} (${c.kind} ${request.status}, line ${g.relation}, ${g.scope}, basket ${snapshot.sourceHealth}, source ${input.sourceHealth}, record ${recordKey(command)})`;
   const fail = (rule: Rule, text: string): void => {
     if (results.problems[rule].length < PROBLEMS_KEPT) {
       results.problems[rule].push(`${label}: ${text}`);
@@ -391,7 +406,8 @@ function check(g: Generated, results: Results): void {
   const open = isOpenRequestStatus(status);
   const approved = AFTER_APPROVAL.has(status);
   const sameScope = snapshot.id === request.basketId && snapshot.generation === request.generation;
-  const live = snapshot.sourceHealth === 'live';
+  // Live only when the source state given and the snapshot both say so.
+  const live = input.sourceHealth === 'live' && snapshot.sourceHealth === 'live';
   const bound = snapshot.lines.find((line) => line.lineId === request.lineId) ?? null;
   const meaning = command?.outcome === 'rejected' ? classifyRejection(command.rejection) : null;
 
@@ -413,6 +429,11 @@ function check(g: Generated, results: Results): void {
   ];
   if (missing !== null && said !== JSON.stringify({ verdict: 'pending', reason: missing })) {
     fail('evidence', `expected pending ${missing}, got ${said}`);
+  }
+  if (missing === 'sourceStale') {
+    results.covered.add(
+      snapshot.sourceHealth === 'live' ? 'sourceStale:givenOnly' : 'sourceStale:basket',
+    );
   }
   if (
     missing === null &&
@@ -444,7 +465,7 @@ function check(g: Generated, results: Results): void {
       { outcome: 'rejected', rejection: 'basketClosed' },
     ];
     for (const other of others) {
-      const alone = JSON.stringify(reconcile({ entry: c.entry, snapshot, command: other }));
+      const alone = JSON.stringify(reconcile({ ...input, command: other }));
       if (alone !== said) fail('ledgerUnread', `with record ${recordKey(other)}: ${alone}`);
     }
   }
@@ -535,8 +556,9 @@ function results(): Results {
     };
     const cases = buildCases();
     const random = createSeededRandom(SEED);
+    const sources = createSeededRandom(SEED + 1);
     for (let index = 0; index < INPUTS; index += 1) {
-      const g = generate(random, cases, index);
+      const g = generate(random, sources, cases, index);
       fresh.covered.add(`status:${g.c.entry.request.status}`);
       fresh.covered.add(`kind:${g.c.kind}|${g.c.entry.request.status}`);
       fresh.covered.add(`relation:${g.relation}`);
@@ -648,6 +670,8 @@ describe('seeded random reconcile inputs', () => {
       'verified:COMMAND|UNCERTAIN|unknown',
       'applied:snapshotBehindRevision',
       'applied:revisionReached',
+      'sourceStale:givenOnly',
+      'sourceStale:basket',
       ...BASKET_STATES.flatMap((state) =>
         ['verified:COMMAND', 'verified:MANUAL', 'stale', 'failed'].map(
           (settlement) => `state:${state}|${settlement}`,

@@ -190,8 +190,13 @@ export class Session {
     return basket;
   }
 
+  /**
+   * A snapshot of what the register held right after that event. Its source health is the one
+   * the session had published by then, as the server reads it from the lane's source-health state.
+   */
   snapshotAt(generation: Generation, sequence: Sequence): Snapshot {
-    return { basket: this.truthAt(generation, sequence), sequence };
+    const basket = this.truthAt(generation, sequence);
+    return { basket, sequence, sourceHealth: basket.sourceHealth };
   }
 
   /** A snapshot of the register after its last event. */
