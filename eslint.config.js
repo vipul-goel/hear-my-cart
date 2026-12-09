@@ -32,11 +32,17 @@ const IO_MESSAGE =
 const VOICE_MESSAGE =
   'Voice code may use only the query, draft, request and session service facades; it never reaches the cashier service, the solo module, or the domain commands and executor.';
 const TEST_SUPPORT_MESSAGE = 'Test support is for tests only; production code never imports it.';
+const COMPUTED_SPECIFIER_MESSAGE =
+  'Production code names each module it imports in a fixed string, so that lint can check it.';
 
-// The domain's test support: its entry point as the apps name it, and, from the domain's own
-// files, a relative path through a folder named `testing`, the name of its test support folder.
+// Test support, by specifier, as regular expression sources: the domain's test support entry
+// point and any path below it; a relative path through a folder named `testing`, the name of the
+// domain's test support folder; and a test helper, that is any path, relative or into a package,
+// whose last segment is `test-support`, with or without a JavaScript or TypeScript extension.
 const TEST_SUPPORT_PACKAGE = '^@hear-my-cart\\/domain\\/testing(?:\\/|$)';
 const TEST_SUPPORT_RELATIVE = '^\\.{1,2}\\/(?:[^/]+\\/)*testing(?:\\/|$)';
+const TEST_SUPPORT_HELPER = '(?:^|\\/)test-support(?:\\.[cm]?[jt]sx?)?$';
+const TEST_SUPPORT = [TEST_SUPPORT_PACKAGE, TEST_SUPPORT_RELATIVE, TEST_SUPPORT_HELPER].join('|');
 
 /** Workspace packages each workspace may not import, as a regular expression on the specifier. */
 const FORBIDDEN_PACKAGES = {
@@ -155,24 +161,66 @@ function importZone(folder, baseDepth, options) {
   return blocks;
 }
 
+// Each import form, as a selector, and the property that holds its specifier. In a declaration
+// and in `import x = require()` the parsers accept only a string literal there.
+const LITERAL_ONLY_FORMS = [
+  ['ImportDeclaration', 'source'],
+  ['ExportAllDeclaration', 'source'],
+  ['ExportNamedDeclaration', 'source'],
+  ['TSExternalModuleReference', 'expression'],
+];
+// In `import()` and `require()` they accept any expression, and in an `import()` type any type. A
+// template literal with no `${}` stays a template literal there; it is not turned into a string.
+const EXPRESSION_FORMS = [
+  ['ImportExpression', 'source'],
+  ['TSImportType', 'source'],
+  ["CallExpression[callee.name='require']", 'arguments.0'],
+];
+
+/** A selector test: the specifier at `at` is a template literal with no `${}`. */
+const fixedTemplate = (at) => `[${at}.type='TemplateLiteral'][${at}.expressions.length=0]`;
+
 /**
  * `no-restricted-syntax` entries that refuse every import of a module whose specifier matches
  * `pattern`, a regular expression source: import and export declarations, type-only ones
- * included; `import()` and `import()` types; `import x = require()`; and `require()`. The import
- * rules above check only the declarations.
+ * included; `import()` and `import()` types; `import x = require()`; and `require()`. A template
+ * literal with no `${}` is matched as the string it spells. The import rules above check only the
+ * declarations.
  */
 function moduleSyntax(pattern, message) {
   const regex = `/${pattern}/`;
+  const literal = ([form, at]) => `${form}[${at}.value=${regex}]`;
+  const template = ([form, at]) =>
+    `${form}${fixedTemplate(at)}[${at}.quasis.0.value.cooked=${regex}]`;
   return [
-    `ImportDeclaration[source.value=${regex}]`,
-    `ExportAllDeclaration[source.value=${regex}]`,
-    `ExportNamedDeclaration[source.value=${regex}]`,
-    `ImportExpression[source.value=${regex}]`,
-    `TSImportType[source.value=${regex}]`,
-    `TSExternalModuleReference[expression.value=${regex}]`,
-    `CallExpression[callee.name='require'][arguments.0.value=${regex}]`,
+    ...[...LITERAL_ONLY_FORMS, ...EXPRESSION_FORMS].map(literal),
+    ...EXPRESSION_FORMS.map(template),
   ].map((selector) => ({ selector, message }));
 }
+
+/**
+ * `no-restricted-syntax` entries that refuse a specifier no pattern can read: in `import()`, an
+ * `import()` type or `require()`, anything but a string literal or a template literal with no
+ * `${}`, such as a variable, a joined string or a template literal with `${}`.
+ */
+const COMPUTED_SPECIFIER_SYNTAX = EXPRESSION_FORMS.map(([form, at]) => ({
+  selector: `${form}:not([${at}.type='Literal'], ${fixedTemplate(at)})`,
+  message: COMPUTED_SPECIFIER_MESSAGE,
+}));
+
+/**
+ * What production code may not import, for the last two blocks. Refused in every import form:
+ * the domain's test support and any test helper (TEST_SUPPORT above), written as a string literal
+ * or as a template literal with no `${}`. Refused in `import()`, `import()` types and `require()`:
+ * any other specifier; a declaration and `import x = require()` cannot hold one. Not refused: code
+ * reached without an import, such as a bundler's `import.meta.glob`, a worker or a file read; and
+ * a specifier that names test support otherwise, such as an alias, since the rule reads the
+ * specifier as written, not the file it resolves to.
+ */
+const TEST_SUPPORT_SYNTAX = [
+  ...moduleSyntax(TEST_SUPPORT, TEST_SUPPORT_MESSAGE),
+  ...COMPUTED_SPECIFIER_SYNTAX,
+];
 
 const domainIoGlobals = [
   'process',
@@ -308,29 +356,23 @@ module.exports = defineConfig(
     languageOptions: { globals: globals.browser },
   },
 
-  // Test support stays out of production code: the apps may not import the domain's test support,
-  // and the domain's own files may not reach its testing folder by a relative path. Test files,
-  // test helpers and the testing folder itself may. No other block sets `no-restricted-syntax` for
-  // the apps; for the domain these options replace the purity block's, so they carry them.
+  // Test support stays out of production code: every file under apps/*/src and
+  // packages/domain/src gets TEST_SUPPORT_SYNTAX, except test files, test helpers and the domain's
+  // testing folder, which may import test support. Files outside those folders, such as
+  // apps/*/test and tests, are not in its scope. No other block sets `no-restricted-syntax` for the
+  // apps; for the domain these options replace the purity block's, so they carry them first.
   {
     files: [`apps/*/src/**/*.${SOURCE}`],
     ignores: TEST_FILES,
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        ...moduleSyntax(TEST_SUPPORT_PACKAGE, TEST_SUPPORT_MESSAGE),
-      ],
+      'no-restricted-syntax': ['error', ...TEST_SUPPORT_SYNTAX],
     },
   },
   {
     files: [`packages/domain/src/**/*.${SOURCE}`],
     ignores: [...TEST_FILES, 'packages/domain/src/testing/**'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        ...DOMAIN_SYNTAX,
-        ...moduleSyntax(TEST_SUPPORT_RELATIVE, TEST_SUPPORT_MESSAGE),
-      ],
+      'no-restricted-syntax': ['error', ...DOMAIN_SYNTAX, ...TEST_SUPPORT_SYNTAX],
     },
   },
 );
