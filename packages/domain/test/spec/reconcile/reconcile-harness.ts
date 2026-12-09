@@ -9,15 +9,22 @@
  *
  * Reconciliation is called where the server calls it: inside the executor's onRecorded hook after
  * every write of the generation, with the basket that write left and the ledger record of the open
- * request's command (null before approval or before a result), and when the open request turns
- * UNCERTAIN, with the current basket and record. A settlement goes to the requests reducer as a
- * settle action, which must accept it; a pending verdict changes nothing. The model sends each
- * command ID to the executor once and never again.
+ * request's command (null before approval or before a result), when the open request turns
+ * UNCERTAIN, with the current basket and record, and when the lane's register source turns live
+ * again. A settlement goes to the requests reducer as a settle action, which must accept it; a
+ * pending verdict changes nothing. The model sends each command ID to the executor once and never
+ * again.
+ *
+ * The lane's register source is driven through the source health reducer as the server drives it:
+ * the register sends a heartbeat every 5 seconds, so the source stays live unless a test stops the
+ * heartbeats, and then it turns stale 15 seconds after the last one. Every reconcile call is given
+ * the source's health at that moment, as the server gives it.
  *
  * Every request, card and event is checked against the contracts schemas as it is produced, every
  * snapshot reconciled is a valid basket, and every verdict keeps the rules that hold in any
- * scenario: a documented pending reason, a valid failure reason, and an observed line that is the
- * bound line as the snapshot shows it, with the snapshot's revision.
+ * scenario: a documented pending reason, a valid failure reason, an observed line that is the
+ * bound line as the snapshot shows it, with the snapshot's revision, and no settlement while the
+ * given source health or the snapshot's own says stale.
  */
 import {
   BasketIdSchema,
@@ -34,6 +41,7 @@ import {
   type RequestId,
   type RequestObservedLine,
   type RequestStatus,
+  type SourceHealth,
 } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
@@ -47,6 +55,8 @@ import {
   type Effect,
   type Step,
 } from '../../../src/effects.js';
+import type { SourceHealthAction, SourceHealthState } from '../../../src/events/api.js';
+import { createSourceHealth, reduceSourceHealth } from '../../../src/events/index.js';
 import type {
   CommandExecutor,
   CommandLedger,
@@ -55,7 +65,13 @@ import type {
   SerialQueue,
 } from '../../../src/executor/api.js';
 import { createExecutor, createLedger, createSerialQueue } from '../../../src/executor/index.js';
-import type { TimerHandle } from '../../../src/kernel/index.js';
+import {
+  createIdSource,
+  createSeededRandom,
+  type IdSource,
+  type RandomSource,
+  type TimerHandle,
+} from '../../../src/kernel/index.js';
 import type { LaneRefusal, LaneState } from '../../../src/lane/api.js';
 import { reduceLane } from '../../../src/lane/index.js';
 import type { PendingReason, ReconcileInput, Verdict } from '../../../src/reconcile/api.js';
@@ -96,6 +112,7 @@ import {
   type InMemoryRegister,
   type Tracked,
 } from '../commands/command-harness.js';
+import { HEARTBEAT_EVERY_MS, STALE_AFTER_MS } from '../events/event-harness.js';
 import {
   expectApplied,
   expectValidBook,
@@ -109,6 +126,7 @@ export {
   BREAD,
   COFFEE,
   RICE,
+  STALE_AFTER_MS,
   TEA,
   commandsIn,
   deepCopy,
@@ -200,6 +218,9 @@ function expectObservedBoundLine(input: ReconcileInput, observed: RequestObserve
 
 /** The rules every verdict keeps, whatever the scenario. */
 function checkVerdict(input: ReconcileInput, verdict: Verdict): void {
+  if (input.sourceHealth !== 'live' || input.snapshot.sourceHealth !== 'live') {
+    expect(verdict.verdict, 'a stale source settles nothing').toBe('pending');
+  }
   switch (verdict.verdict) {
     case 'pending':
       expect(
@@ -220,8 +241,11 @@ function checkVerdict(input: ReconcileInput, verdict: Verdict): void {
   }
 }
 
-/** Why the model reconciled: after a write, on turning UNCERTAIN, or because the test asked. */
-export type ReconcileCause = 'write' | 'uncertain' | 'direct';
+/**
+ * Why the model reconciled: after a write, on turning UNCERTAIN, when the lane's register source
+ * turned live again, or because the test asked.
+ */
+export type ReconcileCause = 'write' | 'uncertain' | 'sourceLive' | 'direct';
 
 export interface VerdictRecord {
   readonly at: number;
@@ -231,6 +255,8 @@ export interface VerdictRecord {
   readonly status: RequestStatus;
   readonly snapshot: Basket;
   readonly command: LedgerRecord | null;
+  /** The health of the lane's register source given with the snapshot. */
+  readonly sourceHealth: SourceHealth;
   readonly verdict: Verdict;
 }
 
@@ -290,7 +316,8 @@ export interface OpenOptions {
 
 /**
  * One staffed basket with the sample loaded (coffee 2, rice 1, bread 1, tea 1; total 114000 paise),
- * its register, its executor and its request book, wired as the server wires them.
+ * its register, its executor, its request book and its lane's register source, wired as the server
+ * wires them.
  */
 export class ServerModel {
   readonly bench: RegisterBench;
@@ -312,9 +339,16 @@ export class ServerModel {
   readonly #writes: Tracked<LedgerRecord>[] = [];
   readonly #timers = new Map<string, TimerHandle>();
   readonly #errors: unknown[] = [];
+  /** The lane's register source, as the source health reducer keeps it. */
+  #source: SourceHealthState;
+  /** The register's next heartbeat, or null while it sends none. */
+  #heartbeat: TimerHandle | null = null;
+  readonly #sourceIds: IdSource;
+  readonly #sourceRandom: RandomSource;
 
   constructor(options: ModelOptions = {}) {
-    this.bench = new RegisterBench({ seed: options.seed ?? 43 });
+    const seed = options.seed ?? 43;
+    this.bench = new RegisterBench({ seed });
     BasketSchema.parse(this.bench.basket);
     expect(this.bench.basket.totalPaise, 'the sample basket').toBe(114_000);
     const inner = options.port?.(this.bench.register) ?? this.bench.register;
@@ -325,6 +359,12 @@ export class ServerModel {
     this.executor = createExecutor({ port: this.faulty, queue: this.queue, ledger: this.ledger });
     this.#book = createRequestBook(this.scope());
     expectValidBook(this.#book, this.scope());
+    // The register connects: its source starts live and heartbeats every five seconds from now on.
+    this.#sourceIds = createIdSource(createSeededRandom(seed + 100));
+    this.#sourceRandom = createSeededRandom(seed + 101);
+    this.#source = createSourceHealth({ lane: this.basket.lane, mode: this.basket.mode });
+    this.#sourceAction({ type: 'start' });
+    this.#scheduleHeartbeat();
   }
 
   get book(): RequestBook {
@@ -589,6 +629,41 @@ export class ServerModel {
   }
 
   /*
+   * The lane's register source
+   */
+
+  /** The health of the lane's register source now: what every reconcile call is given. */
+  get sourceHealth(): SourceHealth {
+    return this.#source.health;
+  }
+
+  /**
+   * The register stops sending heartbeats, as when the cashier's console disconnects. The source
+   * turns stale fifteen seconds after the last heartbeat it received.
+   */
+  stopHeartbeats(): void {
+    this.#heartbeat?.cancel();
+    this.#heartbeat = null;
+  }
+
+  /**
+   * The register's heartbeats resume, the first at once. A stale source turns live again, and the
+   * model then reconciles the open request, as the server does.
+   */
+  resumeHeartbeats(): void {
+    expect(this.#heartbeat, 'the heartbeats were stopped').toBeNull();
+    this.#sourceAction({ type: 'heartbeat' });
+    this.#scheduleHeartbeat();
+  }
+
+  /** The source health changes published in the basket generation's log, in order. */
+  sourceHealthChanges(): SourceHealth[] {
+    return this.bench.recorder.events.flatMap((event) =>
+      event.kind === 'sourceHealthChanged' ? [event.payload.sourceHealth] : [],
+    );
+  }
+
+  /*
    * The lane
    */
 
@@ -758,6 +833,59 @@ export class ServerModel {
     }
   }
 
+  /** Runs one source health action at the scheduler's time and performs its effects. */
+  #sourceAction(action: SourceHealthAction): void {
+    const before = this.#source;
+    const copy = deepCopy(before);
+    const now = this.now();
+    const step = reduceSourceHealth(
+      before,
+      action,
+      this.scope(),
+      { staleAfterMs: STALE_AFTER_MS },
+      { now, ids: this.#sourceIds, random: this.#sourceRandom },
+    );
+    expect(before, 'the source health reducer never changes the state it is given').toEqual(copy);
+    this.#source = step.state;
+    const effects = effectsOf(step);
+    expectValidEffects(effects, now);
+    this.bench.recorder.recordEffects(effects);
+    for (const effect of effects) {
+      if (effect.type === 'startTimer') {
+        const { timer } = effect;
+        if (timer.kind !== 'source') {
+          throw new Error(`A source health step started a ${timer.kind} timer`);
+        }
+        const key = timerKey(timer);
+        this.#timers.get(key)?.cancel();
+        this.#timers.set(
+          key,
+          this.bench.scheduler.schedule(effect.delayMs, () => {
+            this.#timers.delete(key);
+            this.#sourceAction({ type: 'deadline', timer });
+          }),
+        );
+      } else if (effect.type === 'cancelTimer') {
+        const key = timerKey(effect.timer);
+        this.#timers.get(key)?.cancel();
+        this.#timers.delete(key);
+      }
+    }
+    const open = this.#book.open;
+    if (before.health !== 'live' && step.state.health === 'live' && open !== null) {
+      this.#reconcile(open, 'sourceLive');
+    }
+  }
+
+  /** The register's next heartbeat, five seconds from now. */
+  #scheduleHeartbeat(): void {
+    this.#heartbeat = this.bench.scheduler.schedule(HEARTBEAT_EVERY_MS, () => {
+      this.#heartbeat = null;
+      this.#sourceAction({ type: 'heartbeat' });
+      this.#scheduleHeartbeat();
+    });
+  }
+
   #reconcileIfTurnedUncertain(before: RequestBook): void {
     const open = this.#book.open;
     if (open === null || open.request.status !== 'UNCERTAIN') return;
@@ -779,7 +907,12 @@ export class ServerModel {
 
   #reconcile(entry: RequestEntry, cause: ReconcileCause, given?: Basket): Verdict {
     const snapshot = BasketSchema.parse(given ?? this.#view(this.basket));
-    const input: ReconcileInput = { entry, snapshot, command: this.#recordOf(entry) };
+    const input: ReconcileInput = {
+      entry,
+      snapshot,
+      command: this.#recordOf(entry),
+      sourceHealth: this.#source.health,
+    };
     const copy = deepCopy(input);
     const verdict = reconcile(input);
     expect(input, 'reconcile never changes its input').toEqual(copy);
@@ -793,6 +926,7 @@ export class ServerModel {
       status,
       snapshot,
       command: input.command,
+      sourceHealth: input.sourceHealth,
       verdict,
     });
     if (verdict.verdict !== 'pending' && this.#book.open?.request.requestId === requestId) {

@@ -3,8 +3,9 @@
  *
  * Every event a scenario produces is numbered with `appendEvents` in the log of its own basket
  * generation and checked against the contracts event schema. Event streams are built from the
- * basket functions and the requests reducer, so they carry real lines, totals and requests, and
- * they record, for each event, the basket the register shows once that event is applied.
+ * basket functions, the requests reducer and the source health reducer, so they carry real lines,
+ * totals, requests and source health changes, and they record, for each event, the basket the
+ * register shows once that event is applied and the health of the lane's register source then.
  */
 import {
   BasketIdSchema,
@@ -41,6 +42,7 @@ import {
   type DomainContext,
   type Effect,
   type EventDraft,
+  type SourceTimer,
   type StartTimerEffect,
   type Step,
 } from '../../../src/effects.js';
@@ -181,8 +183,13 @@ export class EventRecorder {
 
 export interface StreamPoint {
   readonly event: Event;
-  /** The basket the register shows once this event is applied. */
+  /**
+   * The basket the register shows once this event is applied, as the basket module holds it: its
+   * own `sourceHealth` always says live.
+   */
   readonly basket: Basket;
+  /** The health of the lane's register source once this event is applied. */
+  readonly sourceHealth: SourceHealth;
 }
 
 export class EventStream {
@@ -209,9 +216,23 @@ export class EventStream {
     return this.point(generation, sequence).basket;
   }
 
-  /** The register's basket as of an event, with that event's sequence. */
+  /**
+   * The register's basket as of an event, with that event's sequence and the health of the lane's
+   * register source at that point: what the register sends when asked for a snapshot then.
+   */
   snapshot(generation: Generation, sequence: Sequence): Snapshot {
-    return { basket: this.basket(generation, sequence), sequence };
+    const { basket, sourceHealth } = this.point(generation, sequence);
+    return { basket, sequence, sourceHealth };
+  }
+
+  /**
+   * The basket a consumer projects as of an event: the register's basket, live only while the
+   * lane's register source and the basket's own field both say live.
+   */
+  projected(generation: Generation, sequence: Sequence): Basket {
+    const { basket, sourceHealth } = this.point(generation, sequence);
+    const live = sourceHealth === 'live' && basket.sourceHealth === 'live';
+    return { ...basket, sourceHealth: live ? 'live' : 'stale' };
   }
 
   lastSequence(generation: Generation): Sequence {
@@ -229,8 +250,12 @@ export class EventStream {
 
 export const FIRST_BASKET: BasketId = BasketIdSchema.parse('basket-stream-one');
 export const SECOND_BASKET: BasketId = BasketIdSchema.parse('basket-stream-two');
+export const STALE_SOURCE_BASKET: BasketId = BasketIdSchema.parse('basket-stream-stale');
 
-/** The basket after an event that is not the last of its change. */
+/**
+ * The basket after an event that is not the last of its change. A source health change leaves the
+ * register's basket as it was: the basket module knows nothing of heartbeats.
+ */
 function stepped(previous: Basket, event: Event): Basket {
   switch (event.kind) {
     case 'basketStateChanged':
@@ -238,6 +263,7 @@ function stepped(previous: Basket, event: Event): Basket {
     case 'requestChanged':
     case 'closeBlocked':
     case 'pairingChanged':
+    case 'sourceHealthChanged':
       return previous;
     default:
       throw new Error(`A ${event.kind} event needs the basket its change produced`);
@@ -253,6 +279,10 @@ class StreamBuilder {
   #log: EventLogState | null = null;
   #basket: Basket | null = null;
   #book: RequestBook | null = null;
+  /** The lane's register source, driven through the source health reducer: live at the start. */
+  #source: SourceHealthState = createSourceHealth({ lane: LANE, mode: 'staffed' });
+  /** The source timer the last heartbeat started. */
+  #sourceTimer: SourceTimer | null = null;
 
   constructor(seed: number) {
     this.#ids = createIdSource(createSeededRandom(seed));
@@ -348,11 +378,54 @@ class StreamBuilder {
     this.change(closeBasket(this.basket, 'laneReset'), 'Reset');
   }
 
+  /** A heartbeat from the register reaches the source; a stale source turns live and says so. */
+  heartbeat(): void {
+    this.#sourceAction({ type: 'heartbeat' });
+  }
+
+  /**
+   * The register misses its heartbeats: time moves to fifteen seconds after the last one, and the
+   * source timer that heartbeat started fires.
+   */
+  missHeartbeats(): void {
+    const timer = must(this.#sourceTimer, 'the source timer a heartbeat started');
+    const last = must(this.#source.lastHeartbeatAt, 'the last heartbeat');
+    this.#scheduler.advanceBy(Math.max(0, last + STALE_AFTER_MS - this.#scheduler.now()));
+    this.#sourceAction({ type: 'deadline', timer });
+    expect(this.#source.health, 'the source after its missed heartbeats').toBe('stale');
+  }
+
   #ctx(): DomainContext {
     return { now: this.#scheduler.now(), ids: this.#ids, random: this.#random };
   }
 
-  /** Numbers the drafts and records, for each event, the basket once it is applied. */
+  /** Runs a source health action for the current generation and numbers what it publishes. */
+  #sourceAction(action: SourceHealthAction): void {
+    const step = reduceSourceHealth(
+      this.#source,
+      action,
+      { basketId: this.basket.id, generation: this.basket.generation },
+      { staleAfterMs: STALE_AFTER_MS },
+      this.#ctx(),
+    );
+    this.#source = step.state;
+    const effects = effectsOf(step);
+    for (const effect of effects) {
+      if (effect.type !== 'startTimer') continue;
+      const { timer } = effect;
+      if (timer.kind !== 'source') {
+        throw new Error(`A source health step started a ${timer.kind} timer`);
+      }
+      this.#sourceTimer = timer;
+    }
+    const drafts = publishedIn(effects);
+    if (drafts.length > 0) this.#publish(drafts, null);
+  }
+
+  /**
+   * Numbers the drafts and records, for each event, the basket once it is applied and the health
+   * of the lane's register source then.
+   */
   #publish(drafts: readonly EventDraft[], after: Basket | null): void {
     const appended = unwrap(
       appendEvents(must(this.#log, 'the event log'), drafts, this.#ctx()),
@@ -364,7 +437,7 @@ class StreamBuilder {
       const last = index === appended.events.length - 1;
       const basket = last && after !== null ? after : stepped(this.basket, event);
       this.#basket = basket;
-      this.points.push({ event, basket });
+      this.points.push({ event, basket, sourceHealth: this.#source.health });
     });
     this.#scheduler.advanceBy(1_000);
   }
@@ -440,6 +513,29 @@ export function buildStream(seed = 41): EventStream {
   s.setQuantity(COFFEE, 3);
   s.scan(TEA);
   s.ready();
+  s.riceOffer();
+
+  return new EventStream(s.points);
+}
+
+/**
+ * A lane's real event stream over one generation in which the register misses its heartbeats.
+ *
+ * The register's first heartbeat, the sample and a tea scan while the source is live; the source
+ * stale fifteen seconds after that heartbeat; a bread scan and coffee set to three while it is
+ * stale; a heartbeat that makes it live again; then the rice offer.
+ */
+export function buildStaleSourceStream(seed = 47): EventStream {
+  const s = new StreamBuilder(seed);
+
+  s.start(STALE_SOURCE_BASKET, 1);
+  s.heartbeat();
+  s.loadSample();
+  s.scan(TEA);
+  s.missHeartbeats();
+  s.scan(BREAD);
+  s.setQuantity(COFFEE, 3);
+  s.heartbeat();
   s.riceOffer();
 
   return new EventStream(s.points);

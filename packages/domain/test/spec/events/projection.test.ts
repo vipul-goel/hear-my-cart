@@ -260,7 +260,12 @@ describe('[T13] gaps and generations', () => {
     const [sampled, stale, scan, live] = events.slice(1).map((event) => must(event, 'an event'));
     const sample = must(sampled, 'the sample event');
 
-    const view = fromSnapshot({ basket: loaded.basket, sequence: sample.sequence });
+    // The lane's source is live when this snapshot is taken: it turns stale with the event after.
+    const view = fromSnapshot({
+      basket: loaded.basket,
+      sequence: sample.sequence,
+      sourceHealth: 'live',
+    });
     const afterStale = projectEvent(view, must(stale, 'the stale event'));
     expect(afterStale.outcome).toBe('applied');
     expect(normalized(afterStale.projection.basket)).toEqual(
