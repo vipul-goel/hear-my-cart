@@ -1,0 +1,17 @@
+/* The pairing code: large digits set apart, on their own line. The digits are separated by spaces,
+   so a narrow screen can wrap them and the page never scrolls sideways (WCAG 1.4.10).
+   Text #14213d on #ffffff: 16.3:1. */
+
+.pairing-code-line {
+  margin: 0 0 0.25rem;
+}
+
+.pairing-code {
+  display: block;
+  color: #14213d;
+  font-size: 2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  letter-spacing: 0.05em;
+}

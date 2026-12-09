@@ -1,0 +1,95 @@
+/* The request panel. Colour pairs (approximate contrast ratios):
+   text #1a1a1a on #ffffff                    17.4:1
+   marker and badge text #14213d on #eef2f7   14.5:1
+   borders #14213d and #4a4a4a on #ffffff     16.3:1 and 8.9:1
+   An open card has a thick solid border, a closed one a thin dashed border, and every card says its
+   status in words; a new card also says "New request". Colour is never the only signal. Blocks
+   wrap, and a long word breaks, so the page never scrolls sideways (WCAG 1.4.10). */
+
+.request-unresolved {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  border: 0.25rem solid #14213d;
+  border-radius: 0.25rem;
+  background: #eef2f7;
+  color: #14213d;
+  overflow-wrap: anywhere;
+}
+
+.request-unresolved p {
+  margin: 0 0 0.25rem;
+}
+
+.request-unresolved p:last-child {
+  margin-bottom: 0;
+}
+
+.request-list {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.request-card {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  border: 0.125rem dashed #4a4a4a;
+  border-radius: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.request-card-open {
+  border: 0.25rem solid #14213d;
+}
+
+.request-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.125rem;
+  line-height: 1.25;
+}
+
+.request-new {
+  display: inline-block;
+  margin: 0 0 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border: 0.125rem solid #14213d;
+  border-radius: 0.25rem;
+  background: #eef2f7;
+  color: #14213d;
+  font-weight: 700;
+}
+
+.request-facts {
+  margin: 0 0 0.75rem;
+}
+
+.request-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+
+.request-facts dt {
+  font-weight: 700;
+}
+
+.request-facts dd {
+  margin: 0;
+}
+
+/* The checkbox is 1.75rem square and its label is a 2.75rem high target (WCAG 2.5.8). */
+.request-chime {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  margin: 0 0 0.5rem;
+  cursor: pointer;
+}
+
+.request-chime input {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0;
+}
