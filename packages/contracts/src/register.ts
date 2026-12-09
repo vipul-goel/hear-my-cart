@@ -439,8 +439,9 @@ export const COMMAND_REJECT_REASONS = [
   'callLinked',
   'rateLimited',
   'sessionExpired',
-  // End closed this generation's basket, so it takes no new pairing code until Reset starts the
-  // next generation.
+  // This generation's basket is CLOSED, so the generation takes no write, Ready, End or new
+  // pairing code, and no new draft or request from the shopper. End leaves the lane on the closed
+  // generation until Reset starts the next one.
   'basketClosed',
   // This generation's request book holds an approved request whose call ended, so it takes no new
   // pairing code until that request settles or Reset starts the next generation.
