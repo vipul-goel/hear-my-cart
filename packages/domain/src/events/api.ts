@@ -145,7 +145,9 @@ export interface Projection {
   readonly lastSequence: Sequence | null;
   /**
    * False on a new projection and after a gap, a producer fault or a new generation, until a
-   * snapshot at or after what it has been shown is accepted. Factual replies need true.
+   * snapshot at or after what it has been shown is accepted. Factual replies need true. A factual
+   * reply also needs the projected basket's `sourceHealth` to be `live`: a projection is fresh
+   * once it accepts a snapshot taken while the source is stale, but its basket then says `stale`.
    */
   readonly fresh: boolean;
   /** IDs of the events applied in the projected generation. */

@@ -16,7 +16,11 @@
  *   request's basket and generation, and the source is `live`: the `sourceHealth` given with the
  *   snapshot and the snapshot's own `sourceHealth` must both say `live`, or the reason is
  *   `sourceStale`. The bound line is the line with the request's original line ID; a re-added line
- *   is a different line and never counts.
+ *   is a different line and never counts. Because the source is checked before the ledger record
+ *   is read, a rejection for any reason other than a line change gives `failed` only once the
+ *   source is live again: while the source is stale the verdict is `pending` with reason
+ *   `sourceStale`, so an APPROVED_PENDING request may turn UNCERTAIN at its 10-second deadline
+ *   first.
  * - The source health is an input because the basket module's baskets always say `live`: that
  *   module knows nothing of heartbeats, so nobody takes the source health from such a basket
  *   alone. The server passes the lane's source-health state (`SourceHealthState.health`) at the
