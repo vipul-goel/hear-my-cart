@@ -37,12 +37,27 @@ const COMPUTED_SPECIFIER_MESSAGE =
 
 // Test support, by specifier, as regular expression sources: the domain's test support entry
 // point and any path below it; a relative path through a folder named `testing`, the name of the
-// domain's test support folder; and a test helper, that is any path, relative or into a package,
-// whose last segment is `test-support`, with or without a JavaScript or TypeScript extension.
+// domain's test support folder; a relative path through a folder named `test` or `tests`, the
+// names of the folders that hold tests and their harnesses outside the source folders; a test
+// helper, that is any path, relative or into a package, whose last segment is `test-support`; and
+// a test file, that is any path, relative or into a package, whose last segment ends in `.test`.
+// The last two match with or without a JavaScript or TypeScript extension. A relative path starts
+// with `./` or `../`, and the folder may follow any segments, empty ones included, as in
+// `..//testing/`. A folder matches by its whole name and a test file by its `.test` ending, so
+// folders named `contest`, `latest` or `testing-notes` do not match, and neither do files named
+// `tests.js`, `test-utils.js` or `attest.js`.
 const TEST_SUPPORT_PACKAGE = '^@hear-my-cart\\/domain\\/testing(?:\\/|$)';
-const TEST_SUPPORT_RELATIVE = '^\\.{1,2}\\/(?:[^/]+\\/)*testing(?:\\/|$)';
+const TEST_SUPPORT_RELATIVE = '^\\.{1,2}\\/(?:[^/]*\\/)*testing(?:\\/|$)';
+const TEST_SUPPORT_TEST_FOLDER = '^\\.{1,2}\\/(?:[^/]*\\/)*tests?(?:\\/|$)';
 const TEST_SUPPORT_HELPER = '(?:^|\\/)test-support(?:\\.[cm]?[jt]sx?)?$';
-const TEST_SUPPORT = [TEST_SUPPORT_PACKAGE, TEST_SUPPORT_RELATIVE, TEST_SUPPORT_HELPER].join('|');
+const TEST_SUPPORT_TEST_FILE = '\\.test(?:\\.[cm]?[jt]sx?)?$';
+const TEST_SUPPORT = [
+  TEST_SUPPORT_PACKAGE,
+  TEST_SUPPORT_RELATIVE,
+  TEST_SUPPORT_TEST_FOLDER,
+  TEST_SUPPORT_HELPER,
+  TEST_SUPPORT_TEST_FILE,
+].join('|');
 
 /** Workspace packages each workspace may not import, as a regular expression on the specifier. */
 const FORBIDDEN_PACKAGES = {
@@ -181,11 +196,11 @@ const EXPRESSION_FORMS = [
 const fixedTemplate = (at) => `[${at}.type='TemplateLiteral'][${at}.expressions.length=0]`;
 
 /**
- * `no-restricted-syntax` entries that refuse every import of a module whose specifier matches
- * `pattern`, a regular expression source: import and export declarations, type-only ones
- * included; `import()` and `import()` types; `import x = require()`; and `require()`. A template
- * literal with no `${}` is matched as the string it spells. The import rules above check only the
- * declarations.
+ * `no-restricted-syntax` entries that refuse an import of a module whose specifier matches
+ * `pattern`, a regular expression source, in these forms only: import and export declarations,
+ * type-only ones included; `import()` and `import()` types; `import x = require()`; and
+ * `require()` called by the bare name `require`. A template literal with no `${}` is matched as
+ * the string it spells. The import rules above check only the declarations.
  */
 function moduleSyntax(pattern, message) {
   const regex = `/${pattern}/`;
@@ -209,13 +224,15 @@ const COMPUTED_SPECIFIER_SYNTAX = EXPRESSION_FORMS.map(([form, at]) => ({
 }));
 
 /**
- * What production code may not import, for the last two blocks. Refused in every import form:
- * the domain's test support and any test helper (TEST_SUPPORT above), written as a string literal
- * or as a template literal with no `${}`. Refused in `import()`, `import()` types and `require()`:
- * any other specifier; a declaration and `import x = require()` cannot hold one. Not refused: code
- * reached without an import, such as a bundler's `import.meta.glob`, a worker or a file read; and
- * a specifier that names test support otherwise, such as an alias, since the rule reads the
- * specifier as written, not the file it resolves to.
+ * What production code may not import, for the last two blocks. Refused in each form that
+ * moduleSyntax lists: test support (TEST_SUPPORT above), written as a string literal or as a
+ * template literal with no `${}`. Refused in `import()`, `import()` types and `require()`: any
+ * other specifier; a declaration and `import x = require()` cannot hold one. Not refused: code
+ * reached without an import, such as a bundler's `import.meta.glob`, a worker or a file read; a
+ * module loaded by any other call, such as a call of `module.require`, or of a function that
+ * `createRequire` makes unless it is called by the bare name `require`; and a specifier that
+ * names test support otherwise, such as an alias, since the rule reads the specifier as written,
+ * not the file it resolves to.
  */
 const TEST_SUPPORT_SYNTAX = [
   ...moduleSyntax(TEST_SUPPORT, TEST_SUPPORT_MESSAGE),
@@ -356,11 +373,12 @@ module.exports = defineConfig(
     languageOptions: { globals: globals.browser },
   },
 
-  // Test support stays out of production code: every file under apps/*/src and
-  // packages/domain/src gets TEST_SUPPORT_SYNTAX, except test files, test helpers and the domain's
-  // testing folder, which may import test support. Files outside those folders, such as
-  // apps/*/test and tests, are not in its scope. No other block sets `no-restricted-syntax` for the
-  // apps; for the domain these options replace the purity block's, so they carry them first.
+  // Test support stays out of production code in the forms that TEST_SUPPORT_SYNTAX refuses:
+  // every file under apps/*/src and packages/domain/src gets TEST_SUPPORT_SYNTAX, except test
+  // files, test helpers and the domain's testing folder, which may import test support. Files
+  // outside those folders, such as apps/*/test and tests, are not in its scope. No other block
+  // sets `no-restricted-syntax` for the apps; for the domain these options replace the purity
+  // block's, so they carry them first.
   {
     files: [`apps/*/src/**/*.${SOURCE}`],
     ignores: TEST_FILES,
