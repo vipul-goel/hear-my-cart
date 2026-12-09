@@ -61,17 +61,31 @@
  *     the ID of an open APPROVED_PENDING or UNCERTAIN request to `callEnded`, once, and from then
  *     on this book announces nothing more about that request.
  *   - Lane reset or cancelled: an APPROVED_PENDING or UNCERTAIN request stays open and the step
- *     says nothing about it. The lane's `laneEnded` is the one announcement of that end; spoken to
- *     a call still linked to the generation, its words must also tell the shopper that the request
- *     is unresolved (F08 in docs/FEATURES.md, and the Sessions row of docs/TRD.md section 14).
+ *     says nothing about it. The server gives this book that `terminate` in the same serial step
+ *     as the lane's End or Reset, after the lane step's effects and before pairing's. A request
+ *     without a cashier approval becomes EXPIRED with that reason, and its `requestStatus`, queued
+ *     for the basket, reaches the call the lane's `laneEnded` was queued for, after it. That
+ *     `laneEnded`, queued for the call linked when the lane step's effects are performed, is the
+ *     one announcement of that end: its words must also tell the shopper that a request still
+ *     APPROVED_PENDING or UNCERTAIN is unresolved. That request is the one this book's
+ *     `checkCodeIssue` names as `settlingRequest`, read in the same serial step (F08 in
+ *     docs/FEATURES.md, and the Sessions row of docs/TRD.md section 14).
  *   - End from READY gives this book no `terminate`: the lane refuses it while a request is open,
  *     so none is open then. A draft left in the book ends at its own deadline, and a submit on the
  *     CLOSED basket is refused (`basketClosed`).
- * - Nothing about a request in `callEnded` is told to any call. While it is open, no call can be
- *   linked to this generation, because pairing issues no code there (`requestSettling`, from
- *   `checkCodeIssue`), so neither the lane's `closeBlocked` nor the commands module's
- *   `reviewWithdrawn` reaches a later call about it; once it settles, a call linked later is told
- *   only about requests sent on that call (EC-CALL-08 in docs/EDGE_CASES.md).
+ * - This book announces nothing about a request in `callEnded`. With the hang-up order in
+ *   `effects.ts`, the server gives this book `terminate` (`callEnded`) before it gives pairing
+ *   `callEnded`, so such a request was approved while its call was still linked, when the lane
+ *   held no code, and once pairing frees the lane it issues no code there while the request is
+ *   open (`requestSettling`, from `checkCodeIssue`). So while it is open no later call is linked
+ *   to this generation, and neither the lane's `closeBlocked` nor the commands module's
+ *   `reviewWithdrawn` reaches a later call about it. This holds only with that order: a request
+ *   not yet approved at the hang-up was expired by that `terminate`, so it can no longer be
+ *   approved. Neither `approve` nor pairing's `cashierAccept` reads the other book, so if pairing
+ *   freed the lane first, a code could be issued while the request was still unapproved, and the
+ *   call it links could hear about the request once the cashier approved it. Once the request
+ *   settles, a call linked later is told only about requests sent on that call (EC-CALL-08 in
+ *   docs/EDGE_CASES.md).
  * - Every status change emits a card update and publishes `requestChanged` with the previous
  *   status. Every status change also queues a `requestStatus` announcement to the basket's call,
  *   except the change to APPROVED_PENDING, which is spoken only by the 2-second notice, and any

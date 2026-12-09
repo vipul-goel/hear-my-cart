@@ -3,7 +3,9 @@
  * before: its deadlines run, its card is updated and every status change is published. Once the
  * book records that its call ended, the book announces nothing more about it, whatever it settles
  * as, and the record outlives the request. While it stays open, the book's code-issue check names
- * it, so pairing issues no code on the generation (`requestSettling`) and no later call is linked
+ * it, so pairing issues no code on the generation (`requestSettling`). With the hang-up order in
+ * `effects.ts`, this book hears the end of the call before pairing does, so the request was
+ * approved while its call was linked, when the lane held no code, and no later call is linked
  * there to hear the lane's `closeBlocked` or the commands module's `reviewWithdrawn` about it. A
  * later request in the same book is announced as usual, and the request never reaches another
  * generation.

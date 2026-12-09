@@ -22,8 +22,10 @@
  * no transition, so the reducer refuses or ignores it and changes nothing, with one exception: the
  * end of the call while the request is APPROVED_PENDING or UNCERTAIN changes no status, but the
  * book records it and announces nothing more about that request. While that request stays open,
- * pairing issues no code on its generation (`requestSettling`, from `checkCodeIssue`), so no later
- * call is linked there to hear the lane's `closeBlocked` or the commands module's
+ * pairing issues no code on its generation (`requestSettling`, from `checkCodeIssue`). Since the
+ * server gives this book the end of the call before it gives it to pairing (the order in
+ * `effects.ts`), that request was approved while its call was linked, when the lane held no code,
+ * so no later call is linked there to hear the lane's `closeBlocked` or the commands module's
  * `reviewWithdrawn` about it. Guards that do not depend on the status alone (the version a
  * decision was made against, the request kind, the bound line, the evidence behind a verdict) are
  * the reducer's.

@@ -34,29 +34,42 @@ import type { IdSource, RandomSource } from './kernel/index.js';
  * generation (End) or replaces it (Reset), the server performs, in this order: the lane step's
  * effects; then, for End from SCANNING or Reset, the `terminate` of that generation's request
  * book (`laneCancelled` or `laneReset`) and its effects; then pairing's `basketClosed` naming the
- * generation End closed, or `laneReset` naming the generation Reset started, and its effects. End
- * from READY gives the request book no `terminate`, since the lane refuses it while a request is
- * open: a draft left there ends at its own deadline, and a submit on the CLOSED basket is refused.
- * An announcement to a basket goes to the call linked to that generation when the announce
- * effect is performed (see `AnnounceEffect`). So the End or Reset words, and the request book's
- * words on a request that End or Reset expired, reach the call that was linked when the lane step
- * returned; then its link ends, and nothing said afterwards about that generation reaches a call.
- * An APPROVED_PENDING or UNCERTAIN request is not expired and `terminate` says nothing about it:
- * what the request book says about it later goes to a generation that no call is linked to and
- * none can link to (End's closed flag refuses every code for it, and Reset's codes are for the new
- * generation), so it is reconciled without new disclosures to the shopper (F08 in
- * docs/FEATURES.md).
+ * generation End closed, or `laneReset` naming the generation Reset started, and its effects. The
+ * server reduces and performs these steps as one serial step: no other action for that lane, its
+ * request books or pairing runs between them. End from READY gives the request book no `terminate`,
+ * since the lane refuses it while a request is open: a draft left there ends at its own deadline,
+ * and a submit on the CLOSED basket is refused. An announcement to a basket goes to the call linked
+ * to that generation when the announce effect is performed (see `AnnounceEffect`). So the End or
+ * Reset words, and the request book's words on a request that End or Reset expired, reach the call
+ * that was linked when the lane step returned; then its link ends, and nothing said afterwards
+ * about that generation reaches a call. An APPROVED_PENDING or UNCERTAIN request is not expired and
+ * `terminate` says nothing about it: what the request book says about it later goes to a generation
+ * that no call is linked to and none can link to (End's closed flag refuses every code for it, and
+ * Reset's codes are for the new generation), so it is reconciled without new disclosures to the
+ * shopper (F08 in docs/FEATURES.md).
  *
  * When a linked call hangs up, the server gives the request book of the generation the call was
- * linked to its `terminate` (`callEnded`) before it gives pairing `callEnded`, so the book stops
- * announcing about the call's approved request before the lane is free. With every Issue code the
- * server passes `checkCodeIssue` of the request book of the lane's current basket generation,
- * taken in the same serial step that reduces the Issue code, after every action already given to
- * that book, and never reused. Pairing refuses the code `callLinked` while a call is linked, and
- * otherwise `requestSettling` while that book's open request is APPROVED_PENDING or UNCERTAIN. So
- * no later call is linked to a generation while an approved request on it is open, whatever the
- * order in which the hang-up reached the two books, until it settles or Reset starts a new
- * generation.
+ * linked to its `terminate` (`callEnded`) before it gives pairing `callEnded`. So before the lane
+ * is free, the book has expired an open request the cashier had not approved, and has stopped
+ * announcing about one already approved. With every Issue code the server passes `checkCodeIssue`
+ * of the request book of the lane's current basket generation, taken in the same serial step that
+ * reduces the Issue code, after every action already given to that book, and never reused. Pairing
+ * refuses the code `callLinked` while a call is linked, and otherwise `requestSettling` while that
+ * book's open request is APPROVED_PENDING or UNCERTAIN. That refusal does not depend on the order
+ * in which the hang-up reaches the two books: it is decided only when no call is linked, from a
+ * check taken in the same serial step, and the check names such a request whether or not the book
+ * has heard the hang-up.
+ *
+ * No later call is linked to a generation while an approved request of a call that hung up is open
+ * there, provided the request book's `terminate` (`callEnded`) is performed before pairing's
+ * `callEnded`, as required above. For a request already approved when pairing frees the lane, the
+ * order does not matter: no code was open while its call was linked, and the check names the
+ * request until it settles, so no code is issued there while it is open. The order matters only for
+ * a request not yet approved then: a call linked later hears nothing about it only because that
+ * `terminate` has already expired it, so it can no longer be approved. The order is required
+ * because neither `approve` nor `cashierAccept` reads the other book: if pairing freed the lane
+ * first, a code could be issued while the request was still unapproved, and the call it links could
+ * hear about the request once the cashier approved it.
  */
 
 /** What every reducer receives besides its state and action. */
@@ -212,13 +225,14 @@ export type Announcement =
   | { readonly kind: 'receiptOutstanding'; readonly requestId: RequestId }
   /**
    * Two seconds after approval without a result: the cashier approved and the register is awaited.
-   * Not queued once the request's call has ended.
+   * Not queued once the request's call has ended (the request book's `callEnded`).
    */
   | { readonly kind: 'approvedWaiting'; readonly requestId: RequestId }
   /**
    * Ready or End was refused because of this open request. Queued once per request, by the lane.
-   * For a request whose call ended (the request book's `callEnded`) it reaches no call: no call can
-   * be linked to that generation while that request is open (see the order above).
+   * For a request whose call ended (the request book's `callEnded`) it reaches no later call: with
+   * the hang-up order above, no later call can be linked to that generation while that request is
+   * open.
    */
   | {
       readonly kind: 'closeBlocked';
@@ -236,9 +250,15 @@ export type Announcement =
    * End or Reset step says a cancellation or a reset to the basket's call; pairing says the end of
    * the lane's session to the linked call. Each end is announced once. At End from SCANNING or
    * Reset, a request of that generation still APPROVED_PENDING or UNCERTAIN stays open, and nothing
-   * said about it afterwards reaches a call. So when this announcement is spoken to a call still
-   * linked to that generation, its words must also tell the shopper that the request is unresolved
-   * (F08 in docs/FEATURES.md, and the Sessions row of docs/TRD.md section 14).
+   * said about it afterwards reaches a call. So the words for the lane's `laneEnded`, queued in the
+   * serial step of the End or Reset for the call linked when the lane step's effects are performed,
+   * must also tell the shopper that this request is unresolved (F08 in docs/FEATURES.md, and the
+   * Sessions row of docs/TRD.md section 14). The request is the one
+   * `checkCodeIssue(book).settlingRequest` names for that generation's request book, read in that
+   * same serial step: the announcement carries only the reason. The check names no request the
+   * cashier has not approved. In the same serial step the request book's `terminate` makes such a
+   * request EXPIRED, with the same reason as this announcement, and queues its `requestStatus` for
+   * the basket, which reaches the same call after it.
    */
   | {
       readonly kind: 'laneEnded';

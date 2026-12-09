@@ -19,11 +19,21 @@
  * - So no code is issued on a generation while no call is linked to it and its request book's open
  *   request is APPROVED_PENDING or UNCERTAIN, until that request settles or Reset starts a new
  *   generation. Such a request has outlived its call, because a request comes from a linked call
- *   and on a current generation End has not closed only a hang-up ends a link: this holds whatever
- *   the order in which the hang-up reached the request book and pairing, and even if the book never
- *   heard of it.
- * - While such a request is open no call can be linked to that generation, so nothing said about
- *   it (the lane's `closeBlocked`, the commands module's `reviewWithdrawn`) reaches a later call.
+ *   and on a current generation End has not closed only a hang-up ends a link. The refusal itself
+ *   does not depend on the order in which the hang-up reached the request book and pairing: it is
+ *   decided only when no call is linked, from a check taken in the same serial step, and that check
+ *   names such a request whether or not the book heard the hang-up.
+ * - While an approved request of a call that hung up is open, no later call is linked to its
+ *   generation, so nothing said about it (the lane's `closeBlocked`, the commands module's
+ *   `reviewWithdrawn`) reaches a later call, provided the request book's `terminate` (`callEnded`)
+ *   is performed before pairing's `callEnded`, as `effects.ts` requires. For a request already
+ *   approved when pairing frees the lane, the order does not matter: no code was open while its
+ *   call was linked, and the check names the request until it settles, so no code is issued there
+ *   while it is open. The order matters only for a request not yet approved then: a call linked
+ *   later hears nothing about it only because that `terminate` has already expired it, so it can no
+ *   longer be approved. Neither `approve` nor `cashierAccept` reads the other book, so if pairing
+ *   freed the lane first, a code could be issued while the request was still unapproved, and the
+ *   call it links could hear about the request once the cashier approved it.
  * - `enterCode` checks a full six-digit code. A code that matches an issued, unexpired code of a
  *   lane's current generation reserves it for that call, and only that call. Every other code
  *   (wrong, expired, consumed, void, reserved by another call, from an old generation) is the
@@ -75,9 +85,10 @@
  * - Order, as `effects.ts` gives it: for End or Reset the server first performs the lane step's
  *   effects; then, for End from SCANNING or Reset, the request book's `terminate` and its effects;
  *   then it gives pairing `basketClosed` naming the generation End closed, or `laneReset` naming
- *   the generation Reset started, and performs its effects. So the lane's words, and the request
- *   book's word on a request that End or Reset expired, reach the call while it is still linked,
- *   and only then does its link end.
+ *   the generation Reset started, and performs its effects. The server reduces and performs these
+ *   steps as one serial step: no other action for that lane, its request books or pairing runs
+ *   between them. So the lane's words, and the request book's word on a request that End or Reset
+ *   expired, reach the call while it is still linked, and only then does its link end.
  * - A cashier action or deadline naming another generation or offer ID is refused or ignored and
  *   changes nothing. A lane's code appears only in `pairingScreen` effects for that lane, never in
  *   an event, an announcement or a refusal.

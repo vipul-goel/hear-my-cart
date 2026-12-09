@@ -3,10 +3,18 @@
  * joined as `effects.ts` says the server joins them (`Wiring` in the test support). Every Issue
  * code carries `checkCodeIssue` of the lane's current request book, which names the book's open
  * request while it is APPROVED_PENDING or UNCERTAIN. Pairing refuses the code `callLinked` while a
- * call is linked and otherwise `requestSettling`. So after a hang-up no code is issued on that
- * generation until the request settles or Reset starts a new one, whatever the order in which the
- * hang-up reached the request book and pairing, and no later call is linked to that generation to
- * hear anything about the request.
+ * call is linked and otherwise `requestSettling`. Every test here starts from a request the cashier
+ * approved while its call was linked, when the lane held no code. So after the hang-up no code is
+ * issued on that generation until the request settles or Reset starts a new one, whatever the
+ * order in which the hang-up reached the request book and pairing, and no later call is linked to
+ * that generation to hear anything about the request.
+ *
+ * For a request the cashier has not approved when pairing frees the lane, a later call hears
+ * nothing about it only because of the order `effects.ts` requires: the request book's `terminate`
+ * (`callEnded`) comes before pairing's `callEnded` and has already expired the request, so it can
+ * no longer be approved. Neither `approve` nor `cashierAccept` reads the other book, so if pairing
+ * heard the hang-up first, a code could be issued while the request was still unapproved, and the
+ * call it links could hear about the request once the cashier approved it.
  */
 import type { Line, RequestId, RequestStatus } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';

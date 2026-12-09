@@ -24,9 +24,11 @@
  *   server routes each End and Reset in the order `effects.ts` gives: after this step's effects,
  *   for End from SCANNING or Reset, to the request book as `terminate` (lane cancelled or reset);
  *   then to pairing as `basketClosed` naming the generation End closed, or `laneReset` naming the
- *   generation Reset started, which end any link to the old generation. End from READY gives the
- *   request book no `terminate`, since it is applied only with no request open. This module never
- *   changes a request or a link itself.
+ *   generation Reset started, which end any link to the old generation. The server reduces and
+ *   performs this step and the steps that follow it as one serial step: no other action for this
+ *   lane, its request books or pairing runs between them. End from READY gives the request book no
+ *   `terminate`, since it is applied only with no request open. This module never changes a request
+ *   or a link itself.
  * - `loadSampleOffered` is true only for a SCANNING basket at revision 0.
  * - Checks run in this order: the generation (`staleGeneration`), then a CLOSED basket
  *   (`basketClosed`, for Ready and End), then the open request, then the state rule. So Ready on a
@@ -51,11 +53,15 @@
  *   SCANNING or READY basket: the old generation's `basketStateChanged` (`laneReset`), then
  *   `laneEnded` (`laneReset`) to the old generation's call, then the new generation's
  *   `basketStarted`. Every announcement goes to `{ kind: 'basket', basketId, generation }` of the
- *   generation the action named. These are the lane's only words about an End or a Reset. The
- *   request book's word on a request that End or Reset expired follows them, and then pairing's
- *   `basketClosed` or `laneReset` ends the call's link without a word. Nothing said later about a
- *   request still APPROVED_PENDING or UNCERTAIN reaches a call, so a `laneEnded` spoken to a call
- *   still linked must also tell the shopper that the request is unresolved (see `laneEnded` in
+ *   generation the action named. These are the lane's only words about an End or a Reset. In the
+ *   same serial step, the request book's `terminate` (`laneCancelled` or `laneReset`) makes an open
+ *   request the cashier has not approved EXPIRED with that reason and queues its `requestStatus`
+ *   for the basket, which reaches the call that the `laneEnded` was queued for, after it; then
+ *   pairing's `basketClosed` or `laneReset` ends the call's link without a word. Nothing said later
+ *   about a request still APPROVED_PENDING or UNCERTAIN reaches a call. So the words for a
+ *   `laneEnded` queued for the call linked when this step's effects are performed must also tell
+ *   the shopper that such a request is unresolved: the one `checkCodeIssue(book).settlingRequest`
+ *   names for that generation's request book, read in the same serial step (see `laneEnded` in
  *   `effects.ts`).
  * - Reset of a basket that is already CLOSED publishes only the new generation's `basketStarted`:
  *   no close event, and nothing is announced to the old generation. Its call already heard how
