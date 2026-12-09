@@ -1,0 +1,87 @@
+/* Buttons, number fields and status lines shared by the register's panels.
+   Colour pairs (approximate contrast ratios):
+   control text and border #14213d on #ffffff   16.3:1
+   control text #14213d on hover #eef2f7        14.6:1
+   disabled text and border #4a4a4a on #ffffff   8.9:1
+   field text #1a1a1a on #ffffff                17.4:1
+   A disabled control also gets a dashed border, so colour is never the only sign of it.
+   Controls are at least 2.75rem square (WCAG 2.5.8). */
+
+.register-button {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 0.125rem solid #14213d;
+  border-radius: 0.25rem;
+  background: #ffffff;
+  color: #14213d;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.register-button:hover:enabled {
+  background: #eef2f7;
+}
+
+.register-button:disabled {
+  border-style: dashed;
+  border-color: #4a4a4a;
+  color: #4a4a4a;
+  cursor: not-allowed;
+}
+
+.register-input {
+  width: 5rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.5rem;
+  border: 0.125rem solid #4a4a4a;
+  border-radius: 0.25rem;
+  background: #ffffff;
+  color: #1a1a1a;
+  font: inherit;
+}
+
+.register-input:disabled {
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.register-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.register-list {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.register-list > li + li {
+  margin-top: 0.5rem;
+}
+
+.register-status:empty {
+  margin: 0;
+}
+
+.register-note {
+  color: #4a4a4a;
+}
+
+/* Text for screen readers only, such as the item a row's buttons act on. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

@@ -1,0 +1,83 @@
+/* The basket table. Below 48rem each line reflows into a block of labelled values, so the page
+   never scrolls sideways (WCAG 1.4.10). Borders #4a4a4a on #ffffff: 8.9:1. */
+
+.basket-table {
+  width: 100%;
+  margin: 0 0 0.75rem;
+  border-collapse: collapse;
+}
+
+.basket-table caption {
+  margin-bottom: 0.5rem;
+  font-weight: 700;
+  text-align: left;
+}
+
+.basket-table th,
+.basket-table td {
+  padding: 0.5rem;
+  border-bottom: 0.0625rem solid #4a4a4a;
+  text-align: left;
+  vertical-align: top;
+}
+
+.basket-table .amount {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.line-quantity {
+  font-weight: 700;
+}
+
+.quantity-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.quantity-field {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 47.99rem) {
+  .basket-table,
+  .basket-table caption,
+  .basket-table tbody,
+  .basket-table tr,
+  .basket-table th,
+  .basket-table td {
+    display: block;
+  }
+
+  /* Each value carries its own label below, so the column headings are not needed. */
+  .basket-table thead {
+    display: none;
+  }
+
+  .basket-table tr {
+    margin-bottom: 0.75rem;
+    padding: 0.5rem;
+    border: 0.125rem solid #4a4a4a;
+    border-radius: 0.25rem;
+  }
+
+  .basket-table th,
+  .basket-table td {
+    padding: 0.25rem 0;
+    border: 0;
+  }
+
+  .basket-table .amount {
+    text-align: left;
+    white-space: normal;
+  }
+
+  .basket-table td::before {
+    content: attr(data-label) ': ';
+    font-weight: 700;
+  }
+}

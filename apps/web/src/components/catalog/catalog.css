@@ -1,0 +1,21 @@
+/* Scan buttons as tiles: as many columns as fit, one column on a narrow screen. */
+
+.scan-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.scan-button {
+  width: 100%;
+  height: 100%;
+  text-align: left;
+}
+
+.scan-price {
+  display: block;
+  font-weight: 400;
+}
