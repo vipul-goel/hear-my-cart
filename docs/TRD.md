@@ -212,10 +212,12 @@ A draft is not a request. It becomes one only when the consent gate accepts a ke
 | `QUEUED`, `DELIVERED`, `DISCUSS` | 120 seconds since `QUEUED` | `EXPIRED` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | the call ends, or the lane is reset or cancelled | `EXPIRED`, with the reason recorded |
 | `APPROVED_PENDING` | a committed, fresh snapshot meets the postcondition | `VERIFIED` |
+| `APPROVED_PENDING` | the write applied, but a fresh snapshot at or after it shows the line changed to something that does not meet the postcondition | `STALE` |
 | `APPROVED_PENDING` | the write is rejected because the line changed, and the bound line already meets the postcondition | `VERIFIED` with origin `MANUAL` |
 | `APPROVED_PENDING` | the write is known to be rejected for any other reason | `FAILED`, or `STALE` when the line changed to something that does not meet the postcondition |
 | `APPROVED_PENDING` | 10 seconds without a verified commit | `UNCERTAIN` |
 | `UNCERTAIN` | a verified result | `VERIFIED` |
+| `UNCERTAIN` | the write applied, but a fresh snapshot at or after it shows the line changed to something that does not meet the postcondition | `STALE` |
 | `UNCERTAIN` | the write is definitively rejected because the line changed to something that does not meet the postcondition | `STALE` |
 | `UNCERTAIN` | any other definitive failure from the ledger | `FAILED` |
 
