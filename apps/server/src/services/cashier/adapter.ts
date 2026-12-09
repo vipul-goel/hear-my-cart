@@ -1,0 +1,439 @@
+/**
+ * The cashier adapter: the cashier's authority over one lane's register, and the only path by
+ * which a basket changes or a cashier decides a request. The rules it keeps, and the results it
+ * answers, are listed on `CashierAdapter` in ../ports.ts; these notes say how it keeps them.
+ *
+ * - Every action first finds the open lane the capability names; a lane that is not open is
+ *   `sessionExpired`. `act` never throws: a failure is a rejected promise.
+ * - Actions take effect in the order `act` is called. Every action but Heartbeat and CardRendered
+ *   is a task of a basket generation's serial queue, the queue the register writes use, so no
+ *   action overtakes one that came before it:
+ *   - a register write, in the queue of the generation it names, through the executor;
+ *   - ApplyRequest, Discuss, Decline and CloseReview, in the queue of the generation they name
+ *     when the lane holds it (otherwise `staleGeneration` at once);
+ *   - Ready, End, Reset and Issue code, in the queue of the lane's current generation as it is
+ *     when `act` is called; the generation check and every read happen inside the task;
+ *   - AcceptPair and RejectPair, in the queue of the generation they name when the lane holds it,
+ *     otherwise straight to pairing.
+ *   Inside its task each action is one synchronous step of the core. A task whose lane closed
+ *   while it waited is answered `sessionExpired` and changes nothing.
+ * - Heartbeat and CardRendered never wait in a queue, so a slow write holds up neither a
+ *   heartbeat nor a receipt. One called while the core performs a step (by a bus listener) is
+ *   taken just after that step returns, and answered then.
+ * - A register write is minted a new command ID and run once through the executor; the register
+ *   port checks its guards inside the write. Its answer is the write's one ledger record.
+ * - ApplyRequest reads the bound line and approves in one step, then hands the one command the
+ *   approval emits to the executor without awaiting it: the write joins the queue only then,
+ *   behind every task already waiting there.
+ * - A receipt's fault is read once per receipt: a delayed one is answered when it is processed, a
+ *   dropped one `unknown`.
+ * - Ready and End take the open request of the current generation's book in the step that reduces
+ *   them. End and Reset run, as one step, the lane step and its effects, then (End from SCANNING,
+ *   and Reset) the old book's `terminate`, then pairing's `basketClosed` or `laneReset`;
+ *   reconciliation follows. While the lane's `laneEnded` is delivered, the old book is not
+ *   terminated yet, so the request service still names its open request.
+ * - Issue code passes pairing the current book's `checkCodeIssue`, taken in the same step.
+ * - Reconciliation runs in the executor's record hook for every write of a generation, after
+ *   every lane step that changed a basket, when a request turns UNCERTAIN (the request service)
+ *   and when a source turns live again (the store).
+ */
+import type { CommandResult } from '@hear-my-cart/contracts';
+import { findLine } from '@hear-my-cart/domain/basket';
+import type { RegisterCommand } from '@hear-my-cart/domain/commands';
+import type { BasketScope, Step } from '@hear-my-cart/domain/effects';
+import type { CommandExecutor, LedgerRecord, SerialQueue } from '@hear-my-cart/domain/executor';
+import type { IdSource, Result, Scheduler } from '@hear-my-cart/domain/kernel';
+import { reduceLane, type LaneAction, type LaneRefusal } from '@hear-my-cart/domain/lane';
+import { checkCodeIssue, findRequest, type RequestRefusal } from '@hear-my-cart/domain/requests';
+
+import type { AppLogger } from '../../logging/index.js';
+import type {
+  CashierAction,
+  CashierAdapter,
+  CashierCapability,
+  FaultSwitch,
+  PairingService,
+  PairingServiceRefusal,
+  ReceiptFault,
+} from '../ports.js';
+import type { RequestsCore } from '../requests/index.js';
+import type { LaneEntry, StoreCore } from '../store/index.js';
+import {
+  ALREADY_APPLIED,
+  APPLIED,
+  LANE_REFUSAL_REASONS,
+  PAIRING_REFUSAL_REASONS,
+  REQUEST_REFUSAL_REASONS,
+  SESSION_EXPIRED,
+  STALE_GENERATION,
+  UNKNOWN,
+  rejected,
+  writeResult,
+} from './results.js';
+
+type ActionOf<T extends CashierAction['type']> = Extract<CashierAction, { readonly type: T }>;
+type WriteAction = ActionOf<'LoadSample' | 'Scan' | 'SetQuantity' | 'ApplyRiceOffer'>;
+type DecisionAction = ActionOf<'Discuss' | 'Decline' | 'CloseReview'>;
+type OfferAction = ActionOf<'AcceptPair' | 'RejectPair'>;
+type UnqueuedAction = ActionOf<'Heartbeat' | 'CardRendered'>;
+
+const DECISIONS = Object.freeze({
+  Discuss: 'discuss',
+  Decline: 'decline',
+  CloseReview: 'closeReview',
+} as const satisfies Record<DecisionAction['type'], string>);
+
+const NO_RECEIPT_FAULT: ReceiptFault = Object.freeze({ kind: 'none' });
+
+export interface CashierAdapterDeps {
+  readonly store: StoreCore;
+  readonly requests: RequestsCore;
+  readonly executor: CommandExecutor;
+  readonly queue: SerialQueue;
+  readonly pairing: PairingService;
+  readonly scheduler: Scheduler;
+  /** Null in production. */
+  readonly faults: FaultSwitch | null;
+  readonly ids: IdSource;
+  readonly logger: AppLogger;
+}
+
+function requestResult(step: Step<unknown, RequestRefusal>): CommandResult {
+  switch (step.outcome) {
+    case 'applied':
+      return APPLIED;
+    case 'ignored':
+      return ALREADY_APPLIED;
+    case 'rejected':
+      return rejected(REQUEST_REFUSAL_REASONS[step.reason]);
+  }
+}
+
+function laneResult(step: Step<unknown, LaneRefusal>): CommandResult {
+  switch (step.outcome) {
+    case 'applied':
+      return APPLIED;
+    case 'ignored':
+      return ALREADY_APPLIED;
+    case 'rejected':
+      return rejected(LANE_REFUSAL_REASONS[step.reason]);
+  }
+}
+
+function pairingResult(result: Result<null, PairingServiceRefusal>): CommandResult {
+  return result.ok ? APPLIED : rejected(PAIRING_REFUSAL_REASONS[result.error]);
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error('The cashier action failed.');
+}
+
+/** The register command for a cashier's own write, bound to a generation. */
+function writeCommand(
+  action: WriteAction,
+  scope: BasketScope,
+  commandId: RegisterCommand['commandId'],
+): RegisterCommand {
+  const common = {
+    commandId,
+    basketId: scope.basketId,
+    generation: scope.generation,
+    requestId: null,
+  };
+  switch (action.type) {
+    case 'LoadSample':
+      return { type: 'LoadSample', ...common };
+    case 'Scan':
+      return { type: 'Scan', ...common, sku: action.sku };
+    case 'SetQuantity':
+      return {
+        type: 'SetQuantity',
+        ...common,
+        lineId: action.lineId,
+        expectedLineVersion: action.expectedLineVersion,
+        absoluteQuantity: action.absoluteQuantity,
+      };
+    case 'ApplyRiceOffer':
+      return {
+        type: 'ApplyRiceOffer',
+        ...common,
+        lineId: action.lineId,
+        expectedLineVersion: action.expectedLineVersion,
+      };
+  }
+}
+
+export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
+  const { store, requests, executor, queue, pairing, scheduler, faults, ids, logger } = deps;
+
+  /**
+   * One step of an action, as a task of the generation's queue: it runs after every task already
+   * waiting there, as one step of the core, and does nothing if the lane closed meanwhile.
+   */
+  function queued(
+    lane: LaneEntry,
+    scope: BasketScope,
+    step: () => CommandResult,
+  ): Promise<CommandResult> {
+    return queue.run(scope, () => (lane.open ? store.atomic(step) : SESSION_EXPIRED));
+  }
+
+  /*
+   * Register writes
+   */
+
+  /** The executor's record hook: reconciles the open request of the write's generation. */
+  function recorded(command: RegisterCommand): () => void {
+    return () => {
+      try {
+        const generation = store.generation(command);
+        if (generation !== null) requests.reconcile(generation);
+      } catch (error: unknown) {
+        logger.error({ err: error }, 'Reconciling after a register write failed.');
+      }
+    };
+  }
+
+  function execute(command: RegisterCommand): Promise<LedgerRecord> {
+    return executor.execute(command, recorded(command));
+  }
+
+  function write(lane: LaneEntry, action: WriteAction): Promise<CommandResult> {
+    const latest = store.current(lane);
+    if (action.generation !== latest.scope.generation) return Promise.resolve(STALE_GENERATION);
+    const command = writeCommand(action, latest.scope, ids.commandId());
+    return execute(command).then((record) => (lane.open ? writeResult(record) : SESSION_EXPIRED));
+  }
+
+  /*
+   * Card decisions
+   */
+
+  function applyRequest(lane: LaneEntry, action: ActionOf<'ApplyRequest'>): Promise<CommandResult> {
+    const generation = store.generationOf(lane, action.generation);
+    if (generation === null) return Promise.resolve(STALE_GENERATION);
+    return queued(lane, generation.scope, () => {
+      const entry = findRequest(generation.book, action.requestId);
+      if (entry === null) return rejected('notFound');
+      const line = findLine(generation.basket, entry.request.lineId);
+      if (line === null) return rejected('notFound');
+      const { step, commands } = requests.step(generation, {
+        type: 'approve',
+        requestId: action.requestId,
+        expectedVersion: action.requestVersion,
+        line,
+      });
+      if (step.outcome === 'rejected' && step.reason === 'lineChanged') {
+        // The bound line changed before the approval: a request it already meets is settled.
+        requests.reconcile(generation);
+      }
+      for (const command of commands) {
+        // Not awaited: the write joins this same queue now, behind every task already waiting.
+        execute(command).catch((error: unknown) => {
+          logger.error({ err: error }, 'An approved register write failed.');
+        });
+      }
+      return requestResult(step);
+    });
+  }
+
+  function decide(lane: LaneEntry, action: DecisionAction): Promise<CommandResult> {
+    const generation = store.generationOf(lane, action.generation);
+    if (generation === null) return Promise.resolve(STALE_GENERATION);
+    return queued(lane, generation.scope, () =>
+      requestResult(
+        requests.step(generation, {
+          type: DECISIONS[action.type],
+          requestId: action.requestId,
+          expectedVersion: action.requestVersion,
+        }).step,
+      ),
+    );
+  }
+
+  /*
+   * Receipts and heartbeats: never queued
+   */
+
+  function receipt(lane: LaneEntry, action: ActionOf<'CardRendered'>): CommandResult {
+    if (!lane.open) return SESSION_EXPIRED;
+    const generation = store.generationOf(lane, action.generation);
+    if (generation === null) return STALE_GENERATION;
+    const entry = findRequest(generation.book, action.requestId);
+    if (entry === null) return rejected('notFound');
+    // A receipt proves the rendering of the card at the version shown; a QUEUED card has one.
+    const { request } = entry;
+    if (request.status === 'QUEUED' && request.version !== action.requestVersion) {
+      return rejected('staleVersion');
+    }
+    return requestResult(
+      requests.step(generation, { type: 'receipt', requestId: action.requestId }).step,
+    );
+  }
+
+  function cardRendered(lane: LaneEntry, action: ActionOf<'CardRendered'>): Promise<CommandResult> {
+    const fault = faults?.receiptFault(lane.label) ?? NO_RECEIPT_FAULT;
+    switch (fault.kind) {
+      case 'none':
+        return Promise.resolve(store.atomic(() => receipt(lane, action)));
+      case 'drop':
+        return Promise.resolve(UNKNOWN);
+      case 'delay':
+        return new Promise((resolve) => {
+          let release = (): void => undefined;
+          const handle = scheduler.schedule(fault.delayMs, () => {
+            release();
+            try {
+              resolve(store.atomic(() => receipt(lane, action)));
+            } catch (error: unknown) {
+              logger.error({ err: error }, 'A held render receipt failed.');
+              resolve(UNKNOWN);
+            }
+          });
+          release = store.hold(lane, () => {
+            handle.cancel();
+            resolve(SESSION_EXPIRED);
+          });
+        });
+    }
+  }
+
+  function heartbeat(lane: LaneEntry): CommandResult {
+    if (!lane.open) return SESSION_EXPIRED;
+    store.atomic(() => {
+      store.heartbeat(lane);
+    });
+    return APPLIED;
+  }
+
+  /** Heartbeat and CardRendered: taken now, or just after the step the core is performing. */
+  function unqueued(lane: LaneEntry, action: UnqueuedAction): Promise<CommandResult> {
+    if (store.performing()) {
+      return Promise.resolve().then(() => (lane.open ? unqueued(lane, action) : SESSION_EXPIRED));
+    }
+    return action.type === 'Heartbeat'
+      ? Promise.resolve(heartbeat(lane))
+      : cardRendered(lane, action);
+  }
+
+  /*
+   * Lane steps, Issue code and pairing offers
+   */
+
+  /** A task of the queue of the lane's current generation, as it is now. */
+  function laneTask(lane: LaneEntry, step: () => CommandResult): Promise<CommandResult> {
+    return queued(lane, store.current(lane).scope, step);
+  }
+
+  function laneStep(lane: LaneEntry, action: LaneAction): Step<unknown, LaneRefusal> {
+    const step = reduceLane(store.laneState(lane), action, store.ctx());
+    // A blocked Ready or End is refused with a state that records the request it announced.
+    if (step.outcome !== 'ignored') store.commitLane(lane, step.state, step.effects);
+    return step;
+  }
+
+  function refusedByPairing(result: Result<null, PairingServiceRefusal>, step: string): void {
+    if (!result.ok) logger.warn({ refusal: result.error, step }, 'Pairing refused a lane step.');
+  }
+
+  function ready(lane: LaneEntry, action: ActionOf<'Ready'>): CommandResult {
+    const latest = store.current(lane);
+    const step = laneStep(lane, {
+      type: 'ready',
+      generation: action.generation,
+      openRequest: latest.book.open?.request.requestId ?? null,
+    });
+    if (step.outcome === 'applied') requests.reconcile(latest);
+    return laneResult(step);
+  }
+
+  function end(lane: LaneEntry, action: ActionOf<'End'>): CommandResult {
+    const latest = store.current(lane);
+    const cancels = latest.basket.state === 'SCANNING';
+    const step = laneStep(lane, {
+      type: 'end',
+      generation: action.generation,
+      openRequest: latest.book.open?.request.requestId ?? null,
+    });
+    if (step.outcome === 'applied') {
+      if (cancels) requests.step(latest, { type: 'terminate', reason: 'laneCancelled' });
+      refusedByPairing(pairing.basketClosed(lane.label, latest.scope), 'basketClosed');
+      requests.reconcile(latest);
+    }
+    return laneResult(step);
+  }
+
+  function reset(lane: LaneEntry, action: ActionOf<'Reset'>): CommandResult {
+    const old = store.current(lane);
+    const step = laneStep(lane, { type: 'reset', generation: action.generation });
+    if (step.outcome === 'applied') {
+      requests.step(old, { type: 'terminate', reason: 'laneReset' });
+      refusedByPairing(pairing.laneReset(lane.label, store.current(lane).scope), 'laneReset');
+      requests.reconcile(old);
+    }
+    return laneResult(step);
+  }
+
+  function issueCode(lane: LaneEntry, action: ActionOf<'IssueCode'>): CommandResult {
+    const check = checkCodeIssue(store.current(lane).book);
+    return pairingResult(pairing.issueCode(lane.label, action.generation, check));
+  }
+
+  function offer(lane: LaneEntry, action: OfferAction): Promise<CommandResult> {
+    const answer = (): CommandResult =>
+      pairingResult(
+        action.type === 'AcceptPair'
+          ? pairing.cashierAccept(lane.label, action.generation, action.offerId)
+          : pairing.cashierReject(lane.label, action.generation, action.offerId),
+      );
+    const generation = store.generationOf(lane, action.generation);
+    // A generation the lane does not hold: pairing refuses it, with nothing to wait for.
+    if (generation === null) return Promise.resolve(store.atomic(answer));
+    return queued(lane, generation.scope, answer);
+  }
+
+  function dispatch(lane: LaneEntry, action: CashierAction): Promise<CommandResult> {
+    switch (action.type) {
+      case 'LoadSample':
+      case 'Scan':
+      case 'SetQuantity':
+      case 'ApplyRiceOffer':
+        return write(lane, action);
+      case 'ApplyRequest':
+        return applyRequest(lane, action);
+      case 'Discuss':
+      case 'Decline':
+      case 'CloseReview':
+        return decide(lane, action);
+      case 'Ready':
+        return laneTask(lane, () => ready(lane, action));
+      case 'End':
+        return laneTask(lane, () => end(lane, action));
+      case 'Reset':
+        return laneTask(lane, () => reset(lane, action));
+      case 'IssueCode':
+        return laneTask(lane, () => issueCode(lane, action));
+      case 'AcceptPair':
+      case 'RejectPair':
+        return offer(lane, action);
+      case 'Heartbeat':
+      case 'CardRendered':
+        return unqueued(lane, action);
+      default:
+        return Promise.reject(new Error('The cashier adapter does not know this action.'));
+    }
+  }
+
+  const adapter: CashierAdapter = {
+    act(capability: CashierCapability, action: CashierAction): Promise<CommandResult> {
+      try {
+        const lane = store.laneOf(capability.lane);
+        if (lane === null) return Promise.resolve(SESSION_EXPIRED);
+        return dispatch(lane, action);
+      } catch (error: unknown) {
+        return Promise.reject(asError(error));
+      }
+    },
+  };
+  return Object.freeze(adapter);
+}
