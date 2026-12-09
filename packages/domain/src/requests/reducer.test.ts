@@ -82,6 +82,21 @@ function expectIgnored(driver: Driver, action: RequestAction): void {
   expect(step.state).toBe(before);
 }
 
+/**
+ * Ends the call while the open request is approved, and expects the step to add that request to
+ * the book's `callEnded` record with no effect and no other change.
+ */
+function expectCallEndRecorded(driver: Driver): void {
+  const before = driver.book;
+  const { requestId } = driver.open.request;
+  const step = driver.run({ type: 'terminate', reason: 'callEnded' });
+  expect(step.outcome, 'terminate callEnded').toBe('applied');
+  expect(effectsOf(step)).toEqual([]);
+  expect(driver.book.callEnded).toEqual([...before.callEnded, requestId]);
+  expect(driver.book.open).toBe(before.open);
+  expect(snapshot({ ...driver.book, callEnded: before.callEnded })).toBe(snapshot(before));
+}
+
 describe('drafts', () => {
   it('[F06] a draft is bound to the line as the register shows it and waits 45 seconds for consent', () => {
     const driver = new Driver();
@@ -816,7 +831,9 @@ describe('termination', () => {
         const driver = new Driver();
         expect(driveTo(driver, SUBJECTS.setQuantity, status)).toBe(true);
         const running = driver.runningTimers();
-        expectIgnored(driver, { type: 'terminate', reason });
+        // The end of the call is recorded in the book; a reset or cancellation changes nothing.
+        if (reason === 'callEnded') expectCallEndRecorded(driver);
+        else expectIgnored(driver, { type: 'terminate', reason });
         expect(driver.open.request.status).toBe(status);
         expect(driver.runningTimers()).toEqual(running);
         driver.advance(PRE_APPROVAL_EXPIRY_MS);
@@ -1109,7 +1126,12 @@ describe('settlement', () => {
         timer: { kind: 'request', deadline, requestId, ...SCOPE },
       });
     }
-    for (const reason of TERMINATE_REASONS) expectIgnored(driver, { type: 'terminate', reason });
+    for (const reason of ['laneReset', 'laneCancelled'] as const) {
+      expectIgnored(driver, { type: 'terminate', reason });
+    }
+    // The end of the call is recorded and leaves the request UNCERTAIN; a second one is ignored.
+    expectCallEndRecorded(driver);
+    expectIgnored(driver, { type: 'terminate', reason: 'callEnded' });
     expectIgnored(driver, receiptOf(driver));
     for (const type of ['discuss', 'decline', 'closeReview', 'withdraw'] as const) {
       expectRefused(driver, decisionOn(driver, type), 'notAllowed');

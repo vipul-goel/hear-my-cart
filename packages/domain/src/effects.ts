@@ -175,12 +175,16 @@ export function timerKey(timer: DomainTimer): string {
 export type Announcement =
   /**
    * A request was created or changed status. Not queued for APPROVED_PENDING, which is spoken
-   * only by the 2-second notice below.
+   * only by the 2-second notice below, nor for any change of a request whose call ended while it
+   * was APPROVED_PENDING or UNCERTAIN (the request book's `callEnded`).
    */
   | { readonly kind: 'requestStatus'; readonly request: Request }
   /** Five seconds after QUEUED without a render receipt: the screen acknowledgement is outstanding. */
   | { readonly kind: 'receiptOutstanding'; readonly requestId: RequestId }
-  /** Two seconds after approval without a result: the cashier approved and the register is awaited. */
+  /**
+   * Two seconds after approval without a result: the cashier approved and the register is awaited.
+   * Not queued once the request's call has ended.
+   */
   | { readonly kind: 'approvedWaiting'; readonly requestId: RequestId }
   /** Ready or End was refused because of this open request. Queued once per request. */
   | {

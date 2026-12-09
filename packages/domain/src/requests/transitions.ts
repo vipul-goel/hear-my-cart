@@ -11,16 +11,22 @@
  *   STALE, a verified verdict with origin MANUAL VERIFIED, and the pre-approval expiry or the end
  *   of the call or lane EXPIRED.
  * - From APPROVED_PENDING or UNCERTAIN: a verified verdict of either origin gives VERIFIED, a
- *   failed verdict FAILED, and a stale verdict STALE. From UNCERTAIN a stale verdict means the
- *   approved write was definitively rejected because the line changed to something that does not
- *   meet the request: a definitive failure, recorded as STALE because a line-changed rejection is
- *   never FAILED.
+ *   failed verdict FAILED, and a stale verdict STALE. From either status a stale verdict has one
+ *   of two causes: the ledger says the approved write applied, and a fresh snapshot at or after it
+ *   shows the bound line changed to something that does not meet the request; or the approved
+ *   write was definitively rejected because the line changed to something that does not meet the
+ *   request, which is STALE because a line-changed rejection is never FAILED.
  * - From APPROVED_PENDING only, the uncertain deadline gives UNCERTAIN.
  *
  * A terminal status has no row: nothing moves a request out of it. An event missing from a row has
- * no transition, so the reducer refuses or ignores it and changes nothing. Guards that do not
- * depend on the status alone (the version a decision was made against, the request kind, the
- * bound line, the evidence behind a verdict) are the reducer's.
+ * no transition, so the reducer refuses or ignores it and changes nothing, with one exception: the
+ * end of the call while the request is APPROVED_PENDING or UNCERTAIN changes no status, but the
+ * book records it and announces nothing more about that request. While that request stays open,
+ * pairing issues no code on its generation (`requestSettling`, from `checkCodeIssue`), so no later
+ * call is linked there to hear the lane's `closeBlocked` or the commands module's
+ * `reviewWithdrawn` about it. Guards that do not depend on the status alone (the version a
+ * decision was made against, the request kind, the bound line, the evidence behind a verdict) are
+ * the reducer's.
  */
 import {
   isOpenRequestStatus,

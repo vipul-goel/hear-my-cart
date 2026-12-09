@@ -22,9 +22,10 @@
  *   pre-approval-expiry timers.
  * - Transitions are exactly those of the lifecycle table: receipt QUEUED to DELIVERED; Check with
  *   shopper, approve, decline, withdraw and close review from QUEUED, DELIVERED or DISCUSS;
- *   deadlines; settlement; terminate. Every other pair of state and action is refused or ignored,
- *   never applied. A terminal request is never changed again: a late receipt, deadline or verdict
- *   for it is ignored.
+ *   deadlines; settlement; terminate. Every other pair of state and action changes no status: it
+ *   is refused or ignored, except that the end of the call while the request is APPROVED_PENDING
+ *   or UNCERTAIN is recorded (see Terminate). A terminal request is never changed again: a late
+ *   receipt, deadline or verdict for it is ignored.
  * - The version rises by one on every status change and only then. Cashier decisions and
  *   withdrawal carry the version they were made against; any other version is `staleVersion`.
  *   Serial order decides between a withdrawal and an approval: the first to reach the reducer wins
@@ -37,23 +38,49 @@
  *   (`lineChanged`; the server then reconciles). It mints the command ID, emits exactly one bound
  *   command (`SetQuantity` to the absolute target, zero for a removal, or `ApplyRiceOffer`),
  *   cancels the pre-approval timers and starts the approved-notice and uncertain timers.
- * - Close review: price and discount reviews only, giving REVIEWED_NO_CHANGE.
+ * - Close review: price and discount reviews only, giving REVIEWED_NO_CHANGE. Closing a review
+ *   rests on the version check alone: it reads no line and records no observed line. The check
+ *   that nothing changed on the bill is made when the outcome is spoken (docs/TRD.md section 6.6,
+ *   and EC-APPR-17 in docs/EDGE_CASES.md).
  * - Deadlines (constants, never configuration): receipt notice 5 s after QUEUED, announced only
  *   if still QUEUED; pre-approval expiry 120 s after QUEUED, not reset by DISCUSS, giving EXPIRED
- *   (timeout); approved notice 2 s after approval, announced only if still APPROVED_PENDING;
- *   uncertain 10 s after approval, APPROVED_PENDING to UNCERTAIN. Leaving a state cancels its
- *   timers. A deadline for a state already left is ignored.
+ *   (timeout); approved notice 2 s after approval, announced only if still APPROVED_PENDING and
+ *   the request's call has not ended; uncertain 10 s after approval, APPROVED_PENDING to
+ *   UNCERTAIN. Leaving a state cancels its timers. A deadline for a state already left is ignored.
  * - Settle applies a reconcile verdict. Before approval it accepts `verified` with origin MANUAL
  *   and `stale`. After approval (APPROVED_PENDING, UNCERTAIN) it accepts `verified` with either
  *   origin, `stale` and `failed`. A `verified` verdict needs an observed line at a later version
  *   than expected that meets the request (`meetsRequest`); a `stale` one an observed line at a
  *   later version that does not meet the request (`meetsRequest`). Anything else is `unproven`.
  * - Terminate (call ended, lane reset, lane cancelled): discards the draft; a request without a
- *   cashier approval becomes EXPIRED with that reason; an approved one stays open for
- *   reconciliation and is never expired.
+ *   cashier approval becomes EXPIRED with that reason; an APPROVED_PENDING or UNCERTAIN request
+ *   stays open for reconciliation and is never expired. Its deadlines, status changes, card
+ *   updates and `requestChanged` events go on as before.
+ *   - Call ended: when a linked call hangs up, the server gives this book `terminate`
+ *     (`callEnded`) before it gives pairing `callEnded` (the order in `effects.ts`). The step adds
+ *     the ID of an open APPROVED_PENDING or UNCERTAIN request to `callEnded`, once, and from then
+ *     on this book announces nothing more about that request.
+ *   - Lane reset or cancelled: an APPROVED_PENDING or UNCERTAIN request stays open and the step
+ *     says nothing about it. The lane's `laneEnded` is the one announcement of that end; spoken to
+ *     a call still linked to the generation, its words must also tell the shopper that the request
+ *     is unresolved (F08 in docs/FEATURES.md, and the Sessions row of docs/TRD.md section 14).
+ *   - End from READY gives this book no `terminate`: the lane refuses it while a request is open,
+ *     so none is open then. A draft left in the book ends at its own deadline, and a submit on the
+ *     CLOSED basket is refused (`basketClosed`).
+ * - Nothing about a request in `callEnded` is told to any call. While it is open, no call can be
+ *   linked to this generation, because pairing issues no code there (`requestSettling`, from
+ *   `checkCodeIssue`), so neither the lane's `closeBlocked` nor the commands module's
+ *   `reviewWithdrawn` reaches a later call about it; once it settles, a call linked later is told
+ *   only about requests sent on that call (EC-CALL-08 in docs/EDGE_CASES.md).
  * - Every status change emits a card update and publishes `requestChanged` with the previous
  *   status. Every status change also queues a `requestStatus` announcement to the basket's call,
- *   except the change to APPROVED_PENDING, which is spoken only by the 2-second notice.
+ *   except the change to APPROVED_PENDING, which is spoken only by the 2-second notice, and any
+ *   change of a request in `callEnded`.
+ * - `checkCodeIssue` gives the book's basket ID and generation and, as `settlingRequest`, the open
+ *   request while it is APPROVED_PENDING or UNCERTAIN, whether or not its call has ended; otherwise
+ *   null, as in a new book such as a Reset's new generation. It is taken in the same serial step as
+ *   the Issue code it goes with, after every action already given to this book, and is never
+ *   reused.
  */
 import type {
   BasketState,
@@ -120,6 +147,13 @@ export interface RequestBook extends BasketScope {
   readonly open: RequestEntry | null;
   /** Requests of this generation that reached a terminal state, oldest first. */
   readonly closed: readonly RequestEntry[];
+  /**
+   * Requests of this generation whose call ended while they were APPROVED_PENDING or UNCERTAIN,
+   * oldest first. They are still reconciled, but this book announces nothing more about them; an ID
+   * stays here after its request settles, and a new book starts with none. `checkCodeIssue` does
+   * not read this record: it names any open APPROVED_PENDING or UNCERTAIN request.
+   */
+  readonly callEnded: readonly RequestId[];
 }
 
 /** Why a draft was discarded by the caller. Replacement, expiry and terminate are handled here. */
@@ -214,3 +248,16 @@ export type MeetsRequest = (entry: RequestEntry, observed: RequestObservedLine) 
 
 /** The open request, or the latest closed one with this ID, or null. */
 export type FindRequest = (book: RequestBook, requestId: RequestId) => RequestEntry | null;
+
+/**
+ * What the request book of one basket generation says about issuing a pairing code there.
+ * `settlingRequest` is the open request while it is APPROVED_PENDING or UNCERTAIN, whether or not
+ * its call has ended; otherwise null. Pairing refuses a code on that generation while it is set.
+ * The check is taken in the same serial step as the Issue code it goes with and is never reused.
+ */
+export interface CodeIssueCheck extends BasketScope {
+  readonly settlingRequest: RequestId | null;
+}
+
+/** The book's check for issuing a pairing code on its generation. */
+export type CheckCodeIssue = (book: RequestBook) => CodeIssueCheck;

@@ -64,6 +64,7 @@ import {
   DRAFT_EXPIRY_MS,
   FIRST_REQUEST_VERSION,
   type CardFacts,
+  type CodeIssueCheck,
   type DraftEntry,
   type Proposal,
   type RequestAction,
@@ -110,6 +111,7 @@ export function newBook(scope: BasketScope): RequestBook {
     draft: null,
     open: null,
     closed: frozen<RequestEntry[]>([]),
+    callEnded: frozen<RequestId[]>([]),
   });
 }
 
@@ -119,6 +121,7 @@ function withBook(
     readonly draft?: DraftEntry | null;
     readonly open?: RequestEntry | null;
     readonly closed?: readonly RequestEntry[];
+    readonly callEnded?: readonly RequestId[];
   },
 ): RequestBook {
   return frozen<RequestBook>({
@@ -127,6 +130,31 @@ function withBook(
     draft: changes.draft === undefined ? book.draft : changes.draft,
     open: changes.open === undefined ? book.open : changes.open,
     closed: changes.closed ?? book.closed,
+    callEnded: changes.callEnded ?? book.callEnded,
+  });
+}
+
+/**
+ * True once the request's call ended while it was approved: from then on the book announces
+ * nothing more about it.
+ */
+function callHasEnded(book: RequestBook, requestId: RequestId): boolean {
+  return book.callEnded.includes(requestId);
+}
+
+function isApproved(status: RequestStatus): boolean {
+  return status === 'APPROVED_PENDING' || status === 'UNCERTAIN';
+}
+
+/** The open request while it is APPROVED_PENDING or UNCERTAIN, for pairing to wait on. */
+export function codeIssueCheck(book: RequestBook): CodeIssueCheck {
+  const { open } = book;
+  const settlingRequest =
+    open !== null && isApproved(open.request.status) ? open.request.requestId : null;
+  return frozen<CodeIssueCheck>({
+    basketId: book.basketId,
+    generation: book.generation,
+    settlingRequest,
   });
 }
 
@@ -193,6 +221,15 @@ function announce(scope: BasketScope, announcement: Announcement): AnnounceEffec
     to: { kind: 'basket', basketId: scope.basketId, generation: scope.generation },
     announcement,
   };
+}
+
+/** An announcement about one request for the basket's call; none once that request's call ended. */
+function announceAbout(
+  book: RequestBook,
+  requestId: RequestId,
+  announcement: Announcement,
+): AnnounceEffect[] {
+  return callHasEnded(book, requestId) ? [] : [announce(book, announcement)];
 }
 
 function showCard(
@@ -402,8 +439,8 @@ interface ChangeOptions {
 /**
  * Moves the open request `entry` to `to`: one version up, a card update, `requestChanged` with the
  * previous status, a `requestStatus` announcement (none for APPROVED_PENDING, which only its
- * 2-second notice announces), and the timers of the change. A terminal status moves the request to
- * `closed`.
+ * 2-second notice announces, and none once the request's call ended), and the timers of the
+ * change. A terminal status moves the request to `closed`.
  */
 function changeStatus(
   book: RequestBook,
@@ -444,7 +481,9 @@ function changeStatus(
     showCard(book, 'update', changed),
     publishChange(book, previous.status, request),
   ];
-  if (to !== 'APPROVED_PENDING') effects.push(announce(book, { kind: 'requestStatus', request }));
+  if (to !== 'APPROVED_PENDING') {
+    effects.push(...announceAbout(book, request.requestId, { kind: 'requestStatus', request }));
+  }
   effects.push(...timers.start);
   if (options.command !== undefined) effects.push({ type: 'command', command: options.command });
   return applied(state, effects);
@@ -666,9 +705,10 @@ function deadline(
   const { request } = entry;
   const fired = timer.deadline;
   if (isNoticeDeadline(fired)) {
-    return request.status === NOTICE_STATUS[fired]
-      ? applied(book, [announce(book, noticeAnnouncement(fired, request.requestId))])
-      : ignored(book);
+    if (request.status !== NOTICE_STATUS[fired]) return ignored(book);
+    const { requestId } = request;
+    const notice = announceAbout(book, requestId, noticeAnnouncement(fired, requestId));
+    return notice.length === 0 ? ignored(book) : applied(book, notice);
   }
   const next = nextStatus(request.status, fired);
   if (next === null) return ignored(book);
@@ -682,11 +722,21 @@ function terminate(book: RequestBook, reason: TerminateReason, ctx: DomainContex
     book.draft === null ? [] : [cancelDraftTimer(book, book.draft.draft.draftId)];
   const cleared = book.draft === null ? book : withBook(book, { draft: null });
 
-  // An approved request stays open: it is reconciled, never expired.
   const entry = cleared.open;
   const next = entry === null ? null : nextStatus(entry.request.status, 'terminate');
   if (entry !== null && next !== null) {
     return changeStatus(cleared, entry, next, ctx, { expiredReason: reason }, { first });
   }
-  return first.length === 0 ? ignored(book) : applied(cleared, first);
+  // An approved request stays open: it is reconciled, never expired. Once its call has ended, the
+  // book records it and announces nothing more about it; its timers keep running.
+  if (
+    entry !== null &&
+    reason === 'callEnded' &&
+    isApproved(entry.request.status) &&
+    !callHasEnded(cleared, entry.request.requestId)
+  ) {
+    const callEnded = frozen([...cleared.callEnded, entry.request.requestId]);
+    return applied(withBook(cleared, { callEnded }), first);
+  }
+  return cleared === book ? ignored(book) : applied(cleared, first);
 }

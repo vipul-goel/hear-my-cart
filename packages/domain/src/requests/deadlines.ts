@@ -63,7 +63,10 @@ export const RUNNING_DEADLINES: Readonly<Record<OpenRequestStatus, readonly Requ
 /** The deadlines that only announce, and change no status and no version. */
 export type NoticeDeadline = Extract<RequestDeadline, 'receiptNotice' | 'approvedNotice'>;
 
-/** The status a notice is spoken in. In any other status its firing is ignored. */
+/**
+ * The status a notice is spoken in. In any other status, or once the request's call has ended,
+ * its firing is ignored.
+ */
 export const NOTICE_STATUS: Readonly<Record<NoticeDeadline, OpenRequestStatus>> = Object.freeze({
   receiptNotice: 'QUEUED',
   approvedNotice: 'APPROVED_PENDING',

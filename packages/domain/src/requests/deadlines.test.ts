@@ -393,10 +393,15 @@ describe('the approval deadlines', () => {
     submitted(driver, SUBJECTS.setQuantity);
     driver.apply(approvalOf(driver));
     driver.advance(1_000);
-    expect(driver.run({ type: 'terminate', reason: 'callEnded' }).outcome).toBe('ignored');
+    // The end of the call is recorded in the book; no timer is cancelled.
+    const ended = driver.run({ type: 'terminate', reason: 'callEnded' });
+    expect(ended.outcome).toBe('applied');
+    expect(effectsOf(ended)).toEqual([]);
     driver.advance(UNCERTAIN_AFTER_MS);
     expect(fired(driver)).toEqual(['2000 approvedNotice', '10000 uncertain']);
     expect(driver.open.request.status).toBe('UNCERTAIN');
+    // Both fired after the call ended, so neither the notice nor UNCERTAIN was announced.
+    expect(spoken(driver)).toEqual(['0 QUEUED']);
   });
 });
 

@@ -21,8 +21,10 @@
  *   calls `onRecorded` with it, and `execute` resolves with it. The port is never called again
  *   for that ID.
  * - A port reports a definite rejection only with a `CommandRejection`; any other answer is
- *   recorded `unknown`. So a cashier adapter maps every definite rejection onto one, or the
- *   request ends UNCERTAIN instead of FAILED.
+ *   recorded `unknown`. So a cashier adapter must map every definite rejection onto one.
+ *   Otherwise the request stays UNCERTAIN where a mapped rejection would have ended it FAILED or
+ *   STALE, and a line the cashier changed by hand to meet the request is VERIFIED with origin
+ *   COMMAND instead of MANUAL.
  * - A repeat is matched by command ID alone: a command whose ID is recorded or in flight gets that
  *   result whatever its other fields say, and is never written.
  * - `onRecorded` must be synchronous. Its return value is ignored, so an awaited part of it would

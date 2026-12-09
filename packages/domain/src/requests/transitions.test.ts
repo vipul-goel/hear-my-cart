@@ -91,10 +91,12 @@ const ACTION_EVENTS: Readonly<Partial<Record<ActionName, LifecycleEvent>>> = {
 
 /**
  * An outcome: the status the request moves to; `notice` for an announcement that changes nothing
- * else; `draft` when a draft is created or replaced and `noDraft` when it is discarded; `ignored`;
- * or the refusal.
+ * else; `callEndRecorded` when the book records that the call of the approved request ended and
+ * nothing else changes; `draft` when a draft is created or replaced and `noDraft` when it is
+ * discarded; `ignored`; or the refusal.
  */
-type Expected = RequestStatus | 'notice' | 'draft' | 'noDraft' | 'ignored' | RequestRefusal;
+type Expected =
+  RequestStatus | 'notice' | 'callEndRecorded' | 'draft' | 'noDraft' | 'ignored' | RequestRefusal;
 type Row = Readonly<Record<ActionName, Expected>>;
 
 /** Actions aimed at a request the book does not hold. */
@@ -181,7 +183,7 @@ const AFTER_APPROVAL_ROW: Row = {
   approvedNotice: 'ignored',
   uncertain: 'ignored',
   draftExpiry: 'ignored',
-  callEnded: 'ignored',
+  callEnded: 'callEndRecorded',
   laneReset: 'ignored',
   laneCancelled: 'ignored',
 };
@@ -475,6 +477,18 @@ function observeStep(
     )
   ) {
     problems.push('a step that changes no status has card, event or command effects');
+  }
+  if (after.callEnded !== before.callEnded) {
+    // The end of the call of an approved request: the book records it and nothing else changes.
+    const recorded = [...before.callEnded, target?.request.requestId ?? 'no request'];
+    if (snapshot(after.callEnded) !== snapshot(recorded)) {
+      problems.push('the call-end record did not gain exactly this request');
+    }
+    if (snapshot({ ...after, callEnded: before.callEnded }) !== snapshot(before)) {
+      problems.push('recording the end of the call changed more than the record');
+    }
+    if (step.effects.length > 0) problems.push('recording the end of the call has effects');
+    return { actual: 'callEndRecorded', problems };
   }
   if (after.draft !== before.draft) {
     return { actual: after.draft === null ? 'noDraft' : 'draft', problems };

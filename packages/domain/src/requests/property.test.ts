@@ -22,6 +22,7 @@ import type { RegisterCommand } from '../commands/api.js';
 import {
   REQUEST_DEADLINES,
   timerKey,
+  type Announcement,
   type BasketScope,
   type DraftTimer,
   type RequestDeadline,
@@ -36,6 +37,7 @@ import {
   RECEIPT_NOTICE_MS,
   REQUEST_REFUSALS,
   UNCERTAIN_AFTER_MS,
+  checkCodeIssue,
   findRequest,
   meetsRequest,
   type CardFacts,
@@ -100,6 +102,8 @@ const RULES = [
   'deadlines',
   'schemas',
   'unchanged',
+  'callEnded',
+  'codeIssue',
 ] as const;
 type Rule = (typeof RULES)[number];
 
@@ -113,7 +117,11 @@ interface Results {
   readonly expiredReasons: Set<string>;
   /**
    * How much was checked: steps run, status changes, requests closed, settlements compared, and
-   * stale verdicts on the open request whose line, at a later version, meets the request.
+   * stale verdicts on the open request whose line, at a later version, meets the request; calls
+   * that ended while the open request was approved, those requests closed afterwards, and the
+   * 2-second notice and the 10-second deadline fired by the scheduler on such a request while it
+   * was still APPROVED_PENDING; steps after which the check for issuing a pairing code named a
+   * settling request, those of them whose request's call had not ended, and steps that cleared it.
    */
   readonly counts: {
     steps: number;
@@ -121,6 +129,13 @@ interface Results {
     closed: number;
     settlements: number;
     staleMeeting: number;
+    callEnded: number;
+    closedAfterCallEnded: number;
+    noticeAfterCallEnded: number;
+    uncertainAfterCallEnded: number;
+    settlingChecks: number;
+    settlingCallUp: number;
+    settlingCleared: number;
   };
 }
 
@@ -135,7 +150,20 @@ function emptyResults(): Results {
     fired: new Map(),
     verifiedOrigins: new Set(),
     expiredReasons: new Set(),
-    counts: { steps: 0, moves: 0, closed: 0, settlements: 0, staleMeeting: 0 },
+    counts: {
+      steps: 0,
+      moves: 0,
+      closed: 0,
+      settlements: 0,
+      staleMeeting: 0,
+      callEnded: 0,
+      closedAfterCallEnded: 0,
+      noticeAfterCallEnded: 0,
+      uncertainAfterCallEnded: 0,
+      settlingChecks: 0,
+      settlingCallUp: 0,
+      settlingCleared: 0,
+    },
   };
 }
 
@@ -201,6 +229,31 @@ function binding(entry: RequestEntry): string {
   ]);
 }
 
+/** The statuses a request has after the cashier's approval and before it settles. */
+const APPROVED_STATUSES: ReadonlySet<RequestStatus> = new Set(['APPROVED_PENDING', 'UNCERTAIN']);
+
+/** The request pairing must wait for: the open request while it is APPROVED_PENDING or UNCERTAIN. */
+function settlingModel(book: RequestBook): RequestId | null {
+  const { open } = book;
+  return open !== null && APPROVED_STATUSES.has(open.request.status)
+    ? open.request.requestId
+    : null;
+}
+
+/** The request an announcement is about, or null for one about no request. */
+function announcedRequest(announcement: Announcement): RequestId | null {
+  switch (announcement.kind) {
+    case 'requestStatus':
+      return announcement.request.requestId;
+    case 'receiptOutstanding':
+    case 'approvedWaiting':
+    case 'closeBlocked':
+      return announcement.requestId;
+    default:
+      return null;
+  }
+}
+
 function deeplyFrozen(entry: RequestEntry): boolean {
   const { request } = entry;
   return (
@@ -238,6 +291,8 @@ interface Tracker {
   readonly commanded: Set<string>;
   /** Each closed request as it was when it closed. */
   readonly closedText: Map<string, string>;
+  /** Requests whose call ended while they were approved and open, in that order. */
+  readonly callEnded: RequestId[];
 }
 
 /** The deadlines that run in each status, as the timer rules state them. */
@@ -331,6 +386,61 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
         if (later && meets) results.counts.staleMeeting += 1;
       }
     }
+  }
+
+  // The end of the call while the open request is approved is recorded in the book, once per
+  // request and in order, and the record never changes in any other way.
+  if (action.type === 'terminate' && action.reason === 'callEnded') {
+    const open = before.open;
+    if (
+      open !== null &&
+      APPROVED_STATUSES.has(open.request.status) &&
+      !tracker.callEnded.includes(open.request.requestId)
+    ) {
+      tracker.callEnded.push(open.request.requestId);
+      results.counts.callEnded += 1;
+    }
+  }
+  if (snapshot(step.state.callEnded) !== snapshot(tracker.callEnded)) {
+    fail(
+      'callEnded',
+      `the book records ${snapshot(step.state.callEnded)}, not ${snapshot(tracker.callEnded)}`,
+    );
+  }
+  // The approval deadlines still fire on such a request; the check below finds any announcement.
+  if (record.scheduled && action.type === 'deadline' && action.timer.kind === 'request') {
+    const { timer } = action;
+    const open = before.open;
+    if (
+      open !== null &&
+      open.request.requestId === timer.requestId &&
+      open.request.status === 'APPROVED_PENDING' &&
+      tracker.callEnded.includes(timer.requestId)
+    ) {
+      if (timer.deadline === 'approvedNotice') results.counts.noticeAfterCallEnded += 1;
+      if (timer.deadline === 'uncertain') results.counts.uncertainAfterCallEnded += 1;
+    }
+  }
+
+  // After every step, the check for issuing a pairing code gives the book's own basket and
+  // generation and names exactly the open APPROVED_PENDING or UNCERTAIN request, whether or not
+  // its call has ended.
+  const check = checkCodeIssue(step.state);
+  const settlingRequest = settlingModel(step.state);
+  if (
+    Object.keys(check).sort().join() !== 'basketId,generation,settlingRequest' ||
+    check.basketId !== SCOPE.basketId ||
+    check.generation !== SCOPE.generation ||
+    check.settlingRequest !== settlingRequest
+  ) {
+    fail('codeIssue', `the check gives ${snapshot(check)}, not ${String(settlingRequest)}`);
+  }
+  if (!Object.isFrozen(check)) fail('codeIssue', 'the check can be edited');
+  if (settlingRequest !== null) {
+    results.counts.settlingChecks += 1;
+    if (!tracker.callEnded.includes(settlingRequest)) results.counts.settlingCallUp += 1;
+  } else if (settlingModel(before) !== null) {
+    results.counts.settlingCleared += 1;
   }
 
   if (step.outcome === 'rejected') results.refusals.add(step.reason);
@@ -481,6 +591,21 @@ function checkStep(record: StepRecord, tracker: Tracker, results: Results): void
     ) {
       fail('deadlines', `${announcement.kind} outside ${status}`);
     }
+  }
+
+  // Once a request's call has ended, the book announces nothing more about it, whatever happens.
+  for (const announcement of announcementsOf(effects)) {
+    const requestId = announcedRequest(announcement);
+    if (requestId !== null && tracker.callEnded.includes(requestId)) {
+      fail('callEnded', `${announcement.kind} for ${requestId} after its call ended`);
+    }
+  }
+  if (
+    moved !== null &&
+    isTerminalRequestStatus(moved.to.request.status) &&
+    tracker.callEnded.includes(moved.to.request.requestId)
+  ) {
+    results.counts.closedAfterCallEnded += 1;
   }
 }
 
@@ -840,6 +965,7 @@ function runSequence(seed: number, results: Results): void {
     preempted: new Set(),
     commanded: new Set(),
     closedText: new Map(),
+    callEnded: [],
   };
   const driver = new Driver({ seed, onStep: (record) => checkStep(record, tracker, results) });
   const world: World = {
@@ -937,6 +1063,28 @@ describe('seeded random request sequences', () => {
 
   it('[F06] a refused or ignored action leaves the book exactly as it was', () => {
     expect(results().problems.unchanged).toEqual([]);
+  });
+
+  it('[T14] once the call ends while a request is approved, the book records it and announces nothing more about that request', () => {
+    const run = results();
+    expect(run.problems.callEnded).toEqual([]);
+    // Many calls ended under an approved request, and many of those requests closed afterwards.
+    expect(run.counts.callEnded).toBeGreaterThan(SEQUENCES / 10);
+    expect(run.counts.closedAfterCallEnded).toBeGreaterThan(SEQUENCES / 20);
+    // On many of them the 2-second notice and the 10-second deadline still fired, unannounced.
+    expect(run.counts.noticeAfterCallEnded).toBeGreaterThan(SEQUENCES / 40);
+    expect(run.counts.uncertainAfterCallEnded).toBeGreaterThan(SEQUENCES / 40);
+  });
+
+  it('[T14] [F01] after every step, the check for issuing a pairing code names exactly the open request while it is APPROVED_PENDING or UNCERTAIN, whether or not its call has ended', () => {
+    const run = results();
+    expect(run.problems.codeIssue).toEqual([]);
+    // The check named a settling request after many steps, both while its call was still up and
+    // after the call ended, and was cleared again many times.
+    expect(run.counts.settlingChecks).toBeGreaterThan(SEQUENCES * 8);
+    expect(run.counts.settlingCallUp).toBeGreaterThan(SEQUENCES * 6);
+    expect(run.counts.settlingChecks - run.counts.settlingCallUp).toBeGreaterThan(SEQUENCES);
+    expect(run.counts.settlingCleared).toBeGreaterThan(SEQUENCES / 4);
   });
 
   it('[F06] the sequences reach every status, apply every kind of action and meet the refusals', () => {
