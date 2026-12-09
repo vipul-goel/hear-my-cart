@@ -1,0 +1,3 @@
+// The request service: drafts, requests, cards, receipts and deadlines (`RequestService` in
+// ../ports.ts). It is created with the store and the cashier adapter by `createRegisterCore`.
+export {};

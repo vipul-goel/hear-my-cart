@@ -1,0 +1,46 @@
+import { AI_PROVIDERS } from '@hear-my-cart/contracts';
+import { createSeededRandom } from '@hear-my-cart/domain/kernel';
+import Fastify from 'fastify';
+import { describe, expect, it } from 'vitest';
+
+import { createSystemClock, createSystemScheduler } from '../app.js';
+import { loadConfig } from '../config/index.js';
+import { createLineCapture, createLogger } from '../logging/index.js';
+import type { PluginContext } from '../plugins.js';
+import { devPlugin } from './index.js';
+
+/** A complete production environment, built at run time; the live provider comes from the contract. */
+function productionContext(): PluginContext {
+  const provider = AI_PROVIDERS.find((name) => name !== 'fake');
+  if (provider === undefined) throw new Error('the contract lists no live provider');
+  const loaded = loadConfig({
+    APP_MODE: 'production',
+    PUBLIC_BASE_URL: 'https://example.com',
+    TWILIO_ACCOUNT_SID: 'AC' + 'f'.repeat(32),
+    TWILIO_AUTH_TOKEN: 't'.repeat(40),
+    TWILIO_PHONE_NUMBER: '+15005550006',
+    AI_PROVIDER: provider,
+    AI_MODEL: 'test-model',
+    AI_API_KEY: 'k'.repeat(40),
+    SESSION_SECRET: 's'.repeat(48),
+  });
+  if (!loaded.ok) throw new Error('expected a configuration');
+  return {
+    config: loaded.config,
+    logger: createLogger({ destination: createLineCapture().destination }),
+    clock: createSystemClock(),
+    scheduler: createSystemScheduler(),
+    random: createSeededRandom(3),
+    webRoot: null,
+  };
+}
+
+describe('[T15] development plugin', () => {
+  it('[T15] refuses to run in production, even if something registered it there', async () => {
+    const fastify = Fastify();
+    await expect(devPlugin(fastify, productionContext())).rejects.toThrow(
+      'never registered in production',
+    );
+    await fastify.close();
+  });
+});

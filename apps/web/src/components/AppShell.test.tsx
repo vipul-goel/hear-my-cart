@@ -39,9 +39,8 @@ describe('AppShell', () => {
     expect(html).not.toContain('<script');
   });
 
-  // This test describes the placeholder page and is replaced by the register
-  // screen's own tests when that screen is built.
-  it('[F09] the placeholder shows no button, input or form while the register screen is not built', () => {
+  // Every control belongs to the register screen, which the shell holds in its main landmark.
+  it('[F09] the shell itself has no button, input or form', () => {
     expect(html).not.toContain('<button');
     expect(html).not.toContain('<input');
     expect(html).not.toContain('<form');

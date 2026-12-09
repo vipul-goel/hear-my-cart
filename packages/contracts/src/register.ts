@@ -4,6 +4,7 @@ import {
   BasketIdSchema,
   EpochMsSchema,
   GenerationSchema,
+  LaneLabelSchema,
   LineIdSchema,
   PaiseSchema,
   PairingCodeSchema,
@@ -13,6 +14,7 @@ import {
   RevisionSchema,
   SizeLabelSchema,
   SkuSchema,
+  VariantSchema,
   VersionSchema,
 } from './ids.js';
 import {
@@ -39,6 +41,75 @@ import type { RequestKind, RequestStatus } from './records.js';
  * Server events travel from the server to the browser. They may carry the lane label and prices.
  * Nothing in either direction carries a caller transcript, a phone number or a telephony call
  * identifier. A pairing code appears only in the pairing state shown on the cashier's own screen.
+ *
+ * Rules both sides keep:
+ * - The server answers every command that parses with exactly one `Ack` carrying its `actionId`,
+ *   a `Heartbeat` included, on the socket that sent it. A repeated `actionId` receives the first
+ *   result again and changes nothing. A message that does not parse gets an `Error` with reason
+ *   `invalidMessage`, and no `Ack`.
+ * - On connect the server sends a `Snapshot`, then the lane's `PairingState`, a `PairingOffer`
+ *   while one stands, a `Card` for every open card of the lane, and a `SessionWarning` while one
+ *   stands. When Reset starts a new generation it sends that generation's `Snapshot`, then its
+ *   `PairingState`. A session may have more than one socket open, one per tab: each receives
+ *   every event of the lane.
+ * - While its socket is open the browser sends a `Heartbeat` every `heartbeatMs` of the last
+ *   snapshot, the first as soon as that snapshot arrives. It sends `CardRendered` each time it has
+ *   painted a `Card` or `CardUpdate` whose status is QUEUED.
+ * - The first `Snapshot` after a connect replaces everything the browser holds about the lane,
+ *   cards, pairing and warning included; the events that follow it bring them back as they stand.
+ *   A later `Snapshot`, of the generation Reset started, replaces the basket and catalog, clears
+ *   the pairing state and offer, and removes no card: an approved request of an earlier generation
+ *   is still reconciled after Reset, and its card still receives updates.
+ * - The browser keeps one card per request ID. A `Card` or `CardUpdate` replaces the card it holds
+ *   for that ID unless the one it holds has a higher `requestVersion`; either may name a card the
+ *   browser does not hold, for example after a reload.
+ * - A `Delta` of the basket's own basket ID and generation applies when its `fromRevision` is the
+ *   basket's revision and is ignored when its `revision` is at or below it; a `Delta` of an earlier
+ *   generation is ignored. Any other `Delta` shows that updates were missed, and the browser
+ *   reconnects for a snapshot.
+ * - A `PairingState` or `PairingOffer` applies only to the generation of the basket the browser
+ *   holds. An offer stands until a `PairingState` of its generation gives a status other than
+ *   `confirmed`.
+ * - The server refuses the upgrade from an origin it does not allow. From an allowed origin it
+ *   accepts the upgrade, and closes the socket with `REGISTER_CLOSE_CODES.sessionEnded` when the
+ *   request names no live session, or later when the session expires or its lane closes; an open
+ *   session's socket first receives an `Error` with reason `sessionExpired`. After that close the
+ *   browser does not reconnect: it offers a new lane. After any other close it reconnects with
+ *   backoff, and the snapshot that follows replaces what it holds.
+ */
+
+/*
+ * Endpoints
+ */
+
+/** The register's WebSocket. The browser authenticates with its session cookie, never in the URL. */
+export const REGISTER_EVENTS_PATH = '/register/events';
+
+/**
+ * Opens a lane: a `POST` of `CreateLaneRequest` as `application/json`, from the page's own origin.
+ * The reply is 201 with `CreateLaneResponse` and sets the session cookie; 403 refuses another
+ * origin and 429 a browser over the rate limit. No endpoint lists lanes.
+ */
+export const DEMO_LANES_PATH = '/api/demo/lanes';
+
+/** The body of a lane request: an empty object. The server chooses everything about the lane. */
+export const CreateLaneRequestSchema = z.strictObject({});
+export type CreateLaneRequest = z.infer<typeof CreateLaneRequestSchema>;
+
+/** The reply to a lane request. The session itself travels only in its HttpOnly cookie. */
+export const CreateLaneResponseSchema = z.strictObject({
+  lane: LaneLabelSchema,
+});
+export type CreateLaneResponse = z.infer<typeof CreateLaneResponseSchema>;
+
+/** The close codes the server uses on the register socket for its own reasons. */
+export const REGISTER_CLOSE_CODES = {
+  /** No live session: none was sent, it expired, or its lane ended. Not followed by a reconnect. */
+  sessionEnded: 4001,
+} as const;
+
+/*
+ * Commands
  */
 
 /** Fields every command carries. */
@@ -219,11 +290,69 @@ export const CASHIER_COMMAND_TYPES = [
  * Server events
  */
 
-/** The full basket. Replaces the browser's local state, for example after a reconnect or Reset. */
-export const ServerSnapshotSchema = z.strictObject({
-  type: z.literal('Snapshot'),
-  basket: BasketSchema,
-});
+/**
+ * One catalog item as the register sells it. The register's scan buttons and line names come from
+ * here; the browser holds no catalog of its own. Its text is untrusted and is rendered escaped.
+ */
+export const RegisterCatalogItemSchema = z
+  .strictObject({
+    sku: SkuSchema,
+    variant: VariantSchema,
+    /** The item name as the register shows it, for example "Instant coffee". */
+    name: z.string().min(1).max(80),
+    size: SizeLabelSchema,
+    unitPricePaise: PaiseSchema.positive(),
+    /** The fixed line discount a cashier can apply once to this item's line, or null. */
+    offerDiscountPaise: PaiseSchema.positive().nullable(),
+  })
+  .superRefine((item, ctx) => {
+    if (item.offerDiscountPaise !== null && item.offerDiscountPaise > item.unitPricePaise) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['offerDiscountPaise'],
+        message: 'an offer is never more than the unit price',
+      });
+    }
+  });
+export type RegisterCatalogItem = z.infer<typeof RegisterCatalogItemSchema>;
+
+/** The heartbeat intervals a register can be given, in milliseconds: the configuration's bounds. */
+export const MIN_HEARTBEAT_MS = 100;
+export const MAX_HEARTBEAT_MS = 600_000;
+
+/**
+ * The full basket, with what the register needs to show and keep it. Replaces the browser's
+ * basket and catalog, for example after a reconnect or Reset.
+ */
+export const ServerSnapshotSchema = z
+  .strictObject({
+    type: z.literal('Snapshot'),
+    /** Its `sourceHealth` is the lane's register source as the server judges it now. */
+    basket: BasketSchema,
+    catalog: z.array(RegisterCatalogItemSchema),
+    /** How often the register sends a `Heartbeat`. */
+    heartbeatMs: z.number().int().min(MIN_HEARTBEAT_MS).max(MAX_HEARTBEAT_MS),
+    /**
+     * The server's clock when it sent the snapshot. Every other time in this protocol is on the
+     * server's clock, so the browser counts down to one from its offset to this value, never from
+     * its own clock alone.
+     */
+    serverTime: EpochMsSchema,
+  })
+  .superRefine((snapshot, ctx) => {
+    const seen = new Set<string>();
+    snapshot.catalog.forEach((item, index) => {
+      const key = `${item.sku}\u0000${item.variant}`;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['catalog', index],
+          message: 'the catalog lists each item once',
+        });
+      }
+      seen.add(key);
+    });
+  });
 
 /**
  * Changes on top of `fromRevision`: every line that changed, in full, with the new total and state.
@@ -464,10 +593,14 @@ export const ServerAckSchema = z.strictObject({
   result: CommandResultSchema,
 });
 
-/** The idle session will expire; the register offers a control to stay signed in. */
+/**
+ * The idle session will expire at `expiresAt`; the register offers a control to stay signed in.
+ * `expiresAt` null withdraws a warning: the session was extended, a cashier action restarted the
+ * idle timer, or a call was linked to the lane, which stops the timer.
+ */
 export const ServerSessionWarningSchema = z.strictObject({
   type: z.literal('SessionWarning'),
-  expiresAt: EpochMsSchema,
+  expiresAt: EpochMsSchema.nullable(),
 });
 
 /** Why the server reports an error that is not tied to one accepted action. */

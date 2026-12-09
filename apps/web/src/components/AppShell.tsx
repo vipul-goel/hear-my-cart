@@ -1,4 +1,11 @@
-export function AppShell() {
+import type { ReactNode } from 'react';
+
+export interface AppShellProps {
+  /** The content of the main landmark. */
+  readonly children?: ReactNode;
+}
+
+export function AppShell({ children }: AppShellProps) {
   return (
     <>
       <a className="skip-link" href="#main">
@@ -9,8 +16,7 @@ export function AppShell() {
         <p className="synthetic-label">Simulated register, synthetic data</p>
       </header>
       <main id="main" tabIndex={-1}>
-        <h2>Register screen not available yet</h2>
-        <p>The register screen is not available in this build yet.</p>
+        {children}
       </main>
       <footer className="site-footer">
         <p>All data here is synthetic, and no payment is taken.</p>

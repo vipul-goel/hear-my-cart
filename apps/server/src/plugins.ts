@@ -2,8 +2,10 @@ import type { Clock, RandomSource, Scheduler } from '@hear-my-cart/domain/kernel
 import type { FastifyPluginAsync } from 'fastify';
 
 import type { AppConfig } from './config/index.js';
+import { devPlugin } from './dev/index.js';
 import { httpPlugin } from './http/index.js';
 import type { AppLogger } from './logging/index.js';
+import { registerPlugin } from './register/index.js';
 import { voicePlugin } from './voice/plugin.js';
 
 /**
@@ -31,10 +33,6 @@ export interface PluginEntry {
   /** False for a plugin that is never registered in production. */
   readonly inProduction: boolean;
 }
-
-// Stubs, one line each. Later work replaces a line with an import of the real plugin.
-const registerPlugin: AppPlugin = () => Promise.resolve();
-const devPlugin: AppPlugin = () => Promise.resolve();
 
 /** Every plugin, one line each, in registration order. */
 export const PLUGINS: readonly PluginEntry[] = Object.freeze([

@@ -1,0 +1,68 @@
+import { Announcer } from './a11y/index.js';
+import { AppShell } from './components/AppShell.js';
+import { BasketPanel } from './components/basket/index.js';
+import { CatalogPanel } from './components/catalog/index.js';
+import { ControlsPanel } from './components/controls/index.js';
+import { DiscountPanel } from './components/discounts/index.js';
+import { LanePanel } from './components/lane/index.js';
+import { PairingPanel } from './components/pairing/index.js';
+import { RequestPanel } from './components/requests/index.js';
+import { TotalPanel } from './components/total/index.js';
+import { useRegister, type Panel, type PanelProps } from './state/index.js';
+
+export interface RegisterSection {
+  /** Names the section's element IDs: `panel-<id>` and `panel-<id>-title`. */
+  readonly id: string;
+  /** The section's heading. */
+  readonly title: string;
+  readonly Panel: Panel;
+}
+
+/**
+ * The register's sections, in reading and keyboard order: lane, pairing state, catalog and scan
+ * buttons, itemised basket, discount control, running total, the persistent request panel, then
+ * Ready, End and Reset.
+ */
+export const REGISTER_SECTIONS: readonly RegisterSection[] = Object.freeze([
+  { id: 'lane', title: 'Lane', Panel: LanePanel },
+  { id: 'pairing', title: 'Pairing', Panel: PairingPanel },
+  { id: 'catalog', title: 'Catalog', Panel: CatalogPanel },
+  { id: 'basket', title: 'Basket', Panel: BasketPanel },
+  { id: 'discounts', title: 'Discounts', Panel: DiscountPanel },
+  { id: 'total', title: 'Total', Panel: TotalPanel },
+  { id: 'requests', title: 'Requests', Panel: RequestPanel },
+  { id: 'checkout', title: 'Checkout', Panel: ControlsPanel },
+]);
+
+/**
+ * The register screen: each panel in its own section under a level-two heading, in the order of
+ * `REGISTER_SECTIONS`, then the live region. Every panel receives the same view and actions.
+ */
+export function RegisterScreen({ view, actions }: PanelProps) {
+  return (
+    <>
+      {REGISTER_SECTIONS.map(({ id, title, Panel }) => (
+        <section
+          key={id}
+          id={`panel-${id}`}
+          className="register-section"
+          aria-labelledby={`panel-${id}-title`}
+        >
+          <h2 id={`panel-${id}-title`}>{title}</h2>
+          <Panel view={view} actions={actions} />
+        </section>
+      ))}
+      <Announcer view={view} actions={actions} />
+    </>
+  );
+}
+
+/** The web app: the shell around the register screen. */
+export function App() {
+  const { view, actions } = useRegister();
+  return (
+    <AppShell>
+      <RegisterScreen view={view} actions={actions} />
+    </AppShell>
+  );
+}

@@ -1,11 +1,20 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
+import { parseEnv } from './env.js';
 import {
   CARD_ACTIONS,
   CASHIER_COMMAND_TYPES,
   CashierCommandSchema,
   CommandRejectReasonSchema,
   CommandResultSchema,
+  CreateLaneRequestSchema,
+  CreateLaneResponseSchema,
+  DEMO_LANES_PATH,
+  MAX_HEARTBEAT_MS,
+  MIN_HEARTBEAT_MS,
+  REGISTER_CLOSE_CODES,
+  REGISTER_EVENTS_PATH,
+  RegisterCatalogItemSchema,
   RequestCardSchema,
   SERVER_EVENT_TYPES,
   ServerAckSchema,
@@ -350,6 +359,16 @@ const line = {
   extendedNetPaise: 24000,
 };
 
+const catalogItem = (overrides: Record<string, unknown> = {}) => ({
+  sku: 'COF-I',
+  variant: 'std',
+  name: 'Instant coffee',
+  size: '200 g',
+  unitPricePaise: 24000,
+  offerDiscountPaise: null,
+  ...overrides,
+});
+
 const SERVER_EVENTS: Record<string, Record<string, unknown>> = {
   Snapshot: {
     type: 'Snapshot',
@@ -364,6 +383,18 @@ const SERVER_EVENTS: Record<string, Record<string, unknown>> = {
       totalPaise: 24000,
       sourceHealth: 'live',
     },
+    catalog: [
+      catalogItem(),
+      catalogItem({
+        sku: 'RIC',
+        name: 'Rice',
+        size: '5 kg',
+        unitPricePaise: 40000,
+        offerDiscountPaise: 4000,
+      }),
+    ],
+    heartbeatMs: 5000,
+    serverTime: 1_700_000_000_000,
   },
   Delta: {
     type: 'Delta',
@@ -436,7 +467,7 @@ describe('server events', () => {
 
   it('[T15] every server event, card, Ack result, basket and line declares exactly its listed keys', () => {
     const EVENT_KEYS: Record<string, string[]> = {
-      Snapshot: ['type', 'basket'],
+      Snapshot: ['type', 'basket', 'catalog', 'heartbeatMs', 'serverTime'],
       Delta: [
         'type',
         'basketId',
@@ -530,6 +561,16 @@ describe('server events', () => {
     expect(ServerSnapshotSchema.shape.basket.shape.lines.element).toBe(
       ServerDeltaSchema.shape.lines.element,
     );
+    const CATALOG_ITEM_KEYS = [
+      'sku',
+      'variant',
+      'name',
+      'size',
+      'unitPricePaise',
+      'offerDiscountPaise',
+    ];
+    expect(ServerSnapshotSchema.shape.catalog.element).toBe(RegisterCatalogItemSchema);
+    expect(Object.keys(RegisterCatalogItemSchema.shape).sort()).toEqual(sorted(CATALOG_ITEM_KEYS));
   });
 
   it('[T15] no server event carries a transcript, a phone number or a call identifier', () => {
@@ -624,6 +665,93 @@ describe('server events', () => {
   it('[F07] a delta moves to a later revision and lists each line once', () => {
     expect(parsesEvent({ ...SERVER_EVENTS.Delta, revision: 4 })).toBe(false);
     expect(parsesEvent({ ...SERVER_EVENTS.Delta, lines: [line, line] })).toBe(false);
+  });
+
+  it('[F09] a snapshot carries the catalog the register sells from, each item once', () => {
+    const snapshot = SERVER_EVENTS.Snapshot;
+    const withCatalog = (catalog: unknown) => parsesEvent({ ...snapshot, catalog });
+    expect(withCatalog([])).toBe(true);
+    expect(withCatalog([catalogItem(), catalogItem()])).toBe(false);
+    expect(withCatalog([catalogItem(), catalogItem({ variant: 'large' })])).toBe(true);
+    expect(withCatalog([catalogItem({ offerDiscountPaise: 24001 })])).toBe(false);
+    expect(withCatalog([catalogItem({ offerDiscountPaise: 0 })])).toBe(false);
+    expect(withCatalog([catalogItem({ unitPricePaise: 0 })])).toBe(false);
+    expect(withCatalog([catalogItem({ name: '' })])).toBe(false);
+    expect(withCatalog([catalogItem({ name: 'x'.repeat(81) })])).toBe(false);
+    expect(withCatalog([{ ...catalogItem(), spokenName: 'instant coffee' }])).toBe(false);
+    const missing: Record<string, unknown> = { ...snapshot };
+    delete missing.catalog;
+    expect(parsesEvent(missing)).toBe(false);
+  });
+
+  it('[T13] a snapshot gives the heartbeat interval, within the bounds the configuration accepts', () => {
+    const withInterval = (heartbeatMs: unknown) =>
+      parsesEvent({ ...SERVER_EVENTS.Snapshot, heartbeatMs });
+    expect(withInterval(MIN_HEARTBEAT_MS)).toBe(true);
+    expect(withInterval(MAX_HEARTBEAT_MS)).toBe(true);
+    expect(withInterval(MIN_HEARTBEAT_MS - 1)).toBe(false);
+    expect(withInterval(MAX_HEARTBEAT_MS + 1)).toBe(false);
+    expect(withInterval(5000.5)).toBe(false);
+    expect(withInterval('5000')).toBe(false);
+
+    // Every interval the server can be configured with is one a snapshot can carry, and no other.
+    const configured = (heartbeat: number) =>
+      parseEnv({ HEARTBEAT_MS: String(heartbeat), STALE_AFTER_MS: '3600000' }).ok;
+    expect(configured(MIN_HEARTBEAT_MS)).toBe(true);
+    expect(configured(MAX_HEARTBEAT_MS)).toBe(true);
+    expect(configured(MIN_HEARTBEAT_MS - 1)).toBe(false);
+    expect(configured(MAX_HEARTBEAT_MS + 1)).toBe(false);
+  });
+
+  it('[F01] a snapshot carries the server time, so countdowns follow the server clock', () => {
+    const missing: Record<string, unknown> = { ...SERVER_EVENTS.Snapshot };
+    delete missing.serverTime;
+    expect(parsesEvent(missing)).toBe(false);
+    expect(parsesEvent({ ...SERVER_EVENTS.Snapshot, serverTime: -1 })).toBe(false);
+    expect(parsesEvent({ ...SERVER_EVENTS.Snapshot, serverTime: 1.5 })).toBe(false);
+  });
+
+  it('[F08] a session warning is withdrawn with a null expiry', () => {
+    expect(parsesEvent({ type: 'SessionWarning', expiresAt: null })).toBe(true);
+    expect(parsesEvent({ type: 'SessionWarning', expiresAt: 1_700_000_120_000 })).toBe(true);
+    expect(parsesEvent({ type: 'SessionWarning' })).toBe(false);
+    expect(parsesEvent({ type: 'SessionWarning', expiresAt: -1 })).toBe(false);
+  });
+});
+
+describe('register endpoints', () => {
+  it('[T15] the lane and socket paths carry no identifier, token or query', () => {
+    expect(DEMO_LANES_PATH).toBe('/api/demo/lanes');
+    expect(REGISTER_EVENTS_PATH).toBe('/register/events');
+    for (const path of [DEMO_LANES_PATH, REGISTER_EVENTS_PATH]) {
+      expect(path).toMatch(/^\/[a-z/]+$/);
+    }
+  });
+
+  it('[T15] a lane request names nothing: a role, lane, price or any other field is rejected', () => {
+    expect(CreateLaneRequestSchema.safeParse({}).success).toBe(true);
+    for (const field of ['role', 'lane', 'laneId', 'price', 'sample', 'session']) {
+      expect(CreateLaneRequestSchema.safeParse({ [field]: 'x' }).success, field).toBe(false);
+    }
+    expect(CreateLaneRequestSchema.safeParse(null).success).toBe(false);
+    expect(CreateLaneRequestSchema.safeParse([]).success).toBe(false);
+  });
+
+  it('[T15] a lane reply gives the lane label and nothing else', () => {
+    expect(Object.keys(CreateLaneResponseSchema.shape)).toEqual(['lane']);
+    expect(CreateLaneResponseSchema.safeParse({ lane: 'Lane 7Q' }).success).toBe(true);
+    expect(CreateLaneResponseSchema.safeParse({ lane: 'Lane 7Q', session: 'abc' }).success).toBe(
+      false,
+    );
+    expect(CreateLaneResponseSchema.safeParse({ lane: '<b>7Q</b>' }).success).toBe(false);
+    expect(CreateLaneResponseSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('[T15] the server closes a socket without a live session with a code of its own', () => {
+    expect(Object.keys(REGISTER_CLOSE_CODES)).toEqual(['sessionEnded']);
+    // Codes 4000 to 4999 are left to applications by the WebSocket protocol.
+    expect(REGISTER_CLOSE_CODES.sessionEnded).toBeGreaterThanOrEqual(4000);
+    expect(REGISTER_CLOSE_CODES.sessionEnded).toBeLessThanOrEqual(4999);
   });
 });
 
