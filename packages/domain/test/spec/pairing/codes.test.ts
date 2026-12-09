@@ -106,7 +106,12 @@ describe('[T01] pairing codes', () => {
     const code = h.issue(LANE_A);
 
     const before = h.book;
-    const step = h.dispatch({ type: 'issueCode', lane: LANE_A, generation: 1 });
+    const step = h.dispatch({
+      type: 'issueCode',
+      lane: LANE_A,
+      generation: 1,
+      requests: h.clearCheck(LANE_A),
+    });
 
     expect(reasonOf(step)).toBe('codeOpen');
     expectNoChange(step, before, 'A second code');
@@ -120,7 +125,12 @@ describe('[T01] pairing codes', () => {
     expect(h.lane(LANE_A)).toMatchObject({ status: 'linked', code: null, call: CALL_ONE });
 
     const before = h.book;
-    const step = h.dispatch({ type: 'issueCode', lane: LANE_A, generation: 1 });
+    const step = h.dispatch({
+      type: 'issueCode',
+      lane: LANE_A,
+      generation: 1,
+      requests: h.clearCheck(LANE_A),
+    });
 
     expect(reasonOf(step)).toBe('callLinked');
     expectNoChange(step, before, 'A code on a linked lane');

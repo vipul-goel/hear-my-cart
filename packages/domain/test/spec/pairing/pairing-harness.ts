@@ -2,7 +2,8 @@
  * Helpers for the pairing specification. The harness drives the pairing reducer through its
  * public actions, runs the timers it asks for on the fake scheduler, feeds each firing back as a
  * deadline action at the scheduler's time, and checks events and register screens against the
- * contracts.
+ * contracts. Issue code carries the request book's check, as the server passes it: by default a
+ * clear check for the lane's current basket ID and generation, which a test can replace.
  */
 import {
   BasketIdSchema,
@@ -43,6 +44,7 @@ import type {
   PairingRefusal,
 } from '../../../src/pairing/api.js';
 import { callPairingOf, createPairingBook, reducePairing } from '../../../src/pairing/index.js';
+import type { CodeIssueCheck } from '../../../src/requests/api.js';
 import { createFakeScheduler, type FakeScheduler } from '../../../src/testing/index.js';
 
 /** When every harness starts: a fixed epoch time. */
@@ -333,12 +335,32 @@ export class PairingHarness {
     expect(this.lane(lane)).toMatchObject({ status: 'idle', basketId, generation, code: null });
   }
 
-  /** Issues a code on the lane's current generation and returns it. */
-  issue(lane: LaneLabel): string {
-    expectApplied(
-      this.dispatch({ type: 'issueCode', lane, generation: this.lane(lane).generation }),
-      `Issuing a code on ${lane}`,
-    );
+  /**
+   * The request book's check for the lane's current basket ID and generation with nothing that
+   * must settle first: what the server passes with Issue code when that book has no open request
+   * that is APPROVED_PENDING or UNCERTAIN.
+   */
+  clearCheck(lane: LaneLabel): CodeIssueCheck {
+    const { basketId, generation } = this.lane(lane);
+    return { basketId, generation, settlingRequest: null };
+  }
+
+  /** The cashier's Issue code on the lane's current generation, carrying `requests`. */
+  tryIssue(lane: LaneLabel, requests: CodeIssueCheck = this.clearCheck(lane)): PairingStep {
+    return this.dispatch({
+      type: 'issueCode',
+      lane,
+      generation: this.lane(lane).generation,
+      requests,
+    });
+  }
+
+  /**
+   * Issues a code on the lane's current generation and returns it. The request book's check is a
+   * clear one for the lane's current basket ID and generation unless `requests` names another.
+   */
+  issue(lane: LaneLabel, requests?: CodeIssueCheck): string {
+    expectApplied(this.tryIssue(lane, requests), `Issuing a code on ${lane}`);
     const pairing = this.lane(lane);
     expect(pairing.status).toBe('issued');
     const code = PairingCodeSchema.parse(pairing.code);

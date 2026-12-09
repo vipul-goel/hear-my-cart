@@ -42,7 +42,7 @@ describe('[T01] pairing code privacy', () => {
     expectApplied(h.enter(CALL_THREE, rejected), 'The second entry on lane B');
     expectApplied(h.confirm(CALL_THREE), 'The second confirmation on lane B');
     expectApplied(h.cashierReject(LANE_B), 'The cashier rejection on lane B');
-    h.dispatch({ type: 'issueCode', lane: LANE_A, generation: 1 });
+    h.dispatch({ type: 'issueCode', lane: LANE_A, generation: 1, requests: h.clearCheck(LANE_A) });
     expectApplied(h.hangUp(CALL_ONE), 'The end of the call on lane A');
     const last = h.issue(LANE_A);
     expectApplied(h.reset(LANE_A, 2), 'Reset of lane A');
