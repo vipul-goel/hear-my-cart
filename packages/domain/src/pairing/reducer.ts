@@ -6,14 +6,18 @@
  *   reserved), `offerExpiresAt` while the acceptance timer runs (confirmed), `call` while a call
  *   holds the lane (reserved, confirmed or linked) and `voidReason` only while void. So a consumed or
  *   void code matches no entry, and the offer ID and timers of an earlier code name nothing.
+ *   `basketClosed` is set only on an idle record, and only `laneReset` and `laneClosed` replace
+ *   such a record.
  * - The book holds only the current generation of each lane. A reset replaces the record, so every
  *   code, offer ID and timer of the old generation names nothing in the new one.
- * - Every new lane record publishes `pairingChanged` on that record's basket generation, followed by
- *   its `state` screen. Within a step, effects come in this order for each change: timers, link,
- *   event, screens, announcements.
+ * - Every new lane record whose status changes publishes `pairingChanged` on that record's basket
+ *   generation, followed by its `state` screen. Within a step, effects come in this order for each
+ *   change: timers, link, event, screens, announcements. End on an idle lane only marks the record
+ *   closed; its status stays idle, so nothing is published.
  * - `laneOpened` and `laneReset` name a generation the lane module has already started, so their
  *   `pairingChanged` for it comes after its `basketStarted`. A reset or close first publishes the
- *   old generation's void on the old generation's log, which must still accept it.
+ *   old generation's void on the old generation's log, which must still accept it. `basketClosed`
+ *   publishes on a generation the lane module has just closed, after its close event.
  * - The `state` screen shows the code and its `codeExpiresAt` only while the status is `issued`, as
  *   the register's pairing state requires; the lane record keeps `codeExpiresAt` while reserved too.
  *   The code is in no other effect, in no refusal and in no call record.
@@ -23,8 +27,18 @@
  *   that reserves nothing changes nothing but the caller's attempts, so every failure looks alike.
  * - A refused step returns the book unchanged and no effects, except a failed code entry, which
  *   records the attempt, and an action that voided a code as above, which carries that void.
- * - A void after the shopper confirmed tells the call `pairingNotCompleted`, unless the void comes
- *   from that call hanging up: a call that hung up is forgotten and told nothing.
+ * - Issue code reads the request book's check field by field and takes nothing on trust: a check
+ *   that is missing, malformed or for another basket generation is `staleGeneration`. Only with no
+ *   call linked does it look at `settlingRequest`: any value but null, absent included, is
+ *   `requestSettling`, so the refusal does not depend on whether the request book heard a hang-up.
+ *   Every refusal comes before a code past its limit is voided, so a refused Issue code changes
+ *   nothing.
+ * - A void, or End's withdrawal of a code, after the shopper confirmed tells the call
+ *   `pairingNotCompleted`, unless the void comes from that call hanging up: a call that hung up is
+ *   forgotten and told nothing.
+ * - Pairing announces the end of a link only when the lane's session ends (`laneClosed`). The
+ *   lane's own End and Reset steps tell the linked call, so `basketClosed` and `laneReset` remove
+ *   the link and say nothing.
  */
 import type {
   BasketId,
@@ -60,7 +74,6 @@ import { drawFreeCode, hasCodeForm } from './codes.js';
 
 type PairingStep = Step<PairingBook, PairingRefusal>;
 type ActionOf<T extends PairingAction['type']> = Extract<PairingAction, { readonly type: T }>;
-type LaneEndedReason = Extract<Announcement, { readonly kind: 'laneEnded' }>['reason'];
 
 /** What names one lane's pairing: the lane and its basket generation. */
 interface LaneScope {
@@ -88,11 +101,16 @@ function scopeOf(scope: LaneScope): LaneScope {
 }
 
 function idleLane(scope: LaneScope): LanePairing {
-  return { ...scopeOf(scope), ...NOTHING_LIVE, status: 'idle' };
+  return { ...scopeOf(scope), ...NOTHING_LIVE, status: 'idle', basketClosed: false };
+}
+
+/** The record of a generation End closed: idle, nothing live, and no code until Reset. */
+function closedLane(scope: LaneScope): LanePairing {
+  return { ...scopeOf(scope), ...NOTHING_LIVE, status: 'idle', basketClosed: true };
 }
 
 function voidLane(scope: LaneScope, voidReason: PairingVoidReason): LanePairing {
-  return { ...scopeOf(scope), ...NOTHING_LIVE, status: 'void', voidReason };
+  return { ...scopeOf(scope), ...NOTHING_LIVE, status: 'void', voidReason, basketClosed: false };
 }
 
 function unpairedCall(callHandle: CallHandle, failedAttempts: number): CallPairing {
@@ -265,6 +283,18 @@ class Draft {
     this.#effects.push(publishOf(lane), stateScreenOf(lane));
   }
 
+  /**
+   * Stores a new record for a lane without publishing it: for a record whose status and void
+   * reason are those of the record it replaces, so nothing the event or the screen shows changes.
+   */
+  setLaneUnpublished(lane: LanePairing): void {
+    const replaced = this.#lanes.get(lane.lane);
+    if (replaced?.status !== lane.status || replaced.voidReason !== lane.voidReason) {
+      throw new Error('A lane record whose status or void reason changes must be published.');
+    }
+    this.#lanes.set(lane.lane, lane);
+  }
+
   forgetLane(lane: LaneLabel): void {
     this.#lanes.delete(lane);
   }
@@ -320,17 +350,19 @@ interface VoidOptions {
   readonly callerGone?: boolean;
 }
 
-/** Voids a lane's open code: stops its timer and frees the call holding it, if any. */
-function voidCode(
+/**
+ * Ends a lane's open code by storing `next` for the lane: stops the code's timer and frees the
+ * call holding it, if any. A call that had confirmed is told the pairing did not complete.
+ */
+function releaseCode(
   draft: Draft,
   lane: LanePairing,
-  reason: PairingVoidReason,
+  next: LanePairing,
   options: VoidOptions = {},
 ): LanePairing {
   const timer = runningTimer(lane);
   if (timer !== null && options.timerFired !== true) draft.push({ type: 'cancelTimer', timer });
-  const voided = voidLane(lane, reason);
-  draft.setLane(voided);
+  draft.setLane(next);
   const holder = lane.call;
   if (holder !== null) {
     if (options.callerGone === true) {
@@ -340,7 +372,17 @@ function voidCode(
       if (lane.status === 'confirmed') draft.announce(holder, { kind: 'pairingNotCompleted' });
     }
   }
-  return voided;
+  return next;
+}
+
+/** Voids a lane's open code: stops its timer and frees the call holding it, if any. */
+function voidCode(
+  draft: Draft,
+  lane: LanePairing,
+  reason: PairingVoidReason,
+  options: VoidOptions = {},
+): LanePairing {
+  return releaseCode(draft, lane, voidLane(lane, reason), options);
 }
 
 /** Voids a lane's open code whose limit has passed, as its deadline would. Returns the lane now. */
@@ -349,8 +391,12 @@ function settlePassedLimit(draft: Draft, lane: LanePairing, now: EpochMs): LaneP
   return reason === null ? lane : voidCode(draft, lane, reason);
 }
 
-/** Voids everything bound to a lane's generation: an open code, or a linked call's link. */
-function endGeneration(draft: Draft, lane: LanePairing, ended: LaneEndedReason): void {
+/**
+ * Voids everything bound to a lane's generation: an open code, or a linked call's link. A linked
+ * call is told `laneEnded` only when `told` names a reason: the end of the lane's session, which
+ * no lane step announces. On Reset the lane's own step tells the call, so `told` is null.
+ */
+function endGeneration(draft: Draft, lane: LanePairing, told: 'sessionEnded' | null): void {
   if (isOpen(lane)) {
     voidCode(draft, lane, 'laneReset');
     return;
@@ -360,7 +406,7 @@ function endGeneration(draft: Draft, lane: LanePairing, ended: LaneEndedReason):
   draft.push({ type: 'link', callHandle: holder, link: null });
   draft.setLane(voidLane(lane, 'laneReset'));
   draft.unpair(holder);
-  draft.announce(holder, { kind: 'laneEnded', reason: ended });
+  if (told !== null) draft.announce(holder, { kind: 'laneEnded', reason: told });
 }
 
 /*
@@ -390,8 +436,40 @@ function resetLane(
   }
   if (action.generation <= current.generation) return refused(book, 'staleGeneration');
   const draft = new Draft(book);
-  endGeneration(draft, settlePassedLimit(draft, current, ctx.now), 'laneReset');
+  // The lane's Reset step tells the old generation's call: pairing ends the link in silence.
+  endGeneration(draft, settlePassedLimit(draft, current, ctx.now), null);
   draft.setLane(idleLane(action));
+  return draft.applied();
+}
+
+function basketClosed(
+  book: PairingBook,
+  action: ActionOf<'basketClosed'>,
+  ctx: DomainContext,
+): PairingStep {
+  const current = book.lanes.get(action.lane);
+  if (current === undefined) return refused(book, 'unknownLane');
+  if (current.basketId !== action.basketId || current.generation !== action.generation) {
+    return refused(book, 'staleGeneration');
+  }
+  if (current.basketClosed) return ignored(book);
+  const draft = new Draft(book);
+  const lane = settlePassedLimit(draft, current, ctx.now);
+  const closed = closedLane(lane);
+  const holder = lane.call;
+  if (isOpen(lane)) {
+    // Withdrawn rather than voided: nothing can use the code, and no new one is issued until Reset.
+    releaseCode(draft, lane, closed);
+  } else if (lane.status === 'linked' && holder !== null) {
+    // The lane's End step has already told the call how the basket ended: nothing more is said.
+    draft.push({ type: 'link', callHandle: holder, link: null });
+    draft.setLane(closed);
+    draft.unpair(holder);
+  } else if (lane.status === 'idle') {
+    draft.setLaneUnpublished(closed);
+  } else {
+    draft.setLane(closed);
+  }
   return draft.applied();
 }
 
@@ -408,6 +486,21 @@ function closeLane(
   return draft.applied();
 }
 
+/**
+ * The request book's check as Issue code carried it, when it names the lane's current basket ID
+ * and generation; null when it is missing, malformed or names another basket generation. Read
+ * field by field, so that a check the server built wrongly is refused rather than trusted.
+ */
+function requestCheckFor(
+  lane: LanePairing,
+  check: unknown,
+): { readonly settlingRequest: unknown } | null {
+  if (typeof check !== 'object' || check === null) return null;
+  if (!('basketId' in check) || !('generation' in check)) return null;
+  if (check.basketId !== lane.basketId || check.generation !== lane.generation) return null;
+  return { settlingRequest: 'settlingRequest' in check ? check.settlingRequest : undefined };
+}
+
 function issueCode(
   book: PairingBook,
   action: ActionOf<'issueCode'>,
@@ -416,7 +509,11 @@ function issueCode(
   const current = book.lanes.get(action.lane);
   if (current === undefined) return refused(book, 'unknownLane');
   if (current.generation !== action.generation) return refused(book, 'staleGeneration');
+  if (current.basketClosed) return refused(book, 'basketClosed');
+  const requests = requestCheckFor(current, action.requests);
+  if (requests === null) return refused(book, 'staleGeneration');
   if (current.status === 'linked') return refused(book, 'callLinked');
+  if (requests.settlingRequest !== null) return refused(book, 'requestSettling');
   if (isOpen(current) && passedLimit(current, ctx.now) === null) return refused(book, 'codeOpen');
   const draft = new Draft(book);
   const lane = settlePassedLimit(draft, current, ctx.now);
@@ -429,6 +526,7 @@ function issueCode(
     code,
     codeExpiresAt: ctx.now + PAIRING_CODE_VALIDITY_MS,
     offerId,
+    basketClosed: false,
   };
   draft.push({
     type: 'startTimer',
@@ -553,7 +651,13 @@ function cashierDecision(
     lane: lane.lane,
     failedAttempts: callPairing(book, holder).failedAttempts,
   });
-  draft.setLane({ ...scopeOf(lane), ...NOTHING_LIVE, status: 'linked', call: holder });
+  draft.setLane({
+    ...scopeOf(lane),
+    ...NOTHING_LIVE,
+    status: 'linked',
+    call: holder,
+    basketClosed: false,
+  });
   draft.announce(holder, { kind: 'pairingLinked' });
   return draft.applied();
 }
@@ -610,6 +714,8 @@ export function reduce(
       return openLane(book, action);
     case 'laneReset':
       return resetLane(book, action, ctx);
+    case 'basketClosed':
+      return basketClosed(book, action, ctx);
     case 'laneClosed':
       return closeLane(book, action, ctx);
     case 'issueCode':

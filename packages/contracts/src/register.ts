@@ -439,6 +439,12 @@ export const COMMAND_REJECT_REASONS = [
   'callLinked',
   'rateLimited',
   'sessionExpired',
+  // End closed this generation's basket, so it takes no new pairing code until Reset starts the
+  // next generation.
+  'basketClosed',
+  // This generation's request book holds an approved request whose call ended, so it takes no new
+  // pairing code until that request settles or Reset starts the next generation.
+  'requestSettling',
 ] as const;
 export const CommandRejectReasonSchema = z.enum(COMMAND_REJECT_REASONS);
 export type CommandRejectReason = z.infer<typeof CommandRejectReasonSchema>;

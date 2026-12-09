@@ -7,6 +7,7 @@ import {
   DEFAULT_ACCEPTANCE_WINDOW_MS,
   PairingRig,
   callHandle,
+  clearCheck,
   effectsOf,
   expectApplied,
   expectRejected,
@@ -156,6 +157,48 @@ describe('the 90-second code limit', () => {
     expectRejected(after, 'notReserved');
     expect(after.state).toBe(before);
     expect(after.effects).toEqual([]);
+  });
+
+  it('[T01] Issue code at 90 seconds, before the deadline is delivered, voids the old code as its deadline would and issues a new one', () => {
+    const rig = new PairingRig({ startMs: 10_000 });
+    const opened = rig.open(LANE_A);
+    const old = rig.issue(LANE_A);
+    rig.advanceTo(99_999);
+    const step = rig.dispatch(
+      { type: 'issueCode', lane: LANE_A, generation: 1, requests: clearCheck(opened) },
+      100_000,
+    );
+    expectApplied(step);
+    const lane = rig.lane(LANE_A);
+    const { code, offerId } = lane;
+    if (code === null || offerId === null) throw new Error('No new code was issued.');
+    expect(offerId).not.toBe(old.offerId);
+    expect(lane).toMatchObject({ status: 'issued', codeExpiresAt: 190_000, basketClosed: false });
+    expect(step.effects).toEqual([
+      { type: 'cancelTimer', timer: timer('codeValidity', LANE_A, old.offerId) },
+      ...voidEffects(opened.basketId, 'expired'),
+      { type: 'startTimer', timer: timer('codeValidity', LANE_A, offerId), delayMs: 90_000 },
+      {
+        type: 'publish',
+        event: {
+          kind: 'pairingChanged',
+          basketId: opened.basketId,
+          generation: 1,
+          payload: { status: 'issued', voidReason: null },
+        },
+      },
+      {
+        type: 'pairingScreen',
+        lane: LANE_A,
+        generation: 1,
+        screen: { kind: 'state', status: 'issued', code, codeExpiresAt: 190_000, voidReason: null },
+      },
+    ]);
+    // The old code's deadline was cancelled with it, so nothing fires when its time comes.
+    const mark = rig.steps.length;
+    rig.advanceTo(100_000);
+    expect(rig.steps.length).toBe(mark);
+    expect(rig.lane(LANE_A)).toBe(lane);
   });
 });
 

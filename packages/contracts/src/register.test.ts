@@ -4,6 +4,7 @@ import {
   CARD_ACTIONS,
   CASHIER_COMMAND_TYPES,
   CashierCommandSchema,
+  CommandRejectReasonSchema,
   CommandResultSchema,
   RequestCardSchema,
   SERVER_EVENT_TYPES,
@@ -597,6 +598,27 @@ describe('server events', () => {
     expect(ack({ outcome: 'applied', reason: 'staleVersion' })).toBe(false);
     expect(ack({ outcome: 'ok' })).toBe(false);
     expect(parsesEvent({ type: 'Ack', result: { outcome: 'applied' } })).toBe(false);
+  });
+
+  it('[T01] an Ack can reject an action on a basket that End closed with its own reason', () => {
+    const ack = {
+      type: 'Ack',
+      actionId: ACTION,
+      result: { outcome: 'rejected', reason: 'basketClosed' },
+    };
+    expect(parsesEvent(ack)).toBe(true);
+    expect(ServerAckSchema.safeParse(ack).success).toBe(true);
+  });
+
+  it('[T14] an Ack can reject a pairing code while an approved request outlives its call, with its own reason', () => {
+    const ack = {
+      type: 'Ack',
+      actionId: ACTION,
+      result: { outcome: 'rejected', reason: 'requestSettling' },
+    };
+    expect(parsesEvent(ack)).toBe(true);
+    expect(ServerAckSchema.safeParse(ack).success).toBe(true);
+    expect(CommandRejectReasonSchema.safeParse('requestSettling').success).toBe(true);
   });
 
   it('[F07] a delta moves to a later revision and lists each line once', () => {

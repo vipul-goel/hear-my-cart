@@ -6,6 +6,7 @@ import { createSeededRandom, type RandomSource } from '../kernel/index.js';
 import {
   PairingRig,
   callHandle,
+  clearCheck,
   effectsOf,
   expectApplied,
   expectRejected,
@@ -154,13 +155,35 @@ describe('two lanes and two calls', () => {
     expectRejected(rig.enter(CALL_1, b.code), 'codeNotAccepted');
     expect(rig.lane(LANE_B)).toBe(laneB);
   });
+
+  it('[T01] End on one paired lane changes nothing for the other lane and its call', () => {
+    const rig = new PairingRig();
+    rig.open(LANE_A);
+    rig.open(LANE_B);
+    rig.link(LANE_A, CALL_1);
+    const b = rig.link(LANE_B, CALL_2);
+    const laneB = rig.lane(LANE_B);
+    const callTwo = rig.book.calls.get(CALL_2);
+    const mark = rig.steps.length;
+    expectApplied(rig.closeBasket(LANE_A));
+    const effects = rig.effectsFrom(mark);
+    expect(
+      effects.filter((effect) => mentions(effect, LANE_B) || mentions(effect, CALL_2)),
+    ).toEqual([]);
+    expect(rig.lane(LANE_B)).toBe(laneB);
+    expect(rig.book.calls.get(CALL_2)).toBe(callTwo);
+    expect(rig.call(CALL_1).state).toBe('unpaired');
+    expectRejected(rig.enter(CALL_1, b.code), 'codeNotAccepted');
+    expect(rig.lane(LANE_B)).toBe(laneB);
+  });
 });
 
 /*
  * Seeded random sequences. Each run drives two lanes and two live calls through random actions,
  * right and wrong: codes of either lane, old and malformed codes, out-of-turn choices, cashier
  * actions naming either lane's offers and old generations, time passing, hang-ups, resets and
- * closes. Besides the checks the rig makes after every step, each step is checked for isolation.
+ * closes, and, when asked for, End closing a lane's generation. Besides the checks the rig makes
+ * after every step, each step is checked for isolation.
  */
 
 interface World {
@@ -200,7 +223,11 @@ function remember(world: World): void {
   }
 }
 
-function randomMove(world: World, random: RandomSource): void {
+/**
+ * One random move. With `withEnd` the moves also include End closing a lane's generation; without
+ * it the draws, and so the moves, are those of a run that has no End.
+ */
+function randomMove(world: World, random: RandomSource, withEnd = false): void {
   const { rig } = world;
   const lane: LaneLabel = pick(random, LANES);
   const other: LaneLabel = lane === LANE_A ? LANE_B : LANE_A;
@@ -210,10 +237,16 @@ function randomMove(world: World, random: RandomSource): void {
   const current = rig.book.lanes.get(lane);
   const generation = current?.generation ?? 1;
   const anyCode = (): string => (world.codes.length > 0 ? pick(random, world.codes) : '000000');
-  switch (random.nextInt(18)) {
+  switch (random.nextInt(withEnd ? 20 : 18)) {
     case 0:
     case 1:
-      rig.dispatch({ type: 'issueCode', lane, generation });
+      // A clear check of the lane's request book: only the action itself may be wrong.
+      rig.dispatch({
+        type: 'issueCode',
+        lane,
+        generation,
+        requests: clearCheck(current ?? rig.lane(other)),
+      });
       break;
     case 2:
     case 3:
@@ -267,6 +300,22 @@ function randomMove(world: World, random: RandomSource): void {
     case 16:
       rig.reset(lane);
       break;
+    case 18:
+    case 19: {
+      // Half of these Ends go to a lane with a linked call, if there is one, as most Ends would.
+      const linked = [...rig.book.lanes.values()].find((entry) => entry.status === 'linked');
+      const target = random.nextInt(2) === 0 && linked !== undefined ? linked : current;
+      if (target !== undefined) {
+        const named = target.generation;
+        rig.dispatch({
+          type: 'basketClosed',
+          lane: target.lane,
+          basketId: target.basketId,
+          generation: pick(random, [named, named, named, named + 1]),
+        });
+      }
+      break;
+    }
     default:
       rig.close(lane);
       rig.open(lane);
@@ -359,5 +408,68 @@ describe('seeded random sequences', () => {
     ];
     for (const key of expected) expect(seen.get(key) ?? 0, key).toBeGreaterThan(5);
     expect(seen.has('void attemptsExhausted')).toBe(false);
+  });
+
+  it('[T01] with End closing generations too, no call takes, confirms or links a lane another call holds, and a closed generation takes no code', () => {
+    const seen = new Map<string, number>();
+    const count = (key: string): void => void seen.set(key, (seen.get(key) ?? 0) + 1);
+    for (let seed = 1; seed <= 300; seed += 1) {
+      const rig = new PairingRig({ seed });
+      const world: World = { rig, calls: [], codes: [], offers: [], callsMade: 0 };
+      world.calls.push(newCall(world), newCall(world));
+      for (const lane of LANES) rig.open(lane);
+      // Every other run starts with a call linked to the first lane, so End often meets a link.
+      const first = world.calls[0];
+      if (seed % 2 === 0 && first !== undefined) {
+        rig.link(LANE_A, first);
+        remember(world);
+      }
+      const random = createSeededRandom((seed * 7_919) >>> 0);
+      for (let move = 0; move < 60; move += 1) {
+        const mark = rig.steps.length;
+        randomMove(world, random, true);
+        for (const record of rig.stepsFrom(mark)) {
+          checkIsolation(record);
+          const { action, before, step } = record;
+          count(step.outcome === 'rejected' ? `refused ${step.reason}` : step.outcome);
+          const effects = effectsOf(step);
+          if (action.type === 'basketClosed' && step.outcome === 'applied') {
+            const held = before.lanes.get(action.lane)?.status;
+            count(`End on ${held ?? 'no lane'}`);
+            // Whatever the lane held, End leaves no code and no call on that generation.
+            expect(step.state.lanes.get(action.lane)).toMatchObject({
+              status: 'idle',
+              code: null,
+              call: null,
+              basketClosed: true,
+            });
+          }
+          for (const effect of effects) {
+            if (effect.type === 'link') count(effect.link === null ? 'unlinked' : 'linked');
+            if (effect.type === 'announce') count(`told ${effect.announcement.kind}`);
+          }
+        }
+      }
+    }
+    const expected = [
+      'applied',
+      'ignored',
+      'linked',
+      'unlinked',
+      'End on idle',
+      'End on issued',
+      'End on reserved',
+      'End on confirmed',
+      'End on linked',
+      'End on void',
+      'refused basketClosed',
+      'refused staleGeneration',
+      'refused codeNotAccepted',
+      'refused callBusy',
+      'told pairingLinked',
+      'told pairingNotCompleted',
+      'told laneEnded',
+    ];
+    for (const key of expected) expect(seen.get(key) ?? 0, key).toBeGreaterThan(5);
   });
 });
