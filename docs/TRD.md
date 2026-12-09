@@ -262,6 +262,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 - The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. Digits typed as part of the code are never read as this choice.
 - A partial code entry is cleared after 10 seconds without a digit. That is not an attempt.
 - After any void (expiry, rejection by either side, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
+- No code can be issued on a basket that End has closed; the cashier resets the lane first. No code can be issued either while the basket holds a request that is still `APPROVED_PENDING` or `UNCERTAIN` after its call ended; a code can be issued once that request settles, or after a Reset. In both cases the cashier is told why.
 - Rate-limit defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
 - The link, the relay token, cards and action versions are bound to the basket generation.
 
