@@ -32,7 +32,7 @@
  *   unhandled.
  * - The commands in flight belong to one executor: two executors sharing a ledger could each
  *   write the same command ID before either records it. The server creates one executor per
- *   register port and ledger.
+ *   ledger; several may share one register port, and each command ID goes to one executor only.
  * - The executor does not time writes out: a port must always settle. The 10-second deadline
  *   belongs to the request, not to the queue.
  * - A write holds its scope until the port settles, so a later task of that scope waits out a
