@@ -1,0 +1,90 @@
+import type { IntentFailure } from '@hear-my-cart/contracts';
+
+import type { ClarifyQuestion, Resolution } from '../types.js';
+import type { ItemId } from './items.js';
+import { EMPTY_MEMORY, type Memory, type Pending } from './refs.js';
+
+/*
+ * Recovery. A failure of the intent provider, or a reply the checks cannot use, gives the short
+ * recovery prompt with the keypad options and changes nothing about the task. A task that needs a
+ * second clarification in a row gets the keypad offer instead of the second question.
+ *
+ * A task begins with an utterance when no question is pending, or when the utterance starts a new
+ * one (see `startsNewTask`). Clarifications are consecutive when no resolution that ends the task
+ * came between them. Help, repeat, the recovery prompt and "no facts now" leave the task as it was;
+ * every other resolution ends it.
+ */
+
+/** The clarifications in a row one task may need: at the second, the keypad menu is offered. */
+export const CLARIFICATION_LIMIT = 2;
+
+/** The recovery prompt for a failure of the intent provider. */
+export function recoverFrom(failure: IntentFailure): Resolution {
+  return { kind: 'recover', reason: failure };
+}
+
+/** A reply the checks cannot use: the recovery prompt, as for invalid output. */
+export const UNUSABLE_REPLY: Resolution = Object.freeze({ kind: 'recover', reason: 'invalid' });
+
+/** A question the call is about to ask. */
+export interface Clarification {
+  readonly kind: Pending['kind'];
+  /** The items it offers, all on the bill, in the order it says them. */
+  readonly items: readonly ItemId[];
+  /** The question as the resolution carries it. */
+  readonly question: ClarifyQuestion;
+  /** The question as the call says it. */
+  readonly questionText: string;
+}
+
+/** The utterance that asks, as the memory keeps it. */
+export interface Asker {
+  /** The caller's words, redacted and cut like an earlier turn. */
+  readonly text: string;
+  /**
+   * The words cannot make a change: a question, words with no task of their own, words the length
+   * limit cut, or words that `text` keeps only in part.
+   */
+  readonly asking: boolean;
+}
+
+/** A resolution and what the call remembers after it. */
+export interface Outcome {
+  readonly resolution: Resolution;
+  readonly memory: Memory;
+}
+
+/**
+ * Asks the question, or offers the keypad menu when it would be this task's second clarification
+ * in a row. `memory` is the memory for this utterance: it still holds the pending question when
+ * the utterance continues the same task, and none when it starts a new one. The keypad offer
+ * forgets the task and the earlier assumption.
+ */
+export function clarifyOrRecover(
+  memory: Memory,
+  clarification: Clarification,
+  asker: Asker,
+): Outcome {
+  const previous = memory.pending;
+  const clarifications = (previous?.clarifications ?? 0) + 1;
+  if (clarifications >= CLARIFICATION_LIMIT) {
+    return { resolution: { kind: 'recover', reason: 'clarificationLimit' }, memory: EMPTY_MEMORY };
+  }
+  const pending: Pending = {
+    kind: clarification.kind,
+    items: clarification.items,
+    questionText: clarification.questionText,
+    taskText: previous?.taskText ?? asker.text,
+    asking: previous?.asking ?? asker.asking,
+    clarifications,
+  };
+  // The items the question offers become the latest reference: the answer chooses among them.
+  const recent =
+    clarification.items.length > 0
+      ? { items: clarification.items, text: asker.text }
+      : memory.recent;
+  return {
+    resolution: { kind: 'clarify', question: clarification.question },
+    memory: { recent, pending },
+  };
+}
