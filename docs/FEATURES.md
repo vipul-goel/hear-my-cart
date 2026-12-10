@@ -671,7 +671,7 @@ Quantity entry rules:
 ### 6.5 Confirmation discipline
 
 - The readback states the exact item and variant, the current quantity and proposed absolute quantity, or the exact review type. It ends with the instruction to press 1 after the prompt.
-- The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits that arrive before the gate arms are discarded.
+- The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
 - A consent is single-use and bound to this call, this draft and the target version.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or pre-entered keys are never consent.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.

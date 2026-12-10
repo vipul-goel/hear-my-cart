@@ -50,7 +50,7 @@ Each call starts a fresh basket at ₹1,140. Calls do not affect each other.
 
 **Rules for the caller**
 
-- Wait for each prompt to finish before you press a key. A key pressed early is discarded. It does not send anything.
+- Wait for each prompt to finish before you press a key. A key pressed early sends nothing. An early 2, pressed while a request or a withdraw offer is being read back, cancels it, and nothing is sent.
 - After a readback, press 1 only when the readback has finished. Only that fresh press sends a request.
 - Speaking "yes" never sends a request.
 - Speaking during a readback cancels the pending confirmation. The readback plays again and nothing is sent.

@@ -332,7 +332,7 @@ Rules:
 ```
 
 - Speech providers are set explicitly because platform defaults depend on account age.
-- `reportInputDuringAgentSpeech` defaults to `none`. It is set to `any` so that keypresses and speech during agent speech reach the server, where early keys are detected and discarded.
+- `reportInputDuringAgentSpeech` defaults to `none`. It is set to `any` so that keypresses and speech during agent speech reach the server, where early keys are detected: an early key sends nothing, and an early 2 cancels a pending confirmation.
 - No `welcomeGreeting` is used. The server sends the welcome as ordinary speech so that it is tracked like every other message.
 - `<Parameter>` values arrive in the `customParameters` of the `setup` message. The one-use relay token is checked there.
 - Speech settings are configured in one place.
@@ -393,8 +393,8 @@ The gate is the only path from a draft to a sent request, and from an open reque
 
 - A confirmation is single-use and bound to the call, the subject (a draft, or a withdrawal of a request), the target version and the readback utterance.
 - States: reading, armed, consumed, cancelled, expired.
-- The gate arms only when the tracker reports that the readback finished, plus a guard window (default 300 ms). Digits that arrive earlier are discarded: an early or buffered 1 sends nothing.
-- When armed: 1 sends once, 2 cancels, 7 repeats the readback and re-arms after it finishes. Other digits send nothing.
+- The gate arms only when the tracker reports that the readback finished, plus a guard window (default 300 ms). Digits other than 2 that arrive earlier are discarded: an early or buffered 1 sends nothing. A 2 that arrives early cancels, also when completion is uncertain: a draft is discarded, or a withdraw offer ends with the request kept open. Nothing is sent or withdrawn.
+- When armed: 1 sends once, except while the call is still working out a caller utterance heard in full since the readback began, when 1 sends nothing. The first 1 pressed in that wait, armed or not, ends it, so the next fresh 1 sends. Apart from that 1, the wait ends only when the call has worked out the words, when 7 or a re-prompt reads the readback again, or when the confirmation ends; a replay after an interruption does not end it. 2 cancels, 7 repeats the readback and re-arms after it finishes. Other digits send nothing.
 - Speech that interrupts a readback cancels the confirmation, and the readback is replayed before the gate can arm again. The draft itself stays, unless the speech is a new request, which replaces it. After three interrupted readbacks of one draft the call stops replaying, says nothing was sent, and offers 7, 2 or the keypad menu.
 - A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not read as hotkeys.

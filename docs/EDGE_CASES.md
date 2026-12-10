@@ -29,7 +29,7 @@ Conventions:
 | Pairing and isolation between baskets and lanes | EC-PAIR | 38 |
 | Arithmetic and data | EC-DATA | 30 |
 | Intent, ambiguity and clarification | EC-INT | 25 |
-| Readback and the consent gate | EC-CONS | 24 |
+| Readback and the consent gate | EC-CONS | 25 |
 | Card delivery and receipts | EC-DELIV | 11 |
 | Approval, commit, pending and uncertain outcomes | EC-APPR | 23 |
 | Races, revisions and reconciliation | EC-RACE | 19 |
@@ -43,7 +43,7 @@ Conventions:
 | Solo mode and the simulated cashier | EC-SOLO | 23 |
 | Cashier accessibility | EC-A11Y | 10 |
 | Live-telephony unknowns | EC-LIVE | 13 |
-| **Total** | | **343** |
+| **Total** | | **344** |
 
 ## Pairing and isolation (EC-PAIR)
 
@@ -181,6 +181,7 @@ Conventions:
 | EC-CONS-22 | A price-review or discount-review draft is read back. | The readback names the item and the exact review type, and ends with the instruction to press 1 after the prompt. | Extra check. | |
 | EC-CONS-23 | Speech interrupts the readback of the same draft for the third time. | The call stops replaying and says that nothing was sent. It offers 7 to hear the request again, 2 to cancel it, or the keypad menu. No card. | T06 | See EC-PAUSE-11. |
 | EC-CONS-24 | After EC-CONS-23 the caller presses 7, then a fresh 1 after the readback has finished. | The request is read back again. The fresh 1 sends one card. | T06 | A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it. |
+| EC-CONS-25 | After the readback has finished, the caller says something, for example "Wait, the filter one.", and presses 1 before the call has worked out what was said. | Nothing is sent. That 1 does not count, and the caller is told that nothing was sent. Once the call has worked out the words, a fresh 1 sends, unless the words were a new request, which replaces the draft (EC-CONS-08). A 1 pressed before then ends the wait, so the next fresh 1 sends. | T06 | Fail closed, because the caller may be taking the request back; the cost is a second press of 1. The wait starts when the platform reports the end of the caller's sentence: until then the call does not have the words. Speech discarded in pause mode starts no wait. The same wait applies to a withdraw offer. |
 
 ## Card delivery and receipts (EC-DELIV)
 
