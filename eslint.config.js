@@ -224,7 +224,7 @@ const COMPUTED_SPECIFIER_SYNTAX = EXPRESSION_FORMS.map(([form, at]) => ({
 }));
 
 /**
- * What production code may not import, for the last two blocks. Refused in each form that
+ * What production code may not import, for the last three blocks. Refused in each form that
  * moduleSyntax lists: test support (TEST_SUPPORT above), written as a string literal or as a
  * template literal with no `${}`. Refused in `import()`, `import()` types and `require()`: any
  * other specifier; a declaration and `import x = require()` cannot hold one. Not refused: code
@@ -374,11 +374,11 @@ module.exports = defineConfig(
   },
 
   // Test support stays out of production code in the forms that TEST_SUPPORT_SYNTAX refuses:
-  // every file under apps/*/src and packages/domain/src gets TEST_SUPPORT_SYNTAX, except test
-  // files, test helpers and the domain's testing folder, which may import test support. Files
-  // outside those folders, such as apps/*/test and tests, are not in its scope. No other block
-  // sets `no-restricted-syntax` for the apps; for the domain these options replace the purity
-  // block's, so they carry them first.
+  // every file under apps/*/src, packages/domain/src and packages/contracts/src gets
+  // TEST_SUPPORT_SYNTAX, except test files, test helpers and the domain's testing folder, which
+  // may import test support. Files outside those folders, such as apps/*/test and tests, are not
+  // in its scope. No other block sets `no-restricted-syntax` for the apps or the contracts
+  // package; for the domain these options replace the purity block's, so they carry them first.
   {
     files: [`apps/*/src/**/*.${SOURCE}`],
     ignores: TEST_FILES,
@@ -391,6 +391,13 @@ module.exports = defineConfig(
     ignores: [...TEST_FILES, 'packages/domain/src/testing/**'],
     rules: {
       'no-restricted-syntax': ['error', ...DOMAIN_SYNTAX, ...TEST_SUPPORT_SYNTAX],
+    },
+  },
+  {
+    files: [`packages/contracts/src/**/*.${SOURCE}`],
+    ignores: TEST_FILES,
+    rules: {
+      'no-restricted-syntax': ['error', ...TEST_SUPPORT_SYNTAX],
     },
   },
 );
