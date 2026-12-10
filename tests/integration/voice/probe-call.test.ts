@@ -23,6 +23,7 @@ import {
   closeCallers,
   connectedHandle,
   expectCleanLog,
+  expectInfoNamesOnlyUnderName,
   expectNoKeypadCharacter,
   expectSpeechTrace,
   expectedTrace,
@@ -172,12 +173,14 @@ describe('[T06] the probe keypad test through the real app with the fail-closed 
       [null, ['name', 'value']],
       ['tokensPlayed', ['played', 'type']],
     ]);
-    expectCleanLog(testApp.capture, ['The sample bill', 'agentSpeaking', LOCAL_VALUES.accountSid]);
+    expectCleanLog(testApp.capture, ['The sample bill', LOCAL_VALUES.accountSid]);
+    // The event's name is on its trace line only: never on a shape line.
+    expectInfoNamesOnlyUnderName(testApp.capture, ['agentSpeaking']);
   });
 });
 
 describe('[T15] the message trace of a probe call through the real app', () => {
-  it('[T15] each relay message leaves one line with its type and field names in arrival order, and each utterance one line, with no value', async () => {
+  it('[T15] each relay message leaves one line with its type and field names in arrival order, and each utterance one line, with no value but the name of an info event', async () => {
     const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
     const answer = await caller.dial();
@@ -210,13 +213,13 @@ describe('[T15] the message trace of a probe call through the real app', () => {
     expectCleanLog(testApp.capture, [
       'pineapple',
       'marmalade',
-      ...TRACE_INFO_NAMES,
       ...TRACE_VALUES,
       answer.twiml?.relayToken ?? 'missing token',
       DIGIT_CALL_SID,
       LOCAL_VALUES.accountSid,
       LOCAL_VALUES.signingSecret,
     ]);
+    expectInfoNamesOnlyUnderName(testApp.capture, TRACE_INFO_NAMES);
   });
 
   it('[T15] a call when the full conversation is configured leaves a trace line for a key', async () => {

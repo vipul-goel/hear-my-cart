@@ -13,13 +13,21 @@ import {
 } from './observed.js';
 
 /*
- * The only forms in which a relay message may be put into a log line. They are built from names
- * only: the message's type and field names. No digit, text,
+ * The only forms in which a relay message may be put into a log line. They are built from names:
+ * the message's type and field names and, in the trace view of an `info` message only, the name
+ * the event gives itself. That name is the one value ever copied, and only when it is a string of
+ * 1 to MAX_INFO_NAME_LENGTH ASCII letters; any other name is left out. Beyond it, no digit, text,
  * token, language tag, identifier, URL, hint, count or length is ever copied. The key names are
  * ones the logger's redaction leaves alone and that the logger does not write itself.
  */
 
-/** A relay message as it may be logged. */
+/** The longest `info` event name a trace view carries. */
+export const MAX_INFO_NAME_LENGTH = 32;
+
+/** An `info` event name a trace view may carry: 1 to MAX_INFO_NAME_LENGTH ASCII letters. */
+const INFO_NAME = new RegExp(`^[A-Za-z]{1,${MAX_INFO_NAME_LENGTH}}$`);
+
+/** A relay message as it may be logged. It never carries an `info` event's name. */
 export interface RelayLogView {
   /** The application type of an inbound message, or the wire type of an outbound one. */
   readonly relayType: string;
@@ -88,11 +96,21 @@ export function logViewOf(message: RelayInbound | OutboundRelayMessage): RelayLo
 /**
  * An inbound relay frame as it may be logged when it arrives: the application type of its parsed
  * message and the field names of the frame as received, so that a record of a call shows which
- * wire fields each message had. Names only, like RelayLogView.
+ * wire fields each message had, and for an `info` message the event's own name, so that two
+ * events with the same fields can be told apart. Names only, like RelayLogView, plus that name.
  */
 export interface RelayTraceView {
   /** The application type of the parsed message, by the rules of `logViewOf`. */
   readonly relayType: string;
+  /**
+   * For an `info` message only, and the one value a view carries: the name the event gives
+   * itself, read as an own data property of the parsed message's own `fields`, when it is a
+   * string of 1 to MAX_INFO_NAME_LENGTH (32) ASCII letters. For any other name, a name that is
+   * not a string, or none, the key is absent. A `name` inside `value` is never read. The logger
+   * writes a token longer than its loggable identifier length (31) as its redaction marker, so a
+   * 32-letter name reaches a log line only as that marker.
+   */
+  readonly name?: string;
   /** For an observed message only: its reported type, by the rules of `logViewOf`. */
   readonly reportedType?: string | null;
   /**
@@ -121,9 +139,25 @@ function readFrame(frame: unknown): unknown {
 }
 
 /**
+ * The name an `info` message gives itself, when a trace view may carry it: the message's own
+ * `fields.name`, read from property descriptors so that no getter or proxy trap runs, when it is
+ * a string of 1 to MAX_INFO_NAME_LENGTH ASCII letters. Undefined otherwise. Never throws.
+ */
+function infoNameOf(message: unknown): string | undefined {
+  try {
+    const name = ownValue(ownValue(message, 'fields'), 'name');
+    return typeof name === 'string' && INFO_NAME.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The trace view of one inbound frame and the message it was parsed into, frozen. The frame is
- * read again here, for its names only: no value of any field is copied, `type` included (the
- * application type comes from the message). Runs no getter or proxy trap. Never throws.
+ * read again here, for its names only: no value of any of its fields is copied, `type` included
+ * (the application type comes from the message). The one value a view may hold, an `info`
+ * event's name, is read from the parsed message, by the rule of `RelayTraceView.name`. Runs no
+ * getter or proxy trap. Never throws.
  */
 export function traceViewOf(frame: string, message: RelayInbound): RelayTraceView {
   let relayType = 'unknown';
@@ -151,7 +185,12 @@ export function traceViewOf(frame: string, message: RelayInbound): RelayTraceVie
     return Object.freeze({ relayType, reportedType, fieldNames });
   }
   if (relayType === 'info') {
-    return Object.freeze({ relayType, fieldNames, valueFieldNames });
+    const name = infoNameOf(message);
+    return Object.freeze(
+      name === undefined
+        ? { relayType, fieldNames, valueFieldNames }
+        : { relayType, name, fieldNames, valueFieldNames },
+    );
   }
   return Object.freeze({ relayType, fieldNames });
 }

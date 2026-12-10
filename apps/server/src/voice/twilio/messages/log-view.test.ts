@@ -5,6 +5,7 @@ import {
   createLineCapture,
   createLogger,
   isSensitiveKey,
+  type LineCapture,
 } from '../../../logging/index.js';
 import {
   DTMF_KEYS,
@@ -14,6 +15,7 @@ import {
   type RelayInbound,
 } from '../types.js';
 import {
+  MAX_INFO_NAME_LENGTH,
   logViewOf,
   relayMessages,
   setupMismatchOf,
@@ -307,7 +309,12 @@ describe('[F08] the trace view of each arriving frame', () => {
       [{ type: 'interrupt' }, { relayType: 'interrupt', fieldNames: ['type'] }],
       [
         { type: 'info', name: 'Markername', value: { session: { ttsLanguage: 'es-ES' } } },
-        { relayType: 'info', fieldNames: ['name', 'type', 'value'], valueFieldNames: ['session'] },
+        {
+          relayType: 'info',
+          name: 'Markername',
+          fieldNames: ['name', 'type', 'value'],
+          valueFieldNames: ['session'],
+        },
       ],
       [
         { type: 'error', description: 'Markerdescription' },
@@ -380,6 +387,7 @@ describe('[F08] the trace view of each arriving frame', () => {
       const view = traceOfValue({ type: 'info', name: 'agentSpeaking', value });
       expect(view, JSON.stringify(value)).toEqual({
         relayType: 'info',
+        name: 'agentSpeaking',
         fieldNames: ['name', 'type', 'value'],
         valueFieldNames: names,
       });
@@ -388,6 +396,7 @@ describe('[F08] the trace view of each arriving frame', () => {
     // An info message with no value at all.
     expect(traceOfValue({ type: 'info', name: 'agentSpeaking' })).toEqual({
       relayType: 'info',
+      name: 'agentSpeaking',
       fieldNames: ['name', 'type'],
       valueFieldNames: [],
     });
@@ -509,7 +518,7 @@ describe('[T15] the trace view reads names only and never throws', () => {
     });
   });
 
-  it('[T15] holds no value, no type that is not a plain word and no keypad character', () => {
+  it('[T15] holds no value but the name of an info event, no type that is not a plain word and no keypad character', () => {
     const marker = 'Markerspoken words';
     const frames: unknown[] = [
       ...DTMF_KEYS.map((digit) => ({ type: 'dtmf', digit })),
@@ -522,11 +531,18 @@ describe('[T15] the trace view reads names only and never throws', () => {
       { type: 'setup', callSid: CALL, accountSid: ACCOUNT, from: '+15005550006' },
     ];
     for (const frame of frames) {
-      const text = JSON.stringify(traceOfValue(frame));
+      const view = traceOfValue(frame);
+      const text = JSON.stringify(view);
       expect(text).not.toMatch(KEYPAD_CHARACTER);
-      for (const value of [marker, 'Markerspoken', 'agentSpeaking', 'en-US', CALL, ACCOUNT]) {
+      for (const value of [marker, 'Markerspoken', 'en-US', CALL, ACCOUNT]) {
         expect(text, JSON.stringify(frame)).not.toContain(value);
       }
+      // The name of an info event is the one value a view holds, and only under `name`.
+      const { name, ...rest } = view;
+      const isInfo = view.relayType === 'info';
+      expect(Object.keys(view).includes('name'), JSON.stringify(frame)).toBe(isInfo);
+      expect(name, JSON.stringify(frame)).toBe(isInfo ? 'agentSpeaking' : undefined);
+      expect(JSON.stringify(rest), JSON.stringify(frame)).not.toContain('agentSpeaking');
     }
   });
 });
@@ -535,6 +551,7 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
   const KEYS = [
     'event',
     'relayType',
+    'name',
     'reportedType',
     'fieldNames',
     'valueFieldNames',
@@ -581,6 +598,7 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
       call: 'callhandle',
       event: 'relayMessage',
       relayType: 'info',
+      name: 'agentSpeaking',
       fieldNames: ['name', 'type', 'value'],
       valueFieldNames: ['digit', 'utteranceId'],
     });
@@ -599,9 +617,369 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
     });
     const text = capture.lines.join('');
     expect(text).not.toContain('[redacted]');
-    expect(text).not.toContain('agentSpeaking');
+    // The event's name is the one value written, once, as the info line's `name`.
+    expect(text.split('agentSpeaking')).toHaveLength(2);
+    expect(text).toContain('"name":"agentSpeaking"');
     expect(text).not.toContain('Markerspeech');
     expect(text).not.toContain('r'.repeat(43));
     expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The name of an info event
+ * ------------------------------------------------------------------------------------------ */
+
+/** The trace view an info frame with this name gives, when the name is left out. */
+const INFO_VIEW_WITHOUT_NAME = {
+  relayType: 'info',
+  fieldNames: ['name', 'type', 'value'],
+  valueFieldNames: ['utteranceId'],
+};
+
+/** An info frame with this name and a value whose own value must never be logged. */
+const infoFrame = (name: unknown): Record<string, unknown> => ({
+  type: 'info',
+  name,
+  value: { utteranceId: '4815162342' },
+});
+
+/** Characters by code point, so that the source holds no invisible or look-alike character. */
+const chars = (...codePoints: number[]): string => String.fromCodePoint(...codePoints);
+
+/** Every captured record without the logger's own level and time, which must be there. */
+function recordsOf(capture: LineCapture): Record<string, unknown>[] {
+  return capture.records().map((record) => {
+    expect(typeof record.level).toBe('number');
+    expect(typeof record.time).toBe('number');
+    return Object.fromEntries(
+      Object.entries(record).filter(([key]) => key !== 'level' && key !== 'time'),
+    );
+  });
+}
+
+describe('[T15] the name of an info event in its trace view and on its line', () => {
+  it('[T15] a name of 1 to 32 ASCII letters is carried as sent, and the view is otherwise unchanged', () => {
+    expect(MAX_INFO_NAME_LENGTH).toBe(32);
+    const names = [
+      'a',
+      'Z',
+      'agentSpeaking',
+      'TokensPlayed',
+      'n'.repeat(31),
+      'N'.repeat(32),
+      'aB'.repeat(16),
+    ];
+    for (const name of names) {
+      const view = traceOfValue(infoFrame(name));
+      expect(view, name).toStrictEqual({ ...INFO_VIEW_WITHOUT_NAME, name });
+      expect(isFrozenView(view)).toBe(true);
+      // The log view, which every other line about a message uses, carries no name.
+      expect(logViewOf(parse(infoFrame(name))), name).toStrictEqual({
+        relayType: 'info',
+        fieldNames: ['name', 'value'],
+      });
+    }
+  });
+
+  it('[T15] any other name, or a name that is not a string, leaves no name key and the view otherwise unchanged', () => {
+    const refused: unknown[] = [
+      // Not letters only.
+      'agent5peaking',
+      '5',
+      'agent speaking',
+      ' agentSpeaking',
+      'agent_speaking',
+      'agent-speaking',
+      'agent.speaking',
+      'agentSpeaking!',
+      // Letters that are not ASCII, and letters that only look like ASCII.
+      `agentSp${chars(0xe9)}aking`,
+      `caf${chars(0xe9)}`,
+      chars(0xff41, 0xff47, 0xff45, 0xff4e, 0xff54),
+      `${chars(0x430)}gentSpeaking`,
+      '\u{1d41a}gentSpeaking',
+      // Zero-width, format and control characters, a trailing newline included.
+      `agent${chars(0x200b)}Speaking`,
+      `agentSpeaking${chars(0x200d)}`,
+      `${chars(0xfeff)}agentSpeaking`,
+      `agent${chars(0xad)}Speaking`,
+      'agentSpeaking\n',
+      'agentSpeaking\r\n',
+      'agent\tSpeaking',
+      'agent\u0000Speaking',
+      '\u0007',
+      // Empty, and too long.
+      '',
+      'n'.repeat(33),
+      'n'.repeat(4096),
+      // Not a string.
+      4815,
+      0,
+      1.5,
+      -1,
+      true,
+      false,
+      null,
+      {},
+      { name: 'agentSpeaking' },
+      [],
+      ['agentSpeaking'],
+    ];
+    for (const name of refused) {
+      const label = JSON.stringify(name);
+      const view = traceOfValue(infoFrame(name));
+      expect(view, label).not.toHaveProperty('name');
+      expect(view, label).toStrictEqual(INFO_VIEW_WITHOUT_NAME);
+      expect(isFrozenView(view)).toBe(true);
+    }
+  });
+
+  it('[T15] the name comes only from the own fields of the info message: never from value, another type, a getter or a proxy', () => {
+    // A name inside the value is not the event's name, at any depth.
+    const nested = traceOfValue({
+      type: 'info',
+      value: { name: 'nestedName', inner: { name: 'deeperName' } },
+    });
+    expect(nested).toStrictEqual({
+      relayType: 'info',
+      fieldNames: ['type', 'value'],
+      valueFieldNames: ['inner', 'name'],
+    });
+    const both = traceOfValue({ type: 'info', name: 'outerName', value: { name: 'innerName' } });
+    expect(both).toStrictEqual({
+      relayType: 'info',
+      name: 'outerName',
+      fieldNames: ['name', 'type', 'value'],
+      valueFieldNames: ['name'],
+    });
+    expect(JSON.stringify(both)).not.toContain('innerName');
+
+    // A message of any other type carries no name, whatever its frame holds.
+    for (const frame of [
+      { type: 'speakerChanged', name: 'agentSpeaking' },
+      { type: 'Info', name: 'agentSpeaking' },
+      { type: 'dtmf', digit: '5', name: 'agentSpeaking' },
+      { type: 'prompt', voicePrompt: 'Markerspeech', last: true, name: 'agentSpeaking' },
+      { type: 'interrupt', name: 'agentSpeaking' },
+      { type: 'error', description: 'Markerdescription', name: 'agentSpeaking' },
+      { type: 'setup', callSid: CALL, accountSid: ACCOUNT, name: 'agentSpeaking' },
+    ]) {
+      const view = traceOfValue(frame);
+      expect(view, JSON.stringify(frame)).not.toHaveProperty('name');
+      expect(JSON.stringify(view), JSON.stringify(frame)).not.toContain('agentSpeaking');
+    }
+    const otherType = {
+      type: 'error',
+      fields: { name: 'agentSpeaking' },
+    } as unknown as RelayInbound;
+    expect(traceViewOf('{"type":"error"}', otherType)).toStrictEqual({
+      relayType: 'error',
+      fieldNames: ['type'],
+    });
+
+    // The name is read from the parsed message, not from the frame.
+    expect(
+      traceViewOf(JSON.stringify(infoFrame('frameName')), parse(infoFrame('messageName'))),
+    ).toStrictEqual({ ...INFO_VIEW_WITHOUT_NAME, name: 'messageName' });
+    expect(traceViewOf('not json', parse(infoFrame('messageName')))).toStrictEqual({
+      relayType: 'info',
+      name: 'messageName',
+      fieldNames: [],
+      valueFieldNames: [],
+    });
+
+    // A getter, a proxy or an inherited name is never read, and no code of the message runs.
+    let calls = 0;
+    const trap = (): never => {
+      calls += 1;
+      throw new Error('trap');
+    };
+    const getterFields = Object.create(null) as Record<string, unknown>;
+    Object.defineProperty(getterFields, 'name', {
+      enumerable: true,
+      get() {
+        calls += 1;
+        return 'agentSpeaking';
+      },
+    });
+    const fieldsGetter = { type: 'info' };
+    Object.defineProperty(fieldsGetter, 'fields', {
+      enumerable: true,
+      get() {
+        calls += 1;
+        return { name: 'agentSpeaking' };
+      },
+    });
+    const proxyFields = new Proxy(
+      { name: 'agentSpeaking' },
+      { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, ownKeys: trap, has: trap },
+    );
+    const messages: unknown[] = [
+      { type: 'info', fields: getterFields },
+      fieldsGetter,
+      { type: 'info', fields: proxyFields },
+      { type: 'info', fields: Object.create({ name: 'agentSpeaking' }) as unknown },
+      { type: 'info', fields: ['agentSpeaking'] },
+      { type: 'info', fields: 'agentSpeaking' },
+      { type: 'info' },
+    ];
+    const frame = JSON.stringify({ type: 'info', name: 'agentSpeaking' });
+    for (const message of messages) {
+      let view: RelayTraceView | undefined;
+      expect(() => {
+        view = traceViewOf(frame, message as RelayInbound);
+      }).not.toThrow();
+      expect(view).toStrictEqual({
+        relayType: 'info',
+        fieldNames: ['name', 'type'],
+        valueFieldNames: [],
+      });
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('[T15] through the real logger a name of 1 or 31 letters is written as sent, and one of 32 only as the redaction marker', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const one = 'a';
+    const thirtyOne = 'Thirty' + 'o'.repeat(25);
+    const thirtyTwo = 'Thirty' + 't'.repeat(26);
+    expect([one.length, thirtyOne.length, thirtyTwo.length]).toEqual([1, 31, 32]);
+    for (const name of [one, thirtyOne, thirtyTwo]) {
+      const view = traceOfValue(infoFrame(name));
+      // The view carries each of the three as sent; the logger decides how it is written.
+      expect(view.name).toBe(name);
+      logger.info({ call: 'callhandle', event: 'relayMessage', ...view }, 'relay message received');
+    }
+    const line = (name: string): Record<string, unknown> => ({
+      call: 'callhandle',
+      event: 'relayMessage',
+      ...INFO_VIEW_WITHOUT_NAME,
+      name,
+      msg: 'relay message received',
+    });
+    expect(recordsOf(capture)).toStrictEqual([line(one), line(thirtyOne), line('[redacted]')]);
+    const text = capture.textWithoutLoggerNumbers();
+    expect(text).not.toContain(thirtyTwo);
+    expect(text).not.toContain('t'.repeat(26));
+    expect(text.split(thirtyOne)).toHaveLength(2);
+    expect(text).not.toContain('4815162342');
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+  });
+
+  it('[T15] through the real logger a name of 33 letters, or one with any other character, gives a line with no name', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const refused = ['N'.repeat(33), 'agent5peaking', 'agent speaking', 'agentSpeaking\n', ''];
+    for (const name of refused) {
+      logger.info(
+        { call: 'callhandle', event: 'relayMessage', ...traceOfValue(infoFrame(name)) },
+        'relay message received',
+      );
+    }
+    const records = recordsOf(capture);
+    expect(records).toHaveLength(refused.length);
+    for (const record of records) {
+      expect(record).not.toHaveProperty('name');
+      expect(record).toStrictEqual({
+        call: 'callhandle',
+        event: 'relayMessage',
+        ...INFO_VIEW_WITHOUT_NAME,
+        msg: 'relay message received',
+      });
+    }
+    const text = capture.textWithoutLoggerNumbers();
+    for (const value of ['N'.repeat(33), 'agent', 'Speaking', '[redacted]', '4815162342']) {
+      expect(text, value).not.toContain(value);
+    }
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+  });
+
+  it('[T15] through the real logger no other value of an info frame, or of any other message, reaches a line', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const frames: unknown[] = [
+      {
+        type: 'info',
+        name: 'agentSpeaking',
+        value: { utteranceId: '4815162342', note: 'Markervalue words', name: 'Markerinner' },
+        extra: 'Markerextra',
+        count: 4815,
+        list: ['Markerlist'],
+      },
+      { type: 'info', name: 'tokensPlayed', value: 'Markerplain', other: { name: 'Markernested' } },
+      { type: 'prompt', voicePrompt: 'Markerspeech 4815', lang: 'en-US', last: true },
+      { type: 'dtmf', digit: '7' },
+      {
+        type: 'interrupt',
+        utteranceUntilInterrupt: 'Markerspoken',
+        durationUntilInterruptMs: 4815,
+      },
+      { type: 'error', description: 'Markerdescription' },
+      { type: 'speakerChanged', name: 'Markerobserved', speaker: 'Markerspeaker' },
+      { type: 'setup', callSid: CALL, accountSid: ACCOUNT, name: 'Markersetup' },
+    ];
+    for (const frame of frames) {
+      logger.info(
+        { call: 'callhandle', event: 'relayMessage', ...traceOfValue(frame) },
+        'relay message received',
+      );
+    }
+    const records = recordsOf(capture);
+    expect(records.map((record) => Object.hasOwn(record, 'name'))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(records[0]).toStrictEqual({
+      call: 'callhandle',
+      event: 'relayMessage',
+      relayType: 'info',
+      name: 'agentSpeaking',
+      fieldNames: ['count', 'extra', 'list', 'name', 'type', 'value'],
+      valueFieldNames: ['name', 'note', 'utteranceId'],
+      msg: 'relay message received',
+    });
+    expect(records[1]).toStrictEqual({
+      call: 'callhandle',
+      event: 'relayMessage',
+      relayType: 'info',
+      name: 'tokensPlayed',
+      fieldNames: ['name', 'other', 'type', 'value'],
+      valueFieldNames: [],
+      msg: 'relay message received',
+    });
+    const text = capture.textWithoutLoggerNumbers();
+    for (const value of [
+      'Markervalue',
+      'Markerinner',
+      'Markerextra',
+      'Markerlist',
+      'Markerplain',
+      'Markernested',
+      'Markerspeech',
+      'en-US',
+      'Markerspoken',
+      'Markerdescription',
+      'Markerobserved',
+      'Markerspeaker',
+      'Markersetup',
+      CALL,
+      ACCOUNT,
+      '4815',
+      '[redacted]',
+    ]) {
+      expect(text, value).not.toContain(value);
+    }
+    // Each name is written once, on its own line.
+    expect(text.split('agentSpeaking')).toHaveLength(2);
+    expect(text.split('tokensPlayed')).toHaveLength(2);
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
   });
 });

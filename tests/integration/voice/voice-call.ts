@@ -142,7 +142,10 @@ export function expectCleanLog(capture: LineCapture, forbidden: readonly string[
  * The message trace
  * ------------------------------------------------------------------------------------------ */
 
-/** The names of the two info events the trace tests send. Neither may reach the log. */
+/**
+ * The names of the two info events the trace tests send. Each reaches the log only as the `name`
+ * of its own trace line.
+ */
 export const TRACE_INFO_NAMES = ['agentSpeaking', 'speakerEvent'] as const;
 
 /** Values the trace tests send inside messages. None may reach the log. */
@@ -197,11 +200,13 @@ export function expectedTrace(call: string): Record<string, unknown>[] {
     }),
     line({
       relayType: 'info',
+      name: TRACE_INFO_NAMES[0],
       fieldNames: ['name', 'type', 'value'],
       valueFieldNames: ['speaking', 'utteranceId'],
     }),
     line({
       relayType: 'info',
+      name: TRACE_INFO_NAMES[1],
       fieldNames: ['name', 'type', 'value'],
       valueFieldNames: ['final', 'note', 'playedTokens', 'sequence'],
     }),
@@ -245,6 +250,38 @@ export function traceLines(capture: LineCapture): Record<string, unknown>[] {
     previous = time;
   }
   return records.map(withoutLoggerFields);
+}
+
+/** Every line with this message, in log order, without level, time and message. */
+export function linesOf(capture: LineCapture, message: string): Record<string, unknown>[] {
+  return capture
+    .records()
+    .filter((record) => record.msg === message)
+    .map(withoutLoggerFields);
+}
+
+/** The lines about one relay message that may carry the name of an `info` event. */
+const LINES_WITH_INFO_NAME: readonly string[] = ['relay message received', 'relay socket refused'];
+
+/**
+ * Fails when any of `names` appears in the log other than as the `name` of a line about an `info`
+ * message: its trace line, or the refusal line of a first message. That `name` is the one value of
+ * a relay message the log may hold.
+ */
+export function expectInfoNamesOnlyUnderName(capture: LineCapture, names: readonly string[]): void {
+  const text = capture
+    .records()
+    .map((record) => {
+      const copy: Record<string, unknown> = { ...record };
+      const message = typeof record.msg === 'string' ? record.msg : '';
+      if (LINES_WITH_INFO_NAME.includes(message) && record.relayType === 'info') delete copy.name;
+      return JSON.stringify(copy);
+    })
+    .join('\n');
+  for (const name of names) {
+    expect(name.length).toBeGreaterThan(3);
+    expect(text).not.toContain(name);
+  }
 }
 
 /**

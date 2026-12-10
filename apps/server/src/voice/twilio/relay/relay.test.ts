@@ -1230,12 +1230,14 @@ describe('[T15] messages reach the handler in order as application shapes', () =
       {
         ...traced,
         relayType: 'info',
+        name: 'agentSpeaking',
         fieldNames: ['name', 'type', 'value'],
         valueFieldNames: ['speaking', 'utteranceId'],
       },
       {
         ...traced,
         relayType: 'info',
+        name: 'tokensPlayed',
         fieldNames: ['name', 'type', 'value'],
         valueFieldNames: ['played', 'position'],
       },
@@ -1256,8 +1258,8 @@ describe('[T15] messages reach the handler in order as application shapes', () =
       .map((record) => record.time as number);
     expect(times).toEqual([...times].sort((left, right) => left - right));
 
-    // No value of any frame, no event name and no keypad character reaches the log. The logger's
-    // own level and time are left out, so that a digit run inside the time cannot match.
+    // No value of any frame but an info event's name, and no keypad character, reaches the log. The
+    // logger's own level and time are left out, so that a digit run inside the time cannot match.
     const text = h.capture.textWithoutLoggerNumbers();
     for (const value of [
       spoken,
@@ -1265,8 +1267,6 @@ describe('[T15] messages reach the handler in order as application shapes', () =
       'rupees',
       'en-IN',
       'Your total',
-      'agentSpeaking',
-      'tokensPlayed',
       '4815162342',
       'Markerplayed',
       'Markerspeaker',

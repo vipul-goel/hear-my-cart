@@ -25,6 +25,7 @@ import {
   closeCallers,
   connectedHandle,
   expectCleanLog,
+  expectInfoNamesOnlyUnderName,
   expectSpeechTrace,
   expectedTrace,
   flush,
@@ -302,7 +303,7 @@ describe('[T06] the probe keypad test over the signed socket with the scripted t
 });
 
 describe('[T15] the message trace of a call on the scripted voice app', () => {
-  it('[T15] each relay message leaves one line with its type and field names in arrival order, and each utterance one line, with no value', async () => {
+  it('[T15] each relay message leaves one line with its type and field names in arrival order, and each utterance one line, with no value but the name of an info event', async () => {
     const app = await scriptedApp();
     const { call, relayToken } = await toKeypadTest(app);
     sendTraceMessages(call, '4');
@@ -323,12 +324,12 @@ describe('[T15] the message trace of a call on the scripted voice app', () => {
     expectCleanLog(app.capture, [
       'pineapple',
       'marmalade',
-      ...TRACE_INFO_NAMES,
       ...TRACE_VALUES,
       relayToken,
       DIGIT_CALL_SID,
       LOCAL_VALUES.accountSid,
       LOCAL_VALUES.signingSecret,
     ]);
+    expectInfoNamesOnlyUnderName(app.capture, TRACE_INFO_NAMES);
   });
 });
