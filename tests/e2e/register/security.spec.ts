@@ -41,12 +41,17 @@ import {
  *   no price and cannot reach another lane. No frame the page receives has a field for caller
  *   speech, and the page shows none. Markup in a product label is shown as text.
  *
- * The documents word the claims two ways. docs/EDGE_CASES.md EC-SEC-07 and EC-SEC-08, and the
- * browser line of T15, say that a claimed role, lane or price is ignored; docs/FEATURES.md F05
- * criterion 14 and docs/TRD.md 7.2 say that such a message is rejected and changes nothing. The
- * checks that hold under either wording come first: no price but the catalog's, and nothing
- * reaches the other lane. The server refuses such a frame whole; the checks that rely on that say
- * "as built".
+ * The documents agree on what happens to a frame that claims a role, another lane or a price.
+ * docs/EDGE_CASES.md EC-SEC-07 and EC-SEC-08 and the browser line of T15 in docs/TEST_PLAN.md say
+ * that it is refused whole as an invalid message and changes nothing: no claimed role or lane takes
+ * effect, no scan or other command in it is carried out, authority comes from the authenticated
+ * channel, and the catalog price stays the only price. docs/FEATURES.md F05 criterion 14 says the
+ * same more briefly: such a message is rejected and changes nothing. So does docs/TRD.md 7.2:
+ * authority comes from the authenticated channel; commands have no role, lane or price field;
+ * unknown properties are rejected. After each frame, the checks of the outcome come first: no price
+ * but the catalog's, and nothing reaches the other lane. They would hold whether such a frame were
+ * refused or merely ignored. The checks of the refusal itself follow and say "as built": one Error
+ * with reason invalidMessage and no Ack, and the sending lane unchanged.
  */
 
 type Locator = ReturnType<RegisterPage['cards']>;
