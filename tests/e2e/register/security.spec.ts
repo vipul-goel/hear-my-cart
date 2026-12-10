@@ -333,8 +333,9 @@ async function expectOtherLaneUntouched(other: OtherLane, server: ServerSide): P
 }
 
 /**
- * Sends each frame from the page of `lane`, and checks after each one: what must hold under
- * either reading of the specifications first, then the refusal as built.
+ * Sends each frame from the page of `lane`, and checks after each one. The outcome checks come
+ * first: no price but the catalog's, and nothing reaches the other lane. They hold whether the
+ * frame is refused or merely ignored. Then come the checks of the refusal as built.
  */
 async function expectClaimsHaveNoEffect(
   reg: RegisterPage,
