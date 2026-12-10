@@ -679,7 +679,7 @@ Quantity entry rules:
 - If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu.
-- A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
+- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not treated as hotkeys.
 - Withdrawal uses the same gate: the fresh 1 counts only after the withdraw offer has finished plus the guard window.
 
