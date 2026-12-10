@@ -45,8 +45,10 @@
  * - Deadlines fire through the scheduler, never through the serial queue, so a slow write never
  *   holds one up. A deadline whose timer was restarted or cancelled, or whose lane closed, does
  *   nothing.
- * - Closing a lane forgets it, cancels its timers, ends the store's subscriptions, finishes the
- *   work it holds in flight, then closes the lane on the bus. It is idempotent.
+ * - Closing a lane forgets it, cancels its timers, ends the store's subscriptions, calls the
+ *   `laneClosed` hook (where the register core forgets the lane's command records), finishes the
+ *   work it holds in flight, then closes the lane on the bus. It is idempotent: the hook is called
+ *   once, for a lane that was open.
  */
 import type {
   Basket,
@@ -133,12 +135,22 @@ interface GenerationRecord extends GenerationEntry {
   pending: number;
 }
 
-/** What the store calls when a deadline of the request service fires or a source turns live. */
+/**
+ * What the store calls when a deadline of the request service fires, a source turns live or a lane
+ * closes.
+ */
 export interface StoreHooks {
   /** A request or draft deadline of a generation the store holds has fired. */
   readonly deadline: (timer: RequestTimer | DraftTimer) => void;
   /** The lane's register source turned live again. */
   readonly sourceLive: (lane: LaneEntry) => void;
+  /**
+   * The lane has closed. Called once per lane, by `closeLane`, after the store has marked the lane
+   * closed and forgotten it, and before it finishes the lane's work in flight and closes the lane
+   * on the bus. The register core forgets the lane's command records here. A hook that throws is
+   * logged, and the close goes on.
+   */
+  readonly laneClosed?: (lane: LaneEntry) => void;
 }
 
 export interface StoreCoreDeps extends ServiceDeps {
@@ -462,6 +474,14 @@ export function createStoreCore(deps: StoreCoreDeps): StoreCore {
         for (const handle of lane.timers.values()) handle.cancel();
         lane.timers.clear();
         for (const unsubscribe of lane.unsubscribes.splice(0)) unsubscribe();
+        // Called before the work in flight is finished, so that nothing a finish lets run, at once
+        // or once a promise settles, finds anything of the lane still held in the core: a write
+        // it releases finds no basket, and its result is recorded into nothing.
+        try {
+          hooks?.laneClosed?.(lane);
+        } catch (error: unknown) {
+          logger.error({ err: error }, 'Forgetting the rest of a closed lane failed.');
+        }
         const holds = [...lane.holds];
         lane.holds.clear();
         for (const work of holds) {

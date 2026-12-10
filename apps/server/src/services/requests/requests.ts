@@ -15,11 +15,11 @@
  * - No request changes inside a step of the core. A draft, a discard, a submit or a hang-up
  *   called while the core performs a step (by a bus listener) throws and changes nothing; the
  *   listener acts once the step has returned. A withdrawal waits for its turn in the queue.
- * - Reconciliation reads the open request, the generation's basket as it shows now, the ledger
- *   record of the request's command and the lane's source health, and settles a verdict, all in one
- *   synchronous step. It runs when a request turns UNCERTAIN, and whenever the cashier adapter or
- *   the store asks: after a register write is recorded, after a lane step, and when a source turns
- *   live again.
+ * - Reconciliation reads the open request, the generation's basket as it shows now, the record of
+ *   the request's command in its lane's ledger and the lane's source health, and settles a verdict,
+ *   all in one synchronous step. It runs when a request turns UNCERTAIN, and whenever the cashier
+ *   adapter or the store asks: after a register write is recorded, after a lane step, and when a
+ *   source turns live again.
  * - Deadlines arrive from the store's timers, never through the serial queue, so a slow write
  *   never holds one up.
  */
@@ -61,8 +61,14 @@ export interface QueueRunner {
   run<T>(scope: BasketScope, task: () => T | Promise<T>): Promise<T>;
 }
 
-/** The ledger record of a command, read only. */
-export type CommandRecordReader = (commandId: CommandId) => ReconcileInput['command'];
+/**
+ * The ledger record of a command of the lane, read only: null while the lane holds none, and
+ * always null once the lane has closed.
+ */
+export type CommandRecordReader = (
+  commandId: CommandId,
+  lane: LaneEntry,
+) => ReconcileInput['command'];
 
 /**
  * What the request service may do with the store: read lanes and generations, which it sees read
@@ -144,7 +150,7 @@ export function createRequestsCore(deps: RequestsCoreDeps): RequestsCore {
     const verdict = reconcileRequest({
       entry,
       snapshot: store.observed(generation),
-      command: commandId === null ? null : commandRecord(commandId),
+      command: commandId === null ? null : commandRecord(commandId, generation.lane),
       sourceHealth: generation.lane.source.health,
     });
     if (verdict.verdict === 'pending') return;

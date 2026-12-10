@@ -8,7 +8,7 @@
  * - Actions take effect in the order `act` is called. Every action but Heartbeat and CardRendered
  *   is a task of a basket generation's serial queue, the queue the register writes use, so no
  *   action overtakes one that came before it:
- *   - a register write, in the queue of the generation it names, through the executor;
+ *   - a register write, in the queue of the generation it names, through its lane's executor;
  *   - ApplyRequest, Discuss, Decline and CloseReview, in the queue of the generation they name
  *     when the lane holds it (otherwise `staleGeneration` at once);
  *   - Ready, End, Reset and Issue code, in the queue of the lane's current generation as it is
@@ -20,11 +20,16 @@
  * - Heartbeat and CardRendered never wait in a queue, so a slow write holds up neither a
  *   heartbeat nor a receipt. One called while the core performs a step (by a bus listener) is
  *   taken just after that step returns, and answered then.
- * - A register write is minted a new command ID and run once through the executor; the register
- *   port checks its guards inside the write. Its answer is the write's one ledger record.
+ * - An open lane gets an executor and a command ledger of its own at its first register command,
+ *   over the core's one serial queue and register port (./lane-commands.ts). The adapter alone
+ *   hands commands to the executors, each to the executor of the lane it acts on, and the lane's
+ *   records are forgotten when it closes.
+ * - A register write is minted a new command ID and run once through the executor of its lane;
+ *   the register port checks its guards inside the write. Its answer is the write's one ledger
+ *   record.
  * - ApplyRequest reads the bound line and approves in one step, then hands the one command the
- *   approval emits to the executor without awaiting it: the write joins the queue only then,
- *   behind every task already waiting there.
+ *   approval emits to the executor of the lane whose generation emitted it, without awaiting it:
+ *   the write joins the queue only then, behind every task already waiting there.
  * - A receipt's fault is read once per receipt: a delayed one is answered when it is processed, a
  *   dropped one `unknown`.
  * - Ready and End take the open request of the current generation's book in the step that reduces
@@ -33,15 +38,15 @@
  *   reconciliation follows. While the lane's `laneEnded` is delivered, the old book is not
  *   terminated yet, so the request service still names its open request.
  * - Issue code passes pairing the current book's `checkCodeIssue`, taken in the same step.
- * - Reconciliation runs in the executor's record hook for every write of a generation, after
- *   every lane step that changed a basket, when a request turns UNCERTAIN (the request service)
- *   and when a source turns live again (the store).
+ * - Reconciliation runs in the record hook of the lane's executor for every write of a
+ *   generation, after every lane step that changed a basket, when a request turns UNCERTAIN (the
+ *   request service) and when a source turns live again (the store).
  */
 import type { CommandResult } from '@hear-my-cart/contracts';
 import { findLine } from '@hear-my-cart/domain/basket';
 import type { RegisterCommand } from '@hear-my-cart/domain/commands';
 import type { BasketScope, Step } from '@hear-my-cart/domain/effects';
-import type { CommandExecutor, LedgerRecord, SerialQueue } from '@hear-my-cart/domain/executor';
+import type { LedgerRecord, SerialQueue } from '@hear-my-cart/domain/executor';
 import type { IdSource, Result, Scheduler } from '@hear-my-cart/domain/kernel';
 import { reduceLane, type LaneAction, type LaneRefusal } from '@hear-my-cart/domain/lane';
 import { checkCodeIssue, findRequest, type RequestRefusal } from '@hear-my-cart/domain/requests';
@@ -58,6 +63,7 @@ import type {
 } from '../ports.js';
 import type { RequestsCore } from '../requests/index.js';
 import type { LaneEntry, StoreCore } from '../store/index.js';
+import type { LaneCommands } from './lane-commands.js';
 import {
   ALREADY_APPLIED,
   APPLIED,
@@ -88,7 +94,11 @@ const NO_RECEIPT_FAULT: ReceiptFault = Object.freeze({ kind: 'none' });
 export interface CashierAdapterDeps {
   readonly store: StoreCore;
   readonly requests: RequestsCore;
-  readonly executor: CommandExecutor;
+  /**
+   * The lanes' executors: an open lane gets its own at its first register command, and every
+   * register command runs through its own lane's.
+   */
+  readonly commands: LaneCommands;
   readonly queue: SerialQueue;
   readonly pairing: PairingService;
   readonly scheduler: Scheduler;
@@ -164,7 +174,7 @@ function writeCommand(
 }
 
 export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
-  const { store, requests, executor, queue, pairing, scheduler, faults, ids, logger } = deps;
+  const { store, requests, commands, queue, pairing, scheduler, faults, ids, logger } = deps;
 
   /**
    * One step of an action, as a task of the generation's queue: it runs after every task already
@@ -194,15 +204,18 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
     };
   }
 
-  function execute(command: RegisterCommand): Promise<LedgerRecord> {
-    return executor.execute(command, recorded(command));
+  /** Runs a command once, through the executor of the lane it belongs to. */
+  function execute(lane: LaneEntry, command: RegisterCommand): Promise<LedgerRecord> {
+    return commands.executorOf(lane).execute(command, recorded(command));
   }
 
   function write(lane: LaneEntry, action: WriteAction): Promise<CommandResult> {
     const latest = store.current(lane);
     if (action.generation !== latest.scope.generation) return Promise.resolve(STALE_GENERATION);
     const command = writeCommand(action, latest.scope, ids.commandId());
-    return execute(command).then((record) => (lane.open ? writeResult(record) : SESSION_EXPIRED));
+    return execute(lane, command).then((record) =>
+      lane.open ? writeResult(record) : SESSION_EXPIRED,
+    );
   }
 
   /*
@@ -217,7 +230,7 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
       if (entry === null) return rejected('notFound');
       const line = findLine(generation.basket, entry.request.lineId);
       if (line === null) return rejected('notFound');
-      const { step, commands } = requests.step(generation, {
+      const { step, commands: approved } = requests.step(generation, {
         type: 'approve',
         requestId: action.requestId,
         expectedVersion: action.requestVersion,
@@ -227,9 +240,10 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
         // The bound line changed before the approval: a request it already meets is settled.
         requests.reconcile(generation);
       }
-      for (const command of commands) {
-        // Not awaited: the write joins this same queue now, behind every task already waiting.
-        execute(command).catch((error: unknown) => {
+      for (const command of approved) {
+        // Not awaited: the write joins this same queue now, behind every task already waiting,
+        // through the executor of the lane whose generation emitted it.
+        execute(generation.lane, command).catch((error: unknown) => {
           logger.error({ err: error }, 'An approved register write failed.');
         });
       }

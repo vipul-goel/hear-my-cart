@@ -1,30 +1,36 @@
-import { createExecutor, createLedger, createSerialQueue } from '@hear-my-cart/domain/executor';
+import { createSerialQueue } from '@hear-my-cart/domain/executor';
 import { createIdSource } from '@hear-my-cart/domain/kernel';
 
 import type { CreateRegisterCore, RegisterCore, RegisterCoreDeps } from '../ports.js';
 import { createRequestsCore } from '../requests/index.js';
 import { createStoreCore } from '../store/index.js';
 import { createCashierAdapter } from './adapter.js';
+import { createLaneCommands } from './lane-commands.js';
 import { createRegisterPort } from './register-port.js';
 
 /**
- * Builds the basket store, the request service and the cashier adapter together. They share one
- * serial queue per basket generation and one command ledger; the one executor over that queue,
- * that ledger and the register port is held by the cashier adapter alone. Building draws nothing
- * from the random source and writes no log line.
+ * Builds the basket store, the request service and the cashier adapter together. The request
+ * service and the cashier adapter share one serial queue per basket generation. An open lane gets
+ * a command ledger and an executor of its own at its first register command, over that queue and
+ * the core's one register port, which writes to the store's baskets (./lane-commands.ts). The
+ * cashier adapter alone hands commands to the executors, the request service reads a command's
+ * record from its lane's ledger, and the store tells the core when a lane closes, so that the
+ * lane's records are forgotten with the rest of the lane. Building draws nothing from the random
+ * source and writes no log line.
  */
 export const createRegisterCore: CreateRegisterCore = (deps: RegisterCoreDeps): RegisterCore => {
   const { bus, catalog, clock, config, faults, logger, pairing, random, scheduler } = deps;
   const ids = createIdSource(random);
   const queue = createSerialQueue();
-  const ledger = createLedger();
 
   const store = createStoreCore({ config, logger, clock, scheduler, random, bus, ids });
+  const port = createRegisterPort({ store, catalog, scheduler, faults });
+  const commands = createLaneCommands({ port, queue });
   const requests = createRequestsCore({
     store,
     catalog,
     queue,
-    commandRecord: (commandId) => ledger.get(commandId),
+    commandRecord: (commandId, lane) => commands.recorded(lane, commandId),
     logger,
   });
   store.connect({
@@ -34,14 +40,15 @@ export const createRegisterCore: CreateRegisterCore = (deps: RegisterCoreDeps): 
     sourceLive: (lane) => {
       requests.reconcileLane(lane);
     },
+    laneClosed: (lane) => {
+      commands.forget(lane);
+    },
   });
 
-  const port = createRegisterPort({ store, catalog, scheduler, faults });
-  const executor = createExecutor({ port, queue, ledger });
   const cashier = createCashierAdapter({
     store,
     requests,
-    executor,
+    commands,
     queue,
     pairing,
     scheduler,

@@ -198,7 +198,8 @@ export interface BasketStore {
   snapshot(scope: BasketScope): Snapshot | null;
   /**
    * Forgets a lane: the baskets, request books and event logs of every generation, its source
-   * health, and every timer they hold; then closes the lane on the bus. Idempotent.
+   * health, every timer they hold and the records of its register commands; then closes the lane
+   * on the bus. Idempotent.
    */
   closeLane(lane: LaneLabel): void;
 }
@@ -215,9 +216,9 @@ export interface BasketStore {
  * - It acts only on the lane the capability names. A lane that is not open (its session ended)
  *   gives `sessionExpired`.
  * - Register writes (`LoadSample`, `Scan`, `SetQuantity`, `ApplyRiceOffer`, and the command an
- *   approval binds) run once each through the executor, in the generation's serial queue, and the
- *   guards are checked again inside the write against the basket as it is then. A possibly
- *   applied write is never sent again.
+ *   approval binds) run once each through their lane's executor, in the generation's serial
+ *   queue, and the guards are checked again inside the write against the basket as it is then. A
+ *   possibly applied write is never sent again.
  * - Card decisions (`ApplyRequest`, `Discuss`, `Decline`, `CloseReview`) and receipts
  *   (`CardRendered`) name a request of any generation the lane still holds, at the version shown.
  *   `ApplyRequest` checks the bound line inside the same serial queue as the write it then runs.
@@ -227,8 +228,9 @@ export interface BasketStore {
  * - `Heartbeat` starts the lane's register source on its first arrival and restarts the staleness
  *   deadline on every later one. When the source turns live again, every open request of the lane
  *   is reconciled.
- * - Reconciliation runs in the executor's record hook, when a request turns UNCERTAIN, after every
- *   committed change of the request's generation, and when the source turns live again.
+ * - Reconciliation runs in the record hook of the lane's executor, when a request turns UNCERTAIN,
+ *   after every committed change of the request's generation, and when the source turns live
+ *   again.
  * - Every definite rejection from the register is one of the domain's command rejections, so an
  *   approved request ends FAILED or STALE rather than UNCERTAIN when the write was refused.
  * - With a fault switch, the lane's commit fault applies to each register write and its receipt
@@ -489,7 +491,12 @@ export interface PairingServiceDeps extends ServiceDeps {
   readonly bus: EventBus;
 }
 
-/** The store, the request service and the cashier adapter share one serial queue and ledger. */
+/**
+ * The request service and the cashier adapter share one serial queue per basket generation. An
+ * open lane gets a command ledger and an executor of its own at its first register command, over
+ * that queue and the core's one register port, which writes to the store's baskets. The lane's
+ * records are forgotten when it closes.
+ */
 export interface RegisterCoreDeps extends ServiceDeps {
   readonly catalog: Catalog;
   readonly bus: EventBus;
