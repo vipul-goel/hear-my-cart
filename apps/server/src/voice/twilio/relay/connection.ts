@@ -54,8 +54,9 @@ type ClaimRefusal = Extract<ClaimCallResult, { ok: false }>['reason'];
 
 /**
  * Why a socket was closed before it was connected to a call. Fixed words only. A `not-setup`
- * refusal's log line also names the frame's kind, type and field names (see NotSetupDetail); the
- * other refusals' lines say the reason and nothing else.
+ * refusal's log line also names the frame's kind, type and field names and, for an `info` frame,
+ * the event's own name when it is 1 to 32 ASCII letters (the logger writes a 32-letter name as
+ * [redacted]; see NotSetupDetail); the other refusals' lines say the reason and nothing else.
  *
  * - `not-setup`: the first message was not a valid `setup` (a binary frame, text that does not
  *   parse, another message type or a `setup` of an unexpected shape).
@@ -66,9 +67,11 @@ type ClaimRefusal = Extract<ClaimCallResult, { ok: false }>['reason'];
 export type RelayRefusal = 'not-setup' | 'setup-timeout' | 'wrong-account' | ClaimRefusal;
 
 /**
- * What the refusal line of a `not-setup` first frame adds, names only: whether the frame was
- * binary or text, the trace view of a text frame, and for a frame of type `setup` the fields that
- * kept it from being read. With these the log says which field a changed `setup` had.
+ * What the refusal line of a `not-setup` first frame adds: whether the frame was binary or text,
+ * the trace view of a text frame, and for a frame of type `setup` the fields that kept it from
+ * being read. It holds names and no value of the frame, except that the trace view of an `info`
+ * frame carries the event's own name when it is 1 to 32 ASCII letters (the logger writes a
+ * 32-letter name as [redacted]). With these the log says which field a changed `setup` had.
  */
 type NotSetupDetail =
   | { readonly frameKind: 'binary'; readonly relayType: 'unknown' }
@@ -117,13 +120,18 @@ function ignoreSendError(): void {
  *   the account is checked, then the call is claimed with its relay token. Anything else closes
  *   the socket with a policy violation; such a socket never reaches `connect` and ends no call.
  * - After a claim, `connect` is called once with the socket's port. Every later text frame is
- *   parsed, logged by its trace view (type and field names, never a value) and handed to the
- *   handler in arrival order; a repeated `setup` and a binary frame are dropped and logged.
+ *   parsed, logged by its trace view and handed to the handler in arrival order; a repeated
+ *   `setup` and a binary frame are dropped and logged. The trace view holds the type and field
+ *   names and, for an `info` event, its own name when it is 1 to 32 ASCII letters (the logger
+ *   writes a 32-letter name as [redacted]); no other value of the frame is logged.
  * - The store's end-of-call listener is the only place the handler's `onClosed` is called: a
  *   socket close ends the call in the store, and a status callback ends it there too, so either
  *   order gives one teardown.
- * - A log line names the call by its handle and says fixed words; a message appears only as its
- *   log view or its trace view, which hold names and never a value.
+ * - A log line names the call by its handle and says fixed words. Of a message it holds the type
+ *   and field names only (its log view, its trace view, or the fields that kept a `setup` from
+ *   being read), plus, on a trace view, an `info` event's own name when it is 1 to 32 ASCII
+ *   letters (the logger writes a 32-letter name as [redacted]). No other value of a message is
+ *   logged.
  */
 export function openRelayConnection(
   socket: WebSocket,
@@ -304,7 +312,9 @@ export function openRelayConnection(
       return;
     }
     // One line per message, in arrival order, before the handler acts on it; the logger adds the
-    // time. Names only: the type and the frame's field names, never a value.
+    // time. It holds the type and the frame's field names and, for an `info` event, its own name
+    // when it is 1 to 32 ASCII letters (the logger writes a 32-letter name as [redacted]); no
+    // other value of the frame.
     logger.info(
       { ...callFields(), event: 'relayMessage', ...traceViewOf(frame, message) },
       'relay message received',

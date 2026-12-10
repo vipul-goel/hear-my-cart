@@ -42,9 +42,11 @@ const PLAIN_CONTENT_TYPE = 'text/plain; charset=utf-8';
  *   the call, connects it once and tears it down once.
  * - A socket error writes one `relay socket error` line with the error's fixed type; the app's
  *   registration then terminates the socket.
- * - When the app closes, the relay's shutdown runs before any other socket is closed: every open
- *   socket is closed with the going-away code and reason, and each connected call is torn down
- *   once.
+ * - When the app closes, its registration runs the socket routes' shutdowns in the order they were
+ *   added, then closes any socket still open with its generic going-away close. The register's
+ *   shutdown runs first, because the register plugin comes before voice in the plugin list; the
+ *   relay's runs next, before that generic close. So every open relay socket is still closed with
+ *   the relay's own going-away code and reason, and each connected call is torn down once.
  *
  * There is no option, setting or mode that skips the signature check, and the signed URL never
  * comes from the request.
@@ -99,7 +101,8 @@ export const registerRelaySocket: RegisterRelaySocket = async (fastify, deps) =>
     done();
   };
 
-  // Runs when the app closes, before the app closes any other socket.
+  // Runs when the app closes: after the shutdowns added before it (the register's, whose plugin
+  // comes first) and before the app's generic close of any socket still open.
   sockets.onShutdown(() => {
     for (const connection of [...connections]) connection.shutdown();
   });

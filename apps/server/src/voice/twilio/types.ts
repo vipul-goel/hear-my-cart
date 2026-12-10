@@ -42,7 +42,7 @@ export type DtmfKey = (typeof DTMF_KEYS)[number];
  * These are the application's own shapes, produced by the message schemas from the platform's
  * wire messages. The wire field names stay inside the schemas, so a difference found on a live
  * call changes the schemas and nothing else. Every text field is untrusted caller or platform
- * text and is never logged.
+ * text and is never logged, except an `info` event's own name, as RelayInfo says.
  * ------------------------------------------------------------------------------------------ */
 
 /** The first message of a socket. It names the call the socket claims to belong to. */
@@ -84,8 +84,10 @@ export interface RelayInterrupt {
  * A platform event message. The platform's message reference shows one form, a `name` and a
  * `value`, for the configuration event, which this server does not subscribe to. The shape of the
  * speaker and tokens-played events it does subscribe to is not documented. So every field other
- * than `type` is passed on as received for the playback tracker to judge. Values are untrusted
- * and never logged.
+ * than `type` is passed on as received for the playback tracker to judge. Values are untrusted,
+ * and the only one ever logged is the event's own `name`, when it is a string of 1 to 32 ASCII
+ * letters: on the relay socket's trace line for the message, or on its refusal line when the
+ * event is the socket's first frame. The logger writes a 32-letter name as [redacted].
  */
 export interface RelayInfo {
   readonly type: 'info';

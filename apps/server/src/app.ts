@@ -168,9 +168,10 @@ export const SOCKET_GOING_AWAY = Object.freeze({ code: 1001, reason: 'server shu
 /** What a socket route's own error handling receives for one error on one of its sockets. */
 export interface SocketFailure {
   /**
-   * The socket library's code for the error when it is one of its fixed names, such as
-   * `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, otherwise `unknown`. The only part of the error that may
-   * be logged; the error itself is not passed on.
+   * The error's `code` when it is `WS_ERR_` followed by 1 to 60 capital letters or underscores,
+   * such as the socket library's `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, otherwise `unknown`: a code
+   * with a digit, such as `WS_ERR_INVALID_UTF8`, is `unknown` (socketErrorTypeOf). The only part
+   * of the error that may be logged; the error itself is not passed on.
    */
   readonly errorType: string;
   /** The socket. It is terminated as soon as the handling returns. */
@@ -215,7 +216,11 @@ declare module 'fastify' {
   }
 }
 
-/** The socket library's code for an error when it is one of its fixed names, else `unknown`. */
+/**
+ * The error's `code` when it is `WS_ERR_` followed by 1 to 60 capital letters or underscores, else
+ * `unknown`. A code with a digit, such as the socket library's `WS_ERR_UNEXPECTED_RSV_1`,
+ * `WS_ERR_UNEXPECTED_RSV_2_3` and `WS_ERR_INVALID_UTF8`, is therefore logged as `unknown`.
+ */
 function socketErrorTypeOf(error: unknown): string {
   const code: unknown =
     typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined;
