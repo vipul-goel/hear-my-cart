@@ -15,6 +15,7 @@ import {
   createScriptedPlaybackTracker,
 } from '../playback/index.js';
 import {
+  INTERRUPTION_SIGNALS,
   MAX_INTERRUPTED_READBACKS,
   REPLAY_HOLD_LIMIT_MS,
   type Confirmation,
@@ -24,9 +25,11 @@ import {
   type InterruptionSignal,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
+  type Turn,
   type Utterance,
   type UtteranceId,
 } from '../types.js';
+import { createTurnSerialiser } from '../turns/index.js';
 import {
   MAX_REPLACED_PER_BEGIN,
   createConsentGate,
@@ -156,6 +159,8 @@ function fixture(options: FixtureOptions = {}): Fixture {
     },
     pending: () => raw.pending(),
     key: (key: DtmfKey) => raw.key(key),
+    heard: (turn: Turn) => raw.heard(turn),
+    understood: (turn: Turn) => raw.understood(turn),
     interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
     end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
     stop: (stage: 'ending' | 'over') => raw.stop(stage),
@@ -425,10 +430,11 @@ describe('[T06] consent gate: arming and the one fresh consent', () => {
     expect(fx.gate.key('1')).toBe('consented');
   });
 
-  it('[T06] keys before the readback finished are discarded and never count later', () => {
+  it('[T06] keys other than 2 before the readback finished are discarded and never count later', () => {
     const fx = fixture();
     const { utteranceId } = fx.gate.begin(fx.request());
-    for (const key of ['1', '2', '7', '0', '3', '#', '9'] as const) {
+    // 2 cancels before arming too: see "2 cancels at any time" below.
+    for (const key of ['1', '7', '0', '3', '#', '9'] as const) {
       expect(fx.gate.key(key)).toBe('discarded');
     }
     expect(fx.gate.key('*')).toBe('released');
@@ -574,12 +580,19 @@ describe('[T06] consent gate: when playback cannot be confirmed', () => {
     // The unsent readback was dropped; the uncertainty line and a new readback were said.
     expect(fx.texts()).toEqual([UNCERTAIN, READBACK]);
     expect(fx.said.slice(1).every((item) => item.utterance.priority === 'answer')).toBe(true);
-    for (const key of ['1', '2', '7', '#'] as const) {
+    for (const key of ['1', '7', '#'] as const) {
       fx.scheduler.advanceBy(2_000);
       expect(fx.gate.key(key)).toBe('reprompted');
     }
     expect(fx.gate.key('*')).toBe('released');
     expect(fx.current().state).toBe('reading');
+    expect(consents(fx)).toEqual([]);
+    // 2 is not re-prompted: it cancels, and nothing more is said.
+    const saidBefore = fx.said.length;
+    fx.scheduler.advanceBy(2_000);
+    expect(fx.gate.key('2')).toBe('cancelled');
+    expect(fx.said).toHaveLength(saidBefore);
+    expect(endings(fx)).toEqual(['cancelled']);
     expect(consents(fx)).toEqual([]);
   });
 
@@ -1064,13 +1077,14 @@ describe('[T06] consent gate: the replay waits for the end of the caller’s utt
     expect(fx.current().interruptions).toBe(1);
   });
 
-  it('[T06] keys during the wait are discarded, 2 and 7 included, star is released, and none moves the replay', () => {
+  it('[T06] keys other than 2 during the wait are discarded, 7 included, star is released, and none moves the replay', () => {
     const fx = fixture();
     const { sentAt } = sentReadback(fx);
     fx.scheduler.advanceTo(sentAt + 1_000);
     fx.gate.interrupted('speaking');
     fx.scheduler.advanceTo(sentAt + 3_000);
-    for (const key of DTMF_KEYS) {
+    // 2 cancels during the wait: see "2 cancels at any time" below.
+    for (const key of DTMF_KEYS.filter((pressed) => pressed !== '2')) {
       expect(fx.gate.key(key)).toBe(key === '*' ? 'released' : 'discarded');
     }
     expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 1 });
@@ -1610,5 +1624,605 @@ describe('[T06] consent gate: the end of the call', () => {
     expect(() => fx.gate.stop('open' as 'over')).toThrow(TypeError);
     fx.gate.begin(fx.request());
     expect(fx.gate.pending()?.state).toBe('reading');
+  });
+});
+
+const WITHDRAWAL = { kind: 'withdrawal', requestId: RequestIdSchema.parse('request-a') } as const;
+
+interface PendingState {
+  readonly name: string;
+  /** A fresh fixture with one confirmation pending in this state. */
+  readonly into: () => Fixture;
+}
+
+/** Every state a pending confirmation can be in when a key arrives, each from a fresh start. */
+const PENDING_STATES: readonly PendingState[] = [
+  {
+    name: 'its readback queued, not yet sent',
+    into: () => {
+      const fx = fixture();
+      fx.gate.begin(fx.request());
+      return fx;
+    },
+  },
+  {
+    name: 'its readback playing',
+    into: () => {
+      const fx = fixture();
+      sentReadback(fx);
+      fx.scheduler.advanceBy(500);
+      return fx;
+    },
+  },
+  {
+    name: 'its readback in flight while the tracker answers unknown',
+    into: () => {
+      const fx = fixture({ tracker: 'fail-closed' });
+      sentReadback(fx);
+      fx.scheduler.advanceBy(2_000);
+      return fx;
+    },
+  },
+  {
+    name: 'its readback finished, inside the guard window',
+    into: () => {
+      const fx = fixture();
+      fx.gate.begin(fx.request());
+      fx.playOut();
+      fx.scheduler.advanceBy(GUARD_MS - 1);
+      return fx;
+    },
+  },
+  ...INTERRUPTION_SIGNALS.map((signal): PendingState => ({
+    name: `the wait after an interruption reported with ${signal}`,
+    into: () => {
+      const fx = fixture();
+      sentReadback(fx);
+      fx.scheduler.advanceBy(500);
+      fx.gate.interrupted(signal);
+      fx.scheduler.advanceBy(100);
+      return fx;
+    },
+  })),
+  {
+    name: 'the wait after the tracker reported the readback cut off',
+    into: () => {
+      const fx = fixture();
+      const { readback } = sentReadback(fx);
+      fx.scheduler.advanceBy(500);
+      (fx.tracker as ScriptedPlaybackTracker).interrupt(readback);
+      fx.scheduler.advanceBy(100);
+      return fx;
+    },
+  },
+  {
+    name: 'the third interruption, before the stopped line is said',
+    into: () => {
+      const fx = fixture();
+      fx.gate.begin(fx.request());
+      interruptAndWait(fx);
+      interruptAndWait(fx);
+      fx.gate.interrupted();
+      return fx;
+    },
+  },
+  {
+    name: 'the replays stopped',
+    into: () => {
+      const fx = fixture();
+      fx.gate.begin(fx.request());
+      for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) interruptAndWait(fx);
+      expect(fx.texts()).toEqual([STOPPED]);
+      return fx;
+    },
+  },
+  {
+    name: 'armed',
+    into: () => {
+      const fx = fixture();
+      armed(fx);
+      return fx;
+    },
+  },
+  {
+    name: 'a withdraw offer with its readback playing',
+    into: () => {
+      const fx = fixture();
+      const { utteranceId } = fx.gate.begin(fx.request({ subject: WITHDRAWAL }));
+      fx.send(utteranceId!);
+      return fx;
+    },
+  },
+  {
+    name: 'a withdraw offer in the wait after an interruption',
+    into: () => {
+      const fx = fixture();
+      fx.gate.begin(fx.request({ subject: WITHDRAWAL }));
+      fx.gate.interrupted('utteranceEnded');
+      return fx;
+    },
+  },
+  {
+    name: 'a withdraw offer, armed',
+    into: () => {
+      const fx = fixture();
+      armed(fx, { subject: WITHDRAWAL });
+      return fx;
+    },
+  },
+];
+
+describe('[T06] consent gate: 2 cancels at any time', () => {
+  it.each(PENDING_STATES)(
+    '[T06] $name: 2 ends it as cancelled, nothing is sent, said or read again, and a later 1 sends nothing',
+    ({ into }) => {
+      const fx = into();
+      const before = fx.current();
+      const saidBefore = fx.said.length;
+      expect(fx.gate.key('2')).toBe('cancelled');
+      expect(fx.effects).toEqual([
+        { kind: 'ended', confirmation: { ...before, state: 'cancelled' }, reason: 'cancelled' },
+      ]);
+      // No uncertain line, no readback and no stopped line; nothing of it is left to be sent.
+      expect(fx.said).toHaveLength(saidBefore);
+      expect(fx.said.filter((item) => !item.sent && !item.cancelled)).toEqual([]);
+      expect(fx.gate.pending()).toBeNull();
+      // No guard, wait or expiry timer is left, so nothing is read again later.
+      expect(fx.scheduler.pendingCount()).toBe(0);
+      fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      expect(fx.said).toHaveLength(saidBefore);
+      expect(fx.gate.key('1')).toBe('not-pending');
+      expect(consents(fx)).toEqual([]);
+      expectEachEndedOnce(fx);
+    },
+  );
+
+  it('[T06] a withdraw offer cancelled by 2 before it armed withdraws nothing: the request stays open', () => {
+    const fx = fixture();
+    const offer = fx.gate.begin(fx.request({ subject: WITHDRAWAL }));
+    expect(fx.gate.key('2')).toBe('cancelled');
+    expect(fx.effects).toEqual([
+      { kind: 'ended', confirmation: { ...offer, state: 'cancelled' }, reason: 'cancelled' },
+    ]);
+    expect(consents(fx)).toEqual([]);
+  });
+
+  it('[T06] every other key keeps its answer before arming: discarded, or reprompted while the tracker answers unknown', () => {
+    const playing = fixture();
+    sentReadback(playing);
+    const unknown = fixture({ tracker: 'fail-closed' });
+    sentReadback(unknown);
+    for (const key of DTMF_KEYS.filter((pressed) => pressed !== '2')) {
+      expect(playing.gate.key(key)).toBe(key === '*' ? 'released' : 'discarded');
+      expect(unknown.gate.key(key)).toBe(key === '*' ? 'released' : 'reprompted');
+    }
+    for (const fx of [playing, unknown]) {
+      expect(fx.effects).toEqual([]);
+      expect(fx.current().state).toBe('reading');
+    }
+  });
+});
+
+/** A scripted tracker that answers `unknown` for every utterance put in `unknown`. */
+function unknownOnRequestTracker(): {
+  readonly tracker: ScriptedPlaybackTracker;
+  readonly unknown: Set<UtteranceId>;
+} {
+  const scripted = createScriptedPlaybackTracker();
+  const unknown = new Set<UtteranceId>();
+  const tracker: ScriptedPlaybackTracker = {
+    variant: 'scripted',
+    utteranceSent: (utterance) => scripted.utteranceSent(utterance),
+    observe: (message) => scripted.observe(message),
+    answer: (id) => (unknown.has(id) ? 'unknown' : scripted.answer(id)),
+    onChange: (listener) => scripted.onChange(listener),
+    observedShapes: () => scripted.observedShapes(),
+    sent: () => scripted.sent(),
+    lastSent: () => scripted.lastSent(),
+    finish: (id) => scripted.finish(id),
+    interrupt: (id) => scripted.interrupt(id),
+  };
+  return { tracker, unknown };
+}
+
+/** A current turn of a call of its own. */
+const freshTurn = (): Turn => createTurnSerialiser().begin();
+
+describe('[T06] consent gate: held while the call works out what the caller said', () => {
+  it('[T06] armed and held, a 1 is held: nothing is sent or said and it stays armed; the next 1 consents once', () => {
+    const fx = fixture();
+    const before = armed(fx);
+    fx.gate.heard(freshTurn());
+    const saidBefore = fx.said.length;
+    expect(fx.gate.key('1')).toBe('held');
+    expect(fx.effects).toEqual([]);
+    expect(fx.said).toHaveLength(saidBefore);
+    expect(fx.current()).toEqual(before);
+    expect(fx.gate.key('1')).toBe('consented');
+    expect(consents(fx)).toHaveLength(1);
+    expect(fx.gate.key('1')).toBe('not-pending');
+    expect(consents(fx)).toHaveLength(1);
+  });
+
+  it('[T06] understood with the holding turn while it is current ends the hold: the next 1 consents', () => {
+    for (const heardWhile of ['armed', 'reading'] as const) {
+      const fx = fixture();
+      const turn = freshTurn();
+      if (heardWhile === 'armed') {
+        armed(fx);
+        fx.gate.heard(turn);
+      } else {
+        fx.gate.begin(fx.request());
+        fx.gate.heard(turn);
+        fx.playOut();
+        fx.scheduler.advanceBy(GUARD_MS);
+      }
+      fx.gate.understood(turn);
+      expect(fx.gate.key('1')).toBe('consented');
+      expect(consents(fx)).toHaveLength(1);
+    }
+  });
+
+  it('[T06] a later heard makes its turn the holding one: understood with the earlier turn ends nothing', () => {
+    const fx = fixture();
+    // Two turns that are both current, so only which one holds decides.
+    const first = freshTurn();
+    const second = freshTurn();
+    armed(fx);
+    fx.gate.heard(first);
+    fx.gate.heard(second);
+    fx.gate.understood(first);
+    expect(fx.gate.key('1')).toBe('held');
+    fx.gate.heard(first);
+    fx.gate.heard(second);
+    fx.gate.understood(second);
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] understood with an older turn, a look-alike, a turn that fails or a value that is not a turn ends nothing and never throws', () => {
+    const turns = createTurnSerialiser();
+    const older = turns.begin();
+    const holding = turns.begin();
+    const lookalike: Turn = {
+      id: holding.id,
+      signal: holding.signal,
+      isCurrent: () => true,
+      act: () => true,
+    };
+    const failing = {
+      isCurrent: (): boolean => {
+        throw new Error('the turn failed');
+      },
+    };
+    const fx = fixture();
+    armed(fx);
+    fx.gate.heard(holding);
+    for (const value of [older, lookalike, failing, '1', undefined, null, {}, 42, () => true]) {
+      expect(() => fx.gate.understood(value as Turn)).not.toThrow();
+    }
+    expect(fx.gate.key('1')).toBe('held');
+    expect(fx.effects).toEqual([]);
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] understood with the holding turn once it is no longer current ends nothing', () => {
+    for (const reason of ['interruption', 'newInput', 'pause', 'reset', 'callEnded'] as const) {
+      const fx = fixture();
+      const turns = createTurnSerialiser();
+      const turn = turns.begin();
+      armed(fx);
+      fx.gate.heard(turn);
+      turns.invalidate(reason);
+      expect(() => fx.gate.understood(turn)).not.toThrow();
+      expect(fx.gate.key('1')).toBe('held');
+      expect(fx.gate.key('1')).toBe('consented');
+    }
+  });
+
+  it('[T06] a value that is not a turn still holds when heard, and understood with it never ends that hold', () => {
+    const failing = {
+      isCurrent: (): boolean => {
+        throw new Error('the turn failed');
+      },
+    };
+    for (const value of ['1', undefined, null, {}, failing]) {
+      const fx = fixture();
+      armed(fx);
+      fx.gate.heard(value as Turn);
+      expect(() => fx.gate.understood(value as Turn)).not.toThrow();
+      expect(fx.gate.key('1')).toBe('held');
+      expect(fx.gate.key('1')).toBe('consented');
+    }
+  });
+
+  it('[T06] understood with nothing pending, or while nothing is held, does nothing', () => {
+    const fx = fixture();
+    const turn = freshTurn();
+    expect(() => fx.gate.understood(turn)).not.toThrow();
+    armed(fx);
+    fx.gate.understood(turn);
+    expect(fx.effects).toEqual([]);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] heard with nothing pending holds nothing: a confirmation opened afterwards is not held', () => {
+    const fx = fixture();
+    fx.gate.heard(freshTurn());
+    expect(fx.said).toEqual([]);
+    expect(fx.effects).toEqual([]);
+    expect(fx.scheduler.pendingCount()).toBe(0);
+    armed(fx);
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] heard ends, arms, reads, replays and consents nothing', () => {
+    const fx = fixture();
+    const turns = createTurnSerialiser();
+    const { sentAt } = sentReadback(fx);
+    fx.gate.heard(turns.begin());
+    expect(fx.current()).toMatchObject({ state: 'reading', interruptions: 0 });
+    // The replay after an interruption comes when it would anyway.
+    fx.scheduler.advanceTo(sentAt + 1_000);
+    fx.gate.interrupted('utteranceEnded');
+    fx.gate.heard(turns.begin());
+    fx.scheduler.advanceTo(sentAt + 1_000 + QUIET_MS - 1);
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.scheduler.advanceBy(1);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    // The replay arms when it would anyway, and an armed confirmation stays armed.
+    fx.playOut();
+    fx.gate.heard(turns.begin());
+    fx.scheduler.advanceBy(GUARD_MS - 1);
+    expect(fx.current().state).toBe('reading');
+    fx.scheduler.advanceBy(1);
+    expect(fx.current().state).toBe('armed');
+    fx.gate.heard(turns.begin());
+    expect(fx.current()).toMatchObject({ state: 'armed', interruptions: 1 });
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    expect(fx.effects).toEqual([]);
+  });
+
+  it('[T06] before arming, a 1 while held gets the answer it gets anyway: discarded, or reprompted while the tracker answers unknown', () => {
+    const playing = fixture();
+    sentReadback(playing);
+    playing.gate.heard(freshTurn());
+    expect(playing.gate.key('1')).toBe('discarded');
+    expect(playing.texts()).toEqual([READBACK]);
+
+    const unknown = fixture({ tracker: 'fail-closed' });
+    sentReadback(unknown);
+    unknown.gate.heard(freshTurn());
+    expect(unknown.gate.key('1')).toBe('reprompted');
+    expect(unknown.texts()).toEqual([READBACK, UNCERTAIN, READBACK]);
+    for (const fx of [playing, unknown]) expect(consents(fx)).toEqual([]);
+  });
+
+  it('[T06] a 1 while still reading and held is discarded and ends the hold: the first 1 after arming consents', () => {
+    for (const when of ['while the readback plays', 'inside the guard window'] as const) {
+      const fx = fixture();
+      fx.gate.begin(fx.request());
+      fx.gate.heard(freshTurn());
+      if (when === 'inside the guard window') {
+        fx.playOut();
+        fx.scheduler.advanceBy(GUARD_MS - 1);
+        expect(fx.gate.key('1')).toBe('discarded');
+        fx.scheduler.advanceBy(1);
+      } else {
+        expect(fx.gate.key('1')).toBe('discarded');
+        fx.playOut();
+        fx.scheduler.advanceBy(GUARD_MS);
+      }
+      expect(fx.current().state).toBe('armed');
+      expect(fx.gate.key('1')).toBe('consented');
+      expect(consents(fx)).toHaveLength(1);
+    }
+  });
+
+  it('[T06] held, then 7: repeating, and the hold ends; once the repeat finished and the guard window passed, 1 consents', () => {
+    const fx = fixture();
+    armed(fx);
+    fx.gate.heard(freshTurn());
+    expect(fx.gate.key('7')).toBe('repeating');
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('1')).toBe('consented');
+
+    // After the replays stopped as well.
+    const stopped = fixture();
+    stopped.gate.begin(stopped.request());
+    for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) interruptAndWait(stopped);
+    stopped.gate.heard(freshTurn());
+    expect(stopped.gate.key('7')).toBe('repeating');
+    stopped.playOut();
+    stopped.scheduler.advanceBy(GUARD_MS);
+    expect(stopped.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] held, then 2: cancelled, armed or not', () => {
+    for (const armedFirst of [true, false]) {
+      const fx = fixture();
+      if (armedFirst) armed(fx);
+      else fx.gate.begin(fx.request());
+      fx.gate.heard(freshTurn());
+      expect(fx.gate.key('2')).toBe('cancelled');
+      expect(endings(fx)).toEqual(['cancelled']);
+      expect(fx.gate.key('1')).toBe('not-pending');
+      expect(consents(fx)).toEqual([]);
+    }
+  });
+
+  it('[T06] held, then a re-prompt: the hold ends, so the first 1 after the new readback armed consents', () => {
+    const { tracker, unknown } = unknownOnRequestTracker();
+    const fx = fixture({ tracker });
+    const { readback } = sentReadback(fx);
+    fx.gate.heard(freshTurn());
+    unknown.add(readback);
+    expect(fx.gate.key('7')).toBe('reprompted');
+    expect(fx.texts()).toEqual([READBACK, UNCERTAIN, READBACK]);
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] held, then begin: the held confirmation ends as replaced, and the new one is not held', () => {
+    const fx = fixture();
+    armed(fx);
+    fx.gate.heard(freshTurn());
+    fx.gate.begin(fx.request());
+    expect(endings(fx)).toEqual(['replaced']);
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.gate.key('1')).toBe('consented');
+    expect(endings(fx)).toEqual(['replaced', 'consented']);
+  });
+
+  it('[T06] an utterance over the readback holds it through the replay: once the replay armed, a 1 before understood is held, and the next 1 consents', () => {
+    const fx = fixture();
+    const { sentAt } = sentReadback(fx);
+    // The platform reports the utterance when it starts and when it is complete; the session
+    // tells the gate of the complete one.
+    fx.scheduler.advanceTo(sentAt + 1_000);
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceTo(sentAt + 2_000);
+    fx.gate.interrupted('utteranceEnded');
+    fx.gate.heard(freshTurn());
+    fx.scheduler.advanceBy(QUIET_MS);
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current()).toMatchObject({ state: 'armed', interruptions: 1 });
+    expect(fx.gate.key('1')).toBe('held');
+    expect(consents(fx)).toEqual([]);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('1')).toBe('consented');
+    expect(consents(fx)).toHaveLength(1);
+  });
+
+  it('[T06] no interruption signal and no replay ends the hold', () => {
+    const fx = fixture();
+    armed(fx);
+    fx.gate.heard(freshTurn());
+    for (const signal of [undefined, ...INTERRUPTION_SIGNALS]) fx.gate.interrupted(signal);
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.gate.key('1')).toBe('held');
+    expect(consents(fx)).toEqual([]);
+
+    // Reading: each kind of interruption loses the readback, which is read again; the hold stays.
+    for (const cut of ['speaking', 'utteranceEnded', 'cutOff'] as const) {
+      const replayed = fixture();
+      const { readback } = sentReadback(replayed);
+      replayed.gate.heard(freshTurn());
+      if (cut === 'cutOff') (replayed.tracker as ScriptedPlaybackTracker).interrupt(readback);
+      else replayed.gate.interrupted(cut);
+      replayed.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      expect(replayed.texts()).toEqual([READBACK, READBACK]);
+      replayed.playOut();
+      replayed.scheduler.advanceBy(GUARD_MS);
+      expect(replayed.current()).toMatchObject({ state: 'armed', interruptions: 1 });
+      expect(replayed.gate.key('1')).toBe('held');
+      expect(replayed.gate.key('1')).toBe('consented');
+    }
+
+    // Two replays in a row.
+    const twice = fixture();
+    sentReadback(twice);
+    twice.gate.heard(freshTurn());
+    for (const signal of INTERRUPTION_SIGNALS) {
+      twice.gate.interrupted(signal);
+      twice.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    }
+    twice.playOut();
+    twice.scheduler.advanceBy(GUARD_MS);
+    expect(twice.current()).toMatchObject({ state: 'armed', interruptions: 2 });
+    expect(twice.gate.key('1')).toBe('held');
+    expect(twice.gate.key('1')).toBe('consented');
+  });
+
+  it('[T06] seeded random walks of heard, understood, turns, keys, signals, playback reports and time: a 1 while held never consents, armed it is answered held, and held is never the answer otherwise', () => {
+    const waits = [0, 1, GUARD_MS - 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
+    const keys = ['1', '1', '1', '2', '7', '3', '#', '*'] as const;
+    let helds = 0;
+    let consented = 0;
+    let lifted = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const random = seeded(seed);
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const fx = fixture();
+      const scripted = fx.tracker as ScriptedPlaybackTracker;
+      const turns = createTurnSerialiser();
+      const past: Turn[] = [];
+      /** The model: the confirmation that is held, and the value that holds it. */
+      let hold: { readonly id: string; readonly by: unknown } | null = null;
+      const heldNow = (): boolean => hold !== null && hold.id === fx.gate.pending()?.id;
+      fx.gate.begin(fx.request());
+      for (let step = 0; step < 300; step += 1) {
+        const roll = random();
+        if (roll < 0.25) {
+          const key = pick(keys);
+          const before = fx.gate.pending();
+          const wasHeld = heldNow();
+          const count = consents(fx).length;
+          const result = fx.gate.key(key);
+          if (key === '1' && wasHeld) {
+            expect(result).not.toBe('consented');
+            expect(consents(fx)).toHaveLength(count);
+            if (before?.state === 'armed' && result !== 'not-pending') {
+              expect(result).toBe('held');
+              helds += 1;
+            }
+          }
+          if (result === 'held') {
+            expect(key === '1' && wasHeld && before?.state === 'armed').toBe(true);
+          }
+          if (result === 'consented') consented += 1;
+          if (key === '1' || result === 'repeating' || result === 'reprompted') hold = null;
+        } else if (roll < 0.35) {
+          // A final utterance: a new turn, heard by the gate.
+          const turn = turns.begin();
+          past.push(turn);
+          const now = fx.gate.pending();
+          fx.gate.heard(turn);
+          hold = now === null ? null : { id: now.id, by: turn };
+        } else if (roll < 0.47) {
+          // The flow says it worked out a turn: the live one, an older one, or something else.
+          const live = turns.current();
+          const value: unknown =
+            random() < 0.6 && live !== null ? live : pick<unknown>([...past, '1', undefined, {}]);
+          const lifts = heldNow() && hold?.by === value && (value as Turn).isCurrent() === true;
+          fx.gate.understood(value as Turn);
+          if (lifts) {
+            hold = null;
+            lifted += 1;
+          }
+        } else if (roll < 0.52) {
+          turns.invalidate(pick(['interruption', 'newInput'] as const));
+        } else if (roll < 0.6) {
+          fx.gate.interrupted(pick([undefined, 'speaking', 'utteranceEnded'] as const));
+        } else if (roll < 0.75) {
+          fx.scheduler.advanceBy(pick(waits));
+        } else if (roll < 0.9) {
+          // The readback in flight is sent, and finishes.
+          const inFlight = fx.gate.pending()?.utteranceId ?? null;
+          if (inFlight !== null) {
+            if (fx.said.find((item) => item.id === inFlight)?.sent !== true) fx.send(inFlight);
+            scripted.finish(inFlight);
+          }
+        } else if (roll < 0.95) {
+          const last = scripted.lastSent();
+          if (last !== null) scripted.interrupt(last.id);
+        } else {
+          fx.gate.begin(fx.request());
+        }
+      }
+      expectEachEndedOnce(fx);
+    }
+    // The walks were held at a 1 while armed, lifted holds and consented.
+    expect(helds).toBeGreaterThan(0);
+    expect(lifted).toBeGreaterThan(0);
+    expect(consented).toBeGreaterThan(0);
   });
 });

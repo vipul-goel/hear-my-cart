@@ -571,10 +571,14 @@ describe('[T06] call session: keys and the consent gate', () => {
   it('[T06] keys the gate consumes never reach the flow; star is left to it', () => {
     const h = harness();
     openConfirmation(h);
-    h.press('1273#0');
+    h.press('173#0');
     expect(keysToFlow(h)).toEqual([]);
     h.press('*');
     expect(keysToFlow(h)).toEqual(['*']);
+    // 2 is the gate's as well, before arming too: it cancels the confirmation.
+    h.press('2');
+    expect(keysToFlow(h)).toEqual(['*']);
+    expect(h.calls.at(-1)).toMatchObject({ step: 'confirmationEnded', reason: 'cancelled' });
     expect(h.steps()).not.toContain('consented');
   });
 
@@ -642,30 +646,46 @@ describe('[T06] call session: keys and the consent gate', () => {
     };
     h.session.start();
     openConfirmation(h);
-    h.press('12#');
+    h.press('17#');
     expect(h.steps()).toEqual(['started']);
+    // 2 cancels the confirmation; the entry does not see it either.
+    h.press('2');
+    expect(h.steps()).toEqual(['started', 'confirmationEnded']);
+    // With nothing pending, keys reach the entry, which holds none of the keys above.
+    h.press('35#');
+    expect(h.calls.at(-1)).toEqual({
+      step: 'digitsCollected',
+      entry: { mode: 'quantityDigits', digits: '35' },
+    });
   });
 });
 
 describe('[T06] call session: what the flow sees of the gate and the tracker', () => {
-  it('[T06] the flow’s view of the gate has no key at run time, only begin, pending, interrupted and end', () => {
+  it('[T06] the flow’s view of the gate has no key and no heard at run time, only begin, end, interrupted, pending and understood', () => {
     const h = harness();
     const view = h.session.gate as unknown as Record<string, unknown>;
-    expect('key' in h.session.gate).toBe(false);
-    expect(view.key).toBeUndefined();
+    for (const name of ['key', 'heard']) {
+      expect(name in h.session.gate).toBe(false);
+      expect(view[name]).toBeUndefined();
+    }
     expect(Reflect.ownKeys(h.session.gate).sort()).toEqual([
       'begin',
       'end',
       'interrupted',
       'pending',
+      'understood',
     ]);
     expect(Object.getPrototypeOf(h.session.gate)).toBe(Object.prototype);
     expect(Object.isFrozen(h.session.gate)).toBe(true);
-    // A key cannot be added to it either.
+    // Neither can be added to it.
     expect(() => {
       view.key = () => 'consented';
     }).toThrow(TypeError);
+    expect(() => {
+      view.heard = () => undefined;
+    }).toThrow(TypeError);
     expect('key' in h.session.gate).toBe(false);
+    expect('heard' in h.session.gate).toBe(false);
   });
 
   it('[T06] the flow’s view of the tracker is its recorded shapes only, not the tracker', () => {
@@ -683,7 +703,7 @@ describe('[T06] call session: what the flow sees of the gate and the tracker', (
     expect(h.session.playback.observedShapes()).toHaveLength(1);
   });
 
-  it('[T06] with an armed confirmation, the routes tried through the flow’s view from its key, speech and gateKey calls and from a timer are closed and nothing consents; one key 1 from the socket then consents once', () => {
+  it('[T06] with an armed confirmation, the routes tried through the flow’s view from its key, speech and gateKey calls and from a timer are closed and nothing consents; after that speech the first key 1 from the socket is held and the next consents once', () => {
     const h = harness({ reportKeys: true, start: false });
     const view = startedView(h);
     const routes: string[][] = [];
@@ -709,6 +729,11 @@ describe('[T06] call session: what the flow sees of the gate and the tracker', (
     // Nothing was read again.
     expect(h.tokens()).toEqual([READBACK]);
 
+    // The flow never said it had worked out the speech: the first 1 is held and sends nothing.
+    h.press('1');
+    expect(consentCount(h)).toBe(0);
+    expect(reports(h).at(-1)).toBe('held');
+    expect(h.session.gate.pending()).toMatchObject({ state: 'armed' });
     h.press('1');
     expect(consentCount(h)).toBe(1);
     h.press('1');
@@ -1080,6 +1105,10 @@ describe('[T06] call session: the replay waits for the end of the caller’s utt
     expect(h.session.gate.pending()).toMatchObject({ state: 'reading', interruptions: 1 });
     h.finishReadback();
     h.scheduler.advanceBy(GUARD_MS);
+    // The flow never said it had worked out the utterance, and the replay does not end the hold:
+    // the first 1 sends nothing, the next consents.
+    h.press('1');
+    expect(consentCount(h)).toBe(0);
     h.press('1');
     expect(consentCount(h)).toBe(1);
   });
@@ -1135,6 +1164,11 @@ describe('[T06] call session: the replay waits for the end of the caller’s utt
     expect(h.session.gate.pending()).toMatchObject({ state: 'armed', interruptions: 0 });
     expect(h.tokens()).toEqual([READBACK]);
     expect(consentCount(h)).toBe(0);
+    // The final prompt holds it until the flow has worked out the words, which this flow never
+    // says: the first 1 sends nothing, the next consents.
+    h.press('1');
+    expect(consentCount(h)).toBe(0);
+    expect(h.session.gate.pending()?.state).toBe('armed');
     h.press('1');
     expect(consentCount(h)).toBe(1);
   });
@@ -1409,6 +1443,7 @@ describe('[T12] call session: a key is new caller input', () => {
   it.each([
     { name: 'a 1 while the readback plays', armed: false, key: '1', result: 'discarded' },
     { name: 'a 7 while the readback plays', armed: false, key: '7', result: 'discarded' },
+    { name: 'a 2 while the readback plays', armed: false, key: '2', result: 'cancelled' },
     { name: 'a 4 while armed', armed: true, key: '4', result: 'ignored' },
     { name: 'a 7 while armed', armed: true, key: '7', result: 'repeating' },
     { name: 'a 2 while armed', armed: true, key: '2', result: 'cancelled' },
@@ -1483,6 +1518,143 @@ describe('[T12] call session: a key is new caller input', () => {
     // The next final prompt starts a turn that is current.
     const turn = heardTurn(h);
     expect(turn.isCurrent()).toBe(true);
+  });
+});
+
+describe('[T06] call session: a final prompt holds the pending confirmation until the flow has worked it out', () => {
+  it('[T06] armed, a 1 between the final prompt and the flow’s understood is held: nothing is sent, it stays armed, and the next 1 consents once', () => {
+    const h = harness({ reportKeys: true });
+    const opened = armedConfirmation(h);
+    const turn = heardTurn(h);
+    h.press('1');
+    expect(reports(h)).toEqual(['held']);
+    expect(consentCount(h)).toBe(0);
+    expect(h.steps()).not.toContain('confirmationEnded');
+    expect(h.calls.at(-1)).toMatchObject({
+      step: 'gateKey',
+      result: 'held',
+      pending: { id: opened.id, state: 'armed' },
+    });
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    // The key made the turn stale: the flow's late understood for it changes nothing.
+    expect(turn.isCurrent()).toBe(false);
+    h.session.gate.understood(turn);
+    h.press('1');
+    expect(reports(h)).toEqual(['held', 'consented']);
+    expect(consentCount(h)).toBe(1);
+    h.press('1');
+    expect(consentCount(h)).toBe(1);
+  });
+
+  it('[T06] the gate hears of the turn before the flow’s speech, and the same turn: a flow that calls understood from its speech ends the hold, so the next 1 consents', () => {
+    const h = harness({ reportKeys: true });
+    h.behaviour.speech = (turn, session) => {
+      session.gate.understood(turn.turn);
+    };
+    armedConfirmation(h);
+    h.speak('what is the total');
+    h.press('1');
+    expect(reports(h)).toEqual(['consented']);
+    expect(consentCount(h)).toBe(1);
+
+    // Over the readback as well: the hold is gone before the replay arms.
+    const over = harness({ reportKeys: true });
+    over.behaviour.speech = (turn, session) => {
+      session.gate.understood(turn.turn);
+    };
+    openConfirmation(over);
+    over.speak('what is the total');
+    over.scheduler.advanceBy(QUIET_MS);
+    over.finishReadback();
+    over.scheduler.advanceBy(GUARD_MS);
+    over.press('1');
+    expect(reports(over)).toEqual(['consented']);
+  });
+
+  it('[T06] the flow ends the hold later, from its turn while it is current: the next 1 consents', () => {
+    const h = harness({ reportKeys: true });
+    armedConfirmation(h);
+    const turn = heardTurn(h);
+    h.scheduler.advanceBy(1_000);
+    expect(turn.act(() => h.session.gate.understood(turn))).toBe(true);
+    h.press('1');
+    expect(reports(h)).toEqual(['consented']);
+  });
+
+  it('[T06] understood for a turn that an interrupt or a later prompt made stale ends nothing: the first 1 is held', () => {
+    const interrupted = harness({ reportKeys: true });
+    armedConfirmation(interrupted);
+    const first = heardTurn(interrupted);
+    interrupted.deliver({ type: 'interrupt' });
+    expect(first.isCurrent()).toBe(false);
+    interrupted.session.gate.understood(first);
+    interrupted.press('1');
+    expect(reports(interrupted)).toEqual(['held']);
+    expect(consentCount(interrupted)).toBe(0);
+
+    // The later prompt's turn holds now: only understood with it ends the hold.
+    const later = harness({ reportKeys: true });
+    armedConfirmation(later);
+    const older = heardTurn(later);
+    const newer = heardTurn(later);
+    later.session.gate.understood(older);
+    later.press('1');
+    expect(reports(later)).toEqual(['held']);
+    const latest = heardTurn(later);
+    later.session.gate.understood(newer);
+    later.session.gate.understood(latest);
+    later.press('1');
+    expect(reports(later)).toEqual(['held', 'consented']);
+  });
+
+  it('[T06] a partial prompt and an interrupt message hold nothing: armed, a 1 while the caller is still speaking consents', () => {
+    for (const input of ['partial', 'interrupt'] as const) {
+      const h = harness({ reportKeys: true });
+      armedConfirmation(h);
+      if (input === 'partial') h.speak('remove the', false);
+      else h.deliver({ type: 'interrupt' });
+      expect(h.steps()).not.toContain('speech');
+      h.press('1');
+      expect(reports(h)).toEqual(['consented']);
+      expect(consentCount(h)).toBe(1);
+    }
+  });
+
+  it('[T06] while paused a final prompt is dropped and holds nothing', () => {
+    const h = harness({ reportKeys: true });
+    h.session.setPaused(true);
+    // Opened while paused, as a flow may: pausing ended nothing, since nothing was pending.
+    armedConfirmation(h);
+    h.speak('yes send it');
+    expect(h.steps()).not.toContain('speech');
+    h.press('1');
+    expect(reports(h)).toEqual(['consented']);
+    expect(consentCount(h)).toBe(1);
+  });
+
+  it('[T06] a final prompt with nothing pending holds nothing: a confirmation the flow opens from that speech is not held', () => {
+    const h = harness({ reportKeys: true });
+    h.behaviour.speech = (_turn, session) => {
+      session.gate.begin(h.request());
+    };
+    h.speak('remove the coffee');
+    h.finishReadback();
+    h.scheduler.advanceBy(GUARD_MS);
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    h.press('1');
+    expect(reports(h)).toEqual(['consented']);
+  });
+
+  it('[T06] a held 1 reaches neither the flow’s key nor, without a key report, the flow at all, and sends nothing; the next 1 consents', () => {
+    const quiet = harness();
+    armedConfirmation(quiet);
+    heardTurn(quiet);
+    quiet.press('1');
+    expect(quiet.steps()).toEqual(['started', 'speech']);
+    expect(keysToFlow(quiet)).toEqual([]);
+    expect(quiet.session.gate.pending()?.state).toBe('armed');
+    quiet.press('1');
+    expect(consentCount(quiet)).toBe(1);
   });
 });
 
@@ -1808,9 +1980,15 @@ describe('[F05] call session: ending the call', () => {
     expect(h.port.sent).toEqual([]);
   });
 
-  it('[F05] the flow sees the gate without its key and without the end-of-call control', () => {
+  it('[F05] the flow sees the gate without its key, without heard and without the end-of-call control', () => {
     const h = harness();
-    expect(Object.keys(h.session.gate).sort()).toEqual(['begin', 'end', 'interrupted', 'pending']);
+    expect(Object.keys(h.session.gate).sort()).toEqual([
+      'begin',
+      'end',
+      'interrupted',
+      'pending',
+      'understood',
+    ]);
   });
 });
 
@@ -2105,12 +2283,16 @@ describe('[T06] call session: telling the flow what the gate did with a key', ()
     return report;
   };
 
-  it('[T06] a flow without a key report is never told, and the keys the gate consumes while reading neither reach it nor end the confirmation', () => {
+  it('[T06] a flow without a key report is never told, and the keys the gate consumes while reading neither reach it nor end the confirmation, except 2, which cancels it', () => {
     const h = harness();
     openConfirmation(h);
-    h.press('1273#0');
+    h.press('173#0');
     expect(h.steps()).toEqual(['started']);
     expect(h.session.gate.pending()?.state).toBe('reading');
+    h.press('2');
+    expect(h.steps()).toEqual(['started', 'confirmationEnded']);
+    expect(h.calls.at(-1)).toMatchObject({ step: 'confirmationEnded', reason: 'cancelled' });
+    expect(h.session.gate.pending()).toBeNull();
   });
 
   it('[T06] an early 1 is reported as discarded with the readback in flight, and consents nothing', () => {

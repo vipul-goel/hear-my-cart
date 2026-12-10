@@ -29,6 +29,7 @@ import type {
   InterruptionSignal,
   SpeechQueue,
   SpeechTurn,
+  Turn,
   Utterance,
   UtteranceId,
 } from '../types.js';
@@ -41,9 +42,11 @@ import { createSerialRunner } from './serial.js';
  *
  * Every flow method is handed the flow's view of the session (`FlowSession`): one frozen object,
  * the same on every call, without the relay's handler (`onMessage`, `onClosed`) and without
- * `start`. In it the gate has no `key` and the tracker shows only the shapes it recorded. So a key
- * reaches the gate only from the socket, through `handleKey`, and the tracker hears of an inbound
- * message only from the socket and of a send only from the speech queue.
+ * `start`. In it the gate has no `key` and no `heard`, and the tracker shows only the shapes it
+ * recorded. So a key reaches the gate only from the socket, through `handleKey`; only a final
+ * prompt from the socket, through `handlePrompt`, tells the gate that the caller spoke; and the
+ * tracker hears of an inbound message only from the socket and of a send only from the speech
+ * queue.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -196,10 +199,11 @@ export const createCallSession: CreateCallSession = (deps) => {
   });
 
   /**
-   * What the flow sees of the gate: `begin`, `pending`, `interrupted` and `end`. There is no `key`
-   * on it, not even one that refuses, and the flow's view of the session has no `onMessage`: a key
-   * reaches the gate only from the socket, through `handleKey` below. Nor is the session's
-   * end-of-call control on it.
+   * What the flow sees of the gate: `begin`, `pending`, `interrupted`, `end` and `understood`.
+   * There is no `key` on it, not even one that refuses, and the flow's view of the session has no
+   * `onMessage`: a key reaches the gate only from the socket, through `handleKey` below. Nor is
+   * `heard` on it: only `handlePrompt` below tells the gate that the caller spoke. Nor is the
+   * session's end-of-call control on it.
    */
   const gateView: FlowConsentGate = Object.freeze({
     begin: (request: ConfirmationRequest): Confirmation => gate.begin(request),
@@ -209,6 +213,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
     end: (reason: ExternalEndReason): void => {
       gate.end(reason);
+    },
+    understood: (turn: Turn): void => {
+      gate.understood(turn);
     },
   });
 
@@ -282,10 +289,14 @@ export const createCallSession: CreateCallSession = (deps) => {
     gate.interrupted(prompt.final ? 'utteranceEnded' : 'speaking');
     // The caller is speaking: alerts and replays wait for the quiet window after this.
     queue.callerSpoke(prompt.final);
+    // Until the utterance is complete the call does not have the words: nothing is held.
     if (!prompt.final) return;
     const turn = turns.begin();
-    const heard: SpeechTurn = Object.freeze({ turn, text: prompt.text, mode: digits.mode() });
-    toFlow('speech', (target) => flow.speech(heard, target));
+    // The flow has not worked out these words yet: a pending confirmation is held by this turn
+    // until the flow says it has, so a 1 pressed meanwhile sends nothing.
+    gate.heard(turn);
+    const spoken: SpeechTurn = Object.freeze({ turn, text: prompt.text, mode: digits.mode() });
+    toFlow('speech', (target) => flow.speech(spoken, target));
   };
 
   const handleInterrupt = (): void => {

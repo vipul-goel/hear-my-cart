@@ -23,6 +23,7 @@ import {
   draftRequest,
   finishReadback,
   interruptCall,
+  interruptReadbacksAlone,
   openConfirmation,
   openDraftA,
   pauseOnStar,
@@ -80,6 +81,13 @@ describe('[T06] consent gate: spoken words are never consent', () => {
     expect(pending.state).toBe('armed');
     expect(h.port.count(READBACK_A)).toBe(1);
 
+    // The flow never worked out those words, so the first 1 is held: it sends nothing, the
+    // confirmation stays armed, and that 1 ends the hold.
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    expect(h.flow.gateKeys).toEqual(['held']);
+    expect(h.flow.endings).toEqual([]);
+    expect(pendingOf(h).state).toBe('armed');
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
   });
@@ -185,7 +193,7 @@ describe('[T06] consent gate: the guard window', () => {
 });
 
 describe('[T06] consent gate: buffered digits', () => {
-  it('[T06] keys delivered after the readback finished but before the gate armed are all discarded', () => {
+  it('[T06] keys other than 2 delivered after the readback finished but before the gate armed are all discarded', () => {
     const h = scriptedHarness();
     const opened = openDraftA(h);
     h.scheduler.advanceBy(3000);
@@ -193,9 +201,9 @@ describe('[T06] consent gate: buffered digits', () => {
     const before = h.port.messages.length;
 
     // Pressed during the readback and delivered in a burst at and just after its end.
-    press(h, '1', '1', '2', '7', '3', '#');
+    press(h, '1', '1', '7', '3', '#');
     h.scheduler.advanceBy(40);
-    press(h, '1', '2', '7', '1');
+    press(h, '1', '7', '1');
 
     expect(h.flow.keys).toEqual([]);
     expect(h.flow.consents).toEqual([]);
@@ -211,6 +219,31 @@ describe('[T06] consent gate: buffered digits', () => {
 
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
+  });
+
+  it('[T06] a 2 in a buffered burst delivered before the gate armed cancels the draft: nothing is said, and the keys after it and a later 1 send nothing', () => {
+    const h = scriptedHarness();
+    const opened = openDraftA(h);
+    h.scheduler.advanceBy(3000);
+    finishReadback(h);
+    const before = h.port.messages.length;
+
+    // Pressed during the readback and delivered in a burst at its end, the 2 among them.
+    press(h, '1', '1', '2', '7', '3', '#');
+
+    expect(h.flow.reasons()).toEqual(['cancelled']);
+    expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+    expect(h.flow.gateKeys).toEqual(['discarded', 'discarded', 'cancelled']);
+    expect(h.session.gate.pending()).toBeNull();
+    // With nothing pending, the keys after the 2 are ordinary keys for the flow.
+    expect(h.flow.keys).toEqual(['7', '3', '#']);
+
+    // The guard passing arms nothing, and a later 1 sends nothing.
+    h.scheduler.advanceBy(GUARD_MS);
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    expect(h.flow.endings).toHaveLength(1);
+    expect(h.port.texts(before)).toEqual([]);
   });
 });
 
@@ -728,6 +761,44 @@ describe('[T06] consent gate: cancel with 2', () => {
     expect(h.flow.consents).toEqual([]);
     expect(h.flow.endings).toHaveLength(1);
   });
+
+  for (const phase of [
+    'while the readback plays',
+    'inside the guard window',
+    'in the wait after an interruption',
+  ] as const) {
+    it(`[T06] 2 ${phase}, before the gate armed, ends the draft as cancelled at once: nothing is said or read again, and a later 1 sends nothing`, () => {
+      const h = scriptedHarness();
+      const opened = openDraftA(h);
+      const first = readbackInFlight(h);
+      if (phase === 'inside the guard window') {
+        finishReadback(h);
+        h.scheduler.advanceBy(GUARD_MS / 2);
+      } else {
+        h.scheduler.advanceBy(500);
+        if (phase === 'in the wait after an interruption') interruptCall(h);
+      }
+      expect(pendingOf(h).state).toBe('reading');
+      const before = h.port.messages.length;
+
+      press(h, '2');
+      expect(h.flow.reasons()).toEqual(['cancelled']);
+      expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+      expect(h.flow.gateKeys).toEqual(['cancelled']);
+      expect(h.flow.keys).toEqual([]);
+      expect(h.session.gate.pending()).toBeNull();
+
+      // Nothing comes back: the readback finishing, the guard and the wait arm and read nothing.
+      if (phase === 'while the readback plays') h.tracker.finish(first);
+      h.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      expect(h.port.texts(before)).toEqual([]);
+      press(h, '1');
+      h.scheduler.advanceBy(GUARD_MS);
+      press(h, '1');
+      expect(h.flow.consents).toEqual([]);
+      expect(h.flow.endings).toHaveLength(1);
+    });
+  }
 });
 
 describe('[T06] consent gate: repeat with 7', () => {
@@ -991,6 +1062,63 @@ describe('[T06] consent gate: withdrawal uses the same gate', () => {
     press(h, '1');
     expect(h.flow.consents).toEqual([]);
   });
+
+  for (const phase of [
+    'while the withdraw offer still plays',
+    'inside the guard window after the withdraw offer',
+    'in the wait after an interrupted withdraw offer',
+    'after the withdraw offer replays stopped',
+  ] as const) {
+    it(`[T06] 2 ${phase} keeps the request: the offer ends as cancelled at once and nothing is withdrawn`, () => {
+      const h = scriptedHarness();
+      const opened = openConfirmation(h, (clock) =>
+        withdrawalRequest(clock, { readback: WITHDRAW_OFFER }),
+      );
+      const offer = readbackInFlight(h);
+      switch (phase) {
+        case 'while the withdraw offer still plays':
+          h.scheduler.advanceBy(700);
+          break;
+        case 'inside the guard window after the withdraw offer':
+          finishReadback(h);
+          h.scheduler.advanceBy(GUARD_MS / 2);
+          break;
+        case 'in the wait after an interrupted withdraw offer':
+          h.scheduler.advanceBy(700);
+          interruptCall(h);
+          break;
+        case 'after the withdraw offer replays stopped':
+          interruptReadbacksAlone(h, MAX_INTERRUPTED_READBACKS);
+          expect(pendingOf(h).interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+          expect(pendingOf(h).utteranceId).toBeNull();
+          break;
+      }
+      expect(pendingOf(h).state).toBe('reading');
+      const before = h.port.messages.length;
+
+      press(h, '2');
+      expect(h.flow.reasons()).toEqual(['cancelled']);
+      expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+      expect(h.flow.endings[0]?.confirmation.subject).toEqual({
+        kind: 'withdrawal',
+        requestId: 'requestA',
+      });
+      expect(h.flow.gateKeys).toEqual(['cancelled']);
+      expect(h.flow.keys).toEqual([]);
+      expect(h.session.gate.pending()).toBeNull();
+
+      // Nothing comes back: the offer finishing, the guard and the wait arm and read nothing, and
+      // a later 1 withdraws nothing.
+      if (phase === 'while the withdraw offer still plays') h.tracker.finish(offer);
+      h.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      press(h, '1');
+      h.scheduler.advanceBy(GUARD_MS);
+      press(h, '1');
+      expect(h.flow.consents).toEqual([]);
+      expect(h.flow.endings).toHaveLength(1);
+      expect(h.port.texts(before)).toEqual([]);
+    });
+  }
 });
 
 describe('[T06] consent gate: the call ending and a lane reset', () => {
@@ -1082,6 +1210,13 @@ describe('[T06] consent gate: the call ending and a lane reset', () => {
     expect(pending.id).toBe(opened.id);
     expect(pending.state).toBe('armed');
 
+    // The flow never worked out the words, so the first 1 is held: it sends nothing and ends the
+    // hold; the speech still ended nothing.
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    expect(h.flow.gateKeys).toEqual(['held']);
+    expect(h.flow.endings).toEqual([]);
+    expect(pendingOf(h).state).toBe('armed');
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
   });

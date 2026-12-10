@@ -179,6 +179,8 @@ function into(state: State): Rig {
 function expectedResult(state: State, key: DtmfKey): GateKeyResult {
   if (state === 'nothing pending') return 'not-pending';
   if (key === '*') return 'released';
+  // 2 cancels at any time while a confirmation is pending, before the gate arms as well as after.
+  if (key === '2') return 'cancelled';
   switch (state) {
     case 'readback in flight, playback unknown':
       return 'reprompted';
@@ -189,12 +191,10 @@ function expectedResult(state: State, key: DtmfKey): GateKeyResult {
     case 'replays stopped':
       // `#` opens the keypad menu; every digit other than 2 and 7 does nothing.
       if (key === '#') return 'released';
-      if (key === '2') return 'cancelled';
       if (key === '7') return 'repeating';
       return 'discarded';
     case 'armed':
       if (key === '1') return 'consented';
-      if (key === '2') return 'cancelled';
       if (key === '7') return 'repeating';
       return 'ignored';
   }
@@ -229,6 +229,8 @@ describe('[T06] consent gate on its own: what each key does in each state', () =
             expect(r.consents).toEqual([]);
             expect(r.gate.pending()).toBeNull();
             expect(r.gate.key('1')).toBe('not-pending');
+            // No re-prompt and nothing read again, also when playback is unknown.
+            expect(spoken).toEqual([]);
             break;
           case 'reprompted':
             expect(spoken).toEqual([UNCERTAIN_LINE, READBACK_A]);
@@ -248,7 +250,8 @@ describe('[T06] consent gate on its own: what each key does in each state', () =
             expect(r.gate.pending()).toEqual(before);
             break;
           case 'stale':
-            throw new Error('No state in this table leads to a stale key.');
+          case 'held':
+            throw new Error('No state in this table leads to a stale or a held key.');
         }
         if (expected !== 'consented') expect(r.consents).toEqual([]);
       });
@@ -545,7 +548,7 @@ describe('[T06] consent gate on its own: the wait for the replay after an interr
   });
 
   for (const [signal, wait] of SIGNAL_WAITS) {
-    it(`[T06] keys during the wait after ${signal} are discarded, 2 and 7 included, * is released, and none of them moves the replay`, () => {
+    it(`[T06] keys other than 2 during the wait after ${signal} are discarded, 7 included, * is released, and none of them moves the replay`, () => {
       const r = rig(createScriptedPlaybackTracker());
       begin(r);
       r.scheduler.advanceBy(500);
@@ -553,7 +556,7 @@ describe('[T06] consent gate on its own: the wait for the replay after an interr
       r.scheduler.advanceBy(100);
       const before = r.gate.pending();
 
-      for (const key of DTMF_KEYS) {
+      for (const key of DTMF_KEYS.filter((each) => each !== '2')) {
         expect(r.gate.key(key), `key ${key}`).toBe(key === '*' ? 'released' : 'discarded');
       }
       r.scheduler.advanceBy(0);
@@ -565,6 +568,25 @@ describe('[T06] consent gate on its own: the wait for the replay after an interr
       expect(spokenTexts(r)).toEqual([READBACK_A]);
       r.scheduler.advanceBy(1);
       expect(spokenTexts(r)).toEqual([READBACK_A, READBACK_A]);
+    });
+
+    it(`[T06] 2 during the wait after ${signal} cancels the confirmation at once: nothing is said, the readback is never read again, and a later 1 is not the gate's`, () => {
+      const r = rig(createScriptedPlaybackTracker());
+      const opened = begin(r);
+      r.scheduler.advanceBy(500);
+      r.gate.interrupted(signal);
+      r.scheduler.advanceBy(100);
+
+      expect(r.gate.key('2')).toBe('cancelled');
+      expect(r.endings.map((ending) => ending.reason)).toEqual(['cancelled']);
+      expect(r.endings[0]?.confirmation.id).toBe(opened.id);
+      expect(r.gate.pending()).toBeNull();
+
+      r.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      expect(spokenTexts(r)).toEqual([READBACK_A]);
+      expect(r.gate.key('1')).toBe('not-pending');
+      expect(r.consents).toEqual([]);
+      expect(r.endings).toHaveLength(1);
     });
 
     it(`[T06] the third interruption reported with ${signal} gives the stopped line once, ${String(wait)} ms later, and nothing is read`, () => {

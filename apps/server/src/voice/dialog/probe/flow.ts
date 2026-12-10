@@ -41,6 +41,15 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  * call with a line that says nothing was sent. The flow sends nothing, creates no request or card
  * and calls no service.
  *
+ * A key 2 at any time during the keypad test, before the gate armed too, ends it as cancelled:
+ * the caller hears so, then goodbye, and the call ends. With the fail-closed tracker this is the
+ * way to end the keypad test early.
+ *
+ * The gate holds a pending confirmation from each final caller utterance until the flow says it
+ * has worked out the words. This flow works out nothing in the keypad-test stage, so it says so
+ * at once for every turn it does not send to the language service, and for its one question
+ * when the answer comes back. A 1 after speaking is therefore never held on the test call.
+ *
  * The star key pauses and resumes speech interpretation while the caller may ask the question or
  * try the keypad test, so that pause mode can be observed on a live call. Pausing ends a pending
  * keypad test as `paused`; the flow then opens a new one at once, with a fresh life, so that keys
@@ -183,6 +192,8 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       'probe model outcome',
     );
     const acted = turn.turn.act(() => {
+      // The question has been worked out: the gate holds nothing for it any more.
+      session.gate.understood(turn.turn);
       if (stage !== 'question') return;
       const line = proposal.ok
         ? probeUnderstood(proposal.intent.kind)
@@ -245,7 +256,11 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
 
     speech(turn, session) {
       // One question per call, and only speech heard in conversation mode goes to the model.
-      if (stage !== 'question' || turn.mode !== 'conversation') return;
+      if (stage !== 'question' || turn.mode !== 'conversation') {
+        // Nothing is worked out of these words: a keypad test they held is released at once.
+        session.gate.understood(turn.turn);
+        return;
+      }
       ask(turn, session);
     },
 
@@ -269,7 +284,8 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
           sayResult(session, 'expired');
           break;
         default:
-          // `cancelled`; no other reason can occur in this flow, and any other is said as one.
+          // `cancelled`: a 2 at any time, armed or not. No other reason can occur in this flow,
+          // and any other is said as one.
           sayResult(session, 'cancelled');
           break;
       }
@@ -280,7 +296,8 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       log({ event: 'probeGateKey', gateResult: result }, 'the consent gate reported a key');
       if (stage !== 'consent' || result !== 'discarded' || pending === null) return;
       // A readback in flight means the key came before the gate armed; none in flight means the
-      // readback had been interrupted. Every other result is said by the session or above.
+      // readback had been interrupted. Every other result is said by the session or above;
+      // `held` never comes on this call, because the flow releases every hold at once.
       const line: ProbeConsentResult = pending.utteranceId !== null ? 'early' : 'interrupted';
       say(session, () => probeConsentResult(line), PROBE_KEY_RESULT_COALESCE_KEY);
     },

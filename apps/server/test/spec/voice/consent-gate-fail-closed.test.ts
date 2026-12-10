@@ -74,12 +74,12 @@ describe('[T06] consent gate with the fail-closed tracker', () => {
     expect(h.flow.consents).toEqual([]);
   });
 
-  it('[T06] 2 and 7 during an uncertain readback are answered with the same re-prompt and end nothing', () => {
+  it('[T06] 7 and # during an uncertain readback are answered with the same re-prompt and end nothing', () => {
     const h = failClosedHarness();
     const opened = openDraftA(h);
     h.scheduler.advanceBy(8000);
 
-    for (const key of ['2', '7'] as const) {
+    for (const key of ['7', '#'] as const) {
       const before = h.port.messages.length;
       press(h, key);
       expect(h.port.texts(before)).toEqual([UNCERTAIN_LINE, READBACK_A]);
@@ -88,6 +88,48 @@ describe('[T06] consent gate with the fail-closed tracker', () => {
     expect(h.flow.keys).toEqual([]);
     expect(pendingOf(h).id).toBe(opened.id);
   });
+
+  for (const phase of [
+    'during the readback',
+    'during the readback read again after a re-prompt',
+    'in the wait after an interruption',
+  ] as const) {
+    it(`[T06] 2 ${phase} cancels the draft at once with no uncertain line, and a later 1 sends nothing`, () => {
+      const h = failClosedHarness();
+      const opened = openDraftA(h);
+      if (phase === 'in the wait after an interruption') {
+        h.scheduler.advanceBy(500);
+        interruptCall(h);
+        h.scheduler.advanceBy(100);
+      } else {
+        h.scheduler.advanceBy(8000);
+        if (phase === 'during the readback read again after a re-prompt') {
+          press(h, '1');
+          expect(h.port.count(UNCERTAIN_LINE)).toBe(1);
+          expect(h.port.count(READBACK_A)).toBe(2);
+          h.scheduler.advanceBy(500);
+        }
+      }
+      const before = h.port.messages.length;
+
+      press(h, '2');
+      expect(h.port.texts(before)).toEqual([]);
+      expect(h.flow.reasons()).toEqual(['cancelled']);
+      expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+      expect(h.flow.gateKeys.at(-1)).toBe('cancelled');
+      expect(h.flow.keys).toEqual([]);
+      expect(h.session.gate.pending()).toBeNull();
+
+      // No replay and no re-prompt follow, and a later 1 sends nothing.
+      h.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+      press(h, '1');
+      h.scheduler.advanceBy(GUARD_MS * 10);
+      press(h, '1');
+      expect(h.port.texts(before)).toEqual([]);
+      expect(h.flow.consents).toEqual([]);
+      expect(h.flow.endings).toHaveLength(1);
+    });
+  }
 
   const INTERRUPTED_WAYS = [
     {
@@ -166,6 +208,35 @@ describe('[T06] consent gate with the fail-closed tracker', () => {
     press(h, '1');
     expect(h.flow.consents).toEqual([]);
     expect(pendingOf(h).state).toBe('reading');
+  });
+
+  it('[T06] 2 during an uncertain withdrawal offer keeps the request: the offer ends as cancelled with no uncertain line, and a later 1 withdraws nothing', () => {
+    const h = failClosedHarness();
+    h.flow.onStarted = (session) => {
+      session.gate.begin(withdrawalRequest(h.scheduler, { readback: 'Test offer: withdraw.' }));
+    };
+    h.session.start();
+    settle(h);
+    h.scheduler.advanceBy(5000);
+    const opened = pendingOf(h);
+    const before = h.port.messages.length;
+
+    press(h, '2');
+    expect(h.port.texts(before)).toEqual([]);
+    expect(h.flow.reasons()).toEqual(['cancelled']);
+    expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+    expect(h.flow.endings[0]?.confirmation.subject).toEqual({
+      kind: 'withdrawal',
+      requestId: 'requestA',
+    });
+    expect(h.session.gate.pending()).toBeNull();
+
+    press(h, '1');
+    h.scheduler.advanceBy(GUARD_MS * 10);
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    expect(h.flow.endings).toHaveLength(1);
+    expect(h.port.texts(before)).toEqual([]);
   });
 });
 

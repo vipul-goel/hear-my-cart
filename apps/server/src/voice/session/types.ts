@@ -32,6 +32,8 @@ import type {
  * - every word spoken is template output, rendered after validation; model text is never spoken;
  * - nothing is sent or withdrawn without a fresh key 1 after a readback has finished playing;
  * - no spoken word, partial transcript, early key or buffered key ever counts as consent;
+ * - a key 1 pressed after the caller spoke, before the call has worked out what was said, sends
+ *   nothing;
  * - when it is not certain that a readback finished playing, the gate stays closed.
  */
 
@@ -280,6 +282,7 @@ export const GATE_KEY_RESULTS = [
   'ignored',
   'consented',
   'stale',
+  'held',
   'cancelled',
   'repeating',
 ] as const;
@@ -287,22 +290,30 @@ export const GATE_KEY_RESULTS = [
  * What the gate did with a key.
  *
  * The replays of a confirmation have stopped when its interrupted readbacks have reached
- * `MAX_INTERRUPTED_READBACKS` and no readback is in flight.
+ * `MAX_INTERRUPTED_READBACKS` and no readback is in flight. A confirmation is held from the
+ * moment the caller has said something until the call has worked out what it was
+ * (`ConsentGate.heard`).
  *
  * - `not-pending`: no confirmation is pending; the key is not the gate's.
  * - `released`: a confirmation is pending and the key is one the gate leaves to the call flow:
  *   the pause key `*` at any time, and, once the replays have stopped, `#` (the keypad menu).
  * - `discarded`: the key arrived before the gate armed. It did nothing and never counts later.
- *   Before arming this is the answer to every key except `*`, 2 and 7 included; once the replays
- *   have stopped it is the answer to every digit other than 2 and 7.
- * - `reprompted`: as `discarded`, and because the tracker's answer for the readback is `unknown`
- *   the caller was told that nothing was sent and the readback is read again at once. Not an
- *   interruption.
+ *   Before arming this is the answer to every key except `*` and 2, 1 and 7 included, unless the
+ *   key is `reprompted`; once the replays have stopped it is the answer to every digit other than
+ *   2 and 7.
+ * - `reprompted`: as `discarded`, and because the tracker's answer for the readback in flight is
+ *   `unknown` the caller was told that nothing was sent and the readback is read again at once.
+ *   While that answer is `unknown` this is the answer to every key except `*` and 2, 1, 7 and `#`
+ *   included. Not an interruption.
  * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
  *   hotkey.
  * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once.
  * - `stale`: armed and 1, but the target's version changed: nothing sent, ended `targetChanged`.
- * - `cancelled`: 2, armed or after the replays stopped: ended `cancelled`.
+ * - `held`: armed and 1, but the confirmation is held: nothing sent, and it stays pending and
+ *   armed. The gate says nothing itself. That 1 ends the hold, so the next 1 can consent.
+ * - `cancelled`: 2, at any time while a confirmation is pending: before it armed, while its
+ *   readback is read or waits to be read again, after the replays stopped, and armed. Ended
+ *   `cancelled`; nothing is sent or withdrawn, and the caller is not re-prompted.
  * - `repeating`: 7, armed or after the replays stopped: the readback is read again at once and
  *   the gate arms only after that finishes.
  * Every result except `not-pending` and `released` means the key was consumed.
@@ -359,18 +370,49 @@ export interface ConsentEffects {
  *
  * One confirmation is pending at a time. It arms only when the tracker answers `finished` for
  * its readback and the guard window has then passed without interruption; any other answer keeps
- * it closed. While armed, 1 consents once, 2 cancels and 7 repeats.
+ * it closed. While armed, 1 consents once and 7 repeats. 2 cancels at any time while a
+ * confirmation is pending, before it armed too. While the call works out what the caller has
+ * just said, the confirmation is held and a 1 sends nothing (`heard`).
  */
 export interface ConsentGate {
   /**
    * Opens a confirmation and queues its readback. A confirmation that is still pending ends as
-   * `replaced` first.
+   * `replaced` first. The new confirmation is not held.
    */
   begin(request: ConfirmationRequest): Confirmation;
   /** The pending confirmation (`reading` or `armed`), or null. */
   pending(): Confirmation | null;
   /** Offers a key to the gate. */
   key(key: DtmfKey): GateKeyResult;
+  /**
+   * The caller said something, and the call has the words: a final caller utterance, given as
+   * the turn the call session began for it. The session calls this for each final prompt it
+   * hands to the call flow, before the flow's `speech`, and never while speech interpretation is
+   * paused. A partial prompt or an `interrupt` message is not given: until the utterance is
+   * complete the call does not have the words.
+   *
+   * A confirmation pending now (`reading` or `armed`) is held by this turn; a later call makes its
+   * turn the holding one. With nothing pending this does nothing, and a confirmation opened
+   * afterwards starts with no hold. While a confirmation is held, 1 sends nothing: armed, it is
+   * answered `held` and the confirmation stays pending and armed; not yet armed, it gets the
+   * answer it would get anyway (`discarded` or `reprompted`).
+   *
+   * The hold ends when the flow calls `understood` with the holding turn while that turn is still
+   * current; at the first 1 pressed while held, whatever the gate answers for it, so that the
+   * next fresh 1 can consent; when a key has the readback read again (`repeating` or
+   * `reprompted`); and when the confirmation ends, for any reason. The replay after an
+   * interruption does not end it, and no call of `interrupted` does.
+   *
+   * It never ends, arms, re-reads, replays or consents anything.
+   */
+  heard(turn: Turn): void;
+  /**
+   * The call flow has worked out what the caller said in this turn, or will not work it out.
+   * When the pending confirmation is held by this turn and the turn is still current, the hold
+   * ends. Anything else does nothing and never throws: an older turn, a turn that is no longer
+   * current, any turn while nothing is held, or a value that is not a turn at all.
+   */
+  understood(turn: Turn): void;
   /**
    * Caller input cut into the readback, or is still going on. A confirmation that is `reading`
    * loses the readback in flight at once: that is one interrupted readback, and it can no longer
@@ -405,10 +447,12 @@ export interface ConsentGate {
 
 /**
  * What a call flow sees of the consent gate, inside its view of the session (`FlowSession`):
- * everything but `key`. That view has no `onMessage` either, so a key reaches the gate only from
- * the call's socket, through the session's own routing.
+ * `begin`, `end`, `interrupted`, `pending` and `understood`. It has no `key`, and that view has no
+ * `onMessage` either, so a key reaches the gate only from the call's socket, through the
+ * session's own routing. Nor has it `heard`: only the session tells the gate that the caller
+ * spoke, from the final prompts the socket delivers. The flow lifts a hold with `understood`.
  */
-export type FlowConsentGate = Omit<ConsentGate, 'key'>;
+export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard'>;
 
 /**
  * What a call flow sees of the playback tracker, inside its view of the session: the shapes it
@@ -541,7 +585,12 @@ export interface CallFlow {
   key(key: DtmfKey, session: FlowSession): void;
   /** A completed digit entry. */
   digitsCollected(entry: CollectedDigits, session: FlowSession): void;
-  /** A final caller utterance. Not called while speech interpretation is paused. */
+  /**
+   * A final caller utterance. Not called while speech interpretation is paused. The session has
+   * already told the gate (`ConsentGate.heard`), so a pending confirmation is held by this turn:
+   * the flow calls `session.gate.understood` with `turn.turn` once it has worked out what was
+   * said, or at once when it will not work it out.
+   */
   speech(turn: SpeechTurn, session: FlowSession): void;
   /** The one fresh consent for a confirmation this flow opened. */
   consented(confirmation: Confirmation, session: FlowSession): void;
@@ -559,7 +608,10 @@ export interface CallFlow {
    * This is a report, so that a flow can tell the caller what happened to a key, such as that an
    * early key was ignored. It is never consent: nothing is sent, withdrawn or cancelled because
    * of it. A `discarded` key with a readback in flight (`utteranceId` not null) came before the
-   * gate armed; with none in flight the readback had been interrupted.
+   * gate armed; with none in flight the readback had been interrupted. A `cancelled` key is a 2,
+   * armed or not, and `confirmationEnded` came first. A `held` key is a 1 that came while the
+   * call was still working out what the caller had just said: nothing was sent, the confirmation
+   * is still pending and armed, and the next 1 can consent.
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /** The call is over. Called once; nothing can be said any more. */
@@ -577,10 +629,12 @@ export interface CallFlow {
  * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped and
  *   nothing else happens. Otherwise any prompt is reported to the gate as an interruption, which
  *   matters only while a confirmation is `reading`: a partial prompt with the signal `speaking`,
- *   a final prompt with `utteranceEnded`. A partial prompt does nothing else. A final prompt then
- *   starts a new turn, which invalidates the earlier one, and goes to the flow's `speech`.
+ *   a final prompt with `utteranceEnded`. A partial prompt does nothing else: it holds nothing. A
+ *   final prompt then starts a new turn, which invalidates the earlier one; the gate is told that
+ *   the caller spoke in that turn (`heard`), which holds a pending confirmation; only then does
+ *   the turn go to the flow's `speech`.
  * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
- *   not, and invalidates the live turn.
+ *   not, and invalidates the live turn. It holds nothing.
  * - `info` and `observed`: evidence for the playback tracker only.
  * - `error`: recorded without values; unsent speech is queued again; three in a row give the
  *   feed-loss notice.
@@ -599,8 +653,9 @@ export interface CallSession extends RelayCallHandler {
    */
   readonly playback: FlowPlaybackView;
   /**
-   * What the flow sees of the consent gate: everything but `key`. A key reaches the gate only
-   * through `onMessage`, from the call's socket; the flow's view of the session has neither.
+   * What the flow sees of the consent gate: everything but `key` and `heard`. A key reaches the
+   * gate only through `onMessage`, from the call's socket; the flow's view of the session has
+   * neither. Only the session's routing of a final prompt calls `heard`.
    */
   readonly gate: FlowConsentGate;
   /** True once the call is over. */

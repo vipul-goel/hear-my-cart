@@ -19,6 +19,7 @@ import {
   createScriptedPlaybackTracker,
   type CallFlow,
   type CallSession,
+  type FlowSession,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
 } from '../../session/index.js';
@@ -632,10 +633,11 @@ describe('[T06] the probe keypad test', () => {
     expect(h.intents.calls).toBe(1);
   });
 
-  it('[T06] with the fail-closed tracker no keys or speech give the fresh line, and each key gets the uncertain line', async () => {
+  it('[T06] with the fail-closed tracker no keys or speech give the fresh line, each key before 2 gets the uncertain line, and 2 ends the keypad test as cancelled', async () => {
     const h = harness({ tracker: 'fail-closed' });
     await toKeypadTest(h);
     let uncertain = 0;
+    let cancelled = false;
     const steps: readonly (string | { readonly say: string })[] = [
       '1',
       { say: 'yes' },
@@ -645,6 +647,65 @@ describe('[T06] the probe keypad test', () => {
       '7',
       '1',
       '#',
+    ];
+    for (const step of steps) {
+      const heardBefore = h.spoken().length;
+      if (step === '2') {
+        // 2 is not re-prompted: it ends the keypad test as cancelled, then goodbye and the end.
+        h.press(step);
+        await h.settle();
+        cancelled = true;
+        expect(h.count(UNCERTAIN)).toBe(uncertain);
+        expect(h.spoken().slice(heardBefore)).toEqual([
+          probeConsentResult('cancelled'),
+          probeGoodbye(),
+        ]);
+        expect(h.types().at(-1)).toBe('end');
+      } else if (cancelled) {
+        // After it, nothing more is said.
+        if (typeof step === 'string') h.press(step);
+        else h.speak(step.say);
+        await h.settle(h.config.timing.alertQuietMs);
+        expect(h.spoken()).toHaveLength(heardBefore);
+      } else if (typeof step === 'string') {
+        h.press(step);
+        await h.settle();
+        uncertain += 1;
+        expect(h.count(UNCERTAIN)).toBe(uncertain);
+        expect(h.spoken().slice(-2)).toEqual([UNCERTAIN, READBACK]);
+      } else {
+        h.speak(step.say);
+        await h.settle(h.config.timing.alertQuietMs);
+        expect(h.spoken().at(-1)).toBe(READBACK);
+      }
+    }
+    expect(cancelled).toBe(true);
+    expect(h.consents()).toBe(0);
+    expect(h.count(probeConsentResult('fresh'))).toBe(0);
+    expect(h.count(probeConsentResult('uncertain'))).toBe(0);
+    expect(endReasons(h)).toEqual(['cancelled']);
+
+    // The keypad test is over: no expiry follows, and the call was ended once.
+    await h.settle(PROBE_DRAFT_LIFE_MS);
+    expect(h.spoken().slice(-2)).toEqual([probeConsentResult('cancelled'), probeGoodbye()]);
+    expect(h.count(probeConsentResult('expired'))).toBe(0);
+    expect(h.types().filter((type) => type === 'end')).toHaveLength(1);
+    expect(h.count(probeConsentResult('fresh'))).toBe(0);
+  });
+
+  it('[T06] with the fail-closed tracker, keys other than 2 and speech never end the keypad test early: each key gets the uncertain line, and it expires after 45 seconds', async () => {
+    const h = harness({ tracker: 'fail-closed' });
+    await toKeypadTest(h);
+    let uncertain = 0;
+    const steps: readonly (string | { readonly say: string })[] = [
+      '1',
+      { say: 'yes' },
+      '1',
+      '7',
+      { say: 'send it' },
+      '1',
+      '#',
+      '9',
     ];
     for (const step of steps) {
       if (typeof step === 'string') {
@@ -661,12 +722,266 @@ describe('[T06] the probe keypad test', () => {
     }
     expect(h.consents()).toBe(0);
     expect(h.count(probeConsentResult('fresh'))).toBe(0);
-    expect(h.count(probeConsentResult('uncertain'))).toBe(0);
+    expect(h.count(probeConsentResult('cancelled'))).toBe(0);
+    expect(h.types()).not.toContain('end');
 
     await h.settle(PROBE_DRAFT_LIFE_MS);
     expect(h.spoken().slice(-2)).toEqual([probeConsentResult('expired'), probeGoodbye()]);
     expect(h.types().at(-1)).toBe('end');
     expect(h.count(probeConsentResult('fresh'))).toBe(0);
+  });
+});
+
+/** A point in the keypad test before the gate armed, reached from a fresh call. */
+interface BeforeArming {
+  readonly name: string;
+  readonly tracker: 'scripted' | 'fail-closed';
+  readonly into: (h: Harness) => Promise<void>;
+}
+
+const BEFORE_ARMING: readonly BeforeArming[] = [
+  {
+    name: 'while the keypad-test message plays',
+    tracker: 'scripted',
+    into: toKeypadTest,
+  },
+  {
+    name: 'inside the guard window after the message finished',
+    tracker: 'scripted',
+    into: async (h) => {
+      await toKeypadTest(h);
+      finishReadback(h);
+      await h.settle(h.config.timing.consentGuardMs - 1);
+    },
+  },
+  {
+    name: 'while the message waits to be read again after speech',
+    tracker: 'scripted',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.speak('wait a moment');
+      await h.settle();
+    },
+  },
+  {
+    name: 'after an interrupt message',
+    tracker: 'scripted',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.interrupt();
+      await h.settle();
+    },
+  },
+  {
+    name: 'while the message plays again after 7',
+    tracker: 'scripted',
+    into: async (h) => {
+      await toArmed(h);
+      h.press('7');
+      await h.settle();
+      expect(h.session.gate.pending()?.state).toBe('reading');
+    },
+  },
+  {
+    name: 'in the keypad test opened again by star, while paused',
+    tracker: 'scripted',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.press('*');
+      await h.settle();
+      expect(h.session.paused()).toBe(true);
+    },
+  },
+  {
+    name: 'with the fail-closed tracker, at once',
+    tracker: 'fail-closed',
+    into: toKeypadTest,
+  },
+  {
+    name: 'with the fail-closed tracker, after the uncertain line',
+    tracker: 'fail-closed',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.press('1');
+      await h.settle();
+      expect(h.spoken().slice(-2)).toEqual([UNCERTAIN, READBACK]);
+    },
+  },
+  {
+    name: 'with the fail-closed tracker, after speech',
+    tracker: 'fail-closed',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.speak('send it');
+      await h.settle(h.config.timing.alertQuietMs);
+    },
+  },
+  {
+    name: 'with the fail-closed tracker, while paused',
+    tracker: 'fail-closed',
+    into: async (h) => {
+      await toKeypadTest(h);
+      h.press('*');
+      await h.settle();
+      expect(h.session.paused()).toBe(true);
+    },
+  },
+];
+
+describe('[T06] the probe keypad test: 2 at any time', () => {
+  it.each(BEFORE_ARMING)(
+    '[T06] a 2 before the gate armed, $name, gives the cancelled line, then goodbye and the end; nothing is sent',
+    async ({ tracker, into }) => {
+      const h = harness({ tracker });
+      await into(h);
+      expect(h.session.gate.pending()?.state).toBe('reading');
+      const heardBefore = h.spoken().length;
+      const uncertain = h.count(UNCERTAIN);
+      h.press('2');
+      await h.settle();
+      expect(h.spoken().slice(heardBefore)).toEqual([
+        probeConsentResult('cancelled'),
+        probeGoodbye(),
+      ]);
+      expect(h.types().at(-1)).toBe('end');
+      expect(h.count(UNCERTAIN)).toBe(uncertain);
+      expect(endReasons(h).at(-1)).toBe('cancelled');
+      // Nothing follows: a later 1 sends nothing and no expiry line comes.
+      h.press('1');
+      await h.settle(PROBE_DRAFT_LIFE_MS);
+      expect(h.spoken().slice(heardBefore)).toEqual([
+        probeConsentResult('cancelled'),
+        probeGoodbye(),
+      ]);
+      expect(h.consents()).toBe(0);
+      expect(h.count(probeConsentResult('fresh'))).toBe(0);
+      expect(h.types().filter((type) => type === 'end')).toHaveLength(1);
+    },
+  );
+});
+
+/** The session as the flow sees it, recording every value handed to the gate's `understood`. */
+function viewRecordingUnderstood(session: CallSession, understood: unknown[]): FlowSession {
+  const { gate } = session;
+  return {
+    handle: session.handle,
+    turns: session.turns,
+    input: session.input,
+    speech: session.speech,
+    playback: session.playback,
+    gate: {
+      begin: (request) => gate.begin(request),
+      pending: () => gate.pending(),
+      interrupted: (signal) => {
+        gate.interrupted(signal);
+      },
+      end: (reason) => {
+        gate.end(reason);
+      },
+      understood: (turn) => {
+        understood.push(turn);
+        gate.understood(turn);
+      },
+    },
+    get ended(): boolean {
+      return session.ended;
+    },
+    paused: () => session.paused(),
+    setPaused: (next) => {
+      session.setPaused(next);
+    },
+    end: () => {
+      session.end();
+    },
+  };
+}
+
+/** The results of the gate the probe logged, in order. */
+function gateResults(h: Harness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'probeGateKey')
+    .map((record) => record.gateResult);
+}
+
+describe('[T06] the probe keypad test: speech never holds a 1 on the test call', () => {
+  it('[T06] speech once the keypad test is armed holds nothing: a 1 after it gives the fresh line once', async () => {
+    const h = harness();
+    await toArmed(h);
+    h.speak('what is the total');
+    await h.settle();
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    h.press('1');
+    await h.settle();
+    expect(h.consents()).toBe(1);
+    expect(h.count(probeConsentResult('fresh'))).toBe(1);
+    expect(h.spoken().slice(-2)).toEqual([probeConsentResult('fresh'), probeGoodbye()]);
+    expect(h.types().at(-1)).toBe('end');
+    expect(gateResults(h)).toEqual(['consented']);
+  });
+
+  it('[T06] speech over the keypad-test message holds nothing: once the message read again finished and the guard passed, a 1 gives the fresh line', async () => {
+    const h = harness();
+    await toKeypadTest(h);
+    h.speak('wait a moment');
+    await h.settle(h.config.timing.alertQuietMs);
+    expect(h.count(READBACK)).toBe(2);
+    finishReadback(h);
+    await h.settle(h.config.timing.consentGuardMs);
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    h.press('1');
+    await h.settle();
+    expect(h.consents()).toBe(1);
+    expect(h.count(probeConsentResult('fresh'))).toBe(1);
+    expect(gateResults(h)).not.toContain('held');
+  });
+
+  it('[T06] the probe says it has worked out each speech turn: at once when it does not ask the language service, and for its question when the answer comes back', async () => {
+    const h = harness();
+    h.intents.script(QUESTION, {
+      kind: 'intent',
+      intent: { kind: 'query', field: 'total' },
+      delayMs: 1_000,
+    });
+    await h.settle();
+    const understood: unknown[] = [];
+    const view = viewRecordingUnderstood(h.session, understood);
+
+    // In the question stage, speech outside conversation mode is not asked: said at once.
+    const menu = h.session.turns.begin();
+    h.flow.speech({ turn: menu, text: QUESTION, mode: 'menu' }, view);
+    expect(understood).toEqual([menu]);
+    expect(h.intents.calls).toBe(0);
+
+    // The question goes to the language service: said when the answer comes back.
+    const question = h.session.turns.begin();
+    h.flow.speech({ turn: question, text: QUESTION, mode: 'conversation' }, view);
+    await h.settle();
+    expect(h.intents.calls).toBe(1);
+    expect(understood).toEqual([menu]);
+    await h.settle(1_000);
+    expect(understood).toEqual([menu, question]);
+    expect(h.spoken().at(-1)).toBe(READBACK);
+
+    // In the keypad-test stage nothing goes to the language service: said at once.
+    for (const mode of ['menu', 'conversation'] as const) {
+      const turn = h.session.turns.begin();
+      h.flow.speech({ turn, text: 'send it', mode }, view);
+      expect(understood.at(-1)).toBe(turn);
+    }
+    expect(understood).toHaveLength(4);
+    expect(h.intents.calls).toBe(1);
+  });
+
+  it('[T06] the probe adds no line for a held key, which the test call never gives', async () => {
+    const h = harness();
+    await toArmed(h);
+    const before = h.spoken().length;
+    h.flow.gateKey?.('held', h.session.gate.pending(), h.session);
+    await h.settle(h.config.timing.coalesceMs);
+    expect(h.spoken()).toHaveLength(before);
+    expect(h.session.gate.pending()?.state).toBe('armed');
+    expect(h.consents()).toBe(0);
   });
 });
 

@@ -288,7 +288,7 @@ describe('[T06] consent gate: three interrupted readbacks, however each is repor
 });
 
 describe('[T06] consent gate: keys and a late finish during the hold wait', () => {
-  it('[T06] 1, 2 and 7 during the hold wait are discarded, * reaches the flow, and the replay still comes when the hold wait runs out', () => {
+  it('[T06] 1 and 7 during the hold wait are discarded, * reaches the flow, and the replay still comes when the hold wait runs out', () => {
     const h = scriptedHarness();
     const opened = openDraftA(h);
     const first = readbackInFlight(h);
@@ -298,7 +298,7 @@ describe('[T06] consent gate: keys and a late finish during the hold wait', () =
     const interruptedAt = h.scheduler.now();
 
     h.scheduler.advanceBy(1000);
-    press(h, '1', '2', '7', '*');
+    press(h, '1', '7', '*');
     expect(h.flow.keys).toEqual(['*']);
     expect(h.flow.consents).toEqual([]);
     expect(h.flow.endings).toEqual([]);
@@ -324,6 +324,33 @@ describe('[T06] consent gate: keys and a late finish during the hold wait', () =
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
     expect(h.flow.keys).toEqual(['*']);
+  });
+
+  it('[T06] 2 during the hold wait cancels the draft at once: the readback is never read again and a later 1 sends nothing', () => {
+    const h = scriptedHarness();
+    const opened = openDraftA(h);
+    const first = readbackInFlight(h);
+    const before = h.port.messages.length;
+    h.scheduler.advanceBy(500);
+    interruptCall(h);
+
+    h.scheduler.advanceBy(1000);
+    press(h, '2');
+    expect(h.flow.reasons()).toEqual(['cancelled']);
+    expect(h.flow.endings[0]?.confirmation.id).toBe(opened.id);
+    expect(h.flow.gateKeys).toEqual(['cancelled']);
+    expect(h.flow.keys).toEqual([]);
+    expect(h.session.gate.pending()).toBeNull();
+
+    // The lost readback finishing late, and the end of the hold wait, bring nothing back.
+    h.tracker.finish(first);
+    h.scheduler.advanceBy(HOLD_WAIT_MS + QUIET_MS);
+    expect(h.port.texts(before)).toEqual([]);
+    press(h, '1');
+    h.scheduler.advanceBy(GUARD_MS);
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    expect(h.flow.endings).toHaveLength(1);
   });
 
   it('[T06] a draft that expires during the hold wait is not read again when the wait would have ended', () => {

@@ -19,6 +19,7 @@ import {
   type GateKeyResult,
   type InterruptionSignal,
   type PlaybackAnswer,
+  type Turn,
   type UtteranceId,
 } from '../types.js';
 
@@ -48,6 +49,17 @@ import {
  * reading has armed the confirmation by then, and the wait that follows is the one that signal
  * sets. The wait only ever reads the readback again or says the stopped line; it never arms
  * anything. An armed confirmation ignores every signal.
+ *
+ * A key 2 cancels the pending confirmation in every state, before it armed too: nothing is sent,
+ * nothing is said and nothing is read again.
+ *
+ * When the caller has said something, the call session tells the gate with the turn it began for
+ * those words (`heard`), before the call flow sees them. The pending confirmation is then held by
+ * that turn until the flow has worked out what was said (`understood`, with that turn while it is
+ * current). While it is held, a 1 sends nothing, and the first 1 ends the hold, so the next fresh
+ * 1 can consent. A key that has the readback read again (a 7 or a re-prompt) ends it too, and so
+ * does the end of the confirmation. The replay after an interruption and the interruption signals
+ * leave it as it is. A hold only ever stops a consent; it never starts, ends or reads anything.
  *
  * Every confirmation ends exactly once: by consent, or by one end reason. The state is final
  * before the effect is called, so an effect that throws, or that calls back into the gate, can
@@ -102,6 +114,11 @@ interface Pending {
   readonly spoken: UtteranceId[];
   /** Whether the stopped line was said since the last readback. */
   stoppedLineSaid: boolean;
+  /**
+   * The hold of the caller's words the call is still working out: the value `heard` was given,
+   * whatever it is. Null when the confirmation is not held.
+   */
+  hold: { readonly turn: unknown } | null;
 }
 
 type Ending =
@@ -119,6 +136,20 @@ function isWholeNumber(value: unknown): value is number {
  */
 function signalOf(value: unknown): InterruptionSignal {
   return value === 'utteranceEnded' ? 'utteranceEnded' : 'speaking';
+}
+
+/**
+ * Whether a value is a turn that says it is current. A value that is not a turn, or a turn that
+ * fails to answer, is not. Never throws.
+ */
+function isCurrentTurn(value: unknown): boolean {
+  try {
+    if (typeof value !== 'object' || value === null) return false;
+    const isCurrent: unknown = Reflect.get(value, 'isCurrent');
+    return typeof isCurrent === 'function' && Reflect.apply(isCurrent, value, []) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** A frozen copy of a subject, or a TypeError. */
@@ -266,6 +297,7 @@ export function createGate(
   const close = (p: Pending, ending: Ending): boolean => {
     if (pending !== p) return false;
     pending = null;
+    p.hold = null;
     stopGuard(p);
     stopWait(p);
     p.expiryTimer?.cancel();
@@ -360,9 +392,11 @@ export function createGate(
 
   /**
    * It cannot be told whether the readback finished: say so, and read it again at once. The
-   * readback in flight is dropped if it has not been sent; the count of interruptions stays.
+   * readback in flight is dropped if it has not been sent; the count of interruptions stays. The
+   * caller hears the readback again after their words, so a hold ends.
    */
   const reprompt = (p: Pending): void => {
+    p.hold = null;
     stopGuard(p);
     p.utteranceId = null;
     dropAllUnsent(p);
@@ -371,11 +405,17 @@ export function createGate(
     p.stoppedLineSaid = false;
   };
 
+  /** A 7: the readback is read again at once, so a hold ends. */
   const repeatReadback = (p: Pending): void => {
+    p.hold = null;
     stopWait(p);
     p.state = 'reading';
     sayReadback(p);
   };
+
+  /** A 2: the confirmation ends as cancelled, in any state. Nothing is sent or said. */
+  const cancel = (p: Pending): GateKeyResult =>
+    close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
 
   const consent = (p: Pending): GateKeyResult => {
     let current: unknown;
@@ -446,6 +486,8 @@ export function createGate(
         expiryTimer: null,
         spoken: [],
         stoppedLineSaid: false,
+        // A new confirmation starts with no hold.
+        hold: null,
       };
       if (stage !== 'open') {
         // The call is ending or over: nothing is opened, scheduled or read back.
@@ -488,12 +530,15 @@ export function createGate(
       }
       armIfDue(p, at);
       if (key === '*') return 'released';
+      // 2 cancels in every state, before arming too, and with any answer from the tracker.
+      if (key === '2') return cancel(p);
+      // The first 1 while held sends nothing, whatever the answer below, and ends the hold, so
+      // that the next fresh 1 can consent.
+      const held = key === '1' && p.hold !== null;
+      if (held) p.hold = null;
 
       if (p.state === 'armed') {
-        if (key === '1') return consent(p);
-        if (key === '2') {
-          return close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
-        }
+        if (key === '1') return held ? 'held' : consent(p);
         if (key === '7') {
           repeatReadback(p);
           return 'repeating';
@@ -514,16 +559,30 @@ export function createGate(
       }
 
       if (!replaysStopped(p)) return 'discarded';
-      // The replays have stopped: 2 and 7 act, `#` opens the keypad menu, every other digit
+      // The replays have stopped: 7 reads it again, `#` opens the keypad menu, every other digit
       // (1 included) does nothing.
-      if (key === '2') {
-        return close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
-      }
       if (key === '7') {
         repeatReadback(p);
         return 'repeating';
       }
       return key === '#' ? 'released' : 'discarded';
+    },
+
+    heard(turn: Turn): void {
+      const p = pending;
+      if (p === null) return;
+      // Whatever the value, the confirmation is held: a value that is not a turn can never be
+      // understood, so only the first 1, a re-reading or the end lifts that hold.
+      p.hold = { turn };
+    },
+
+    understood(turn: Turn): void {
+      const p = pending;
+      const hold = p?.hold ?? null;
+      if (p === null || hold === null || hold.turn !== turn) return;
+      if (!isCurrentTurn(turn)) return;
+      // Asking the turn may have called back into the gate: only this very hold ends.
+      if (pending === p && p.hold === hold) p.hold = null;
     },
 
     interrupted,

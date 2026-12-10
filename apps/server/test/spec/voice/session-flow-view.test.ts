@@ -226,19 +226,30 @@ describe('[T06] the session a call flow is handed', () => {
     expect(h.flow.handed.at(-1)?.session).toBe(view);
   });
 
-  it("[T06] the flow's view of the gate is frozen and has begin, pending, interrupted and end, and no key", () => {
+  it("[T06] the flow's view of the gate is frozen and has begin, end, interrupted, pending and understood, and no key and no heard", () => {
     const h = scriptedHarness();
     h.session.start();
     settle(h);
     const gate = h.session.gate;
 
     expect('key' in gate).toBe(false);
-    expect(Object.keys(gate).sort()).toEqual(['begin', 'end', 'interrupted', 'pending']);
+    expect('heard' in gate).toBe(false);
+    expect(Object.keys(gate).sort()).toEqual([
+      'begin',
+      'end',
+      'interrupted',
+      'pending',
+      'understood',
+    ]);
     expect(Object.isFrozen(gate)).toBe(true);
     expect(() => {
       (gate as unknown as Record<string, unknown>).key = () => 'consented';
     }).toThrow(TypeError);
+    expect(() => {
+      (gate as unknown as Record<string, unknown>).heard = () => undefined;
+    }).toThrow(TypeError);
     expect('key' in gate).toBe(false);
+    expect('heard' in gate).toBe(false);
     expect(sessionOf(h).gate).toBe(gate);
   });
 
@@ -321,7 +332,13 @@ function tryFrom(
 
 describe('[T06] a flow cannot consent through anything it is handed', () => {
   for (const source of ROUTES_FROM) {
-    it(`[T06] with an armed confirmation, a flow that tries every route from ${source} consents nothing; one key 1 from the socket then consents once`, () => {
+    // The final prompt that runs the speech handler holds the armed confirmation, and no route the
+    // flow tries (understood called with the key 1 among them) lifts that hold.
+    const held = source === 'its speech handler';
+    const then = held
+      ? 'the speech holds the confirmation, so the first key 1 from the socket sends nothing and the second consents once'
+      : 'one key 1 from the socket then consents once';
+    it(`[T06] with an armed confirmation, a flow that tries every route from ${source} consents nothing; ${then}`, () => {
       const h = scriptedHarness();
       const opened = openDraftA(h);
       arm(h);
@@ -347,6 +364,14 @@ describe('[T06] a flow cannot consent through anything it is handed', () => {
       expect(h.port.count(READBACK_A)).toBe(1);
       expect(h.flow.consents).toEqual([]);
 
+      if (held) {
+        h.session.onMessage({ type: 'dtmf', digit: '1' });
+        settle(h);
+        expect(h.flow.consents).toEqual([]);
+        expect(h.flow.gateKeys).toEqual(['held']);
+        expect(h.flow.endings).toEqual([]);
+        expect(pendingOf(h).state).toBe('armed');
+      }
       h.session.onMessage({ type: 'dtmf', digit: '1' });
       settle(h);
       expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
