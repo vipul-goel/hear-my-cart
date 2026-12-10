@@ -89,8 +89,13 @@ export interface CallConsentGate extends ConsentGate {
   stop(stage: 'ending' | 'over'): void;
 }
 
+/**
+ * The reasons `end` accepts: every reason but `expired`, which only the gate's own clock decides.
+ * `cancelled` comes from outside when the caller opens the keypad menu after the replays stopped;
+ * as with a 2, nothing is sent, said or read again.
+ */
 const EXTERNAL_END_REASONS: readonly ExternalEndReason[] = CONFIRMATION_END_REASONS.filter(
-  (reason): reason is ExternalEndReason => reason !== 'cancelled' && reason !== 'expired',
+  (reason): reason is ExternalEndReason => reason !== 'expired',
 );
 
 const STOP_STAGES: readonly string[] = ['ending', 'over'];

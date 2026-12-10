@@ -261,7 +261,7 @@ export const CONFIRMATION_END_REASONS = [
 ] as const;
 /**
  * Why a confirmation ended without consent.
- * - `cancelled`: the caller pressed 2;
+ * - `cancelled`: the caller pressed 2, or opened the keypad menu after the replays stopped;
  * - `expired`: its time ran out;
  * - `paused`: the caller paused speech interpretation;
  * - `replaced`: another confirmation was opened;
@@ -271,8 +271,12 @@ export const CONFIRMATION_END_REASONS = [
  */
 export type ConfirmationEndReason = (typeof CONFIRMATION_END_REASONS)[number];
 
-/** The reasons something other than the gate itself can give. */
-export type ExternalEndReason = Exclude<ConfirmationEndReason, 'cancelled' | 'expired'>;
+/**
+ * The reasons something other than the gate itself can give: every reason but `expired`, which
+ * only the gate's own clock decides. The gate gives `cancelled` itself for a 2; a call flow gives
+ * it when the caller opens the keypad menu after the replays stopped.
+ */
+export type ExternalEndReason = Exclude<ConfirmationEndReason, 'expired'>;
 
 export const GATE_KEY_RESULTS = [
   'not-pending',
@@ -441,7 +445,13 @@ export interface ConsentGate {
    * readback in flight and the guard window after it.
    */
   interrupted(signal?: InterruptionSignal): void;
-  /** Ends the pending confirmation for a reason from outside the gate. No-op when none is pending. */
+  /**
+   * Ends the pending confirmation for a reason from outside the gate, `cancelled` included, as the
+   * gate's own endings do: it is reported as ended once, with that reason; a readback or line not
+   * yet sent is dropped and every timer of the gate stops; nothing is sent or withdrawn. No-op
+   * when none is pending. `expired` is refused with a TypeError: only the gate's clock expires a
+   * confirmation.
+   */
   end(reason: ExternalEndReason): void;
 }
 

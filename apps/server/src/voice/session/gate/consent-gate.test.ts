@@ -1291,11 +1291,11 @@ describe('[T06] consent gate: ending', () => {
     }
   });
 
-  it('[T06] end with nothing pending does nothing; the gate’s own reasons are refused', () => {
+  it('[T06] end with nothing pending does nothing; expiry, the gate’s own reason, is refused', () => {
     const fx = fixture();
     fx.gate.end('paused');
+    fx.gate.end('cancelled');
     expect(fx.effects).toEqual([]);
-    expect(() => fx.gate.end('cancelled' as 'paused')).toThrow(TypeError);
     expect(() => fx.gate.end('expired' as 'paused')).toThrow(TypeError);
   });
 
@@ -1373,6 +1373,219 @@ describe('[T06] consent gate: ending', () => {
         effects: { consented: () => undefined, ended: () => undefined },
       }),
     ).toThrow(RangeError);
+  });
+});
+
+describe('[T06] consent gate: a call flow ends a pending confirmation as cancelled', () => {
+  /*
+   * Once the replays have stopped the gate leaves `#` to the call, and opening the keypad menu
+   * ends the pending confirmation as cancelled, the same as a 2: nothing is sent or withdrawn.
+   */
+
+  const WITHDRAWAL = {
+    subject: { kind: 'withdrawal', requestId: RequestIdSchema.parse('request-a') },
+  } as const;
+
+  const SUBJECTS = [
+    ['a draft confirmation', {}],
+    ['a withdraw offer', WITHDRAWAL],
+  ] as const;
+
+  /** Puts a fresh confirmation of the subject into each state a flow may find it in. */
+  const STATES: readonly (readonly [
+    string,
+    (fx: Fixture, request: ConfirmationRequest) => void,
+  ])[] = [
+    [
+      'its readback waiting to be sent',
+      (fx, request) => {
+        fx.gate.begin(request);
+      },
+    ],
+    [
+      'its readback playing',
+      (fx, request) => {
+        fx.gate.begin(request);
+        fx.send(fx.current().utteranceId!);
+      },
+    ],
+    [
+      'its readback finished, in the guard window',
+      (fx, request) => {
+        fx.gate.begin(request);
+        fx.playOut();
+        fx.scheduler.advanceBy(GUARD_MS / 2);
+      },
+    ],
+    [
+      'armed',
+      (fx, request) => {
+        fx.gate.begin(request);
+        fx.playOut();
+        fx.scheduler.advanceBy(GUARD_MS);
+        expect(fx.current().state).toBe('armed');
+      },
+    ],
+    [
+      'waiting to read its readback again after an interruption',
+      (fx, request) => {
+        fx.gate.begin(request);
+        fx.gate.interrupted('speaking');
+      },
+    ],
+    [
+      'after the replays stopped',
+      (fx, request) => {
+        fx.gate.begin(request);
+        for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) interruptAndWait(fx);
+        // The interrupted readbacks were never sent, so they were dropped: the stopped line is left.
+        expect(fx.texts()).toEqual([STOPPED]);
+        expect(fx.current()).toMatchObject({
+          utteranceId: null,
+          interruptions: MAX_INTERRUPTED_READBACKS,
+        });
+      },
+    ],
+  ];
+
+  for (const [subject, overrides] of SUBJECTS) {
+    for (const [state, into] of STATES) {
+      it(`[T06] ${subject} ${state} ends as cancelled once when the flow ends it, with no consent, and a later 1 is not the gate’s`, () => {
+        const fx = fixture();
+        into(fx, fx.request(overrides));
+        const before = fx.current();
+
+        fx.gate.end('cancelled');
+        fx.gate.end('cancelled');
+        expect(fx.effects).toEqual([
+          { kind: 'ended', confirmation: { ...before, state: 'cancelled' }, reason: 'cancelled' },
+        ]);
+        expect(fx.effects[0]?.confirmation.subject).toEqual(fx.request(overrides).subject);
+        expect(fx.gate.pending()).toBeNull();
+        // Every timer of the gate stopped, and nothing said for it is left waiting to be sent.
+        expect(fx.scheduler.pendingCount()).toBe(0);
+        expect(fx.said.filter((item) => !item.sent && !item.cancelled)).toEqual([]);
+
+        const heard = fx.texts();
+        expect(fx.gate.key('1')).toBe('not-pending');
+        expect(fx.gate.key('7')).toBe('not-pending');
+        fx.scheduler.advanceBy(DRAFT_LIFE_MS * 2);
+        expect(fx.texts()).toEqual(heard);
+        expect(fx.effects).toHaveLength(1);
+        expect(consents(fx)).toEqual([]);
+      });
+    }
+  }
+
+  it('[T06] after the replays stopped the gate leaves # to the call, and once the flow ends the confirmation as cancelled nothing it read can be consented to', () => {
+    for (const [, overrides] of SUBJECTS) {
+      const fx = fixture();
+      const opened = fx.gate.begin(fx.request(overrides));
+      for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) interruptAndWait(fx);
+      expect(fx.gate.key('1')).toBe('discarded');
+      expect(fx.gate.key('#')).toBe('released');
+      expect(fx.current().id).toBe(opened.id);
+
+      fx.gate.end('cancelled');
+      expect(endings(fx)).toEqual(['cancelled']);
+      expect(fx.effects[0]?.confirmation).toMatchObject({ id: opened.id, state: 'cancelled' });
+      for (const key of ['1', '7', '2', '#'] as const) {
+        expect(fx.gate.key(key)).toBe('not-pending');
+      }
+      expect(consents(fx)).toEqual([]);
+      expectEachEndedOnce(fx);
+    }
+  });
+
+  it('[T06] a confirmation opened after one was ended as cancelled is fresh: it arms only after its own readback, and its 1 consents once', () => {
+    const fx = fixture();
+    const first = armed(fx);
+    fx.gate.end('cancelled');
+    const second = fx.gate.begin(fx.request());
+    expect(second.id).not.toBe(first.id);
+    expect(fx.gate.key('1')).toBe('discarded');
+    fx.playOut();
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.gate.key('1')).toBe('consented');
+    expect(consents(fx).map((effect) => effect.confirmation.id)).toEqual([second.id]);
+    expect(endings(fx)).toEqual(['cancelled', 'consented']);
+  });
+
+  it('[T06] a consented confirmation is never also ended as cancelled', () => {
+    const fx = fixture();
+    armed(fx);
+    expect(fx.gate.key('1')).toBe('consented');
+    fx.gate.end('cancelled');
+    expect(fx.effects.map((effect) => effect.kind)).toEqual(['consented']);
+  });
+
+  it('[T06] end(expired) from outside is still refused with the same TypeError, and changes nothing', () => {
+    for (const [, overrides] of SUBJECTS) {
+      const fx = fixture();
+      armed(fx, overrides);
+      const before = fx.current();
+      const expire = (): void => fx.gate.end('expired' as 'cancelled');
+      expect(expire).toThrow(TypeError);
+      expect(expire).toThrow('That is not a reason a confirmation can be ended for from outside.');
+      expect(fx.current()).toEqual(before);
+      expect(fx.effects).toEqual([]);
+      expect(fx.gate.key('1')).toBe('consented');
+    }
+  });
+
+  it('[T06] seeded random walks that end confirmations as cancelled from outside: each ending is reported once, as cancelled, and an ended confirmation never consents', () => {
+    const waits = [0, 1, GUARD_MS - 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
+    let armedEnds = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const random = seeded(seed);
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const fx = fixture();
+      const scripted = fx.tracker as ScriptedPlaybackTracker;
+      const endedByFlow = new Set<string>();
+      fx.gate.begin(fx.request(random() < 0.5 ? {} : WITHDRAWAL));
+      for (let step = 0; step < 300; step += 1) {
+        const roll = random();
+        if (roll < 0.3) {
+          fx.gate.key(pick(DTMF_KEYS));
+        } else if (roll < 0.45) {
+          fx.gate.interrupted(pick(INTERRUPTION_SIGNALS));
+        } else if (roll < 0.65) {
+          fx.scheduler.advanceBy(pick(waits));
+        } else if (roll < 0.85) {
+          const readback = fx.gate.pending()?.utteranceId;
+          if (readback !== null && readback !== undefined) {
+            fx.send(readback);
+            if (random() < 0.8) scripted.finish(readback);
+          }
+        } else if (roll < 0.92) {
+          fx.gate.begin(fx.request(random() < 0.5 ? {} : WITHDRAWAL));
+        } else {
+          const before = fx.gate.pending();
+          const count = fx.effects.length;
+          fx.gate.end('cancelled');
+          if (before === null) {
+            expect(fx.effects).toHaveLength(count);
+          } else {
+            if (before.state === 'armed') armedEnds += 1;
+            endedByFlow.add(before.id);
+            expect(fx.effects.slice(count)).toEqual([
+              {
+                kind: 'ended',
+                confirmation: { ...before, state: 'cancelled' },
+                reason: 'cancelled',
+              },
+            ]);
+            expect(fx.gate.pending()).toBeNull();
+          }
+        }
+      }
+      for (const effect of consents(fx)) {
+        expect(endedByFlow.has(effect.confirmation.id)).toBe(false);
+      }
+      expectEachEndedOnce(fx);
+    }
+    // The walks did end armed confirmations, so the checks above reached that state.
+    expect(armedEnds).toBeGreaterThan(0);
   });
 });
 
