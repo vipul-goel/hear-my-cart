@@ -149,7 +149,7 @@ function thrownBy(call: () => unknown): unknown {
 }
 
 describe('[T09] one executor and one ledger per open lane', () => {
-  it('[T09] each open lane gets an executor and a ledger of its own at its first need, the same ones for as long as it is open', async () => {
+  it('[T01][T09] each open lane gets an executor and a ledger of its own at its first need, the same ones for as long as it is open', async () => {
     const { open, commands, scan } = bench();
     const a = open(LANE_A);
     const b = open(LANE_B);
