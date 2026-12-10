@@ -53,12 +53,6 @@ import { createSerialRunner } from './serial.js';
 /** Platform errors in a row that give the feed-loss notice. */
 export const ERRORS_FOR_FEED_LOSS = 3;
 
-/**
- * The highest count of messages dropped before the start that a log line gives. Higher counts
- * are given as this, so the line never holds a run of four digits.
- */
-export const MAX_COUNTED_EARLY_MESSAGES = 999;
-
 function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
 }
@@ -81,8 +75,11 @@ export const createCallSession: CreateCallSession = (deps) => {
   let paused = false;
   let endRequested = false;
   let errorsInRow = 0;
-  /** Messages that arrived before the start. They are dropped: a key held back would be stale. */
-  let droppedEarly = 0;
+  /**
+   * Whether any message arrived before the start. Such messages are dropped, since a key held
+   * back would be stale. They are not counted: the relay socket logs each one it hands over.
+   */
+  let droppedEarly = false;
 
   const log = (level: 'info' | 'warn' | 'error', fields: object, message: string): void => {
     try {
@@ -378,10 +375,10 @@ export const createCallSession: CreateCallSession = (deps) => {
     start(): void {
       if (started || closed) return;
       started = true;
-      if (droppedEarly > 0) {
+      if (droppedEarly) {
         log(
           'warn',
-          { event: 'earlyMessagesDropped', count: droppedEarly },
+          { event: 'earlyMessagesDropped' },
           'messages that arrived before the start were dropped',
         );
       }
@@ -427,7 +424,7 @@ export const createCallSession: CreateCallSession = (deps) => {
           // Shown to the tracker, then dropped: a key held back and handled later would count
           // as if it were fresh.
           observe(message);
-          if (droppedEarly < MAX_COUNTED_EARLY_MESSAGES) droppedEarly += 1;
+          droppedEarly = true;
           return;
         }
         receive(message);

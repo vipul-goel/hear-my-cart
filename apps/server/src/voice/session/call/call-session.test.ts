@@ -49,11 +49,7 @@ import {
   type Turn,
   type UtteranceId,
 } from '../types.js';
-import {
-  ERRORS_FOR_FEED_LOSS,
-  MAX_COUNTED_EARLY_MESSAGES,
-  createCallSession,
-} from './call-session.js';
+import { ERRORS_FOR_FEED_LOSS, createCallSession } from './call-session.js';
 
 const GUARD_MS = 300;
 const QUIET_MS = 1_500;
@@ -73,39 +69,12 @@ const FEED_LOSS = 'There is a connection problem.';
 /** Every line capture a harness made during the running test. */
 const capturesOfThisTest: LineCapture[] = [];
 
-/** A count the session gives for messages dropped before the start: 1 to the most it counts. */
-function isDroppedCount(value: unknown): boolean {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= MAX_COUNTED_EARLY_MESSAGES
-  );
-}
-
 /**
- * The text the strict keypad check reads: every line without the logger's own numbers. The one
- * exception is the count on the line about messages dropped before the start, which is removed
- * when it is a count the session gives there; any other value stays in the text.
+ * Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. It reads every
+ * line without the logger's own numbers and removes nothing else.
  */
-function strictKeypadText(capture: LineCapture): string {
-  const text = capture.textWithoutLoggerNumbers();
-  if (text === '') return text;
-  return text
-    .split('\n')
-    .map((line) => {
-      const record = JSON.parse(line) as Record<string, unknown>;
-      if (record.event !== 'earlyMessagesDropped' || !isDroppedCount(record.count)) return line;
-      const copy: Record<string, unknown> = { ...record };
-      delete copy.count;
-      return JSON.stringify(copy);
-    })
-    .join('\n');
-}
-
-/** Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. */
 function expectNoKeypadCharacter(capture: LineCapture): void {
-  expect(strictKeypadText(capture)).not.toMatch(KEYPAD_CHARACTER);
+  expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
 }
 
 /** Checks, then forgets, every capture the running test made. */
@@ -558,19 +527,33 @@ describe('[F05] call session: starting', () => {
     expect(h.session.turns.current()).toBeNull();
     // The tracker still saw each one, in order, as it sees every inbound message.
     expect(seen).toEqual(['dtmf', 'dtmf', 'prompt', 'interrupt']);
+    // One line says that messages were dropped, with the call's handle and no count.
     const dropped = h.capture.records().filter((r) => r.event === 'earlyMessagesDropped');
-    expect(dropped).toEqual([expect.objectContaining({ count: 4, call: 'callhandle' })]);
+    expect(dropped).toEqual([expect.objectContaining({ call: 'callhandle' })]);
+    expect(dropped[0]).not.toHaveProperty('count');
     // Keys after the start are handled as usual.
     h.press('3');
     expect(keysToFlow(h)).toEqual(['3']);
   });
 
-  it('[T15] the count of dropped messages in the log never reaches four digits', () => {
+  it('[T15] after more than 999 keys before the start, the one line about them carries no number and no run of four digits reaches the log', () => {
     const h = harness({ start: false });
-    for (let count = 0; count < MAX_COUNTED_EARLY_MESSAGES + 50; count += 1) h.press('5');
+    // Enough keys that a count of them would take four digits.
+    for (let count = 0; count < 999 + 50; count += 1) h.press('5');
     h.session.start();
     const dropped = h.capture.records().filter((r) => r.event === 'earlyMessagesDropped');
-    expect(dropped).toEqual([expect.objectContaining({ count: MAX_COUNTED_EARLY_MESSAGES })]);
+    // One line, whose only numbers are the logger's own level and time: no count, no other field.
+    expect(dropped).toEqual([
+      {
+        level: 40,
+        time: expect.any(Number) as unknown,
+        call: 'callhandle',
+        event: 'earlyMessagesDropped',
+        msg: 'messages that arrived before the start were dropped',
+      },
+    ]);
+    // Beyond the logger's own numbers, nothing in the log holds a digit.
+    expect(h.capture.textWithoutLoggerNumbers()).not.toMatch(/\p{Nd}/u);
     expect(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers())).not.toMatch(/\p{Nd}{4,}/u);
     expect(h.steps()).toEqual(['started']);
   });
@@ -2068,12 +2051,19 @@ describe('[T15] call session: what reaches the log', () => {
     expect(capturesOfThisTest).toEqual([]);
   });
 
-  it('[T15] beyond the logger’s own numbers, the check removes only the count of messages dropped before the start, and only a whole number from 1 to the most the session counts', () => {
+  it('[T15] the check removes nothing beyond the logger’s own numbers, so it fails a count on the line about messages dropped before the start like any other number', () => {
     const h = harness();
-    for (const count of [1, 4, MAX_COUNTED_EARLY_MESSAGES]) {
+    // The line as the session writes it, with no count, passes.
+    h.capture.clear();
+    h.logger.warn({ event: 'earlyMessagesDropped' }, 'messages were dropped');
+    expectNoKeypadCharacter(h.capture);
+    for (const count of [1, 4, 999]) {
       h.capture.clear();
       h.logger.warn({ event: 'earlyMessagesDropped', count }, 'messages were dropped');
-      expectNoKeypadCharacter(h.capture);
+      expect(h.capture.lines.join('')).toContain(`"count":${count}`);
+      expect(() => {
+        expectNoKeypadCharacter(h.capture);
+      }).toThrow();
     }
     for (const fields of [
       { event: 'relayError', count: 4 },
@@ -2089,15 +2079,15 @@ describe('[T15] call session: what reaches the log', () => {
         expectNoKeypadCharacter(h.capture);
       }).toThrow();
     }
-    // One more than the most the session counts. The logger would write such a number as
-    // removed, so the line is written to the capture directly, as a destination receives it.
+    // A count of four digits. The logger would write such a number as removed, so the line is
+    // written to the capture directly, as a destination receives it.
     h.capture.clear();
     h.capture.destination.write(
       `${JSON.stringify({
         level: 40,
         time: 1,
         event: 'earlyMessagesDropped',
-        count: MAX_COUNTED_EARLY_MESSAGES + 1,
+        count: 1000,
         msg: 'messages were dropped',
       })}\n`,
     );
