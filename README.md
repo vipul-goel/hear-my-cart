@@ -76,16 +76,16 @@ npm test
 
 ## Configuration
 
-Local mode needs no secrets and no environment file. [`.env.example`](.env.example) lists every configuration key with its allowed values and local default. Keys that hold secrets are left empty there. Never put real values in that file, and never commit a real `.env` file. Production mode needs the telephony and language-model keys; [Twilio setup](docs/twilio-setup.md) lists them. No live call has been made in production mode yet.
+Local mode needs no secrets and no environment file. [`.env.example`](.env.example) lists every configuration key with its allowed values and local default. Keys that hold secrets are left empty there. Never put real values in that file, and never commit a real `.env` file. Production mode needs the server's public address, the telephony and language-model keys, and a session secret; [Twilio setup](docs/twilio-setup.md) lists each key. No live call has been made in production mode yet.
 
 ## Folders
 
 - `apps/server`: the server.
 - `apps/web`: the web page.
 - `packages/contracts`: shared schemas and types.
-- `packages/domain`: money arithmetic and the scheduler kernel.
-- `fixtures`: the demo basket.
-- `tests`: shared test support.
+- `packages/domain`: the domain rules: paise arithmetic, the scheduler kernel, the catalog, the basket, register commands, the request lifecycle, reconciliation, pairing, the event log and the lane states.
+- `fixtures`: the demo basket, sample relay messages and sample utterances.
+- `tests`: shared test support, and the integration and browser tests.
 - `docs`: specifications, the Twilio setup guide and the first live-call record.
 
 ## Specifications
