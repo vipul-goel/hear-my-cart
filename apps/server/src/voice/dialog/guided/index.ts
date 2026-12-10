@@ -1,6 +1,383 @@
-import type { CreateGuidedMenu } from '../types.js';
+import { MAX_QUANTITY, type LineId, type Quantity } from '@hear-my-cart/contracts';
+import type { Proposal } from '@hear-my-cart/domain/requests';
 
-/** The guided request menu: the keypad path to a change. Not built yet: building one throws. */
-export const createGuidedMenu: CreateGuidedMenu = () => {
-  throw new Error('The guided menu is not built yet.');
+import type { BasketFacts, LineFacts, SpokenItem } from '../../../services/facade.js';
+import type { CollectedDigits, FlowSession } from '../../session/types.js';
+import { GUIDED_QUANTITY_ENTRY } from '../keypad/index.js';
+import { REMOVAL, proposalForTarget } from '../resolve/relative.js';
+import {
+  GUIDED_ACTIONS,
+  type CreateGuidedMenu,
+  type DialogDeps,
+  type GuidedAction,
+  type GuidedContext,
+  type GuidedKeyAction,
+  type GuidedMenu,
+  type GuidedStep,
+} from '../types.js';
+import {
+  BILL_UNAVAILABLE,
+  MENU_LEFT,
+  NO_ITEMS,
+  actionLine,
+  itemLine,
+  quantityPrompt,
+  quantityRangePrompt,
+  type ItemLead,
+} from './spoken.js';
+
+export {
+  ACTION_KEYS,
+  BILL_UNAVAILABLE,
+  ITEM_GONE,
+  ITEM_KEYS,
+  ITEM_LEADS,
+  LAST_ITEM,
+  MENU_LEFT,
+  MENU_OPENED,
+  NO_ITEMS,
+  QUANTITY_RANGE,
+  actionLine,
+  itemLine,
+  quantityPrompt,
+  quantityRangePrompt,
+  type ItemLead,
+} from './spoken.js';
+
+/*
+ * The guided request menu: the keypad path to a change (docs/FEATURES.md, sections 6.2 and 6.4).
+ * It works with no model at all.
+ *
+ * `#` opens it at the first item on the bill. In the item list 1 chooses the item, 2 moves to the
+ * next one in register order (from the last, back to the first, saying so) and 0 leaves the menu.
+ * In the action menu 1 asks for a quantity, 2 removes the item, 3 asks for a price review, 4 for a
+ * discount review, and 0 goes back to the item list. A quantity ends with `#`: 0 is a removal, 1 to
+ * 99 is that quantity, and an empty entry, a value above 99 or more than two digits gives the
+ * prompt again.
+ *
+ * Every change is handed back as a step for the readback, like any other: the menu never makes a
+ * draft, opens a confirmation, sends or withdraws anything, or asks the model. It reads the bill
+ * through the query facade's view alone, and finds the item it stands on again by its line ID at
+ * every step, so an item that has left the bill is never acted on. It never changes the input
+ * mode: whoever routes the keys applies the input of the context each step names.
+ *
+ * Opening the menu while a confirmation is pending ends that confirmation as cancelled, the same
+ * as a 2: nothing is sent or withdrawn. The consent gate leaves `#` to the call while a
+ * confirmation is pending only once its replays have stopped (EC-CONS-23 in docs/EDGE_CASES.md).
+ *
+ * Every word is said at the `answer` priority and rendered when it is sent. No method throws: an
+ * action that does not fit where the menu stands does nothing, and anything unexpected closes the
+ * menu. Log lines carry fixed words only, never a key, a digit or an item.
+ */
+
+const CLOSED: GuidedStep = Object.freeze({ kind: 'closed' });
+
+const MENU: Readonly<Record<GuidedContext, GuidedStep>> = Object.freeze({
+  guidedItems: Object.freeze({ kind: 'menu', context: 'guidedItems' }),
+  guidedAction: Object.freeze({ kind: 'menu', context: 'guidedAction' }),
+  guidedQuantity: Object.freeze({ kind: 'menu', context: 'guidedQuantity' }),
+});
+
+const PRICE_REVIEW: Proposal = Object.freeze({ kind: 'priceReview' });
+const DISCOUNT_REVIEW: Proposal = Object.freeze({ kind: 'discountReview' });
+
+/** Where the menu stands: the context, and the line of the item it stands on. */
+interface Position {
+  readonly context: GuidedContext;
+  readonly lineId: LineId;
+}
+
+/** The item the menu stands on, as the bill shows it now. */
+type Lookup =
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'gone'; readonly lines: readonly LineFacts[] }
+  | {
+      readonly kind: 'found';
+      readonly lines: readonly LineFacts[];
+      readonly line: LineFacts;
+      readonly index: number;
+    };
+
+/** A completed entry, as the quantity entry reads it. */
+type Entry =
+  | { readonly kind: 'notQuantity' }
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'digits'; readonly digits: string };
+
+const DIGITS_ONLY = /^[0-9]+$/;
+
+/** The lines on the bill, in register order. A removed line is never offered (EC-DATA-29). */
+function onBill(facts: BasketFacts): readonly LineFacts[] {
+  return facts.lines.filter((line) => line.quantity > 0);
+}
+
+/** What kind of key action a value is, read without trusting its shape. */
+function kindOf(action: unknown): string | null {
+  if (typeof action !== 'object' || action === null) return null;
+  const { kind } = action as { readonly kind?: unknown };
+  return typeof kind === 'string' ? kind : null;
+}
+
+/** The action a `chooseAction` names, or null when it names none of the four. */
+function chosenAction(action: unknown): GuidedAction | null {
+  if (typeof action !== 'object' || action === null) return null;
+  const { action: chosen } = action as { readonly action?: unknown };
+  return GUIDED_ACTIONS.find((known) => known === chosen) ?? null;
+}
+
+/** A completed entry, read without trusting its shape. */
+function entryOf(entry: unknown): Entry {
+  if (typeof entry !== 'object' || entry === null) return { kind: 'notQuantity' };
+  const { mode, digits } = entry as { readonly mode?: unknown; readonly digits?: unknown };
+  if (mode !== 'quantityDigits') return { kind: 'notQuantity' };
+  return typeof digits === 'string' ? { kind: 'digits', digits } : { kind: 'malformed' };
+}
+
+/**
+ * The quantity an entry gives, or null when it gives none from 0 to 99: no digits, a character
+ * that is not a digit, more digits than a quantity has, or a value above 99. Leading zeros count
+ * as digits: `05` is five, and `007` is too long.
+ */
+function quantityOf(digits: string): Quantity | null {
+  if (!DIGITS_ONLY.test(digits) || digits.length > GUIDED_QUANTITY_ENTRY.maxDigits) return null;
+  const value = Number(digits);
+  return Number.isSafeInteger(value) && value <= MAX_QUANTITY ? value : null;
+}
+
+export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu => {
+  let position: Position | null = null;
+
+  const log = (level: 'info' | 'warn', fields: object, message: string): void => {
+    try {
+      deps.logger[level](fields, message);
+    } catch {
+      // A broken log destination never stops the menu.
+    }
+  };
+
+  /** The bill, or null when it cannot be read now: unavailable, or a view that fails. */
+  const readBill = (): BasketFacts | null => {
+    try {
+      const view = deps.facades.query.view();
+      return view.available ? view : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** The item the menu stands on, found again on the bill as it is now. */
+  const lookUp = (lineId: LineId): Lookup => {
+    const facts = readBill();
+    if (facts === null) return { kind: 'unavailable' };
+    const lines = onBill(facts);
+    const index = lines.findIndex((line) => line.lineId === lineId);
+    const line = lines[index];
+    return line === undefined ? { kind: 'gone', lines } : { kind: 'found', lines, line, index };
+  };
+
+  /** The line's quantity on the bill when the words are rendered, or null when it is not shown. */
+  const quantityNow = (lineId: LineId): Quantity | null => {
+    const facts = readBill();
+    if (facts === null) return null;
+    return onBill(facts).find((line) => line.lineId === lineId)?.quantity ?? null;
+  };
+
+  const say = (session: FlowSession, render: () => string): void => {
+    session.speech.say({ priority: 'answer', render });
+  };
+
+  const current = (): GuidedStep => (position === null ? CLOSED : MENU[position.context]);
+
+  /** Closes the menu with one line. */
+  const closeWith = (session: FlowSession, words: string, reason: string): GuidedStep => {
+    position = null;
+    say(session, () => words);
+    log('info', { event: 'guidedMenuClosed', reason }, 'the guided menu closed');
+    return CLOSED;
+  };
+
+  /** Offers one item of the list, with the list's keys. */
+  const offer = (session: FlowSession, lead: ItemLead, line: LineFacts): GuidedStep => {
+    const { lineId, item } = line;
+    position = { context: 'guidedItems', lineId };
+    say(session, () => itemLine(lead, item, quantityNow(lineId)));
+    return MENU.guidedItems;
+  };
+
+  /** The item the menu stood on has left the bill: the list starts again from the first item. */
+  const startAgain = (session: FlowSession, lines: readonly LineFacts[]): GuidedStep => {
+    log('info', { event: 'guidedMenuItemGone' }, 'the guided menu item left the bill');
+    const [first] = lines;
+    return first === undefined
+      ? closeWith(session, NO_ITEMS, 'noItems')
+      : offer(session, 'gone', first);
+  };
+
+  /** Closes the menu with a change for the readback. */
+  const propose = (lineId: LineId, proposal: Proposal): GuidedStep => {
+    position = null;
+    log(
+      'info',
+      { event: 'guidedMenuChange', proposal: proposal.kind },
+      'the guided menu proposed a change',
+    );
+    return Object.freeze({ kind: 'change', change: Object.freeze({ lineId, proposal }) });
+  };
+
+  /** Runs one step. Anything unexpected closes the menu: it never throws. */
+  const guarded = (step: () => GuidedStep): GuidedStep => {
+    try {
+      return step();
+    } catch {
+      position = null;
+      log('warn', { event: 'guidedMenuFailed' }, 'the guided menu failed and closed');
+      return CLOSED;
+    }
+  };
+
+  /** Ends a pending confirmation as cancelled, the same as a 2. Nothing is sent or withdrawn. */
+  const endPending = (session: FlowSession): void => {
+    if (session.gate.pending() === null) return;
+    session.gate.end('cancelled');
+    log(
+      'info',
+      { event: 'guidedMenuEndedConfirmation' },
+      'opening the guided menu ended a pending confirmation as cancelled',
+    );
+  };
+
+  const chooseItem = (session: FlowSession, at: Position): GuidedStep => {
+    const found = lookUp(at.lineId);
+    if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+    if (found.kind === 'gone') return startAgain(session, found.lines);
+    const { item } = found.line;
+    position = { context: 'guidedAction', lineId: at.lineId };
+    say(session, () => actionLine(item));
+    return MENU.guidedAction;
+  };
+
+  const nextItem = (session: FlowSession, at: Position): GuidedStep => {
+    const found = lookUp(at.lineId);
+    if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+    if (found.kind === 'gone') return startAgain(session, found.lines);
+    const next = found.lines[found.index + 1];
+    if (next !== undefined) return offer(session, 'plain', next);
+    // 2 at the last item: back to the first, saying so (EC-PAUSE-24).
+    return offer(session, 'wrapped', found.lines[0] ?? found.line);
+  };
+
+  /** 0 in the action menu: the item list again, at the same item. */
+  const backToItems = (session: FlowSession, at: Position): GuidedStep => {
+    const found = lookUp(at.lineId);
+    if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+    if (found.kind === 'gone') return startAgain(session, found.lines);
+    return offer(session, 'plain', found.line);
+  };
+
+  const chooseAction = (session: FlowSession, at: Position, action: GuidedAction): GuidedStep => {
+    const found = lookUp(at.lineId);
+    if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+    if (found.kind === 'gone') return startAgain(session, found.lines);
+    switch (action) {
+      case 'quantity': {
+        const { item } = found.line;
+        position = { context: 'guidedQuantity', lineId: at.lineId };
+        say(session, () => quantityPrompt(item));
+        return MENU.guidedQuantity;
+      }
+      case 'remove':
+        return propose(at.lineId, REMOVAL);
+      case 'priceReview':
+        return propose(at.lineId, PRICE_REVIEW);
+      case 'discountReview':
+        return propose(at.lineId, DISCOUNT_REVIEW);
+    }
+  };
+
+  /** A quantity entry while the menu stands in it. */
+  const enterQuantity = (session: FlowSession, at: Position, digits: string | null): GuidedStep => {
+    const found = lookUp(at.lineId);
+    if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+    if (found.kind === 'gone') return startAgain(session, found.lines);
+    const item: SpokenItem = found.line.item;
+    if (digits === '') {
+      // `#` alone: the prompt again (EC-PAUSE-17).
+      say(session, () => quantityPrompt(item));
+      log(
+        'info',
+        { event: 'guidedMenuPromptAgain', reason: 'empty' },
+        'the guided menu asked again',
+      );
+      return current();
+    }
+    const quantity = digits === null ? null : quantityOf(digits);
+    if (quantity === null) {
+      // Above 99, or more digits than a quantity has (EC-PAUSE-16).
+      say(session, () => quantityRangePrompt(item));
+      log(
+        'info',
+        { event: 'guidedMenuPromptAgain', reason: 'range' },
+        'the guided menu asked again',
+      );
+      return current();
+    }
+    // 0 is a removal (EC-PAUSE-14). The line's current quantity is handed on as well: the readback
+    // refuses it as no change, with no card (EC-PAUSE-15).
+    return propose(at.lineId, proposalForTarget(quantity));
+  };
+
+  return Object.freeze({
+    open(session: FlowSession): GuidedStep {
+      return guarded(() => {
+        endPending(session);
+        position = null;
+        const facts = readBill();
+        if (facts === null) return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
+        const [first] = onBill(facts);
+        if (first === undefined) return closeWith(session, NO_ITEMS, 'noItems');
+        log('info', { event: 'guidedMenuOpened' }, 'the guided menu opened');
+        return offer(session, 'opened', first);
+      });
+    },
+
+    act(action: GuidedKeyAction, session: FlowSession): GuidedStep {
+      return guarded(() => {
+        const at = position;
+        if (at === null) return CLOSED;
+        const kind = kindOf(action);
+        switch (at.context) {
+          case 'guidedItems':
+            if (kind === 'chooseItem') return chooseItem(session, at);
+            if (kind === 'nextItem') return nextItem(session, at);
+            if (kind === 'back') {
+              // 0 from the item list leaves the menu (EC-PAUSE-20).
+              return closeWith(session, MENU_LEFT, 'left');
+            }
+            return current();
+          case 'guidedAction': {
+            if (kind === 'back') return backToItems(session, at);
+            const chosen = kind === 'chooseAction' ? chosenAction(action) : null;
+            return chosen === null ? current() : chooseAction(session, at, chosen);
+          }
+          case 'guidedQuantity':
+            // The quantity entry takes every key until `#`: no key action reaches it.
+            return current();
+        }
+      });
+    },
+
+    quantity(entry: CollectedDigits, session: FlowSession): GuidedStep {
+      return guarded(() => {
+        const at = position;
+        if (at === null || at.context !== 'guidedQuantity') return current();
+        const read = entryOf(entry);
+        if (read.kind === 'notQuantity') return current();
+        return enterQuantity(session, at, read.kind === 'digits' ? read.digits : null);
+      });
+    },
+
+    close(): void {
+      position = null;
+    },
+  });
 };
