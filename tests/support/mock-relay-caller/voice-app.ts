@@ -2,7 +2,7 @@ import type { EnvSource } from '@hear-my-cart/contracts';
 import { createSeededRandom } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { createFakeIntentProvider, type FakeIntentProvider } from '@hear-my-cart/server/ai';
-import { requestIdFor } from '@hear-my-cart/server/app';
+import { registerWebSocketServer, requestIdFor } from '@hear-my-cart/server/app';
 import { formatConfigIssues, loadConfig, type AppConfig } from '@hear-my-cart/server/config';
 import { installRequestHandling } from '@hear-my-cart/server/http';
 import { createLineCapture, createLogger, type LineCapture } from '@hear-my-cart/server/logging';
@@ -35,8 +35,9 @@ import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
  * Everything else is the production wiring of the voice plugin, part for part: one call store,
  * one signature validator built from the configuration, the signed webhooks, the signed relay
  * socket, the relay message codec, one call session per connected call and the configured call
- * flow, with the root request handling of the real app and the redacting logger writing into a
- * line capture. Time comes only from a fake scheduler. It listens on loopback only.
+ * flow, with the root request handling and the root WebSocket registration of the real app and the
+ * redacting logger writing into a line capture. Time comes only from a fake scheduler. It listens
+ * on loopback only.
  */
 
 export interface ScriptedVoiceAppOptions {
@@ -98,6 +99,7 @@ export async function createScriptedVoiceApp(
     },
   });
   installRequestHandling(fastify, clock);
+  await registerWebSocketServer(fastify);
 
   const calls = createPendingCallStore({
     clock,

@@ -10,10 +10,16 @@ import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 
+import {
+  SOCKET_GOING_AWAY,
+  SOCKET_MAX_PAYLOAD_BYTES,
+  registerWebSocketServer,
+} from '../../../app.js';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
 import { installRequestHandling } from '../../../http/index.js';
 import {
   KEYPAD_CHARACTER,
+  REDACTED,
   createLineCapture,
   createLogger,
   joinSeparatedDigits,
@@ -32,6 +38,7 @@ import {
   type OutboundRelayMessage,
   type PendingCallStore,
   type RelayCallMessage,
+  type RelaySocketDeps,
   type RelaySocketPort,
 } from '../types.js';
 import {
@@ -198,6 +205,7 @@ async function harness(
   };
   cleanups.push(close);
   installRequestHandling(fastify, scheduler);
+  await registerWebSocketServer(fastify);
   await registerRelaySocket(fastify, {
     config,
     logger,
@@ -582,16 +590,69 @@ describe('[T15] the handshake signature is checked before the upgrade', () => {
     expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 0 });
   });
 
-  it('[T15] the socket plugin adds one upgrade listener and stays inside its scope', async () => {
+  it('[T15] the socket plugin adds one upgrade listener and treats no other request as an upgrade', async () => {
     const h = await harness({
       beforeListen: (fastify) => {
-        fastify.get('/elsewhere', (request, reply) => reply.send({ upgradeFlag: 'ws' in request }));
+        fastify.get('/elsewhere', (request, reply) => reply.send({ upgradeFlag: request.ws }));
       },
     });
     expect(h.fastify.server.listenerCount('upgrade')).toBe(1);
     const response = await h.fastify.inject({ method: 'GET', url: '/elsewhere' });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ upgradeFlag: false });
+  });
+
+  it('[F10] the relay registers no socket plugin of its own: the app keeps one upgrade listener and one frame limit', async () => {
+    const h = await harness();
+    expect(h.fastify.server.listenerCount('upgrade')).toBe(1);
+    expect(h.fastify.websocketServer.options.maxPayload).toBe(RELAY_MAX_PAYLOAD_BYTES);
+    expect(h.fastify.socketRoutes?.maxPayloadBytes).toBe(RELAY_MAX_PAYLOAD_BYTES);
+    expect(RELAY_MAX_PAYLOAD_BYTES).toBe(SOCKET_MAX_PAYLOAD_BYTES);
+  });
+
+  it('[F10] without the app socket registration, or under another frame limit, the relay refuses to register', async () => {
+    const config = configFrom(fullSource());
+    const scheduler = createFakeScheduler(1_000_000);
+    const deps: RelaySocketDeps = {
+      config,
+      logger: createLogger({ destination: createLineCapture().destination }),
+      clock: scheduler,
+      scheduler,
+      signatures: createSignatureValidator(config),
+      calls: createPendingCallStore({
+        clock: scheduler,
+        scheduler,
+        random: createSeededRandom(5),
+        reportError: () => undefined,
+      }),
+      messages: relayMessages,
+      connect: () => {
+        throw new Error('not reached');
+      },
+    };
+
+    const bare = Fastify();
+    cleanups.push(() => bare.close());
+    await expect(registerRelaySocket(bare, deps)).rejects.toThrow(
+      'needs the app WebSocket registration',
+    );
+    await bare.ready();
+    expect(bare.server.listenerCount('upgrade')).toBe(0);
+    expect(bare.hasRoute({ method: 'GET', url: VOICE_RELAY_PATH })).toBe(false);
+
+    const otherLimit = Fastify();
+    cleanups.push(() => otherLimit.close());
+    const shutdowns: (() => void)[] = [];
+    otherLimit.decorate('socketRoutes', {
+      maxPayloadBytes: RELAY_MAX_PAYLOAD_BYTES * 2,
+      onShutdown: (shutdown: () => void) => {
+        shutdowns.push(shutdown);
+      },
+    });
+    await expect(registerRelaySocket(otherLimit, deps)).rejects.toThrow('frame limit');
+    await otherLimit.ready();
+    expect(shutdowns).toEqual([]);
+    expect(otherLimit.hasRoute({ method: 'GET', url: VOICE_RELAY_PATH })).toBe(false);
   });
 });
 
@@ -1000,6 +1061,68 @@ describe('[T14] a call is torn down exactly once, whatever ends it', () => {
     expect(h.attempts).toHaveLength(2);
     expect(h.store.end(sid(1), 'status')).toBe('already-ended');
     expect(first.record.closed).toEqual(['socket']);
+  });
+
+  it('[T14] when the app closes, relay sockets get the relay going-away close first and a socket of another route gets the generic one', async () => {
+    const h = await harness({
+      beforeListen: (fastify) => {
+        fastify.get('/other-socket', { websocket: true }, () => undefined);
+      },
+    });
+    const live = await connectCall(h, 1);
+    const waiting = await openClient(h);
+    const other = new WebSocket(`ws://127.0.0.1:${String(h.port)}/other-socket`);
+    cleanups.push(() => {
+      other.terminate();
+    });
+    const otherClosed = new Promise<Closed>((resolve) => {
+      other.on('close', (code, reason) => {
+        resolve({ code, reason: reason.toString('utf8') });
+      });
+    });
+    await once(other, 'open');
+
+    await h.close();
+    const goingAway = { code: RELAY_CLOSE_CODES.goingAway, reason: RELAY_CLOSE_REASONS.goingAway };
+    expect(await live.client.closed).toEqual(goingAway);
+    expect(await waiting.closed).toEqual(goingAway);
+    expect(await otherClosed).toEqual({
+      code: SOCKET_GOING_AWAY.code,
+      reason: SOCKET_GOING_AWAY.reason,
+    });
+    expect(SOCKET_GOING_AWAY.reason).not.toBe(RELAY_CLOSE_REASONS.goingAway);
+    expect(live.record.closed).toEqual(['socket']);
+    expect(only(h.ended).source).toBe('socket');
+    expect(h.attempts).toHaveLength(1);
+    expect(h.fastify.server.listenerCount('upgrade')).toBe(0);
+  });
+
+  it('[T15] a socket error on the relay writes one relay socket error line and no generic line, and ends the call once', async () => {
+    const h = await harness();
+    const unmasked = await connectCall(h, 1);
+    unmasked.client.ws.send('x', { mask: false });
+    expect((await unmasked.client.closed).code).toBe(1002);
+    const oversized = await connectCall(h, 2);
+    oversized.client.ws.send('x'.repeat(RELAY_MAX_PAYLOAD_BYTES + 1));
+    expect((await oversized.client.closed).code).toBe(1009);
+
+    await vi.waitFor(() => {
+      expect(unmasked.record.closed).toEqual(['socket']);
+      expect(oversized.record.closed).toEqual(['socket']);
+    });
+    // The oversized frame's error code is longer than the longest identifier the logger lets
+    // through, so that line carries the redaction marker in its place.
+    expect(linesOf(h.capture, 'relay socket error')).toEqual([
+      { outcome: 'failed', errorType: 'WS_ERR_EXPECTED_MASK' },
+      { outcome: 'failed', errorType: REDACTED },
+    ]);
+    const levels = h.capture
+      .records()
+      .filter((record) => record.msg === 'relay socket error')
+      .map((record) => record.level);
+    expect(levels).toEqual([40, 40]);
+    expect(linesOf(h.capture, 'socket error')).toEqual([]);
+    expect(h.ended.map((call) => call.callSid).sort()).toEqual([sid(1), sid(2)]);
   });
 
   it('[T14] the session closing its port closes the socket normally and ends the call once', async () => {

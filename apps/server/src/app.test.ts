@@ -1,5 +1,10 @@
+import { Buffer } from 'node:buffer';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { connect } from 'node:net';
 import { join, sep } from 'node:path';
 
+import websocket from '@fastify/websocket';
 import { AI_PROVIDERS, type EnvSource } from '@hear-my-cart/contracts';
 import {
   MAX_RANDOM_BOUND,
@@ -8,22 +13,31 @@ import {
   type RandomSource,
   type Scheduler,
 } from '@hear-my-cart/domain/kernel';
-import { afterEach, describe, expect, it } from 'vitest';
+import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 
 import {
+  SOCKET_GOING_AWAY,
+  SOCKET_MAX_PAYLOAD_BYTES,
   buildApp,
   createCryptoRandom,
   createSystemClock,
   createSystemScheduler,
   createSystemServices,
   defaultWebRoot,
+  registerWebSocketServer,
   requestIdFor,
   startServer,
   type App,
   type StartedServer,
 } from './app.js';
 import { loadConfig, type AppConfig } from './config/index.js';
+import { installRequestHandling } from './http/index.js';
 import {
+  LOGGABLE_IDENTIFIER_MAX_LENGTH,
+  REDACTED,
+  UNMATCHED_ROUTE,
   createLineCapture,
   createLogger,
   joinSeparatedDigits,
@@ -126,6 +140,158 @@ function manualScheduler(): {
       },
     },
   };
+}
+
+/** How long a connection or the app may take to close before a test fails instead of waiting. */
+const CLOSE_LIMIT_MS = 2_000;
+
+/** What came back on a connection that carried one WebSocket upgrade request. */
+interface UpgradeAnswer {
+  /** The status code of the answer, or 0 when none arrived. */
+  readonly status: number;
+  readonly body: string;
+}
+
+/**
+ * Sends one WebSocket upgrade request for `path` over a plain TCP connection that this side never
+ * closes, and resolves with the answer once the server has closed the connection. Rejects, and
+ * drops the connection itself, when the server still holds it after CLOSE_LIMIT_MS.
+ */
+function upgradeUntilClosed(port: number, path: string): Promise<UpgradeAnswer> {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    const chunks: Buffer[] = [];
+    const limit = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('the server still holds the connection'));
+    }, CLOSE_LIMIT_MS);
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    // A reset from the server ends the connection too; the close event follows it.
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      clearTimeout(limit);
+      const text = Buffer.concat(chunks).toString('latin1');
+      const split = text.indexOf('\r\n\r\n');
+      const status = /^HTTP\/1\.1 (\d{3}) /.exec(text)?.[1];
+      resolve({
+        status: status === undefined ? 0 : Number(status),
+        body: split === -1 ? '' : text.slice(split + 4),
+      });
+    });
+    socket.write(
+      [
+        `GET ${path} HTTP/1.1`,
+        'Host: 127.0.0.1',
+        'Connection: Upgrade',
+        'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13',
+        `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+        '',
+        '',
+      ].join('\r\n'),
+    );
+  });
+}
+
+/** How many connections the app's server still holds. */
+function openConnections(app: App): Promise<number> {
+  return new Promise((resolve, reject) => {
+    app.fastify.server.getConnections((error, count) => {
+      if (error === null) resolve(count);
+      else reject(error);
+    });
+  });
+}
+
+/** Closes an app, failing instead of waiting when that takes longer than CLOSE_LIMIT_MS. */
+async function closeWithinLimit(close: () => Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('the app did not close in time'));
+    }, CLOSE_LIMIT_MS);
+  });
+  try {
+    await Promise.race([close(), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function requestLinesOf(capture: LineCapture): unknown[][] {
+  return capture
+    .records()
+    .filter((record) => record.msg === 'request completed')
+    .map((record) => [record.method, record.route, record.statusCode]);
+}
+
+const openSocketApps: FastifyInstance[] = [];
+
+afterEach(async () => {
+  await Promise.all(openSocketApps.splice(0).map((fastify) => fastify.close()));
+});
+
+interface SocketApp {
+  readonly fastify: FastifyInstance;
+  readonly capture: LineCapture;
+  readonly port: number;
+}
+
+/**
+ * A bare app with the root request handling and the app's WebSocket registration, then the routes
+ * `addRoutes` adds, listening on a loopback port.
+ */
+async function socketApp(addRoutes: (fastify: FastifyInstance) => void): Promise<SocketApp> {
+  const capture = createLineCapture();
+  const loggerInstance: FastifyBaseLogger = createLogger({
+    level: 'trace',
+    destination: capture.destination,
+  });
+  const fastify = Fastify({
+    loggerInstance,
+    logController: new LogController({ disableRequestLogging: true }),
+  });
+  openSocketApps.push(fastify);
+  installRequestHandling(fastify, steppedClock(1));
+  await registerWebSocketServer(fastify);
+  addRoutes(fastify);
+  await fastify.listen({ host: '127.0.0.1', port: 0, listenTextResolver: () => 'listening' });
+  const address = fastify.server.address();
+  if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
+  return { fastify, capture, port: address.port };
+}
+
+interface SocketClient {
+  readonly ws: WebSocket;
+  /** Resolves when the socket has closed, with the code and reason it got. */
+  readonly closed: Promise<{ code: number; reason: string }>;
+}
+
+async function openSocket(port: number, path: string): Promise<SocketClient> {
+  const ws = new WebSocket(`ws://127.0.0.1:${String(port)}${path}`);
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    ws.on('close', (code, reason) => {
+      resolve({ code, reason: reason.toString('utf8') });
+    });
+  });
+  await once(ws, 'open');
+  // A socket the server terminates may report an error before it closes.
+  ws.on('error', () => undefined);
+  return { ws, closed };
+}
+
+/** Every captured line with this message, without the logger's own time. */
+function linesWith(capture: LineCapture, message: string): Record<string, unknown>[] {
+  return capture
+    .records()
+    .filter((record) => record.msg === message)
+    .map((record) => {
+      const copy = { ...record };
+      delete copy.time;
+      return copy;
+    });
 }
 
 describe('[F10] the app factory', () => {
@@ -306,6 +472,275 @@ describe('[T15] production apps', () => {
   it('[F10] a local app registers every plugin, dev last', async () => {
     const { app } = await start();
     expect(app.plugins).toEqual(['http', 'register', 'voice', 'dev']);
+  });
+});
+
+describe('[T14] WebSocket upgrades that no socket route takes', () => {
+  it('[T14] an upgrade to a path no route takes and one to an HTTP-only route are each answered and their connections closed, and the app then closes', async () => {
+    const { app, capture } = await start();
+    const { port } = await app.listen({ port: 0 });
+
+    const notFound = { status: 404, body: '{"error":"Not Found"}' };
+    expect(await upgradeUntilClosed(port, '/nowhere/socket?token=quietmarker')).toEqual(notFound);
+    expect(await upgradeUntilClosed(port, '/healthz')).toEqual(notFound);
+    await vi.waitFor(async () => {
+      expect(await openConnections(app)).toBe(0);
+    });
+    await closeWithinLimit(() => app.close());
+    expect(app.fastify.server.listening).toBe(false);
+
+    expect(requestLinesOf(capture)).toEqual([
+      ['GET', UNMATCHED_ROUTE, 404],
+      ['GET', '/healthz', 404],
+    ]);
+    const text = capture.lines.join('');
+    for (const fragment of ['nowhere', 'quietmarker', 'websocket']) {
+      expect(text).not.toContain(fragment);
+    }
+  });
+
+  it('[T14] an upgrade whose URL fails before routing gets the status text only, its connection is closed and the app then closes', async () => {
+    const { app, capture } = await start();
+    const { port } = await app.listen({ port: 0 });
+
+    expect(await upgradeUntilClosed(port, '/%zz?token=quietmarker')).toEqual({
+      status: 400,
+      body: '{"error":"Bad Request"}',
+    });
+    await vi.waitFor(async () => {
+      expect(await openConnections(app)).toBe(0);
+    });
+    await closeWithinLimit(() => app.close());
+
+    expect(requestLinesOf(capture)).toEqual([['GET', UNMATCHED_ROUTE, 400]]);
+    const text = capture.lines.join('');
+    for (const fragment of ['%zz', 'quietmarker']) expect(text).not.toContain(fragment);
+  });
+});
+
+describe('[F10] the app has one WebSocket registration, on its root', () => {
+  it('[F10] local and production apps add one upgrade listener and share one 64 KiB frame limit', async () => {
+    expect(SOCKET_MAX_PAYLOAD_BYTES).toBe(64 * 1024);
+    for (const config of [configFrom({}), configFrom(productionSource())]) {
+      const { app } = await start({ config });
+      expect(app.fastify.server.listenerCount('upgrade')).toBe(1);
+      expect(app.fastify.websocketServer.options.maxPayload).toBe(SOCKET_MAX_PAYLOAD_BYTES);
+      expect(app.fastify.socketRoutes?.maxPayloadBytes).toBe(SOCKET_MAX_PAYLOAD_BYTES);
+    }
+  });
+
+  it('[F10] a second registration of the socket plugin anywhere in an app is refused before it adds a listener', async () => {
+    const fastify = Fastify();
+    openSocketApps.push(fastify);
+    await registerWebSocketServer(fastify);
+    expect(fastify.server.listenerCount('upgrade')).toBe(1);
+
+    await expect(registerWebSocketServer(fastify)).rejects.toThrow('registered once per app');
+    // The plugin body, run in a scope under the root, throws on its first line.
+    let refused: unknown = null;
+    void fastify.register((child, _options, done) => {
+      try {
+        websocket(child, { options: { maxPayload: 1 } }, done);
+      } catch (error) {
+        refused = error;
+        done();
+      }
+    });
+    await fastify.ready();
+    expect(refused).toMatchObject({ code: 'FST_ERR_DEC_ALREADY_PRESENT' });
+    expect(fastify.server.listenerCount('upgrade')).toBe(1);
+    expect(fastify.websocketServer.options.maxPayload).toBe(SOCKET_MAX_PAYLOAD_BYTES);
+  });
+
+  it('[F10] the app registration is refused on an instance where the socket plugin is already registered', async () => {
+    const fastify = Fastify();
+    openSocketApps.push(fastify);
+    await fastify.register(websocket);
+    expect(fastify.server.listenerCount('upgrade')).toBe(1);
+
+    await expect(registerWebSocketServer(fastify)).rejects.toThrow('registered once per app');
+    expect(fastify.server.listenerCount('upgrade')).toBe(1);
+    expect(fastify.socketRoutes).toBeUndefined();
+  });
+});
+
+describe('[T14] closing an app with open sockets', () => {
+  it('[T14] the shutdowns of socket routes run in the order added, before every other socket gets the generic going-away close', async () => {
+    const order: string[] = [];
+    const ownSockets = new Set<WebSocket>();
+    const { fastify, port } = await socketApp((app) => {
+      const sockets = app.socketRoutes;
+      if (sockets === undefined) throw new Error('expected the socket registration');
+      sockets.onShutdown(() => {
+        order.push('first');
+      });
+      sockets.onShutdown(() => {
+        order.push('second');
+        for (const socket of ownSockets) socket.close(1001, 'own route closing');
+      });
+      app.get('/own', { websocket: true }, (socket) => {
+        ownSockets.add(socket);
+      });
+      app.get('/other', { websocket: true }, () => undefined);
+    });
+    const own = await openSocket(port, '/own');
+    const other = await openSocket(port, '/other');
+    expect(ownSockets.size).toBe(1);
+
+    await closeWithinLimit(() => fastify.close());
+    expect(order).toEqual(['first', 'second']);
+    expect(await own.closed).toEqual({ code: 1001, reason: 'own route closing' });
+    expect(await other.closed).toEqual({
+      code: SOCKET_GOING_AWAY.code,
+      reason: SOCKET_GOING_AWAY.reason,
+    });
+    expect(SOCKET_GOING_AWAY).toEqual({ code: 1001, reason: 'server shutting down' });
+    expect(fastify.server.listenerCount('upgrade')).toBe(0);
+  });
+
+  it('[T15] a shutdown that throws is logged with a fixed line and the next shutdown still runs', async () => {
+    const order: string[] = [];
+    const { fastify, capture } = await socketApp((app) => {
+      const sockets = app.socketRoutes;
+      if (sockets === undefined) throw new Error('expected the socket registration');
+      sockets.onShutdown(() => {
+        throw new Error('quietmarker');
+      });
+      sockets.onShutdown(() => {
+        order.push('after');
+      });
+    });
+
+    await closeWithinLimit(() => fastify.close());
+    expect(order).toEqual(['after']);
+    expect(linesWith(capture, 'socket shutdown failed')).toEqual([
+      { level: 50, msg: 'socket shutdown failed', outcome: 'failed', errorType: 'unknown' },
+    ]);
+    expect(capture.lines.join('')).not.toContain('quietmarker');
+  });
+});
+
+describe('[T15] errors on sockets', () => {
+  it('[T15] an error on a socket of a route without its own error handling writes one fixed line with the fixed error type', async () => {
+    const { capture, port } = await socketApp((app) => {
+      app.get('/plain', { websocket: true }, () => undefined);
+    });
+    const client = await openSocket(port, '/plain?token=quietmarker');
+    // An unmasked frame from a client: the socket library refuses it and closes with 1002.
+    client.ws.send('x', { mask: false });
+
+    expect((await client.closed).code).toBe(1002);
+    await vi.waitFor(() => {
+      expect(linesWith(capture, 'socket error')).toEqual([
+        { level: 40, msg: 'socket error', outcome: 'failed', errorType: 'WS_ERR_EXPECTED_MASK' },
+      ]);
+    });
+    expect(capture.lines.join('')).not.toContain('quietmarker');
+  });
+
+  it('[T15] a frame over the limit on a route without its own error handling closes with 1009 and writes one fixed line', async () => {
+    const { capture, port } = await socketApp((app) => {
+      app.get('/plain', { websocket: true }, () => undefined);
+    });
+    const client = await openSocket(port, '/plain?token=quietmarker');
+    client.ws.send('x'.repeat(SOCKET_MAX_PAYLOAD_BYTES + 1));
+
+    expect((await client.closed).code).toBe(1009);
+    await vi.waitFor(() => {
+      // This error's code is longer than the longest identifier the logger lets through, so the
+      // line carries the redaction marker in its place.
+      expect('WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'.length).toBeGreaterThan(
+        LOGGABLE_IDENTIFIER_MAX_LENGTH,
+      );
+      expect(linesWith(capture, 'socket error')).toEqual([
+        { level: 40, msg: 'socket error', outcome: 'failed', errorType: REDACTED },
+      ]);
+    });
+    expect(capture.lines.join('')).not.toContain('quietmarker');
+  });
+
+  it('[T15] a route with its own error handling gets the fixed error type, its socket and its request, and no generic line is written', async () => {
+    const failures: { errorType: string; sameSocket: boolean; route: string | undefined }[] = [];
+    let served: WebSocket | undefined;
+    const { capture, port } = await socketApp((app) => {
+      app.get(
+        '/own',
+        {
+          websocket: true,
+          config: {
+            onSocketError: ({ errorType, socket, request }) => {
+              failures.push({
+                errorType,
+                sameSocket: socket === served,
+                route: request.routeOptions.url,
+              });
+            },
+          },
+        },
+        (socket) => {
+          served = socket;
+        },
+      );
+    });
+    const client = await openSocket(port, '/own');
+    client.ws.send('x'.repeat(SOCKET_MAX_PAYLOAD_BYTES + 1));
+
+    expect((await client.closed).code).toBe(1009);
+    await vi.waitFor(() => {
+      expect(failures).toEqual([
+        { errorType: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH', sameSocket: true, route: '/own' },
+      ]);
+    });
+    expect(linesWith(capture, 'socket error')).toEqual([]);
+  });
+
+  it('[T15] a socket handler that fails has its socket terminated and the line carries no error text', async () => {
+    const { capture, port } = await socketApp((app) => {
+      app.get('/fails', { websocket: true }, async (socket) => {
+        await once(socket, 'message');
+        throw new Error('quietmarker');
+      });
+    });
+    const client = await openSocket(port, '/fails');
+    client.ws.send('go');
+
+    expect((await client.closed).code).toBe(1006);
+    await vi.waitFor(() => {
+      expect(linesWith(capture, 'socket error')).toEqual([
+        { level: 40, msg: 'socket error', outcome: 'failed', errorType: 'unknown' },
+      ]);
+    });
+    expect(capture.lines.join('')).not.toContain('quietmarker');
+  });
+
+  it('[T15] when the own error handling of a route throws, the fixed line is written instead and the socket still ends', async () => {
+    const { capture, port } = await socketApp((app) => {
+      app.get(
+        '/own',
+        {
+          websocket: true,
+          config: {
+            onSocketError: () => {
+              throw new Error('quietmarker');
+            },
+          },
+        },
+        async (socket) => {
+          await once(socket, 'message');
+          throw new Error('quietmarker');
+        },
+      );
+    });
+    const client = await openSocket(port, '/own');
+    client.ws.send('go');
+
+    expect((await client.closed).code).toBe(1006);
+    await vi.waitFor(() => {
+      expect(linesWith(capture, 'socket error')).toEqual([
+        { level: 40, msg: 'socket error', outcome: 'failed', errorType: 'unknown' },
+      ]);
+    });
+    expect(capture.lines.join('')).not.toContain('quietmarker');
   });
 });
 

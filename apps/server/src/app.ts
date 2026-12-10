@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import websocket from '@fastify/websocket';
 import type { EnvSource } from '@hear-my-cart/contracts';
 import {
   assertValidDelayMs,
@@ -10,10 +11,20 @@ import {
   type Scheduler,
   type TimerHandle,
 } from '@hear-my-cart/domain/kernel';
-import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import Fastify, {
+  LogController,
+  type FastifyBaseLogger,
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  type onRequestHookHandler,
+} from 'fastify';
+import WebSocket from 'ws';
 
 import { describeStartup, formatConfigIssues, loadConfig, type AppConfig } from './config/index.js';
 import {
+  NOT_FOUND_BODY,
   createFrameworkErrorHandler,
   installRequestHandling,
   locateWebRoot,
@@ -136,6 +147,228 @@ function trackScheduler(inner: Scheduler): TrackedScheduler {
   };
 }
 
+/* ------------------------------------------------------------------------------------------ *
+ * The app's one WebSocket registration
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The largest WebSocket frame, in bytes, that the app accepts. The socket plugin takes one limit
+ * per registration and the app registers it once, so this is the limit of every socket route: a
+ * longer frame closes its socket with close code 1009. It is the relay socket's limit
+ * (RELAY_MAX_PAYLOAD_BYTES), and the relay refuses to register under any other.
+ */
+export const SOCKET_MAX_PAYLOAD_BYTES = 64 * 1024;
+
+/**
+ * What a socket that is still open when the app closes is sent once every socket route's own
+ * shutdown has run: close code 1001 (going away) and fixed words that name no value.
+ */
+export const SOCKET_GOING_AWAY = Object.freeze({ code: 1001, reason: 'server shutting down' });
+
+/** What a socket route's own error handling receives for one error on one of its sockets. */
+export interface SocketFailure {
+  /**
+   * The socket library's code for the error when it is one of its fixed names, such as
+   * `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, otherwise `unknown`. The only part of the error that may
+   * be logged; the error itself is not passed on.
+   */
+  readonly errorType: string;
+  /** The socket. It is terminated as soon as the handling returns. */
+  readonly socket: WebSocket;
+  /** The upgrade request that opened the socket. */
+  readonly request: FastifyRequest;
+}
+
+/** A socket route's own handling of an error on one of its sockets (see registerWebSocketServer). */
+export type SocketErrorHandler = (failure: SocketFailure) => void;
+
+/**
+ * What the app's WebSocket registration offers its socket routes. Every instance of the app
+ * reaches it as `fastify.socketRoutes` (see registerWebSocketServer).
+ */
+export interface SocketRoutes {
+  /** The frame limit of every socket route, in bytes: SOCKET_MAX_PAYLOAD_BYTES. */
+  readonly maxPayloadBytes: number;
+  /**
+   * Adds the shutdown of a socket route. When the app closes it runs once, after the shutdowns
+   * added before it and before any other socket is closed. It runs synchronously and closes every
+   * socket of its route; a throw is logged with a fixed line and the next shutdown still runs.
+   */
+  onShutdown(shutdown: () => void): void;
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /**
+     * The app's WebSocket registration, on every instance of an app whose root ran
+     * registerWebSocketServer; undefined on any other instance.
+     */
+    readonly socketRoutes?: SocketRoutes;
+  }
+
+  interface FastifyContextConfig {
+    /**
+     * A socket route's own handling of an error on one of its sockets, given in the route's
+     * `config` (see registerWebSocketServer).
+     */
+    readonly onSocketError?: SocketErrorHandler;
+  }
+}
+
+/** The socket library's code for an error when it is one of its fixed names, else `unknown`. */
+function socketErrorTypeOf(error: unknown): string {
+  const code: unknown =
+    typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined;
+  return typeof code === 'string' && /^WS_ERR_[A-Z_]{1,60}$/.test(code) ? code : 'unknown';
+}
+
+/**
+ * The first request hook of every route that serves no socket. An upgrade request is answered with
+ * the plain not-found reply before anything is upgraded, and the socket plugin's response hook then
+ * destroys its connection. Any other request goes on.
+ */
+const refuseUpgrade: onRequestHookHandler = (request, reply, done) => {
+  if (!request.ws) {
+    done();
+    return;
+  }
+  void reply.code(404).send(NOT_FOUND_BODY);
+};
+
+/**
+ * Registers the WebSocket plugin for the whole app. Call it once, on the root instance, after
+ * `installRequestHandling` and before any plugin. The plugin adds one `upgrade` listener to the
+ * server and routes every upgrade request through the app; its hooks, and the ones added here,
+ * reach every route registered after this call. A second call, or a second registration of the
+ * plugin anywhere in the app, is refused, so no upgrade is ever routed twice.
+ *
+ * What every socket route gets:
+ * - Frame limit: a frame longer than SOCKET_MAX_PAYLOAD_BYTES closes its socket with 1009.
+ * - Errors: a socket error, or a throw or rejection of the route's socket handler, goes to the
+ *   route's own `config.onSocketError` when it has one, with the error's fixed type only
+ *   (SocketFailure). A route without one, or whose handling throws, gets one warning line instead,
+ *   `socket error` with `{ outcome: 'failed', errorType }` and nothing else. Either way the socket
+ *   is then terminated.
+ * - Shutdown: when the app closes, every shutdown added with `fastify.socketRoutes.onShutdown` runs
+ *   first, in the order added; then every socket still open is closed with SOCKET_GOING_AWAY; then
+ *   the WebSocket server is closed. The plugin removes its `upgrade` listener just before. This
+ *   runs in a close hook of the root, and a root close hook runs before the close hooks of every
+ *   plugin, so a socket route closes its sockets through `onShutdown`, never in a close hook of its
+ *   own.
+ *
+ * An upgrade request that no socket route takes ends with an HTTP answer and a closed connection:
+ * a path with no route gets the plain not-found reply, and so does a route that serves no socket,
+ * before anything is upgraded. A socket route's own request hook may refuse first, as the relay's
+ * signature check does. An upgrade whose URL fails before routing is answered, and its connection
+ * closed, by the app's framework-error handler (buildApp).
+ *
+ * A socket route checks for this registration when it registers, and throws without it. The
+ * relay socket (voice/twilio/relay) is one. In outline, with placeholder names:
+ *
+ *     const sockets = fastify.socketRoutes;
+ *     if (sockets === undefined) throw new Error('This socket needs the app socket registration.');
+ *     sockets.onShutdown(() => {
+ *       for (const connection of [...connections]) connection.shutdown();
+ *     });
+ *     fastify.get(PATH, {
+ *       websocket: true,
+ *       onRequest: checkRequest, // may answer with an HTTP refusal before the upgrade
+ *       config: {
+ *         onSocketError: ({ errorType }) => {
+ *           logger.warn({ outcome: 'failed', errorType }, 'example socket error');
+ *         },
+ *       },
+ *     }, (socket, request) => { ... });
+ */
+export async function registerWebSocketServer(fastify: FastifyInstance): Promise<void> {
+  // The plugin's first act is to add the `ws` request decoration, so a second registration in this
+  // instance or any instance under it throws there, before it adds a listener.
+  if (fastify.socketRoutes !== undefined || fastify.hasRequestDecorator('ws')) {
+    throw new Error('The WebSocket plugin is registered once per app, on its root instance.');
+  }
+  const log = fastify.log;
+  const shutdowns: (() => void)[] = [];
+
+  /** Gives the failure to the route's own handling; false when it has none or that throws. */
+  const handledByRoute = (failure: SocketFailure): boolean => {
+    const own = failure.request.routeOptions.config.onSocketError;
+    if (own === undefined) return false;
+    try {
+      own(failure);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  await fastify.register(websocket, {
+    options: { maxPayload: SOCKET_MAX_PAYLOAD_BYTES },
+    errorHandler: (error, socket, request) => {
+      const failure: SocketFailure = { errorType: socketErrorTypeOf(error), socket, request };
+      if (!handledByRoute(failure)) {
+        log.warn({ outcome: 'failed', errorType: failure.errorType }, 'socket error');
+      }
+      socket.terminate();
+    },
+    preClose(done) {
+      for (const shutdown of shutdowns) {
+        try {
+          shutdown();
+        } catch (error) {
+          log.error(
+            { outcome: 'failed', errorType: socketErrorTypeOf(error) },
+            'socket shutdown failed',
+          );
+        }
+      }
+      for (const client of this.websocketServer.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          client.close(SOCKET_GOING_AWAY.code, SOCKET_GOING_AWAY.reason);
+        }
+      }
+      this.websocketServer.close();
+      done();
+    },
+  });
+
+  // A route that serves no socket refuses an upgrade request first, before its own request hooks.
+  fastify.addHook('onRoute', (routeOptions) => {
+    if (routeOptions.websocket === true || routeOptions.wsHandler !== undefined) return;
+    const own = routeOptions.onRequest;
+    const hooks = own === undefined ? [] : Array.isArray(own) ? own : [own];
+    routeOptions.onRequest = [refuseUpgrade, ...hooks];
+  });
+
+  const routes: SocketRoutes = {
+    maxPayloadBytes: SOCKET_MAX_PAYLOAD_BYTES,
+    onShutdown(shutdown) {
+      shutdowns.push(shutdown);
+    },
+  };
+  fastify.decorate('socketRoutes', Object.freeze(routes));
+}
+
+/**
+ * The app's handler for errors the framework raises before routing (createFrameworkErrorHandler).
+ * The WebSocket plugin hands such a request on before it reaches any route, so none of its hooks
+ * runs for it; for an upgrade request the connection is therefore destroyed here once the answer
+ * is written. Node marks a request it hands to the `upgrade` listener with `upgrade: true`.
+ */
+function frameworkErrorHandlerFor(
+  clock: Clock,
+): (error: FastifyError, request: FastifyRequest, reply: FastifyReply) => void {
+  const answer = createFrameworkErrorHandler(clock);
+  return (error, request, reply) => {
+    if (Reflect.get(request.raw, 'upgrade') === true) {
+      const { socket } = request.raw;
+      reply.raw.once('finish', () => {
+        socket.destroy();
+      });
+    }
+    answer(error, request, reply);
+  };
+}
+
 /**
  * Builds one isolated app. All of its state lives in the returned object: two apps built in one
  * process share nothing. Time, timers and randomness come only from `deps`; the environment is
@@ -158,8 +391,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     // its own request line instead (installRequestHandling).
     logController: new LogController({ disableRequestLogging: true }),
     // Errors raised before routing (a malformed URL) would otherwise be answered with a body that
-    // echoes the URL, and without a request line.
-    frameworkErrors: createFrameworkErrorHandler(clock),
+    // echoes the URL, and without a request line; an upgrade request's connection would stay open.
+    frameworkErrors: frameworkErrorHandlerFor(clock),
     genReqId: () => {
       requestCount += 1;
       return requestIdFor(requestCount);
@@ -183,6 +416,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
   const entries = selectPlugins(config);
   try {
+    // The app's one WebSocket registration, on the root before the plugin list, so that its hooks
+    // reach every route and every socket route shares it.
+    await registerWebSocketServer(fastify);
     for (const entry of entries) await fastify.register(entry.plugin, { ...context });
     await fastify.ready();
   } catch (error) {
