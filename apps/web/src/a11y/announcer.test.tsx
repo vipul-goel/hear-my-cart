@@ -82,10 +82,12 @@ describe('the live region', () => {
   it('[T16] announces each change of status once, and says when the controls went off', () => {
     const announcements = createAnnouncements();
     say(announcements, liveView({ cards: [coffee()] }));
-    // The render receipt moves the card to DELIVERED: nothing new for the cashier.
+    // The render receipt moves the card to DELIVERED, and that change is announced too.
     expect(
       say(announcements, liveView({ cards: [coffee({ status: 'DELIVERED', requestVersion: 2 })] })),
-    ).toBeNull();
+    ).toBe(
+      'Request updated: Instant coffee, 200 g. Change the quantity from 2 to 1. Status: Waiting for your decision.',
+    );
     expect(
       say(announcements, liveView({ cards: [coffee({ status: 'DISCUSS', requestVersion: 3 })] })),
     ).toBe(
@@ -139,6 +141,45 @@ describe('the live region', () => {
     expect(say(announcements, liveView({ cards: [resent, settled] }))).toBe(
       'Request updated: Rice, 5 kg. Check for a discount: the catalog offers ₹40.00 off. Status: Verified: the register shows the approved change. Its controls are now disabled.',
     );
+  });
+
+  it('[T16][F09] announces a card that first arrives DELIVERED on arrival only, and not again when it is re-sent, after a reconnect too', () => {
+    const announcements = createAnnouncements();
+    // A page opened after the card's receipt went through: its arrival is said, and no change.
+    const delivered = coffee({ status: 'DELIVERED', requestVersion: 2 });
+    expect(say(announcements, liveView({ cards: [delivered] }))).toBe(
+      'New request: Instant coffee, 200 g. Change the quantity from 2 to 1. Status: Waiting for your decision.',
+    );
+    // The same card again, as a new object.
+    expect(say(announcements, liveView({ cards: [sameCardAgain(delivered)] }))).toBeNull();
+    // The connection drops, the first snapshot of the new connection clears the cards, and the
+    // server sends the card again, unchanged.
+    expect(say(announcements, liveView({ cards: [delivered], phase: 'reconnecting' }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [] }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [sameCardAgain(delivered)] }))).toBeNull();
+  });
+
+  it('[T16] does not announce a QUEUED card re-sent unchanged after a reconnect, and announces its later move to DELIVERED once', () => {
+    const announcements = createAnnouncements();
+    const queued = coffee();
+    expect(say(announcements, liveView({ cards: [queued] }))).toBe(
+      'New request: Instant coffee, 200 g. Change the quantity from 2 to 1. Status: New, waiting for your decision.',
+    );
+    // The connection drops before the receipt goes through. The first snapshot of the new
+    // connection clears the cards, and the server sends the card again, still QUEUED.
+    expect(say(announcements, liveView({ cards: [queued], phase: 'reconnecting' }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [] }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [sameCardAgain(queued)] }))).toBeNull();
+    // The page paints it and sends its receipt: the move to DELIVERED is announced, once.
+    const delivered = coffee({ status: 'DELIVERED', requestVersion: 2 });
+    expect(say(announcements, liveView({ cards: [delivered] }))).toBe(
+      'Request updated: Instant coffee, 200 g. Change the quantity from 2 to 1. Status: Waiting for your decision.',
+    );
+    // Not again: neither as a new object, nor after another reconnect.
+    expect(say(announcements, liveView({ cards: [sameCardAgain(delivered)] }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [delivered], phase: 'reconnecting' }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [] }))).toBeNull();
+    expect(say(announcements, liveView({ cards: [sameCardAgain(delivered)] }))).toBeNull();
   });
 
   it('[T16] announces a pending caller once, in the live region only, and not again when the offer is re-sent after a reconnect', () => {

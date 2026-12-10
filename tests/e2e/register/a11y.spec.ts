@@ -207,6 +207,37 @@ async function deliveredCard(
 }
 
 /**
+ * Once the page has sent a card's render receipt while the server holds the lane's receipts on its
+ * clock: shows that the server still holds it, with the request QUEUED, then lets it through and
+ * clears the lane's faults.
+ */
+async function releaseReceipt(
+  reg: RegisterPage,
+  server: ServerSide,
+  created: CreatedRequest,
+): Promise<void> {
+  await reg.sync();
+  expect(server.request(created).status, 'the receipt is still held').toBe('QUEUED');
+  await server.advance(RECEIPT_HOLD_MS);
+  await server.clearFaults(created.lane);
+}
+
+/**
+ * What the live region says of a card, in the card's own words: `opening`, then the card's title,
+ * its request line and `status`.
+ */
+async function announcementOf(
+  reg: RegisterPage,
+  card: Locator,
+  opening: 'New request' | 'Request updated',
+  status: string,
+): Promise<string> {
+  const title = (await card.getByRole('heading', { level: 3 }).innerText()).trim();
+  const request = (await reg.cardRequest(card).innerText()).trim();
+  return `${opening}: ${title}. ${request}. Status: ${status}`;
+}
+
+/**
  * Moves the server's clock by `ms` in steps no longer than CLOCK_STEP_MS, with a heartbeat from the
  * page before each, as a live register sends them, so that the register feed stays live.
  */
@@ -822,6 +853,9 @@ test('[T16] EC-A11Y-05: the chime setting works from the keyboard, and with the 
   await expect(chime).not.toBeChecked();
 
   await expect(reg.announcer()).not.toContainText(ITEMS.coffee.label);
+  // The server holds the card's render receipt, so the card stays QUEUED and only its arrival
+  // announcement can name it in the live region.
+  await server.setReceiptFault(lane, { kind: 'delay', delayMs: RECEIPT_HOLD_MS });
   const created = await server.createRequest(
     lane,
     { sku: ITEMS.coffee.sku },
@@ -835,6 +869,7 @@ test('[T16] EC-A11Y-05: the chime setting works from the keyboard, and with the 
     'CardRendered',
     (command) => command.requestId === created.requestId,
   );
+  await releaseReceipt(reg, server, created);
   await expectStatus(server, created, 'DELIVERED');
   await expect(chime).toBeFocused();
   expect(await chimeTries(reg), 'chime tries with the chime off').toBe(0);
@@ -867,6 +902,9 @@ test('[T16] with audio failing, a new card is still shown, marked new, announced
   await expect(reg.chimeCheckbox()).toBeChecked();
 
   await expect(reg.announcer()).not.toContainText(ITEMS.coffee.label);
+  // The server holds the card's render receipt, so the card stays QUEUED and only its arrival
+  // announcement can name it in the live region.
+  await server.setReceiptFault(lane, { kind: 'delay', delayMs: RECEIPT_HOLD_MS });
   const created = await server.createRequest(
     lane,
     { sku: ITEMS.coffee.sku },
@@ -880,6 +918,7 @@ test('[T16] with audio failing, a new card is still shown, marked new, announced
     'CardRendered',
     (command) => command.requestId === created.requestId,
   );
+  await releaseReceipt(reg, server, created);
   await expectStatus(server, created, 'DELIVERED');
   await expect
     .poll(() => chimeTries(reg), { message: 'the chime was tried, and its audio failed' })
@@ -933,6 +972,41 @@ test('[T16] EC-A11Y-01: a new card is shown, marked new in words and announced i
   await reg.page.keyboard.press('Enter');
   await expect(reg.lineQuantity(ITEMS.tea)).toHaveText(String(ITEMS.tea.sampleQuantity + 1));
   await expect(card).toBeVisible();
+});
+
+test('[T16] a new card is announced on arrival and, once its render receipt goes through, its move to DELIVERED is announced in the words its status line shows, while focus stays on a scan button', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openRegister();
+  const lane = await reg.startLane('sample');
+  await expect(reg.announcer()).not.toContainText(ITEMS.coffee.label);
+
+  const scanTea = reg.scanButton(ITEMS.tea);
+  await reg.tabFromTopTo(scanTea);
+  const { card, words } = await deliveredCard(
+    reg,
+    server,
+    lane,
+    ITEMS.coffee,
+    { kind: 'setQuantity', quantity: 1 },
+    async (queued) => {
+      // While the receipt is held, the region holds the card's arrival.
+      const status = await statusWords(reg, queued);
+      const arrival = await announcementOf(reg, queued, 'New request', status);
+      await expect
+        .poll(() => reg.announcement(), { message: 'the live region holds the arrival' })
+        .toBe(arrival);
+      await expect(scanTea).toBeFocused();
+    },
+  );
+
+  // Once the receipt goes through, the region holds the change, in the card's words for DELIVERED.
+  const change = await announcementOf(reg, card, 'Request updated', words);
+  await expect
+    .poll(() => reg.announcement(), { message: 'the live region holds the move to DELIVERED' })
+    .toBe(change);
+  await expect(scanTea).toBeFocused();
 });
 
 test('[T16] EC-A11Y-08: a card that expires at 120 seconds while focus is on a scan button is announced with its controls disabled, focus stays, and axe finds no violation', async ({
@@ -1028,10 +1102,17 @@ test('[T16] EC-A11Y-07: scanning tea while a request is unresolved keeps focus, 
 }) => {
   const reg = await openRegister();
   const lane = await reg.startLane('sample');
-  const { created, card } = await deliveredCard(reg, server, lane, ITEMS.coffee, {
-    kind: 'setQuantity',
-    quantity: 1,
-  });
+  const { created, card } = await deliveredCard(
+    reg,
+    server,
+    lane,
+    ITEMS.coffee,
+    { kind: 'setQuantity', quantity: 1 },
+    async () => {
+      // While the receipt is held, only the card's arrival announcement can name it.
+      await expect(reg.announcer()).toContainText(ITEMS.coffee.label);
+    },
+  );
   await expect(reg.announcer()).toContainText(ITEMS.coffee.label);
 
   const marker = reg.unresolvedMarkers();

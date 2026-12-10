@@ -76,11 +76,7 @@ export function createAnnouncements(): Announcements {
         const before = heard.get(card.requestId);
         if (before === undefined) {
           messages.push(cardArrivalAnnouncement(card));
-        } else if (
-          before.status !== card.status &&
-          // The receipt of a painted card moves it from QUEUED to DELIVERED: nothing new to say.
-          !(before.status === 'QUEUED' && card.status === 'DELIVERED')
-        ) {
+        } else if (before.status !== card.status) {
           messages.push(cardChangeAnnouncement(card, before.controlsOn));
         }
         heard.set(card.requestId, { status: card.status, controlsOn: card.actions.length > 0 });
