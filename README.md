@@ -11,20 +11,21 @@ What exists today:
 - A workspace with shared packages (`contracts`, `domain`) and two apps (`server`, `web`).
 - Strict shared schemas, including the configuration schema.
 - The demo basket, in [`fixtures/basket.json`](fixtures/basket.json).
-- Exact paise arithmetic and the scheduler kernel.
-- An accessible page shell.
+- The domain rules, including exact paise arithmetic, the scheduler kernel, the basket, register commands, the request lifecycle, reconciliation and pairing.
+- The register page at `/`, for the cashier: open a lane, scan items, change quantities, apply the rice offer, issue a pairing code, act on request cards, and use Ready, End and Reset. Request cards are announced to screen readers.
 - A server with a health check.
+- The register's server side: `POST /api/demo/lanes` opens a lane and a cookie session for one browser, and the `/register/events` socket carries the lane's basket, pairing state and request cards to the page and the cashier's commands to the simulated register.
+- A development-only route that creates a confirmed request and its card on a lane, and routes that set a lane's faults, for tests. None of them is registered in production.
 - A telephony adapter for Twilio ConversationRelay: signed webhooks for incoming calls and call status, the relay socket, a call session with a speech queue, and a keypad confirmation gate.
-- A language-model adapter that turns one spoken question into a proposed request kind, plus a fake provider for local mode.
+- A language-model adapter that turns one spoken question into a proposed intent, such as a question about the bill or a change to a quantity, plus a fake provider for local mode.
 - Two call flows: one that says the full conversation is not available yet, and a short test call for the first live call. [Twilio setup](docs/twilio-setup.md) gives the steps for that call.
 - A `Dockerfile` for the server.
 
 What does not exist yet:
 
 - The full phone conversation: hearing the bill, asking about items, alerts and requests.
-- The register screen.
-- Pairing a caller with a cashier.
-- Requests to the cashier. The keypad confirmation gate is used only by the keypad test in the test call, which sends nothing.
+- Pairing from the phone: the register page can issue a pairing code, but a caller cannot enter it yet.
+- Requests from the phone: a caller cannot send one, and request cards come only from the development-only route. The keypad confirmation gate is used only by the keypad test in the test call, which sends nothing.
 
 Most documents in [`docs/`](docs/) are specifications of the intended product, and much of what they describe is not built. Two describe the build as it is: [Twilio setup](docs/twilio-setup.md), and [the first live-call record](docs/evidence/first-live-call.md), which stays empty until that call is made.
 
