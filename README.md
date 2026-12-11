@@ -4,7 +4,7 @@ Hear My Cart is a phone voice agent that lets blind and low-vision shoppers hear
 
 ## Status: under construction
 
-This project is under construction. The server can answer a phone call, but only with a short test call or with a line that says the full conversation is not available yet. No live call has been made yet. The phone parts have been run only in automated tests with simulated calls.
+This project is under construction. The server can answer a phone call, but only with a short test call or with a line that says the full conversation is not available yet. The shopper's conversation is built, but nothing connects a phone call to a basket yet, so it runs only in automated tests with simulated calls and services, and in a typed caller for local development. No live call has been made yet. The phone parts have been run only with simulated calls: in automated tests and in the typed caller.
 
 What exists today:
 
@@ -18,14 +18,18 @@ What exists today:
 - A development-only route that creates a confirmed request and its card on a lane, and routes that set a lane's faults, for tests. None of them is registered in production.
 - A telephony adapter for Twilio ConversationRelay: signed webhooks for incoming calls and call status, the relay socket, a call session with a speech queue, and a keypad confirmation gate.
 - A language-model adapter that turns one spoken question into a proposed intent, such as a question about the bill or a change to a quantity, plus a fake provider for local mode.
-- Two call flows: one that says the full conversation is not available yet, and a short test call for the first live call. [Twilio setup](docs/twilio-setup.md) gives the steps for that call.
+- The shopper's conversation, for a call that has its basket and services. The welcome says that the caller is talking to an automated AI assistant in a simulated store, asks them not to say personal or payment details, and offers 1 for a solo demo over the sample bill and 2 for a staffed checkout, which says it is not available yet. Then the caller can ask about the bill by speech, or press 3, 4 and 5 for the total, the latest changes and the discounts. They can turn on alerts and follow an item, open a keypad menu with the hash key to correct an item without speaking, pause with star, get help with 0 and hear the last answer again with 7. A change is read back and sent only after a fresh press of 1 once the readback has finished; 6 gives the status of the request and offers to withdraw it while the cashier has not approved it. Every amount and item it says comes from templates over the bill, never from the language model.
+- Three call flows: the conversation above, which runs only when a call has its basket and services (in automated tests and in the typed caller); one that says the full conversation is not available yet, which a phone call with the full voice flow gets for now; and a short test call for the first live call. [Twilio setup](docs/twilio-setup.md) gives the steps for that call.
+- A typed caller for local development, `npm run dev:caller`: typed sentences and keys go to the server's own call session and conversation, through a stand-in for the relay socket, over a demo basket that exists only in that process. It connects to no register and sends no request, and it refuses to start in production mode.
 - A `Dockerfile` for the server.
 
 What does not exist yet:
 
-- The full phone conversation: hearing the bill, asking about items, alerts and requests.
+- A phone call that reaches a basket: nothing gives a phone call its basket and services yet, so a call with the full voice flow hears that the full conversation is not available yet.
 - Pairing from the phone: the register page can issue a pairing code, but a caller cannot enter it yet.
-- Requests from the phone: a caller cannot send one, and request cards come only from the development-only route. The keypad confirmation gate is used only by the keypad test in the test call, which sends nothing.
+- Requests from the phone: only the automated tests, with simulated services, send a request from the conversation. A phone caller cannot send one, and request cards on the register page come only from the development-only route.
+- The solo demo's simulated cashier: 1 at the welcome starts a solo demo, but nothing acts on its requests or its review total yet.
+- Most of the spoken outcomes after a request is sent: today each change of the request's status is said with one status line. The notice when the card has not been seen, the messages for an uncertain, stale or expired result, the review total and the closing words are not built.
 
 Most documents in [`docs/`](docs/) are specifications of the intended product, and much of what they describe is not built. Two describe the build as it is: [Twilio setup](docs/twilio-setup.md), and [the first live-call record](docs/evidence/first-live-call.md), which stays empty until that call is made.
 
@@ -46,6 +50,12 @@ Start local mode. This runs the server with the fake intent provider and no secr
 
 ```
 npm run dev:mock
+```
+
+Talk to the shopper's conversation by typing, with no phone. A sentence on its own line is speech. A line that starts with `/` presses keys: `/1` presses 1, `/*` presses star and `/12#` presses 1, 2 and the hash key. `/hangup`, or the end of the input, hangs up. Every line it prints starts with `[mock call]`. In local mode, speech goes to the fake intent provider, which understands only simple sentences that name an item as the bill does, such as `how many instant coffees` or `make the instant coffee one`. Its playback tracker cannot tell when speech finished playing, so a 1 after a readback never sends anything. Phone calls use the same tracker by default; [Twilio setup](docs/twilio-setup.md) says when to change it.
+
+```
+npm run dev:caller
 ```
 
 Build the web page into `apps/web/dist`:
