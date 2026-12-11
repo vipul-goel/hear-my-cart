@@ -296,38 +296,43 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
     [
       'a one-digit quantity beside a complete code',
       `my code is ${code}, make it 2`,
-      `my code is ${REDACTION_MARKER}, make it 2`,
+      `my code is ${REDACTION_MARKER}, make it ${REDACTION_MARKER}`,
     ],
     [
       'a two-digit quantity beside a complete code',
       `${code} sorry 12`,
-      `${REDACTION_MARKER} sorry 12`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER}`,
     ],
     [
       'a spoken one-digit quantity beside a spoken complete code',
       `the code is ${spoken(code)}, make it two`,
-      `the code is ${REDACTION_MARKER}, make it two`,
+      `the code is ${REDACTION_MARKER}, make it ${REDACTION_MARKER}`,
     ],
     [
       'a spoken two-digit quantity before a complete code',
       `make it twenty two, the code is ${spoken(code)}`,
-      `make it twenty two, the code is ${REDACTION_MARKER}`,
+      `make it ${REDACTION_MARKER}, the code is ${REDACTION_MARKER}`,
     ],
     [
       'a quantity beside an unbroken mobile number with a country code',
       `call +91${mobile.replace(' ', '')} and make it 2`,
-      `call ${REDACTION_MARKER} and make it 2`,
+      `call ${REDACTION_MARKER} and make it ${REDACTION_MARKER}`,
     ],
     [
       'a quantity beside two complete codes',
       `${code} sorry ${code} make it 3`,
-      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} make it 3`,
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} make it ${REDACTION_MARKER}`,
     ],
   ];
 
-  it.each(besideCode)('[F04] keeps %s and removes the code', (_label, input, expected) => {
-    expect(redact(input)).toBe(expected);
-  });
+  it.each(besideCode)(
+    '[F04] removes the quantity with the code or number: %s',
+    (_label, input, expected) => {
+      const output = redact(input);
+      expect(output).toBe(expected);
+      expect(noNumberLeft(output)).toBe(true);
+    },
+  );
 
   const notBesideCode: readonly (readonly [string, string, string])[] = [
     [
@@ -378,10 +383,10 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
     expect(noNumberLeft(output)).toBe(true);
   });
 
-  it('[F04] lets at most two digits of a long number split by an ordinary word through, and only beside a removed run of six or more', () => {
+  it('[F04] removes every digit of a long number split at a random place by an ordinary word, a short end part included', () => {
     const words = ['sorry', 'wait', 'actually', 'area', 'x', 'no', 'okay', 'right', 'again', 'is'];
     const random = createSeededRandom(11);
-    let survived = 0;
+    let shortEnds = 0;
     for (let round = 0; round < 500; round += 1) {
       const length = 8 + random.nextInt(5);
       const digits = Array.from({ length }, () => String(random.nextInt(10))).join('');
@@ -389,17 +394,11 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
       const word = words[random.nextInt(words.length)] ?? 'sorry';
       const [left, right] = [digits.slice(0, at), digits.slice(at)];
       const output = redact(`call ${left} ${word} ${right} thanks`);
-      const survivors = output.match(/\p{Nd}/gu) ?? [];
-      expect(survivors.length, output).toBeLessThanOrEqual(2);
-      if (survivors.length > 0) {
-        survived += 1;
-        const [short, long] = left.length <= right.length ? [left, right] : [right, left];
-        expect(survivors.join(''), output).toBe(short);
-        expect(long.length, output).toBeGreaterThanOrEqual(6);
-      }
+      expect(output).toBe(`call ${REDACTION_MARKER} ${word} ${REDACTION_MARKER} thanks`);
+      if (Math.min(left.length, right.length) <= 2) shortEnds += 1;
     }
-    // The residual case does occur in the sample, so the assertions inside the branch ran.
-    expect(survived).toBeGreaterThan(0);
+    // Splits that leave one or two digits at an end do occur in the sample.
+    expect(shortEnds).toBeGreaterThan(0);
   });
 
   it('[F04] handles long inputs of split numbers within the limit and without throwing', () => {
@@ -408,6 +407,42 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
       expect(output.length).toBeLessThanOrEqual(MAX_UTTERANCE_LENGTH);
       expect(noNumberLeft(output)).toBe(true);
     }
+  });
+
+  /*
+   * Stated limits of the redaction (see "Out of reach" in redact.ts). Each test pins today's
+   * output, so that any change to these shapes is seen.
+   */
+  const sizeLimits: readonly (readonly [string, string])[] = [
+    ['a code split in two so that one half reads as a size', `${h1} sorry ${h2} g`],
+    [
+      'a code split in three around a size',
+      `${code.slice(0, 1)} ${code.slice(1, 4)} g ${code.slice(4)}`,
+    ],
+    [
+      'a code split in three around a size by ordinary words',
+      `${a} sorry ${code.slice(2, 5)} g sorry ${code.slice(5)}`,
+    ],
+  ];
+
+  it.each(sizeLimits)('[F04] limit: %s reaches the model whole', (_label, input) => {
+    expect(redact(input)).toBe(input);
+  });
+
+  it('[F04] limit: a code split by a word at the very end of a text longer than the limit keeps its first part', () => {
+    const lead = 'ab '.repeat(94);
+    const input = `${lead}${h1} sorry ${h2} thanks`;
+    // The limit falls inside "thanks", so the cut takes the second half of the code with it.
+    expect(input.slice(0, MAX_UTTERANCE_LENGTH).endsWith(`${h2} than`)).toBe(true);
+    expect(redact(input)).toBe(`${lead}${h1} sorry`);
+    // The raw input bound can do the same: here it falls inside "thanks" after invisible padding.
+    const tail = `${h1} sorry ${h2} than`;
+    const padded = `${zeroWidth.repeat(MAX_UTTERANCE_LENGTH * 4 - tail.length)}${tail}ks`;
+    expect(redact(padded)).toBe(`${h1} sorry`);
+    // The same words within the limit lose both halves.
+    expect(redact(`${h1} sorry ${h2} thanks`)).toBe(
+      `${REDACTION_MARKER} sorry ${REDACTION_MARKER} thanks`,
+    );
   });
 });
 
@@ -614,7 +649,9 @@ describe('context builder', () => {
         recentTurns: [{ speaker: 'caller', text: `the code is ${code}` }],
       }),
     );
-    expect(built.context.utterance).toBe(`my code is ${REDACTION_MARKER}, make it 2`);
+    expect(built.context.utterance).toBe(
+      `my code is ${REDACTION_MARKER}, make it ${REDACTION_MARKER}`,
+    );
     expect(built.context.candidates[0]?.label).toBe(`Tea call ${REDACTION_MARKER}`);
     expect(built.context.recentTurns[0]?.text).toBe(`the code is ${REDACTION_MARKER}`);
     expect(hasDigitRun(JSON.stringify(built.context))).toBe(false);

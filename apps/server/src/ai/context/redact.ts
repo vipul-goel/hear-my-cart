@@ -10,7 +10,7 @@ import type { RedactedText } from '../types.js';
  *   2. normalise: compatibility forms (full-width digits become plain digits), invisible format
  *      characters removed, every run of whitespace or control characters made one space;
  *   3. cut to the length limit; a word cut in half at the end is dropped whole, and so are any
- *      numbers, separators and filler words left before it;
+ *      numbers, separators and filler words then left at the end;
  *   4. anything shaped like an email address is replaced;
  *   5. a key-like token is replaced (see `isKeyLike`): every identifier shape the service
  *      generates (opaque IDs of KEY_LIKE_LENGTH or more characters, call handles, relay tokens,
@@ -32,37 +32,41 @@ import type { RedactedText } from '../types.js';
  *      quantity from 0 to 99 survives ("make it 2", "twenty two", "make it one 200 g packet");
  *   7. when all the runs of the text hold SPLIT_CODE_DIGITS (six, the length of a pairing code)
  *      or more digits together, whatever words stand between them, every run is replaced, the
- *      short ones too. Kept sizes do not count and stay. So a code split by an ordinary word is
- *      removed whole: "482 sorry 915", "4 x 8 x 2 x 9 x 1 x 5", "415 area 555 0123". One
- *      exception keeps a quantity said beside a whole code: when every run but one holds six or
- *      more digits (a complete code or longer, removed whole by rule 6), and that one run holds
- *      at most QUANTITY_BESIDE_CODE_DIGITS (two) digits, that one run stays ("my code is 448811,
- *      make it 2" keeps "2"). It does not apply when the runs shorter than six digits hold three
- *      or more digits together, when there are two or more of them ("448811 sorry 1 sorry 2"
- *      loses both), or when the only longer run holds four or five digits ("48 sorry 2915").
+ *      short ones too, a lone quantity beside a complete code included. Kept sizes do not count
+ *      and stay. So a code split by an ordinary word is removed whole: "482 sorry 915",
+ *      "4 x 8 x 2 x 9 x 1 x 5", "415 area 555 0123".
  *
  * Over-redaction that follows from rule 7: several small quantities in one text are all removed
- * once they reach six digits together ("make it 12 not 15 or maybe 20" loses all three), and so
- * are two or more small quantities said in the same text as a removed code or phone number.
- * Number words count as digits whatever they mean: "one" as a pronoun, "oh", a size said in
- * words (only a size written in digits is kept). So an ordinary sentence that holds six digits'
- * worth of them loses every number but a kept size, a real quantity included, unless the
- * exception of rule 7 applies: "oh, one more, not that one, the big one, the instant one, make
- * it two" becomes "[removed] more, not that [removed], the big [removed], the instant [removed],
- * make it [removed]", and "change the five hundred gram pack to the two hundred gram pack"
- * becomes "change the [removed] gram pack to the [removed] gram pack". Over-redaction is the
- * safe direction, and the model is told never to guess what a marker stood for.
+ * once they reach six digits together ("make it 12 not 15 or maybe 20" loses all three), and a
+ * quantity said in the same text as a code or phone number is removed with it ("my code is
+ * 448811, make it 2" loses the "2"), so the model has to ask for it. Number words count as
+ * digits whatever they mean: "one" as a pronoun, "oh", a size said in words (only a size written
+ * in digits is kept). So an ordinary sentence that holds six digits' worth of them loses every
+ * number but a kept size, a real quantity included: "oh, one more, not that one, the big one, the
+ * instant one, make it two" becomes "[removed] more, not that [removed], the big [removed], the
+ * instant [removed], make it [removed]", and "change the five hundred gram pack to the two
+ * hundred gram pack" becomes "change the [removed] gram pack to the [removed] gram pack".
+ * Over-redaction is the safe direction, and the model is told never to guess what a marker stood
+ * for.
  *
- * Out of reach: up to two digits that stand alone beside a removed run of six or more digits
- * stay, so the first or last one or two digits of a longer number split there by an ordinary
- * word can reach the model ("98888444 sorry 44" keeps "44"); a code said only in part, fewer than
- * six digits in all ("four eight two sorry nine one"); a code split so that one half reads as a
- * size, which keeps both halves ("448 sorry 811 g" stays whole: "811 g" is a size and starts no
- * run, and "448" alone holds three digits, so all six digits reach the model); digits said as
- * homophones or slang ("for", "to", "won", "ate"); number words in other languages; digits
- * spelled letter by letter; and a number word joined to letters without a break ("fourfour").
- * The digits are counted within one text: two texts in one request, or two requests, are counted
- * apart, so a code split between them is judged in parts.
+ * Out of reach:
+ *   - a code said only in part, fewer than six digits in all ("four eight two sorry nine one");
+ *   - a code split so that part of it reads as a size (rule 6): the size stays and does not
+ *     count, and the other parts are judged without it. "448 sorry 811 g" reaches the model
+ *     whole: "811 g" is a size, and "448" alone holds three digits. So do "4 488 g 11" and
+ *     "44 sorry 881 g sorry 1", a code split in three around a size whose two ends hold three
+ *     digits together;
+ *   - a code split by an ordinary word at the very end of a text longer than the length limit,
+ *     where the cut falls after that word and takes the last part: rule 3 drops the numbers at
+ *     the cut end back to that word, and rule 7 judges the text without them. With the cut
+ *     inside "thanks", "... 448 sorry 811 thanks" becomes "... 448 sorry", where "448" alone
+ *     holds three digits and stays. Rule 1 can do the same at the raw input bound;
+ *   - digits said as homophones or slang ("for", "to", "won", "ate"), number words in other
+ *     languages, digits spelled letter by letter, and a number word joined to letters without a
+ *     break ("fourfour");
+ *   - a code split between texts: the digits are counted within one text, so two texts in one
+ *     request, or two requests, are counted apart, and a code split between them is judged in
+ *     parts.
  */
 
 /** What replaces removed text. It holds no digit and no number word. */
@@ -73,9 +77,6 @@ export const MIN_REDACTED_DIGITS = 4;
 
 /** When all runs of a text hold at least this many digits together, every run is removed. */
 export const SPLIT_CODE_DIGITS = 6;
-
-/** The most digits a lone quantity beside complete codes may hold and still stay. */
-export const QUANTITY_BESIDE_CODE_DIGITS = 2;
 
 /** A token that is not an ordinary word, with at least this many characters, is removed. */
 export const KEY_LIKE_LENGTH = 10;
@@ -372,23 +373,8 @@ function numberRuns(tokens: readonly Token[]): NumberRun[] {
 }
 
 /**
- * The one run that stays when every other run holds SPLIT_CODE_DIGITS or more digits and it
- * holds at most QUANTITY_BESIDE_CODE_DIGITS: a quantity said beside a complete code.
- */
-function quantityBesideCodes(runs: readonly NumberRun[]): NumberRun | undefined {
-  let short: NumberRun | undefined;
-  for (const run of runs) {
-    if (run.digits >= SPLIT_CODE_DIGITS) continue;
-    if (short !== undefined) return undefined;
-    short = run;
-  }
-  return short !== undefined && short.digits <= QUANTITY_BESIDE_CODE_DIGITS ? short : undefined;
-}
-
-/**
  * Replaces every run of numbers that holds MIN_REDACTED_DIGITS or more digits, and every run
- * when all of them hold SPLIT_CODE_DIGITS or more together, except a quantity beside complete
- * codes (see `quantityBesideCodes`).
+ * when all of them hold SPLIT_CODE_DIGITS or more together.
  */
 function redactNumberRuns(text: string): string {
   const tokens = tokenize(text);
@@ -396,11 +382,9 @@ function redactNumberRuns(text: string): string {
   let digits = 0;
   for (const run of runs) digits += run.digits;
   const removeAll = digits >= SPLIT_CODE_DIGITS;
-  const kept = removeAll ? quantityBesideCodes(runs) : undefined;
   let out = '';
   let cursor = 0;
   for (const run of runs) {
-    if (run === kept) continue;
     if (!removeAll && run.digits < MIN_REDACTED_DIGITS) continue;
     let start = tokens[run.first]?.start ?? cursor;
     for (let back = run.first - 1; back >= 0; back -= 1) {
