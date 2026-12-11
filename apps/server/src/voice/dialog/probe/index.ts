@@ -1,10 +1,17 @@
-import type { CreateCallFlow } from '../../session/types.js';
+import { createConversation } from '../controller/index.js';
+import type { ChooseCallFlow } from '../types.js';
 import { createProbeFlow, createUnavailableFlow } from './flow.js';
 
 /**
- * The call flow for one connected call. The configured voice flow alone decides: `probe` gives
- * the flow of the first live-call checks; anything else gives the flow that tells the caller the
- * full conversation is not available yet and ends the call.
+ * The call flow for one connected call. The configured voice flow decides first: `probe` gives
+ * the flow of the first live-call checks, whatever else the call has. Otherwise a call that has
+ * its facades runs the conversation, and a call that has none gets the flow that tells the caller
+ * the full conversation is not available yet and ends the call.
  */
-export const createCallFlow: CreateCallFlow = (deps) =>
-  deps.config.voiceFlow === 'probe' ? createProbeFlow(deps) : createUnavailableFlow(deps);
+export const createCallFlow: ChooseCallFlow = (deps) => {
+  if (deps.config.voiceFlow === 'probe') return createProbeFlow(deps);
+  const { facades } = deps;
+  return facades === undefined
+    ? createUnavailableFlow(deps)
+    : createConversation({ ...deps, facades });
+};

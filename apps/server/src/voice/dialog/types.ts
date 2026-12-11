@@ -440,3 +440,20 @@ export type CreateWelcomeDialog = (deps: DialogDeps) => WelcomeDialog;
 
 /** The whole conversation of one call: routes every key, digit entry and turn to one module. */
 export type CreateConversation = (deps: DialogDeps) => CallFlow;
+
+/**
+ * What the flow of one connected call is built from: a call flow's dependencies and, when
+ * something has given the call its facades, those facades. Until the composition root gives real
+ * calls their facades, only tests and the typed development caller give them.
+ */
+export interface CallFlowChoiceDeps extends CallFlowDeps {
+  /** The call's facades. With them, and the voice flow `full`, the call runs the conversation. */
+  readonly facades?: VoiceFacades;
+}
+
+/**
+ * Builds the flow of one connected call: the probe flow when the voice flow is `probe`; otherwise
+ * the conversation when the call has its facades, and the flow that says the full conversation is
+ * not available yet when it has none.
+ */
+export type ChooseCallFlow = (deps: CallFlowChoiceDeps) => CallFlow;

@@ -1,0 +1,969 @@
+import type { Request, RequestStatus } from '@hear-my-cart/contracts';
+
+import type {
+  BasketView,
+  CallMessage,
+  CallStanding,
+  Question,
+  SoloSignal,
+  SoloSignalRefusal,
+  Unsubscribe,
+} from '../../../services/facade.js';
+import {
+  MAX_INTERRUPTED_READBACKS,
+  type CallFlow,
+  type CollectedDigits,
+  type Confirmation,
+  type ConfirmationEndReason,
+  type ConfirmationId,
+  type ConsumedKeyResult,
+  type FlowSession,
+  type SpeechPriority,
+  type SpeechTurn,
+  type Turn,
+} from '../../session/types.js';
+import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import { sessionPrompts } from '../../templates/session-prompts.js';
+import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
+import { helpWords } from '../help/words.js';
+import { contextInputs, keypad } from '../keypad/index.js';
+import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
+import {
+  NO_ACTION_PROMPT_INTERVAL_MS,
+  lineChangeKey,
+  type AlertsDialog,
+  type CallMode,
+  type DialogDeps,
+  type DraftDialog,
+  type GuidedKeyAction,
+  type GuidedMenu,
+  type GuidedStep,
+  type HelpDialog,
+  type KeyAction,
+  type KeyTable,
+  type KeypadContext,
+  type PauseDialog,
+  type ProposedChange,
+  type Resolution,
+  type Resolver,
+  type WelcomeStep,
+} from '../types.js';
+import type { WelcomeAction, WelcomeMenu } from '../welcome/index.js';
+import {
+  APPROVED_WAITING,
+  CONNECTED,
+  SOLO_NOT_STARTED,
+  SOLO_STARTED,
+  STAFFED_NOT_AVAILABLE,
+  keypadMenuSpeech,
+  noActionWords,
+  soloRefusalText,
+} from './words.js';
+
+/*
+ * The conversation of one call (docs/FEATURES.md, sections 5 and 6; docs/TRD.md, sections 9 and
+ * 10). It keeps where the call stands (its keypad context and mode) and routes every key, digit
+ * entry, speech turn and consent report to exactly one dialog module, over the call's facades. It
+ * states no fact itself: every word is a template filled from the facades when it is sent.
+ *
+ * Keys. A key the consent gate and a digit entry did not take is looked up in the key table of the
+ * context (`keypad.resolve`). A key with an action goes to the one module that owns the action. A key
+ * with no action gets one short fixed prompt, at most once in `NO_ACTION_PROMPT_INTERVAL_MS`, worded
+ * from the context's own table so that what it says about 0 is true there; at the welcome the welcome
+ * menu says it, so that the time it takes to say counts before the choices are said again. A silent
+ * key does nothing: 8 and 9 on a staffed call, and the digits the gate takes without acting on them.
+ * In the linked call:
+ * - 0 help and 7 repeat: the help dialog; 3, 4 and 5: the total, the latest changes and the discounts,
+ *   from the query templates; star: the pause dialog; the hash key: the guided menu.
+ * - The hash key reaches the call while a confirmation is pending only once the readback's replays
+ *   have stopped (the gate keeps it until then). The confirmation is then ended as cancelled through
+ *   the gate first, and the guided menu opens only when that end has been reported, after the draft
+ *   dialog has said that nothing was sent: the menu's own line is the last thing the caller hears
+ *   before pressing a key (docs/FEATURES.md, section 6.1: each menu says its keys aloud). Nothing can
+ *   act on the ended draft in between: the end is reported before any later key is taken.
+ * - 6: first any outcome that was interrupted and kept is said again (docs/TRD.md, section 9.2: an
+ *   interrupted outcome is replayed "on keys 6 and 7"); the speech queue releases kept outcomes only
+ *   through `repeat`, which also queues the last answer again, so that answer is taken back at once
+ *   (6 asks for the status, not the last answer). Then the status of the latest request, from the
+ *   status template, and, while the open request is still unapproved, the draft dialog's offer to
+ *   withdraw it, which the consent gate reads. When the kept outcome is about the latest request,
+ *   the caller hears it, then the status of the same request.
+ * - 8 and 9 in a solo demo: the solo signals, passed to the session facade from here and from
+ *   nowhere else. What the simulated cashier then does is announced; a refusal is said here.
+ * - The keys of the two confirmation contexts (send, cancel, repeat the readback, withdraw, keep the
+ *   request) belong to the consent gate. One that reaches the call flow anyway does nothing: a
+ *   request is sent or withdrawn only from the draft dialog's `consented`.
+ *
+ * Speech. Speech goes to the resolver only in open conversation: when the context's input is
+ * conversation (the linked call and the two confirmation contexts) and the turn arrived in that
+ * mode. It never goes before a mode is chosen (the welcome answers it with a fixed prompt), in the
+ * keypad menu (a menu of keys, docs/FEATURES.md, section 6.4: it says to use the keys and gives the
+ * menu's keys, and the menu stays where it was), or while the call has no basket (a fixed line).
+ * The resolver's answer acts only through the turn (`turn.act`), so an answer for a turn a key, an
+ * interruption, a pause or the end of the call invalidated does nothing. Each resolution goes to one
+ * module: a question to the query templates, the status as 6, a change to the draft dialog (which
+ * reads it back through the consent gate), a watch or an alert setting to the alerts dialog, help
+ * and repeat to the help dialog, and a question back, a refusal or the recovery prompt to the
+ * resolver's own words. Help asked for while a confirmation is pending is said here instead, from
+ * the same help words over only the keys the gate acts on as the confirmation stands: before its
+ * replays stop, 1, 2, 7 and star (the gate keeps the hash key until then); after they stop, 2, 7,
+ * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5). Every speech
+ * turn ends with `gate.understood`: at once when it is not sent to the resolver, otherwise once the
+ * answer has been acted on or dropped.
+ *
+ * Messages. The controller hears the call's messages from the session facade. Its listener only
+ * reads and queues speech (a delivery may run inside a register step):
+ * - every request status is said at the `outcome` priority with the status template, whether
+ *   alerts are on or off. An outcome about a register write to a line (a request that carries the
+ *   line it observed: verified, or closed as stale) is queued under that write's coalescing key,
+ *   `lineChangeKey(lineId, version)`, the key an alert about the same write uses, so the call says
+ *   that change once. APPROVED_PENDING is not said as a status: an approval is said only by the
+ *   notice two seconds later (`approvedWaiting`), and not at all when the register confirms within
+ *   those two seconds (EC-APPR-01 in docs/EDGE_CASES.md); the domain never announces it as a status;
+ * - `approvedWaiting`: "Approved. I’m waiting for the register.", at the `outcome` priority;
+ * - the end of the lane or of the link: alerts stop following and the resolver forgets what it
+ *   remembered. This conversation says nothing for it, nor for the other announcements (the
+ *   receipt notice, Ready and End, pairing).
+ *
+ * Modes. 1 at the welcome starts a solo demo through the session facade; once it has started the
+ * call is in the linked context of a solo demo. This conversation runs no pairing: 2 at the welcome
+ * takes no pairing step and reveals nothing; the caller hears that the staffed checkout is not
+ * available on this call yet, then the choices again. A call whose facades already hold a link to a
+ * lane's basket when 2 is pressed (a new call never does) is connected at once. A mode that cannot
+ * be taken up is said by the welcome menu (`offerAgain`), with the choices after it, so that both
+ * lines count before the choices are said again.
+ *
+ * No method throws, and no listener or method calls the intent provider except through the
+ * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
+ */
+
+/** The dialog modules one conversation routes between, built once per call. */
+export interface ConversationParts {
+  readonly welcome: WelcomeMenu;
+  readonly resolver: Resolver;
+  readonly draft: DraftDialog;
+  readonly guided: GuidedMenu;
+  readonly alerts: AlertsDialog;
+  readonly help: HelpDialog;
+  readonly pause: PauseDialog;
+}
+
+const TOTAL: Question = Object.freeze({ field: 'total' });
+const LATEST_CHANGES: Question = Object.freeze({ field: 'changes' });
+const ALL_DISCOUNTS: Question = Object.freeze({ field: 'discount' });
+
+const CLOSED: GuidedStep = Object.freeze({ kind: 'closed' });
+const ABANDONED: Resolution = Object.freeze({ kind: 'abandoned' });
+
+/** The request states a withdrawal is offered in: before the cashier approved. */
+const UNAPPROVED: ReadonlySet<RequestStatus> = new Set<RequestStatus>([
+  'QUEUED',
+  'DELIVERED',
+  'DISCUSS',
+]);
+
+/** The view when it cannot be read: words from it state no fact about the bill. */
+const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
+
+const GUIDED_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>([
+  'guidedItems',
+  'guidedAction',
+  'guidedQuantity',
+]);
+
+const CONFIRMATION_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>([
+  'draftConfirmation',
+  'withdrawalConfirmation',
+]);
+
+/**
+ * True once the replays of a confirmation have stopped: its interrupted readbacks have reached the
+ * limit and no readback is in flight. Only then does the gate leave the hash key to the call, and
+ * from then on it drops every 1 until a 7 has the readback read again.
+ */
+function replaysStopped(confirmation: Confirmation): boolean {
+  return (
+    confirmation.interruptions >= MAX_INTERRUPTED_READBACKS && confirmation.utteranceId === null
+  );
+}
+
+/** Before the replays stop the gate keeps the hash key: help leaves out the keypad menu. */
+const KEPT_BEFORE_REPLAYS_STOP: ReadonlySet<KeyAction['kind']> = new Set<KeyAction['kind']>([
+  'guidedMenu',
+]);
+
+/** After the replays stop the gate drops every 1: help leaves out sending and withdrawing. */
+const DROPPED_AFTER_REPLAYS_STOP: ReadonlySet<KeyAction['kind']> = new Set<KeyAction['kind']>([
+  'send',
+  'withdraw',
+]);
+
+/** The same key table without the keys whose actions are named. */
+function withoutActions(table: KeyTable, left: ReadonlySet<KeyAction['kind']>): KeyTable {
+  const keys: Partial<Record<DtmfKey, KeyAction>> = {};
+  for (const key of DTMF_KEYS) {
+    const action = table.keys[key];
+    if (action !== undefined && !left.has(action.kind)) keys[key] = action;
+  }
+  return Object.freeze({ ...table, keys: Object.freeze(keys) });
+}
+
+/**
+ * The keys of a confirmation context that the gate acts on with this confirmation pending, as it
+ * stands now: 1, 2, 7 and star before its replays stop; 2, 7, star and the hash key after.
+ */
+function keysTheGateActsOn(table: KeyTable, pending: Confirmation): KeyTable {
+  return withoutActions(
+    table,
+    replaysStopped(pending) ? DROPPED_AFTER_REPLAYS_STOP : KEPT_BEFORE_REPLAYS_STOP,
+  );
+}
+
+/** Builds the call flow of one call over its dialog modules. */
+export function createConversationFlow(deps: DialogDeps, parts: ConversationParts): CallFlow {
+  const { facades, logger, clock } = deps;
+  const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
+  const inputs = contextInputs(deps.config.timing);
+
+  let context: KeypadContext = 'welcome';
+  /** Null until a mode is chosen. */
+  let mode: CallMode | null = null;
+  /** When the prompt for a key with no action was last queued. */
+  let lastNoActionAt: number | null = null;
+  /** The confirmation the hash key ended: the keypad menu opens once that end is reported. */
+  let menuAfterEnd: ConfirmationId | null = null;
+  /** The session the flow was started with: the same frozen object for the whole call. */
+  let held: FlowSession | null = null;
+  let stopHearing: Unsubscribe | null = null;
+  let begun = false;
+  let over = false;
+
+  /* Logging: fixed words only. */
+
+  const log = (fields: Readonly<Record<string, string>>, message: string): void => {
+    try {
+      logger.info(fields, message);
+    } catch {
+      // A failing log line never stops the call.
+    }
+  };
+
+  const failed = (step: string): void => {
+    try {
+      logger.warn({ event: 'conversationFailed', step }, 'the conversation failed at a step');
+    } catch {
+      // A failing log line never stops the call.
+    }
+  };
+
+  /** Runs one module's step; a module that throws is logged and passed by. */
+  const guard = (step: string, work: () => void): void => {
+    try {
+      work();
+    } catch {
+      failed(step);
+    }
+  };
+
+  /* Reading the facades. */
+
+  const viewNow = (): BasketView => {
+    try {
+      return facades.query.view();
+    } catch {
+      return NO_VIEW;
+    }
+  };
+
+  const latestRequest = (): Request | null => {
+    try {
+      return facades.request.latest();
+    } catch {
+      return null;
+    }
+  };
+
+  const openRequest = (): Request | null => {
+    try {
+      return facades.request.open();
+    } catch {
+      return null;
+    }
+  };
+
+  const standing = (): CallStanding['state'] | null => {
+    try {
+      return facades.session.standing().state;
+    } catch {
+      return null;
+    }
+  };
+
+  /* Speech, input and the consent gate. */
+
+  const say = (
+    target: FlowSession,
+    render: () => string,
+    priority: SpeechPriority = 'answer',
+    coalesceKey?: string,
+  ): void => {
+    try {
+      target.speech.say(
+        coalesceKey === undefined ? { priority, render } : { priority, render, coalesceKey },
+      );
+    } catch {
+      failed('say');
+    }
+  };
+
+  const understood = (target: FlowSession, turn: Turn): void => {
+    try {
+      target.gate.understood(turn);
+    } catch {
+      failed('understood');
+    }
+  };
+
+  /** Sets the call's input to the input of a context: a menu, open conversation or a digit entry. */
+  const applyInput = (target: FlowSession, next: KeypadContext): void => {
+    try {
+      const input = inputs[next];
+      if (input.kind === 'mode') target.input.setMode(input.mode);
+      else target.input.collect(input.collection);
+    } catch {
+      failed('input');
+    }
+  };
+
+  /** Moves to a context. The input changes only with the context, so no entry is cut short. */
+  const enter = (target: FlowSession, next: KeypadContext): void => {
+    if (next === context) return;
+    context = next;
+    applyInput(target, next);
+  };
+
+  /** Enters the confirmation context of the pending confirmation, or leaves one that ended. */
+  const syncFromGate = (target: FlowSession): void => {
+    let pending: Confirmation | null;
+    try {
+      pending = target.gate.pending();
+    } catch {
+      failed('gate');
+      return;
+    }
+    if (pending !== null) {
+      if (GUIDED_CONTEXTS.has(context)) {
+        guard('guided', () => {
+          guided.close();
+        });
+      }
+      enter(
+        target,
+        pending.subject.kind === 'draft' ? 'draftConfirmation' : 'withdrawalConfirmation',
+      );
+      return;
+    }
+    if (CONFIRMATION_CONTEXTS.has(context)) enter(target, 'linked');
+  };
+
+  /* The basket. */
+
+  const startAlerts = (target: FlowSession): void => {
+    guard('alerts', () => {
+      alerts.start(target);
+    });
+  };
+
+  /** The basket is gone: alerts stop following it and nothing remembered about it is kept. */
+  const basketEnded = (): void => {
+    guard('alerts', () => {
+      alerts.stop();
+    });
+    guard('resolver', () => {
+      resolver.reset();
+    });
+  };
+
+  /** The call can hear about its basket: the linked call of a mode, and its first line. */
+  const enterLinked = (target: FlowSession, next: CallMode, line: string): void => {
+    mode = next;
+    guard('welcome', () => {
+      welcome.stop();
+    });
+    enter(target, 'linked');
+    startAlerts(target);
+    say(target, () => line);
+    log({ event: 'conversationLinked', mode: next }, 'the conversation reached its basket');
+  };
+
+  /* The welcome. */
+
+  /**
+   * The mode chosen could not be taken up: the welcome menu says why, then the choices, and waits
+   * again. The menu says both, so that the time they take to say counts before the next repeat.
+   */
+  const offerAgain = (target: FlowSession, reason: string): void => {
+    guard('welcome', () => {
+      welcome.offerAgain(reason, target);
+    });
+  };
+
+  /** 1 at the welcome: a solo demo, started through the session facade. */
+  const startSolo = (target: FlowSession): void => {
+    let started = false;
+    try {
+      started = facades.session.startSolo().ok;
+    } catch {
+      failed('startSolo');
+    }
+    // A call whose facades already hold its own solo demo goes on with that demo.
+    if (started || standing() === 'solo') {
+      enterLinked(target, 'solo', SOLO_STARTED);
+      return;
+    }
+    log({ event: 'soloNotStarted' }, 'the solo demo did not start');
+    offerAgain(target, SOLO_NOT_STARTED);
+  };
+
+  /**
+   * 2 at the welcome. This conversation runs no pairing: it takes no pairing step and reveals
+   * nothing, and the choices are said again. A call already linked to its lane's basket is
+   * connected at once.
+   */
+  const chooseStaffed = (target: FlowSession): void => {
+    if (standing() === 'linked') {
+      enterLinked(target, 'staffed', CONNECTED);
+      return;
+    }
+    log({ event: 'staffedNotAvailable' }, 'the staffed checkout is not available');
+    offerAgain(target, STAFFED_NOT_AVAILABLE);
+  };
+
+  const atWelcome = (target: FlowSession, action: WelcomeAction): void => {
+    const step = welcome.act(action, target);
+    if (step.kind !== 'chosen') return;
+    if (step.mode === 'solo') startSolo(target);
+    else chooseStaffed(target);
+  };
+
+  /* Keys. */
+
+  /** The fixed prompt for a key with no action: at most once in the interval, true in context. */
+  const noAction = (target: FlowSession): void => {
+    const now = clock.now();
+    const due = lastNoActionAt === null || now - lastNoActionAt >= NO_ACTION_PROMPT_INTERVAL_MS;
+    const words = noActionWords(keypad.table(context, mode));
+    if (context === 'welcome') {
+      // At the welcome a key shows the caller is there. The welcome menu says the prompt, so that
+      // the time it takes to say counts before the choices are said again; after the goodbye
+      // nothing more is said.
+      let step: WelcomeStep;
+      try {
+        step = welcome.otherKey(due ? words : null, target);
+      } catch {
+        failed('welcome');
+        return;
+      }
+      if (due && step.kind === 'waiting') lastNoActionAt = now;
+      return;
+    }
+    if (!due) return;
+    lastNoActionAt = now;
+    say(target, () => words);
+  };
+
+  const answer = (target: FlowSession, question: Question): void => {
+    say(target, () => queryAnswer(viewNow(), question));
+  };
+
+  /**
+   * Says the interrupted outcomes kept for replay. The speech queue releases them through `repeat`,
+   * which also queues the last answer again; that copy is taken back before it is sent.
+   */
+  const replayKeptOutcomes = (target: FlowSession): void => {
+    try {
+      const repeated = target.speech.repeat();
+      if (repeated !== null) target.speech.cancel(repeated);
+    } catch {
+      failed('replay');
+    }
+  };
+
+  /** 6, or the status asked for in speech. */
+  const requestStatus = (target: FlowSession): void => {
+    replayKeptOutcomes(target);
+    say(target, () => requestStatusAnswer(latestRequest(), viewNow()));
+    const open = openRequest();
+    if (open === null || !UNAPPROVED.has(open.status)) return;
+    guard('offer', () => {
+      draft.offerWithdrawal(open, target);
+    });
+    syncFromGate(target);
+  };
+
+  /** 8 or 9 in a solo demo: a signal to the simulated cashier, from the key handler only. */
+  const soloSignal = (target: FlowSession, signal: SoloSignal): void => {
+    let refusal: SoloSignalRefusal | null;
+    try {
+      const result = facades.session.soloSignal(signal);
+      refusal = result.ok ? null : result.error;
+    } catch {
+      failed('soloSignal');
+      return;
+    }
+    // What the simulated cashier does next is announced, and said from the announcement.
+    if (refusal === null) return;
+    log({ event: 'soloSignalRefused', reason: refusal }, 'the simulated cashier did nothing');
+    const words = soloRefusalText(refusal);
+    if (words !== null) say(target, () => words);
+  };
+
+  const propose = (target: FlowSession, change: ProposedChange): void => {
+    guard('propose', () => {
+      draft.propose(change, target);
+    });
+    syncFromGate(target);
+  };
+
+  /** Follows a step of the guided menu: one of its contexts, the linked call, or a change. */
+  const follow = (target: FlowSession, step: GuidedStep): void => {
+    switch (step.kind) {
+      case 'menu':
+        enter(target, step.context);
+        return;
+      case 'closed':
+        enter(target, 'linked');
+        return;
+      case 'change':
+        enter(target, 'linked');
+        propose(target, step.change);
+        return;
+    }
+  };
+
+  const guidedStep = (target: FlowSession, step: () => GuidedStep): void => {
+    let next: GuidedStep;
+    try {
+      next = step();
+    } catch {
+      failed('guided');
+      guard('guided', () => {
+        guided.close();
+      });
+      next = CLOSED;
+    }
+    follow(target, next);
+  };
+
+  const pendingNow = (target: FlowSession): Confirmation | null => {
+    try {
+      return target.gate.pending();
+    } catch {
+      failed('gate');
+      return null;
+    }
+  };
+
+  /**
+   * The hash key: the keypad menu. While a confirmation is pending (the gate leaves the hash key
+   * to the call then only once its replays have stopped), the confirmation is ended as cancelled
+   * first and the menu opens once that end has been reported (`confirmationEnded`), after the draft
+   * dialog's words about it.
+   */
+  const keypadMenu = (target: FlowSession): void => {
+    const pending = pendingNow(target);
+    if (pending !== null) {
+      menuAfterEnd = pending.id;
+      try {
+        target.gate.end('cancelled');
+      } catch {
+        failed('gate');
+        menuAfterEnd = null;
+      }
+      if (menuAfterEnd !== null) {
+        syncFromGate(target);
+        return;
+      }
+    }
+    guidedStep(target, () => guided.open(target));
+  };
+
+  /**
+   * Help, by key or in speech: the help dialog says the keys of the context. While a confirmation
+   * is pending, help says only the keys the gate acts on as the confirmation stands, from the same
+   * help words: before its replays stop, 1, 2, 7 and star, since the gate keeps the hash key; after
+   * they stop, 2, 7, star and the hash key, since the gate drops every 1 (docs/FEATURES.md, section
+   * 6.5). So help never offers a key the gate refuses.
+   */
+  const giveHelp = (target: FlowSession): void => {
+    syncFromGate(target);
+    const pending = pendingNow(target);
+    if (pending !== null) {
+      const table = keysTheGateActsOn(keypad.table(context, mode), pending);
+      say(target, () => helpWords(table, target.paused()));
+      return;
+    }
+    guard('help', () => {
+      help.help(context, mode, target);
+    });
+  };
+
+  /** A key with an action: to the one module that owns it. */
+  const act = (target: FlowSession, action: KeyAction): void => {
+    switch (action.kind) {
+      case 'repeatChoices':
+      case 'chooseMode':
+        atWelcome(target, action);
+        return;
+      case 'help':
+        giveHelp(target);
+        return;
+      case 'total':
+        answer(target, TOTAL);
+        return;
+      case 'latestChanges':
+        answer(target, LATEST_CHANGES);
+        return;
+      case 'discounts':
+        answer(target, ALL_DISCOUNTS);
+        return;
+      case 'requestStatus':
+        requestStatus(target);
+        return;
+      case 'repeat':
+        guard('repeat', () => {
+          help.repeat(target);
+        });
+        return;
+      case 'pause':
+        guard('pause', () => {
+          pause.toggle(target);
+        });
+        syncFromGate(target);
+        return;
+      case 'guidedMenu':
+        keypadMenu(target);
+        return;
+      case 'chooseItem':
+      case 'nextItem':
+      case 'back':
+      case 'chooseAction': {
+        const guidedAction: GuidedKeyAction = action;
+        guidedStep(target, () => guided.act(guidedAction, target));
+        return;
+      }
+      case 'soloSignal':
+        soloSignal(target, action.signal);
+        return;
+      case 'send':
+      case 'cancel':
+      case 'repeatReadback':
+      case 'withdraw':
+      case 'keepRequest':
+        // The consent gate's keys. Only the gate's `consented` sends or withdraws anything.
+        log({ event: 'consentKeyNotActed' }, 'a confirmation key reached the call flow');
+        return;
+      case 'quantityDigit':
+      case 'endQuantity':
+      case 'codeDigit':
+      case 'clearCode':
+      case 'connect':
+      case 'reject':
+        // A digit entry takes its keys before the call flow sees them, and the pairing contexts are
+        // never entered by this conversation.
+        return;
+    }
+  };
+
+  /* Speech. */
+
+  /** True when the context and the turn are both open conversation: only then is the model asked. */
+  const forModel = (turn: SpeechTurn): boolean => {
+    const input = inputs[context];
+    return turn.mode === 'conversation' && input.kind === 'mode' && input.mode === 'conversation';
+  };
+
+  const noBasket = (): boolean => {
+    const view = viewNow();
+    return !view.available && view.reason === 'notLinked';
+  };
+
+  const sayResolution = (target: FlowSession, resolution: Resolution): void => {
+    say(target, () => resolutionText(viewNow(), resolution) ?? recoveryText('unavailable'));
+  };
+
+  /** One resolution to one module. */
+  const route = (target: FlowSession, resolution: Resolution): void => {
+    switch (resolution.kind) {
+      case 'query':
+        answer(target, resolution.question);
+        return;
+      case 'status':
+        requestStatus(target);
+        return;
+      case 'change':
+        propose(target, resolution.change);
+        return;
+      case 'watch': {
+        const { lineId } = resolution;
+        guard('watch', () => {
+          alerts.watch(lineId, target);
+        });
+        return;
+      }
+      case 'stopWatch':
+        guard('watch', () => {
+          alerts.stopWatch(target);
+        });
+        return;
+      case 'alerts': {
+        // Only the kinds the request named: with neither, the alerts dialog says how they stand.
+        const change: { repeats?: boolean; discounts?: boolean } = {};
+        if (typeof resolution.repeats === 'boolean') change.repeats = resolution.repeats;
+        if (typeof resolution.discounts === 'boolean') change.discounts = resolution.discounts;
+        guard('alerts', () => {
+          alerts.set(change, target);
+        });
+        return;
+      }
+      case 'help':
+        giveHelp(target);
+        return;
+      case 'repeat':
+        guard('repeat', () => {
+          help.repeat(target);
+        });
+        return;
+      case 'clarify':
+      case 'refuse':
+      case 'recover':
+        sayResolution(target, resolution);
+        return;
+      case 'abandoned':
+        return;
+    }
+  };
+
+  /** Acts on a resolution through its turn, then says the turn has been worked out. */
+  const finishTurn = (target: FlowSession, live: Turn, resolution: Resolution): void => {
+    let ran = false;
+    try {
+      ran = live.act(() => {
+        try {
+          if (!over) route(target, resolution);
+        } catch {
+          failed('route');
+        } finally {
+          understood(target, live);
+        }
+      });
+    } catch {
+      failed('turn');
+    }
+    // A turn that is no longer current did nothing; the gate ignores it, and is told all the same.
+    if (!ran) understood(target, live);
+  };
+
+  /** Hands a turn to the resolver. False when the resolver did not take it. */
+  const resolveTurn = (target: FlowSession, turn: SpeechTurn): boolean => {
+    const live = turn.turn;
+    let pending: Promise<Resolution>;
+    try {
+      pending = resolver.resolve({ utterance: turn.text, signal: live.signal });
+    } catch {
+      failed('resolve');
+      return false;
+    }
+    void pending.then(
+      (resolution) => {
+        finishTurn(target, live, resolution);
+      },
+      () => {
+        failed('resolve');
+        finishTurn(target, live, ABANDONED);
+      },
+    );
+    return true;
+  };
+
+  /**
+   * Routes one final utterance. True when the resolver took it, so that the gate is told once the
+   * answer is worked out; false when the turn was answered here, at once.
+   */
+  const routeSpeech = (target: FlowSession, turn: SpeechTurn): boolean => {
+    syncFromGate(target);
+    if (context === 'welcome' || mode === null) {
+      // Before a mode is chosen: the welcome's fixed prompt; the speech never reaches the model.
+      guard('welcome', () => {
+        welcome.speech(target);
+      });
+      return false;
+    }
+    if (!forModel(turn)) {
+      // The keypad menu takes keys only: speech there is not for the model (section 6.4). The menu
+      // stays where it was, and its keys are said again.
+      const table = keypad.table(context, mode);
+      say(target, () => keypadMenuSpeech(table, target.paused()));
+      return false;
+    }
+    if (noBasket()) {
+      // No basket to ask about: a fixed line, and the model is never asked.
+      say(target, () => refusalText(viewNow(), 'unavailable', null));
+      return false;
+    }
+    return resolveTurn(target, turn);
+  };
+
+  /* Messages. */
+
+  const requestOutcome = (target: FlowSession, request: Request): void => {
+    // An approval is said only by the notice two seconds later, never as a status.
+    if (request.status === 'APPROVED_PENDING') return;
+    const { observed } = request;
+    const key = observed === null ? undefined : lineChangeKey(request.lineId, observed.lineVersion);
+    say(target, () => requestStatusAnswer(request, viewNow()), 'outcome', key);
+  };
+
+  /** The call's messages. It only reads and queues speech: a delivery may be inside a register step. */
+  const hear = (message: CallMessage): void => {
+    const target = held;
+    if (over || target === null) return;
+    try {
+      if (message.kind === 'link') {
+        if (message.link === null) basketEnded();
+        return;
+      }
+      const { announcement } = message;
+      switch (announcement.kind) {
+        case 'requestStatus':
+          requestOutcome(target, announcement.request);
+          return;
+        case 'approvedWaiting':
+          say(target, () => APPROVED_WAITING, 'outcome');
+          return;
+        case 'laneEnded':
+          basketEnded();
+          return;
+        default:
+          // The receipt notice, Ready and End, and pairing: this conversation says nothing for them.
+          return;
+      }
+    } catch {
+      failed('message');
+    }
+  };
+
+  const flow: CallFlow = {
+    prompts: sessionPrompts,
+
+    started(target: FlowSession): void {
+      if (begun || over) return;
+      begun = true;
+      held = target;
+      try {
+        stopHearing = facades.session.onMessage(hear);
+      } catch {
+        failed('subscribe');
+      }
+      applyInput(target, 'welcome');
+      guard('welcome', () => {
+        welcome.start(target);
+      });
+    },
+
+    key(key: DtmfKey, target: FlowSession): void {
+      if (over) return;
+      try {
+        syncFromGate(target);
+        const resolved = keypad.resolve(context, mode, key);
+        if (resolved.kind === 'action') act(target, resolved.action);
+        else if (resolved.kind === 'noAction') noAction(target);
+        // A silent key does nothing at all.
+      } catch {
+        failed('key');
+      }
+    },
+
+    digitsCollected(entry: CollectedDigits, target: FlowSession): void {
+      if (over) return;
+      try {
+        // Only the guided quantity entry is collected here; the pairing code entry is never opened.
+        if (context !== 'guidedQuantity' || entry.mode !== 'quantityDigits') return;
+        guidedStep(target, () => guided.quantity(entry, target));
+      } catch {
+        failed('digits');
+      }
+    },
+
+    speech(turn: SpeechTurn, target: FlowSession): void {
+      try {
+        if (!over && routeSpeech(target, turn)) return;
+      } catch {
+        failed('speech');
+      }
+      understood(target, turn.turn);
+    },
+
+    consented(confirmation: Confirmation, target: FlowSession): void {
+      if (over) return;
+      guard('consent', () => {
+        draft.consented(confirmation, target);
+      });
+      syncFromGate(target);
+    },
+
+    confirmationEnded(
+      confirmation: Confirmation,
+      reason: ConfirmationEndReason,
+      target: FlowSession,
+    ): void {
+      if (over) return;
+      guard('ending', () => {
+        draft.confirmationEnded(confirmation, reason, target);
+      });
+      syncFromGate(target);
+      // The hash key ended this confirmation: the keypad menu opens now, after the words about it.
+      if (menuAfterEnd !== null && menuAfterEnd === confirmation.id) {
+        menuAfterEnd = null;
+        guidedStep(target, () => guided.open(target));
+      }
+    },
+
+    gateKey(result: ConsumedKeyResult, pending: Confirmation | null, target: FlowSession): void {
+      if (over) return;
+      guard('gateKey', () => {
+        draft.gateKey(result, pending, target);
+      });
+      syncFromGate(target);
+    },
+
+    ended(): void {
+      if (over) return;
+      over = true;
+      // The welcome's silence timer is the call's only timer here; then everything that follows
+      // the basket stops, and the query facade ends every subscription to it.
+      guard('welcome', () => {
+        welcome.stop();
+      });
+      guard('alerts', () => {
+        alerts.stop();
+      });
+      guard('resolver', () => {
+        resolver.reset();
+      });
+      guard('guided', () => {
+        guided.close();
+      });
+      const stop = stopHearing;
+      stopHearing = null;
+      guard('unsubscribe', () => {
+        stop?.();
+      });
+      guard('close', () => {
+        facades.query.close();
+      });
+      log({ event: 'conversationEnded' }, 'the conversation ended');
+    },
+  };
+  return Object.freeze(flow);
+}

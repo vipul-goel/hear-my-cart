@@ -1,10 +1,61 @@
-import type { CreateConversation } from '../types.js';
+import { createAlertsDialog } from '../alerts/index.js';
+import { createDraftDialog } from '../draft/index.js';
+import { createGuidedMenu } from '../guided/index.js';
+import { createHelpDialog } from '../help/index.js';
+import { createPauseDialog } from '../pause/index.js';
+import { createResolver } from '../resolve/index.js';
+import type { CreateConversation, DialogDeps, Resolution, Resolver } from '../types.js';
+import { createWelcomeMenu } from '../welcome/index.js';
+import { createConversationFlow, type ConversationParts } from './conversation.js';
+
+export { createConversationFlow, type ConversationParts } from './conversation.js';
+
+/** What speech gets when the resolver could not be built: the recovery prompt, with no model. */
+const RESOLVER_UNAVAILABLE: Resolution = Object.freeze({ kind: 'recover', reason: 'unavailable' });
 
 /**
- * The conversation of one call: it routes every key, digit entry and turn to one dialog module.
- * The call's facades arrive in its dependencies, which is where tests put the fake facades. Not
- * built yet, and not yet chosen for any call: building one throws.
+ * The resolver of the call. Building it subscribes to the query facade; if that fails, speech gets
+ * the recovery prompt and the keypad, which needs no model, works as before.
  */
-export const createConversation: CreateConversation = () => {
-  throw new Error('The conversation controller is not built yet.');
-};
+function resolverFor(deps: DialogDeps): Resolver {
+  try {
+    return createResolver(deps);
+  } catch {
+    try {
+      deps.logger.warn(
+        { event: 'conversationFailed', step: 'resolver' },
+        'the conversation failed at a step',
+      );
+    } catch {
+      // A failing log line never stops the call.
+    }
+    return Object.freeze({
+      resolve: () => Promise.resolve(RESOLVER_UNAVAILABLE),
+      reset: () => undefined,
+    });
+  }
+}
+
+/**
+ * The dialog modules of one call, each built once. The draft dialog and the resolver hear the
+ * call's facades from the moment they are built; alerts start following the basket only once the
+ * call has one.
+ */
+export function conversationParts(deps: DialogDeps): ConversationParts {
+  return Object.freeze({
+    welcome: createWelcomeMenu(deps),
+    resolver: resolverFor(deps),
+    draft: createDraftDialog(deps),
+    guided: createGuidedMenu(deps),
+    alerts: createAlertsDialog(deps),
+    help: createHelpDialog(deps),
+    pause: createPauseDialog(deps),
+  });
+}
+
+/**
+ * The conversation of one call: it routes every key, digit entry and turn to one dialog module,
+ * over the call's facades, which arrive in its dependencies (where tests put the fake facades).
+ */
+export const createConversation: CreateConversation = (deps) =>
+  createConversationFlow(deps, conversationParts(deps));

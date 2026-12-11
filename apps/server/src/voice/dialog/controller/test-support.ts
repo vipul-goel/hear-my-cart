@@ -1,0 +1,588 @@
+import { CallHandleSchema, CallSidSchema, type InputMode } from '@hear-my-cart/contracts';
+import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
+import { afterEach, expect } from 'vitest';
+
+import {
+  SAMPLE_LINES,
+  createFakeFacades,
+  type FakeFacades,
+  type FakeLineSeed,
+} from '../../../../../../tests/support/fake-facade/index.js';
+import { createFakeIntentProvider, type FakeIntentProvider } from '../../../ai/index.js';
+import { loadConfig, type AppConfig } from '../../../config/index.js';
+import {
+  KEYPAD_CHARACTER,
+  createLineCapture,
+  createLogger,
+  type LineCapture,
+} from '../../../logging/index.js';
+import type {
+  BasketNotice,
+  CallMessage,
+  QueryFacade,
+  RequestFacade,
+  SessionFacade,
+  VoiceFacades,
+} from '../../../services/facade.js';
+import {
+  createCallSession,
+  createScriptedPlaybackTracker,
+  type CallFlow,
+  type CallSession,
+  type FlowConsentGate,
+  type FlowSession,
+  type ScriptedPlaybackTracker,
+  type SpeechQueue,
+  type SpeechTurn,
+  type Turn,
+  type Utterance,
+  type UtteranceId,
+} from '../../session/index.js';
+import { welcome, welcomeChoices } from '../../templates/welcome.js';
+import { relayMessages } from '../../twilio/messages/index.js';
+import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import type { DialogDeps, Resolution, Resolver } from '../types.js';
+import { UNANSWERED_REPEATS, estimatedSpeakingMs } from '../welcome/index.js';
+import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
+
+/*
+ * One call for the tests of the conversation: the fake facades of the call over its in-memory
+ * basket, and a real call session (speech queue, consent gate, turns, input modes) over a fake relay
+ * socket, with the scripted playback tracker and the scriptable fake intent provider. Time moves
+ * only on the fake scheduler. Every text sent to the caller is kept, and so is every utterance the
+ * flow queued and every turn it said it had worked out.
+ *
+ * The conversation is built from its real dialog modules, each wrapped so that every call into it is
+ * written to the call's trace: `part.method` when it starts and `/part.method` when it returns. The
+ * request and session facades write their sending, withdrawing and solo calls to the same trace, so
+ * a test can see which module took a turn, and that a request was sent only from inside the draft
+ * dialog's `consented`.
+ *
+ * After each test, every call it built is checked: no log line holds a keypad character (the strict
+ * keypad check) or an item's name or unit. Nothing here is used by production code.
+ */
+
+/** Words of the demo catalog that must never appear in a log line. */
+const ITEM_WORDS =
+  /\b(?:coffee|instant|filter|bread|rice|tea|packets?|loaf|loaves|bags?|box(?:es)?)\b/i;
+
+/** The guard window after a readback, as the default configuration gives it. */
+export const GUARD_MS = 300;
+/** The quiet window after caller speech, as the default configuration gives it. */
+export const QUIET_MS = 1_500;
+/** The silence before the welcome choices are said again, as the default configuration gives it. */
+export const WELCOME_SILENCE_MS = 8_000;
+
+/**
+ * From the welcome being queued to the goodbye, with no input at all: the welcome's estimated
+ * speaking time and the silence, then, for each unanswered repeat, the choices' estimated speaking
+ * time and the silence.
+ */
+export const WELCOME_TO_GOODBYE_MS =
+  estimatedSpeakingMs(welcome()) +
+  WELCOME_SILENCE_MS +
+  UNANSWERED_REPEATS * (estimatedSpeakingMs(welcomeChoices()) + WELCOME_SILENCE_MS);
+
+export interface ConversationHarnessOptions {
+  /** How the call's facades start: with no basket (the default), linked to a lane, or solo. */
+  readonly start?: 'unpaired' | 'linked' | 'solo';
+  /** The basket's lines once the call has one. Default: the sample basket. */
+  readonly lines?: readonly FakeLineSeed[];
+  /** The configuration's environment. Default: none, so every value is its default. */
+  readonly env?: Record<string, string>;
+  /** Builds the dialog modules from the real ones. Default: the real ones as they are. */
+  readonly parts?: (real: ConversationParts, deps: DialogDeps) => ConversationParts;
+  /** Builds the whole call flow instead. Default: the conversation over the traced modules. */
+  readonly flow?: (deps: DialogDeps) => CallFlow;
+}
+
+interface FakePort extends RelaySocketPort {
+  readonly sent: OutboundRelayMessage[];
+}
+
+export interface ConversationHarness {
+  readonly scheduler: FakeScheduler;
+  readonly config: AppConfig;
+  readonly fakes: FakeFacades;
+  /** What the flow is built with. */
+  readonly deps: DialogDeps;
+  readonly flow: CallFlow;
+  readonly callSession: CallSession;
+  readonly tracker: ScriptedPlaybackTracker;
+  readonly intents: FakeIntentProvider;
+  readonly capture: LineCapture;
+  /**
+   * Every call into a dialog module (`part.method`, then `/part.method` when it returns) and every
+   * send, withdrawal and solo step through the facades (`facade request.submit`), in order.
+   */
+  readonly trace: string[];
+  /** The flow's view of the session, recording what the flow queues and works out. */
+  view(): FlowSession;
+  /** Every utterance the flow queued through the session, oldest first. */
+  readonly queued: readonly Utterance[];
+  /** Every turn the flow told the gate it had worked out, in order. */
+  readonly understood: readonly Turn[];
+  /** Every final caller utterance the session handed to the flow, oldest first. */
+  readonly turns: readonly SpeechTurn[];
+  /** Every text sent to the caller, oldest first. */
+  said(): string[];
+  /** The texts sent since the previous call of `fresh` (or since the start). */
+  fresh(): string[];
+  /** The type of every message sent, oldest first. */
+  types(): string[];
+  /** The calls into dialog modules since the previous call of `freshCalls`, outermost only. */
+  freshCalls(): string[];
+  press(keys: string): void;
+  /** Caller speech: a final prompt, or a partial one. */
+  speak(text: string, final?: boolean): void;
+  /** The platform reports that the caller cut into the speech. */
+  interrupt(): void;
+  /** Lets due timers and pending model answers run, then moves time on by `ms`. */
+  settle(ms?: number): Promise<void>;
+  /** The call's input mode now. */
+  inputMode(): InputMode;
+  /** The socket closed: the call is over. */
+  hangUp(): void;
+  /** Lets the pending readback be sent, declares it finished and waits out the guard window. */
+  armReadback(): Promise<void>;
+  /** How many listeners are subscribed to the query facade's notices now. */
+  noticeListeners(): number;
+  /** How many listeners are subscribed to the call's messages now. */
+  messageListeners(): number;
+}
+
+const capturesOfThisTest: LineCapture[] = [];
+
+afterEach(() => {
+  for (const capture of capturesOfThisTest.splice(0)) {
+    const logged = capture.textWithoutLoggerNumbers();
+    expect(logged, 'a log line holds a keypad character').not.toMatch(KEYPAD_CHARACTER);
+    expect(logged, 'a log line holds an item word').not.toMatch(ITEM_WORDS);
+  }
+});
+
+export function configFor(env: Record<string, string> = {}): AppConfig {
+  // Built at run time: a well-formed session secret, never a real one.
+  const loaded = loadConfig(env, { generateSessionSecret: () => 's'.repeat(48) });
+  if (!loaded.ok) throw new Error('The configuration was refused.');
+  return loaded.config;
+}
+
+function fakePort(): FakePort {
+  const sent: OutboundRelayMessage[] = [];
+  let open = true;
+  return {
+    sent,
+    get open(): boolean {
+      return open;
+    },
+    send(message: OutboundRelayMessage): boolean {
+      if (!open) return false;
+      sent.push(message);
+      return true;
+    },
+    close(): void {
+      open = false;
+    },
+  };
+}
+
+/**
+ * The same object with every method written to the trace as it starts and as it returns. A copy,
+ * since the modules are frozen: their methods cannot be swapped in place.
+ */
+export function traced<T extends object>(name: string, target: T, trace: string[]): T {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(target)) {
+    const value: unknown = Reflect.get(target, key);
+    copy[key] =
+      typeof value === 'function'
+        ? (...args: unknown[]): unknown => {
+            trace.push(`${name}.${key}`);
+            try {
+              return Reflect.apply(value, target, args) as unknown;
+            } finally {
+              trace.push(`/${name}.${key}`);
+            }
+          }
+        : value;
+  }
+  return copy as T;
+}
+
+/** Every module of a conversation, traced. */
+export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
+  return {
+    welcome: traced('welcome', parts.welcome, trace),
+    resolver: traced('resolver', parts.resolver, trace),
+    draft: traced('draft', parts.draft, trace),
+    guided: traced('guided', parts.guided, trace),
+    alerts: traced('alerts', parts.alerts, trace),
+    help: traced('help', parts.help, trace),
+    pause: traced('pause', parts.pause, trace),
+  };
+}
+
+/** The outermost module calls of a stretch of the trace: the dialogs a turn was routed to. */
+export function outermost(trace: readonly string[]): string[] {
+  const calls: string[] = [];
+  let depth = 0;
+  for (const entry of trace) {
+    if (entry.startsWith('facade ')) continue;
+    if (entry.startsWith('/')) {
+      depth -= 1;
+      continue;
+    }
+    if (depth === 0) calls.push(entry);
+    depth += 1;
+  }
+  return calls;
+}
+
+/** The flow's view of the session, recording every utterance queued and every turn worked out. */
+function recordingView(inner: FlowSession, queued: Utterance[], understood: Turn[]): FlowSession {
+  const speech: SpeechQueue = Object.freeze({
+    say(utterance: Utterance): UtteranceId {
+      queued.push(utterance);
+      return inner.speech.say(utterance);
+    },
+    repeat: (): UtteranceId | null => inner.speech.repeat(),
+    cancel: (id: UtteranceId): boolean => inner.speech.cancel(id),
+    waiting: (): number => inner.speech.waiting(),
+  });
+  const gate: FlowConsentGate = Object.freeze({
+    begin: (request) => inner.gate.begin(request),
+    pending: () => inner.gate.pending(),
+    interrupted: (signal) => {
+      inner.gate.interrupted(signal);
+    },
+    end: (reason) => {
+      inner.gate.end(reason);
+    },
+    understood: (turn) => {
+      understood.push(turn);
+      inner.gate.understood(turn);
+    },
+  });
+  return Object.freeze({
+    handle: inner.handle,
+    turns: inner.turns,
+    input: inner.input,
+    speech,
+    playback: inner.playback,
+    gate,
+    get ended(): boolean {
+      return inner.ended;
+    },
+    paused: () => inner.paused(),
+    setPaused: (next: boolean) => {
+      inner.setPaused(next);
+    },
+    end: () => {
+      inner.end();
+    },
+  });
+}
+
+export function conversationHarness(options: ConversationHarnessOptions = {}): ConversationHarness {
+  const scheduler = createFakeScheduler(1_000_000);
+  const config = configFor(options.env);
+  const capture = createLineCapture();
+  capturesOfThisTest.push(capture);
+  const handle = CallHandleSchema.parse('conversationcall');
+  const logger = createLogger({ destination: capture.destination }).child({ call: handle });
+  const fakes = createFakeFacades({
+    clock: scheduler,
+    call: handle,
+    lines: options.lines ?? SAMPLE_LINES,
+    start: options.start ?? 'unpaired',
+  });
+  const trace: string[] = [];
+
+  // The facades as the flow sees them: the fakes', with their listeners counted and every send,
+  // withdrawal and solo step written to the trace.
+  const notices = new Set<(notice: BasketNotice) => void>();
+  const messages = new Set<(message: CallMessage) => void>();
+  const query: QueryFacade = {
+    view: () => fakes.query.view(),
+    onNotice(listener) {
+      const off = fakes.query.onNotice(listener);
+      notices.add(listener);
+      return () => {
+        off();
+        notices.delete(listener);
+      };
+    },
+    close() {
+      fakes.query.close();
+      notices.clear();
+    },
+  };
+  const request: RequestFacade = {
+    open: () => fakes.request.open(),
+    latest: () => fakes.request.latest(),
+    submit(consent) {
+      trace.push('facade request.submit');
+      return fakes.request.submit(consent);
+    },
+    withdraw(consent) {
+      trace.push('facade request.withdraw');
+      return fakes.request.withdraw(consent);
+    },
+  };
+  const session: SessionFacade = {
+    standing: () => fakes.session.standing(),
+    enterCode(code) {
+      trace.push('facade session.enterCode');
+      return fakes.session.enterCode(code);
+    },
+    confirmLane() {
+      trace.push('facade session.confirmLane');
+      return fakes.session.confirmLane();
+    },
+    rejectLane() {
+      trace.push('facade session.rejectLane');
+      return fakes.session.rejectLane();
+    },
+    startSolo() {
+      trace.push('facade session.startSolo');
+      return fakes.session.startSolo();
+    },
+    soloSignal(signal) {
+      trace.push('facade session.soloSignal');
+      return fakes.session.soloSignal(signal);
+    },
+    onMessage(listener) {
+      const off = fakes.session.onMessage(listener);
+      messages.add(listener);
+      return () => {
+        off();
+        messages.delete(listener);
+      };
+    },
+  };
+  const facades: VoiceFacades = { query, draft: fakes.draft, request, session };
+
+  const intents = createFakeIntentProvider({
+    clock: scheduler,
+    scheduler,
+    logger,
+    timeoutMs: config.timing.modelTimeoutMs,
+  });
+  const deps: DialogDeps = {
+    call: handle,
+    config,
+    logger,
+    clock: scheduler,
+    scheduler,
+    intents,
+    facades,
+  };
+
+  const queued: Utterance[] = [];
+  const understood: Turn[] = [];
+  const turns: SpeechTurn[] = [];
+  let recorded: FlowSession | null = null;
+  const viewOf = (inner: FlowSession): FlowSession => {
+    recorded ??= recordingView(inner, queued, understood);
+    return recorded;
+  };
+
+  const build =
+    options.flow ??
+    ((built: DialogDeps): CallFlow => {
+      const real = conversationParts(built);
+      const parts = options.parts === undefined ? real : options.parts(real, built);
+      return createConversationFlow(built, tracedParts(parts, trace));
+    });
+  const inner = build(deps);
+  const flow: CallFlow = {
+    prompts: inner.prompts,
+    started(target) {
+      inner.started(viewOf(target));
+    },
+    key(key, target) {
+      inner.key(key, viewOf(target));
+    },
+    digitsCollected(entry, target) {
+      inner.digitsCollected(entry, viewOf(target));
+    },
+    speech(turn, target) {
+      turns.push(turn);
+      inner.speech(turn, viewOf(target));
+    },
+    consented(confirmation, target) {
+      inner.consented(confirmation, viewOf(target));
+    },
+    confirmationEnded(confirmation, reason, target) {
+      inner.confirmationEnded(confirmation, reason, viewOf(target));
+    },
+    gateKey(result, pending, target) {
+      inner.gateKey?.(result, pending, viewOf(target));
+    },
+    ended(source, target) {
+      inner.ended(source, viewOf(target));
+    },
+  };
+
+  const port = fakePort();
+  const tracker = createScriptedPlaybackTracker();
+  const callSession = createCallSession({
+    // Built at run time: a well-formed identifier, never a real one.
+    call: { handle, callSid: CallSidSchema.parse('CA' + 'e'.repeat(32)) },
+    port,
+    messages: relayMessages,
+    clock: scheduler,
+    scheduler,
+    logger,
+    timing: config.timing,
+    tracker,
+    flow,
+  });
+
+  const deliver = (wire: Record<string, unknown>): void => {
+    const message = relayMessages.parseInbound(JSON.stringify(wire));
+    if (message.type === 'setup') throw new Error('not a call message');
+    callSession.onMessage(message);
+  };
+  const texts = (): string[] =>
+    port.sent.flatMap((message) => (message.type === 'text' ? [message.token] : []));
+  let seenTexts = 0;
+  let seenTrace = 0;
+
+  const harness: ConversationHarness = {
+    scheduler,
+    config,
+    fakes,
+    deps,
+    flow: inner,
+    callSession,
+    tracker,
+    intents,
+    capture,
+    trace,
+    view() {
+      if (recorded === null) throw new Error('The call has not started.');
+      return recorded;
+    },
+    queued,
+    understood,
+    turns,
+    said: texts,
+    fresh() {
+      const all = texts();
+      const recent = all.slice(seenTexts);
+      seenTexts = all.length;
+      return recent;
+    },
+    types: () => port.sent.map((message) => message.type),
+    freshCalls() {
+      const recent = trace.slice(seenTrace);
+      seenTrace = trace.length;
+      return outermost(recent);
+    },
+    press(keys) {
+      for (const key of keys) deliver({ type: 'dtmf', digit: key });
+    },
+    speak(text, final = true) {
+      deliver({ type: 'prompt', voicePrompt: text, last: final });
+    },
+    interrupt() {
+      deliver({ type: 'interrupt' });
+    },
+    async settle(ms = 0) {
+      await scheduler.advanceByAsync(0);
+      if (ms > 0) await scheduler.advanceByAsync(ms);
+    },
+    inputMode: () => callSession.input.mode(),
+    hangUp() {
+      callSession.onClosed('socket');
+    },
+    async armReadback() {
+      await scheduler.advanceByAsync(0);
+      const id = callSession.gate.pending()?.utteranceId ?? null;
+      if (id === null) throw new Error('No readback is in flight.');
+      tracker.finish(id);
+      await scheduler.advanceByAsync(GUARD_MS);
+    },
+    noticeListeners: () => notices.size,
+    messageListeners: () => messages.size,
+  };
+  callSession.start();
+  return harness;
+}
+
+/** Forgets what was said and called so far: the next `fresh` and `freshCalls` start from now. */
+function forget(h: ConversationHarness): ConversationHarness {
+  h.fresh();
+  h.freshCalls();
+  return h;
+}
+
+/** A call of a solo demo: the welcome, then 1, with every line sent. */
+export async function soloCall(
+  options: Omit<ConversationHarnessOptions, 'start'> = {},
+): Promise<ConversationHarness> {
+  const h = conversationHarness(options);
+  await h.settle();
+  h.press('1');
+  await h.settle();
+  return forget(h);
+}
+
+/** A staffed call whose facades are linked to the lane: the welcome, then 2, which connects it. */
+export async function staffedCall(
+  options: Omit<ConversationHarnessOptions, 'start'> = {},
+): Promise<ConversationHarness> {
+  const h = conversationHarness({ ...options, start: 'linked' });
+  await h.settle();
+  h.press('2');
+  await h.settle();
+  return forget(h);
+}
+
+/**
+ * Sends a request through the keypad menu: the menu at the first item on the bill, 1 to choose it,
+ * 2 to remove it, the readback heard to the end, then 1. Leaves the call in the linked context.
+ */
+export async function sendRemovalOfFirstItem(h: ConversationHarness): Promise<void> {
+  h.press('#');
+  h.press('1');
+  h.press('2');
+  await h.armReadback();
+  h.press('1');
+  await h.settle();
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A resolver the test scripts
+ * ------------------------------------------------------------------------------------------ */
+
+/** A resolver that answers every utterance with the resolution the test gives it, with no model. */
+export interface ScriptedResolver extends Resolver {
+  /** The resolution the next utterance gets. */
+  next: Resolution;
+  /** How many utterances were resolved. */
+  calls(): number;
+  /** How many times it was told to forget. */
+  resets(): number;
+}
+
+export function scriptedResolver(): ScriptedResolver {
+  let calls = 0;
+  let resets = 0;
+  const resolver: ScriptedResolver = {
+    next: { kind: 'abandoned' },
+    calls: () => calls,
+    resets: () => resets,
+    resolve(input) {
+      calls += 1;
+      const answer = resolver.next;
+      return Promise.resolve(input.signal.aborted ? { kind: 'abandoned' } : answer);
+    },
+    reset() {
+      resets += 1;
+    },
+  };
+  return resolver;
+}
