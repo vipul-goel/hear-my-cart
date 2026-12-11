@@ -1,4 +1,4 @@
-import type { EnvSource } from '@hear-my-cart/contracts';
+import type { CallHandle, EnvSource } from '@hear-my-cart/contracts';
 import { createSeededRandom } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { createFakeIntentProvider, type FakeIntentProvider } from '@hear-my-cart/server/ai';
@@ -6,7 +6,7 @@ import { registerWebSocketServer, requestIdFor } from '@hear-my-cart/server/app'
 import { formatConfigIssues, loadConfig, type AppConfig } from '@hear-my-cart/server/config';
 import { installRequestHandling } from '@hear-my-cart/server/http';
 import { createLineCapture, createLogger, type LineCapture } from '@hear-my-cart/server/logging';
-import { createCallFlow } from '@hear-my-cart/server/voice/dialog';
+import { createCallFlow, type VoiceFacades } from '@hear-my-cart/server/voice/dialog';
 import {
   createCallSession,
   createScriptedPlaybackTracker,
@@ -30,7 +30,10 @@ import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
  * platform events whose shape is not known yet. So with the real app the consent gate never arms,
  * and a fresh key can never be shown. This app is the voice part of the real app with exactly two
  * differences: every call gets a scripted playback tracker that the test can reach and finish, and
- * the intent provider is the scriptable fake, which the test can reach too.
+ * the intent provider is the scriptable fake, which the test can reach too. A test may add a third:
+ * the `facades` option gives each connected call facades the test builds, such as the fake
+ * facades, so that with the voice flow `full` the call runs the conversation over them. A real
+ * call has no facades yet and keeps the line that the full conversation is not available.
  *
  * Everything else is the production wiring of the voice plugin, part for part: one call store,
  * one signature validator built from the configuration, the signed webhooks, the signed relay
@@ -47,6 +50,12 @@ export interface ScriptedVoiceAppOptions {
   readonly seed?: number;
   /** Start of the fake clock in epoch milliseconds. Default: a fixed value. */
   readonly startMs?: number;
+  /**
+   * Builds the facades of each connected call, given the call's handle and the app's scheduler,
+   * which is also its clock. With them, and the voice flow `full`, the call runs the conversation;
+   * the probe flow ignores them. Default: none, so every call gets the flow a real call gets.
+   */
+  readonly facades?: (call: CallHandle, scheduler: FakeScheduler) => VoiceFacades;
 }
 
 export interface ScriptedVoiceApp {
@@ -137,6 +146,9 @@ export async function createScriptedVoiceApp(
         clock,
         scheduler,
         intents,
+        ...(options.facades === undefined
+          ? {}
+          : { facades: options.facades(call.handle, scheduler) }),
       }),
     });
     session.start();
