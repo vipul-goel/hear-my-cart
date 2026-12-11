@@ -1,0 +1,206 @@
+import type {
+  BasketView,
+  DraftRefusal,
+  SpokenItem,
+  SubmitRefusal,
+  WithdrawRefusal,
+} from '../../../services/facade.js';
+import type { ConfirmationEndReason } from '../../session/types.js';
+import { refusalText } from '../resolve/index.js';
+
+/*
+ * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
+ * ended without consent, and what happened to a key the consent gate took. The readback and the
+ * withdraw offer are the gate's to read (../../templates/readback). Request status lines belong to
+ * the controller.
+ *
+ * Every line here is fixed words around catalog names. None ever says a request was sent or
+ * withdrawn: success is told by the request's status, which the controller speaks. Every line
+ * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
+ * sent."
+ */
+
+export const NOTHING_SENT = 'Nothing was sent.';
+
+const NOT_WITHDRAWN = 'Your request was not withdrawn.';
+const STATUS_KEY = 'Press 6 for its status.';
+const NOT_LINKED = `This call is not connected to a checkout. ${NOTHING_SENT}`;
+const BASKET_CLOSED = `The checkout is closed. ${NOTHING_SENT}`;
+const ASK_AGAIN = 'You can ask for the change again to hear a new readback.';
+const TIMED_OUT = `That request timed out. ${NOTHING_SENT} You can ask for it again to hear a fresh readback.`;
+const STATUS_CHANGED = 'The status of your request changed, so it was not withdrawn.';
+const JUST_SPOKEN = 'That 1 did not count, because you had just spoken.';
+const SEND_KEYS = 'Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+const WITHDRAW_KEYS = 'Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const TOO_EARLY = 'That key came before the message finished, so it did not count.';
+const INTERRUPTED = 'The message was interrupted, so that key did not count.';
+const DID_NOT_COUNT = 'That key did not count.';
+
+/** Said when a draft was made but its readback could not be opened. */
+export const READBACK_FAILED = `I could not read that request back. ${NOTHING_SENT}`;
+
+/** Said when the withdraw offer could not be opened. */
+export const OFFER_FAILED = `I could not offer to withdraw your request. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+
+function sentenceStart(text: string): string {
+  return `${text.charAt(0).toLocaleUpperCase('en')}${text.slice(1)}`;
+}
+
+/** "Instant coffee changed on the bill.", or "The item ..." without a name. */
+function changedOnBill(item: SpokenItem | null): string {
+  const name = item?.spokenName.trim() ?? '';
+  return `${name === '' ? 'The item' : sentenceStart(name)} changed on the bill.`;
+}
+
+/**
+ * Why no draft was made. The reasons the resolver also gives are said in its words, from the view
+ * as it is when they are said:
+ * - `notOnBill`: "Instant coffee is not on the bill.", while the view shows that;
+ * - `quantityOutOfRange`: "A quantity must be from zero to ninety-nine. Nothing was sent.";
+ * - `noChange`: "Nothing was sent. The bill shows two packets of instant coffee.";
+ * - `unavailable`: "I cannot check the bill right now.".
+ * The others:
+ * - `requestOpen`: "A request is already open. Press 6 for its status.";
+ * - `notLinked`: "This call is not connected to a checkout. Nothing was sent.";
+ * - `basketClosed`: "The checkout is closed. Nothing was sent.".
+ */
+export function draftRefusalText(
+  view: BasketView,
+  reason: DraftRefusal,
+  item: SpokenItem | null,
+): string {
+  switch (reason) {
+    case 'notOnBill':
+    case 'quantityOutOfRange':
+    case 'noChange':
+    case 'unavailable':
+      return refusalText(view, reason, item);
+    case 'requestOpen':
+      return `A request is already open. ${STATUS_KEY}`;
+    case 'notLinked':
+      return NOT_LINKED;
+    case 'basketClosed':
+      return BASKET_CLOSED;
+    default:
+      return NOTHING_SENT;
+  }
+}
+
+/**
+ * Why a consented draft was not sent; null when the send failed without a reason. Never a word of
+ * success.
+ */
+export function submitRefusalText(reason: SubmitRefusal | null, item: SpokenItem | null): string {
+  switch (reason) {
+    case 'draftExpired':
+      return TIMED_OUT;
+    case 'targetChanged':
+    case 'lineChanged':
+    case 'lineNotActive':
+    case 'lineNotFound':
+    case 'staleVersion':
+      return `${changedOnBill(item)} ${NOTHING_SENT} ${ASK_AGAIN}`;
+    case 'requestOpen':
+      return `A request is already open. ${NOTHING_SENT} ${STATUS_KEY}`;
+    case 'basketClosed':
+      return BASKET_CLOSED;
+    case 'notLinked':
+    case 'unknownBasket':
+      return NOT_LINKED;
+    default:
+      return `${NOTHING_SENT} You can ask for the change again.`;
+  }
+}
+
+/**
+ * Why a consented withdrawal did not happen; null when it failed without a reason. Never a word of
+ * success.
+ */
+export function withdrawRefusalText(reason: WithdrawRefusal | null): string {
+  switch (reason) {
+    case 'staleVersion':
+    case 'notAllowed':
+      return `${STATUS_CHANGED} ${STATUS_KEY}`;
+    case 'basketClosed':
+      return 'Your request was not withdrawn, because the checkout is closed.';
+    case 'notLinked':
+    case 'unknownBasket':
+      return 'Your request was not withdrawn, because this call is not connected to a checkout.';
+    default:
+      return `${NOT_WITHDRAWN} ${STATUS_KEY}`;
+  }
+}
+
+/**
+ * How a draft's confirmation ended without consent, or null when the dialog says nothing: a pause
+ * (the pause line is the pause dialog's), a replacement (the new readback follows), the end of the
+ * call or of the lane (the lane's announcement is the controller's).
+ */
+export function draftEndedText(
+  reason: ConfirmationEndReason,
+  item: SpokenItem | null,
+): string | null {
+  switch (reason) {
+    case 'cancelled':
+      return `Request cancelled. ${NOTHING_SENT}`;
+    case 'targetChanged':
+      return `${changedOnBill(item)} ${NOTHING_SENT} ${ASK_AGAIN}`;
+    case 'expired':
+      return TIMED_OUT;
+    default:
+      return null;
+  }
+}
+
+/**
+ * How a withdraw offer ended without consent, or null when the dialog says nothing: a
+ * replacement, the end of the call or of the lane. `stillOpen` is whether the request is the open
+ * request now, read when the words are said.
+ */
+export function withdrawalEndedText(
+  reason: ConfirmationEndReason,
+  stillOpen: boolean,
+): string | null {
+  switch (reason) {
+    case 'cancelled':
+      return stillOpen
+        ? `${NOTHING_SENT} Your request was not withdrawn and is still open.`
+        : `${NOTHING_SENT} ${NOT_WITHDRAWN} ${STATUS_KEY}`;
+    case 'expired':
+      return `The offer to withdraw timed out. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+    case 'paused':
+      return `${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+    case 'targetChanged':
+      return `${STATUS_CHANGED} ${NOTHING_SENT} ${STATUS_KEY}`;
+    default:
+      return null;
+  }
+}
+
+export const KEY_LINES = ['held', 'early', 'interrupted', 'stopped'] as const;
+/**
+ * What the dialog says about a key the gate took without acting on it:
+ * - `held`: a 1 right after the caller spoke, before the call had worked out the words. The key
+ *   ends that turn, so the words are not acted on; the line gives the confirmation's keys again,
+ *   and the next fresh 1 counts;
+ * - `early`: a key while the readback was still playing, or before the gate armed;
+ * - `interrupted`: a key while an interrupted readback waits to be read again;
+ * - `stopped`: a key other than 2 and 7 after the replays stopped.
+ */
+export type KeyLine = (typeof KEY_LINES)[number];
+
+/** The line for a key that did not count, for a draft's readback or a withdraw offer. */
+export function keyResultText(line: KeyLine, subject: 'draft' | 'withdrawal'): string {
+  switch (line) {
+    case 'held':
+      return `${JUST_SPOKEN} ${NOTHING_SENT} ${subject === 'draft' ? SEND_KEYS : WITHDRAW_KEYS}`;
+    case 'early':
+      return `${TOO_EARLY} ${NOTHING_SENT}`;
+    case 'interrupted':
+      return `${INTERRUPTED} ${NOTHING_SENT}`;
+    case 'stopped':
+      return subject === 'draft'
+        ? `${DID_NOT_COUNT} ${NOTHING_SENT} Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.`
+        : `${DID_NOT_COUNT} ${NOTHING_SENT} Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.`;
+  }
+}
