@@ -10,9 +10,9 @@ import { refusalText } from '../resolve/index.js';
 
 /*
  * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
- * ended without consent, and what happened to a key the consent gate took. The readback and the
- * withdraw offer are the gate's to read (../../templates/readback). Request status lines belong to
- * the controller.
+ * ended without consent, what happened to a key the consent gate took, and why a draft's readback
+ * cannot be read now. The readback and the withdraw offer are the gate's to read
+ * (../../templates/readback). Request status lines belong to the controller.
  *
  * Every line here is fixed words around catalog names. None ever says a request was sent or
  * withdrawn: success is told by the request's status, which the controller speaks. Every line
@@ -38,6 +38,13 @@ const DID_NOT_COUNT = 'That key did not count.';
 
 /** Said when a draft was made but its readback could not be opened. */
 export const READBACK_FAILED = `I could not read that request back. ${NOTHING_SENT}`;
+
+/**
+ * Said in place of a draft's readback while the call cannot check the bill: the readback states
+ * facts of the bill, so it is not read then. Said again for a key the consent gate did not act on
+ * meanwhile.
+ */
+export const READBACK_WITHHELD = `I cannot check the bill right now, so I cannot read your request back. ${NOTHING_SENT} Press 7 to try again, or 2 to cancel it.`;
 
 /** Said when the withdraw offer could not be opened. */
 export const OFFER_FAILED = `I could not offer to withdraw your request. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
@@ -177,7 +184,7 @@ export function withdrawalEndedText(
   }
 }
 
-export const KEY_LINES = ['held', 'early', 'interrupted', 'stopped'] as const;
+export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as const;
 /**
  * What the dialog says about a key the gate took without acting on it:
  * - `held`: a 1 right after the caller spoke, before the call had worked out the words. The key
@@ -185,6 +192,12 @@ export const KEY_LINES = ['held', 'early', 'interrupted', 'stopped'] as const;
  *   and the next fresh 1 counts;
  * - `early`: a key while the readback was still playing, or before the gate armed;
  * - `interrupted`: a key while an interrupted readback waits to be read again;
+ * - `lost`: a key while a draft's reading that was lost to the caller's speech before it was sent
+ *   waits to be tried again, with nothing read since the words were last said in place of a
+ *   reading. No message was interrupted, and while the bill cannot be checked, what is said in
+ *   place of the reading tried again is those words again, after which a key does not count
+ *   either. So the line gives no reason and names no key: "That key did not count. Nothing was
+ *   sent.";
  * - `stopped`: a key other than 2 and 7 after the replays stopped.
  */
 export type KeyLine = (typeof KEY_LINES)[number];
@@ -198,6 +211,8 @@ export function keyResultText(line: KeyLine, subject: 'draft' | 'withdrawal'): s
       return `${TOO_EARLY} ${NOTHING_SENT}`;
     case 'interrupted':
       return `${INTERRUPTED} ${NOTHING_SENT}`;
+    case 'lost':
+      return `${DID_NOT_COUNT} ${NOTHING_SENT}`;
     case 'stopped':
       return subject === 'draft'
         ? `${DID_NOT_COUNT} ${NOTHING_SENT} Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.`

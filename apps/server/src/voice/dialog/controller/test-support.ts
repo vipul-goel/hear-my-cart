@@ -31,6 +31,7 @@ import {
   type CallSession,
   type FlowConsentGate,
   type FlowSession,
+  type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SpeechQueue,
   type SpeechTurn,
@@ -94,6 +95,12 @@ export interface ConversationHarnessOptions {
   readonly parts?: (real: ConversationParts, deps: DialogDeps) => ConversationParts;
   /** Builds the whole call flow instead. Default: the conversation over the traced modules. */
   readonly flow?: (deps: DialogDeps) => CallFlow;
+  /**
+   * The tracker the call session is given, built over the scripted one, for example so that its
+   * answers are `unknown` as on a live call. The harness still finishes and interrupts readbacks
+   * through the scripted one. Default: the scripted one as it is.
+   */
+  readonly track?: (scripted: ScriptedPlaybackTracker) => PlaybackTracker;
 }
 
 interface FakePort extends RelaySocketPort {
@@ -436,7 +443,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     scheduler,
     logger,
     timing: config.timing,
-    tracker,
+    tracker: options.track === undefined ? tracker : options.track(tracker),
     flow,
   });
 

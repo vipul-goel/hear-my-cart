@@ -9,8 +9,10 @@ import type { Scheduler } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
+import { createLineCapture, createLogger } from '../../../logging/index.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
 import {
+  createEventPlaybackTracker,
   createFailClosedPlaybackTracker,
   createScriptedPlaybackTracker,
 } from '../playback/index.js';
@@ -2437,5 +2439,1299 @@ describe('[T06] consent gate: held while the call works out what the caller said
     expect(helds).toBeGreaterThan(0);
     expect(lifted).toBeGreaterThan(0);
     expect(consented).toBeGreaterThan(0);
+  });
+});
+
+/*
+ * A reading that renders to no words is no reading. A readback can render to no words, and the
+ * speech queue never sends such a render. From the moment the reading that the confirmation waits
+ * on renders to no words, the confirmation has no readback in flight: it cannot arm until a later
+ * reading with words has finished and the guard window has passed; 7 reads it again; caller speech
+ * is not an interrupted readback, and the reading is tried again once the wait for the replay
+ * ends; and the words the request gives for that case are said in its place, as a line of the
+ * confirmation that never arms it. Only a rendering of the reading the confirmation waits on at
+ * that moment counts.
+ *
+ * The fixture below stands in for the speech queue. It renders each waiting utterance only when it
+ * sends it, oldest first, and sends anything queued while one renders after it. It drops an
+ * utterance that renders to no words or whose render fails, and the tracker never hears of it. It
+ * records each text as it was sent, and what was said is judged from those records alone, never by
+ * rendering again.
+ */
+
+/** The words a request gives to say in place of a reading that renders to no words. */
+const WITHHELD = 'I cannot read your request back now. Nothing was sent.';
+
+/** One utterance the gate queued, as the stand-in queue holds it. */
+interface QueuedLine {
+  readonly id: UtteranceId;
+  readonly utterance: Utterance;
+  /**
+   * `waiting` until the queue takes it; `rendering` while it renders; `sent` once its words went
+   * out; `dropped` when it rendered to no words or its render failed; `cancelled` when it was taken
+   * back unsent.
+   */
+  state: 'waiting' | 'rendering' | 'sent' | 'dropped' | 'cancelled';
+}
+
+/** Words as they were sent, and the utterance they were sent under. */
+interface SentLine {
+  readonly id: UtteranceId;
+  readonly text: string;
+}
+
+interface SpeechFixture {
+  readonly gate: CallConsentGate;
+  readonly scheduler: FakeScheduler;
+  readonly tracker: PlaybackTracker;
+  /** Every utterance the gate queued, in the order it queued them. */
+  readonly queued: QueuedLine[];
+  /** Every text the queue sent, in the order it sent them. */
+  readonly sent: SentLine[];
+  readonly effects: Effect[];
+  readonly errors: unknown[];
+  /** Every confirmation `begin` returned, in order. */
+  readonly opened: Confirmation[];
+  /** What the readback renders to when the queue takes it: empty while it has no words. */
+  readback: string;
+  /** What the words for a reading with no words render to when the queue takes them. */
+  withheld: string;
+  version: Version | null;
+  readonly request: (overrides?: Partial<ConfirmationRequest>) => ConfirmationRequest;
+  /**
+   * Takes the oldest waiting utterance, renders it and sends its words, or drops it when it
+   * renders to no words. False when nothing waits.
+   */
+  readonly sendNext: () => boolean;
+  /** Sends every waiting utterance, oldest first, and any queued while one of them renders. */
+  readonly flush: () => void;
+  /** The texts sent, in order. */
+  readonly texts: () => string[];
+  /** The tracker says a sent utterance finished playing. */
+  readonly finish: (id: UtteranceId) => void;
+  /** The tracker says a sent utterance was cut off. */
+  readonly cutOff: (id: UtteranceId) => void;
+  /** The pending confirmation; fails the test when none is pending. */
+  readonly current: () => Confirmation;
+}
+
+interface SpeechFixtureOptions {
+  readonly tracker?: 'scripted' | 'event' | 'fail-closed' | PlaybackTracker;
+  /** The quiet window after the caller's utterance ends; `QUIET_MS` unless given. */
+  readonly quietMs?: number;
+}
+
+/** The most utterances one flush sends before the test calls the queue stuck. */
+const MAX_FLUSHED = 100;
+
+function speechFixture(options: SpeechFixtureOptions = {}): SpeechFixture {
+  const scheduler = createFakeScheduler(1_000_000);
+  const tracker: PlaybackTracker =
+    typeof options.tracker === 'object'
+      ? options.tracker
+      : options.tracker === 'fail-closed'
+        ? createFailClosedPlaybackTracker()
+        : options.tracker === 'event'
+          ? createEventPlaybackTracker({
+              clock: scheduler,
+              logger: createLogger({ destination: createLineCapture().destination }),
+            })
+          : createScriptedPlaybackTracker();
+  const queued: QueuedLine[] = [];
+  const sent: SentLine[] = [];
+  const effects: Effect[] = [];
+  const errors: unknown[] = [];
+  const opened: Confirmation[] = [];
+  let count = 0;
+
+  const raw = createGate(
+    {
+      call: CallHandleSchema.parse('call-handle'),
+      clock: scheduler,
+      scheduler,
+      guardMs: GUARD_MS,
+      quietMs: options.quietMs ?? QUIET_MS,
+      tracker,
+      speech: {
+        say(utterance: Utterance): UtteranceId {
+          count += 1;
+          const id = `u${String(count)}` as UtteranceId;
+          queued.push({ id, utterance, state: 'waiting' });
+          return id;
+        },
+        cancel(id: UtteranceId): boolean {
+          // Only an utterance still waiting can be taken back: not one being rendered or sent.
+          const line = queued.find((item) => item.id === id);
+          if (line?.state !== 'waiting') return false;
+          line.state = 'cancelled';
+          return true;
+        },
+      },
+      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      effects: {
+        consented: (confirmation) => {
+          effects.push({ kind: 'consented', confirmation });
+        },
+        ended: (confirmation, reason) => {
+          effects.push({ kind: 'ended', confirmation, reason });
+        },
+      },
+    },
+    { reportError: (error) => errors.push(error) },
+  );
+  const gate: CallConsentGate = Object.freeze({
+    begin(request: ConfirmationRequest): Confirmation {
+      const confirmation = raw.begin(request);
+      opened.push(confirmation);
+      return confirmation;
+    },
+    pending: () => raw.pending(),
+    key: (key: DtmfKey) => raw.key(key),
+    heard: (turn: Turn) => raw.heard(turn),
+    understood: (turn: Turn) => raw.understood(turn),
+    interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
+    end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
+    stop: (stage: 'ending' | 'over') => raw.stop(stage),
+  });
+
+  const sendNext = (): boolean => {
+    const line = queued.find((item) => item.state === 'waiting');
+    if (line === undefined) return false;
+    line.state = 'rendering';
+    let text: unknown;
+    try {
+      text = line.utterance.render();
+    } catch {
+      text = null;
+    }
+    if (typeof text !== 'string' || text.length === 0) {
+      line.state = 'dropped';
+      return true;
+    }
+    line.state = 'sent';
+    sent.push({ id: line.id, text });
+    tracker.utteranceSent({
+      id: line.id,
+      priority: line.utterance.priority,
+      text,
+      sentAt: scheduler.now(),
+    });
+    return true;
+  };
+
+  const fx: SpeechFixture = {
+    gate,
+    scheduler,
+    tracker,
+    queued,
+    sent,
+    effects,
+    errors,
+    opened,
+    readback: READBACK,
+    withheld: WITHHELD,
+    version: VERSION,
+    request: (overrides = {}) => ({
+      subject: { kind: 'draft', draftId: DraftIdSchema.parse('draft-a') },
+      targetVersion: VERSION,
+      currentTargetVersion: () => fx.version,
+      readback: () => fx.readback,
+      expiresAt: scheduler.now() + DRAFT_LIFE_MS,
+      ...overrides,
+    }),
+    sendNext,
+    flush() {
+      for (let taken = 0; sendNext(); taken += 1) {
+        if (taken >= MAX_FLUSHED) throw new Error('the queue never emptied');
+      }
+    },
+    texts: () => sent.map((line) => line.text),
+    finish(id) {
+      (tracker as ScriptedPlaybackTracker).finish(id);
+    },
+    cutOff(id) {
+      (tracker as ScriptedPlaybackTracker).interrupt(id);
+    },
+    current() {
+      const pending = gate.pending();
+      if (pending === null) throw new Error('nothing pending');
+      return pending;
+    },
+  };
+  return fx;
+}
+
+/**
+ * A request that gives the words to say in place of a reading that renders to no words: what
+ * `withheld` holds when they are rendered.
+ */
+function withholding(
+  fx: SpeechFixture,
+  overrides: Partial<ConfirmationRequest> = {},
+): ConfirmationRequest {
+  return fx.request({ ...overrides, readbackWithheld: () => fx.withheld });
+}
+
+/**
+ * Opens a confirmation whose first reading renders to no words when the queue takes it, and lets
+ * the queue send what it can. The confirmation is then reading, with no readback in flight.
+ */
+function withheldFixture(options: SpeechFixtureOptions = {}): SpeechFixture {
+  const fx = speechFixture(options);
+  fx.readback = '';
+  fx.gate.begin(withholding(fx));
+  fx.flush();
+  expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+  return fx;
+}
+
+/**
+ * The caller speaks over three readbacks before any goes out: the replays stop, and the stopped
+ * line is the only thing sent.
+ */
+function stopReplays(fx: SpeechFixture): void {
+  for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) {
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceBy(QUIET_MS);
+  }
+  fx.flush();
+  expect(fx.texts()).toEqual([STOPPED]);
+  expect(fx.current()).toMatchObject({
+    utteranceId: null,
+    interruptions: MAX_INTERRUPTED_READBACKS,
+  });
+}
+
+/**
+ * Three interrupted readbacks stop the replays and the stopped line goes out; then 7 has the
+ * reading read again, and that reading renders to no words.
+ */
+function stoppedThenWithheld(): SpeechFixture {
+  const fx = speechFixture();
+  fx.gate.begin(withholding(fx));
+  stopReplays(fx);
+  fx.readback = '';
+  expect(fx.gate.key('7')).toBe('repeating');
+  fx.flush();
+  expect(fx.current()).toMatchObject({
+    state: 'reading',
+    utteranceId: null,
+    interruptions: MAX_INTERRUPTED_READBACKS,
+  });
+  return fx;
+}
+
+/** Renders a queued utterance once more, as a queue might, and sends nothing. */
+function renderAgain(fx: SpeechFixture, id: UtteranceId): void {
+  const line = fx.queued.find((item) => item.id === id);
+  if (line === undefined) throw new Error('unknown utterance');
+  try {
+    line.utterance.render();
+  } catch {
+    // The queue drops a render that fails; only what the gate does after it matters here.
+  }
+}
+
+/** The readback the pending confirmation waits on; fails the test when none is in flight. */
+function inFlight(fx: SpeechFixture): UtteranceId {
+  const id = fx.current().utteranceId;
+  if (id === null) throw new Error('no reading in flight');
+  return id;
+}
+
+/**
+ * Sends the next waiting utterance. When it is the reading the confirmation waits on, that reading
+ * stays in flight if it rendered with words; from the moment it renders to no words, none is.
+ */
+function sendChecked(fx: SpeechFixture): void {
+  const awaited = fx.gate.pending()?.utteranceId ?? null;
+  const next = fx.queued.find((line) => line.state === 'waiting');
+  const hasWords = fx.readback !== '';
+  fx.sendNext();
+  if (awaited !== null && next?.id === awaited && fx.gate.pending() !== null) {
+    expect(fx.current().utteranceId).toBe(hasWords ? awaited : null);
+  }
+}
+
+const consentsIn = (fx: SpeechFixture): Effect[] =>
+  fx.effects.filter((effect) => effect.kind === 'consented');
+
+const endingsIn = (fx: SpeechFixture): string[] =>
+  fx.effects.map((effect) => (effect.kind === 'ended' ? effect.reason : 'consented'));
+
+/** The texts sent from position `mark` of the records on. */
+const textsSince = (fx: SpeechFixture, mark: number): string[] =>
+  fx.sent.slice(mark).map((line) => line.text);
+
+const TRACKERS = ['scripted', 'event', 'fail-closed'] as const;
+
+/** Each caller signal, and none. */
+const SIGNALS = [undefined, ...INTERRUPTION_SIGNALS] as const;
+
+/** Every key but 2, 7 and the star key. */
+const OTHER_KEYS: readonly DtmfKey[] = DTMF_KEYS.filter(
+  (key) => key !== '2' && key !== '7' && key !== '*',
+);
+
+/**
+ * The reading in flight went out with words: the tracker says it finished, a 1 inside the guard
+ * window is discarded, the gate arms on that reading once the window has passed, and a fresh 1
+ * consents once.
+ */
+function finishThenConsent(fx: SpeechFixture): void {
+  const reading = inFlight(fx);
+  expect(fx.sent.find((line) => line.id === reading)?.text).toBe(READBACK);
+  fx.finish(reading);
+  fx.scheduler.advanceBy(GUARD_MS - 1);
+  expect(fx.gate.key('1')).toBe('discarded');
+  fx.scheduler.advanceBy(1);
+  expect(fx.current()).toMatchObject({ state: 'armed', utteranceId: reading });
+  expect(fx.gate.key('1')).toBe('consented');
+  expect(consentsIn(fx)).toHaveLength(1);
+  expect(fx.gate.pending()).toBeNull();
+}
+
+/**
+ * Ends what is still pending and lets every timer run, then checks that each confirmation `begin`
+ * returned was reported exactly once, that nothing the gate said is left waiting to be sent, and
+ * that no timer of the gate failed.
+ */
+function expectEachEndedOnceIn(fx: SpeechFixture): void {
+  fx.gate.end('callEnded');
+  fx.scheduler.advanceBy(DRAFT_LIFE_MS * 2);
+  expect(fx.gate.pending()).toBeNull();
+  expect(fx.scheduler.pendingCount()).toBe(0);
+  const ids = new Set(fx.opened.map((confirmation) => confirmation.id));
+  for (const id of ids) {
+    expect(fx.effects.filter((effect) => effect.confirmation.id === id)).toHaveLength(1);
+  }
+  for (const effect of fx.effects) expect(ids.has(effect.confirmation.id)).toBe(true);
+  expect(fx.queued.filter((line) => line.state === 'waiting')).toEqual([]);
+  expect(fx.errors).toEqual([]);
+}
+
+describe('[T06] consent gate: a reading that renders to no words is no reading', () => {
+  it('[T06] consent gate: once the reading it waits on renders to no words, it has no readback in flight; finishes of everything sent and any wait arm nothing, and only a later reading with words, finished, plus the guard window arms it for one fresh 1', () => {
+    const fx = speechFixture();
+    const opened = fx.gate.begin(withholding(fx));
+    expect(opened).toMatchObject({ state: 'reading', interruptions: 0 });
+    expect(opened.utteranceId).not.toBeNull();
+    // The bill cannot be checked by the time the queue takes the reading: it has no words.
+    fx.readback = '';
+    fx.flush();
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+    for (const line of fx.sent) fx.finish(line.id);
+    for (const wait of [GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS, 20_000]) {
+      fx.scheduler.advanceBy(wait);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+    }
+    expect(fx.gate.key('1')).toBe('discarded');
+    expect(consentsIn(fx)).toEqual([]);
+
+    // The bill can be checked again: 7 has the reading read again, and now it has words.
+    fx.readback = READBACK;
+    expect(fx.gate.key('7')).toBe('repeating');
+    const reading = fx.current().utteranceId;
+    expect(reading).not.toBeNull();
+    fx.flush();
+    expect(fx.sent.at(-1)).toEqual({ id: reading, text: READBACK });
+    expect(fx.gate.key('1')).toBe('discarded');
+    finishThenConsent(fx);
+    expect(fx.errors).toEqual([]);
+  });
+
+  it('[T06] consent gate: a reading with words keeps its readback in flight, and arms the gate once it finished and the guard window passed, as before', () => {
+    const fx = speechFixture();
+    const opened = fx.gate.begin(withholding(fx));
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK]);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: opened.utteranceId,
+      interruptions: 0,
+    });
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: opened.utteranceId });
+    expect(fx.gate.key('1')).toBe('discarded');
+    finishThenConsent(fx);
+    expect(fx.texts()).toEqual([READBACK]);
+  });
+
+  it('[T06] consent gate: seeded random walks after a reading that rendered to no words: keys, speech, sends, finishes of anything sent, words that come and go and time never arm or consent but by a reading with words that finished a guard window ago', () => {
+    const signals = [undefined, 'speaking', 'utteranceEnded'] as const;
+    const waits = [
+      0,
+      1,
+      GUARD_MS - 1,
+      GUARD_MS,
+      QUIET_MS - 1,
+      QUIET_MS,
+      REPLAY_HOLD_LIMIT_MS - 1,
+      REPLAY_HOLD_LIMIT_MS,
+    ];
+    // A 2 ends the confirmation at once; it is left out so that the walks stay pending longer.
+    const keys = DTMF_KEYS.filter((key) => key !== '2');
+    let armings = 0;
+    let consented = 0;
+    let withheldSaid = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const random = seeded(seed);
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const fx = speechFixture();
+      fx.readback = '';
+      /** When the tracker was first told that each utterance finished. */
+      const finishedAt = new Map<UtteranceId, number>();
+      const seenArmed = new Set<string>();
+      fx.gate.begin(withholding(fx));
+      for (let step = 0; step < 300; step += 1) {
+        const roll = random();
+        if (roll < 0.25) {
+          const key = pick(keys);
+          const before = fx.gate.pending();
+          const count = consentsIn(fx).length;
+          const result = fx.gate.key(key);
+          if (consentsIn(fx).length > count) {
+            consented += 1;
+            expect(before?.state).toBe('armed');
+            expect(key).toBe('1');
+            expect(result).toBe('consented');
+          } else {
+            expect(result).not.toBe('consented');
+          }
+        } else if (roll < 0.37) {
+          const before = fx.current();
+          fx.gate.interrupted(pick(signals));
+          // Speech while no readback is in flight is never an interrupted readback.
+          if (before.utteranceId === null) {
+            expect(fx.current().interruptions).toBe(before.interruptions);
+          }
+        } else if (roll < 0.52) {
+          fx.scheduler.advanceBy(pick(waits));
+        } else if (roll < 0.67) {
+          sendChecked(fx);
+        } else if (roll < 0.82) {
+          // The tracker says something sent finished: the reading in flight, or anything else.
+          const inFlight = fx.gate.pending()?.utteranceId ?? null;
+          const sentIds = fx.sent.map((line) => line.id);
+          const id =
+            inFlight !== null && sentIds.includes(inFlight) && random() < 0.6
+              ? inFlight
+              : sentIds.length > 0
+                ? pick(sentIds)
+                : null;
+          if (id !== null) {
+            if (!finishedAt.has(id)) finishedAt.set(id, fx.scheduler.now());
+            fx.finish(id);
+          }
+        } else if (roll < 0.87) {
+          if (fx.sent.length > 0) fx.cutOff(pick(fx.sent).id);
+        } else if (roll < 0.95) {
+          // The bill can be checked again, or no longer: the readback's words come and go.
+          fx.readback = fx.readback === '' ? READBACK : '';
+        } else {
+          fx.gate.begin(withholding(fx));
+        }
+        // A confirmation that consented or expired is followed by a new request.
+        if (fx.gate.pending() === null) fx.gate.begin(withholding(fx));
+        const after = fx.current();
+        if (after.state === 'armed') {
+          const id = after.utteranceId;
+          expect(id).not.toBeNull();
+          const armedBy = `${after.id}:${String(id)}`;
+          if (!seenArmed.has(armedBy)) {
+            // Newly armed: by a reading that went out with words and that the tracker says
+            // finished, a guard window ago or more.
+            seenArmed.add(armedBy);
+            armings += 1;
+            expect(fx.sent.find((line) => line.id === id)?.text).toBe(READBACK);
+            expect(fx.tracker.answer(id!)).toBe('finished');
+            expect(fx.scheduler.now()).toBeGreaterThanOrEqual(finishedAt.get(id!)! + GUARD_MS);
+          }
+        }
+      }
+      withheldSaid += fx.texts().filter((text) => text === WITHHELD).length;
+      expectEachEndedOnceIn(fx);
+    }
+    // The walks armed, consented and passed through readings that rendered to no words.
+    expect(armings).toBeGreaterThan(0);
+    expect(consented).toBeGreaterThan(0);
+    expect(withheldSaid).toBeGreaterThan(0);
+  });
+
+  it('[T06] consent gate: seeded random walks under the event and fail-closed trackers after readings that render to no words never arm and never consent', () => {
+    const signals = [undefined, 'speaking', 'utteranceEnded'] as const;
+    const waits = [0, 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
+    let withheldSaid = 0;
+    for (const tracker of ['event', 'fail-closed'] as const) {
+      for (let seed = 1; seed <= 20; seed += 1) {
+        const random = seeded(seed);
+        const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+        const fx = speechFixture({ tracker });
+        fx.readback = '';
+        fx.gate.begin(withholding(fx));
+        for (let step = 0; step < 200; step += 1) {
+          const roll = random();
+          if (roll < 0.4) {
+            const before = fx.current();
+            const queued = fx.queued.length;
+            const key = pick(DTMF_KEYS);
+            const result = fx.gate.key(key);
+            expect(result).not.toBe('consented');
+            // With no readback in flight there is nothing to re-prompt for: only 7 reads.
+            if (before.utteranceId === null && key !== '7') {
+              expect(result).not.toBe('reprompted');
+              expect(fx.queued).toHaveLength(queued);
+            }
+          } else if (roll < 0.55) {
+            fx.gate.interrupted(pick(signals));
+          } else if (roll < 0.7) {
+            fx.scheduler.advanceBy(pick(waits));
+          } else if (roll < 0.88) {
+            sendChecked(fx);
+          } else if (roll < 0.95) {
+            fx.readback = fx.readback === '' ? READBACK : '';
+          } else {
+            fx.gate.begin(withholding(fx));
+          }
+          if (fx.gate.pending() === null) fx.gate.begin(withholding(fx));
+          expect(fx.current().state).not.toBe('armed');
+        }
+        expect(consentsIn(fx)).toEqual([]);
+        withheldSaid += fx.texts().filter((text) => text === WITHHELD).length;
+        expectEachEndedOnceIn(fx);
+      }
+    }
+    expect(withheldSaid).toBeGreaterThan(0);
+  });
+
+  it('[T06] consent gate: a hold works as before after a reading that rendered to no words: the first 1 ends it, a 7 that reads again ends it, and the reading tried again after speech leaves it', () => {
+    const arm = (fx: SpeechFixture): void => {
+      const reading = fx.current().utteranceId;
+      if (reading === null) throw new Error('no reading in flight');
+      fx.finish(reading);
+      fx.scheduler.advanceBy(GUARD_MS);
+      expect(fx.current().state).toBe('armed');
+    };
+
+    // The first 1 while held ends the hold, whatever the gate answers for it.
+    const pressed = withheldFixture();
+    pressed.gate.heard(freshTurn());
+    expect(pressed.gate.key('1')).toBe('discarded');
+    pressed.gate.interrupted('speaking');
+    pressed.readback = READBACK;
+    pressed.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    pressed.flush();
+    arm(pressed);
+    expect(pressed.gate.key('1')).toBe('consented');
+
+    // A 7 that has the reading read again ends the hold.
+    const repeated = withheldFixture();
+    repeated.gate.heard(freshTurn());
+    repeated.readback = READBACK;
+    expect(repeated.gate.key('7')).toBe('repeating');
+    repeated.flush();
+    arm(repeated);
+    expect(repeated.gate.key('1')).toBe('consented');
+
+    // The reading tried again after speech leaves the hold: once it armed, the first 1 is held.
+    const retried = withheldFixture();
+    retried.gate.heard(freshTurn());
+    retried.gate.interrupted('utteranceEnded');
+    retried.readback = READBACK;
+    retried.scheduler.advanceBy(QUIET_MS);
+    retried.flush();
+    arm(retried);
+    expect(retried.gate.key('1')).toBe('held');
+    expect(consentsIn(retried)).toEqual([]);
+    expect(retried.gate.key('1')).toBe('consented');
+    expect(consentsIn(retried)).toHaveLength(1);
+  });
+});
+
+describe('[T06] consent gate: keys after a reading that rendered to no words', () => {
+  it('[T06] consent gate: after a reading rendered to no words, 7 has it read again under the scripted, event and fail-closed trackers: with no words again it is still not in flight, and with words it goes out in full', () => {
+    for (const tracker of TRACKERS) {
+      const fx = withheldFixture({ tracker });
+      let mark = fx.sent.length;
+      expect(fx.gate.key('7')).toBe('repeating');
+      fx.flush();
+      expect(textsSince(fx, mark)).toEqual([WITHHELD]);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+
+      mark = fx.sent.length;
+      fx.readback = READBACK;
+      expect(fx.gate.key('7')).toBe('repeating');
+      const reading = inFlight(fx);
+      fx.flush();
+      expect(fx.sent.slice(mark)).toEqual([{ id: reading, text: READBACK }]);
+      expect(fx.current()).toMatchObject({
+        state: 'reading',
+        utteranceId: reading,
+        interruptions: 0,
+      });
+      if (tracker === 'scripted') finishThenConsent(fx);
+      expectEachEndedOnceIn(fx);
+    }
+  });
+
+  it('[T06] consent gate: after a reading rendered to no words, 1, 0, 3 to 6, 8, 9 and the hash key are discarded under every tracker: nothing is read or said, also once the words are back', () => {
+    expect(OTHER_KEYS).toEqual(['0', '1', '3', '4', '5', '6', '8', '9', '#']);
+    for (const tracker of TRACKERS) {
+      const fx = withheldFixture({ tracker });
+      const queued = fx.queued.length;
+      for (const key of OTHER_KEYS) expect(fx.gate.key(key)).toBe('discarded');
+      // Words are there again; still only a reading read again can be in flight.
+      fx.readback = READBACK;
+      for (const key of OTHER_KEYS) expect(fx.gate.key(key)).toBe('discarded');
+      fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      fx.flush();
+      expect(fx.queued).toHaveLength(queued);
+      expect(fx.texts()).toEqual([WITHHELD]);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+      expect(fx.effects).toEqual([]);
+    }
+  });
+
+  it('[T06] consent gate: after a reading rendered to no words, the star key is released and 2 cancels, under every tracker, and nothing more is said', () => {
+    for (const tracker of TRACKERS) {
+      const fx = withheldFixture({ tracker });
+      const queued = fx.queued.length;
+      expect(fx.gate.key('*')).toBe('released');
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+      expect(fx.gate.key('2')).toBe('cancelled');
+      expect(fx.gate.pending()).toBeNull();
+      expect(endingsIn(fx)).toEqual(['cancelled']);
+      fx.scheduler.advanceBy(DRAFT_LIFE_MS);
+      fx.flush();
+      expect(fx.queued).toHaveLength(queued);
+      expect(fx.scheduler.pendingCount()).toBe(0);
+    }
+  });
+
+  it('[T06] consent gate: when the replays had stopped and the reading after a 7 rendered to no words, the hash key is released, 1 and the other digits are discarded, 7 reads it again and 2 cancels', () => {
+    const fx = stoppedThenWithheld();
+    const queued = fx.queued.length;
+    expect(fx.gate.key('1')).toBe('discarded');
+    for (const key of OTHER_KEYS.filter((other) => other !== '#')) {
+      expect(fx.gate.key(key)).toBe('discarded');
+    }
+    expect(fx.gate.key('#')).toBe('released');
+    expect(fx.gate.key('*')).toBe('released');
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: null,
+      interruptions: MAX_INTERRUPTED_READBACKS,
+    });
+
+    const mark = fx.sent.length;
+    fx.readback = READBACK;
+    expect(fx.gate.key('7')).toBe('repeating');
+    const reading = inFlight(fx);
+    fx.flush();
+    expect(fx.sent.slice(mark)).toEqual([{ id: reading, text: READBACK }]);
+    expect(consentsIn(fx)).toEqual([]);
+    finishThenConsent(fx);
+
+    const cancelled = stoppedThenWithheld();
+    expect(cancelled.gate.key('2')).toBe('cancelled');
+    expect(endingsIn(cancelled)).toEqual(['cancelled']);
+  });
+});
+
+describe('[T06] consent gate: caller speech after a reading that rendered to no words', () => {
+  it('[T06] consent gate: after a reading rendered to no words, caller speech with any signal never raises the count of interrupted readbacks, also after three utterances, and the stopped line is never said', () => {
+    for (const signal of SIGNALS) {
+      // Three utterances in a row, before any wait ends: one try of the reading after them.
+      const quick = withheldFixture();
+      for (let count = 0; count < MAX_INTERRUPTED_READBACKS; count += 1) {
+        quick.gate.interrupted(signal);
+        expect(quick.current()).toMatchObject({
+          state: 'reading',
+          utteranceId: null,
+          interruptions: 0,
+        });
+      }
+      quick.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      quick.flush();
+      expect(quick.texts()).toEqual([WITHHELD, WITHHELD]);
+      expect(quick.current()).toMatchObject({ utteranceId: null, interruptions: 0 });
+
+      // Four utterances with the wait run out after each: each try again has no words.
+      const slow = withheldFixture();
+      for (let count = 0; count <= MAX_INTERRUPTED_READBACKS; count += 1) {
+        slow.gate.interrupted(signal);
+        expect(slow.current()).toMatchObject({ utteranceId: null, interruptions: 0 });
+        slow.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+        slow.flush();
+        expect(slow.current()).toMatchObject({
+          state: 'reading',
+          utteranceId: null,
+          interruptions: 0,
+        });
+      }
+      // Once for the first reading and once for each try after it; never the stopped line.
+      expect(slow.texts()).toEqual(
+        Array.from({ length: MAX_INTERRUPTED_READBACKS + 2 }, () => WITHHELD),
+      );
+    }
+  });
+
+  it('[T06] consent gate: after a reading rendered to no words, the reading is tried again when the wait ends: the hold limit after speaking or no signal, the quiet window after the utterance ended, the quiet window after speaking too when it is longer; each signal starts the wait again', () => {
+    const LONG_QUIET_MS = REPLAY_HOLD_LIMIT_MS + 1_000;
+    const cases = [
+      { signal: undefined, quietMs: QUIET_MS, waitMs: REPLAY_HOLD_LIMIT_MS },
+      { signal: 'speaking', quietMs: QUIET_MS, waitMs: REPLAY_HOLD_LIMIT_MS },
+      { signal: 'utteranceEnded', quietMs: QUIET_MS, waitMs: QUIET_MS },
+      { signal: undefined, quietMs: LONG_QUIET_MS, waitMs: LONG_QUIET_MS },
+      { signal: 'speaking', quietMs: LONG_QUIET_MS, waitMs: LONG_QUIET_MS },
+      { signal: 'utteranceEnded', quietMs: LONG_QUIET_MS, waitMs: LONG_QUIET_MS },
+    ] as const;
+    for (const { signal, quietMs, waitMs } of cases) {
+      const fx = withheldFixture({ quietMs });
+      fx.readback = READBACK;
+      const queued = fx.queued.length;
+      fx.gate.interrupted(signal);
+      fx.scheduler.advanceBy(waitMs - 1);
+      expect(fx.queued).toHaveLength(queued);
+      expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: 0 });
+      fx.scheduler.advanceBy(1);
+      const reading = inFlight(fx);
+      const mark = fx.sent.length;
+      fx.flush();
+      expect(fx.sent.slice(mark)).toEqual([{ id: reading, text: READBACK }]);
+      expect(fx.current()).toMatchObject({
+        state: 'reading',
+        utteranceId: reading,
+        interruptions: 0,
+      });
+      finishThenConsent(fx);
+    }
+
+    const fx = withheldFixture();
+    fx.readback = READBACK;
+    const queued = fx.queued.length;
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS - 1);
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceBy(QUIET_MS - 1);
+    expect(fx.queued).toHaveLength(queued);
+    fx.scheduler.advanceBy(1);
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, READBACK]);
+    finishThenConsent(fx);
+  });
+
+  it('[T06] consent gate: when the reading tried again after speech still renders to no words, the words for that case are said again and nothing arms; a later try with words is read in full and arms', () => {
+    const fx = withheldFixture();
+    expect(fx.texts()).toEqual([WITHHELD]);
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceBy(QUIET_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, WITHHELD]);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+    for (const line of fx.sent) fx.finish(line.id);
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+    expect(fx.gate.key('1')).toBe('discarded');
+
+    fx.readback = READBACK;
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, WITHHELD, READBACK]);
+    finishThenConsent(fx);
+  });
+
+  it('[T06] consent gate: when the replays had stopped and the reading after a 7 rendered to no words, speech has the reading tried again after the wait: the stopped line is not said again and the count stays', () => {
+    for (const signal of SIGNALS) {
+      const fx = stoppedThenWithheld();
+      let mark = fx.sent.length;
+      fx.gate.interrupted(signal);
+      expect(fx.current()).toMatchObject({
+        utteranceId: null,
+        interruptions: MAX_INTERRUPTED_READBACKS,
+      });
+      fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      fx.flush();
+      expect(textsSince(fx, mark)).toEqual([WITHHELD]);
+      expect(fx.current()).toMatchObject({
+        state: 'reading',
+        utteranceId: null,
+        interruptions: MAX_INTERRUPTED_READBACKS,
+      });
+
+      mark = fx.sent.length;
+      fx.readback = READBACK;
+      fx.gate.interrupted(signal);
+      fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      const reading = inFlight(fx);
+      fx.flush();
+      expect(fx.sent.slice(mark)).toEqual([{ id: reading, text: READBACK }]);
+      expect(fx.current()).toMatchObject({ interruptions: MAX_INTERRUPTED_READBACKS });
+      finishThenConsent(fx);
+      expect(fx.texts().filter((text) => text === STOPPED)).toHaveLength(1);
+    }
+  });
+});
+
+describe('[T06] consent gate: the words said in place of a reading that rendered to no words', () => {
+  it('[T06] consent gate: the words for a reading with no words are said once for each reading that renders to no words, in the words the request gives, and never for keys, waits or finishes', () => {
+    const fx = speechFixture();
+    fx.readback = '';
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD]);
+    for (const key of OTHER_KEYS) fx.gate.key(key);
+    for (const line of fx.sent) fx.finish(line.id);
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD]);
+
+    // A 7 whose reading renders to no words: said once more.
+    expect(fx.gate.key('7')).toBe('repeating');
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, WITHHELD]);
+
+    // The reading tried again after speech, with no words: once more, as the request words it now.
+    const reworded = 'Your request cannot be read back yet. Nothing was sent.';
+    fx.withheld = reworded;
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceBy(QUIET_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, WITHHELD, reworded]);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+  });
+
+  it('[T06] consent gate: the words for a reading with no words never arm the confirmation, even once the tracker says they finished and the guard window passed', () => {
+    const fx = withheldFixture();
+    const line = fx.sent.find((sent) => sent.text === WITHHELD);
+    if (line === undefined) throw new Error('the words were not said');
+    fx.finish(line.id);
+    expect(fx.tracker.answer(line.id)).toBe('finished');
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+    expect(fx.gate.key('1')).toBe('discarded');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+    expect(fx.gate.key('1')).toBe('discarded');
+    expect(fx.effects).toEqual([]);
+  });
+
+  it('[T06] consent gate: the words for a reading with no words that are still waiting when a later reading starts are dropped and never said: after a 7 and after the wait for speech', () => {
+    const starts: readonly ((fx: SpeechFixture) => void)[] = [
+      (fx) => {
+        expect(fx.gate.key('7')).toBe('repeating');
+      },
+      (fx) => {
+        fx.gate.interrupted('utteranceEnded');
+        fx.scheduler.advanceBy(QUIET_MS);
+      },
+      (fx) => {
+        fx.gate.interrupted('speaking');
+        fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      },
+    ];
+    for (const start of starts) {
+      // The later reading has words: it alone is said.
+      const fx = speechFixture();
+      fx.readback = '';
+      fx.gate.begin(withholding(fx));
+      fx.sendNext();
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+      const mark = fx.sent.length;
+      fx.readback = READBACK;
+      start(fx);
+      const reading = inFlight(fx);
+      fx.flush();
+      expect(fx.sent.slice(mark)).toEqual([{ id: reading, text: READBACK }]);
+      finishThenConsent(fx);
+
+      // The later reading has no words either: only its own words for that case are said.
+      const again = speechFixture();
+      again.readback = '';
+      again.gate.begin(withholding(again));
+      again.sendNext();
+      expect(again.current()).toMatchObject({ state: 'reading', utteranceId: null });
+      const from = again.sent.length;
+      start(again);
+      again.flush();
+      expect(textsSince(again, from)).toEqual([WITHHELD]);
+      expect(again.current()).toMatchObject({
+        state: 'reading',
+        utteranceId: null,
+        interruptions: 0,
+      });
+    }
+  });
+
+  it('[T06] consent gate: the words for a reading with no words that are still waiting when the confirmation ends are dropped and never said: on 2, an end from outside, expiry, the call stopping and a new confirmation', () => {
+    const ends: readonly {
+      readonly reason: ConfirmationEndReason;
+      readonly end: (fx: SpeechFixture) => void;
+      readonly after: readonly string[];
+    }[] = [
+      {
+        reason: 'cancelled',
+        end: (fx) => {
+          expect(fx.gate.key('2')).toBe('cancelled');
+        },
+        after: [],
+      },
+      { reason: 'paused', end: (fx) => fx.gate.end('paused'), after: [] },
+      { reason: 'callEnded', end: (fx) => fx.gate.end('callEnded'), after: [] },
+      { reason: 'expired', end: (fx) => fx.scheduler.advanceBy(DRAFT_LIFE_MS), after: [] },
+      { reason: 'callEnded', end: (fx) => fx.gate.stop('ending'), after: [] },
+      { reason: 'callEnded', end: (fx) => fx.gate.stop('over'), after: [] },
+      {
+        reason: 'replaced',
+        end: (fx) => {
+          fx.gate.begin(fx.request());
+        },
+        after: [READBACK],
+      },
+    ];
+    for (const { reason, end, after } of ends) {
+      const fx = speechFixture();
+      fx.readback = '';
+      fx.gate.begin(withholding(fx));
+      fx.sendNext();
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null });
+      const mark = fx.sent.length;
+      fx.readback = READBACK;
+      end(fx);
+      fx.flush();
+      expect(endingsIn(fx)).toEqual([reason]);
+      expect(textsSince(fx, mark)).toEqual(after);
+    }
+  });
+
+  it('[T06] consent gate: without words for that case, or when they render to no words, nothing is said in place of a reading with no words; still no readback is in flight, speech does not count, and 7 reads it again', () => {
+    const opens: readonly ((fx: SpeechFixture) => void)[] = [
+      (fx) => {
+        fx.gate.begin(fx.request());
+      },
+      (fx) => {
+        fx.withheld = '';
+        fx.gate.begin(withholding(fx));
+      },
+    ];
+    for (const open of opens) {
+      const fx = speechFixture();
+      fx.readback = '';
+      open(fx);
+      fx.flush();
+      expect(fx.sent).toEqual([]);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+      for (const key of OTHER_KEYS) expect(fx.gate.key(key)).toBe('discarded');
+      for (let count = 0; count <= MAX_INTERRUPTED_READBACKS; count += 1) {
+        fx.gate.interrupted('speaking');
+        fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+        fx.flush();
+        expect(fx.current()).toMatchObject({
+          state: 'reading',
+          utteranceId: null,
+          interruptions: 0,
+        });
+      }
+      expect(fx.sent).toEqual([]);
+
+      fx.readback = READBACK;
+      expect(fx.gate.key('7')).toBe('repeating');
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK]);
+      finishThenConsent(fx);
+    }
+  });
+});
+
+describe('[T06] consent gate: only a rendering of the reading it waits on counts', () => {
+  it('[T06] consent gate: a rendering of an older reading that was taken back when the caller spoke changes nothing, with or without words: the reading it waits on stays in flight and arms the confirmation', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    const older = inFlight(fx);
+    fx.gate.interrupted('utteranceEnded');
+    fx.scheduler.advanceBy(QUIET_MS);
+    const reading = inFlight(fx);
+    expect(reading).not.toBe(older);
+    const queued = fx.queued.length;
+    const unchanged = { state: 'reading', utteranceId: reading, interruptions: 1 };
+
+    renderAgain(fx, older);
+    fx.readback = '';
+    renderAgain(fx, older);
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject(unchanged);
+
+    fx.readback = READBACK;
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK]);
+    fx.readback = '';
+    renderAgain(fx, older);
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject(unchanged);
+    finishThenConsent(fx);
+  });
+
+  it('[T06] consent gate: a rendering of the reading that armed the confirmation, after 7 had it read again, changes nothing, with or without words', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    const older = inFlight(fx);
+    fx.finish(older);
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('7')).toBe('repeating');
+    const reading = inFlight(fx);
+    const queued = fx.queued.length;
+    const unchanged = { state: 'reading', utteranceId: reading, interruptions: 0 };
+
+    fx.readback = '';
+    renderAgain(fx, older);
+    fx.readback = READBACK;
+    renderAgain(fx, older);
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject(unchanged);
+
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK, READBACK]);
+    fx.readback = '';
+    renderAgain(fx, older);
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject(unchanged);
+    finishThenConsent(fx);
+  });
+
+  it('[T06] consent gate: a rendering of the reading before a re-prompt changes nothing, with or without words: a key still re-prompts for the reading in flight', () => {
+    for (const tracker of ['event', 'fail-closed'] as const) {
+      const fx = speechFixture({ tracker });
+      fx.gate.begin(withholding(fx));
+      fx.flush();
+      const older = inFlight(fx);
+      expect(fx.gate.key('5')).toBe('reprompted');
+      const reading = inFlight(fx);
+      const unchanged = { state: 'reading', utteranceId: reading, interruptions: 0 };
+
+      fx.readback = '';
+      renderAgain(fx, older);
+      expect(fx.current()).toMatchObject(unchanged);
+      fx.readback = READBACK;
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK, UNCERTAIN, READBACK]);
+      fx.readback = '';
+      renderAgain(fx, older);
+      expect(fx.current()).toMatchObject(unchanged);
+      expect(fx.gate.key('5')).toBe('reprompted');
+    }
+  });
+
+  it('[T06] consent gate: a rendering of an older reading while a later one rendered to no words changes nothing: nothing more is said, no readback is in flight, and the older one finishing arms nothing', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    const older = inFlight(fx);
+    fx.gate.interrupted('utteranceEnded');
+    fx.readback = '';
+    fx.scheduler.advanceBy(QUIET_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK, WITHHELD]);
+    const unchanged = { state: 'reading', utteranceId: null, interruptions: 1 };
+    expect(fx.current()).toMatchObject(unchanged);
+
+    const queued = fx.queued.length;
+    renderAgain(fx, older);
+    fx.readback = READBACK;
+    renderAgain(fx, older);
+    fx.flush();
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.texts()).toEqual([READBACK, WITHHELD]);
+    expect(fx.current()).toMatchObject(unchanged);
+
+    fx.finish(older);
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current()).toMatchObject(unchanged);
+    expect(fx.gate.key('1')).toBe('discarded');
+    expect(fx.effects).toEqual([]);
+  });
+
+  it('[T06] consent gate: a second rendering of the reading in flight, after it went out with words, changes nothing, even with no words: it stays in flight and arms the confirmation once it finished', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    const reading = inFlight(fx);
+    const queued = fx.queued.length;
+    fx.readback = '';
+    renderAgain(fx, reading);
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: reading,
+      interruptions: 0,
+    });
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK]);
+    finishThenConsent(fx);
+  });
+
+  it('[T06] consent gate: a second rendering of a reading that rendered to no words says nothing more and changes nothing, even with words; 7 still reads it again', () => {
+    const fx = withheldFixture();
+    const reading = fx.opened[0]?.utteranceId ?? null;
+    if (reading === null) throw new Error('no reading was queued');
+    const queued = fx.queued.length;
+    const unchanged = { state: 'reading', utteranceId: null, interruptions: 0 };
+
+    renderAgain(fx, reading);
+    fx.flush();
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.texts()).toEqual([WITHHELD]);
+    expect(fx.current()).toMatchObject(unchanged);
+
+    fx.readback = READBACK;
+    renderAgain(fx, reading);
+    fx.flush();
+    expect(fx.queued).toHaveLength(queued);
+    expect(fx.texts()).toEqual([WITHHELD]);
+    expect(fx.current()).toMatchObject(unchanged);
+
+    expect(fx.gate.key('7')).toBe('repeating');
+    fx.flush();
+    expect(fx.texts()).toEqual([WITHHELD, READBACK]);
+    finishThenConsent(fx);
+  });
+});
+
+describe('[T06] consent gate: the re-prompt when its reading renders to no words', () => {
+  it('[T06] consent gate: when it cannot be told whether the reading finished, a key re-prompts as before; when the new reading renders to no words, keys get no further re-prompt, speech does not count, the reading is tried again after the wait, and 7 reads it again', () => {
+    for (const tracker of ['event', 'fail-closed'] as const) {
+      const fx = speechFixture({ tracker });
+      fx.gate.begin(withholding(fx));
+      fx.flush();
+      expect(fx.gate.key('5')).toBe('reprompted');
+      fx.readback = '';
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK, UNCERTAIN, WITHHELD]);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+
+      const queued = fx.queued.length;
+      for (const key of OTHER_KEYS) expect(fx.gate.key(key)).toBe('discarded');
+      fx.flush();
+      expect(fx.queued).toHaveLength(queued);
+
+      fx.gate.interrupted('utteranceEnded');
+      expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: 0 });
+      fx.scheduler.advanceBy(QUIET_MS);
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK, UNCERTAIN, WITHHELD, WITHHELD]);
+      expect(fx.current()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
+
+      fx.readback = READBACK;
+      expect(fx.gate.key('7')).toBe('repeating');
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK, UNCERTAIN, WITHHELD, WITHHELD, READBACK]);
+      // With a reading with words in flight again, a key re-prompts as before.
+      const mark = fx.sent.length;
+      expect(fx.gate.key('1')).toBe('reprompted');
+      fx.flush();
+      expect(textsSince(fx, mark)).toEqual([UNCERTAIN, READBACK]);
+      expect(consentsIn(fx)).toEqual([]);
+    }
+  });
+});
+
+describe('[T06] consent gate: a reading with words behaves as before', () => {
+  it('[T06] consent gate: with a reading with words in flight, keys behave as before: discarded under the scripted tracker, a re-prompt under the event and fail-closed trackers, and the hash key discarded after the replays stopped and a 7', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    const reading = inFlight(fx);
+    for (const key of ['7', ...OTHER_KEYS] as const) expect(fx.gate.key(key)).toBe('discarded');
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK]);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: reading,
+      interruptions: 0,
+    });
+
+    for (const tracker of ['event', 'fail-closed'] as const) {
+      const live = speechFixture({ tracker });
+      live.gate.begin(withholding(live));
+      live.flush();
+      expect(live.gate.key('7')).toBe('reprompted');
+      live.flush();
+      expect(live.gate.key('#')).toBe('reprompted');
+      live.flush();
+      expect(live.texts()).toEqual([READBACK, UNCERTAIN, READBACK, UNCERTAIN, READBACK]);
+    }
+
+    const stopped = speechFixture();
+    stopped.gate.begin(withholding(stopped));
+    stopReplays(stopped);
+    expect(stopped.gate.key('7')).toBe('repeating');
+    stopped.flush();
+    expect(stopped.texts()).toEqual([STOPPED, READBACK]);
+    expect(stopped.gate.key('#')).toBe('discarded');
+    expect(stopped.gate.key('7')).toBe('discarded');
+    expect(stopped.current()).toMatchObject({
+      state: 'reading',
+      interruptions: MAX_INTERRUPTED_READBACKS,
+    });
+    finishThenConsent(stopped);
+  });
+
+  it('[T06] consent gate: speech over a reading with words in flight counts as before: three interrupted readbacks, then the stopped line once, and no more', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    for (let count = 1; count <= MAX_INTERRUPTED_READBACKS; count += 1) {
+      fx.flush();
+      fx.gate.interrupted('utteranceEnded');
+      expect(fx.current()).toMatchObject({ utteranceId: null, interruptions: count });
+      fx.scheduler.advanceBy(QUIET_MS);
+    }
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    fx.flush();
+    expect(fx.texts()).toEqual([READBACK, READBACK, READBACK, STOPPED]);
+    expect(fx.current()).toMatchObject({
+      state: 'reading',
+      utteranceId: null,
+      interruptions: MAX_INTERRUPTED_READBACKS,
+    });
+  });
+
+  it('[T06] consent gate: a reading with words is said in full each time, and the words for a reading with no words are never said', () => {
+    const fx = speechFixture();
+    fx.gate.begin(withholding(fx));
+    fx.flush();
+    fx.gate.interrupted('speaking');
+    fx.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    fx.flush();
+    fx.finish(inFlight(fx));
+    fx.scheduler.advanceBy(GUARD_MS);
+    expect(fx.current().state).toBe('armed');
+    expect(fx.gate.key('7')).toBe('repeating');
+    fx.flush();
+    finishThenConsent(fx);
+    expect(fx.texts()).toEqual([READBACK, READBACK, READBACK]);
+  });
+
+  it('[T06] consent gate: when it cannot be told whether a reading with words finished, a key re-prompts as before: the uncertain line, then the reading again, each time', () => {
+    for (const tracker of ['event', 'fail-closed'] as const) {
+      const fx = speechFixture({ tracker });
+      fx.gate.begin(withholding(fx));
+      fx.flush();
+      expect(fx.gate.key('1')).toBe('reprompted');
+      fx.flush();
+      expect(fx.gate.key('9')).toBe('reprompted');
+      fx.flush();
+      expect(fx.texts()).toEqual([READBACK, UNCERTAIN, READBACK, UNCERTAIN, READBACK]);
+      expect(fx.current()).toMatchObject({
+        state: 'reading',
+        utteranceId: fx.sent.at(-1)?.id,
+        interruptions: 0,
+      });
+    }
   });
 });

@@ -43,12 +43,25 @@ import {
  * reported first as an `interrupt` and then as a final prompt counts once when the final prompt
  * arrives within the wait that follows `speaking` and nothing was read in between. Until that
  * wait ends the gate reads nothing of its own accord; only a 7 pressed after the readbacks have
- * stopped, or a new confirmation, reads sooner. The wait ends even if the utterance has not
- * ended. When it has then read the readback again, the next signal the gate is given for that
- * utterance cuts into that reading and counts as another interrupted readback, unless that
- * reading has armed the confirmation by then, and the wait that follows is the one that signal
- * sets. The wait only ever reads the readback again or says the stopped line; it never arms
- * anything. An armed confirmation ignores every signal.
+ * stopped or after a reading that rendered to no words, or a new confirmation, reads sooner. The
+ * wait ends even if the utterance has not ended. When it has then read the readback again, the
+ * next signal the gate is given for that utterance cuts into that reading and counts as another
+ * interrupted readback, unless that reading has armed the confirmation by then, and the wait that
+ * follows is the one that signal sets. The wait only ever reads the readback again or says the
+ * stopped line; it never arms anything. An armed confirmation ignores every signal.
+ *
+ * A reading that renders to no words is no reading: the speech queue never sends such a render.
+ * When the reading the pending confirmation waits on renders to no words, the first time the queue
+ * renders it, the confirmation has no readback in flight from then on: it stays `reading`, its
+ * guard window stops, its count of interrupted readbacks stays and no wait starts. The words the
+ * request gives for this case are rendered in that reading's place, so they go out as the same
+ * utterance: once for each such reading, never armed on, since no readback is in flight, and never
+ * left waiting once a later reading starts or the confirmation ends. Until the next reading, 7
+ * reads it again, as once the replays have stopped, and every other key is answered as while no
+ * readback is in flight. Caller speech is then not an interrupted readback, and when the wait
+ * after it ends the reading is tried again, also once the replays have stopped. Only the first
+ * rendering of the reading the confirmation waits on at that moment has this effect; any other
+ * rendering of a reading gives its words as they are and changes nothing.
  *
  * A key 2 cancels the pending confirmation in every state, before it armed too: nothing is sent,
  * nothing is said and nothing is read again.
@@ -110,6 +123,11 @@ interface Pending {
   /** The readback in flight, or that armed the confirmation; null between replays. */
   utteranceId: UtteranceId | null;
   interruptions: number;
+  /**
+   * True from the moment the reading this confirmation waited on rendered to no words until the
+   * next reading starts. No readback is in flight meanwhile.
+   */
+  withheld: boolean;
   /** When the guard window after the readback's reported finish ends; null until then. */
   armAt: number | null;
   guardTimer: TimerHandle | null;
@@ -126,12 +144,25 @@ interface Pending {
   hold: { readonly turn: unknown } | null;
 }
 
+/** One reading of the readback, as the gate queued it. */
+interface Reading {
+  /** The utterance it was queued as; null until `say` has returned. */
+  id: UtteranceId | null;
+  /** Whether it has been rendered since its utterance was known. */
+  rendered: boolean;
+}
+
 type Ending =
   | { readonly kind: 'consented' }
   | { readonly kind: 'ended'; readonly reason: ConfirmationEndReason };
 
 function isWholeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether a rendering has words the speech queue sends: a string that is not empty. */
+function hasWords(text: unknown): text is string {
+  return typeof text === 'string' && text.length > 0;
 }
 
 /**
@@ -284,15 +315,59 @@ export function createGate(
   };
 
   /**
+   * The words the request gives to say in place of a reading with no words, or none when it gives
+   * none, or when they throw or are no words: then nothing is said.
+   */
+  const withheldWords = (p: Pending): string => {
+    try {
+      const words: unknown = p.request.readbackWithheld?.();
+      return hasWords(words) ? words : '';
+    } catch {
+      return '';
+    }
+  };
+
+  /**
+   * Renders a reading as the speech queue takes it. The request's readback is asked every time; if
+   * it throws, so does this, and the gate goes on waiting for the reading, as for any render that
+   * fails. Words are given as they are. The first rendering of the reading the confirmation waits
+   * on now, if it has no words, is no reading: no readback is in flight from then on, the count of
+   * interrupted readbacks stays, no wait starts, and the words for that case are given in its
+   * place. Any other rendering, of a reading the confirmation no longer waits on, a second one, or
+   * one inside `say`, gives the readback's words as they are and changes nothing.
+   */
+  const renderReading = (p: Pending, reading: Reading): string => {
+    const first = reading.id !== null && !reading.rendered;
+    if (reading.id !== null) reading.rendered = true;
+    const words = p.request.readback();
+    if (hasWords(words) || !first) return words;
+    // Rendering may have called back into the gate: only the reading it still waits on counts.
+    if (pending !== p || p.state !== 'reading' || p.utteranceId !== reading.id) return words;
+    stopGuard(p);
+    p.utteranceId = null;
+    p.withheld = true;
+    return withheldWords(p);
+  };
+
+  /** Queues one reading of the readback; its words are decided when the queue renders it. */
+  const sayReading = (p: Pending): UtteranceId => {
+    const reading: Reading = { id: null, rendered: false };
+    const id = say(p, () => renderReading(p, reading));
+    reading.id = id;
+    return id;
+  };
+
+  /**
    * Reads the readback (again) at once; the confirmation arms only after this one finishes. Lines
    * of this confirmation still waiting to be sent are dropped first, so they never pile up.
    */
   const sayReadback = (p: Pending): void => {
     stopGuard(p);
     p.utteranceId = null;
+    p.withheld = false;
     dropAllUnsent(p);
     p.stoppedLineSaid = false;
-    p.utteranceId = say(p, () => p.request.readback());
+    p.utteranceId = sayReading(p);
   };
 
   /**
@@ -349,7 +424,8 @@ export function createGate(
    * Starts, or starts again, the wait for the replay after an interruption. The signal given now
    * alone sets how long it is: the caller may still be speaking, or has just finished. When it
    * ends, the readback is read again, or, at the limit of interrupted readbacks, the stopped line
-   * is said once. It never arms anything.
+   * is said once; after a reading that rendered to no words it is read again at that limit too,
+   * since speech over it interrupted no readback. It never arms anything.
    */
   const restartWait = (p: Pending, signal: InterruptionSignal): void => {
     stopWait(p);
@@ -358,7 +434,7 @@ export function createGate(
       guarded(() => {
         p.waitTimer = null;
         if (pending !== p || p.state !== 'reading' || p.utteranceId !== null) return;
-        if (p.interruptions < MAX_INTERRUPTED_READBACKS) {
+        if (p.withheld || p.interruptions < MAX_INTERRUPTED_READBACKS) {
           sayReadback(p);
         } else if (!p.stoppedLineSaid) {
           p.stoppedLineSaid = true;
@@ -404,9 +480,10 @@ export function createGate(
     p.hold = null;
     stopGuard(p);
     p.utteranceId = null;
+    p.withheld = false;
     dropAllUnsent(p);
     say(p, () => deps.prompts.consentUncertain());
-    p.utteranceId = say(p, () => p.request.readback());
+    p.utteranceId = sayReading(p);
     p.stoppedLineSaid = false;
   };
 
@@ -485,6 +562,7 @@ export function createGate(
         state: 'reading',
         utteranceId: null,
         interruptions: 0,
+        withheld: false,
         armAt: null,
         guardTimer: null,
         waitTimer: null,
@@ -563,14 +641,15 @@ export function createGate(
         return 'discarded';
       }
 
-      if (!replaysStopped(p)) return 'discarded';
-      // The replays have stopped: 7 reads it again, `#` opens the keypad menu, every other digit
-      // (1 included) does nothing.
-      if (key === '7') {
+      // No readback is in flight. Once the replays have stopped, and while the last reading
+      // rendered to no words, 7 reads it again. Once the replays have stopped, `#` opens the
+      // keypad menu. Every other digit (1 included) does nothing.
+      const stopped = replaysStopped(p);
+      if (key === '7' && (stopped || p.withheld)) {
         repeatReadback(p);
         return 'repeating';
       }
-      return key === '#' ? 'released' : 'discarded';
+      return key === '#' && stopped ? 'released' : 'discarded';
     },
 
     heard(turn: Turn): void {

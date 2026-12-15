@@ -1346,7 +1346,7 @@ describe('[T06] withdrawal goes through the same gate', () => {
     expect(r.calls('request.withdraw')).toEqual([]);
   });
 
-  it('[T06] a 1 and a 7 while the gate waits on an offer read again with no words end it once, with no line about the keys', async () => {
+  it('[T06] a 1 and a 7 after the replay of an offer rendered to no words end it once, with no line about the keys', async () => {
     const { r, approve } = approvalRig();
     await r.settle();
     const delivered = await deliveredCoffee(r);
@@ -1355,7 +1355,8 @@ describe('[T06] withdrawal goes through the same gate', () => {
     approve(delivered);
     r.speak('sorry, what');
     await r.settle(REPLAY_HOLD_LIMIT_MS);
-    // The offer was read again with no words: the gate waits on a reading that never plays.
+    // The replay of the offer rendered to no words, and an offer gives no words to say in its
+    // place: nothing was said, and the gate stays reading with no reading in flight.
     expect(r.count(COFFEE_OFFER)).toBe(1);
     expect(r.pending()?.state).toBe('reading');
 
