@@ -366,7 +366,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 - The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with the instruction to press 1 after the prompt.
 - The consent keypress is a fresh press of 1 after the readback has finished playing plus a guard window (default 300 ms). Rules are in [section 6.5](#65-confirmation-discipline).
-- After a finished readback: 1 sends, 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
+- After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
 - A consent is single-use and bound to this call, this draft and the target version.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
@@ -383,7 +383,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 3. A press of 1 inside the guard window after the readback finishes sends nothing.
 4. Digits pressed during the readback and delivered after it ends send nothing.
 5. Interrupting the readback cancels it; a later 1 sends nothing until the readback has been replayed in full.
-6. A fresh 1 after a finished readback creates exactly one card.
+6. A fresh 1 after a finished readback creates exactly one card, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends.
 7. A second 1 after a valid consent creates no second card.
 8. Pressing 2 after the readback cancels the draft and a later 1 sends nothing.
 9. Pressing 7 after the readback replays it, and consent is accepted only after the replay finishes.
@@ -412,7 +412,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - DELIVERED requires the register to acknowledge that it rendered that specific card on the active lane. A receipt proves rendering, never human attention.
 - If no receipt arrives within 5 seconds, the caller is told the screen acknowledgement is outstanding. On register reconnect the same card ID is sent again.
 - Check with shopper keeps the request open.
-- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it.
+- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it. The fresh 1 withdraws unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws.
 - Approval sends one conditional register command. VERIFIED needs a committed, fresh snapshot that meets the request.
 - A review closed with no change is reported as reviewed, and the statement is checked against the bill.
 - Declined, withdrawn, reviewed and verified outcomes are spoken differently.
@@ -440,7 +440,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 3. After the register reconnects, the card is shown once with the same ID, and a second render acknowledgement produces no second announcement.
 4. Check with shopper produces “The cashier would like to check the item with you.” and the request stays open.
 5. Decline produces a message that says the cashier declined, with a quantity only if the data are fresh.
-6. Pressing 6 on an unapproved request gives its status and an offer to withdraw; a fresh 1 after the offer withdraws it; 2 keeps it.
+6. Pressing 6 on an unapproved request gives its status and an offer to withdraw; a fresh 1 after the offer withdraws it, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws; 2 keeps it.
 7. Once a request is approved, no withdraw offer is made.
 8. With the register commit delayed beyond 2 seconds after approval, the caller hears “Approved. I’m waiting for the register.”
 9. “Your bill now shows one packet.” is spoken only after a fresh committed snapshot shows one packet, and the total spoken with it comes from that snapshot.
@@ -631,12 +631,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Guided request: action | 3 | Price review |
 | Guided request: action | 4 | Discount review |
 | Guided request: quantity | digits then `#` | New quantity |
-| Readback complete | 1 | Send |
+| Readback complete | 1 | Send, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends |
 | Readback complete | 2 | Cancel |
 | Readback complete | 7 | Repeat the readback |
 | Confirmation pending | any other digit | Does nothing; not treated as a hotkey |
 | Open request | 6 | Status, then an explicit offer to withdraw while still unapproved |
-| Withdraw offer complete | 1 (fresh) | Withdraw |
+| Withdraw offer complete | 1 (fresh) | Withdraw, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws |
 | Withdraw offer complete | 2 | Keep the request |
 | Solo only | 9 | Advance the simulated cashier if it is waiting; otherwise say that nothing is waiting for it |
 | Solo only | 8 | Request the review total when no request is open |
@@ -671,9 +671,11 @@ Quantity entry rules:
 ### 6.5 Confirmation discipline
 
 - The readback states the exact item and variant, the current quantity and proposed absolute quantity, or the exact review type. It ends with the instruction to press 1 after the prompt.
+- While factual replies are withheld, because the source is stale or after a gap in register events, a request is not read back: the caller is told so and that nothing was sent, the request stays, and 7 reads it back once a fresh snapshot has arrived.
 - The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
 - A consent is single-use and bound to this call, this draft and the target version.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or pre-entered keys are never consent.
+- A fresh 1 after a finished readback sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
 - If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.

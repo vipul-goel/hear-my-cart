@@ -54,6 +54,7 @@ Each call starts a fresh basket at ₹1,140. Calls do not affect each other.
 - After a readback, press 1 only when the readback has finished. Only that fresh press sends a request.
 - Speaking "yes" never sends a request.
 - Speaking during a readback cancels the pending confirmation. The readback plays again and nothing is sent.
+- If you say something after a readback has finished, a 1 pressed straight after it may not count. The call then says that nothing was sent. Press 1 again to send.
 - If you lose your place, press 0 for help or 7 to hear the last message again.
 - A readback that is not confirmed within 45 seconds expires. Ask again.
 

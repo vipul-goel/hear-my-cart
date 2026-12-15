@@ -168,7 +168,7 @@ Conventions:
 | EC-CONS-09 | During the readback the caller asks "What's the total?" | The speech is not a new request. The pending confirmation is cancelled and the readback is replayed. The draft stays. Only a fresh 1 after the replay sends. | T06 | There is no spoken cancel. See EC-CONS-23 for repeated interruptions. |
 | EC-CONS-10 | The caller presses 2 after the readback. | The draft is cancelled. No card. | T06 | |
 | EC-CONS-11 | The caller presses 7 after the readback, then presses 1 while the repeat is playing. | The readback repeats. The 1 during the repeat is discarded. A fresh 1 after the repeat sends. | T06 | |
-| EC-CONS-12 | The caller presses 5 after the readback. | Nothing is sent. The 5 does nothing and is not treated as a hotkey. The draft still awaits 1, 2 or 7. | T06 | While a confirmation is pending, only 1, 2 and 7 act. |
+| EC-CONS-12 | The caller presses 5 after the readback. | Nothing is sent. The 5 does nothing and is not treated as a hotkey. The draft still awaits 1, 2 or 7. | T06 | While a confirmation is pending, the only digits that act are 1, 2 and 7. |
 | EC-CONS-13 | No key is pressed for 45 seconds after the readback; then the caller presses 1. | The draft expires at 45 seconds. The later 1 sends nothing. A replay with a fresh readback is allowed. | T06; extra check just before and after 45 seconds. | |
 | EC-CONS-14 | The caller presses a fresh 1, then 1 again immediately. | Exactly one card. The second 1 neither sends nor withdraws. | T06 | |
 | EC-CONS-15 | After the readback, before 1, the cashier scans another instant coffee. | The 1 sends nothing because the target line version changed. The caller is offered a new readback. | T06, T09 | Consent is bound to call, draft and target version. |
