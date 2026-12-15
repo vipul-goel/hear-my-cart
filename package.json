@@ -13,7 +13,7 @@
   "scripts": {
     "dev:mock": "concurrently --kill-others --names server,web \"APP_MODE=local AI_PROVIDER=fake node --import tsx --watch apps/server/src/main.ts\" \"vite apps/web\"",
     "dev": "concurrently --kill-others --names server,web \"node --env-file-if-exists=.env --import tsx --watch apps/server/src/main.ts\" \"vite apps/web\"",
-    "lint": "eslint --max-warnings 0 --no-error-on-unmatched-pattern apps packages tests scripts \"*.config.{js,ts}\" && prettier --check --no-error-on-unmatched-pattern apps packages tests scripts fixtures \"*.config.{js,ts}\" package.json tsconfig.base.json tsconfig.json .prettierrc.json",
+    "lint": "eslint --max-warnings 0 --no-error-on-unmatched-pattern apps/server/src/voice && eslint --max-warnings 0 --no-error-on-unmatched-pattern apps/server/src --ignore-pattern \"apps/server/src/voice/**\" && eslint --max-warnings 0 --no-error-on-unmatched-pattern apps --ignore-pattern \"apps/server/src/**\" && eslint --max-warnings 0 --no-error-on-unmatched-pattern packages tests scripts \"*.config.{js,ts}\" && prettier --check --no-error-on-unmatched-pattern apps packages tests scripts fixtures \"*.config.{js,ts}\" package.json tsconfig.base.json tsconfig.json .prettierrc.json",
     "typecheck": "tsc -p packages/contracts/tsconfig.json --noEmit && tsc -p packages/domain/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit && tsc -p tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit",
     "test": "vitest run",
     "pretest:e2e": "npm run build",
