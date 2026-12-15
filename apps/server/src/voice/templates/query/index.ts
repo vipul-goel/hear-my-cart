@@ -2,8 +2,9 @@
  * The words for questions about the bill and for the status of the caller's latest request.
  *
  * Rules the templates keep:
- * - Every fact comes from the view they are given, read when the words are rendered: a repeat
- *   renders them again from the latest state. Nothing is remembered between calls.
+ * - Every fact comes from the view they are given, and a request status also from the request
+ *   record, both read when the words are rendered: a repeat renders them again from the latest
+ *   state. Nothing is remembered between calls.
  * - A view that is not available gives words that say the facts are unavailable now and why,
  *   with no amount and no quantity.
  * - Unknown is never zero. No price and no total is spoken unless the store declares its prices
@@ -553,15 +554,20 @@ function reviewedWords(request: Request, view: BasketFacts | null, line: LineFac
         name === null
           ? 'The cashier reviewed the offer.'
           : `The cashier reviewed the ${name} offer.`;
-      // "No discount was added" is checked against the bill before it is said.
+      // "No discount was added" is said only when the bill shows the line's discount unchanged
+      // since the shopper confirmed the request (`request.expected.discountPaise`). A discount
+      // that changed since then is told as the bill shows it now: its amount, or none.
       if (view === null || line === null || name === null || !view.discountsComplete) {
         return `${reviewed} No change was made.`;
       }
       if (line.quantity === 0) return `${reviewed} ${capitalized(name)} is no longer on the bill.`;
-      if (line.discountPaise === 0) return `${reviewed} No discount was added.`;
       const amount = moneyInWords(line.discountPaise);
-      return amount === null
-        ? `${reviewed} No change was made.`
+      if (amount === null) return `${reviewed} No change was made.`;
+      if (line.discountPaise === request.expected.discountPaise) {
+        return `${reviewed} No discount was added.`;
+      }
+      return line.discountPaise === 0
+        ? `${reviewed} The bill shows no discount on ${name}.`
         : `${reviewed} The bill shows a discount of ${amount} on ${name}.`;
     }
     case 'priceReview': {

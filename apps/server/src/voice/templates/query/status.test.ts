@@ -188,8 +188,9 @@ describe('request status: closed without a change', () => {
     expect(requestStatusAnswer(review, sampleView())).toBe(
       'The cashier reviewed the rice offer. No discount was added.',
     );
-    expect(requestStatusAnswer(review, riceOffer)).toBe(
-      'The cashier reviewed the rice offer. The bill shows a discount of forty rupees on rice.',
+    const reviewWithOffer = { ...review, expected: { ...review.expected, discountPaise: 4000 } };
+    expect(requestStatusAnswer(reviewWithOffer, riceOffer)).toBe(
+      'The cashier reviewed the rice offer. No discount was added.',
     );
     expect(requestStatusAnswer(review, sampleView({ discountsComplete: false }))).toBe(
       'The cashier reviewed the rice offer. No change was made.',
@@ -248,6 +249,68 @@ describe('request status: closed without a change', () => {
       requestStatusAnswer(request('VERIFIED', { kind: 'discountReview', lineId: rice }), riceOffer),
     ];
     expect(new Set(outcomes).size).toBe(outcomes.length);
+  });
+});
+
+describe('request status: a discount review closed with no change, by the discount then and now', () => {
+  /**
+   * A rice discount review closed with no change. The shopper confirmed it while the rice line had
+   * this discount.
+   */
+  function riceReview(discountPaise: number): Request {
+    const review = request('REVIEWED_NO_CHANGE', { kind: 'discountReview', lineId: rice });
+    return { ...review, expected: { ...review.expected, discountPaise } };
+  }
+
+  /**
+   * The sample basket with this discount on the rice line, whole unless `parts` says otherwise:
+   * available, with prices and discounts complete. In every case the rice line has moved on from
+   * the version the request recorded, so that only the discount tells the cases apart.
+   */
+  function riceNow(discountPaise: number, parts: Parameters<typeof view>[0] = {}): BasketView {
+    const lines = sampleLines().map((entry) =>
+      entry.item.sku === SKU.rice ? line(SKU.rice, { discountPaise, version: 2 }) : entry,
+    );
+    return view({ lines, pricesComplete: true, discountsComplete: true, ...parts });
+  }
+
+  it('[T10] a discount review closed with no change, with no discount on the line when the request was confirmed and none now, says that no discount was added (EC-APPR-16)', () => {
+    expect(requestStatusAnswer(riceReview(0), riceNow(0))).toBe(
+      'The cashier reviewed the rice offer. No discount was added.',
+    );
+  });
+
+  it('[T10] a discount review closed with no change while the offer was already on the line says that no discount was added (EC-APPR-16)', () => {
+    expect(requestStatusAnswer(riceReview(4000), riceNow(4000))).toBe(
+      'The cashier reviewed the rice offer. No discount was added.',
+    );
+  });
+
+  it('[T10] a discount review closed with no change, when a discount appeared on the line after the request was confirmed, reports the discount the bill shows now (EC-APPR-17)', () => {
+    const words = requestStatusAnswer(riceReview(0), riceNow(4000));
+    expect(words).toBe(
+      'The cashier reviewed the rice offer. The bill shows a discount of forty rupees on rice.',
+    );
+    expect(words).not.toContain('No discount was added.');
+  });
+
+  it('[T10] a discount review closed with no change, when the discount on the line was taken off after the request was confirmed, reports that the bill now shows none (EC-APPR-17)', () => {
+    const words = requestStatusAnswer(riceReview(4000), riceNow(0));
+    expect(words).toBe('The cashier reviewed the rice offer. The bill shows no discount on rice.');
+    expect(words).not.toContain('No discount was added.');
+  });
+
+  it('[T10] a discount review closed with no change while the offer was already on the line says only that no change was made from a bill that is unavailable or whose discounts are incomplete (EC-APPR-16)', () => {
+    const review = riceReview(4000);
+    expect(requestStatusAnswer(review, riceNow(4000, { discountsComplete: false }))).toBe(
+      'The cashier reviewed the rice offer. No change was made.',
+    );
+    expect(requestStatusAnswer(review, riceNow(0, { discountsComplete: false }))).toBe(
+      'The cashier reviewed the rice offer. No change was made.',
+    );
+    expect(requestStatusAnswer(review, UNAVAILABLE.stale)).toBe(
+      'The cashier reviewed the offer. No change was made.',
+    );
   });
 });
 
