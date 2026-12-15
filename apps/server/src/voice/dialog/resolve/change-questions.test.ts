@@ -1,0 +1,288 @@
+import { describe, expect, it } from 'vitest';
+
+import { MAX_TURN_LENGTH, MAX_UTTERANCE_LENGTH } from '../../../ai/index.js';
+import type { Resolution } from '../types.js';
+import {
+  BOTH_COFFEES,
+  CLARIFY,
+  UNUSABLE,
+  askingAbout,
+  changeBy,
+  checkEveryHarness,
+  harness,
+  howMany,
+  lastSent,
+  ref,
+  removal,
+  reviewOf,
+  setTo,
+  whichItem,
+  type Answer,
+  type Harness,
+} from './test-support.js';
+
+/*
+ * The questions back that belong to a change, and how one is forgotten (docs/FEATURES.md, F05).
+ * While a request is open, the call does not ask such a question: it says that a request is
+ * already open, and has the resolver forget the question. The way the reply went decides the mark,
+ * with the words where the reply leaves it open: every question back on the way to a change has
+ * it, however long the words; one on the way to an answer about the bill or a watch has it only
+ * when the words take a request form, as an answer to it could then complete the change they ask
+ * for, and never for other words, whatever verbs they use; and for a clarification the model asked
+ * for, "Which ...?" has it only when the words start a change. The resolver holds the mark for the
+ * resolution object it gave, whose shape stays as it was, and forgets the question only while its
+ * memory is as that resolution left it.
+ */
+
+checkEveryHarness();
+
+/** "Which coffee do you mean: instant coffee or filter coffee?" */
+const bothCoffees = (h: Harness): Resolution => whichItem([h.item('COF-I'), h.item('COF-F')]);
+
+/** True when the resolver marks the resolution as a question back that belongs to a change. */
+const marked = (h: Harness, resolution: Resolution): boolean =>
+  h.resolver.asksAboutChange?.(resolution) === true;
+
+/** The words, then fillers and "no wait keep it" that the length limit cuts away. */
+const cut = (words: string): string => `${words} ${'um '.repeat(100)}no wait keep it`;
+
+/** The words, then fillers: longer than an earlier turn is kept, within the length limit. */
+const long = (words: string): string => `${words}${' um'.repeat(70)}`;
+
+/** A watch of the instant coffee. */
+const watching: Answer = (context) => ({ kind: 'watch', ref: ref(context, 'Instant coffee') });
+
+describe('[F05] the resolver marks the questions back that belong to a change', () => {
+  it('[F05] "How many should remain?" is always marked: after a change by an unknown amount or a clarification, however long the words', async () => {
+    const answers: readonly Answer[] = [changeBy('Instant coffee', -1), () => CLARIFY];
+    const sayings = [
+      'Take some of the coffee off.',
+      long('take some of the coffee off'),
+      cut('take some of the coffee off'),
+    ];
+    for (const answer of answers) {
+      for (const words of sayings) {
+        const h = harness({ answer });
+        const resolution = await h.say(words);
+        expect(resolution, words).toEqual(howMany(h.item('COF-I')));
+        expect(marked(h, resolution), words).toBe(true);
+      }
+    }
+  });
+
+  it('[F05] "Which coffee ...?" on the way to a change is always marked, however long the words: longer than an earlier turn is kept, and past the length limit', async () => {
+    const pastTurn = long('remove coffee');
+    const pastLimit = cut('remove coffee');
+    expect(pastTurn.length).toBeGreaterThan(MAX_TURN_LENGTH);
+    expect(pastTurn.length).toBeLessThanOrEqual(MAX_UTTERANCE_LENGTH);
+    expect(pastLimit.length).toBeGreaterThan(MAX_UTTERANCE_LENGTH);
+    const cases: readonly (readonly [string, Answer])[] = [
+      ['Remove coffee.', removal('Instant coffee')],
+      [pastTurn, removal('Instant coffee')],
+      [pastLimit, removal('Instant coffee')],
+      ['Take some of the coffee off.', changeBy('Instant coffee', -1)],
+      ['Check the coffee price.', reviewOf('Instant coffee', 'price')],
+    ];
+    for (const [words, answer] of cases) {
+      const h = harness({ lines: BOTH_COFFEES, answer });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(true);
+    }
+  });
+
+  it('[F05] the mark leaves words that were not all read as they were: no answer to their question makes a change', async () => {
+    for (const words of [long('remove coffee'), cut('remove coffee')]) {
+      const h = harness({ lines: BOTH_COFFEES, answer: removal('Instant coffee') });
+      expect(marked(h, await h.say(words)), words).toBe(true);
+      expect(await h.say('The instant one.'), words).toEqual(UNUSABLE);
+    }
+  });
+
+  it('[F05] after "How many should remain?", a further question back would be the task\'s second: it is the keypad offer, which is no question and is not marked', async () => {
+    const h = harness({ answer: changeBy('Instant coffee', -1) });
+    expect(marked(h, await h.say('Take some of the coffee off.'))).toBe(true);
+    // No single count: the answer is asked about again, as the task's next clarification.
+    h.answer(setTo('Instant coffee', 1));
+    const offer = await h.say('One or two.');
+    expect(offer).toEqual({ kind: 'recover', reason: 'clarificationLimit' });
+    expect(marked(h, offer)).toBe(false);
+  });
+
+  it('[F05] "Which coffee ...?" on the way to an answer about the bill or a watch is marked exactly when the words take a request form, whatever the reply; for other words it is not, whatever verbs they use', async () => {
+    const cases: readonly (readonly [string, Answer, boolean])[] = [
+      ['Check how many coffees are on the bill.', askingAbout('Instant coffee', 'quantity'), false],
+      ['Remove coffee.', askingAbout('Instant coffee', 'quantity'), true],
+      ['Put a watch on the coffee.', watching, false],
+      // A price review asked of the cashier (docs/EDGE_CASES.md, EC-INT-17), replied to as a
+      // question about the price.
+      ['Can they check the coffee price?', askingAbout('Instant coffee', 'linePrice'), true],
+      ['Remove coffee.', watching, true],
+    ];
+    for (const [words, answer, requestForm] of cases) {
+      const h = harness({ lines: BOTH_COFFEES, answer });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(requestForm);
+    }
+  });
+
+  it('[F05] why such a question is marked: after "Which coffee ...?" for a question about the price in words that ask for a price review, a bare answer completes that review', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: askingAbout('Instant coffee', 'linePrice') });
+    expect(marked(h, await h.say('Can they check the coffee price?'))).toBe(true);
+    h.answer(reviewOf('Instant coffee', 'price'));
+    expect(await h.say('The instant one.')).toEqual({
+      kind: 'change',
+      change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'priceReview' } },
+    });
+  });
+
+  it('[F05] for a clarification the model asked for, "Which coffee ...?" is marked only when the words start a change, however long they are', async () => {
+    /** "Which item do you mean?": the words leave no item to offer. */
+    const noItem = (): Resolution => whichItem([]);
+    const cases: readonly (readonly [string, boolean, (h: Harness) => Resolution])[] = [
+      ['Remove coffee.', true, bothCoffees],
+      [long('remove coffee'), true, bothCoffees],
+      [cut('remove coffee'), true, bothCoffees],
+      ['Take some of the coffee off.', true, bothCoffees],
+      // A review asked for in a request form: a request the call can draft.
+      ['Check the coffee price.', true, bothCoffees],
+      ['Check how many coffees are on the bill.', false, bothCoffees],
+      ['How much is the coffee?', false, bothCoffees],
+      ['The coffee.', false, bothCoffees],
+      ["Don't remove the coffee.", false, noItem],
+      // "Check" with no price or discount takes no request form: no answer drafts a change.
+      ['Check the coffee.', false, bothCoffees],
+    ];
+    for (const [words, startsChange, question] of cases) {
+      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(question(h));
+      expect(marked(h, resolution), words).toBe(startsChange);
+    }
+  });
+
+  it('[F05] for a clarification the model asked for, words of a watch or an alert start no change, whatever verb asks for it: "Which coffee ...?" is not marked', async () => {
+    const sayings = [
+      'Put a watch on the coffee.',
+      'Set an alert for the coffee.',
+      'Add a watch on the coffee.',
+    ];
+    for (const words of sayings) {
+      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(false);
+    }
+  });
+
+  it('[F05] "Which coffee ...?" is not marked for a question about the bill or a watch in words that take no request form', async () => {
+    const cases: readonly (readonly [string, Answer])[] = [
+      ['How much is the coffee?', () => CLARIFY],
+      ['How much is the coffee?', askingAbout('Instant coffee', 'linePrice')],
+      ['Watch the coffee.', () => CLARIFY],
+      ['Watch the coffee.', watching],
+    ];
+    for (const [words, answer] of cases) {
+      const h = harness({ lines: BOTH_COFFEES, answer });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(false);
+    }
+  });
+
+  it('[F05] the keypad offer after a second clarification in a row is no question, and is not marked', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    expect(marked(h, await h.say('Remove coffee.'))).toBe(true);
+    const offer = await h.say('The coffee.');
+    expect(offer).toEqual({ kind: 'recover', reason: 'clarificationLimit' });
+    expect(marked(h, offer)).toBe(false);
+  });
+
+  it('[F05] the mark is held for the resolution object: its shape is as before, and an equal copy or another call is not marked', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    const resolution = await h.say('Remove coffee.');
+    expect(marked(h, resolution)).toBe(true);
+    expect(Object.keys(resolution)).toEqual(['kind', 'question']);
+    expect(resolution).toEqual(bothCoffees(h));
+    expect(marked(h, { ...resolution })).toBe(false);
+    expect(marked(harness({ lines: BOTH_COFFEES }), resolution)).toBe(false);
+  });
+});
+
+describe('[F05] a question back that was not asked is forgotten, for its own resolution only', () => {
+  it('[F05] once forgotten, the next words reach the model with no question pending, and the count starts again', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    h.resolver.forgetQuestion?.(await h.say('Remove coffee.'));
+
+    // The same words again: a task's first question, never the keypad offer of a second.
+    expect(await h.say('Remove coffee.')).toEqual(bothCoffees(h));
+    const context = lastSent(h);
+    expect(context.pendingClarification).toBeNull();
+    // Only the caller's own words went with them, as the latest reference: not the question.
+    expect(context.recentTurns).toEqual([{ speaker: 'caller', text: 'Remove coffee.' }]);
+  });
+
+  it('[F05] once forgotten, "it" means the item the words named, as after a refusal that ends the task', async () => {
+    const h = harness({ answer: () => CLARIFY });
+    h.resolver.forgetQuestion?.(await h.say('Take some of the coffee off.'));
+
+    h.answer(askingAbout('Instant coffee', 'linePrice'));
+    expect(await h.say('How much is it?')).toEqual({
+      kind: 'query',
+      question: { field: 'linePrice', lineId: h.lineOf('COF-I') },
+    });
+    expect(lastSent(h).pendingClarification).toBeNull();
+  });
+
+  it('[F05] forgetting does nothing once a later utterance has begun', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    const first = await h.say('Remove coffee.');
+    // A new task, with a question of its own pending.
+    expect(await h.say('Change the bread.')).toEqual(howMany(h.item('BRD')));
+    h.resolver.forgetQuestion?.(first);
+
+    await h.say('Two.');
+    const context = lastSent(h);
+    expect(context.pendingClarification).toEqual({
+      kind: 'howManyRemain',
+      refs: [ref(context, 'Bread')],
+    });
+    expect(context.recentTurns).toContainEqual({
+      speaker: 'service',
+      text: 'How many should remain?',
+    });
+  });
+
+  it('[F05] forgetting does nothing after a reset', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    const question = await h.say('Remove coffee.');
+    h.resolver.reset();
+    h.resolver.forgetQuestion?.(question);
+
+    // Nothing is remembered: neither the question nor the words that led to it.
+    expect(await h.say('Remove it.')).toEqual(whichItem([]));
+    expect(lastSent(h).pendingClarification).toBeNull();
+    expect(lastSent(h).recentTurns).toEqual([]);
+  });
+
+  it('[F05] forgetting is bound to its resolution: an equal copy, another resolution or an unmarked question forgets nothing', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    const question = await h.say('Remove coffee.');
+    h.resolver.forgetQuestion?.({ ...question });
+    h.resolver.forgetQuestion?.({ kind: 'help' });
+    // The question is still pending: the next words are its second clarification in a row.
+    expect(await h.say('The coffee.')).toEqual({ kind: 'recover', reason: 'clarificationLimit' });
+
+    const asking = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+    const aboutPrice = await asking.say('How much is the coffee?');
+    asking.resolver.forgetQuestion?.(aboutPrice);
+    // A question about the bill stays pending, and its answer is the price.
+    asking.answer(askingAbout('Instant coffee', 'linePrice'));
+    expect(await asking.say('The instant one.')).toEqual({
+      kind: 'query',
+      question: { field: 'linePrice', lineId: asking.lineOf('COF-I') },
+    });
+    expect(lastSent(asking).pendingClarification).not.toBeNull();
+  });
+});

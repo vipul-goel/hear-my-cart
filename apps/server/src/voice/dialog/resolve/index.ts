@@ -28,7 +28,7 @@ import type {
   Resolution,
   ResolveInput,
 } from '../types.js';
-import { wordsAskFor, type Hearing } from './forms.js';
+import { readRequest, wordsAskFor, type Hearing } from './forms.js';
 import { billOf, spokenItems, type Bill, type ItemId } from './items.js';
 import { checkDraftWords, wantsCount } from './relative.js';
 import {
@@ -53,6 +53,7 @@ import {
 import { clarifyText } from './spoken.js';
 import { checkLine, checkShape } from './validate.js';
 import {
+  asksOnlyForReview,
   asksToKeep,
   countsIn,
   declines,
@@ -67,6 +68,7 @@ import {
   nounsOf,
   readWords,
   saysNone,
+  speaksOfOtherTask,
   speaksOfPrice,
   takesNothingAway,
   tasksIn,
@@ -248,27 +250,55 @@ function notOnBill(turn: Turn, ids: readonly ItemId[]): Outcome {
   return ending(turn, { kind: 'refuse', reason: 'notOnBill', item: item ?? null }, ids);
 }
 
-function askWhich(turn: Turn, items: readonly ItemId[]): Outcome {
+/**
+ * "Which ... do you mean?". `forChange` says whether it belongs to a change, as the place that
+ * asks decides from the way the reply went (see `Clarification.forChange`).
+ */
+function askWhich(turn: Turn, items: readonly ItemId[], forChange: boolean): Outcome {
   const question: ClarifyQuestion = { kind: 'whichItem', items: spokenItems(turn.bill, items) };
   return clarifyOrRecover(
     turn.memory,
-    { kind: 'whichItem', items, question, questionText: clarifyText(question) },
+    { kind: 'whichItem', items, question, questionText: clarifyText(question), forChange },
     turn.asker,
   );
 }
 
+/**
+ * "How many should remain?". It asks for the count to keep, so it always belongs to a change, and
+ * so does the question that takes its place when the item cannot be said.
+ */
 function askHowMany(turn: Turn, id: ItemId): Outcome {
   const [item] = spokenItems(turn.bill, [id]);
-  if (item === undefined) return askWhich(turn, []);
+  if (item === undefined) return askWhich(turn, [], true);
   const question: ClarifyQuestion = { kind: 'howManyRemain', item };
+  const questionText = clarifyText(question);
   return clarifyOrRecover(
     turn.memory,
-    { kind: 'howManyRemain', items: [id], question, questionText: clarifyText(question) },
+    { kind: 'howManyRemain', items: [id], question, questionText, forChange: true },
     turn.asker,
   );
 }
 
-/** The model asked for a clarification: the application chooses what to ask about. */
+/**
+ * True when the words start a change: they take one of the closed request forms ("remove
+ * coffee", "check the coffee price"), or they may make a change by themselves (see `mayChange`)
+ * with a verb of a change other than "check" or "review", and speak of no other task (see
+ * `speaksOfOtherTask`). Their length plays no part. "Check" and "review" may ask for a fact as
+ * well as a review ("check how many coffees are on the bill", "check the coffee"), so they start
+ * a change only in a request form; a watch or an alert setting is no change, whatever verb asks
+ * for it ("put a watch on the coffee", "set an alert for the coffee"). "How much is the coffee?",
+ * "the coffee" and "don't remove the coffee" start none.
+ */
+function startsChange(said: Said, items: readonly ItemWords[]): boolean {
+  if (readRequest(said, items) !== null) return true;
+  return mayChange(said) && !asksOnlyForReview(said) && !speaksOfOtherTask(said);
+}
+
+/**
+ * The model asked for a clarification: the application chooses what to ask about. "How many
+ * should remain?" belongs to a change; "Which ... do you mean?" does when the words start one (see
+ * `startsChange`).
+ */
 function clarification(turn: Turn): Outcome {
   const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
   if (reference.kind === 'notOnBill') return notOnBill(turn, reference.ids);
@@ -278,23 +308,27 @@ function clarification(turn: Turn): Outcome {
   if (items.length === 1 && only !== undefined && wantsCount(turn.said) && !answeringAQuestion) {
     return askHowMany(turn, only);
   }
-  return askWhich(turn, items);
+  return askWhich(turn, items, startsChange(turn.said, catalogWords(turn.bill)));
 }
 
 /**
  * The line an intent about one item names, once the words and the memory agree on it: the item
- * the reference gives must be the one the reply names. Otherwise the outcome to give instead.
+ * the reference gives must be the one the reply names. Otherwise the outcome to give instead,
+ * which may be "Which ... do you mean?": it belongs to a change when `forChange` is set, which the
+ * place that calls it decides: always on the way to a change, and on the way to an answer about
+ * the bill or a watch exactly when the words take a request form (see `aboutOneItem`).
  */
 function targetLine(
   turn: Turn,
   target: ItemId | null,
+  forChange: boolean,
 ): { readonly ok: true; readonly id: ItemId } | { readonly ok: false; readonly outcome: Outcome } {
   const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
   switch (reference.kind) {
     case 'notOnBill':
       return { ok: false, outcome: notOnBill(turn, reference.ids) };
     case 'ask':
-      return { ok: false, outcome: askWhich(turn, reference.items) };
+      return { ok: false, outcome: askWhich(turn, reference.items, forChange) };
     case 'item':
       return reference.id === target
         ? { ok: true, id: reference.id }
@@ -302,9 +336,16 @@ function targetLine(
   }
 }
 
-/** A question about one item, or a watch of one. */
+/**
+ * A question about one item, or a watch of one. "Which ... do you mean?" on the way belongs to a
+ * change exactly when the words take one of the closed request forms (see `readRequest`), whether
+ * the reply is a question or a watch: an answer to it could then complete the change those words
+ * ask for (see `wordsAskFor`), as after "remove coffee" or "can they check the coffee price?". For
+ * any other words it does not, whatever verbs they use ("check how many coffees are on the bill",
+ * "put a watch on the coffee").
+ */
 function aboutOneItem(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
-  const found = targetLine(turn, target);
+  const found = targetLine(turn, target, readRequest(turn.said, catalogWords(turn.bill)) !== null);
   if (!found.ok) return found.outcome;
   const line = turn.bill.lines.get(found.id);
   const checked = checkLine(intent, line);
@@ -369,7 +410,7 @@ function countAnswer(turn: Turn, intent: Intent, target: ItemId | null): Outcome
   const noCount =
     mayBeRelative(said) || speaksOfPrice(said) || takesNothingAway(said) || tellsOfChange(said);
   if (noCount) return recovering(turn, UNUSABLE_REPLY);
-  const found = targetLine(turn, target);
+  const found = targetLine(turn, target, true);
   if (!found.ok) return found.outcome;
 
   // The count must be one the answer asks for, and the only number it says: "One." or "None.",
@@ -417,7 +458,8 @@ function change(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
   if (!own && (pending === null || pending.asking)) return recovering(turn, UNUSABLE_REPLY);
   if (!own && (tellsOfChange(said) || asksToKeep(said))) return recovering(turn, UNUSABLE_REPLY);
 
-  const found = targetLine(turn, target);
+  // A question back from here on belongs to a change, however long the words.
+  const found = targetLine(turn, target, true);
   if (!found.ok) return found.outcome;
   const line = turn.bill.lines.get(found.id);
   if (line === undefined) return notOnBill(turn, [found.id]);
@@ -578,6 +620,15 @@ function candidatesFor(
   return candidates;
 }
 
+/**
+ * A question back that belongs to a change, as the resolver keeps it for its resolution: the
+ * ticket of the utterance that asked it, and what the call remembers if it is not asked after all.
+ */
+interface ChangeQuestion {
+  readonly ticket: Ticket;
+  readonly unasked: Memory;
+}
+
 /** One read of the view by the resolver itself. */
 interface Read {
   /** The view, or null when the read failed. */
@@ -591,6 +642,11 @@ interface Read {
 
 export const createResolver: CreateResolver = (deps: DialogDeps) => {
   const memory = createReferenceMemory();
+  /**
+   * Every question back about a change this resolver gave, by the resolution object that carries
+   * it: the mark rides beside the resolution, never in it. Weak, so a resolution let go goes too.
+   */
+  const changeQuestions = new WeakMap<Resolution, ChangeQuestion>();
   /** True while the resolver itself reads the view. */
   let reading = false;
   /** An availability notice came while the resolver itself read the view. */
@@ -736,6 +792,11 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     };
     const outcome = decide(reply, (ref) => built.keyFor(ref), turn);
     memory.commit(ticket, outcome.memory);
+    // Only a question back that belongs to a change carries `unasked`: the place that asks it
+    // decides, from the way the reply went (see `Clarification.forChange`).
+    if (outcome.unasked !== undefined) {
+      changeQuestions.set(outcome.resolution, { ticket, unasked: outcome.unasked });
+    }
     return outcome.resolution;
   }
 
@@ -781,6 +842,15 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     },
     reset() {
       memory.reset();
+    },
+    asksAboutChange(resolution) {
+      return changeQuestions.has(resolution);
+    },
+    forgetQuestion(resolution) {
+      const question = changeQuestions.get(resolution);
+      // The ticket binds the forgetting to the utterance that asked: once a later utterance has
+      // begun, or a reset came, the commit changes nothing.
+      if (question !== undefined) memory.commit(question.ticket, question.unasked);
     },
   };
 };

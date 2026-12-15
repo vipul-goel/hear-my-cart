@@ -286,6 +286,21 @@ export interface Resolver {
   resolve(input: ResolveInput): Promise<Resolution>;
   /** Forgets every reference, pending question and clarification count. */
   reset(): void;
+  /**
+   * True when the resolution is a question back that this resolver gave and that belongs to a
+   * change: "How many should remain?", or which item a change is about. While a request is open,
+   * such a question is not asked (docs/FEATURES.md, F05). The mark is held by the resolver for that
+   * resolution object: the resolution's own shape carries nothing more. A resolver without this
+   * method marks no question, and needs no `forgetQuestion`.
+   */
+  asksAboutChange?(resolution: Resolution): boolean;
+  /**
+   * The question back of a resolution that `asksAboutChange` marks was not asked: the resolver
+   * forgets it, as after a refusal that ends the task, so the next words are never read as its
+   * answer. Bound to that one resolution: it does nothing once a later utterance has begun or the
+   * resolver was reset, and nothing for any other resolution. Never throws.
+   */
+  forgetQuestion?(resolution: Resolution): void;
 }
 
 /* ------------------------------------------------------------------------------------------ *

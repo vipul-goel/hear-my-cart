@@ -25,6 +25,7 @@ import {
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
+import { draftRefusalText } from '../draft/spoken.js';
 import { helpWords } from '../help/words.js';
 import { contextInputs, keypad } from '../keypad/index.js';
 import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
@@ -110,6 +111,9 @@ import {
  * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5). A repeat
  * asked for in speech while a confirmation is pending gets the same words (`giveHelp`), not the
  * last answer again: they name 7, the only key that reads the readback again.
+ * While a request is open, a question back that the resolver marks as belonging to a change is not
+ * asked (`askBack`): the caller hears at once the draft dialog's line that a request is already
+ * open, and the resolver forgets the question (docs/FEATURES.md, F05).
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -754,6 +758,45 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     say(target, () => resolutionText(viewNow(), resolution) ?? recoveryText('unavailable'));
   };
 
+  /** True when the resolver marks the resolution as a question back that belongs to a change. */
+  const aboutChange = (resolution: Resolution): boolean => {
+    try {
+      return resolver.asksAboutChange?.(resolution) === true;
+    } catch {
+      failed('question');
+      return false;
+    }
+  };
+
+  /**
+   * A question back. While a request is open, one that belongs to a change is not asked: the
+   * caller hears at once that a request is already open, in the draft dialog's words, and the
+   * resolver forgets the question, so the next words are never read as its answer
+   * (docs/FEATURES.md, F05). The resolver's mark is asked first, and only for a marked question is
+   * it read whether a request is open: here, as the answer is acted on, from the request facade,
+   * the same open request the draft facade refuses a draft for. A read that fails is a failed
+   * step, and the question is asked: no request is said to be open that the facade did not show.
+   * Any other question back is asked, and so is every one while no request is open.
+   */
+  const askBack = (target: FlowSession, resolution: Resolution): void => {
+    let open = false;
+    if (aboutChange(resolution)) {
+      try {
+        open = facades.request.open() !== null;
+      } catch {
+        failed('request');
+      }
+    }
+    if (!open) {
+      sayResolution(target, resolution);
+      return;
+    }
+    guard('question', () => {
+      resolver.forgetQuestion?.(resolution);
+    });
+    say(target, () => draftRefusalText(viewNow(), 'requestOpen', null));
+  };
+
   /** One resolution to one module. */
   const route = (target: FlowSession, resolution: Resolution): void => {
     switch (resolution.kind) {
@@ -800,6 +843,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         });
         return;
       case 'clarify':
+        askBack(target, resolution);
+        return;
       case 'refuse':
       case 'recover':
         sayResolution(target, resolution);

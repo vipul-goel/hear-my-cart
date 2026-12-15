@@ -1415,6 +1415,15 @@ const TASK_ENDS: ReadonlySet<string> = new Set(['.', '!', '?', ';', '&', ',']);
 /** Words of an alert setting: "turn on repeat alerts and turn off discount alerts" is one task. */
 const ALERT_WORDS: ReadonlySet<string> = new Set(['alert', 'alerts']);
 /**
+ * True when the words speak of a task that is no change: a word of a watch, an alert, a stop or a
+ * cancel, in any form and wherever it stands ("put a watch on the coffee", "set an alert for the
+ * rice", "stop watching it"). A verb of a change said with such words ("put", "set") may ask for
+ * no change at all.
+ */
+export function speaksOfOtherTask(said: Said): boolean {
+  return hasAny(said, OTHER_TASK_VERBS) || hasAny(said, ALERT_WORDS);
+}
+/**
  * The nouns that name the subject of a price review and of a discount review: "check the bread
  * price", "check the discount on the rice", "check the rice promotion".
  */

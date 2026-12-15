@@ -12,7 +12,7 @@ import { EMPTY_MEMORY, type Memory, type Pending } from './refs.js';
  * A task begins with an utterance when no question is pending, or when the utterance starts a new
  * one (see `startsNewTask`). Clarifications are consecutive when no resolution that ends the task
  * came between them. Help, repeat, the recovery prompt and "no facts now" leave the task as it was;
- * every other resolution ends it.
+ * every other resolution ends it. A question back that is not asked after all ends the task too.
  */
 
 /** The clarifications in a row one task may need: at the second, the keypad menu is offered. */
@@ -35,6 +35,17 @@ export interface Clarification {
   readonly question: ClarifyQuestion;
   /** The question as the call says it. */
   readonly questionText: string;
+  /**
+   * The question belongs to a change, so it is not asked while a request is open
+   * (docs/FEATURES.md, F05). The place that makes the question decides it from the way the reply
+   * went and from the words, never from `Pending.asking`: every question back on the way to a
+   * change does. On the way to an answer about the bill or a watch, "Which ... do you mean?" does
+   * exactly when the words take a request form, as an answer to it could then complete the change
+   * they ask for (see `aboutOneItem` in ./index.ts). Of those the model asked for, "How many
+   * should remain?" does, and "Which ... do you mean?" does when the words start a change (see
+   * `clarification` in ./index.ts). Absent, it does not.
+   */
+  readonly forChange?: boolean;
 }
 
 /** The utterance that asks, as the memory keeps it. */
@@ -52,13 +63,21 @@ export interface Asker {
 export interface Outcome {
   readonly resolution: Resolution;
   readonly memory: Memory;
+  /**
+   * Set only with a question back that belongs to a change (see `Clarification.forChange`): what
+   * the call remembers instead if the question is not asked after all. The resolution never
+   * carries it.
+   */
+  readonly unasked?: Memory;
 }
 
 /**
  * Asks the question, or offers the keypad menu when it would be this task's second clarification
  * in a row. `memory` is the memory for this utterance: it still holds the pending question when
- * the utterance continues the same task, and none when it starts a new one. The keypad offer
- * forgets the task and the earlier assumption.
+ * the utterance continues the same task, and none when it starts a new one. The question belongs
+ * to a change only as the clarification says (`forChange`); `Pending.asking` plays no part in it.
+ * The keypad offer forgets the task and the earlier assumption, and is no question, so it never
+ * belongs to a change.
  */
 export function clarifyOrRecover(
   memory: Memory,
@@ -83,8 +102,9 @@ export function clarifyOrRecover(
     clarification.items.length > 0
       ? { items: clarification.items, text: asker.text }
       : memory.recent;
-  return {
-    resolution: { kind: 'clarify', question: clarification.question },
-    memory: { recent, pending },
-  };
+  const resolution: Resolution = { kind: 'clarify', question: clarification.question };
+  if (clarification.forChange !== true) return { resolution, memory: { recent, pending } };
+  // Not asked, the question is forgotten as a refusal that ends the task forgets it: the items
+  // stay the latest reference, no question is pending, and the next one is a task's first again.
+  return { resolution, memory: { recent, pending }, unasked: { recent, pending: null } };
 }
