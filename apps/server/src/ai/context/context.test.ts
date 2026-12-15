@@ -444,6 +444,52 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
       `${REDACTION_MARKER} sorry ${REDACTION_MARKER} thanks`,
     );
   });
+
+  it('[F04] out of reach: a code said in words that sound like digits, in another language, spelled letter by letter or run together reaches the model whole', () => {
+    // One code said four ways that the number rules do not read as its digits.
+    const saidOtherwise: readonly (readonly [string, string])[] = [
+      ['words that sound like digits', 'my code is for for ate ate won won'],
+      ['number words in another language', 'my code is chaar chaar aath aath ek ek'],
+      // Each "o" counts as a zero, but the four stand apart and hold fewer than six digits.
+      ['spelled letter by letter', 'my code is f-o-u-r f-o-u-r e-i-g-h-t e-i-g-h-t o-n-e o-n-e'],
+      ['number words run together', 'my code is fourfour eighteight oneone'],
+    ];
+    for (const [how, input] of saidOtherwise) {
+      expect(redact(input), how).toBe(input);
+    }
+    // The same code in number words is removed.
+    expect(redact('my code is four four eight eight one one')).toBe(
+      `my code is ${REDACTION_MARKER}`,
+    );
+  });
+
+  it('[F04] out of reach: a code split between two texts of one request, or between two requests, is judged in parts, so each text is sent with its digits', () => {
+    const [first, second] = [`my code is ${h1}`, `the rest is ${h2}`];
+    /** The context of a request that holds only an utterance and earlier turns of the caller's. */
+    const contextFor = (utterance: string, callerTurns: readonly string[] = []) =>
+      buildIntentContext({
+        utterance,
+        candidates: [],
+        recentTurns: callerTurns.map((text) => ({ speaker: 'caller' as const, text })),
+        pendingClarification: null,
+      }).context;
+    // Two texts of one request: an earlier turn of the caller's, then the utterance.
+    expect(contextFor(second, [first])).toEqual({
+      utterance: `the rest is ${h2}`,
+      candidates: [],
+      recentTurns: [{ speaker: 'caller', text: `my code is ${h1}` }],
+      pendingClarification: null,
+    });
+    // Two requests, one half each.
+    expect([contextFor(first).utterance, contextFor(second).utterance]).toEqual([
+      `my code is ${h1}`,
+      `the rest is ${h2}`,
+    ]);
+    // The same words in one text lose both halves.
+    expect(redact(`${first}, ${second}`)).toBe(
+      `my code is ${REDACTION_MARKER}, the rest is ${REDACTION_MARKER}`,
+    );
+  });
 });
 
 describe('redaction: key-like tokens', () => {
