@@ -138,8 +138,9 @@ export type KeyActionKind = KeyAction['kind'];
 export type KeyResolution =
   | { readonly kind: 'action'; readonly action: KeyAction }
   /**
-   * The key has no action here: the call says the one short fixed prompt that points to 0 for
-   * help, at most once every `NO_ACTION_PROMPT_INTERVAL_MS`.
+   * The key has no action here: the call says the one short fixed prompt that points to what 0
+   * does in this context, where 0 does anything, at most once every
+   * `NO_ACTION_PROMPT_INTERVAL_MS`.
    */
   | { readonly kind: 'noAction' }
   /**

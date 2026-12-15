@@ -8,7 +8,8 @@ import type { CallMode, KeyAction, KeyTable, KeypadContext } from '../types.js';
  * key map row by row.
  *
  * A table lists the keys that act and the keys that do nothing without a word. Every other key has
- * no action, which the key map answers with one short fixed prompt that points to 0 for help.
+ * no action, which the key map answers with one short fixed prompt that points to what 0 does in
+ * that context, where 0 does anything.
  *
  * How the key map becomes these tables:
  * - Its rows map to the contexts as the comment on KEYPAD_CONTEXTS says.
