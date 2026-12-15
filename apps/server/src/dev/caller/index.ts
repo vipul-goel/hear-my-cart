@@ -8,10 +8,11 @@ import { printLabelled } from './label.js';
 import { runTypedCaller } from './run.js';
 
 /*
- * The typed caller: a person types speech and keys, on their own machine, against the call
- * session and call flow that the server runs for a phone call. There is no phone, no telephony
- * account and no real speech, and every line it prints says so. It is for local development
- * only: it refuses production mode, and nothing in the server imports it.
+ * The typed caller: a person types speech and keys, on their own machine, into the server's own
+ * call session. With the default voice flow it runs the shopper's conversation, over a demo basket
+ * that exists only in this process; with VOICE_FLOW=probe it runs the short test call. There is no
+ * phone, no telephony account and no real speech, and every line it prints says so. It is for
+ * local development only: it refuses production mode, and nothing in the server imports it.
  *
  * `npm run dev:caller` runs this file. Imported, it only exports its parts: the console loop runs
  * only when this file is the script the process was started with.

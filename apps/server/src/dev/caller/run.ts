@@ -64,14 +64,17 @@ export function bannerLines(
   config: Pick<AppConfig, 'voiceFlow' | 'playbackTracker'>,
   catalog: Catalog,
 ): readonly string[] {
-  const flow =
-    config.voiceFlow === 'probe'
-      ? 'Voice flow: probe, the short test call, with its own sample bill.'
-      : `Voice flow: full. The demo basket is the sample bill (${sampleContents(catalog)}). It exists only in this process.`;
+  const probe = config.voiceFlow === 'probe';
+  const session = probe
+    ? "Typed lines go to the server's own call session, through a stand-in for the relay socket, and the session runs the short test call, not the shopper's conversation."
+    : "Typed lines go to the server's own call session, through a stand-in for the relay socket, and the session runs the shopper's conversation.";
+  const flow = probe
+    ? 'Voice flow: probe, the short test call, with its own sample bill.'
+    : `Voice flow: full. The demo basket is the sample bill (${sampleContents(catalog)}). It exists only in this process.`;
   return [
     'Mocked call for local development only. This is not a real phone call.',
     'There is no phone line, no telephony provider and no real speech.',
-    'Typed lines go to the call session and call flow that the server runs for a phone call, through a stand-in for the relay socket.',
+    session,
     flow,
     'No register or cashier is connected, so nothing is ever sent to one.',
     `Playback tracker: ${config.playbackTracker}. Nothing reports that speech finished playing, so a 1 after a readback is never taken as a confirmation.`,
