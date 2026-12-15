@@ -200,7 +200,7 @@ A draft is not a request. It becomes one only when the consent gate accepts a ke
 | From | Event | To |
 |---|---|---|
 | Draft | consent keypress accepted | `QUEUED` (card emitted) |
-| Draft | 45 seconds without consent; 2; pause; replacement by a new request; a change to its target line; the call ending or the lane being reset | discarded. Speech alone never discards a draft (section 9.4) |
+| Draft | 45 seconds without consent; 2; opening the keypad menu; pause; replacement by a new request; a change to its target line; the call ending or the lane being reset | discarded. Speech alone never discards a draft (section 9.4) |
 | `QUEUED` | the paired browser reports that it rendered this card on the active lane, or the simulated inbox accepts it | `DELIVERED` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier chooses Check with shopper | `DISCUSS` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier authorises the exact operation | `APPROVED_PENDING` (one conditional command is sent) |
@@ -411,7 +411,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 ## 10. Dialog and services
 
 - Keypad maps per context are data tables. The same tables drive the tests, and the keypad documentation is checked against them. The maps are specified in [FEATURES.md](FEATURES.md).
-- A key with no action in the current context gets one short fixed prompt pointing to 0 for help, at most once in 10 seconds. Keys 8 and 9 in staffed mode are the exception: they are ignored silently.
+- A key with no action in the current context gets one short fixed prompt pointing to what 0 does there, where 0 does anything, at most once in 10 seconds. Keys 8 and 9 in staffed mode are the exception: they are ignored silently.
 - Exact keys, totals, request status, alert events and all confirmations bypass the language model.
 - Voice code reaches the rest of the system only through four facades: query (read-only facts with freshness guards), draft (create, read back, expire, cancel), request (submit through the gate, status, withdraw through the gate) and session (pairing steps, starting a solo demo, the solo 8 and 9 signals). None of them can write to the register.
 - While a request is open, a new change request is not drafted: the caller is told a request is already open and that 6 gives its status. A request for an item that is not on the bill is not drafted either. Two tasks in one utterance get a prompt to do one thing at a time.

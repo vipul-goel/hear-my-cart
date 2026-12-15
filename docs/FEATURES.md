@@ -370,7 +370,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
 - A consent is single-use and bound to this call, this draft and the target version.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
-- A draft ends by consent, by 2, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
+- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
 - On consent the request becomes QUEUED and the caller hears “Sending your request.”
 - The card goes only to the register of the paired lane and generation. Card delivery uses the authenticated register channel; a browser cannot claim another role, lane or price.
 - Only one request can be open per basket. While a request is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
@@ -644,7 +644,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 The normal-call 1 never sends or withdraws a request.
 
-A key with no action in the current context gets one short fixed prompt that points to 0 for help, at most once in 10 seconds. The one exception is 8 and 9 in staffed mode, which are ignored silently.
+A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The one exception is 8 and 9 in staffed mode, which are ignored silently.
 
 ### 6.3 Input modes
 
