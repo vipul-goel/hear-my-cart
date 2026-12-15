@@ -107,9 +107,20 @@ import {
  * resolver's own words. Help asked for while a confirmation is pending is said here instead, from
  * the same help words over only the keys the gate acts on as the confirmation stands: before its
  * replays stop, 1, 2, 7 and star (the gate keeps the hash key until then); after they stop, 2, 7,
- * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5). Every speech
- * turn ends with `gate.understood`: at once when it is not sent to the resolver, otherwise once the
- * answer has been acted on or dropped.
+ * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5).
+ *
+ * The consent gate holds a pending confirmation from each final utterance until the call has worked
+ * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
+ * is still current when its answer comes only if the turn counts as worked out, and `workedOut`
+ * alone decides which turns count: a turn answered here, at once, without the resolver, and a turn
+ * the resolver answered with anything but `abandoned`; each only when no step failed while the
+ * controller handled the turn, as it arrived or while its answer was acted on. A failure logged
+ * for another input while the model answers does not count. A current turn that counts is
+ * reported as it arrives if it was answered at once, and otherwise inside the turn's action, once
+ * its resolution has been routed. A current turn the resolver dropped, or one a step failed on, is
+ * not reported, so its hold lasts until the first 1, a reading of the readback again, the end of
+ * the confirmation, or a later turn that is worked out. A turn that is no longer current when its
+ * answer comes is reported all the same; the gate ignores it.
  *
  * Messages. The controller hears the call's messages from the session facade. Its listener only
  * reads and queues speech (a delivery may run inside a register step):
@@ -219,6 +230,39 @@ function keysTheGateActsOn(table: KeyTable, pending: Confirmation): KeyTable {
   );
 }
 
+/**
+ * A turn that was not left to the resolver: the controller answered it here, at once, or a step
+ * failed before the resolver took it.
+ */
+const AT_ONCE = 'atOnce';
+
+/**
+ * Whether a speech turn counts as worked out: only then is the consent gate told
+ * (`gate.understood`) about a turn that is still current when its answer comes, so that a
+ * confirmation the turn holds no longer waits for it (docs/TRD.md, section 9.4). This is the only
+ * place that decides it.
+ *
+ * `answer` is the resolver's resolution, or `AT_ONCE` for a turn that was not left to the resolver.
+ * `failed` says whether a step logged a failure while the controller handled the turn: as it
+ * arrived, or while its answer was acted on.
+ *
+ * Two cases count, each only when nothing failed: a resolution other than `abandoned`, and a turn
+ * answered here, at once (the welcome, the keypad menu, a call with no basket, speech after the
+ * end). The words of a turn the resolver dropped, or of one a step failed on, were not worked out:
+ * a confirmation the turn holds waits on, until the first 1, a reading of the readback again, the
+ * end of the confirmation, or a later turn that counts.
+ */
+function workedOut(answer: Resolution | typeof AT_ONCE, failed: boolean): boolean {
+  if (failed) return false;
+  return answer === AT_ONCE || answer.kind !== 'abandoned';
+}
+
+/** What the controller learnt as a speech turn arrived. Set once the arrival is over. */
+interface Arrival {
+  /** True when a step logged a failure while the turn arrived. */
+  failed: boolean;
+}
+
 /** Builds the call flow of one call over its dialog modules. */
 export function createConversationFlow(deps: DialogDeps, parts: ConversationParts): CallFlow {
   const { facades, logger, clock } = deps;
@@ -237,6 +281,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   let stopHearing: Unsubscribe | null = null;
   let begun = false;
   let over = false;
+  /**
+   * How many failures have been logged. It is read as the controller starts and ends each part of
+   * its work on a speech turn (the turn's arrival, and the action on its answer), so a failure
+   * counts only for the turn being handled when it was logged.
+   */
+  let failures = 0;
 
   /* Logging: fixed words only. */
 
@@ -249,6 +299,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   const failed = (step: string): void => {
+    failures += 1;
     try {
       logger.warn({ event: 'conversationFailed', step }, 'the conversation failed at a step');
     } catch {
@@ -744,28 +795,45 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
-  /** Acts on a resolution through its turn, then says the turn has been worked out. */
-  const finishTurn = (target: FlowSession, live: Turn, resolution: Resolution): void => {
+  /**
+   * Acts on a resolution through its turn. Inside the turn's action, once the resolution has been
+   * routed, the gate is told the turn has been worked out if it counts (`workedOut`): a failure
+   * before the answer came (`failedBefore`: as the turn arrived, or the resolver's own) or while
+   * routing keeps it from counting. A turn that is no longer current, so that its action does not
+   * run, is reported all the same. If `act` throws, a step has failed on the turn, and the turn is
+   * not reported after that.
+   */
+  const finishTurn = (
+    target: FlowSession,
+    live: Turn,
+    resolution: Resolution,
+    failedBefore: boolean,
+  ): void => {
     let ran = false;
     try {
       ran = live.act(() => {
+        const before = failures;
         try {
           if (!over) route(target, resolution);
         } catch {
           failed('route');
         } finally {
-          understood(target, live);
+          if (workedOut(resolution, failedBefore || failures !== before)) understood(target, live);
         }
       });
     } catch {
       failed('turn');
+      return;
     }
     // A turn that is no longer current did nothing; the gate ignores it, and is told all the same.
     if (!ran) understood(target, live);
   };
 
-  /** Hands a turn to the resolver. False when the resolver did not take it. */
-  const resolveTurn = (target: FlowSession, turn: SpeechTurn): boolean => {
+  /**
+   * Hands a turn to the resolver. False when the resolver did not take it. Its answer is acted on
+   * through `finishTurn`; an answer that fails is a failure of this turn.
+   */
+  const resolveTurn = (target: FlowSession, turn: SpeechTurn, arrival: Arrival): boolean => {
     const live = turn.turn;
     let pending: Promise<Resolution>;
     try {
@@ -776,21 +844,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     void pending.then(
       (resolution) => {
-        finishTurn(target, live, resolution);
+        finishTurn(target, live, resolution, arrival.failed);
       },
       () => {
         failed('resolve');
-        finishTurn(target, live, ABANDONED);
+        finishTurn(target, live, ABANDONED, true);
       },
     );
     return true;
   };
 
   /**
-   * Routes one final utterance. True when the resolver took it, so that the gate is told once the
-   * answer is worked out; false when the turn was answered here, at once.
+   * Routes one final utterance. True when the resolver took it: whether the gate is told is then
+   * decided when its answer comes (`finishTurn`). False when the turn was answered here, at once,
+   * or the resolver did not take it.
    */
-  const routeSpeech = (target: FlowSession, turn: SpeechTurn): boolean => {
+  const routeSpeech = (target: FlowSession, turn: SpeechTurn, arrival: Arrival): boolean => {
     syncFromGate(target);
     if (context === 'welcome' || mode === null) {
       // Before a mode is chosen: the welcome's fixed prompt; the speech never reaches the model.
@@ -811,7 +880,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       say(target, () => refusalText(viewNow(), 'unavailable', null));
       return false;
     }
-    return resolveTurn(target, turn);
+    return resolveTurn(target, turn, arrival);
   };
 
   /* Messages. */
@@ -896,12 +965,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     },
 
     speech(turn: SpeechTurn, target: FlowSession): void {
+      // The turn's arrival: every failure logged from here to the end of this method counts for it.
+      const before = failures;
+      const arrival: Arrival = { failed: false };
+      let taken = false;
       try {
-        if (!over && routeSpeech(target, turn)) return;
+        taken = !over && routeSpeech(target, turn, arrival);
       } catch {
         failed('speech');
       }
-      understood(target, turn.turn);
+      arrival.failed = failures !== before;
+      if (!taken && workedOut(AT_ONCE, arrival.failed)) understood(target, turn.turn);
     },
 
     consented(confirmation: Confirmation, target: FlowSession): void {

@@ -139,13 +139,14 @@ describe('[F01] modules that fail', () => {
     expect(
       h.capture.records().filter((record) => record.event === 'conversationFailed').length,
     ).toBeGreaterThan(0);
-    // Every turn is worked out, even with a broken resolver.
-    expect(h.understood).toEqual(h.turns.map((spoken) => spoken.turn));
+    // The turn whose answering module threw (the welcome's: no mode could be chosen) is not
+    // reported as worked out.
+    expect(h.understood).toEqual([]);
     expect(h.fakes.closed).toBe(true);
     expect(h.intents.calls).toBe(0);
   });
 
-  it('[F01] an answer that fails is dropped; the turn is worked out and keys still work', async () => {
+  it('[F01] an answer that fails is dropped; the turn is not reported as worked out, and keys still work', async () => {
     const h = await staffedCall({
       parts: (real) => ({
         ...real,
@@ -158,7 +159,7 @@ describe('[F01] modules that fail', () => {
     h.speak('what is the total');
     await h.settle(5_000);
     expect(h.fresh()).toEqual([]);
-    expect(h.understood).toEqual(h.turns.map((spoken) => spoken.turn));
+    expect(h.understood).toEqual([]);
     h.press('3');
     await h.settle();
     expect(h.fresh()).toHaveLength(1);

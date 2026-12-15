@@ -16,7 +16,8 @@ import {
 
 /*
  * Caller speech: when it may reach the model, how each resolution goes to exactly one dialog
- * module, and that every turn is worked out, whatever happens to it.
+ * module, and which turns the consent gate is told were worked out: every turn here but one the
+ * resolver dropped while it was still current.
  */
 
 function facts(h: ConversationHarness): BasketFacts {
@@ -113,7 +114,11 @@ describe('[T12] speech in the linked call', () => {
     expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
     expect(resolver.calls()).toBe(cases.length);
     expect(h.intents.calls).toBe(0);
-    expect(h.understood).toEqual(h.turns.map((spoken) => spoken.turn));
+    expect(h.understood).toEqual(
+      h.turns
+        .filter((_, index) => cases[index]?.resolution.kind !== 'abandoned')
+        .map((spoken) => spoken.turn),
+    );
     expect(h.trace).not.toContain('facade request.submit');
   });
 

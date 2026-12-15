@@ -411,7 +411,21 @@ export interface ConsentGate {
    */
   heard(turn: Turn): void;
   /**
-   * The call flow has worked out what the caller said in this turn, or will not work it out.
+   * The call flow has worked out what the caller said in this turn, or takes up none of its words
+   * at all, for example in a menu that takes only keys. Words answered with a fixed line count as
+   * worked out: the recovery line, after the language service failed, after a reply that could
+   * not be used or after the conversation's resolver failed inside itself, and the line that no
+   * facts can be given now.
+   * - The conversation flow reports a current turn that it answered at once, without the resolver,
+   *   or that the resolver answered with anything but `abandoned`, in both cases only when no step
+   *   of the conversation itself failed as the turn arrived or while its answer was acted on. It
+   *   does not report a current turn that the resolver dropped, or one that such a step failed on:
+   *   those words were never worked out.
+   * - The probe flow reports its one question once the language service has answered or failed,
+   *   before the fixed line that follows, and at once a turn whose words it does not take up.
+   * A flow may call this for a turn that is no longer current, whatever happened to the turn; the
+   * gate ignores it.
+   *
    * When the pending confirmation is held by this turn and the turn is still current, the hold
    * ends. Anything else does nothing and never throws: an older turn, a turn that is no longer
    * current, any turn while nothing is held, or a value that is not a turn at all.
@@ -599,7 +613,9 @@ export interface CallFlow {
    * A final caller utterance. Not called while speech interpretation is paused. The session has
    * already told the gate (`ConsentGate.heard`), so a pending confirmation is held by this turn:
    * the flow calls `session.gate.understood` with `turn.turn` once it has worked out what was
-   * said, or at once when it will not work it out.
+   * said, or at once when it takes up none of the words, as `ConsentGate.understood` says for each
+   * flow; without that call the hold lasts as `ConsentGate.heard` says. Once the turn is no longer
+   * current, it may call it whatever happened to the turn; the gate ignores that call.
    */
   speech(turn: SpeechTurn, session: FlowSession): void;
   /** The one fresh consent for a confirmation this flow opened. */
