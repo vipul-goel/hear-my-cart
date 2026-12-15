@@ -22,8 +22,9 @@ export interface Recent {
   readonly items: readonly ItemId[];
   /**
    * The caller's words that made the reference, redacted for the model and cut to the length of
-   * an earlier turn. Kept only in memory, never logged, and sent to the model again only beside a
-   * later utterance whose digits it cannot complete.
+   * an earlier turn. Kept only in memory, never logged, and sent to the model again only when the
+   * cut took nothing from them (see `ReferenceMemory.wasShortened`), and then only beside a later
+   * utterance whose digits they cannot complete.
    */
   readonly text: string;
 }
@@ -33,7 +34,7 @@ export interface Pending {
   readonly kind: 'whichItem' | 'howManyRemain';
   /** The items the question offered, in the order it said them; none for "Which item ...?". */
   readonly items: readonly ItemId[];
-  /** The caller's words that began the task, redacted and cut like `Recent.text`. */
+  /** The caller's words that began the task, redacted, cut and sent again like `Recent.text`. */
   readonly taskText: string;
   /** The question as the call said it. */
   readonly questionText: string;
@@ -65,15 +66,25 @@ export interface Ticket {
 export interface ReferenceMemory {
   /** What the call remembers now. */
   current(): Memory;
+  /**
+   * True when what the call remembers keeps `text` as the caller's words, and the cut to the
+   * length of an earlier turn shortened them when they were kept. Such words never go to the model
+   * again: the cut can fall inside a number said in parts, and leave too few of its digits for the
+   * redaction to see. Words are told apart by their text alone, so the same words kept whole also
+   * count as shortened while the shortened ones are remembered.
+   */
+  wasShortened(text: string): boolean;
   /** Starts the resolution of one utterance. Any earlier resolution still running stops counting. */
   begin(): Ticket;
   /** True while the ticket is the latest one and no reset has happened since it began. */
   isCurrent(ticket: Ticket): boolean;
   /**
-   * Replaces what the call remembers, as the ticket's utterance left it. Returns false and changes
-   * nothing when the ticket is no longer current.
+   * Replaces what the call remembers, as the ticket's utterance left it. `shortened` is that
+   * utterance's words as kept, given when the cut shortened them. Words remembered as shortened
+   * stay so while `next` keeps them. Returns false and changes nothing when the ticket is no longer
+   * current.
    */
-  commit(ticket: Ticket, next: Memory): boolean;
+  commit(ticket: Ticket, next: Memory, shortened?: string): boolean;
   /**
    * Forgets every reference, pending question and clarification count. A resolution still running
    * can no longer change the memory, and is abandoned.
@@ -83,18 +94,29 @@ export interface ReferenceMemory {
 
 export function createReferenceMemory(): ReferenceMemory {
   let memory = EMPTY_MEMORY;
+  // The caller's words that `memory` keeps and that the cut shortened, by their text. Each commit
+  // drops the words the memory no longer keeps.
+  let shortenedWords: ReadonlySet<string> = new Set();
   let epoch = 0;
   let serial = 0;
   const isCurrent = (ticket: Ticket): boolean => ticket.epoch === epoch && ticket.serial === serial;
   return {
     current: () => memory,
+    wasShortened: (text) => shortenedWords.has(text),
     begin() {
       serial += 1;
       return Object.freeze({ epoch, serial });
     },
     isCurrent,
-    commit(ticket, next) {
+    commit(ticket, next, shortened) {
       if (!isCurrent(ticket)) return false;
+      const words = [next.recent?.text, next.pending?.taskText];
+      shortenedWords = new Set(
+        words.filter(
+          (text): text is string =>
+            text !== undefined && (text === shortened || shortenedWords.has(text)),
+        ),
+      );
       memory = next;
       return true;
     },
@@ -102,6 +124,7 @@ export function createReferenceMemory(): ReferenceMemory {
       epoch += 1;
       serial = 0;
       memory = EMPTY_MEMORY;
+      shortenedWords = new Set();
     },
   };
 }

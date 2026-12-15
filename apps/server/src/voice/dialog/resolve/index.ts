@@ -580,16 +580,26 @@ function memoryWithoutFacts(
   }
 }
 
-/** Which earlier turns go to the model: as few as the question needs, see `mayAccompany`. */
-function turnsFor(memory: Memory, utterance: string): IntentTurnInput[] {
+/**
+ * Which earlier turns go to the model: as few as the question needs. The caller's kept words go
+ * only when the cut to the length of an earlier turn did not shorten them (see
+ * `ReferenceMemory.wasShortened`), and then only beside an utterance they may go with (see
+ * `mayAccompany`).
+ */
+function turnsFor(
+  memory: Memory,
+  utterance: string,
+  wasShortened: (text: string) => boolean,
+): IntentTurnInput[] {
+  const goesWith = (text: string): boolean => !wasShortened(text) && mayAccompany(text, utterance);
   const turns: IntentTurnInput[] = [];
   const pending = memory.pending;
   if (pending !== null) {
-    if (mayAccompany(pending.taskText, utterance)) {
+    if (goesWith(pending.taskText)) {
       turns.push({ speaker: 'caller', text: pending.taskText });
     }
     turns.push({ speaker: 'service', text: pending.questionText });
-  } else if (memory.recent !== null && mayAccompany(memory.recent.text, utterance)) {
+  } else if (memory.recent !== null && goesWith(memory.recent.text)) {
     turns.push({ speaker: 'caller', text: memory.recent.text });
   }
   return turns;
@@ -743,6 +753,10 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
       text: taskText,
       asking: !whole || !mayChange(said) || taskText !== said.text,
     };
+    // The kept words, when the cut to the length of an earlier turn shortened them: they never go
+    // to the model again (see `turnsFor`). Kept words are whole when they are all the words read
+    // now, and those are all the words said.
+    const shortened = whole && taskText === said.text ? undefined : taskText;
     const mentions = mentionsIn(said, items, (id) => bill.lines.has(id));
     // A new task drops the pending question and the assumption that came with it.
     const working = startsNewTask(before, mentions) ? EMPTY_MEMORY : before;
@@ -752,14 +766,14 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
       // Two tasks: neither is done, whatever a model would say. The items named stay remembered
       // together, so "it" afterwards is asked about.
       const named = tasks.filter((id) => bill.lines.has(id));
-      memory.commit(ticket, remember(named, asker.text, null, working.recent));
+      memory.commit(ticket, remember(named, asker.text, null, working.recent), shortened);
       return ONE_THING_AT_A_TIME;
     }
 
     const built = buildIntentContext<ItemId>({
       utterance: input.utterance,
       candidates: candidatesFor(bill, mentions, working),
-      recentTurns: turnsFor(working, input.utterance),
+      recentTurns: turnsFor(working, input.utterance, (text) => memory.wasShortened(text)),
       pendingClarification:
         working.pending === null
           ? null
@@ -791,7 +805,7 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
       before: kept,
     };
     const outcome = decide(reply, (ref) => built.keyFor(ref), turn);
-    memory.commit(ticket, outcome.memory);
+    memory.commit(ticket, outcome.memory, shortened);
     // Only a question back that belongs to a change carries `unasked`: the place that asks it
     // decides, from the way the reply went (see `Clarification.forChange`).
     if (outcome.unasked !== undefined) {
