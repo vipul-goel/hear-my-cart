@@ -107,7 +107,9 @@ import {
  * resolver's own words. Help asked for while a confirmation is pending is said here instead, from
  * the same help words over only the keys the gate acts on as the confirmation stands: before its
  * replays stop, 1, 2, 7 and star (the gate keeps the hash key until then); after they stop, 2, 7,
- * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5).
+ * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5). A repeat
+ * asked for in speech while a confirmation is pending gets the same words (`giveHelp`), not the
+ * last answer again: they name 7, the only key that reads the readback again.
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -645,13 +647,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * help words: before its replays stop, 1, 2, 7 and star, since the gate keeps the hash key; after
    * they stop, 2, 7, star and the hash key, since the gate drops every 1 (docs/FEATURES.md, section
    * 6.5). So help never offers a key the gate refuses.
+   *
+   * A repeat asked for in speech comes here too, with `otherwise`: while a confirmation is pending
+   * it gets these same words, which name 7, the only key that reads the readback again; with none
+   * pending, `otherwise` runs in place of the help dialog. Whether a confirmation is pending is
+   * decided here alone, for help and for that repeat.
    */
-  const giveHelp = (target: FlowSession): void => {
+  const giveHelp = (target: FlowSession, otherwise?: () => void): void => {
     syncFromGate(target);
     const pending = pendingNow(target);
     if (pending !== null) {
       const table = keysTheGateActsOn(keypad.table(context, mode), pending);
       say(target, () => helpWords(table, target.paused()));
+      return;
+    }
+    if (otherwise !== undefined) {
+      otherwise();
       return;
     }
     guard('help', () => {
@@ -781,8 +792,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         giveHelp(target);
         return;
       case 'repeat':
-        guard('repeat', () => {
-          help.repeat(target);
+        // While a confirmation is pending, the words of help; with none, the last answer again.
+        giveHelp(target, () => {
+          guard('repeat', () => {
+            help.repeat(target);
+          });
         });
         return;
       case 'clarify':
