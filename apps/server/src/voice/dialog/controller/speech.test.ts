@@ -16,8 +16,10 @@ import {
 
 /*
  * Caller speech: when it may reach the model, how each resolution goes to exactly one dialog
- * module, and which turns the consent gate is told were worked out: every turn here but one the
- * resolver dropped while it was still current.
+ * module, and which turns the consent gate is told were worked out: every turn here but those the
+ * call answered while they were still current with words that leave them to be worked out later:
+ * one the resolver dropped, one answered with a question back, and one answered with the recovery
+ * prompt.
  */
 
 function facts(h: ConversationHarness): BasketFacts {
@@ -114,9 +116,14 @@ describe('[T12] speech in the linked call', () => {
     expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
     expect(resolver.calls()).toBe(cases.length);
     expect(h.intents.calls).toBe(0);
+    // A turn dropped, one answered with a question back and one answered with the recovery prompt
+    // are not worked out yet.
     expect(h.understood).toEqual(
       h.turns
-        .filter((_, index) => cases[index]?.resolution.kind !== 'abandoned')
+        .filter((_, index) => {
+          const kind = cases[index]?.resolution.kind;
+          return kind !== 'abandoned' && kind !== 'clarify' && kind !== 'recover';
+        })
         .map((spoken) => spoken.turn),
     );
     expect(h.trace).not.toContain('facade request.submit');
@@ -241,8 +248,8 @@ describe('[T01][T12] speech that never reaches the model', () => {
   });
 });
 
-describe('[T06] every speech turn is worked out', () => {
-  it('[T06] in the linked call, in the keypad menu, stale, and after the end: each turn is worked out once', async () => {
+describe('[T06] which speech turns the gate is told about', () => {
+  it('[T06] a question answered from the bill, speech in the keypad menu, a turn made stale before its answer came, and a turn whose answer came after the call ended: each turn is reported once', async () => {
     const h = await staffedCall();
     h.speak('what is the total');
     await h.settle(5_000);

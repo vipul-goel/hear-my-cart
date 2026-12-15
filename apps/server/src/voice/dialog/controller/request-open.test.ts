@@ -19,9 +19,10 @@ import {
  * question that the resolver marks as belonging to a change is not asked while a request is open:
  * the caller hears only that a request is already open, in the draft dialog's words, the resolver
  * forgets the question, and the turn counts as worked out. Any other question back is asked, and so
- * is every one while no request is open. Whether a request is open is read as the answer is acted
- * on, not as the words were spoken, and only for a marked question: a read that fails leaves the
- * question asked, and the turn does not count as worked out.
+ * is every one while no request is open; a turn answered with a question that is asked does not
+ * count as worked out, as the caller's answer is still to come. Whether a request is open is read
+ * as the answer is acted on, not as the words were spoken, and only for a marked question: a read
+ * that fails leaves the question asked, and the turn does not count as worked out.
  *
  * The open request is a removal of the bread, sent through the keypad menu; the questions are about
  * the coffee.
@@ -197,7 +198,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
       const result = await turn(h, WORDS);
       expect(result.said, 'what the caller heard').toEqual([asked(question)]);
       expect(result.calls, 'drafts, cards and withdrawals').toEqual([]);
-      expect(result.workedOut, 'the turn was reported as worked out').toBe(true);
+      expect(result.workedOut, 'the turn was reported as worked out').toBe(false);
     }
     expect(resolver.forgotten, 'the questions forgotten').toEqual([]);
   });
@@ -298,11 +299,11 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     const about = await turn(h, 'Check how many coffees are on the bill.');
     expect(about.said, 'what the caller heard').toEqual([asked(whichCoffee(h))]);
     expect(about.calls, 'drafts, cards and withdrawals').toEqual([]);
-    expect(about.workedOut, 'the turn was reported as worked out').toBe(true);
+    expect(about.workedOut, 'the turn was reported as worked out').toBe(false);
     expect(h.fakes.request.open()?.status, 'the open request is as it was').toBe('QUEUED');
   });
 
-  it('[F05] with the real resolver, a watch the model asks about gets its own question while a request is open: no line, nothing forgotten, the turn worked out, and the answer sets the watch', async () => {
+  it('[F05] with the real resolver, a watch the model asks about gets its own question while a request is open: no line, nothing forgotten, the turn not worked out until its answer, and the answer sets the watch', async () => {
     const h = await staffedCall({ lines: LINES });
     await sendTheBreadRequest(h);
 
@@ -312,7 +313,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     expect(watch.calls, 'drafts, cards and withdrawals').toEqual([]);
     expect(watch.modules, 'the mark was asked for').toContain('resolver.asksAboutChange');
     expect(watch.modules, 'nothing forgotten').not.toContain('resolver.forgetQuestion');
-    expect(watch.workedOut, 'the turn was reported as worked out').toBe(true);
+    expect(watch.workedOut, 'the turn was reported as worked out').toBe(false);
 
     // The answer to that question sets the watch, with the request still open. The answer names
     // only the instant coffee, so it is the first candidate.
@@ -399,7 +400,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     const plain = await turn(h, WORDS);
     expect(plain.said, 'what the caller heard').toEqual([asked(unmarked)]);
     expect(failedSteps(h), 'the steps logged as failed').toEqual([]);
-    expect(plain.workedOut, 'the turn was reported as worked out').toBe(true);
+    expect(plain.workedOut, 'the turn was reported as worked out').toBe(false);
 
     const question = whichCoffee(h);
     resolver.next = question;

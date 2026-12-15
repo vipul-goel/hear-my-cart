@@ -1,4 +1,11 @@
 import type { BasketView, LineFacts, SpokenItem } from '../../../services/facade.js';
+import {
+  menuOnceEnded,
+  repeatOrEndKeys,
+  stoppedKeys,
+  type WaitingStage,
+  type WaitingSubject,
+} from '../draft/waiting.js';
 import type { ClarifyQuestion, RecoveryReason, Resolution, ResolveRefusal } from '../types.js';
 import { itemIdOf } from './items.js';
 
@@ -7,7 +14,8 @@ import { itemIdOf } from './items.js';
  * recovery prompt. They are filled from the resolution and the view as it is when they are said,
  * never from what the caller or the model said. Item names are the catalog's spoken names. A fact
  * about the bill (a quantity, or that an item is not on it) is said only when that view is
- * available and shows it; otherwise the words say only that nothing was sent.
+ * available and shows it; otherwise the words say only that nothing was sent. The recovery prompt
+ * is also worded by the confirmation waiting for its key when it is said, if one is.
  */
 
 const NOTHING_SENT = 'Nothing was sent.';
@@ -17,8 +25,19 @@ export const HOW_MANY_REMAIN = 'How many should remain?';
 
 const KEYPAD_OPTIONS = 'Press the hash key for the keypad menu, or 0 for help.';
 
-const RECOVERY = `Sorry, I didn't catch that. ${KEYPAD_OPTIONS}`;
-const CLARIFICATION_LIMIT = `You can use the keypad instead. ${KEYPAD_OPTIONS}`;
+const SORRY = "Sorry, I didn't catch that.";
+const USE_THE_KEYPAD = 'You can use the keypad instead.';
+const RECOVERY = `${SORRY} ${KEYPAD_OPTIONS}`;
+const CLARIFICATION_LIMIT = `${USE_THE_KEYPAD} ${KEYPAD_OPTIONS}`;
+
+/**
+ * A confirmation waiting for its key as the recovery prompt is said: what waits, and the state it
+ * is in then (`../draft/waiting.ts`).
+ */
+export interface WaitingConfirmation {
+  readonly subject: WaitingSubject;
+  readonly stage: WaitingStage;
+}
 
 const ONES = [
   'zero',
@@ -167,23 +186,65 @@ export function refusalText(
   }
 }
 
-/** The short recovery prompt with the keypad options. */
-export function recoveryText(reason: RecoveryReason): string {
-  return reason === 'clarificationLimit' ? CLARIFICATION_LIMIT : RECOVERY;
+/**
+ * The short recovery prompt: "Sorry, I didn't catch that.", or after a second question back on the
+ * same task, "You can use the keypad instead.". With no confirmation waiting, each is followed by
+ * the keypad options: "Press the hash key for the keypad menu, or 0 for help.". While one waits,
+ * the words follow the state it is in when they are said, and offer only keys that act then: never
+ * 1 (the caller's words hold the confirmation, so a 1 would not count) or 0, and the hash key only
+ * once the replays have stopped. For a draft:
+ * - armed: "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.", or
+ *   "You can use the keypad instead. The hash key opens the keypad menu once your request is sent
+ *   or cancelled. Press 7 to hear your request again, or 2 to cancel it.";
+ * - stopped: the same "Sorry" line, or "You can use the keypad instead. Press 7 to hear the request
+ *   again, 2 to cancel it, or the hash key for the keypad menu.";
+ * - reading: "Sorry, I didn't catch that." alone, or "You can use the keypad instead. The hash key
+ *   opens the keypad menu once your request is sent or cancelled.". Neither offers a key. A
+ *   reading follows by itself and gives the keys, or, while the bill cannot be checked, the words
+ *   said in its place do: the gate tries the reading again by itself once the caller has spoken. A
+ *   confirmation whose state cannot be told for sure, as when the gate cannot be read or the draft
+ *   dialog gives nothing for it, counts as being read too: no key is sure to act then.
+ * For a withdraw offer the same, with the offer's words: "Press 7 to hear the offer again, or 2 to
+ * keep your request.", "once the offer is answered", and "Press 7 to hear the offer again, 2 to
+ * keep your request, or the hash key for the keypad menu.". An offer whose request no longer
+ * stands as offered counts as being read in every state: nothing is said in place of its readings,
+ * and any key ends it.
+ */
+export function recoveryText(
+  reason: RecoveryReason,
+  waiting: WaitingConfirmation | null = null,
+): string {
+  const keypad = reason === 'clarificationLimit';
+  if (waiting === null) return keypad ? CLARIFICATION_LIMIT : RECOVERY;
+  const { subject, stage } = waiting;
+  if (!keypad) return stage === 'reading' ? SORRY : `${SORRY} ${repeatOrEndKeys(subject)}`;
+  switch (stage) {
+    case 'armed':
+      return `${USE_THE_KEYPAD} ${menuOnceEnded(subject)} ${repeatOrEndKeys(subject)}`;
+    case 'stopped':
+      return `${USE_THE_KEYPAD} ${stoppedKeys(subject)}`;
+    case 'reading':
+      return `${USE_THE_KEYPAD} ${menuOnceEnded(subject)}`;
+  }
 }
 
 /**
  * The words for a resolution the resolver words itself: a question back, a refusal or the
- * recovery prompt. Null for every other resolution, which another dialog words.
+ * recovery prompt, the last worded by `waiting`, the confirmation waiting for its key as the words
+ * are said, if any. Null for every other resolution, which another dialog words.
  */
-export function resolutionText(view: BasketView, resolution: Resolution): string | null {
+export function resolutionText(
+  view: BasketView,
+  resolution: Resolution,
+  waiting: WaitingConfirmation | null = null,
+): string | null {
   switch (resolution.kind) {
     case 'clarify':
       return clarifyText(resolution.question);
     case 'refuse':
       return refusalText(view, resolution.reason, resolution.item);
     case 'recover':
-      return recoveryText(resolution.reason);
+      return recoveryText(resolution.reason, waiting);
     default:
       return null;
   }

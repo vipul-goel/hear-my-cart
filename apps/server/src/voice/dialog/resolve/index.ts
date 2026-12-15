@@ -234,7 +234,8 @@ function recovering(turn: Turn, resolution: Resolution): Outcome {
 
 /**
  * An answer that declines the call's question or drops the task ("no", "never mind", "cancel"):
- * the recovery prompt with the keypad options, and the task and every assumption are forgotten.
+ * the recovery prompt, and the task and every assumption are forgotten. The prompt offers the
+ * keypad options, or while a confirmation is pending, only keys that act on it then.
  */
 function declined(): Outcome {
   return { resolution: UNUSABLE_REPLY, memory: EMPTY_MEMORY };

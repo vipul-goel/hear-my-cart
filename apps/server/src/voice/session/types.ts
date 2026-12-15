@@ -434,15 +434,19 @@ export interface ConsentGate {
   heard(turn: Turn): void;
   /**
    * The call flow has worked out what the caller said in this turn, or takes up none of its words
-   * at all, for example in a menu that takes only keys. Words answered with a fixed line count as
-   * worked out: the recovery line, after the language service failed, after a reply that could
-   * not be used or after the conversation's resolver failed inside itself, and the line that no
-   * facts can be given now.
+   * at all, for example in a menu that takes only keys. Each flow says which of its answers leave
+   * the words worked out:
    * - The conversation flow reports a current turn that it answered at once, without the resolver,
-   *   or that the resolver answered with anything but `abandoned`, in both cases only when no step
-   *   of the conversation itself failed as the turn arrived or while its answer was acted on. It
-   *   does not report a current turn that the resolver dropped, or one that such a step failed on:
-   *   those words were never worked out.
+   *   or that the resolver answered with anything but these: `abandoned`; a question back that the
+   *   call asks; the recovery line, for any reason (after the language service failed, after a
+   *   reply that could not be used, after the resolver failed inside itself, or after a second
+   *   question back on the same task). In both cases it reports the turn only when no step of the
+   *   conversation itself failed as the turn arrived or while its answer was acted on. A question
+   *   back that is not asked, because the line that a request is already open is said in its place,
+   *   counts as worked out, and so does a refusal, the line that the bill cannot be checked now
+   *   among them. It does not report a current turn that the resolver dropped, that it answered
+   *   with a question back it asked or with the recovery line, or that such a step failed on: those
+   *   words are not worked out, and a 1 may be the caller's answer to the question.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the

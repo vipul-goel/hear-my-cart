@@ -97,9 +97,9 @@ const INTERRUPTED = 'The message was interrupted, so that key did not count. Not
 const STOPPED =
   'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 const HELD =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
 const HELD_OFFER =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const READBACK_FAILED = 'I could not read that request back. Nothing was sent.';

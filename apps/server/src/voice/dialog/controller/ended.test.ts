@@ -181,7 +181,9 @@ describe('[F01] modules that fail', () => {
     await h.settle(5_000);
     expect(h.fresh()).toEqual([recoveryText('unavailable')]);
     expect(h.intents.calls).toBe(0);
-    expect(h.understood).toEqual(h.turns.map((spoken) => spoken.turn));
+    // Words answered with the recovery prompt are not worked out: the turn is not reported.
+    expect(h.turns).toHaveLength(1);
+    expect(h.understood).toEqual([]);
     h.press('3');
     await h.settle();
     expect(h.fresh()).toHaveLength(1);

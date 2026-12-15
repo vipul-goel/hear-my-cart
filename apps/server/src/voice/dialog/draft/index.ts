@@ -43,7 +43,9 @@ import {
   withdrawRefusalText,
   withdrawalEndedText,
   type KeyLine,
+  type StillWaiting,
 } from './spoken.js';
+import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
 /*
  * The draft dialog of one call: a validated change becomes a draft, its readback is read through
@@ -87,20 +89,31 @@ import {
  *   The gate's own check of the target version at consent stays as the second guard.
  * - `gateKey` is a report, never consent. It first ends a withdraw offer whose request no longer
  *   stands as offered, as above, and says nothing about the key. Otherwise, a 1 the gate held is
- *   answered with words saying it did not count and giving the confirmation's keys again; a key
- *   the gate did not act on while the draft's last reading was not read, as above, and no later
- *   reading has been lost to the caller's speech since, is answered with `READBACK_WITHHELD`
- *   again, for every such key; and a key that came too early, or while an interrupted readback
- *   waits to be read again, or after the replays stopped, is answered as well, once per reading of
- *   the readback. A reading lost before it was sent, with nothing read since `READBACK_WITHHELD`,
- *   was no message, and while the bill cannot be checked, what is said when the wait after the
- *   caller's speech ends is `READBACK_WITHHELD` again, after which a key does not count either.
- *   So, below the limit of interrupted readbacks, a key then gets a line that gives no reason and
- *   names no key, once per reading as well: never the line for a key that came too early or for
- *   an interrupted message. Every such line shares one coalescing key, so a burst of keys gives
- *   one line. A line still waiting is dropped once the confirmation ends, and one with
- *   `READBACK_WITHHELD` once a 7 or a re-prompt starts a later reading; as that line is sent, it
- *   is said only if the last reading still stands as not read.
+ *   answered with words saying it did not count, then naming the request still waiting and the
+ *   keys that act on it as the confirmation stands when the line is sent, as `waiting` gives it
+ *   (below). The gate holds a 1 only while armed, so the line names 1, 2 and 7 unless the
+ *   confirmation has changed by then: once the replays have stopped it names 7, 2 and the hash key,
+ *   and while it is being read again, after a 7, or counts as being read, it names no request and
+ *   no key. A key the gate did not act on while the draft's last
+ *   reading was not read, as above, and no later reading has been lost to the caller's speech
+ *   since, is answered with `READBACK_WITHHELD` again, for every such key; and a key that came too
+ *   early, or while an interrupted readback waits to be read again, or after the replays stopped,
+ *   is answered as well, once per reading of the readback. A reading lost before it was sent, with
+ *   nothing read since `READBACK_WITHHELD`, was no message, and while the bill cannot be checked,
+ *   what is said when the wait after the caller's speech ends is `READBACK_WITHHELD` again, after
+ *   which a key does not count either. So, below the limit of interrupted readbacks, a key then
+ *   gets a line that gives no reason and names no key, once per reading as well: never the line
+ *   for a key that came too early or for an interrupted message. Every such line shares one
+ *   coalescing key, so a burst of keys gives one line. A line still waiting is dropped once the
+ *   confirmation ends, and one with `READBACK_WITHHELD` once a 7 or a re-prompt starts a later
+ *   reading; as that line is sent, it is said only if the last reading still stands as not read.
+ * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
+ *   recovery prompt and for the line for a held 1 (`stageOf`): the gate's own state, except that a
+ *   draft whose last reading was not read, as above, with nothing read since, counts as being read,
+ *   also once the replays have stopped, since the gate then tries that reading again by itself
+ *   once the caller has spoken; and an offer whose request no longer stands as offered counts as
+ *   being read in every state, since any key ends it. Lines name no key for either. It only reads:
+ *   the gate's pending confirmation, this dialog's records, and for an offer the open request.
  * - It says only: why a draft was refused, why a send or a withdrawal was refused (never a word of
  *   success: the request's status is the controller's to say), how a confirmation ended without
  *   consent, and what happened to a key. The readback and the withdraw offer are the gate's.
@@ -142,6 +155,13 @@ interface DraftReadings {
    * sent: one that was sent would have rendered, and reset or set this again.
    */
   withheldAt: number | null;
+  /**
+   * True when the words were said in place of a reading while the gate's count could not be read,
+   * so `withheldAt` stayed null; false again once a count is recorded or a reading renders with
+   * words. A reading lost since cannot be told apart then, so `stageOf` takes the words as still
+   * standing while no reading is in flight: a line then names no key.
+   */
+  withheldUncounted: boolean;
 }
 
 /** A draft confirmation this dialog opened. */
@@ -591,7 +611,10 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
     const words = draftReadback(facts);
-    if (words !== '') record.readings.withheldAt = null;
+    if (words !== '') {
+      record.readings.withheldAt = null;
+      record.readings.withheldUncounted = false;
+    }
     return words;
   };
 
@@ -635,6 +658,31 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     }
   };
 
+  /**
+   * The state a line said now words the dialog's pending confirmation in (`waiting`): the gate's
+   * own state (`waitingStage`), with two exceptions that a line names no key for.
+   * - A draft whose last reading was not read, with nothing read since (`withheldNow`), is being
+   *   read, also once the replays have stopped: the gate then tries that reading again by itself
+   *   when the wait after the caller's speech ends. This follows the gate's own mark: set as the
+   *   reading it waits on renders to no words, which `readbackWithheld` records here, and cleared
+   *   as the gate starts a later reading. That reading is in flight until it renders with words,
+   *   which clears the record, renders to no words again, which records it again, or is lost to
+   *   the caller's speech, which adds to the gate's count and so ends `withheldNow`. If the gate's
+   *   count could not be read as the words were said, the words count as standing while no
+   *   reading is in flight, until a reading renders with words (`withheldUncounted`).
+   * - An offer whose request no longer stands as offered is being read, in every state. Its
+   *   readings render to no words, which the gate marks the same way, though nothing is said in
+   *   their place and so nothing is recorded here; and any key ends it (`gateKey`).
+   */
+  const stageOf = (record: Opened, now: Confirmation): WaitingStage => {
+    if (record.kind === 'withdrawal') {
+      return standsAsOffered(record) ? waitingStage(now) : 'reading';
+    }
+    const uncounted =
+      record.readings.withheldUncounted && now.state === 'reading' && now.utteranceId === null;
+    return withheldNow(record, now) || uncounted ? 'reading' : waitingStage(now);
+  };
+
   const propose = (
     change: ProposedChange,
     session: FlowSession,
@@ -664,7 +712,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       lineId,
       lineVersion,
       item: facts.line.item,
-      readings: { withheldAt: null },
+      readings: { withheldAt: null, withheldUncounted: false },
     };
     // A readback that cannot state the draft exactly is never opened: nothing could invite a 1.
     const confirmation =
@@ -677,7 +725,9 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
             readback: () => draftReadbackNow(record, facts),
             // The gate asks for these only when the reading it waits on rendered to no words.
             readbackWithheld: () => {
-              record.readings.withheldAt = interruptionsOf(session, record);
+              const count = interruptionsOf(session, record);
+              record.readings.withheldAt = count;
+              record.readings.withheldUncounted = count === null;
               return READBACK_WITHHELD;
             },
             expiresAt,
@@ -730,6 +780,24 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     }
     failed('offer');
     say(session, () => OFFER_FAILED);
+  };
+
+  /**
+   * What the line for a held 1 names of the confirmation, read as the line is sent: the item its
+   * request is for, and the state it is in, as `waiting` gives it (`stageOf`). Null when it is no
+   * longer the pending confirmation or the gate cannot be read; the line then names no key.
+   */
+  const stillWaitingNow = (
+    session: FlowSession,
+    id: ConfirmationId,
+    record: Opened,
+  ): StillWaiting | null => {
+    try {
+      const now = session.gate.pending();
+      return now?.id === id ? { item: record.item, stage: stageOf(record, now) } : null;
+    } catch {
+      return null;
+    }
   };
 
   /**
@@ -841,7 +909,11 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         const record = opened.get(pending.id);
         if (record === undefined) return;
         if (result === 'held') {
-          sayKeyLine(session, () => keyResultText('held', record.kind));
+          // Which request still waits, and which keys act on it, as it stands when this is sent.
+          const { id } = pending;
+          sayKeyLine(session, () =>
+            keyResultText('held', record.kind, stillWaitingNow(session, id, record)),
+          );
           return;
         }
         // Every other result is said elsewhere or not at all: a consent, a 2 and a stale 1 end the
@@ -871,6 +943,19 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         sayKeyLine(session, () => keyResultText(line, record.kind));
       } catch {
         failed('key');
+      }
+    },
+
+    waiting(session: FlowSession): Waiting | null {
+      // Reads only: no gate call but `pending`, and nothing kept or changed.
+      try {
+        const now = session.gate.pending();
+        if (now === null) return null;
+        const record = opened.get(now.id);
+        if (record === undefined || !names(record, now.subject)) return null;
+        return { subject: record.kind, item: record.item, stage: stageOf(record, now) };
+      } catch {
+        return null;
       }
     },
   });

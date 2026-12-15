@@ -21,6 +21,7 @@ import type {
   FlowSession,
 } from '../session/types.js';
 import type { DtmfKey } from '../twilio/types.js';
+import type { Waiting } from './draft/waiting.js';
 
 /*
  * The contracts of the conversation: the keypad contexts and key tables, and one typed entry point
@@ -242,8 +243,9 @@ export const RESOLVE_REFUSALS = [
 export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
 
 /**
- * Why the call gives the recovery prompt and the keypad options: the intent provider's failure,
- * or a second consecutive clarification on the same task.
+ * Why the call gives the recovery prompt: the intent provider's failure, or a second consecutive
+ * clarification on the same task. It is followed by the keypad options, or while a confirmation is
+ * pending, by words that name only keys that act on it when the prompt is said, if any.
  */
 export type RecoveryReason = IntentFailure | 'clarificationLimit';
 
@@ -329,6 +331,18 @@ export interface DraftDialog {
   ): void;
   /** What the consent gate did with a key it took, as the call flow's `gateKey` reports it. */
   gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
+  /**
+   * The confirmation waiting for its key now, as a line said now words it: what waits, the item its
+   * request is for, and the state it is in. That is the gate's own state, with two exceptions that
+   * name no key. A draft whose last reading was not read, because the bill could not be checked,
+   * with nothing read since, is being read, also once the replays have stopped: the gate then tries
+   * that reading again by itself once the caller has spoken. An offer whose request no longer
+   * stands as offered is being read, in every state: any key ends it. It reads the gate's pending
+   * confirmation when called, and the open request for an offer; it changes nothing and never
+   * throws. Null when nothing is pending, when the pending confirmation is not one this dialog
+   * opened, or when the gate cannot be read.
+   */
+  waiting(session: FlowSession): Waiting | null;
 }
 
 /* ------------------------------------------------------------------------------------------ *

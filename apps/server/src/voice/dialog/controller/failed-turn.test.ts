@@ -12,7 +12,6 @@ import type {
   UtteranceId,
 } from '../../session/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
-import { keyResultText } from '../draft/spoken.js';
 import type * as KeypadModule from '../keypad/index.js';
 import type { DialogDeps, ResolveInput, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
@@ -56,6 +55,9 @@ const TURN_MS = 5_000;
 const MODEL_MS = 1_000;
 /** What the caller says once the readback has been heard. Only the resolver hears it. */
 const WORDS = 'Actually, wait.';
+/** The line for a held 1 while the removal of the first item, instant coffee, waits armed. */
+const HELD =
+  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
 
 const TOTAL: Resolution = Object.freeze({
   kind: 'query',
@@ -318,9 +320,7 @@ async function expectHeldThenSentOnce(h: ConversationHarness): Promise<void> {
   h.press('1');
   await h.settle(TURN_MS);
   expect(submits(h), 'requests sent by the first 1').toBe(0);
-  expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
-    keyResultText('held', 'draft'),
-  ]);
+  expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD]);
   h.press('1');
   await h.settle(TURN_MS);
   expect(submits(h), 'requests sent by the next fresh 1').toBe(1);
@@ -478,9 +478,7 @@ describe('[T06] a failure counts only for the turn it happened in', () => {
     h.press('1');
     await h.settle(TURN_MS);
     expect(submits(h), 'requests sent by the 1').toBe(1);
-    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(
-      keyResultText('held', 'draft'),
-    );
+    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(HELD);
   });
 
   it('[T06] an earlier turn whose answer fails while the model answers a later one does not count for the later one: its answer is said, it is worked out, and a fresh 1 after the answer sends one request at once', async () => {
@@ -504,8 +502,6 @@ describe('[T06] a failure counts only for the turn it happened in', () => {
     h.press('1');
     await h.settle(TURN_MS);
     expect(submits(h), 'requests sent by the 1').toBe(1);
-    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(
-      keyResultText('held', 'draft'),
-    );
+    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(HELD);
   });
 });

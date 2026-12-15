@@ -6,7 +6,6 @@ import {
   staffedCall,
   type ConversationHarness,
 } from '../../../../src/voice/dialog/controller/test-support.js';
-import { keyResultText } from '../../../../src/voice/dialog/draft/spoken.js';
 import { queryAnswer } from '../../../../src/voice/templates/query/index.js';
 import {
   TURN_MS,
@@ -42,6 +41,14 @@ const MAKE_COFFEE_ONE = 'Make the coffee one.';
 const REMOVE_THEM = 'Actually, remove them.';
 const LEAVE_IT = 'Wait, leave it.';
 const TOTAL = 'What is the total?';
+
+/** The line for a held 1 while the draft of instant coffee from two to one waits, armed. */
+const HELD_DRAFT =
+  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+
+/** The line for a held 1 while the offer to withdraw the instant coffee removal waits, armed. */
+const HELD_OFFER =
+  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 
 /** The two ways the view of the bill changes while the model answers. */
 const VIEW_CHANGES = ['stale, then live', 'live, then stale'] as const;
@@ -159,9 +166,7 @@ describe('[T06] words the call dropped while the model answered do not end the w
     h.press('1');
     await h.settle(TURN_MS);
     expect(callsOf(h, mark, 'request.submit'), 'what the first 1 sends').toEqual([]);
-    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
-      keyResultText('held', 'draft'),
-    ]);
+    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT]);
 
     h.press('1');
     await h.settle(TURN_MS);
@@ -178,9 +183,7 @@ describe('[T06] words the call dropped while the model answered do not end the w
     h.press('1');
     await h.settle(TURN_MS);
     expect(callsOf(h, mark, 'request.submit'), 'what the first 1 sends').toEqual([]);
-    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
-      keyResultText('held', 'draft'),
-    ]);
+    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT]);
   });
 
   it.each(VIEW_CHANGES)(
@@ -195,9 +198,7 @@ describe('[T06] words the call dropped while the model answered do not end the w
       h.press('1');
       await h.settle(TURN_MS);
       expect(callsOf(h, mark, 'request.withdraw'), 'what the first 1 withdraws').toEqual([]);
-      expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
-        keyResultText('held', 'withdrawal'),
-      ]);
+      expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_OFFER]);
       expect(h.fakes.request.open()?.requestId, 'the request is still open').toBe(open.requestId);
 
       if (change === 'live, then stale') {

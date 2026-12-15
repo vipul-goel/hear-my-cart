@@ -114,11 +114,11 @@ describe('[T06] the words of the draft dialog', () => {
   });
 
   it('[T06] a held 1 is answered without a word about acting on what was said, and with the keys of its confirmation', () => {
-    expect(keyResultText('held', 'draft')).toBe(
-      'That 1 did not count, because you had just spoken. Nothing was sent. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
+    expect(keyResultText('held', 'draft', { item: COFFEE, stage: 'armed' })).toBe(
+      'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
     );
-    expect(keyResultText('held', 'withdrawal')).toBe(
-      'That 1 did not count, because you had just spoken. Nothing was sent. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.',
+    expect(keyResultText('held', 'withdrawal', { item: COFFEE, stage: 'armed' })).toBe(
+      'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.',
     );
   });
 

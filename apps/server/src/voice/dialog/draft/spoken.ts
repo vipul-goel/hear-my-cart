@@ -7,6 +7,7 @@ import type {
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
 import { refusalText } from '../resolve/index.js';
+import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } from './waiting.js';
 
 /*
  * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
@@ -30,8 +31,6 @@ const ASK_AGAIN = 'You can ask for the change again to hear a new readback.';
 const TIMED_OUT = `That request timed out. ${NOTHING_SENT} You can ask for it again to hear a fresh readback.`;
 const STATUS_CHANGED = 'The status of your request changed, so it was not withdrawn.';
 const JUST_SPOKEN = 'That 1 did not count, because you had just spoken.';
-const SEND_KEYS = 'Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const WITHDRAW_KEYS = 'Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 const TOO_EARLY = 'That key came before the message finished, so it did not count.';
 const INTERRUPTED = 'The message was interrupted, so that key did not count.';
 const DID_NOT_COUNT = 'That key did not count.';
@@ -187,9 +186,12 @@ export function withdrawalEndedText(
 export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as const;
 /**
  * What the dialog says about a key the gate took without acting on it:
- * - `held`: a 1 right after the caller spoke, before the call had worked out the words. The key
- *   ends that turn, so the words are not acted on; the line gives the confirmation's keys again,
- *   and the next fresh 1 counts;
+ * - `held`: a 1 right after the caller spoke, before the call had worked out the words: words it
+ *   is still working out, words it answered with a question back or the recovery prompt, or words
+ *   it dropped. The key ends that turn, so the words are not acted on, and the next fresh 1
+ *   counts. The line says the 1 did not count and that nothing was sent, then names the request
+ *   still waiting with the keys that act on it, as the confirmation stands when the line is sent
+ *   (`waitingReminder`): none while it is being read again;
  * - `early`: a key while the readback was still playing, or before the gate armed;
  * - `interrupted`: a key while an interrupted readback waits to be read again;
  * - `lost`: a key while a draft's reading that was lost to the caller's speech before it was sent
@@ -202,11 +204,35 @@ export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as 
  */
 export type KeyLine = (typeof KEY_LINES)[number];
 
-/** The line for a key that did not count, for a draft's readback or a withdraw offer. */
-export function keyResultText(line: KeyLine, subject: 'draft' | 'withdrawal'): string {
+/**
+ * What a line names of the confirmation still waiting: the item its request is for, and the state
+ * the confirmation is in as the line is sent.
+ */
+export interface StillWaiting {
+  readonly item: SpokenItem | null;
+  readonly stage: WaitingStage;
+}
+
+/**
+ * The line for a key that did not count, for a draft's readback or a withdraw offer. Only `held`
+ * reads `waiting`: "That 1 did not count, because you had just spoken. Nothing was sent.", then
+ * what is still waiting with its keys, for example "Your request for tea is still waiting. Press 1
+ * to send it, 2 to cancel, or 7 to hear it again." while armed. Without `waiting`, or while the
+ * confirmation is being read again, the first two sentences alone.
+ */
+export function keyResultText(
+  line: KeyLine,
+  subject: WaitingSubject,
+  waiting: StillWaiting | null = null,
+): string {
   switch (line) {
-    case 'held':
-      return `${JUST_SPOKEN} ${NOTHING_SENT} ${subject === 'draft' ? SEND_KEYS : WITHDRAW_KEYS}`;
+    case 'held': {
+      const reminder =
+        waiting === null ? null : waitingReminder(subject, waiting.item, waiting.stage);
+      return reminder === null
+        ? `${JUST_SPOKEN} ${NOTHING_SENT}`
+        : `${JUST_SPOKEN} ${NOTHING_SENT} ${reminder}`;
+    }
     case 'early':
       return `${TOO_EARLY} ${NOTHING_SENT}`;
     case 'interrupted':
@@ -214,8 +240,6 @@ export function keyResultText(line: KeyLine, subject: 'draft' | 'withdrawal'): s
     case 'lost':
       return `${DID_NOT_COUNT} ${NOTHING_SENT}`;
     case 'stopped':
-      return subject === 'draft'
-        ? `${DID_NOT_COUNT} ${NOTHING_SENT} Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.`
-        : `${DID_NOT_COUNT} ${NOTHING_SENT} Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.`;
+      return `${DID_NOT_COUNT} ${NOTHING_SENT} ${stoppedKeys(subject)}`;
   }
 }

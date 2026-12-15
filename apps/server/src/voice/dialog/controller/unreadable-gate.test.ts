@@ -1,0 +1,412 @@
+import { describe, expect, it } from 'vitest';
+
+import type { CallFlow, FlowConsentGate, FlowSession } from '../../session/index.js';
+import type { Resolution } from '../types.js';
+import { conversationParts, createConversationFlow } from './index.js';
+import {
+  scriptedResolver,
+  sendRemovalOfFirstItem,
+  staffedCall,
+  type ConversationHarness,
+  type ScriptedResolver,
+} from './test-support.js';
+
+/*
+ * The recovery prompt when the consent gate cannot be read as the prompt is sent (docs/TRD.md,
+ * section 9.4; docs/FEATURES.md, F04). The failure is logged once, and the keypad context decides
+ * the words, as it names the confirmation last known to be pending. In a confirmation context the
+ * prompt takes the words for a confirmation still being read, which name no key that might not act
+ * then: "Sorry, I didn't catch that." alone, or "You can use the keypad instead." with only when
+ * the keypad menu opens. In any other context it takes the words for none pending. A question back
+ * and a refusal are said without reading the gate: with the gate unreadable as they are sent, they
+ * are said as ever, and nothing is logged. A confirmation pending that the draft dialog gives no
+ * state for, or a draft dialog that throws when asked, gives the same words for that confirmation
+ * being read; a throw is logged once.
+ *
+ * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
+ * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The conversation sees the
+ * call's session through a stand-in whose gate cannot be read while the test says so; the gate
+ * itself, and everything else, is the call's own. The resolver answers each utterance as the test
+ * says, with no model.
+ */
+
+/** Long enough for an answer to be acted on and said: past every coalescing and quiet window. */
+const TURN_MS = 5_000;
+
+const RECOVERY_READING = "Sorry, I didn't catch that.";
+const RECOVERY_DRAFT =
+  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
+const KEYPAD_DRAFT_READING =
+  'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.';
+const KEYPAD_OFFER_READING =
+  'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered.';
+const RECOVERY_NOTHING_WAITING =
+  "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+const KEYPAD_NOTHING_WAITING =
+  'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
+const HOW_MANY = 'How many should remain?';
+const CANNOT_HELP = "I can't help with that. Press 0 for help.";
+
+/** Whether the conversation's reads of the gate fail now. */
+interface GateReads {
+  fails: boolean;
+}
+
+/** The conversation over a view of the session whose gate cannot be read while `reads.fails`. */
+function withUnreadableGate(flow: CallFlow, reads: GateReads): CallFlow {
+  let wrapped: FlowSession | null = null;
+  const view = (session: FlowSession): FlowSession => {
+    if (wrapped !== null) return wrapped;
+    const gate: FlowConsentGate = Object.freeze({
+      begin: (request) => session.gate.begin(request),
+      pending: () => {
+        if (reads.fails) throw new Error('The gate cannot be read.');
+        return session.gate.pending();
+      },
+      interrupted: (signal) => {
+        session.gate.interrupted(signal);
+      },
+      end: (reason) => {
+        session.gate.end(reason);
+      },
+      understood: (turn) => {
+        session.gate.understood(turn);
+      },
+    });
+    wrapped = Object.freeze({
+      handle: session.handle,
+      turns: session.turns,
+      input: session.input,
+      speech: session.speech,
+      playback: session.playback,
+      gate,
+      get ended(): boolean {
+        return session.ended;
+      },
+      paused: () => session.paused(),
+      setPaused: (next: boolean) => {
+        session.setPaused(next);
+      },
+      end: () => {
+        session.end();
+      },
+    });
+    return wrapped;
+  };
+
+  return {
+    prompts: flow.prompts,
+    started(session) {
+      flow.started(view(session));
+    },
+    key(key, session) {
+      flow.key(key, view(session));
+    },
+    digitsCollected(entry, session) {
+      flow.digitsCollected(entry, view(session));
+    },
+    speech(spoken, session) {
+      flow.speech(spoken, view(session));
+    },
+    consented(confirmation, session) {
+      flow.consented(confirmation, view(session));
+    },
+    confirmationEnded(confirmation, reason, session) {
+      flow.confirmationEnded(confirmation, reason, view(session));
+    },
+    gateKey(result, pending, session) {
+      flow.gateKey?.(result, pending, view(session));
+    },
+    ended(source, session) {
+      flow.ended(source, view(session));
+    },
+  };
+}
+
+interface Call {
+  readonly h: ConversationHarness;
+  readonly resolver: ScriptedResolver;
+  readonly reads: GateReads;
+}
+
+async function call(): Promise<Call> {
+  const reads: GateReads = { fails: false };
+  const resolver = scriptedResolver();
+  const h = await staffedCall({
+    flow: (deps) =>
+      withUnreadableGate(
+        createConversationFlow(deps, { ...conversationParts(deps), resolver }),
+        reads,
+      ),
+  });
+  return { h, resolver, reads };
+}
+
+/** The keypad menu drafts the removal of instant coffee, and its readback is heard to the end. */
+async function removalArmed(h: ConversationHarness): Promise<void> {
+  h.press('#');
+  h.press('1');
+  h.press('2');
+  await h.armReadback();
+  const pending = h.callSession.gate.pending();
+  expect(pending?.subject.kind, 'a draft waits for its key').toBe('draft');
+  expect(pending?.state, 'its readback was heard to the end').toBe('armed');
+  h.fresh();
+}
+
+/** The removal of instant coffee is sent; 6 offers to withdraw it, heard to the end. */
+async function offerArmed(h: ConversationHarness): Promise<void> {
+  await sendRemovalOfFirstItem(h);
+  await h.settle(TURN_MS);
+  expect(h.fakes.request.open(), 'an open request').not.toBeNull();
+  h.press('6');
+  await h.settle();
+  await h.armReadback();
+  const pending = h.callSession.gate.pending();
+  expect(pending?.subject.kind, 'the offer to withdraw waits for its key').toBe('withdrawal');
+  expect(pending?.state, 'the offer was heard to the end').toBe('armed');
+  h.fresh();
+}
+
+/** Nothing waits for a key: the linked call as it starts. */
+function nothingWaiting(h: ConversationHarness): Promise<void> {
+  expect(h.callSession.gate.pending(), 'a confirmation').toBeNull();
+  return Promise.resolve();
+}
+
+/** The steps the conversation logged as failed, oldest first. */
+function failedSteps(h: ConversationHarness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'conversationFailed')
+    .map((record) => record.step);
+}
+
+/** What one utterance led to. */
+interface Answered {
+  /** Every text the caller heard for it. */
+  readonly said: readonly string[];
+  /** The steps logged as failed meanwhile. */
+  readonly failed: readonly unknown[];
+  /** True when the gate was told the turn was worked out. */
+  readonly reported: boolean;
+}
+
+/**
+ * The caller speaks. With `unreadable`, the gate cannot be read from the moment the words have
+ * arrived until their answer has been said.
+ */
+async function answered(
+  { h, resolver, reads }: Call,
+  resolution: Resolution,
+  unreadable: boolean,
+): Promise<Answered> {
+  resolver.next = resolution;
+  h.fresh();
+  const logged = failedSteps(h).length;
+  const before = h.turns.length;
+  h.speak('Actually, wait.');
+  reads.fails = unreadable;
+  await h.settle();
+  reads.fails = false;
+  await h.settle(TURN_MS);
+  const spoken = h.turns[before];
+  if (spoken === undefined) throw new Error('The words did not reach the conversation.');
+  return {
+    said: h.fresh(),
+    failed: failedSteps(h).slice(logged),
+    reported: h.understood.includes(spoken.turn),
+  };
+}
+
+interface Case {
+  readonly what: string;
+  readonly setUp: (h: ConversationHarness) => Promise<void>;
+  readonly resolution: Resolution;
+  readonly words: string;
+}
+
+const CASES: readonly Case[] = [
+  {
+    what: 'a draft waits for its key and the model times out',
+    setUp: removalArmed,
+    resolution: { kind: 'recover', reason: 'timeout' },
+    words: RECOVERY_READING,
+  },
+  {
+    what: 'a draft waits for its key and a second question back would be needed',
+    setUp: removalArmed,
+    resolution: { kind: 'recover', reason: 'clarificationLimit' },
+    words: KEYPAD_DRAFT_READING,
+  },
+  {
+    what: 'the offer to withdraw waits and the model is unavailable',
+    setUp: offerArmed,
+    resolution: { kind: 'recover', reason: 'unavailable' },
+    words: RECOVERY_READING,
+  },
+  {
+    what: 'the offer to withdraw waits and a second question back would be needed',
+    setUp: offerArmed,
+    resolution: { kind: 'recover', reason: 'clarificationLimit' },
+    words: KEYPAD_OFFER_READING,
+  },
+  {
+    what: 'nothing waits for a key and the reply cannot be used',
+    setUp: nothingWaiting,
+    resolution: { kind: 'recover', reason: 'invalid' },
+    words: RECOVERY_NOTHING_WAITING,
+  },
+  {
+    what: 'nothing waits for a key and a second question back would be needed',
+    setUp: nothingWaiting,
+    resolution: { kind: 'recover', reason: 'clarificationLimit' },
+    words: KEYPAD_NOTHING_WAITING,
+  },
+];
+
+describe('[T06] the recovery prompt when the gate cannot be read as it is sent', () => {
+  it.each(CASES)(
+    '[T06] $what: the words the keypad context gives, the failure logged once, the turn not reported, and nothing sent or withdrawn',
+    async ({ setUp, resolution, words }) => {
+      const current = await call();
+      const { h } = current;
+      await setUp(h);
+      const waiting = h.callSession.gate.pending();
+      const calls = h.fakes.calls.length;
+
+      const result = await answered(current, resolution, true);
+      expect(result.said, 'what the caller hears').toEqual([words]);
+      expect(result.failed, 'the steps logged as failed').toEqual(['gate']);
+      expect(result.reported, 'the turn was reported as worked out').toBe(false);
+      expect(h.callSession.gate.pending(), 'the confirmation waiting').toEqual(waiting);
+      expect(
+        h.fakes.calls.slice(calls).map((made) => made.method),
+        'sends and withdrawals',
+      ).not.toContain('request.submit');
+      expect(
+        h.fakes.calls.slice(calls).map((made) => made.method),
+        'sends and withdrawals',
+      ).not.toContain('request.withdraw');
+    },
+  );
+
+  it('[T06] once the gate can be read again, the next prompt is worded by the state the confirmation is in, and nothing is logged', async () => {
+    const current = await call();
+    await removalArmed(current.h);
+    const unread = await answered(current, { kind: 'recover', reason: 'timeout' }, true);
+    expect(unread.said, 'what the caller hears with the gate unreadable').toEqual([
+      RECOVERY_READING,
+    ]);
+    const read = await answered(current, { kind: 'recover', reason: 'timeout' }, false);
+    expect(read.said, 'what the caller hears with the gate readable').toEqual([RECOVERY_DRAFT]);
+    expect(read.failed, 'the steps logged as failed').toEqual([]);
+  });
+});
+
+describe('[T06] a question back and a refusal are said without reading the gate', () => {
+  it('[T06] a question back while a draft waits, with the gate unreadable as it is sent: the question as ever, nothing logged, and the turn not reported', async () => {
+    const current = await call();
+    const { h } = current;
+    await removalArmed(h);
+    const coffee = h.fakes.register.line('COF-I');
+    if (coffee === null) throw new Error('No instant coffee is on the bill.');
+    const result = await answered(
+      current,
+      { kind: 'clarify', question: { kind: 'howManyRemain', item: coffee.item } },
+      true,
+    );
+    expect(result.said, 'what the caller hears').toEqual([HOW_MANY]);
+    expect(result.failed, 'the steps logged as failed').toEqual([]);
+    expect(result.reported, 'the turn was reported as worked out').toBe(false);
+  });
+
+  it('[T06] a refusal with the gate unreadable as it is sent: the refusal as ever, nothing logged, and the turn reported', async () => {
+    const current = await call();
+    const result = await answered(
+      current,
+      { kind: 'refuse', reason: 'unsupported', item: null },
+      true,
+    );
+    expect(result.said, 'what the caller hears').toEqual([CANNOT_HELP]);
+    expect(result.failed, 'the steps logged as failed').toEqual([]);
+    expect(result.reported, 'the turn was reported as worked out').toBe(true);
+  });
+});
+
+/** A conversation whose draft dialog gives no state for the confirmation waiting, or throws. */
+async function callWhereDialogGivesNothing(throws: boolean): Promise<Call> {
+  const resolver = scriptedResolver();
+  const h = await staffedCall({
+    parts: (real) => ({
+      ...real,
+      resolver,
+      draft: {
+        ...real.draft,
+        waiting: () => {
+          if (throws) throw new Error('The draft dialog cannot say.');
+          return null;
+        },
+      },
+    }),
+  });
+  return { h, resolver, reads: { fails: false } };
+}
+
+interface FallbackCase {
+  readonly what: string;
+  readonly throws: boolean;
+  readonly setUp: (h: ConversationHarness) => Promise<void>;
+  readonly resolution: Resolution;
+  readonly words: string;
+  readonly failed: readonly string[];
+}
+
+const FALLBACK_CASES: readonly FallbackCase[] = [
+  {
+    what: 'a draft waits for its key, the draft dialog gives no state for it, and the model times out',
+    throws: false,
+    setUp: removalArmed,
+    resolution: { kind: 'recover', reason: 'timeout' },
+    words: RECOVERY_READING,
+    failed: [],
+  },
+  {
+    what: 'a draft waits for its key, asking the draft dialog throws, and the model times out',
+    throws: true,
+    setUp: removalArmed,
+    resolution: { kind: 'recover', reason: 'timeout' },
+    words: RECOVERY_READING,
+    failed: ['waiting'],
+  },
+  {
+    what: 'the offer to withdraw waits, the draft dialog gives no state for it, and a second question back would be needed',
+    throws: false,
+    setUp: offerArmed,
+    resolution: { kind: 'recover', reason: 'clarificationLimit' },
+    words: KEYPAD_OFFER_READING,
+    failed: [],
+  },
+  {
+    what: 'the offer to withdraw waits, asking the draft dialog throws, and a second question back would be needed',
+    throws: true,
+    setUp: offerArmed,
+    resolution: { kind: 'recover', reason: 'clarificationLimit' },
+    words: KEYPAD_OFFER_READING,
+    failed: ['waiting'],
+  },
+];
+
+describe('[T06] the recovery prompt while a confirmation waits that the draft dialog gives no state for', () => {
+  it.each(FALLBACK_CASES)(
+    '[T06] $what: the words for that confirmation being read, which name no key that might not act, and the turn not reported',
+    async ({ throws, setUp, resolution, words, failed }) => {
+      const current = await callWhereDialogGivesNothing(throws);
+      await setUp(current.h);
+      const result = await answered(current, resolution, false);
+      expect(result.said, 'what the caller hears').toEqual([words]);
+      expect(result.failed, 'the steps logged as failed').toEqual(failed);
+      expect(result.reported, 'the turn was reported as worked out').toBe(false);
+    },
+  );
+});
