@@ -232,7 +232,9 @@ export const RESOLVE_REFUSALS = [
   'unavailable',
 ] as const;
 /**
- * Why an utterance leads to nothing but words saying so. Nothing is drafted.
+ * Why an utterance leads to nothing but words saying so. Nothing is drafted. While a confirmation
+ * waits for its key, the same line can go on with what is still waiting, depending on the state of
+ * that confirmation (`refusalText`).
  * - `unsupported`: not something the call can do; no fact is invented.
  * - `oneThingAtATime`: two tasks in one utterance.
  * - `notOnBill`: the item named is not on the bill.
@@ -316,7 +318,9 @@ export interface Resolver {
 export interface DraftDialog {
   /**
    * Makes a draft of the change and opens its confirmation, which reads it back. It replaces a
-   * pending draft. When the draft is refused the call says why and nothing is read back.
+   * pending draft. When the draft is refused the call says why, and nothing is read back. While a
+   * confirmation waits for its key, the same line can go on with what is still waiting, depending
+   * on the reason and on the state of that confirmation (`draftRefusalText`).
    */
   propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */

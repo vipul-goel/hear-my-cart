@@ -17,12 +17,13 @@ import {
 /*
  * A question back while a request is open (docs/FEATURES.md, F05; docs/TRD.md, section 10). A
  * question that the resolver marks as belonging to a change is not asked while a request is open:
- * the caller hears only that a request is already open, in the draft dialog's words, the resolver
- * forgets the question, and the turn counts as worked out. Any other question back is asked, and so
- * is every one while no request is open; a turn answered with a question that is asked does not
- * count as worked out, as the caller's answer is still to come. Whether a request is open is read
- * as the answer is acted on, not as the words were spoken, and only for a marked question: a read
- * that fails leaves the question asked, and the turn does not count as worked out.
+ * the caller hears only that a request is already open, in the draft dialog's words, followed in
+ * the same text, while the offer to withdraw waits for its key, by that offer and its keys; the
+ * resolver forgets the question, and the turn counts as worked out. Any other question back is
+ * asked, and so is every one while no request is open; a turn answered with a question that is
+ * asked does not count as worked out, as the caller's answer is still to come. Whether a request
+ * is open is read as the answer is acted on, not as the words were spoken, and only for a marked
+ * question: a read that fails leaves the question asked, and the turn does not count as worked out.
  *
  * The open request is a removal of the bread, sent through the keypad menu; the questions are about
  * the coffee.
@@ -40,6 +41,10 @@ const LINES: readonly FakeLineSeed[] = [
 const TURN_MS = QUIET_MS * 2;
 
 const WORDS = 'Take some of the coffee off.';
+
+/** Said after the line, in the same text, while the offer to withdraw is armed. */
+const OFFER_WAITING =
+  'The offer to withdraw your request for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
 interface MarkingResolver extends Resolver {
@@ -153,16 +158,21 @@ async function turn(h: ConversationHarness, words: string): Promise<TurnResult> 
   };
 }
 
-/** Fails unless the caller heard the line and nothing else, and no other dialog was reached. */
-function expectOnlyTheLine(h: ConversationHarness, result: TurnResult): void {
+/**
+ * Fails unless the caller heard the line and nothing else, followed in the same text by `waiting`
+ * when it is given, and no other dialog was reached. With `waiting`, the draft dialog was asked
+ * once what waits, as the line was sent, and for nothing else.
+ */
+function expectOnlyTheLine(h: ConversationHarness, result: TurnResult, waiting?: string): void {
+  const line = draftRefusalText(h.fakes.query.view(), 'requestOpen', null);
   expect(result.said, 'what the caller heard').toEqual([
-    draftRefusalText(h.fakes.query.view(), 'requestOpen', null),
+    waiting === undefined ? line : `${line} ${waiting}`,
   ]);
   expect(result.calls, 'drafts, cards and withdrawals').toEqual([]);
   expect(
     result.modules.filter((call) => !call.startsWith('resolver.')),
     'the dialogs the turn reached',
-  ).toEqual([]);
+  ).toEqual(waiting === undefined ? [] : ['draft.waiting']);
   expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
 }
 
@@ -223,7 +233,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     expect(result.said, 'what the caller heard').toEqual([asked(plain.next)]);
   });
 
-  it('[F05] with the offer to withdraw heard to the end, a marked question back gives only the line; the offer still waits with the same id and state', async () => {
+  it('[F05] with the offer to withdraw heard to the end, a marked question back gives only the line, followed in the same text by the offer still waiting with its keys; the offer still waits with the same id and state', async () => {
     const resolver = markingResolver();
     const h = await callWith(resolver, true);
     h.press('6');
@@ -236,7 +246,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     resolver.mark(question);
 
     const result = await turn(h, WORDS);
-    expectOnlyTheLine(h, result);
+    expectOnlyTheLine(h, result, OFFER_WAITING);
     expect(resolver.forgotten, 'the questions forgotten').toEqual([question]);
     const after = h.callSession.gate.pending();
     expect(after?.id, 'the offer still waiting').toBe(offer?.id);

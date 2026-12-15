@@ -30,7 +30,9 @@ import {
  * should remain) are a new change request too. They get the line at once, with no question first,
  * and the caller's next words are read on their own, never as the answer to a question the caller
  * did not hear. A question about the bill still gets its own question back, then its answer. With
- * no request open, those questions back are asked as before.
+ * no request open, those questions back are asked as before. While the offer to withdraw the open
+ * request waits for its key, heard to the end, the line is followed in the same text by that offer
+ * and its keys, and the words withdraw nothing.
  *
  * Each call is a staffed call with the real resolver and a scripted model. The open request is a
  * removal of the bread, sent through the keypad menu, so no scene about coffee is about the open
@@ -39,6 +41,10 @@ import {
 
 /** The line, word for word. */
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+
+/** Said after the line, in the same text, while the offer to withdraw the bread request is armed. */
+const BREAD_OFFER_WAITING =
+  'The offer to withdraw your request for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 
 /** The question when a count is missing, said exactly so (docs/TRD.md, section 10; EC-INT-07). */
 const HOW_MANY = 'How many should remain?';
@@ -202,10 +208,16 @@ async function turn(h: ConversationHarness, words: string): Promise<TurnResult> 
   return { said: h.fresh(), calls: callsSince(h, mark) };
 }
 
-/** Fails unless the caller heard the line and nothing else, and nothing was drafted or sent. */
-function expectOnlyTheLine(h: ConversationHarness, result: TurnResult): void {
-  expect(result.said, 'what the caller heard for the words').toEqual([REQUEST_OPEN]);
-  expect(result.said).toEqual([draftRefusalText(h.fakes.query.view(), 'requestOpen', null)]);
+/**
+ * Fails unless the caller heard the line and nothing else, followed in the same text by `waiting`
+ * when it is given, and nothing was drafted or sent.
+ */
+function expectOnlyTheLine(h: ConversationHarness, result: TurnResult, waiting?: string): void {
+  const after = waiting === undefined ? '' : ` ${waiting}`;
+  expect(result.said, 'what the caller heard for the words').toEqual([`${REQUEST_OPEN}${after}`]);
+  expect(result.said).toEqual([
+    `${draftRefusalText(h.fakes.query.view(), 'requestOpen', null)}${after}`,
+  ]);
   expect(
     result.calls.filter((method) => method === 'draft.create'),
     'drafts made',
@@ -335,13 +347,13 @@ describe('[F05] with no request open, the same words get their question back', (
   );
 });
 
-describe('[F05] with the offer to withdraw the open request heard to the end, the same words get the line and withdraw nothing', () => {
+describe('[F05] with the offer to withdraw the open request heard to the end, the same words get the line, then the offer still waiting, and withdraw nothing', () => {
   const cases = OFFERED_STATES.flatMap((status) =>
     UNFINISHED_CHANGES.map((change) => ({ status, ...change })),
   );
 
   it.each(cases)(
-    '[F05] request $status with its withdraw offer armed: "$words" with $reply gets only the open-request line; nothing is withdrawn, drafted or sent',
+    '[F05] request $status with its withdraw offer armed: "$words" with $reply gets only the open-request line, followed in the same text by the offer still waiting with its keys; nothing is withdrawn, drafted or sent',
     async ({ status, words, bill, model: reply }) => {
       const h = await staffedCall({ lines: bill });
       const model = scriptModel(h);
@@ -357,7 +369,7 @@ describe('[F05] with the offer to withdraw the open request heard to the end, th
       model.answer(words, reply);
 
       const result = await turn(h, words);
-      expectOnlyTheLine(h, result);
+      expectOnlyTheLine(h, result, BREAD_OFFER_WAITING);
       expect(
         result.calls.filter((method) => method === 'request.withdraw'),
         'withdrawals',

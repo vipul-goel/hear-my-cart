@@ -6,7 +6,7 @@ import type {
   WithdrawRefusal,
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
-import { refusalText } from '../resolve/index.js';
+import { refusalText, withReminder, type WaitingConfirmation } from '../resolve/spoken.js';
 import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } from './waiting.js';
 
 /*
@@ -18,7 +18,8 @@ import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } 
  * Every line here is fixed words around catalog names. None ever says a request was sent or
  * withdrawn: success is told by the request's status, which the controller speaks. Every line
  * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
- * sent."
+ * sent." A refused draft, while another confirmation waits for its key, is followed in the same
+ * line by what is still waiting, unless that request could not be sent anyway.
  */
 
 export const NOTHING_SENT = 'Nothing was sent.';
@@ -69,20 +70,27 @@ function changedOnBill(item: SpokenItem | null): string {
  * - `requestOpen`: "A request is already open. Press 6 for its status.";
  * - `notLinked`: "This call is not connected to a checkout. Nothing was sent.";
  * - `basketClosed`: "The checkout is closed. Nothing was sent.".
+ * `waiting` is the confirmation waiting for its key as the words are said, or null when none is.
+ * The first five are followed in the same line by what is still waiting (`withReminder`): for
+ * example "A request is already open. Press 6 for its status. The offer to withdraw your request
+ * for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.".
+ * `notLinked` and `basketClosed` never are, since the request still waiting could not be sent then
+ * either; nor is a reason not named here, as nothing says whether that request could still be sent.
  */
 export function draftRefusalText(
   view: BasketView,
   reason: DraftRefusal,
   item: SpokenItem | null,
+  waiting: WaitingConfirmation | null = null,
 ): string {
   switch (reason) {
     case 'notOnBill':
     case 'quantityOutOfRange':
     case 'noChange':
     case 'unavailable':
-      return refusalText(view, reason, item);
+      return refusalText(view, reason, item, waiting);
     case 'requestOpen':
-      return `A request is already open. ${STATUS_KEY}`;
+      return withReminder(`A request is already open. ${STATUS_KEY}`, waiting);
     case 'notLinked':
       return NOT_LINKED;
     case 'basketClosed':

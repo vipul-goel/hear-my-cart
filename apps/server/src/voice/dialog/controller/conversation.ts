@@ -122,15 +122,23 @@ import {
  * While a confirmation is pending, the recovery prompt and the line after two questions back are
  * worded by the state the confirmation is in when they are sent, as the draft dialog gives it
  * (`DraftDialog.waiting`, `recoveryText`): they offer only keys that act then, never 1 or 0, and
- * the hash key only once the replays have stopped. A draft whose last reading was not read, as the
- * bill could not be checked, with nothing read since, is worded as still being read, also once the
- * replays have stopped, since the gate then tries that reading again by itself once the caller has
- * spoken; so is an offer whose request no longer stands as offered, since any key ends it. With
- * none pending they are as ever. If the gate cannot be read as they are sent, the keypad context
- * stands in for it: in a confirmation context they take the words for that confirmation still
- * being read, which name no key that might not act, and in any other the words for none pending.
- * A pending confirmation the draft dialog gives nothing for is worded as still being read too.
- * The questions back are worded the same either way.
+ * the hash key only once the replays have stopped. A refusal is followed, in the same line, by
+ * what is still waiting and the keys that act on it in that state (`refusalText`): 1, 2 and 7
+ * while armed; 7, 2 and the hash key once the replays have stopped; nothing more while it is being
+ * read. That holds for the resolver's refusals and for the open-request line said in place of a
+ * question back, and the draft dialog does the same for its refusal of a change; not for the fixed
+ * line said while the call has no basket, when no request could be sent. The line that the call
+ * cannot help loses "Press 0 for help." while a confirmation is pending, in any state, since 0
+ * does nothing then. A draft whose last reading was not read, as the bill could not be checked,
+ * with nothing read since, is worded as still being read, also once the replays have stopped,
+ * since the gate then tries that reading again by itself once the caller has spoken; so is an
+ * offer whose request no longer stands as offered, since any key ends it. With none pending these
+ * lines are as ever. If the gate cannot be read as they are sent, the keypad context stands in for
+ * it: in a confirmation context they take the words for that confirmation still being read, which
+ * name no key that might not act, and in any other the words for none pending. A pending
+ * confirmation the draft dialog gives nothing for is worded as still being read too. Each is one
+ * line, worded as it is sent: a confirmation that ended before then is not named, and a repeat of
+ * the line words it again. The questions back are worded the same either way.
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -273,9 +281,11 @@ const AT_ONCE = 'atOnce';
  *   were not understood.
  * A question back that was not asked, because the open-request line was said in its place, counts,
  * and so do a refusal, an answer about the bill or the status, a change, a watch, the alerts, help
- * and a spoken repeat. The words of a turn that does not count were not worked out: a confirmation
- * the turn holds waits on, until the first 1, a reading of the readback again, the end of the
- * confirmation, or a later turn that counts, such as the caller's answer to the question.
+ * and a spoken repeat. So a 1 that the words after a refusal offer counts at once, unless a step
+ * failed or the caller has spoken again since. The words of a turn that does not count were not
+ * worked out: a confirmation the turn holds waits on, until the first 1, a reading of the readback
+ * again, the end of the confirmation, or a later turn that counts, such as the caller's answer to
+ * the question.
  */
 function workedOut(
   answer: Resolution | typeof AT_ONCE,
@@ -787,13 +797,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The confirmation pending now, as the recovery prompt said now speaks of it: what waits, and the
-   * state it is in, as the draft dialog gives it (`DraftDialog.waiting`). Null when none is
-   * pending. Read as the prompt is sent. When the gate cannot be read, the failure is logged once
-   * and the keypad context decides, as it names the confirmation last known to be pending: in a
-   * confirmation context, that confirmation as still being read, so that the prompt names no key
-   * that might not act; in any other, none. A pending confirmation the draft dialog gives nothing
-   * for is worded as still being read, for the same reason.
+   * The confirmation pending now, as the recovery prompt or a refusal said now speaks of it: what
+   * waits, the item its request is for, and the state it is in, as the draft dialog gives it
+   * (`DraftDialog.waiting`). Null when none is pending. Read as the line is sent. When the gate
+   * cannot be read, the failure is logged once and the keypad context decides, as it names the
+   * confirmation last known to be pending: in a confirmation context, that confirmation as still
+   * being read, with no item, so that the line names no key that might not act; in any other,
+   * none. A pending confirmation the draft dialog gives nothing for is worded as still being read,
+   * for the same reason. It reads only: the gate's `pending`, and the draft dialog's `waiting`.
    */
   const waitingNow = (target: FlowSession): WaitingConfirmation | null => {
     let pending: Confirmation | null;
@@ -819,17 +830,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The resolver's own words for a resolution. Only the recovery prompt reads the gate, as it is
-   * sent, to be worded by the confirmation pending then, so that it offers only keys that act then
-   * (`recoveryText`). A question back and a refusal are worded without it.
+   * The resolver's own words for a resolution, as one line. The recovery prompt and a refusal read
+   * the gate as they are sent, to be worded by the confirmation pending then (`waitingNow`): the
+   * recovery prompt offers only keys that act then (`recoveryText`), and a refusal is followed by
+   * what is still waiting, with only those keys (`refusalText`). A question back is worded without
+   * it. The view is read first, since reading it can end the confirmation.
    */
   const sayResolution = (target: FlowSession, resolution: Resolution): void => {
     say(target, () => {
-      const waiting = resolution.kind === 'recover' ? waitingNow(target) : null;
+      const view = viewNow();
+      const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
+      const waiting = reads ? waitingNow(target) : null;
       // Every resolution routed here has words of its own. Any other would get the recovery prompt.
       return (
-        resolutionText(viewNow(), resolution, waiting) ??
-        recoveryText('unavailable', waitingNow(target))
+        resolutionText(view, resolution, waiting) ?? recoveryText('unavailable', waitingNow(target))
       );
     });
   };
@@ -846,14 +860,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * A question back. While a request is open, one that belongs to a change is not asked: the
-   * caller hears at once that a request is already open, in the draft dialog's words, and the
-   * resolver forgets the question, so the next words are never read as its answer
-   * (docs/FEATURES.md, F05). The resolver's mark is asked first, and only for a marked question is
-   * it read whether a request is open: here, as the answer is acted on, from the request facade,
-   * the same open request the draft facade refuses a draft for. A read that fails is a failed
-   * step, and the question is asked: no request is said to be open that the facade did not show.
-   * Any other question back is asked, and so is every one while no request is open. True when the
-   * question was asked.
+   * caller hears at once that a request is already open, in the draft dialog's words, followed in
+   * the same line by what still waits for its key as it stands when the line is sent, such as the
+   * offer to withdraw that request (`draftRefusalText`), and the resolver forgets the question, so
+   * the next words are never read as its answer (docs/FEATURES.md, F05). The resolver's mark is
+   * asked first, and only for a marked question is it read whether a request is open: here, as the
+   * answer is acted on, from the request facade, the same open request the draft facade refuses a
+   * draft for. A read that fails is a failed step, and the question is asked: no request is said to
+   * be open that the facade did not show. Any other question back is asked, and so is every one
+   * while no request is open. True when the question was asked.
    */
   const askBack = (target: FlowSession, resolution: Resolution): boolean => {
     let open = false;
@@ -871,7 +886,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     guard('question', () => {
       resolver.forgetQuestion?.(resolution);
     });
-    say(target, () => draftRefusalText(viewNow(), 'requestOpen', null));
+    say(target, () => {
+      const view = viewNow();
+      return draftRefusalText(view, 'requestOpen', null, waitingNow(target));
+    });
     return false;
   };
 
@@ -1017,7 +1035,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return false;
     }
     if (noBasket()) {
-      // No basket to ask about: a fixed line, and the model is never asked.
+      // No basket to ask about: a fixed line, and the model is never asked. No request could be
+      // sent either, so the line names nothing still waiting.
       say(target, () => refusalText(viewNow(), 'unavailable', null));
       return false;
     }

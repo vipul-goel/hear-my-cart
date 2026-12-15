@@ -108,15 +108,20 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   confirmation ends, and one with `READBACK_WITHHELD` once a 7 or a re-prompt starts a later
  *   reading; as that line is sent, it is said only if the last reading still stands as not read.
  * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
- *   recovery prompt and for the line for a held 1 (`stageOf`): the gate's own state, except that a
- *   draft whose last reading was not read, as above, with nothing read since, counts as being read,
- *   also once the replays have stopped, since the gate then tries that reading again by itself
- *   once the caller has spoken; and an offer whose request no longer stands as offered counts as
- *   being read in every state, since any key ends it. Lines name no key for either. It only reads:
- *   the gate's pending confirmation, this dialog's records, and for an offer the open request.
- * - It says only: why a draft was refused, why a send or a withdrawal was refused (never a word of
- *   success: the request's status is the controller's to say), how a confirmation ended without
- *   consent, and what happened to a key. The readback and the withdraw offer are the gate's.
+ *   recovery prompt and refusals, and here for the refusal of a draft and the line for a held 1
+ *   (`stageOf`): the gate's own state, except that a draft whose last reading was not read, as
+ *   above, with nothing read since, counts as being read, also once the replays have stopped,
+ *   since the gate then tries that reading again by itself once the caller has spoken; and an
+ *   offer whose request no longer stands as offered counts as being read in every state, since any
+ *   key ends it. Lines name no key for either. It only reads: the gate's pending confirmation,
+ *   this dialog's records, and for an offer the open request.
+ * - It says only: why a draft was refused, followed in the same line, while a confirmation of this
+ *   dialog waits for its key, by what is still waiting and the keys that act on it, as `waiting`
+ *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
+ *   `basketClosed`, when that request could not be sent either, and nothing after a reason with no
+ *   words of its own); why a send or a withdrawal was refused (never a word of success: the
+ *   request's status is the controller's to say); how a confirmation ended without consent; and
+ *   what happened to a key. The readback and the withdraw offer are the gate's.
  * - Log lines carry fixed words only: never a key, a transcript, spoken text or an amount.
  */
 
@@ -683,6 +688,24 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     return withheldNow(record, now) || uncounted ? 'reading' : waitingStage(now);
   };
 
+  /**
+   * The dialog's pending confirmation as a line said now words it (`waiting`): what waits, the item
+   * its request is for, and the state it is in (`stageOf`). Null when nothing is pending, when the
+   * pending confirmation is not one this dialog opened, or when the gate cannot be read. It reads
+   * only: no gate call but `pending`, and nothing kept or changed.
+   */
+  const waitingNow = (session: FlowSession): Waiting | null => {
+    try {
+      const now = session.gate.pending();
+      if (now === null) return null;
+      const record = opened.get(now.id);
+      if (record === undefined || !names(record, now.subject)) return null;
+      return { subject: record.kind, item: record.item, stage: stageOf(record, now) };
+    } catch {
+      return null;
+    }
+  };
+
   const propose = (
     change: ProposedChange,
     session: FlowSession,
@@ -700,7 +723,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       log({ event: 'draftRefused', reason }, 'a draft was refused');
       // A refusal leaves the earlier draft, unless the book had already replaced it.
       endIfDraftGone();
-      say(session, () => draftRefusalText(viewNow() ?? NO_VIEW, reason, item));
+      // One line: the refusal, then what still waits for its key as it stands when the line is
+      // sent. The view is read first, since reading it can end the confirmation.
+      say(session, () => {
+        const view = viewNow() ?? NO_VIEW;
+        return draftRefusalText(view, reason, item, waitingNow(session));
+      });
       return made;
     }
 
@@ -948,15 +976,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
 
     waiting(session: FlowSession): Waiting | null {
       // Reads only: no gate call but `pending`, and nothing kept or changed.
-      try {
-        const now = session.gate.pending();
-        if (now === null) return null;
-        const record = opened.get(now.id);
-        if (record === undefined || !names(record, now.subject)) return null;
-        return { subject: record.kind, item: record.item, stage: stageOf(record, now) };
-      } catch {
-        return null;
-      }
+      return waitingNow(session);
     },
   });
 };

@@ -1,0 +1,638 @@
+import { VersionSchema, type LineId } from '@hear-my-cart/contracts';
+import { err } from '@hear-my-cart/domain/kernel';
+import { describe, expect, it } from 'vitest';
+
+import type { IntentContext } from '../../../ai/index.js';
+import type { DraftRefusal, VoiceFacades } from '../../../services/facade.js';
+import {
+  MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
+  type CallFlow,
+  type FlowSession,
+} from '../../session/index.js';
+import { queryAnswer } from '../../templates/query/index.js';
+import { createDraftDialog } from '../draft/index.js';
+import { waitingStage } from '../draft/waiting.js';
+import type { Resolution, Resolver } from '../types.js';
+import { conversationParts, createConversationFlow } from './index.js';
+import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
+
+/*
+ * What follows a refusal while a confirmation waits for its key (docs/TEST_PLAN.md, T06;
+ * docs/FEATURES.md, F05): the refusal and, in the same line, what is still waiting with the keys
+ * that act on it in the state it is in as the line is sent. The resolver's refusals are followed
+ * so, and so are the draft dialog's refusal of a new change and the open-request line said in place
+ * of a question back. The line is queued once, with one render function, and worded when it is
+ * sent: a repeat of it after the confirmation ended names nothing still waiting, and says the line
+ * that the call cannot help with "Press 0 for help." again.
+ *
+ * What must hold:
+ * - the words after the refusal change nothing: worded again, they ask the call's session for the
+ *   gate's pending confirmation and nothing else, change nothing through a facade, and leave the
+ *   confirmation as it was;
+ * - a refusal counts as worked out, so the 1 the words offer counts at once;
+ * - the words are never sent to the model, and state no fact of the bill;
+ * - the refusal and the words after it are one line, worded as it is sent.
+ *
+ * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
+ * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The resolver answers each
+ * utterance as the test says, with no model, unless a test says otherwise.
+ */
+
+/** Long enough for an answer to be acted on and said: past every coalescing and quiet window. */
+const TURN_MS = 5_000;
+
+const CANNOT_HELP = "I can't help with that.";
+const CANNOT_HELP_WITH_HELP_KEY = "I can't help with that. Press 0 for help.";
+const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
+const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
+const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+const CANCELLED = 'Request cancelled. Nothing was sent.';
+const REMOVAL_WAITING =
+  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+const OFFER_WAITING =
+  'The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+
+const UNSUPPORTED: Resolution = { kind: 'refuse', reason: 'unsupported', item: null };
+const OUT_OF_RANGE_REFUSAL: Resolution = {
+  kind: 'refuse',
+  reason: 'quantityOutOfRange',
+  item: null,
+};
+
+/** A resolver that answers with what the test sets, and marks what the test says to mark. */
+interface TestResolver extends Resolver {
+  /** The resolution the next utterance gets. */
+  next: Resolution;
+  /** From now on, the resolver marks this resolution as a question back about a change. */
+  mark(resolution: Resolution): void;
+}
+
+function testResolver(): TestResolver {
+  const marked = new WeakSet<Resolution>();
+  const resolver: TestResolver = {
+    next: { kind: 'abandoned' },
+    mark(resolution) {
+      marked.add(resolution);
+    },
+    resolve(input) {
+      return Promise.resolve(input.signal.aborted ? { kind: 'abandoned' } : resolver.next);
+    },
+    reset: () => undefined,
+    asksAboutChange: (resolution) => marked.has(resolution),
+    forgetQuestion: () => undefined,
+  };
+  return resolver;
+}
+
+/** A copy of the object whose methods write `<name>.<method>` to `calls`, then pass the call on. */
+function recording<T extends object>(name: string, target: T, calls: string[]): T {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(target)) {
+    const value: unknown = Reflect.get(target, key);
+    copy[key] =
+      typeof value === 'function'
+        ? (...args: unknown[]): unknown => {
+            calls.push(`${name}.${key}`);
+            return Reflect.apply(value, target, args) as unknown;
+          }
+        : value;
+  }
+  return copy as T;
+}
+
+/** The conversation over a view of the session that writes every call made through it to `calls`. */
+function recordingSession(flow: CallFlow, calls: string[]): CallFlow {
+  let wrapped: FlowSession | null = null;
+  const view = (session: FlowSession): FlowSession => {
+    wrapped ??= Object.freeze({
+      handle: session.handle,
+      turns: recording('turns', session.turns, calls),
+      input: recording('input', session.input, calls),
+      speech: recording('speech', session.speech, calls),
+      playback: recording('playback', session.playback, calls),
+      gate: recording('gate', session.gate, calls),
+      get ended(): boolean {
+        calls.push('ended');
+        return session.ended;
+      },
+      paused: () => {
+        calls.push('paused');
+        return session.paused();
+      },
+      setPaused: (next: boolean) => {
+        calls.push('setPaused');
+        session.setPaused(next);
+      },
+      end: () => {
+        calls.push('end');
+        session.end();
+      },
+    });
+    return wrapped;
+  };
+  return {
+    prompts: flow.prompts,
+    started(session) {
+      flow.started(view(session));
+    },
+    key(key, session) {
+      flow.key(key, view(session));
+    },
+    digitsCollected(entry, session) {
+      flow.digitsCollected(entry, view(session));
+    },
+    speech(spoken, session) {
+      flow.speech(spoken, view(session));
+    },
+    consented(confirmation, session) {
+      flow.consented(confirmation, view(session));
+    },
+    confirmationEnded(confirmation, reason, session) {
+      flow.confirmationEnded(confirmation, reason, view(session));
+    },
+    gateKey(result, pending, session) {
+      flow.gateKey?.(result, pending, view(session));
+    },
+    ended(source, session) {
+      flow.ended(source, view(session));
+    },
+  };
+}
+
+interface Call {
+  readonly h: ConversationHarness;
+  readonly resolver: TestResolver;
+}
+
+/** A staffed call with the test's resolver; with `record`, every call through the session is kept. */
+async function call(record?: string[]): Promise<Call> {
+  const resolver = testResolver();
+  const h =
+    record === undefined
+      ? await staffedCall({ parts: (real) => ({ ...real, resolver }) })
+      : await staffedCall({
+          flow: (deps) =>
+            recordingSession(
+              createConversationFlow(deps, { ...conversationParts(deps), resolver }),
+              record,
+            ),
+        });
+  return { h, resolver };
+}
+
+/** The keypad menu drafts the removal of instant coffee, and its readback is heard to the end. */
+async function removalArmed(h: ConversationHarness): Promise<void> {
+  h.press('#');
+  h.press('1');
+  h.press('2');
+  await h.armReadback();
+  const pending = h.callSession.gate.pending();
+  expect(pending?.subject.kind, 'a draft waits for its key').toBe('draft');
+  expect(pending?.state, 'its readback was heard to the end').toBe('armed');
+  h.fresh();
+}
+
+/** The removal of instant coffee is sent; 6 offers to withdraw it, heard to the end. */
+async function offerArmed(h: ConversationHarness): Promise<void> {
+  await sendRemovalOfFirstItem(h);
+  await h.settle(TURN_MS);
+  expect(h.fakes.request.open(), 'an open request').not.toBeNull();
+  h.press('6');
+  await h.settle();
+  await h.armReadback();
+  const pending = h.callSession.gate.pending();
+  expect(pending?.subject.kind, 'the offer to withdraw waits for its key').toBe('withdrawal');
+  expect(pending?.state, 'the offer was heard to the end').toBe('armed');
+  h.fresh();
+}
+
+function coffeeLine(h: ConversationHarness): LineId {
+  const line = h.fakes.register.line('COF-I');
+  if (line === null) throw new Error('No instant coffee is on the bill.');
+  return line.lineId;
+}
+
+/** The steps the conversation logged as failed, oldest first. */
+function failedSteps(h: ConversationHarness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'conversationFailed')
+    .map((record) => record.step);
+}
+
+/** The facade calls since `mark` that send or withdraw a request. */
+function sendsAndWithdrawals(h: ConversationHarness, mark: number): string[] {
+  return h.fakes.calls
+    .slice(mark)
+    .map((made) => made.method)
+    .filter((method) => method === 'request.submit' || method === 'request.withdraw');
+}
+
+/** A line said after a refusal, with what the test sets up for it. */
+interface RefusalLine {
+  readonly what: string;
+  readonly setUp: (h: ConversationHarness) => Promise<void>;
+  readonly answer: (h: ConversationHarness) => Resolution;
+  /** True for a question back the resolver marks as belonging to a change. */
+  readonly marked: boolean;
+  readonly words: string;
+  /** What wording the line again asks of the call's session. */
+  readonly reads: readonly string[];
+  /** What a 1 right after the line does. */
+  readonly one: 'request.submit' | 'request.withdraw';
+}
+
+const REFUSAL_LINES: readonly RefusalLine[] = [
+  {
+    what: "the resolver's refusal of a quantity out of range, with the removal armed",
+    setUp: removalArmed,
+    answer: () => OUT_OF_RANGE_REFUSAL,
+    marked: false,
+    words: `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
+    reads: ['gate.pending', 'gate.pending'],
+    one: 'request.submit',
+  },
+  {
+    what: "the draft dialog's refusal of the quantity the bill already shows, with the removal armed",
+    setUp: removalArmed,
+    answer: (h) => ({
+      kind: 'change',
+      change: { lineId: coffeeLine(h), proposal: { kind: 'setQuantity', quantity: 2 } },
+    }),
+    marked: false,
+    words: `${NO_CHANGE} ${REMOVAL_WAITING}`,
+    reads: ['gate.pending'],
+    one: 'request.submit',
+  },
+  {
+    what: 'the open-request line said in place of a question back, with the offer to withdraw armed',
+    setUp: offerArmed,
+    answer: (h) => {
+      const line = h.fakes.register.line('COF-I');
+      if (line === null) throw new Error('No instant coffee is on the bill.');
+      return { kind: 'clarify', question: { kind: 'howManyRemain', item: line.item } };
+    },
+    marked: true,
+    words: `${REQUEST_OPEN} ${OFFER_WAITING}`,
+    reads: ['gate.pending', 'gate.pending'],
+    one: 'request.withdraw',
+  },
+];
+
+/** The test's resolver gives the line's answer to the next utterance. */
+function answerWith(current: Call, line: RefusalLine): void {
+  const resolution = line.answer(current.h);
+  if (line.marked) current.resolver.mark(resolution);
+  current.resolver.next = resolution;
+}
+
+describe('[T06] a refusal and what is still waiting are one line, worded as it is sent', () => {
+  it('[T06] the line is queued once, with one render function: with the removal armed it gives the refusal and the removal still waiting; once 2 has cancelled the removal, the same function gives the refusal alone, with 0 for help', async () => {
+    const { h, resolver } = await call();
+    await removalArmed(h);
+    resolver.next = UNSUPPORTED;
+    const queued = h.queued.length;
+
+    h.speak('Sing me a song.');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'what the caller hears').toEqual([`${CANNOT_HELP} ${REMOVAL_WAITING}`]);
+    const lines = h.queued.slice(queued);
+    expect(
+      lines.map((line) => line.priority),
+      'the lines queued for the words',
+    ).toEqual(['answer']);
+    const [line] = lines;
+    if (line === undefined) throw new Error('No line was queued.');
+    expect(line.render(), 'the line, worded again').toBe(`${CANNOT_HELP} ${REMOVAL_WAITING}`);
+
+    h.press('2');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'what 2 gets').toEqual([CANCELLED]);
+    expect(line.render(), 'the line, worded once the removal is cancelled').toBe(
+      CANNOT_HELP_WITH_HELP_KEY,
+    );
+  });
+
+  it.each([
+    {
+      what: 'the line that the call cannot help',
+      refusal: UNSUPPORTED,
+      armed: `${CANNOT_HELP} ${REMOVAL_WAITING}`,
+      after: CANNOT_HELP_WITH_HELP_KEY,
+    },
+    {
+      what: 'a quantity out of range',
+      refusal: OUT_OF_RANGE_REFUSAL,
+      armed: `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
+      after: OUT_OF_RANGE,
+    },
+  ])(
+    '[T06] $what with the removal armed, then the lane ends and the confirmation with it, without a word: a spoken repeat says the refusal again alone, in full',
+    async ({ refusal, armed, after }) => {
+      const { h, resolver } = await call();
+      await removalArmed(h);
+      resolver.next = refusal;
+      h.speak('Actually, wait.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears for the words').toEqual([armed]);
+
+      // The lane's end ends the confirmation, and nothing is said for it; the bill can still be read.
+      h.fakes.pairing.deliver({
+        kind: 'announcement',
+        announcement: { kind: 'laneEnded', reason: 'laneCancelled' },
+      });
+      await h.settle(TURN_MS);
+      expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
+      expect(h.fresh(), 'what is said as the lane ends').toEqual([]);
+
+      resolver.next = { kind: 'repeat' };
+      h.speak('Say that again.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the repeat says').toEqual([after]);
+    },
+  );
+});
+
+describe('[T06] what must hold after a refusal while a confirmation waits', () => {
+  it.each(REFUSAL_LINES)(
+    '[T06] $what: the turn counts as worked out, so the 1 the line offers, pressed as soon as it is sent, acts once',
+    async (line) => {
+      const current = await call();
+      const { h } = current;
+      await line.setUp(h);
+      answerWith(current, line);
+      const mark = h.fakes.calls.length;
+      const before = h.turns.length;
+
+      h.speak('Actually, wait.');
+      await h.settle();
+      expect(h.fresh(), 'what the caller hears').toEqual([line.words]);
+      const spoken = h.turns[before];
+      expect(
+        spoken !== undefined && h.understood.includes(spoken.turn),
+        'the turn was reported as worked out',
+      ).toBe(true);
+
+      h.press('1');
+      await h.settle(TURN_MS);
+      expect(sendsAndWithdrawals(h, mark), 'what the 1 did').toEqual([line.one]);
+    },
+  );
+
+  it.each(REFUSAL_LINES)(
+    '[T06] $what: worded again, the line asks the call’s session for the gate’s pending confirmation and nothing else, changes nothing through a facade, and leaves the confirmation as it was',
+    async (line) => {
+      const calls: string[] = [];
+      const current = await call(calls);
+      const { h } = current;
+      await line.setUp(h);
+      answerWith(current, line);
+      const queued = h.queued.length;
+
+      h.speak('Actually, wait.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears').toEqual([line.words]);
+      const [said] = h.queued.slice(queued);
+      if (said === undefined) throw new Error('No line was queued.');
+      const pending = h.callSession.gate.pending();
+      const made = h.fakes.calls.length;
+      const trace = h.trace.length;
+
+      calls.length = 0;
+      expect(said.render(), 'the line, worded again').toBe(line.words);
+      expect(calls, 'what wording the line asked of the session').toEqual(line.reads);
+      expect(h.fakes.calls.length, 'facade steps that change something').toBe(made);
+      expect(h.trace.length, 'sends and withdrawals').toBe(trace);
+      expect(h.callSession.gate.pending(), 'the confirmation').toEqual(pending);
+    },
+  );
+
+  it('[T06] the words after a refusal never reach the model: the next words go to it with no part of them, and one 1 then sends the removal', async () => {
+    const h = await staffedCall();
+    const contexts: IntentContext[] = [];
+    const propose = h.intents.propose.bind(h.intents);
+    h.intents.propose = (context, signal) => {
+      contexts.push(context);
+      return propose(context, signal);
+    };
+    await removalArmed(h);
+    h.intents.script('Sing me a song.', { kind: 'intent', intent: { kind: 'unsupported' } });
+    h.speak('Sing me a song.');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'what the caller hears').toEqual([`${CANNOT_HELP} ${REMOVAL_WAITING}`]);
+
+    const asked = contexts.length;
+    h.intents.script('What is the total?', {
+      kind: 'intent',
+      intent: { kind: 'query', field: 'total' },
+    });
+    h.speak('What is the total?');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'the answer').toEqual([
+      queryAnswer(h.fakes.query.view(), { field: 'total' }),
+    ]);
+    expect(
+      contexts.slice(asked).map((context) => context.utterance),
+      'what the model was asked about',
+    ).toEqual(['What is the total?']);
+    const sent = JSON.stringify(contexts);
+    expect(sent, 'what the model was sent').not.toContain('still waiting');
+    expect(sent, 'what the model was sent').not.toContain('Press 1');
+
+    const mark = h.fakes.calls.length;
+    h.press('1');
+    await h.settle(TURN_MS);
+    expect(sendsAndWithdrawals(h, mark), 'what the 1 did').toEqual(['request.submit']);
+  });
+});
+
+describe('[T06] a refusal while a confirmation waits that the draft dialog gives no state for', () => {
+  it.each([
+    { what: 'gives nothing for it', throws: false, failed: [] },
+    { what: 'throws when asked', throws: true, failed: ['waiting'] },
+  ])(
+    '[T06] the draft dialog $what: the line that the call cannot help without 0, naming nothing still waiting, and the turn reported',
+    async ({ throws, failed }) => {
+      const resolver = testResolver();
+      const h = await staffedCall({
+        parts: (real) => ({
+          ...real,
+          resolver,
+          draft: {
+            ...real.draft,
+            waiting: () => {
+              if (throws) throw new Error('The draft dialog cannot say.');
+              return null;
+            },
+          },
+        }),
+      });
+      await removalArmed(h);
+      resolver.next = UNSUPPORTED;
+      const logged = failedSteps(h).length;
+      const before = h.turns.length;
+
+      h.speak('Sing me a song.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP]);
+      expect(failedSteps(h).slice(logged), 'the steps logged as failed').toEqual(failed);
+      const spoken = h.turns[before];
+      expect(
+        spoken !== undefined && h.understood.includes(spoken.turn),
+        'the turn was reported as worked out',
+      ).toBe(true);
+    },
+  );
+});
+
+describe('[T06] the draft dialog’s refusal of a new change while the removal is armed', () => {
+  interface DraftRefused {
+    readonly reason: DraftRefusal;
+    readonly words: string;
+  }
+
+  /** A reason the draft service has no words for, as a newer service might give. */
+  const UNNAMED_REASON = 'notADraftRefusal' as unknown as DraftRefusal;
+
+  const DRAFT_REFUSED: readonly DraftRefused[] = [
+    { reason: 'requestOpen', words: `${REQUEST_OPEN} ${REMOVAL_WAITING}` },
+    { reason: 'unavailable', words: `I cannot check the bill right now. ${REMOVAL_WAITING}` },
+    { reason: 'notLinked', words: 'This call is not connected to a checkout. Nothing was sent.' },
+    { reason: 'basketClosed', words: 'The checkout is closed. Nothing was sent.' },
+    { reason: UNNAMED_REASON, words: 'Nothing was sent.' },
+  ];
+
+  /** A staffed call whose draft facade refuses every new draft for the reason set, once set. */
+  async function callWhereDraftsAreRefused(): Promise<{
+    readonly h: ConversationHarness;
+    readonly resolver: TestResolver;
+    readonly refuse: (reason: DraftRefusal) => void;
+  }> {
+    const resolver = testResolver();
+    let refusal: DraftRefusal | null = null;
+    const h = await staffedCall({
+      parts: (real, deps) => {
+        const drafts = deps.facades.draft;
+        const facades: VoiceFacades = {
+          ...deps.facades,
+          draft: {
+            ...drafts,
+            create: (lineId, proposal) =>
+              refusal === null ? drafts.create(lineId, proposal) : err(refusal),
+          },
+        };
+        return { ...real, resolver, draft: createDraftDialog({ ...deps, facades }) };
+      },
+    });
+    return {
+      h,
+      resolver,
+      refuse: (reason) => {
+        refusal = reason;
+      },
+    };
+  }
+
+  it.each(DRAFT_REFUSED)(
+    '[T06] refused as $reason: $words; the removal still waits as it was',
+    async ({ reason, words }) => {
+      const { h, resolver, refuse } = await callWhereDraftsAreRefused();
+      await removalArmed(h);
+      const pending = h.callSession.gate.pending();
+      refuse(reason);
+      resolver.next = {
+        kind: 'change',
+        change: { lineId: coffeeLine(h), proposal: { kind: 'setQuantity', quantity: 3 } },
+      };
+
+      h.speak('Make the coffee three.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears').toEqual([words]);
+      expect(h.callSession.gate.pending(), 'the removal waiting').toEqual(pending);
+    },
+  );
+});
+
+/** Said by the gate after the third interrupted readback. */
+const STOPPED_LINE =
+  'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+/** Said in place of a reading while the bill cannot be checked. */
+const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+/** Said when a key ends an offer whose request changed since it was offered. */
+const STATUS_CHANGED =
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+
+/** How long the gate waits after the caller cut in or spoke before it reads the request again. */
+function replayWaitMs(h: ConversationHarness): number {
+  return Math.max(REPLAY_HOLD_LIMIT_MS, h.config.timing.alertQuietMs);
+}
+
+describe('[T06] a refusal while what waits counts as being read, though the gate’s state says otherwise', () => {
+  it('[T06] the removal cut into three times, then a 7 whose reading is withheld as the bill cannot be checked: a quantity out of range gets the refusal alone, with no reminder, and the line said in place of the reading follows by itself; nothing is sent', async () => {
+    const { h, resolver } = await call();
+    h.press('#');
+    h.press('1');
+    h.press('2');
+    await h.settle();
+    const first = h.callSession.gate.pending();
+    const reading = h.tracker.sent().find((sent) => sent.id === first?.utteranceId)?.text;
+    if (reading === undefined) throw new Error('No readback was sent.');
+    h.fresh();
+
+    for (let cut = 1; cut <= MAX_INTERRUPTED_READBACKS; cut += 1) {
+      h.interrupt();
+      await h.settle(replayWaitMs(h));
+    }
+    expect(h.fresh(), 'the replays, then the stopped line').toEqual([
+      reading,
+      reading,
+      STOPPED_LINE,
+    ]);
+    h.fakes.register.setAvailability('stale');
+    await h.settle();
+    h.press('7');
+    await h.settle();
+    expect(h.fresh(), 'what 7 says once the bill cannot be checked').toEqual([WITHHELD]);
+    const withheld = h.callSession.gate.pending();
+    if (withheld === null) throw new Error('No confirmation is pending.');
+    expect(withheld.utteranceId, 'a reading in flight').toBeNull();
+    expect(withheld.interruptions, 'the interrupted readbacks').toBe(MAX_INTERRUPTED_READBACKS);
+    expect(waitingStage(withheld), 'the gate’s state alone').toBe('stopped');
+
+    resolver.next = OUT_OF_RANGE_REFUSAL;
+    const mark = h.fakes.calls.length;
+    h.speak('Make the coffee a hundred.');
+    await h.settle(replayWaitMs(h));
+    expect(h.fresh(), 'the refusal, then the line said in place of the reading').toEqual([
+      OUT_OF_RANGE,
+      WITHHELD,
+    ]);
+    expect(sendsAndWithdrawals(h, mark), 'sends').toEqual([]);
+    expect(h.fakes.requests.sent(), 'requests sent').toEqual([]);
+  });
+
+  it('[T06] the offer to withdraw heard to the end, then its request changed before the call heard of it: something the call cannot do gets the short line alone, with no reminder; any key then ends the offer, and nothing is withdrawn', async () => {
+    const { h, resolver } = await call();
+    await offerArmed(h);
+    const open = h.fakes.request.open();
+    if (open === null) throw new Error('No request is open.');
+    h.fakes.requests.update(open.requestId, { version: VersionSchema.parse(open.version + 1) });
+    await h.settle();
+    expect(h.fresh(), 'said as the request changed').toEqual([]);
+    expect(h.callSession.gate.pending()?.state, 'the gate’s state').toBe('armed');
+
+    resolver.next = UNSUPPORTED;
+    const mark = h.fakes.calls.length;
+    h.speak('Sing me a song.');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP]);
+
+    h.press('5');
+    await h.settle(TURN_MS);
+    expect(h.callSession.gate.pending(), 'the offer').toBeNull();
+    expect(h.fresh(), 'what the key gets').toEqual([STATUS_CHANGED]);
+    expect(sendsAndWithdrawals(h, mark), 'withdrawals').toEqual([]);
+  });
+});
