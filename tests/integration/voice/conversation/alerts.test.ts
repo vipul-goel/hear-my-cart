@@ -7,6 +7,7 @@ import {
   dialIn,
   draftsMade,
   endConversationsAfterEach,
+  expectNoCard,
   modelWasAsked,
   replyWith,
   say,
@@ -94,6 +95,7 @@ describe('[T05] watches and alerts in a whole call', () => {
       conversation.fake.register.scan('COF-I');
     });
     expectOneNeutralAlert(change, { item: COFFEE, count: 'three' });
+    expectNoCard(conversation);
   });
 
   it('[T05] repeat alerts are off until the caller turns them on, which mentions the two packets of instant coffee once; then a repeat gives one alert, a first scan none, and once they are off again a repeat gives none (EC-SPEECH-01, EC-SPEECH-03, F03)', async () => {
@@ -125,5 +127,6 @@ describe('[T05] watches and alerts in a whole call', () => {
       register.scan('RIC');
     });
     expect(offAgain, 'with repeat alerts off again, a repeat scan produces no speech').toEqual([]);
+    expectNoCard(conversation);
   });
 });

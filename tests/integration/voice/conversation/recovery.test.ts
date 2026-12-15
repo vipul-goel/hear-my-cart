@@ -171,6 +171,7 @@ describe('[T12] pause and repeat in a whole call', () => {
     expect(anySays(repeated, TOTAL_WITH_ONE_COFFEE), 'the repeat speaks the new total').toBe(true);
     expect(anySays(repeated, TOTAL), 'not the earlier one').toBe(false);
     expect(conversation.model.calls, 'keys never go through the model').toBe(0);
+    expectNoCard(conversation);
   });
 });
 
