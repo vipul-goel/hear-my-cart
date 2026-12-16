@@ -109,7 +109,11 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   shares one coalescing key, so a burst of keys gives one line. A line still waiting is dropped
  *   once the confirmation ends, and one with `READBACK_WITHHELD` once a 7 or a re-prompt starts a
  *   later reading; as that line is sent, it is said only if those words still stand, with no
- *   reading in flight.
+ *   reading in flight. The line for a held 1 answers no speech turn until the conversation tells
+ *   of a repeat asked for in speech that went to the last answer again after the line was first
+ *   worded (`answers.again`), whether or not that repeat says this line; from then, it answers the
+ *   turn of the latest such repeat, and names the request and its keys only once that turn is
+ *   known to have been reported to the gate as worked out (`asAnswered`).
  * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
  *   recovery prompt and refusals, and here for the refusal of a draft and the line for a held 1
  *   (`stageOf`): the gate's own state, except that a draft whose reading was not read, as above,
@@ -124,10 +128,11 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
  *   `basketClosed`, when that request could not be sent either, nothing after a reason with no
  *   words of its own, and nothing in answer to a speech turn that is not known by then to have
- *   been reported to the gate as worked out, since a 1 might not count: `answers`); why a send or
- *   a withdrawal was refused (never a word of success: the request's status is the controller's to
- *   say); how a confirmation ended without consent; and what happened to a key. The readback and
- *   the withdraw offer are the gate's.
+ *   been reported to the gate as worked out, since a 1 might not count, also when a later spoken
+ *   repeat says the line again in answer to its own turn: `answers`); why a send or a withdrawal
+ *   was refused (never a word of success: the request's status is the controller's to say); how a
+ *   confirmation ended without consent; and what happened to a key. The readback and the withdraw
+ *   offer are the gate's.
  * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
  *   read that fails on its own (of the view, the open request, the current draft or the gate's
  *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
@@ -226,8 +231,16 @@ interface Answer {
  * stands once the turn is known to have been reported to the gate as worked out, and for a line
  * that answers no speech turn; otherwise as being read, so that the line is said alone and names no
  * key, since the gate may still hold the confirmation for that turn and a 1 would then not count.
+ * The turn is the one the line was said for, if any, until the conversation tells of a repeat
+ * asked for in speech that went to the last answer again after the line was first worded
+ * (`answers.again`), whether or not that repeat says this line; from then, the turn of the latest
+ * such repeat (`answerAsSaid`). For the refusal of a draft (`Waiting`) and the line for a held 1
+ * (`StillWaiting`) alike.
  */
-function asAnswered(answer: Answer | null, waiting: Waiting | null): Waiting | null {
+function asAnswered<W extends { readonly stage: WaitingStage }>(
+  answer: Answer | null,
+  waiting: W | null,
+): W | null {
   if (waiting === null || answer === null || answer.reported === true) return waiting;
   return { ...waiting, stage: 'reading' };
 }
@@ -251,6 +264,34 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   let failuresLogged = 0;
   /** The answer to a speech turn the conversation is acting on now, from `begin` to `end`. */
   let answering: Answer | null = null;
+  /**
+   * The last repeat asked for in speech that went to the last answer again, rather than to help, as
+   * the conversation told it (`answers.again`): the answer to its turn, and how many such repeats
+   * there have been.
+   */
+  let spokenRepeat: { readonly answer: Answer | null; readonly count: number } = {
+    answer: null,
+    count: 0,
+  };
+
+  /**
+   * The answer a line of this dialog is worded by, each time the queue renders it to send it
+   * (`asAnswered`): `own`, the answer to the turn it was said for (null for a line that answers no
+   * speech turn), the first time; at any later time, once the conversation has told of a repeat
+   * asked for in speech that went to the last answer again, rather than to help, since the first
+   * time (`answers.again`), the answer to the turn of the latest such repeat, which the line may
+   * then be said again for.
+   */
+  const answerAsSaid = (own: Answer | null): (() => Answer | null) => {
+    let firstAt: number | null = null;
+    return () => {
+      if (firstAt === null) {
+        firstAt = spokenRepeat.count;
+        return own;
+      }
+      return spokenRepeat.count > firstAt ? spokenRepeat.answer : own;
+    };
+  };
 
   const log = (fields: Readonly<Record<string, string>>, message: string): void => {
     try {
@@ -772,12 +813,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       endIfDraftGone();
       // One line: the refusal, then what still waits for its key as it stands when the line is
       // sent, unless the line answers a speech turn not known by then to have been reported to the
-      // gate as worked out: then the refusal alone (`asAnswered`). The view is read first, since
-      // reading it can end the confirmation.
-      const answer = answering;
+      // gate as worked out, its own or, said again, a later spoken repeat's: then the refusal alone
+      // (`asAnswered`). The view is read first, since reading it can end the confirmation.
+      const answer = answerAsSaid(answering);
       say(session, () => {
         const view = viewNow() ?? NO_VIEW;
-        return draftRefusalText(view, reason, item, asAnswered(answer, waitingNow(session)));
+        return draftRefusalText(view, reason, item, asAnswered(answer(), waitingNow(session)));
       });
       return made;
     }
@@ -992,9 +1033,18 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         if (record === undefined) return;
         if (result === 'held') {
           // Which request still waits, and which keys act on it, as it stands when this is sent.
+          // The line answers no speech turn until the conversation tells of a repeat asked for in
+          // speech that went to the last answer again after the line was first worded
+          // (`answers.again`), whether or not that repeat says this line; from then, it answers
+          // the turn of the latest such repeat (`asAnswered`).
           const { id } = pending;
+          const answer = answerAsSaid(null);
           sayKeyLine(session, () =>
-            keyResultText('held', record.kind, stillWaitingNow(session, id, record)),
+            keyResultText(
+              'held',
+              record.kind,
+              asAnswered(answer(), stillWaitingNow(session, id, record)),
+            ),
           );
           return;
         }
@@ -1049,6 +1099,9 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         const answer = answering;
         answering = null;
         if (answer !== null) answer.reported = reported;
+      },
+      again(): void {
+        spokenRepeat = { answer: answering, count: spokenRepeat.count + 1 };
       },
     }),
   });

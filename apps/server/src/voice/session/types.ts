@@ -461,7 +461,10 @@ export interface ConsentGate {
    *   report a current turn that the resolver dropped, that it answered with a question back it
    *   asked or with the recovery line, or that such a step failed on: those words are not worked
    *   out, and a 1 may be the caller's answer to the question. No line it says in answer to a turn
-   *   it did not report names 1 for a confirmation waiting for its key.
+   *   it did not report names 1 for a confirmation waiting for its key, also when the line is an
+   *   earlier answer said again for that turn, except the menu's keys said in answer to speech
+   *   heard in menu mode while the call is in the context of a confirmation, which name that
+   *   context's keys, 1 among them, in any state, also when said again.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the

@@ -383,11 +383,19 @@ export interface DraftDialog {
    * Where the conversation tells this dialog when it acts on the answer to a speech turn, and
    * whether that turn was reported (`SpokenAnswers`). A refusal of a change asked for in speech
    * then names what still waits, with its keys, only once the turn is known to have been reported;
-   * otherwise it is said alone, as while the confirmation is being read. A value, not a method:
-   * telling it is no step of the dialog. A dialog without it words its lines as if each turn were
-   * reported.
+   * otherwise it is said alone, as while the confirmation is being read. `again` is called while
+   * the conversation acts on the answer to a turn whose repeat, asked for in speech, goes to the
+   * last answer again: every such time, also when the line said again is withdrawn at once and when
+   * there is nothing to repeat. The dialog's refusal of a change and its line for a held 1, if
+   * first worded before a call of `again`, are worded as an answer to that call's turn whenever
+   * they are worded again, until a later call: they then name what still waits, with its keys, only
+   * once that turn is known to have been reported. Such a line first worded after the call is
+   * worded as an answer to its own turn, or to none, also when said again, until a later call. A
+   * value, not a method: telling it is no step of the dialog. A dialog without it words its lines
+   * as if each turn were reported, and one without `again` words a line said again by the turn it
+   * was first said for.
    */
-  readonly answers?: SpokenAnswers;
+  readonly answers?: SpokenAnswers & { again?(): void };
 }
 
 /* ------------------------------------------------------------------------------------------ *
