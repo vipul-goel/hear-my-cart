@@ -1,0 +1,584 @@
+import type { InputMode, Request } from '@hear-my-cart/contracts';
+import { expect } from 'vitest';
+
+import type { LineFacts, SpokenItem } from '../../../services/facade.js';
+import type {
+  CallFlow,
+  FlowConsentGate,
+  FlowSession,
+  SpeechQueue,
+  SpeechTurn,
+  Turn,
+  Utterance,
+  UtteranceId,
+} from '../../session/index.js';
+import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import { draftReadback } from '../../templates/readback/index.js';
+import type { DtmfKey } from '../../twilio/types.js';
+import { quantityRangePrompt } from '../guided/index.js';
+import { keypad } from '../keypad/index.js';
+import type { CallMode, GuidedMenu, GuidedStep, KeypadContext, Resolution } from '../types.js';
+import {
+  COFFEE,
+  RICE,
+  askQuantity,
+  chooseCoffee,
+  draftRemoval,
+  hearToTheEnd,
+  lineOf,
+  openMenu,
+  pendingOf,
+  pressKey,
+  saidWithin,
+  sayWords,
+  type KeyLinesCall,
+  type WordsResolver,
+} from './key-lines-support.js';
+import { CONNECTED, SOLO_STARTED, keypadMenuSpeech, noActionWords } from './words.js';
+
+/*
+ * Helpers for the tests of what 7 and a repeat asked for in speech say around the keypad menu
+ * (menu-repeat.test.ts). They build on the helpers of the tests of the lines that name keys
+ * (key-lines-support.ts): every step gives the call one input, lets the call's timers run, and
+ * checks every line sent for it, so that a call is brought to a state by the lines that state is
+ * known by.
+ *
+ * The calls are those of the conversation tests: the sample basket, whose first item is instant
+ * coffee (two packets), then rice, bread and tea (one each), with a test resolver for speech.
+ *
+ * Nothing here is used by production code. It imports no test harness: it works on any call that
+ * has the members of `MenuCall`, as the conversation harness has.
+ */
+
+/** What these helpers use of a call under test. */
+export interface MenuCall extends KeyLinesCall {
+  /** The call's input mode now. */
+  inputMode(): InputMode;
+  readonly fakes: KeyLinesCall['fakes'] & {
+    readonly requests: {
+      update(requestId: Request['requestId'], changes: Partial<Request>): Request;
+    };
+  };
+  readonly capture: { records(): readonly Readonly<Record<string, unknown>>[] };
+  /** Every final caller utterance the session handed to the flow, oldest first. */
+  readonly turns: readonly SpeechTurn[];
+  /** Every turn the flow told the gate it had worked out, in order. */
+  readonly understood: readonly Turn[];
+}
+
+export const MODES: readonly CallMode[] = ['solo', 'staffed'];
+
+/** A linked call with a resolver the test drives. */
+export interface Call {
+  readonly h: MenuCall;
+  readonly resolver: WordsResolver;
+  readonly mode: CallMode;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Words
+ * ------------------------------------------------------------------------------------------ */
+
+/** The first line of the linked call: the solo start line, or "Connected.". */
+export function firstLine(mode: CallMode): string {
+  return mode === 'solo' ? SOLO_STARTED : CONNECTED;
+}
+
+/** The answer to 3: the total of the bill now. */
+export function totalNow(h: MenuCall): string {
+  return queryAnswer(h.fakes.query.view(), { field: 'total' });
+}
+
+/** The prompt for a key with no action in a context of the keypad menu. */
+export function noActionIn(context: KeypadContext, mode: CallMode): string {
+  return noActionWords(keypad.table(context, mode));
+}
+
+/** The keypad menu's answer to speech in one of its contexts. */
+export function menuKeys(context: KeypadContext, mode: CallMode): string {
+  return keypadMenuSpeech(keypad.table(context, mode), false);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A repeat, by key or in speech
+ * ------------------------------------------------------------------------------------------ */
+
+const REPEAT: Resolution = Object.freeze({ kind: 'repeat' });
+
+/** "Say that again.", which the resolver answers as a repeat: every line sent for it. */
+export function askAgain(c: Call): Promise<string[]> {
+  c.resolver.next = REPEAT;
+  return sayWords(c.h, 'Say that again.');
+}
+
+/**
+ * "Say that again.", which the resolver answers as a repeat, and the answer is acted on. No timer
+ * runs, so nothing queued for it, or before it, has been sent.
+ */
+export async function askAgainAtOnce(c: Call): Promise<void> {
+  c.resolver.next = REPEAT;
+  c.h.speak('Say that again.');
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
+/** One way to ask for the last answer again, as the test names say it. */
+export interface RepeatAsked {
+  /** "7", or "a spoken repeat". */
+  readonly by: string;
+  /** The IDs of a test of it. */
+  readonly ids: string;
+  /** Asks, then lets the call's timers run: every line sent for it. */
+  ask(c: Call): Promise<string[]>;
+}
+
+export const BY_SEVEN: RepeatAsked = Object.freeze({
+  by: '7',
+  ids: '[T12][F03]',
+  ask: (c: Call) => pressKey(c.h, '7'),
+});
+
+export const BY_SPEECH: RepeatAsked = Object.freeze({
+  by: 'a spoken repeat',
+  ids: '[F03]',
+  ask: (c: Call) => askAgain(c),
+});
+
+export const REPEATS: readonly RepeatAsked[] = [BY_SEVEN, BY_SPEECH];
+
+/**
+ * A key, then the call's timers until the window in which lines about keys the consent gate took
+ * are gathered into one has passed: every line sent for it.
+ */
+export async function keyAndItsLine(h: MenuCall, key: DtmfKey): Promise<string[]> {
+  const atOnce = await pressKey(h, key);
+  const later = await saidWithin(h, h.config.timing.coalesceMs);
+  return [...atOnce, ...later];
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * An answer said before the keypad menu opens
+ * ------------------------------------------------------------------------------------------ */
+
+/** The last answer the linked call says before the keypad menu opens. */
+export interface EarlierAnswer {
+  /** As the test names say it. */
+  readonly name: string;
+  /** Says it, from the linked call, and checks it word for word. */
+  give(c: Call): Promise<void>;
+  /** The same answer, worded from the bill as it is now. */
+  words(c: Call): string;
+}
+
+/** The first line of the linked call, with nothing asked after it. */
+export const FIRST_LINE: EarlierAnswer = Object.freeze({
+  name: 'the first line of the call as the last answer before the menu',
+  give: () => Promise.resolve(),
+  words: (c: Call) => firstLine(c.mode),
+});
+
+/** The total, said for 3. */
+export const TOTAL: EarlierAnswer = Object.freeze({
+  name: 'the total, said for 3, as the last answer before the menu',
+  give: async (c: Call) => {
+    expect(await pressKey(c.h, '3'), 'the total, said for 3').toEqual([totalNow(c.h)]);
+  },
+  words: (c: Call) => totalNow(c.h),
+});
+
+export const EARLIER_ANSWERS: readonly EarlierAnswer[] = [FIRST_LINE, TOTAL];
+
+/* ------------------------------------------------------------------------------------------ *
+ * A request prepared in the keypad menu, and sent
+ * ------------------------------------------------------------------------------------------ */
+
+/** Checks that `said` is the readback of the draft the call holds now, and that it waits. */
+export function isReadback(h: MenuCall, said: readonly string[]): void {
+  const facts = h.fakes.draft.current();
+  if (facts === null) throw new Error('expected a draft');
+  expect(said, 'the readback of the request prepared in the menu').toEqual([draftReadback(facts)]);
+  expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
+}
+
+/** A request prepared in the keypad menu, from the linked call to its readback being read. */
+export interface MenuRequest {
+  /** As the test names say it: what was prepared, and the menu's line said last before it. */
+  readonly what: string;
+  prepare(c: Call): Promise<void>;
+}
+
+/** In the action menu, 2: the removal of instant coffee. The menu said the action line last. */
+export const REMOVAL: MenuRequest = Object.freeze({
+  what: 'a removal chosen in the action menu, after the action line',
+  prepare: async (c: Call) => {
+    await draftRemoval(c.h);
+  },
+});
+
+/** In the action menu, 1, then one and the hash key. The menu said the quantity prompt last. */
+export const NEW_QUANTITY: MenuRequest = Object.freeze({
+  what: 'a new quantity entered after the quantity prompt',
+  prepare: async (c: Call) => {
+    await askQuantity(c.h);
+    expect(await pressKey(c.h, '1'), 'what is said for the digit').toEqual([]);
+    isReadback(c.h, await pressKey(c.h, '#'));
+  },
+});
+
+/**
+ * In the action menu, 1, one hundred and the hash key, then one and the hash key. The menu said the
+ * range prompt last.
+ */
+export const QUANTITY_AFTER_RANGE: MenuRequest = Object.freeze({
+  what: 'a new quantity entered after the range prompt',
+  prepare: async (c: Call) => {
+    await askQuantity(c.h);
+    for (const digit of ['1', '0', '0'] as const) {
+      expect(await pressKey(c.h, digit), `what is said for the digit ${digit}`).toEqual([]);
+    }
+    const item = lineOf(c.h, COFFEE).item;
+    expect(await pressKey(c.h, '#'), 'the range prompt').toEqual([quantityRangePrompt(item)]);
+    expect(await pressKey(c.h, '1'), 'what is said for the digit').toEqual([]);
+    isReadback(c.h, await pressKey(c.h, '#'));
+  },
+});
+
+/** In the action menu, speech, then 2. The menu said its keys, in answer to the speech, last. */
+export const REMOVAL_AFTER_SPEECH: MenuRequest = Object.freeze({
+  what: "a removal chosen in the action menu, after the menu's keys said in answer to speech",
+  prepare: async (c: Call) => {
+    await chooseCoffee(c.h);
+    expect(await sayWords(c.h, 'Remove it.'), "the menu's keys").toEqual([
+      menuKeys('guidedAction', c.mode),
+    ]);
+    isReadback(c.h, await pressKey(c.h, '2'));
+  },
+});
+
+/**
+ * The readback being read is heard to the end, and a fresh 1 sends the request: the call says its
+ * status, which is heard to the end, so that no later interruption keeps it for a replay. Nothing
+ * waits for a key afterwards, and the call is in open conversation.
+ */
+export async function sendHeard(h: MenuCall): Promise<void> {
+  await hearToTheEnd(h);
+  const said = await pressKey(h, '1');
+  const sent = h.fakes.request.open();
+  if (sent === null) throw new Error('expected the request open');
+  expect(said, 'the status of the request sent').toEqual([
+    requestStatusAnswer(sent, h.fakes.query.view()),
+  ]);
+  h.tracker.finish();
+  expect(h.callSession.gate.pending(), 'nothing waits for a key').toBeNull();
+  expect(h.inputMode(), 'the input mode once the request is sent').toBe('conversation');
+}
+
+/** The request prepared in the keypad menu, read back, heard to the end and sent. */
+export async function sendFromMenu(c: Call, request: MenuRequest): Promise<void> {
+  await request.prepare(c);
+  await sendHeard(c.h);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A step of the keypad menu that fails
+ * ------------------------------------------------------------------------------------------ */
+
+/** Whether the next step of the wrapped keypad menu fails. */
+export interface Fault {
+  armed: boolean;
+}
+
+/**
+ * The real keypad menu, whose next step fails, once armed, as it returns: by then the step has
+ * queued its line and moved on, as the real module does.
+ */
+export function failingMenu(real: GuidedMenu, fault: Fault): GuidedMenu {
+  const returning = (step: GuidedStep): GuidedStep => {
+    if (fault.armed) {
+      fault.armed = false;
+      throw new Error('The keypad menu failed.');
+    }
+    return step;
+  };
+  return {
+    ...real,
+    open: (session) => returning(real.open(session)),
+    act: (action, session) => returning(real.act(action, session)),
+    quantity: (entry, session) => returning(real.quantity(entry, session)),
+  };
+}
+
+/** A step of the keypad menu that fails once it has queued its line. */
+export interface MenuFault {
+  /** The step and the line it queued, as the test names say them. */
+  readonly step: string;
+  /** The lines of the menu said before the step, as the test names say them. */
+  readonly before: string;
+  /** Brings the linked call to where the step is taken, every line said on the way read. */
+  reach(c: Call): Promise<void>;
+  /** The keys that take the step. */
+  readonly keys: string;
+}
+
+export const MENU_FAULTS: readonly MenuFault[] = [
+  {
+    step: 'the hash key, which opens it, once it has queued the item line',
+    before: 'no line of the menu said before',
+    reach: () => Promise.resolve(),
+    keys: '#',
+  },
+  {
+    step: '1 in the item list, once it has queued the action line',
+    before: 'the item line said before',
+    reach: (c) => openMenu(c.h),
+    keys: '1',
+  },
+  {
+    step: '0 in the item list, once it has queued the line that the menu was left',
+    before: 'the item line said before',
+    reach: (c) => openMenu(c.h),
+    keys: '0',
+  },
+  {
+    step: 'one hundred and the hash key in the quantity entry, once it has queued the range prompt',
+    before: 'the item line, the action line and the quantity prompt said before',
+    reach: (c) => askQuantity(c.h),
+    keys: '100#',
+  },
+];
+
+/* ------------------------------------------------------------------------------------------ *
+ * What the cashier does with the request sent
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The request sent reaches the cashier's screen, which is said as an outcome; the caller cuts into
+ * it before it finishes, so it is kept to be said again. Nothing is said for the cut, and the quiet
+ * window after it has not run out, so the outcome is not said again yet. The outcome's words.
+ */
+export async function outcomeCutAndKept(h: MenuCall): Promise<string> {
+  const open = h.fakes.request.open();
+  if (open === null) throw new Error('expected the request open');
+  h.fakes.requests.update(open.requestId, { status: 'DELIVERED' });
+  const outcome = requestStatusAnswer(h.fakes.request.latest(), h.fakes.query.view());
+  expect(await saidWithin(h, 0), 'the outcome').toEqual([outcome]);
+  h.interrupt();
+  expect(await saidWithin(h, 0), 'what is said for the cut').toEqual([]);
+  return outcome;
+}
+
+/**
+ * The cashier declines the request sent, which is said as an outcome and heard to the end: no
+ * request is open afterwards, so a new change can be drafted.
+ */
+export async function cashierDeclines(h: MenuCall): Promise<void> {
+  const open = h.fakes.request.open();
+  if (open === null) throw new Error('expected the request open');
+  const declined = h.fakes.requests.update(open.requestId, {
+    status: 'DECLINED',
+    decision: 'declined',
+  });
+  expect(await saidWithin(h, 0), 'what is said as the cashier declines the request').toEqual([
+    requestStatusAnswer(declined, h.fakes.query.view()),
+  ]);
+  h.tracker.finish();
+  expect(h.fakes.request.open(), 'an open request').toBeNull();
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A new change asked for in speech
+ * ------------------------------------------------------------------------------------------ */
+
+/** "Remove the rice.": a spoken change, as the resolver hands it back. */
+export function riceRemoval(h: MenuCall): Resolution {
+  return {
+    kind: 'change',
+    change: { lineId: lineOf(h, RICE).lineId, proposal: { kind: 'remove' } },
+  };
+}
+
+/** An item of the store's catalog, as the call speaks of it. */
+export function catalogItem(h: MenuCall, sku: string): SpokenItem {
+  const view = h.fakes.query.view();
+  if (!view.available) throw new Error('expected the bill to be readable');
+  const item = view.catalog.find((candidate) => candidate.sku === sku);
+  if (item === undefined) throw new Error('expected the item in the catalog');
+  return item;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A gate the conversation cannot always read
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * How the conversation can read the consent gate: at every read, or only while a line it queued is
+ * being sent.
+ */
+type GateReading = 'readable' | 'readableOnlyAsSent';
+
+/** How the conversation can read the gate now. The test changes it as the call goes on. */
+export interface GateAccess {
+  reading: GateReading;
+  /** What `reading` becomes as the next confirmation opens at the gate; null to leave it. */
+  onOpen: GateReading | null;
+}
+
+/**
+ * The conversation over a view of the session whose gate it can read only as `access` says. A line
+ * is being sent while the speech queue renders it, a line said again included. The gate itself, the
+ * speech queue and everything else are the call's own.
+ */
+export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
+  let wrapped: FlowSession | null = null;
+  let sending = 0;
+  const readable = (): boolean => access.reading === 'readable' || sending > 0;
+  const view = (session: FlowSession): FlowSession => {
+    if (wrapped !== null) return wrapped;
+    const speech: SpeechQueue = Object.freeze({
+      say: (utterance: Utterance): UtteranceId =>
+        session.speech.say({
+          ...utterance,
+          render: () => {
+            sending += 1;
+            try {
+              return utterance.render();
+            } finally {
+              sending -= 1;
+            }
+          },
+        }),
+      repeat: (): UtteranceId | null => session.speech.repeat(),
+      cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
+      waiting: (): number => session.speech.waiting(),
+    });
+    const gate: FlowConsentGate = Object.freeze({
+      begin: (request) => {
+        const opened = session.gate.begin(request);
+        if (access.onOpen !== null) {
+          access.reading = access.onOpen;
+          access.onOpen = null;
+        }
+        return opened;
+      },
+      pending: () => {
+        if (!readable()) throw new Error('The gate cannot be read.');
+        return session.gate.pending();
+      },
+      interrupted: (signal) => {
+        session.gate.interrupted(signal);
+      },
+      end: (reason) => {
+        session.gate.end(reason);
+      },
+      understood: (turn) => {
+        session.gate.understood(turn);
+      },
+    });
+    wrapped = Object.freeze({
+      handle: session.handle,
+      turns: session.turns,
+      input: session.input,
+      speech,
+      playback: session.playback,
+      gate,
+      get ended(): boolean {
+        return session.ended;
+      },
+      paused: () => session.paused(),
+      setPaused: (next: boolean) => {
+        session.setPaused(next);
+      },
+      end: () => {
+        session.end();
+      },
+    });
+    return wrapped;
+  };
+
+  return {
+    prompts: flow.prompts,
+    started(session) {
+      flow.started(view(session));
+    },
+    key(key, session) {
+      flow.key(key, view(session));
+    },
+    digitsCollected(entry, session) {
+      flow.digitsCollected(entry, view(session));
+    },
+    speech(spoken, session) {
+      flow.speech(spoken, view(session));
+    },
+    consented(confirmation, session) {
+      flow.consented(confirmation, view(session));
+    },
+    confirmationEnded(confirmation, reason, session) {
+      flow.confirmationEnded(confirmation, reason, view(session));
+    },
+    gateKey(result, pending, session) {
+      flow.gateKey?.(result, pending, view(session));
+    },
+    ended(source, session) {
+      flow.ended(source, view(session));
+    },
+  };
+}
+
+/** A staffed call over `gateReadAs`, whose gate the conversation can read until the test says. */
+export interface GateCall extends Call {
+  readonly access: GateAccess;
+}
+
+/** The steps the conversation logged as failed, oldest first. */
+export function failedSteps(h: MenuCall): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'conversationFailed')
+    .map((record) => record.step);
+}
+
+/** True when the turn of the latest words was reported to the gate as worked out. */
+export function workedOut(h: MenuCall): boolean {
+  const turn = h.turns.at(-1);
+  if (turn === undefined) throw new Error('expected the turn of the words');
+  return h.understood.includes(turn.turn);
+}
+
+/**
+ * "Remove the rice." is drafted and read back, and from the moment the removal opens at the gate
+ * the conversation can read the gate only while a line it queued is being sent, so the turn is not
+ * reported and the call stays outside the context of a confirmation; the readback is then heard to
+ * the end. The line of rice.
+ */
+export async function riceRemovalArmedUnread(c: GateCall): Promise<LineFacts> {
+  const rice = lineOf(c.h, RICE);
+  const failed = failedSteps(c.h).length;
+  c.access.onOpen = 'readableOnlyAsSent';
+  c.resolver.next = riceRemoval(c.h);
+  const heard = await sayWords(c.h, 'Remove the rice.');
+  expect(c.access, 'how the conversation can read the gate once the removal opened').toEqual({
+    reading: 'readableOnlyAsSent',
+    onOpen: null,
+  });
+  const draft = c.h.fakes.draft.current();
+  if (draft === null) throw new Error('expected the removal of rice drafted');
+  expect(draft.draft.lineId, 'the line the draft is for').toBe(rice.lineId);
+  expect(heard, 'what is said for the words').toEqual([draftReadback(draft)]);
+  expect(failedSteps(c.h).slice(failed), 'the steps that failed for the words').toContain('gate');
+  expect(workedOut(c.h), 'the turn of the words was reported as worked out').toBe(false);
+  await hearToTheEnd(c.h);
+  return rice;
+}
+
+/**
+ * "Say that again." while the gate cannot be read as the words arrive or as they are routed: what
+ * the caller heard for it, and the steps that failed for it. The gate can be read again once the
+ * line for it has been sent.
+ */
+export async function unreportedRepeat(
+  c: GateCall,
+): Promise<{ readonly heard: string[]; readonly failed: unknown[] }> {
+  const before = failedSteps(c.h).length;
+  const heard = await askAgain(c);
+  c.access.reading = 'readable';
+  return { heard, failed: failedSteps(c.h).slice(before) };
+}
