@@ -493,8 +493,9 @@ function refusalWaiting(
  * - `menu`: keys of the linked call that the keypad menu does not offer (6 for the status, the hash
  *   key, 0 for help). The line that the review total waits, the recovery prompt, the line after two
  *   questions back, the refusal of an unsupported request, and the two lines that a request is
- *   already open, with what the draft dialog queued for a change before it threw (`propose`).
- *   Withdrawn once the call enters the keypad menu.
+ *   already open (said in place of a question back, and the draft dialog's refusal of a change),
+ *   with what the draft dialog queued for a change before it threw (`propose`). Withdrawn once the
+ *   call enters the keypad menu.
  */
 type Holds = 'context' | 'position' | 'menu';
 

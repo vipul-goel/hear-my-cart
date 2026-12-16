@@ -343,8 +343,12 @@ export interface DraftDialog {
    * Makes a draft of the change and opens its confirmation, which reads it back. It replaces a
    * pending draft. When the draft is refused the call says why, and nothing is read back. While a
    * confirmation waits for its key, the same line can go on with what is still waiting, depending
-   * on the reason and on the state of that confirmation (`draftRefusalText`), and, for a change
-   * asked for in speech, on whether that speech turn was reported to the gate (`answers`).
+   * on the reason and on the state of that confirmation (`draftRefusalText`), and, when the line
+   * answers a speech turn, on whether that turn was reported to the gate (`answers`). The line
+   * answers the turn the change was asked for in, or none for a change asked for by key, until the
+   * conversation tells of a repeat asked for in speech that went to the last answer again after the
+   * line was first worded, whether or not that repeat says the line; from then, it answers the turn
+   * of the latest such repeat, however the change was asked for.
    */
   propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */

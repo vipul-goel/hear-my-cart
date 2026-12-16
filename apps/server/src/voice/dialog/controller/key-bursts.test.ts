@@ -110,8 +110,9 @@ import {
  *   a mode is taken up. The welcome itself and the reason a mode could not be taken up are always
  *   said.
  * - The line that the review total waits, the recovery prompt, the line after two questions back,
- *   the refusal of an unsupported request and the two lines that a request is already open are not
- *   said once the keypad menu is opened; otherwise they are worded as they are sent.
+ *   the refusal of an unsupported request and the two lines that a request is already open (said
+ *   in place of a question back, and the draft dialog's refusal of a change) are not said once the
+ *   keypad menu is opened; otherwise they are worded as they are sent.
  * - Nothing is logged as sent for a line that is not said, and no line is dropped as empty: after
  *   every test, each call made here is checked for both.
  *
