@@ -1041,15 +1041,18 @@ describe('[T06][F03] the gate cannot be read as the line is sent', () => {
       expect(c.h.fresh(), 'what the caller heard').toEqual([LINKED_HELP, CANCELLED]);
     },
   );
+});
 
+describe('[F03] the gate cannot be read as the line is sent', () => {
   it.each([
-    { ...SPOKEN_HELP, expected: (): string => LINKED_HELP },
+    { ...SPOKEN_HELP, tag: '[F03]', expected: (): string => LINKED_HELP },
     {
       ...SPOKEN_REPEAT,
+      tag: '[T12][F03]',
       expected: (h: ConversationHarness): string => queryAnswer(h.fakes.query.view(), TOTAL_ASKED),
     },
   ])(
-    '[T06][F03] nothing waits for a key and the gate cannot be read as the line is sent: $asking is answered as ever',
+    '$tag nothing waits for a key and the gate cannot be read as the line is sent: $asking is answered as ever',
     async ({ resolution, words, expected }) => {
       const c = await callWithGateUnreadableAsSent();
       expect(await say(c, TOTAL, 'What is the total?'), 'the answer').toEqual([
@@ -1394,9 +1397,9 @@ describe('[T06][F03] the gate cannot be read as the words are routed, but can be
   }
 });
 
-describe('[T06][F03] nothing waits for a key as far as the call knows, and the gate cannot be read as the words are routed', () => {
+describe('[F03] nothing waits for a key as far as the call knows, and the gate cannot be read as the words are routed', () => {
   for (const { reading, how } of UNREADABLE_AS_ROUTED) {
-    it(`[T06][F03] ${how}: spoken help says the keys of the linked call`, async () => {
+    it(`[F03] ${how}: spoken help says the keys of the linked call`, async () => {
       const c = await callWithGateAccess();
       expect(
         await askWithGate(c, SPOKEN_HELP, reading),
@@ -1404,7 +1407,7 @@ describe('[T06][F03] nothing waits for a key as far as the call knows, and the g
       ).toEqual([LINKED_HELP]);
     });
 
-    it(`[T06][F03] ${how}: a spoken repeat after an answer says that answer again`, async () => {
+    it(`[T12][F03] ${how}: a spoken repeat after an answer says that answer again`, async () => {
       const c = await callWithGateAccess();
       const total = await say(c, TOTAL, 'What is the total?');
       expect(total, 'the answer').toEqual([queryAnswer(c.h.fakes.query.view(), TOTAL_ASKED)]);
@@ -1581,8 +1584,8 @@ describe('[T06][F03] a request heard to the end, and the gate cannot be read as 
  * With nothing waiting for a key
  * ------------------------------------------------------------------------------------------ */
 
-describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat are as before', () => {
-  it('[T06][F03] spoken help says the keys of the linked call, through the help dialog', async () => {
+describe('[F03] with nothing waiting for a key, help and a spoken repeat are as before', () => {
+  it('[F03] spoken help says the keys of the linked call, through the help dialog', async () => {
     const c = await staffed();
     c.h.freshCalls();
     expect(await ask(c, SPOKEN_HELP), 'what the caller heard for the words').toEqual([LINKED_HELP]);
@@ -1593,7 +1596,7 @@ describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat ar
     expect(workedOut(c.h), 'the turn was reported as worked out').toBe(true);
   });
 
-  it('[T06][F03] help by key says the keys of the linked call, through the help dialog', async () => {
+  it('[T12][F03] help by key says the keys of the linked call, through the help dialog', async () => {
     const c = await staffed();
     c.h.press('0');
     await c.h.settle();
@@ -1601,7 +1604,7 @@ describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat ar
     expect(c.h.freshCalls(), 'the dialog modules 0 reached').toEqual(['help.help']);
   });
 
-  it('[T06][F03] help by key while speech is paused says that star resumes speech', async () => {
+  it('[T12][F03] help by key while speech is paused says that star resumes speech', async () => {
     const c = await staffed();
     c.h.press('*');
     await c.h.settle();
@@ -1613,7 +1616,7 @@ describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat ar
     ]);
   });
 
-  it('[T06][F03] a spoken repeat after an answer says that answer again, through the help dialog, as 7 does', async () => {
+  it('[T12][F03] a spoken repeat after an answer says that answer again, through the help dialog, as 7 does', async () => {
     const c = await staffed();
     const total = await say(c, TOTAL, 'What is the total?');
     expect(total, 'the answer').toEqual([queryAnswer(c.h.fakes.query.view(), TOTAL_ASKED)]);
@@ -1627,7 +1630,9 @@ describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat ar
     await c.h.settle();
     expect(c.h.fresh(), 'what 7 says').toEqual(total);
   });
+});
 
+describe('[T06][F03] with nothing waiting for a key, help and a spoken repeat are as before', () => {
   it('[T06][F03] once a request was cancelled, spoken help says the keys of the linked call and a spoken repeat says the last answer again', async () => {
     const c = await staffed();
     await readbackSent(c.h);

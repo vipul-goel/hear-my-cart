@@ -369,8 +369,8 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
   });
 });
 
-describe('[T06][F03] with no confirmation pending, a spoken repeat is answered as before', () => {
-  it('[T06][F03] a spoken repeat says the last answer again, through the help dialog, as 7 does', async () => {
+describe('[T12][F03] with no confirmation pending, a spoken repeat is answered as before', () => {
+  it('[T12][F03] a spoken repeat says the last answer again, through the help dialog, as 7 does', async () => {
     const { h, resolver } = await scriptedCall();
     const total = await speak(h, resolver, TOTAL, 'What is the total?');
     expect(total.said, 'the answer').toEqual([
