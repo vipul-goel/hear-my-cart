@@ -84,6 +84,9 @@ const OFFER_STOPPED_KEYS =
   'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 
 const COFFEE_WAITING = `Your request for instant coffee is still waiting. ${SEND_KEYS}`;
+/** The same, as said while the bill cannot be checked: 7 then tries the readback again. */
+const COFFEE_WAITING_UNCHECKED =
+  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to try again.';
 const TEA_WAITING = `Your request for tea is still waiting. ${SEND_KEYS}`;
 const COFFEE_WAITING_STOPPED = `Your request for instant coffee is still waiting. ${DRAFT_STOPPED_KEYS}`;
 const BREAD_OFFER_WAITING = `The offer to withdraw your request for bread is still waiting. ${WITHDRAW_KEYS}`;
@@ -437,7 +440,7 @@ describe('[T06] a refusal while a draft waits for its key names the request stil
     model.answer(TOTAL, totalAsked);
 
     expect(await turn(h, TOTAL), 'what the caller hears for the words').toEqual([
-      `${CANNOT_CHECK} ${COFFEE_WAITING}`,
+      `${CANNOT_CHECK} ${COFFEE_WAITING_UNCHECKED}`,
     ]);
   });
 });
@@ -559,7 +562,7 @@ describe('[T06] a refusal by the draft service while a draft waits for its key n
     const heard = await turn(h, 'Make the coffee three.');
     expect(draftAnswers(h, mark), 'what the draft service answered').toEqual(['unavailable']);
     expect(heard, 'what the caller hears for the words').toEqual([
-      `${CANNOT_CHECK} ${COFFEE_WAITING}`,
+      `${CANNOT_CHECK} ${COFFEE_WAITING_UNCHECKED}`,
     ]);
   });
 });

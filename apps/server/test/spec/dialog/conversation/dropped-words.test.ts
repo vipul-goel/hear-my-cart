@@ -46,6 +46,10 @@ const TOTAL = 'What is the total?';
 const HELD_DRAFT =
   'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
 
+/** The same, as said while the bill cannot be checked: 7 then tries the readback again. */
+const HELD_DRAFT_UNCHECKED =
+  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to try again.';
+
 /** The line for a held 1 while the offer to withdraw the instant coffee removal waits, armed. */
 const HELD_OFFER =
   'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
@@ -183,7 +187,7 @@ describe('[T06] words the call dropped while the model answered do not end the w
     h.press('1');
     await h.settle(TURN_MS);
     expect(callsOf(h, mark, 'request.submit'), 'what the first 1 sends').toEqual([]);
-    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT]);
+    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT_UNCHECKED]);
   });
 
   it.each(VIEW_CHANGES)(

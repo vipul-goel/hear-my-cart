@@ -19,7 +19,10 @@ import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } 
  * withdrawn: success is told by the request's status, which the controller speaks. Every line
  * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
  * sent." A refused draft, while another confirmation waits for its key, is followed in the same
- * line by what is still waiting, unless that request could not be sent anyway.
+ * line by what is still waiting, unless that request could not be sent anyway. Where a line names
+ * 7 for a draft still waiting, its words follow whether the call can check the bill as the line is
+ * sent, which the caller passes (`canCheckBill`, true when left out): "7 to try again" while it
+ * cannot, as `READBACK_WITHHELD` says (the rule is in `./waiting.ts`).
  */
 
 export const NOTHING_SENT = 'Nothing was sent.';
@@ -76,21 +79,24 @@ function changedOnBill(item: SpokenItem | null): string {
  * for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.".
  * `notLinked` and `basketClosed` never are, since the request still waiting could not be sent then
  * either; nor is a reason not named here, as nothing says whether that request could still be sent.
+ * `canCheckBill` is whether the call can check the bill as the words are said: a draft still
+ * waiting is followed by "7 to try again" while it cannot.
  */
 export function draftRefusalText(
   view: BasketView,
   reason: DraftRefusal,
   item: SpokenItem | null,
   waiting: WaitingConfirmation | null = null,
+  canCheckBill = true,
 ): string {
   switch (reason) {
     case 'notOnBill':
     case 'quantityOutOfRange':
     case 'noChange':
     case 'unavailable':
-      return refusalText(view, reason, item, waiting);
+      return refusalText(view, reason, item, waiting, canCheckBill);
     case 'requestOpen':
-      return withReminder(`A request is already open. ${STATUS_KEY}`, waiting);
+      return withReminder(`A request is already open. ${STATUS_KEY}`, waiting, canCheckBill);
     case 'notLinked':
       return NOT_LINKED;
     case 'basketClosed':
@@ -228,17 +234,23 @@ export interface StillWaiting {
  * reads `waiting`: "That 1 did not count, because you had just spoken. Nothing was sent.", then
  * what is still waiting with its keys, for example "Your request for tea is still waiting. Press 1
  * to send it, 2 to cancel, or 7 to hear it again." while armed. Without `waiting`, or while the
- * confirmation is being read again, the first two sentences alone.
+ * confirmation is being read again, the first two sentences alone. `stopped` is "That key did not
+ * count. Nothing was sent.", then the keys once the replays have stopped. For a draft while the
+ * bill cannot be checked as the line is sent (`canCheckBill` false), the keys in `held` and
+ * `stopped` say "7 to try again"; the other lines name no key.
  */
 export function keyResultText(
   line: KeyLine,
   subject: WaitingSubject,
   waiting: StillWaiting | null = null,
+  canCheckBill = true,
 ): string {
   switch (line) {
     case 'held': {
       const reminder =
-        waiting === null ? null : waitingReminder(subject, waiting.item, waiting.stage);
+        waiting === null
+          ? null
+          : waitingReminder(subject, waiting.item, waiting.stage, canCheckBill);
       return reminder === null
         ? `${JUST_SPOKEN} ${NOTHING_SENT}`
         : `${JUST_SPOKEN} ${NOTHING_SENT} ${reminder}`;
@@ -250,6 +262,6 @@ export function keyResultText(
     case 'lost':
       return `${DID_NOT_COUNT} ${NOTHING_SENT}`;
     case 'stopped':
-      return `${DID_NOT_COUNT} ${NOTHING_SENT} ${stoppedKeys(subject)}`;
+      return `${DID_NOT_COUNT} ${NOTHING_SENT} ${stoppedKeys(subject, canCheckBill)}`;
   }
 }

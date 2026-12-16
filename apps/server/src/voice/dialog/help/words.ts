@@ -9,7 +9,11 @@ import type { GuidedAction, KeyAction, KeyTable, KeypadContext } from '../types.
  * the keys of one key table, in key order: 0 to 9, then star, then the hash key. The table is the
  * only list of keys: a key the table lists as acting is said with what it does, and a silent key or
  * a key with no action is never said. Keys are said as digits, `star` and `the hash key`; counts
- * are said in words. Nothing here needs the language model.
+ * are said in words. Nothing here needs the language model. In a draft's confirmation, what 7 does
+ * follows whether the call can check the bill as the words are said, which the caller passes
+ * (`canCheckBill`, true when left out): "7 to hear the request again" while it can, and "7 to try
+ * again" while it cannot, since a 7 then gets the words said in place of a reading. A withdraw
+ * offer's 7 is "to hear the offer again" either way.
  */
 
 /** What 7 says when no answer has been given yet. */
@@ -42,7 +46,12 @@ const GUIDED_ACTION_WORDS: Readonly<Record<GuidedAction, string>> = Object.freez
  * What an acting key does, said after the key: "for the total", "to cancel it". Null for the keys
  * of a digit entry, which help says as one instruction instead.
  */
-function whatItDoes(action: KeyAction, context: KeypadContext, paused: boolean): string | null {
+function whatItDoes(
+  action: KeyAction,
+  context: KeypadContext,
+  paused: boolean,
+  canCheckBill: boolean,
+): string | null {
   switch (action.kind) {
     case 'repeatChoices':
       return 'to hear these choices again';
@@ -95,9 +104,8 @@ function whatItDoes(action: KeyAction, context: KeypadContext, paused: boolean):
     case 'cancel':
       return 'to cancel it';
     case 'repeatReadback':
-      return context === 'withdrawalConfirmation'
-        ? 'to hear the offer again'
-        : 'to hear the request again';
+      if (context === 'withdrawalConfirmation') return 'to hear the offer again';
+      return canCheckBill ? 'to hear the request again' : 'to try again';
     case 'withdraw':
       return 'to withdraw the request';
     case 'keepRequest':
@@ -133,17 +141,19 @@ function entryInstruction(table: KeyTable): string | null {
 /**
  * Help for one key table: the digit entry first, when there is one, then every other key that
  * acts, in key order. `paused` says whether speech is paused now, for what star does.
+ * `canCheckBill` says whether the call can check the bill now, for what 7 does in a draft's
+ * confirmation: "7 to try again" while it cannot.
  *
  * "Press 0 to hear these keys again, 3 for the total, 4 for the latest changes, 5 for discounts, 6
  * for your request status, 7 to repeat the last answer, star to pause speech, or the hash key for
  * the keypad menu."
  */
-export function helpWords(table: KeyTable, paused: boolean): string {
+export function helpWords(table: KeyTable, paused: boolean, canCheckBill = true): string {
   const presses: string[] = [];
   for (const key of DTMF_KEYS) {
     const action = table.keys[key];
     if (action === undefined) continue;
-    const does = whatItDoes(action, table.context, paused);
+    const does = whatItDoes(action, table.context, paused, canCheckBill);
     if (does !== null) presses.push(`${keyName(key)} ${does}`);
   }
   const sentences: string[] = [];

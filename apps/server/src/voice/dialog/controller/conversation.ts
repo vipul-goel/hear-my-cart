@@ -17,16 +17,17 @@ import {
   type ConfirmationId,
   type ConsumedKeyResult,
   type FlowSession,
+  type SessionPrompts,
   type SpeechPriority,
   type SpeechTurn,
   type Turn,
   type UtteranceId,
 } from '../../session/types.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
-import { sessionPrompts } from '../../templates/session-prompts.js';
+import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
 import { draftRefusalText } from '../draft/spoken.js';
-import type { WaitingStage } from '../draft/waiting.js';
+import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import { helpWords } from '../help/words.js';
 import { contextInputs, keypad } from '../keypad/index.js';
 import {
@@ -160,7 +161,8 @@ import {
  * words for that confirmation still being read, and any other context its own help. A
  * confirmation that ended before then is not named: the line is the help of the context the call
  * is in then. A repeat asked for in speech while a confirmation is pending gets the same line, not
- * the last answer again: armed or stopped, it names 7, the key that reads the request again.
+ * the last answer again: armed or stopped, it names 7, the key that reads the request again, or
+ * for a draft while the bill cannot be checked, tries to (below).
  * Asked for in speech, the line names 1 only once its turn is known, as the line is sent, to have
  * been reported to the gate as worked out: while armed, in answer to a turn that was not, it names
  * 2, 7 and star (`ARMED_UNREPORTED`), since the gate may still hold the confirmation for that turn,
@@ -173,6 +175,16 @@ import {
  * other they go to the help dialog. Asked for in speech, the turn is then not reported, so the line
  * names no 1 even if the confirmation is armed by the time it is sent. With none pending as the
  * words are routed, help and a spoken repeat go to the help dialog, as ever.
+ * Where a line names 7 for a draft waiting for its key, it says what a 7 does as the line is sent.
+ * While the call cannot check the bill then (its view is not available: the condition under which
+ * a reading of the draft renders to no words), a 7 gets the words said in place of the readback, so
+ * the line says "7 to try again" in place of the words for hearing the request again, and nothing
+ * else in it changes. That holds for the refusals and the open-request line, the recovery prompt,
+ * the line after two questions back, help and a spoken repeat, the keypad menu's keys said in
+ * answer to speech in a draft's confirmation context, and the line that stops the replays, which
+ * the consent gate says from the prompts this conversation hands the session (`prompts`). Each
+ * reads the view as it is sent, before the gate where it reads the gate too, since reading the view
+ * can end the confirmation. The lines of an offer to withdraw are the same either way.
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -205,7 +217,8 @@ import {
  * up a mode. A line that names keys is said in one of four ways.
  * - Worded as it is sent: the lines above that the confirmation pending then words, the draft
  *   dialog's line for a held 1, and the lead of the keypad menu's item line, which the menu words
- *   as it is sent.
+ *   as it is sent. In every line that names 7 for a draft, the words for 7 are worded as the line
+ *   is sent, by the bill then (above), also in a line held for a place.
  * - Withdrawn if the call leaves the place it was queued for before it is sent (`withdraw`). The
  *   controller hands every dialog one view of the session (`watched-session.ts`), which tells it
  *   the ids of the lines a dialog queued while it watched, also when the dialog threw, and it
@@ -680,6 +693,27 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return NO_VIEW;
     }
   };
+
+  /**
+   * Whether the call can check the bill with this view: the condition under which a reading of a
+   * draft renders with words (`DraftDialog`). A view whose availability cannot be read cannot check
+   * it. Logs nothing, and is no step.
+   */
+  const availableOf = (view: BasketView): boolean => {
+    try {
+      return view.available;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Whether the call can check the bill now, read as a line that names 7 for a draft is sent, so
+   * that the line says what a 7 does then: "7 to try again" while it cannot. Reading the view can
+   * end the confirmation (a view made whole again may show the line changed), so a line that also
+   * reads the confirmation reads this first.
+   */
+  const billCheckable = (): boolean => availableOf(viewNow());
 
   const latestRequest = (): Request | null => {
     try {
@@ -1232,19 +1266,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * - None pending: the confirmation has ended, and is not named. The line is the help of the
    *   context the call is in then; a confirmation context the call has not left yet counts as the
    *   linked call, which `syncFromGate` enters once it sees that nothing is pending.
-   * What star does follows whether speech is paused as the line is sent. A repeat of the line words
-   * it again; a repeat asked for in speech, in answer to the repeat's own turn.
+   * What star does follows whether speech is paused as the line is sent. What 7 does for a draft
+   * follows whether the call can check the bill then (`billCheckable`), read before the gate:
+   * "7 to try again" while it cannot. A repeat of the line words it again; a repeat asked for in
+   * speech, in answer to the repeat's own turn.
    */
   const helpAsSent = (target: FlowSession, queued: KeyTable, answer: Answer | null): string => {
+    const checkable = billCheckable();
     const waiting = waitingNow(target);
     let shown: KeypadContext;
     if (waiting !== null) shown = confirmationContext(waiting.subject);
     else shown = CONFIRMATION_CONTEXTS.has(context) ? 'linked' : context;
     const table = shown === queued.context ? queued : keypad.table(shown, mode);
-    if (waiting === null) return helpWords(table, target.paused());
+    if (waiting === null) return helpWords(table, target.paused(), checkable);
     const armedWithoutOne = waiting.stage === 'armed' && !mayNameOne(answer);
     const named = armedWithoutOne ? ARMED_UNREPORTED : ACTING_BY_STAGE[waiting.stage];
-    return helpWords(onlyActions(table, named), target.paused());
+    return helpWords(onlyActions(table, named), target.paused(), checkable);
   };
 
   /**
@@ -1262,7 +1299,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    *
    * A repeat asked for in speech comes here too, with `otherwise`: while a confirmation is pending
    * it gets this same line, not the last answer again (armed or stopped, the line names 7, the key
-   * that reads the request again); with none pending, `otherwise` runs in place of the help dialog.
+   * that reads the request again, or for a draft while the bill cannot be checked, tries to); with
+   * none pending, `otherwise` runs in place of the help dialog.
    *
    * Whether the line is said, for help and for that repeat, is decided here alone, by one read of
    * the gate as the words are routed (`readGate`), which then enters or leaves a confirmation
@@ -1435,18 +1473,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * answers is known to have been reported to the gate as worked out; otherwise it is said alone
    * (`refusalWaiting`). Said again for a later repeat asked for in speech, the refusal answers that
    * repeat's turn (`answerAsSaid`). A question back is worded without it. The view is read first,
-   * since reading it can end the confirmation.
+   * since reading it can end the confirmation; it also decides the words for 7 of a draft still
+   * waiting: "7 to try again" while the bill cannot be checked (`availableOf`).
    */
   const sayResolution = (target: FlowSession, resolution: Resolution): void => {
     const answer = answerAsSaid(acting);
     const id = say(target, () => {
       const view = viewNow();
+      const checkable = availableOf(view);
       const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
       const now = reads ? waitingNow(target) : null;
       const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
       // Every resolution routed here has words of its own. Any other would get the recovery prompt.
       return (
-        resolutionText(view, resolution, waiting) ?? recoveryText('unavailable', waitingNow(target))
+        resolutionText(view, resolution, waiting, checkable) ??
+        recoveryText('unavailable', waitingNow(target), checkable)
       );
     });
     // With nothing pending, the recovery prompt and the line after two questions back name the hash
@@ -1501,13 +1542,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     });
     const answer = answerAsSaid(acting);
     const id = say(target, () => {
+      // The view first, since reading it can end the confirmation; it also decides the words for
+      // 7 of a draft still waiting.
       const view = viewNow();
-      return draftRefusalText(
-        view,
-        'requestOpen',
-        null,
-        refusalWaiting(answer(), waitingNow(target)),
-      );
+      const checkable = availableOf(view);
+      const waiting = refusalWaiting(answer(), waitingNow(target));
+      return draftRefusalText(view, 'requestOpen', null, waiting, checkable);
     });
     // The line names 6, which the keypad menu does not offer.
     placeOne(id, 'menu');
@@ -1671,10 +1711,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     if (!forModel(turn)) {
       // The keypad menu takes keys only: speech there is not for the model (section 6.4). The menu
-      // stays where it was, and its keys are said again: the line holds for that place.
+      // stays where it was, and its keys are said again: the line holds for that place. In a
+      // draft's confirmation, what 7 does follows the bill as the line is sent: "7 to try again"
+      // while it cannot be checked. Any other context's words read no view.
       const table = keypad.table(context, mode);
       placeOne(
-        say(target, () => keypadMenuSpeech(table, target.paused())),
+        say(target, () => {
+          const checkable = table.context !== 'draftConfirmation' || billCheckable();
+          return keypadMenuSpeech(table, target.paused(), checkable);
+        }),
         'position',
       );
       return false;
@@ -1727,8 +1772,51 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
+  /**
+   * What waits for its key as the line that stops the replays is sent: the gate's pending
+   * confirmation, read here without a log, since this read is no step of any turn; null when none
+   * is pending. When the gate cannot be read, the keypad context stands in for it, as in
+   * `waitingNow`: a draft's confirmation context counts as a draft, an offer's as an offer, and any
+   * other as none.
+   */
+  const stoppedSubject = (): WaitingSubject | null => {
+    const target = held;
+    if (target === null) return null;
+    try {
+      const pending = target.gate.pending();
+      return pending === null ? null : pending.subject.kind;
+    } catch {
+      if (!CONFIRMATION_CONTEXTS.has(context)) return null;
+      return context === 'draftConfirmation' ? 'draft' : 'withdrawal';
+    }
+  };
+
+  /**
+   * The line that stops the replays after three interrupted readbacks, worded as the gate sends it
+   * (the session reads it from `prompts` then). While the call can check the bill, or while what
+   * waits is not a draft, it is the session prompts' own line, word for word. For a draft while the
+   * bill cannot be checked, a 7 gets the words said in place of a reading, so the line says "7 to
+   * try again" (`readbackStoppedTryAgain`). The view is read first, since reading it can end the
+   * confirmation, then what waits (`stoppedSubject`).
+   */
+  const stoppedLine = (): string => {
+    if (billCheckable()) return sessionPrompts.readbackStopped();
+    return stoppedSubject() === 'draft'
+      ? readbackStoppedTryAgain()
+      : sessionPrompts.readbackStopped();
+  };
+
+  /**
+   * The session prompts of this call: the session prompts' own lines, except the line that stops
+   * the replays, which is worded as it is sent (`stoppedLine`). One object for the whole call.
+   */
+  const prompts: SessionPrompts = Object.freeze({
+    ...sessionPrompts,
+    readbackStopped: (): string => stoppedLine(),
+  });
+
   const flow: CallFlow = {
-    prompts: sessionPrompts,
+    prompts,
 
     started(session: FlowSession): void {
       if (begun || over) return;

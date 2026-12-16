@@ -29,6 +29,13 @@ import {
  *
  * Nothing here reads the bill. The item is the catalog's spoken name of the item the request is
  * for, as the withdraw offer names it; without one, the words say only "your request".
+ *
+ * What 7 does for a draft depends on the bill as the line is sent, which the caller reads and
+ * passes (`canCheckBill`, true when left out): while the call can check the bill, 7 reads the
+ * request again; while it cannot, 7 gets the words said in place of a reading instead
+ * (`READBACK_WITHHELD`), so a draft's keys say "7 to try again" in place of the words for hearing
+ * the request again, and nothing else in them changes. A withdraw offer's keys are the same either
+ * way: its 7 reads the offer again, whatever the bill.
  */
 
 /** The state of a pending confirmation, as a line that speaks of it is worded. */
@@ -69,25 +76,39 @@ export function waitingStage(confirmation: Confirmation): WaitingStage {
   return replaysStopped(confirmation) ? 'stopped' : 'reading';
 }
 
-/** 1, 2 and 7, while the confirmation is armed. */
-export function armedKeys(subject: WaitingSubject): string {
-  return subject === 'draft'
+/**
+ * 1, 2 and 7, while the confirmation is armed. For a draft while the bill cannot be checked:
+ * "Press 1 to send it, 2 to cancel, or 7 to try again.".
+ */
+export function armedKeys(subject: WaitingSubject, canCheckBill = true): string {
+  if (subject !== 'draft') return 'Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+  return canCheckBill
     ? 'Press 1 to send it, 2 to cancel, or 7 to hear it again.'
-    : 'Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+    : 'Press 1 to send it, 2 to cancel, or 7 to try again.';
 }
 
-/** 7, 2 and the hash key, once the replays have stopped. */
-export function stoppedKeys(subject: WaitingSubject): string {
-  return subject === 'draft'
+/**
+ * 7, 2 and the hash key, once the replays have stopped. For a draft while the bill cannot be
+ * checked: "Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.".
+ */
+export function stoppedKeys(subject: WaitingSubject, canCheckBill = true): string {
+  if (subject !== 'draft') {
+    return 'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
+  }
+  return canCheckBill
     ? 'Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.'
-    : 'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
+    : 'Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.';
 }
 
-/** 7 and 2, and no other key. */
-export function repeatOrEndKeys(subject: WaitingSubject): string {
-  return subject === 'draft'
+/**
+ * 7 and 2, and no other key. For a draft while the bill cannot be checked: "Press 7 to try again,
+ * or 2 to cancel it.".
+ */
+export function repeatOrEndKeys(subject: WaitingSubject, canCheckBill = true): string {
+  if (subject !== 'draft') return 'Press 7 to hear the offer again, or 2 to keep your request.';
+  return canCheckBill
     ? 'Press 7 to hear your request again, or 2 to cancel it.'
-    : 'Press 7 to hear the offer again, or 2 to keep your request.';
+    : 'Press 7 to try again, or 2 to cancel it.';
 }
 
 /** When the hash key opens the keypad menu, said before the replays stop. */
@@ -129,18 +150,21 @@ function stillWaiting(subject: WaitingSubject, item: SpokenItem | null): string 
  *   offered counts as being read too: nothing is said in place of its readings, and any key ends
  *   it. So does a confirmation whose state cannot be told for sure: no key is sure to act then.
  * Without the item's name the first sentence is "Your request is still waiting." or "The offer to
- * withdraw your request is still waiting.".
+ * withdraw your request is still waiting.". For a draft while the bill cannot be checked
+ * (`canCheckBill` false), the keys say "7 to try again" in place of "7 to hear it again" and "7 to
+ * hear the request again"; an offer's keys are the same either way.
  */
 export function waitingReminder(
   subject: WaitingSubject,
   item: SpokenItem | null,
   stage: WaitingStage,
+  canCheckBill = true,
 ): string | null {
   switch (stage) {
     case 'armed':
-      return `${stillWaiting(subject, item)} ${armedKeys(subject)}`;
+      return `${stillWaiting(subject, item)} ${armedKeys(subject, canCheckBill)}`;
     case 'stopped':
-      return `${stillWaiting(subject, item)} ${stoppedKeys(subject)}`;
+      return `${stillWaiting(subject, item)} ${stoppedKeys(subject, canCheckBill)}`;
     case 'reading':
       return null;
   }

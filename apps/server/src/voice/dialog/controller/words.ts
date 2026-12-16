@@ -83,8 +83,10 @@ export function noActionWords(table: KeyTable): string {
 
 /**
  * The fixed prompt for caller speech in the keypad menu, which is a menu of keys: speech there never
- * reaches the model. It says the keys of the menu where the caller is.
+ * reaches the model. It says the keys of the menu where the caller is. `canCheckBill` says whether
+ * the call can check the bill now, for what 7 does in a draft's confirmation: "7 to try again"
+ * while it cannot (`helpWords`).
  */
-export function keypadMenuSpeech(table: KeyTable, paused: boolean): string {
-  return `${USE_THE_KEYS} ${helpWords(table, paused)}`;
+export function keypadMenuSpeech(table: KeyTable, paused: boolean, canCheckBill = true): string {
+  return `${USE_THE_KEYS} ${helpWords(table, paused, canCheckBill)}`;
 }

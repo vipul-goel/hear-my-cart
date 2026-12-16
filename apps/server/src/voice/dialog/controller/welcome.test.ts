@@ -42,7 +42,17 @@ describe('[T01][F01] the welcome of a call', () => {
     expect(h.said()).toEqual([welcome()]);
     expect(h.queued.map((utterance) => utterance.priority)).toEqual(['answer']);
     expect(h.inputMode()).toBe('menu');
-    expect(h.flow.prompts).toBe(sessionPrompts);
+    expect(
+      h.flow.prompts.consentUncertain === sessionPrompts.consentUncertain,
+      'the uncertain-consent line is the session prompts’ own',
+    ).toBe(true);
+    expect(
+      h.flow.prompts.feedLoss === sessionPrompts.feedLoss,
+      'the feed-loss line is the session prompts’ own',
+    ).toBe(true);
+    expect(h.flow.prompts.readbackStopped(), 'the stopped-readback line at the welcome').toBe(
+      sessionPrompts.readbackStopped(),
+    );
     expect(h.intents.calls).toBe(0);
   });
 
