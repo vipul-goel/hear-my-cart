@@ -41,11 +41,13 @@ export interface Clarification {
    * The question belongs to a change, so it is not asked while a request is open
    * (docs/FEATURES.md, F05). The place that makes the question decides it from the way the reply
    * went and from the words, never from `Pending.asking`: every question back on the way to a
-   * change does. On the way to an answer about the bill or a watch, "Which ... do you mean?" does
-   * exactly when the words take a request form, as an answer to it could then complete the change
-   * they ask for (see `aboutOneItem` in ./index.ts). Of those the model asked for, "How many
-   * should remain?" does, and "Which ... do you mean?" does when the words start a change (see
-   * `clarification` in ./index.ts). Absent, it does not.
+   * change does, and so do "How many should remain?" wherever it is asked and the question that
+   * takes its place when its item cannot be said. Any other "Which ... do you mean?", on the way
+   * to an answer about the bill or a watch or for a clarification the model asked for, does
+   * exactly when the words take one of the closed request forms and, for a clarification, were
+   * all read (see `aboutOneItem` and `clarification` in ./index.ts): such words ask for a change,
+   * and unless they cannot make one at all (see `Asker.asking`), an answer to the question could
+   * lead to it. For any other words it does not, whatever verbs they use. Absent, it does not.
    */
   readonly forChange?: boolean;
 }

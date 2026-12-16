@@ -53,7 +53,6 @@ import {
 import { clarifyText } from './spoken.js';
 import { checkLine, checkShape } from './validate.js';
 import {
-  asksOnlyForReview,
   asksToKeep,
   countsIn,
   declines,
@@ -68,7 +67,6 @@ import {
   nounsOf,
   readWords,
   saysNone,
-  speaksOfOtherTask,
   speaksOfPrice,
   takesNothingAway,
   tasksIn,
@@ -253,7 +251,7 @@ function notOnBill(turn: Turn, ids: readonly ItemId[]): Outcome {
 
 /**
  * "Which ... do you mean?". `forChange` says whether it belongs to a change, as the place that
- * asks decides from the way the reply went (see `Clarification.forChange`).
+ * asks decides from the way the reply went and from the words (see `Clarification.forChange`).
  */
 function askWhich(turn: Turn, items: readonly ItemId[], forChange: boolean): Outcome {
   const question: ClarifyQuestion = { kind: 'whichItem', items: spokenItems(turn.bill, items) };
@@ -281,24 +279,15 @@ function askHowMany(turn: Turn, id: ItemId): Outcome {
 }
 
 /**
- * True when the words start a change: they take one of the closed request forms ("remove
- * coffee", "check the coffee price"), or they may make a change by themselves (see `mayChange`)
- * with a verb of a change other than "check" or "review", and speak of no other task (see
- * `speaksOfOtherTask`). Their length plays no part. "Check" and "review" may ask for a fact as
- * well as a review ("check how many coffees are on the bill", "check the coffee"), so they start
- * a change only in a request form; a watch or an alert setting is no change, whatever verb asks
- * for it ("put a watch on the coffee", "set an alert for the coffee"). "How much is the coffee?",
- * "the coffee" and "don't remove the coffee" start none.
- */
-function startsChange(said: Said, items: readonly ItemWords[]): boolean {
-  if (readRequest(said, items) !== null) return true;
-  return mayChange(said) && !asksOnlyForReview(said) && !speaksOfOtherTask(said);
-}
-
-/**
  * The model asked for a clarification: the application chooses what to ask about. "How many
- * should remain?" belongs to a change; "Which ... do you mean?" does when the words start one (see
- * `startsChange`).
+ * should remain?" belongs to a change, and so does the question that takes its place when its
+ * item cannot be said (see `askHowMany`). Any other "Which ... do you mean?" does exactly when the
+ * words were all read and take one of the closed request forms (see `readRequest`), such as
+ * "remove coffee". Words the length limit cut never have the mark, whatever is left after the cut:
+ * only the whole of what the caller said can take a form here, and no answer completes a change
+ * from words that were not all read. Other words keep their question, whatever verbs they use
+ * ("add up the coffees", "remove the coffee I was tracking"), while a request is open too, and no
+ * answer to it completes a change (see `wordsAskFor`).
  */
 function clarification(turn: Turn): Outcome {
   const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
@@ -309,7 +298,11 @@ function clarification(turn: Turn): Outcome {
   if (items.length === 1 && only !== undefined && wantsCount(turn.said) && !answeringAQuestion) {
     return askHowMany(turn, only);
   }
-  return askWhich(turn, items, startsChange(turn.said, catalogWords(turn.bill)));
+  return askWhich(
+    turn,
+    items,
+    turn.whole && readRequest(turn.said, catalogWords(turn.bill)) !== null,
+  );
 }
 
 /**
@@ -340,10 +333,10 @@ function targetLine(
 /**
  * A question about one item, or a watch of one. "Which ... do you mean?" on the way belongs to a
  * change exactly when the words take one of the closed request forms (see `readRequest`), whether
- * the reply is a question or a watch: an answer to it could then complete the change those words
- * ask for (see `wordsAskFor`), as after "remove coffee" or "can they check the coffee price?". For
- * any other words it does not, whatever verbs they use ("check how many coffees are on the bill",
- * "put a watch on the coffee").
+ * the reply is a question or a watch: unless the words cannot make a change at all (see
+ * `Asker.asking`), an answer to it could then lead to the change they ask for (see `wordsAskFor`),
+ * as after "remove coffee" or "can they check the coffee price?". For any other words it does not,
+ * whatever verbs they use ("check how many coffees are on the bill", "put a watch on the coffee").
  */
 function aboutOneItem(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
   const found = targetLine(turn, target, readRequest(turn.said, catalogWords(turn.bill)) !== null);
@@ -808,7 +801,7 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     const outcome = decide(reply, (ref) => built.keyFor(ref), turn);
     memory.commit(ticket, outcome.memory, shortened);
     // Only a question back that belongs to a change carries `unasked`: the place that asks it
-    // decides, from the way the reply went (see `Clarification.forChange`).
+    // decides, from the way the reply went and from the words (see `Clarification.forChange`).
     if (outcome.unasked !== undefined) {
       changeQuestions.set(outcome.resolution, { ticket, unasked: outcome.unasked });
     }

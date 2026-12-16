@@ -26,12 +26,13 @@ import {
  * While a request is open, the call does not ask such a question: it says that a request is
  * already open, and has the resolver forget the question. The way the reply went decides the mark,
  * with the words where the reply leaves it open: every question back on the way to a change has
- * it, however long the words; one on the way to an answer about the bill or a watch has it only
- * when the words take a request form, as an answer to it could then complete the change they ask
- * for, and never for other words, whatever verbs they use; and for a clarification the model asked
- * for, "Which ...?" has it only when the words start a change. The resolver holds the mark for the
- * resolution object it gave, whose shape stays as it was, and forgets the question only while its
- * memory is as that resolution left it.
+ * it, however long the words, and "How many should remain?" always has it. "Which ...?" on the
+ * way to an answer about the bill or a watch, and for a clarification the model asked for, has it
+ * only when the words take one of the closed request forms, as an answer to it could then
+ * complete the change they ask for. There, any other words keep their question back, whatever
+ * verbs they use, long or cut-off words among them, and no answer to it makes a change. The
+ * resolver holds the mark for the resolution object it gave, whose shape stays as it was, and
+ * forgets the question only while its memory is as that resolution left it.
  */
 
 checkEveryHarness();
@@ -137,13 +138,15 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
     });
   });
 
-  it('[F05] for a clarification the model asked for, "Which coffee ...?" is marked only when the words start a change, however long they are', async () => {
+  it('[F05] for a clarification the model asked for, "Which coffee ...?" is marked only when the words take a request form, which matches the whole utterance: long or cut-off words take none', async () => {
     /** "Which item do you mean?": the words leave no item to offer. */
     const noItem = (): Resolution => whichItem([]);
     const cases: readonly (readonly [string, boolean, (h: Harness) => Resolution])[] = [
       ['Remove coffee.', true, bothCoffees],
-      [long('remove coffee'), true, bothCoffees],
-      [cut('remove coffee'), true, bothCoffees],
+      // Fillers after the words, or the cut of the length limit, leave them in no request form:
+      // their question back is asked, and no answer to it makes a change.
+      [long('remove coffee'), false, bothCoffees],
+      [cut('remove coffee'), false, bothCoffees],
       ['Take some of the coffee off.', true, bothCoffees],
       // A review asked for in a request form: a request the call can draft.
       ['Check the coffee price.', true, bothCoffees],
@@ -154,11 +157,64 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
       // "Check" with no price or discount takes no request form: no answer drafts a change.
       ['Check the coffee.', false, bothCoffees],
     ];
-    for (const [words, startsChange, question] of cases) {
+    for (const [words, requestForm, question] of cases) {
       const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
       const resolution = await h.say(words);
       expect(resolution, words).toEqual(question(h));
-      expect(marked(h, resolution), words).toBe(startsChange);
+      expect(marked(h, resolution), words).toBe(requestForm);
+    }
+  });
+
+  it('[F05] for a clarification the model asked for, words that use a verb of a change in another sense take no request form: "Which coffee ...?" is not marked', async () => {
+    const sayings = [
+      'Add up the coffees.',
+      'Set a reminder for the coffee.',
+      'Take a look at the coffee.',
+      'Make a note of the coffee.',
+      'Put the coffees together.',
+    ];
+    for (const words of sayings) {
+      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(false);
+    }
+  });
+
+  it('[F05] the same words take no request form on the way to an answer about the bill either, where only a request form marks "Which coffee ...?"', async () => {
+    const sayings = [
+      'Add up the coffees.',
+      'Set a reminder for the coffee.',
+      'Take a look at the coffee.',
+      'Make a note of the coffee.',
+      'Put the coffees together.',
+      // A request form with more words after it: no form matches part of what was said.
+      'Remove the coffee I was tracking.',
+    ];
+    for (const words of sayings) {
+      const h = harness({ lines: BOTH_COFFEES, answer: askingAbout('Instant coffee', 'quantity') });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(bothCoffees(h));
+      expect(marked(h, resolution), words).toBe(false);
+    }
+  });
+
+  it('[F05] after "Which coffee ...?" for words that take no request form, an answer that names a coffee makes no change, even when the model replies with its removal: the recovery prompt', async () => {
+    const sayings = [
+      'Add up the coffees.',
+      'Set a reminder for the coffee.',
+      'Take a look at the coffee.',
+      'Make a note of the coffee.',
+      'Put the coffees together.',
+      // A request form with more words after it: no form matches part of what was said.
+      'Remove the coffee I was tracking.',
+    ];
+    for (const words of sayings) {
+      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+      expect(await h.say(words), words).toEqual(bothCoffees(h));
+      h.answer(removal('Instant coffee'));
+      expect(await h.say('The instant one.'), words).toEqual(UNUSABLE);
+      expect(lastSent(h).pendingClarification, words).not.toBeNull();
     }
   });
 
