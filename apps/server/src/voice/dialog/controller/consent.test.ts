@@ -198,7 +198,10 @@ describe('[T06] a request is sent or withdrawn only by consent', () => {
 });
 
 describe('[T06][F03] help while a confirmation is pending names only the keys the gate acts on', () => {
-  /** Before the replays stop: 1, 2, 7 and star. The gate keeps the hash key until then. */
+  /**
+   * Heard to the end, before the replays stop: 1, 2, 7 and star. The gate keeps the hash key until
+   * then.
+   */
   const DRAFT_HELP_BEFORE_STOP =
     'Press 1 to send the request, 2 to cancel it, 7 to hear the request again, or star to pause speech.';
   /** After the replays stop: 2, 7, star and the hash key. The gate drops every 1 then. */
@@ -232,18 +235,20 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     h.freshCalls();
     h.speak('what can I press');
     await h.settle();
-    expect(h.freshCalls()).toEqual(['resolver.resolve']);
+    expect(h.freshCalls()).toEqual(['resolver.resolve', 'draft.waiting']);
     return h.fresh();
   }
 
-  it('[T06][F03] a readback before its replays stop: help gives 1, 2, 7 and star; the hash key does nothing, and the 1 it offers sends', async () => {
+  it('[T06][F03] a readback before its replays stop: help gives 2 and star while it is read, and 1, 2, 7 and star once it is heard to the end; the hash key does nothing, and the 1 that help offers sends', async () => {
+    /** While the readback is read or waits to be read again: 2 and star, the keys that act then. */
+    const DRAFT_HELP_WHILE_READ = 'Press 2 to cancel it, or star to pause speech.';
     const h = await helpCall();
     await readbackPending(h);
     // While the readback is read: the speech cuts into it, and the help is said before it is read
-    // again.
-    expect(await askForHelp(h)).toEqual([DRAFT_HELP_BEFORE_STOP]);
+    // again, so it names only the keys that act until then: 2 and star.
+    expect(await askForHelp(h)).toEqual([DRAFT_HELP_WHILE_READ]);
     expect(h.callSession.gate.pending()?.interruptions).toBe(1);
-    // Armed: the same keys.
+    // Armed: 1, 2, 7 and star.
     await h.settle(HOLD_WAIT_MS);
     await h.armReadback();
     expect(h.callSession.gate.pending()?.state).toBe('armed');
@@ -257,7 +262,8 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.fresh()).toEqual([]);
     expect(h.inputMode()).toBe('conversation');
     expect(h.trace).not.toContain('facade request.submit');
-    // The 1 the help offered sends the request, once, by consent.
+    // The 1 that the help offered once the readback was heard to the end sends the request, once,
+    // by consent.
     h.press('1');
     await h.settle();
     expect(enclosing(h.trace, 'request.submit')).toEqual(['draft.consented']);
@@ -288,14 +294,19 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.trace).not.toContain('facade request.submit');
   });
 
-  it('[T06][F03] a withdraw offer before its replays stop: help gives 1, 2, 7 and star, and the 1 it offers withdraws', async () => {
+  it('[T06][F03] a withdraw offer before its replays stop: help gives 2 and star while it is read, and 1, 2, 7 and star once it is heard to the end, and the 1 that help offers withdraws', async () => {
+    /** While the offer is read or waits to be read again: 2 and star, the keys that act then. */
+    const OFFER_HELP_WHILE_READ = 'Press 2 to keep it, or star to pause speech.';
     const h = await offerPending();
-    expect(await askForHelp(h)).toEqual([OFFER_HELP_BEFORE_STOP]);
+    // The speech cuts into the offer, and the help is said before it is read again, so it names
+    // only the keys that act until then: 2 and star.
+    expect(await askForHelp(h)).toEqual([OFFER_HELP_WHILE_READ]);
     expect(h.trace).not.toContain('facade request.withdraw');
-    // The offer is read again once the caller is quiet; the 1 the help offered then withdraws the
-    // request, once, by consent.
+    // The offer is read again once the caller is quiet. Heard to the end, help gives 1, 2, 7 and
+    // star, and the 1 it offers then withdraws the request, once, by consent.
     await h.settle(HOLD_WAIT_MS);
     await h.armReadback();
+    expect(await askForHelp(h)).toEqual([OFFER_HELP_BEFORE_STOP]);
     h.press('1');
     await h.settle();
     expect(enclosing(h.trace, 'request.withdraw')).toEqual(['draft.consented']);

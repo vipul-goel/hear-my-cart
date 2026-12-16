@@ -25,7 +25,7 @@ import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
 import { draftRefusalText } from '../draft/spoken.js';
-import { replaysStopped } from '../draft/waiting.js';
+import type { WaitingStage } from '../draft/waiting.js';
 import { helpWords } from '../help/words.js';
 import { contextInputs, keypad } from '../keypad/index.js';
 import {
@@ -46,6 +46,7 @@ import {
   type GuidedStep,
   type HelpDialog,
   type KeyAction,
+  type KeyActionKind,
   type KeyTable,
   type KeypadContext,
   type PauseDialog,
@@ -110,12 +111,9 @@ import {
  * module: a question to the query templates, the status as 6, a change to the draft dialog (which
  * reads it back through the consent gate), a watch or an alert setting to the alerts dialog, help
  * and repeat to the help dialog, and a question back, a refusal or the recovery prompt to the
- * resolver's own words. Help asked for while a confirmation is pending is said here instead, from
- * the same help words over only the keys the gate acts on as the confirmation stands: before its
- * replays stop, 1, 2, 7 and star (the gate keeps the hash key until then); after they stop, 2, 7,
- * star and the hash key (the gate then drops every 1; docs/FEATURES.md, section 6.5). A repeat
- * asked for in speech while a confirmation is pending gets the same words (`giveHelp`), not the
- * last answer again: they name 7, the only key that reads the readback again.
+ * resolver's own words. Help and a repeat asked for while a confirmation is pending, or while the
+ * gate cannot be read in the context of one, are said here instead, as one line worded as it is
+ * sent (below).
  * While a request is open, a question back that the resolver marks as belonging to a change is not
  * asked (`askBack`): the caller hears at once the draft dialog's line that a request is already
  * open, and the resolver forgets the question (docs/FEATURES.md, F05).
@@ -129,16 +127,32 @@ import {
  * question back, and the draft dialog does the same for its refusal of a change; not for the fixed
  * line said while the call has no basket, when no request could be sent. The line that the call
  * cannot help loses "Press 0 for help." while a confirmation is pending, in any state, since 0
- * does nothing then. A draft whose last reading was not read, as the bill could not be checked,
- * with nothing read since, is worded as still being read, also once the replays have stopped,
- * since the gate then tries that reading again by itself once the caller has spoken; so is an
- * offer whose request no longer stands as offered, since any key ends it. With none pending these
- * lines are as ever. If the gate cannot be read as they are sent, the keypad context stands in for
- * it: in a confirmation context they take the words for that confirmation still being read, which
- * name no key that might not act, and in any other the words for none pending. A pending
- * confirmation the draft dialog gives nothing for is worded as still being read too. Each is one
- * line, worded as it is sent: a confirmation that ended before then is not named, and a repeat of
- * the line words it again. The questions back are worded the same either way.
+ * does nothing then. A draft whose reading was not read, as the bill could not be checked, with no
+ * reading of it said since (a reading lost to the caller's speech before it was sent is not said),
+ * is worded as still being read, also once the replays have stopped, since the gate then tries the
+ * reading again by itself once the caller has spoken; so is an offer whose request no longer
+ * stands as offered, since any key ends it. With none pending these lines are as ever. If the gate
+ * cannot be read as they are sent, the keypad context stands in for it: in a confirmation context
+ * they take the words for that confirmation still being read, which name no key that might not
+ * act, and in any other the words for none pending. A pending confirmation the draft dialog gives
+ * nothing for is worded as still being read too. Each is one line, worded as it is sent: a
+ * confirmation that ended before then is not named, and a repeat of the line words it again. The
+ * questions back are worded the same either way.
+ * Help asked for while a confirmation is pending is one line too, worded as it is sent by the same
+ * state (`giveHelp`): the help words over only the keys of the confirmation's context that act in
+ * that state (`ACTING_BY_STAGE`): 1, 2, 7 and star while armed (the gate keeps the hash key until
+ * the replays stop); 2, 7, star and the hash key once the replays have stopped (the gate then drops
+ * every 1; docs/FEATURES.md, section 6.5); 2 and star while it is being read, the only keys sure
+ * to act as it says then. If the gate cannot be read as it is sent, a confirmation context gets the
+ * words for that confirmation still being read, and any other context its own help. A
+ * confirmation that ended before then is not named: the line is the help of the context the call
+ * is in then. A repeat asked for in speech while a confirmation is pending gets the same line, not
+ * the last answer again: armed or stopped, it names 7, the key that reads the request again.
+ * Whether the line is said is decided by one read of the gate as the words are routed. If the gate
+ * cannot be read then, which is a failed step, the keypad context stands in for it, as above: in a
+ * confirmation context help and a spoken repeat get the same line, worded as it is sent; in any
+ * other they go to the help dialog. With none pending as the words are routed, help and a spoken
+ * repeat go to the help dialog, as ever.
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -221,37 +235,54 @@ const CONFIRMATION_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>
   'withdrawalConfirmation',
 ]);
 
-/** Before the replays stop the gate keeps the hash key: help leaves out the keypad menu. */
-const KEPT_BEFORE_REPLAYS_STOP: ReadonlySet<KeyAction['kind']> = new Set<KeyAction['kind']>([
-  'guidedMenu',
-]);
+/**
+ * What the keys of a confirmation context do that help names, in each state the confirmation can
+ * be in as help is said (`WaitingStage`):
+ * - armed (a reading heard to the end, and the guard window passed): 1, 2, 7 and star. The gate
+ *   keeps the hash key until the replays have stopped;
+ * - stopped (three interrupted readbacks, and none in flight): 2, 7, star and the hash key. The
+ *   gate drops every 1;
+ * - reading (every other state): 2 and star, the only keys sure to act as help says in each such
+ *   state. A reading, or the words said in its place, follows by itself and gives the other keys;
+ *   an offer whose request no longer stands as offered ends at any key.
+ * 2 cancels a draft or keeps the request an offer would withdraw, and star pauses, in every state.
+ */
+const ACTING_BY_STAGE: Readonly<Record<WaitingStage, ReadonlySet<KeyActionKind>>> = Object.freeze({
+  armed: new Set<KeyActionKind>([
+    'send',
+    'withdraw',
+    'cancel',
+    'keepRequest',
+    'repeatReadback',
+    'pause',
+  ]),
+  stopped: new Set<KeyActionKind>([
+    'cancel',
+    'keepRequest',
+    'repeatReadback',
+    'pause',
+    'guidedMenu',
+  ]),
+  reading: new Set<KeyActionKind>(['cancel', 'keepRequest', 'pause']),
+});
 
-/** After the replays stop the gate drops every 1: help leaves out sending and withdrawing. */
-const DROPPED_AFTER_REPLAYS_STOP: ReadonlySet<KeyAction['kind']> = new Set<KeyAction['kind']>([
-  'send',
-  'withdraw',
-]);
-
-/** The same key table without the keys whose actions are named. */
-function withoutActions(table: KeyTable, left: ReadonlySet<KeyAction['kind']>): KeyTable {
+/** The same key table with only the keys whose actions are named. */
+function onlyActions(table: KeyTable, acting: ReadonlySet<KeyActionKind>): KeyTable {
   const keys: Partial<Record<DtmfKey, KeyAction>> = {};
   for (const key of DTMF_KEYS) {
     const action = table.keys[key];
-    if (action !== undefined && !left.has(action.kind)) keys[key] = action;
+    if (action !== undefined && acting.has(action.kind)) keys[key] = action;
   }
   return Object.freeze({ ...table, keys: Object.freeze(keys) });
 }
 
-/**
- * The keys of a confirmation context that the gate acts on with this confirmation pending, as it
- * stands now: 1, 2, 7 and star before its replays stop; 2, 7, star and the hash key after.
- */
-function keysTheGateActsOn(table: KeyTable, pending: Confirmation): KeyTable {
-  return withoutActions(
-    table,
-    replaysStopped(pending) ? DROPPED_AFTER_REPLAYS_STOP : KEPT_BEFORE_REPLAYS_STOP,
-  );
+/** The keypad context of a confirmation, by what waits for its key. */
+function confirmationContext(subject: Confirmation['subject']['kind']): KeypadContext {
+  return subject === 'draft' ? 'draftConfirmation' : 'withdrawalConfirmation';
 }
+
+/** A read of the consent gate that failed: told apart from a read that found nothing pending. */
+const UNREADABLE = 'unreadable';
 
 /**
  * A turn that was not left to the resolver: the controller answered it here, at once, or a step
@@ -441,28 +472,40 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     applyInput(target, next);
   };
 
-  /** Enters the confirmation context of the pending confirmation, or leaves one that ended. */
-  const syncFromGate = (target: FlowSession): void => {
-    let pending: Confirmation | null;
+  /**
+   * One read of the gate's pending confirmation: null when none is pending, and `UNREADABLE` when
+   * the gate cannot be read, which is a failed step, logged here once.
+   */
+  const readGate = (target: FlowSession): Confirmation | null | typeof UNREADABLE => {
     try {
-      pending = target.gate.pending();
+      return target.gate.pending();
     } catch {
       failed('gate');
-      return;
+      return UNREADABLE;
     }
+  };
+
+  /** Enters the confirmation context of a confirmation the gate holds, or leaves one that ended. */
+  const followGate = (target: FlowSession, pending: Confirmation | null): void => {
     if (pending !== null) {
       if (GUIDED_CONTEXTS.has(context)) {
         guard('guided', () => {
           guided.close();
         });
       }
-      enter(
-        target,
-        pending.subject.kind === 'draft' ? 'draftConfirmation' : 'withdrawalConfirmation',
-      );
+      enter(target, confirmationContext(pending.subject.kind));
       return;
     }
     if (CONFIRMATION_CONTEXTS.has(context)) enter(target, 'linked');
+  };
+
+  /**
+   * Enters the confirmation context of the pending confirmation, or leaves one that ended. A gate
+   * that cannot be read leaves the context as it is.
+   */
+  const syncFromGate = (target: FlowSession): void => {
+    const pending = readGate(target);
+    if (pending !== UNREADABLE) followGate(target, pending);
   };
 
   /* The basket. */
@@ -654,13 +697,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     follow(target, next);
   };
 
+  /** The gate's pending confirmation; none when the gate cannot be read (`readGate`). */
   const pendingNow = (target: FlowSession): Confirmation | null => {
-    try {
-      return target.gate.pending();
-    } catch {
-      failed('gate');
-      return null;
-    }
+    const pending = readGate(target);
+    return pending === UNREADABLE ? null : pending;
   };
 
   /**
@@ -688,23 +728,93 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * Help, by key or in speech: the help dialog says the keys of the context. While a confirmation
-   * is pending, help says only the keys the gate acts on as the confirmation stands, from the same
-   * help words: before its replays stop, 1, 2, 7 and star, since the gate keeps the hash key; after
-   * they stop, 2, 7, star and the hash key, since the gate drops every 1 (docs/FEATURES.md, section
-   * 6.5). So help never offers a key the gate refuses.
+   * The confirmation pending now, as a line said now speaks of it (the recovery prompt, a refusal,
+   * and help or a spoken repeat while a confirmation waits): what waits, the item its request is
+   * for, and the state it is in, as the draft dialog gives it (`DraftDialog.waiting`). Null when
+   * none is pending. Read as the line is sent. When the gate cannot be read, the failure is logged
+   * once and the keypad context decides, as it names the confirmation last known to be pending: in
+   * a confirmation context, that confirmation as still being read, with no item, so that the line
+   * names no key that might not act; in any other, none. A pending confirmation the draft dialog
+   * gives nothing for is worded as still being read, for the same reason. It reads only: the gate's
+   * `pending`, and the draft dialog's `waiting`.
+   */
+  const waitingNow = (target: FlowSession): WaitingConfirmation | null => {
+    const pending = readGate(target);
+    if (pending === UNREADABLE) {
+      if (!CONFIRMATION_CONTEXTS.has(context)) return null;
+      return {
+        subject: context === 'draftConfirmation' ? 'draft' : 'withdrawal',
+        stage: 'reading',
+      };
+    }
+    if (pending === null) return null;
+    let waiting: WaitingConfirmation | null;
+    try {
+      waiting = draft.waiting(target);
+    } catch {
+      failed('waiting');
+      waiting = null;
+    }
+    return waiting ?? { subject: pending.subject.kind, stage: 'reading' };
+  };
+
+  /**
+   * The words of a help line that was queued while a confirmation was pending, or while the gate
+   * could not be read in a confirmation context (`giveHelp`), worded as the line is sent, by the
+   * confirmation as `waitingNow` gives it then. `queued` is the key table of the context the line
+   * was queued in; a table of another context is read here.
+   * - Still pending: the help words over the keys of its confirmation context that act in the state
+   *   it is in (`ACTING_BY_STAGE`): 1, 2, 7 and star while armed; 2, 7, star and the hash key once
+   *   the replays have stopped; 2 and star while it is being read. A draft whose reading was not
+   *   read, as the bill could not be checked, with no reading of it said since (a reading lost to
+   *   the caller's speech before it was sent is not said), is being read, also once the replays
+   *   have stopped, and so is an offer whose request no longer stands as offered.
+   * - The gate cannot be read: in a confirmation context, the words for that confirmation still
+   *   being read; in any other, that context's help.
+   * - None pending: the confirmation has ended, and is not named. The line is the help of the
+   *   context the call is in then; a confirmation context the call has not left yet counts as the
+   *   linked call, which `syncFromGate` enters once it sees that nothing is pending.
+   * What star does follows whether speech is paused as the line is sent. A repeat of the line words
+   * it again.
+   */
+  const helpAsSent = (target: FlowSession, queued: KeyTable): string => {
+    const waiting = waitingNow(target);
+    let shown: KeypadContext;
+    if (waiting !== null) shown = confirmationContext(waiting.subject);
+    else shown = CONFIRMATION_CONTEXTS.has(context) ? 'linked' : context;
+    const table = shown === queued.context ? queued : keypad.table(shown, mode);
+    const keys = waiting === null ? table : onlyActions(table, ACTING_BY_STAGE[waiting.stage]);
+    return helpWords(keys, target.paused());
+  };
+
+  /**
+   * Help, by key or in speech. With no confirmation pending, the help dialog says the keys of the
+   * context. While one is pending, help is one line queued here and worded as it is sent
+   * (`helpAsSent`), by the state the confirmation is in then, as the draft dialog gives it: the
+   * same help words over only the keys that act in that state (`ACTING_BY_STAGE`), so that it
+   * names no key that does not act as it says when it is said (docs/FEATURES.md, section 6.5).
    *
    * A repeat asked for in speech comes here too, with `otherwise`: while a confirmation is pending
-   * it gets these same words, which name 7, the only key that reads the readback again; with none
-   * pending, `otherwise` runs in place of the help dialog. Whether a confirmation is pending is
-   * decided here alone, for help and for that repeat.
+   * it gets this same line, not the last answer again (armed or stopped, the line names 7, the key
+   * that reads the request again); with none pending, `otherwise` runs in place of the help dialog.
+   *
+   * Whether the line is said, for help and for that repeat, is decided here alone, by one read of
+   * the gate as the words are routed (`readGate`), which then enters or leaves a confirmation
+   * context as `syncFromGate` does. A gate that cannot be read then is a failed step, so a turn
+   * whose words these are is not reported as worked out, and the keypad context stays as it is and
+   * decides, as it names the confirmation last known to be pending: in a confirmation context, the
+   * same line, worded by `helpAsSent` as it is sent; in any other, as with none pending.
+   *
+   * The key table of the context is read as the line is queued, outside any guard, as before: a
+   * table that cannot be read is a failure of the step, and nothing is said.
    */
   const giveHelp = (target: FlowSession, otherwise?: () => void): void => {
-    syncFromGate(target);
-    const pending = pendingNow(target);
-    if (pending !== null) {
-      const table = keysTheGateActsOn(keypad.table(context, mode), pending);
-      say(target, () => helpWords(table, target.paused()));
+    const pending = readGate(target);
+    if (pending !== UNREADABLE) followGate(target, pending);
+    const asLine = pending === UNREADABLE ? CONFIRMATION_CONTEXTS.has(context) : pending !== null;
+    if (asLine) {
+      const queued = keypad.table(context, mode);
+      say(target, () => helpAsSent(target, queued));
       return;
     }
     if (otherwise !== undefined) {
@@ -794,39 +904,6 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const noBasket = (): boolean => {
     const view = viewNow();
     return !view.available && view.reason === 'notLinked';
-  };
-
-  /**
-   * The confirmation pending now, as the recovery prompt or a refusal said now speaks of it: what
-   * waits, the item its request is for, and the state it is in, as the draft dialog gives it
-   * (`DraftDialog.waiting`). Null when none is pending. Read as the line is sent. When the gate
-   * cannot be read, the failure is logged once and the keypad context decides, as it names the
-   * confirmation last known to be pending: in a confirmation context, that confirmation as still
-   * being read, with no item, so that the line names no key that might not act; in any other,
-   * none. A pending confirmation the draft dialog gives nothing for is worded as still being read,
-   * for the same reason. It reads only: the gate's `pending`, and the draft dialog's `waiting`.
-   */
-  const waitingNow = (target: FlowSession): WaitingConfirmation | null => {
-    let pending: Confirmation | null;
-    try {
-      pending = target.gate.pending();
-    } catch {
-      failed('gate');
-      if (!CONFIRMATION_CONTEXTS.has(context)) return null;
-      return {
-        subject: context === 'draftConfirmation' ? 'draft' : 'withdrawal',
-        stage: 'reading',
-      };
-    }
-    if (pending === null) return null;
-    let waiting: WaitingConfirmation | null;
-    try {
-      waiting = draft.waiting(target);
-    } catch {
-      failed('waiting');
-      waiting = null;
-    }
-    return waiting ?? { subject: pending.subject.kind, stage: 'reading' };
   };
 
   /**
@@ -934,7 +1011,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         giveHelp(target);
         return false;
       case 'repeat':
-        // While a confirmation is pending, the words of help; with none, the last answer again.
+        // While a confirmation is pending, or the gate cannot be read in the context of one, the
+        // words of help; otherwise the last answer again.
         giveHelp(target, () => {
           guard('repeat', () => {
             help.repeat(target);

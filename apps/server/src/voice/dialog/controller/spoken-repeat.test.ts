@@ -21,9 +21,9 @@ import {
  * A repeat asked for in speech while a request waits for its key (docs/FEATURES.md, F03 and section
  * 6.5; docs/TRD.md, section 9.4). Once a readback or an offer to withdraw has been read, only 7 reads
  * it again. "Say that again" then gets exactly the words that spoken help gets in the same state: the
- * keys the gate acts on as the confirmation stands, which say what 7 does. It sends, withdraws, reads
- * back and ends nothing, and the turn counts as worked out, as spoken help does. With no confirmation
- * pending, a spoken repeat says the last answer again, as 7 does.
+ * keys that act as the confirmation stands, which say what 7 does whenever 7 acts. It sends,
+ * withdraws, reads back and ends nothing, and the turn counts as worked out, as spoken help does.
+ * With no confirmation pending, a spoken repeat says the last answer again, as 7 does.
  */
 
 /** How long the gate waits before it reads an interrupted readback again. */
@@ -46,9 +46,17 @@ const TOTAL: Resolution = Object.freeze({
  * What spoken help says while a confirmation is pending, word for word, as the tests of help in that
  * state have it.
  */
-/** A readback before its replays stop: 1, 2, 7 and star. The gate keeps the hash key until then. */
+/**
+ * A readback heard to the end, before its replays stop: 1, 2, 7 and star. The gate keeps the hash
+ * key until then.
+ */
 const DRAFT_HELP_BEFORE_STOP =
   'Press 1 to send the request, 2 to cancel it, 7 to hear the request again, or star to pause speech.';
+/**
+ * A readback being read, or waiting to be read again after the caller's words: 2 and star, the keys
+ * that act then.
+ */
+const DRAFT_HELP_WHILE_READ = 'Press 2 to cancel it, or star to pause speech.';
 /** A readback after its replays stop: 2, 7, star and the hash key. The gate drops every 1 then. */
 const DRAFT_HELP_AFTER_STOP =
   'Press 2 to cancel it, 7 to hear the request again, star to pause speech, or the hash key for the keypad menu.';
@@ -273,9 +281,13 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
 
       const repeat = await speak(h, resolver, REPEAT, ASK_FOR_A_REPEAT);
       expect(repeat.said, 'what the caller heard for the words').toEqual([state.help]);
-      // The resolver took the words, and no dialog module was asked for them: not the help dialog,
-      // whose repeat is the speech queue's.
-      expect(repeat.calls, 'the dialog modules the words reached').toEqual(['resolver.resolve']);
+      // The resolver took the words, and the draft dialog was asked once what waits, as the line
+      // was sent. No other dialog module was asked for them: not the help dialog, whose repeat is
+      // the speech queue's.
+      expect(repeat.calls, 'the dialog modules the words reached').toEqual([
+        'resolver.resolve',
+        'draft.waiting',
+      ]);
       const turn = h.turns.at(-1);
       if (turn === undefined) throw new Error('expected the turn of the words');
       expect(h.understood, 'the turns reported as worked out').toContain(turn.turn);
@@ -293,7 +305,10 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
       // Spoken help, in the same state, gets the same words.
       const help = await speak(h, resolver, HELP, ASK_FOR_HELP);
       expect(help.said, 'what the caller heard for spoken help').toEqual(repeat.said);
-      expect(help.calls, 'the dialog modules spoken help reached').toEqual(['resolver.resolve']);
+      expect(help.calls, 'the dialog modules spoken help reached').toEqual([
+        'resolver.resolve',
+        'draft.waiting',
+      ]);
     },
   );
 
@@ -341,9 +356,10 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
       readAgainAndHeard,
     );
     expect(afterRepeat).toEqual(afterHelp);
-    // The words cut into the readback like any speech; the help is said before it is read again.
+    // The words cut into the readback like any speech; the help is said before it is read again,
+    // so it names only the keys that act until then: 2 and star.
     expect(afterRepeat.words, 'what the caller heard for the words').toEqual([
-      DRAFT_HELP_BEFORE_STOP,
+      DRAFT_HELP_WHILE_READ,
     ]);
     expect(afterRepeat.interruptions, 'interrupted readbacks').toBe(1);
     expect(afterRepeat.between, 'the readback, read again').toEqual([afterRepeat.lastBefore]);
