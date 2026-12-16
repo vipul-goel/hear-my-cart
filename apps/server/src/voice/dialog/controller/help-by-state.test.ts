@@ -48,7 +48,10 @@ import {
  * The gate may also be unreadable as the caller's words are routed. In a confirmation context the
  * line is still worded as it is sent: by the state then, if the gate can be read again by that
  * time, and otherwise with the words for one being read. In any other context, help is that
- * context's own and a spoken repeat says the last answer again.
+ * context's own and a spoken repeat says the last answer again. Such a turn is not reported to the
+ * gate as worked out: if the gate can be read again as the line is sent, the words for a request
+ * heard to the end name 2, 7 and star but not 1, and the first 1 after them sends nothing and gets
+ * the line for a held 1.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. A test resolver answers
@@ -1410,6 +1413,167 @@ describe('[T06][F03] nothing waits for a key as far as the call knows, and the g
         'what the caller heard for the words',
       ).toEqual(total);
     });
+  }
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * A turn the gate could not be read for, while a request heard to the end waits
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * Help and a spoken repeat while a request heard to the end waits, in a turn that was not reported
+ * to the gate as worked out, when a 1 would not count: 2, 7 and star.
+ */
+const DRAFT_ARMED_WITHOUT_ONE =
+  'Press 2 to cancel it, 7 to hear the request again, or star to pause speech.';
+const OFFER_ARMED_WITHOUT_ONE =
+  'Press 2 to keep it, 7 to hear the offer again, or star to pause speech.';
+
+/** The line for a 1 that did not count because the caller had just spoken, with what still waits. */
+const DRAFT_HELD =
+  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+const OFFER_HELD =
+  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+
+/** A request heard to the end, in a call whose gate the test can make unreadable. */
+interface HeardWithGate {
+  /** As the test names say it. */
+  readonly name: string;
+  readonly subject: Subject;
+  /** Brings the call to the state; the words of the request's reading. */
+  readonly reach: (h: ConversationHarness) => Promise<string>;
+  /** Help and a spoken repeat in a turn that was not reported. */
+  readonly withoutOne: string;
+  /** The keys those words name. */
+  readonly keys: readonly NamedKey[];
+  /** What the first 1 after such a turn gets. */
+  readonly held: string;
+  /** What a 1 that counts does, as the test names say it. */
+  readonly does: string;
+  /** The step through the request facade that a 1 that counts makes. */
+  readonly step: string;
+  /** The status of the request once a 1 that counts has acted on it. */
+  readonly after: string;
+}
+
+const HEARD_IN_UNREPORTED_TURN: readonly HeardWithGate[] = [
+  {
+    name: DRAFT_HEARD.name,
+    subject: 'draft',
+    reach: async (h) => {
+      const reading = await readbackSent(h);
+      await heardToTheEnd(h);
+      return reading;
+    },
+    withoutOne: DRAFT_ARMED_WITHOUT_ONE,
+    keys: ['2', '7', '*'],
+    held: DRAFT_HELD,
+    does: 'sends',
+    step: 'facade request.submit',
+    after: 'QUEUED',
+  },
+  {
+    name: OFFER_HEARD.name,
+    subject: 'withdrawal',
+    reach: async (h) => {
+      const reading = await offerSent(h);
+      await heardToTheEnd(h);
+      return reading;
+    },
+    withoutOne: OFFER_ARMED_WITHOUT_ONE,
+    keys: ['2', '7', '*'],
+    held: OFFER_HELD,
+    does: 'withdraws',
+    step: 'facade request.withdraw',
+    after: 'WITHDRAWN',
+  },
+];
+
+/** The caller presses a key; what the caller heard until the call was quiet again. */
+async function pressedAndHeard(h: ConversationHarness, key: string): Promise<string[]> {
+  h.fresh();
+  h.press(key);
+  await h.settle(AFTER_MS);
+  return h.fresh();
+}
+
+describe('[T06][F03] a request heard to the end, and the gate cannot be read as the words are routed but can be read as the line is sent: the turn is not reported, and the line names no 1', () => {
+  for (const state of HEARD_IN_UNREPORTED_TURN) {
+    for (const asking of ASKINGS) {
+      it(`[T06][F03] ${state.name}: ${asking.asking} gets exactly the words for a request heard to the end without 1, nothing else is said for the words, and nothing is sent or withdrawn`, async () => {
+        const c = await callWithGateAccess();
+        await state.reach(c.h);
+        const steps = requestSteps(c.h);
+        const statusesBefore = statuses(c.h);
+
+        // Soft, so that the rest is checked as well: a wrong line still fails the test.
+        expect
+          .soft(
+            await askWithGate(c, asking, 'readableOnlyAsSent'),
+            'what the caller heard for the words',
+          )
+          .toEqual([state.withoutOne]);
+        expect(pendingOf(c.h).state, 'the request still waits, armed').toBe('armed');
+        await c.h.settle(AFTER_MS);
+        expect(c.h.fresh(), 'what the call said by itself after the line').toEqual([]);
+        expect(requestSteps(c.h), 'requests sent or withdrawn').toEqual(steps);
+        expect(statuses(c.h), 'the requests').toEqual(statusesBefore);
+      });
+    }
+  }
+
+  for (const state of HEARD_IN_UNREPORTED_TURN) {
+    for (const asking of ASKINGS) {
+      it(`[T06][F03] ${state.name}, then ${asking.asking} with the gate unreadable as the words are routed: the turn is not reported, the first 1 ${state.does} nothing and gets the line for a held 1, which names what still waits, and the next fresh 1 ${state.does} it once`, async () => {
+        const c = await callWithGateAccess();
+        await state.reach(c.h);
+        // Soft, so that the rest is checked as well: a wrong line still fails the test.
+        expect
+          .soft(
+            await askWithGate(c, asking, 'readableOnlyAsSent'),
+            'what the caller heard for the words',
+          )
+          .toEqual([state.withoutOne]);
+        expect(workedOut(c.h), 'the turn was reported as worked out').toBe(false);
+
+        const steps = requestSteps(c.h);
+        const statusesBefore = statuses(c.h);
+        expect(await pressedAndHeard(c.h, '1'), 'what the first 1 led to').toEqual([state.held]);
+        expect(requestSteps(c.h), 'sent or withdrawn by the first 1').toEqual(steps);
+        expect(statuses(c.h), 'the requests after the first 1').toEqual(statusesBefore);
+        expect(pendingOf(c.h).state, 'the request still waits, armed').toBe('armed');
+
+        await pressedAndHeard(c.h, '1');
+        expect(
+          requestSteps(c.h).slice(steps.length),
+          'sent or withdrawn by the next fresh 1',
+        ).toEqual([state.step]);
+        expect(statuses(c.h), 'the requests after the next fresh 1').toEqual([state.after]);
+        expect(
+          c.h.callSession.gate.pending(),
+          'a confirmation pending after the next fresh 1',
+        ).toBeNull();
+      });
+    }
+  }
+
+  for (const state of HEARD_IN_UNREPORTED_TURN) {
+    for (const asking of ASKINGS) {
+      for (const key of state.keys) {
+        it(`[T06][F03] ${state.name}, then ${asking.asking} with the gate unreadable as the words are routed: ${KEY_NAMES[key]}, pressed next, ${WHAT_IT_DOES[state.subject][key]}`, async () => {
+          const c = await callWithGateAccess();
+          const reading = await state.reach(c.h);
+          // Soft, so that the key is checked as well: a wrong line still fails the test.
+          expect
+            .soft(
+              await askWithGate(c, asking, 'readableOnlyAsSent'),
+              'what the caller heard for the words',
+            )
+            .toEqual([state.withoutOne]);
+          await expectKeyActs({ ...c, reading }, state.subject, key);
+        });
+      }
+    }
   }
 });
 

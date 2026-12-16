@@ -122,10 +122,20 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  * - It says only: why a draft was refused, followed in the same line, while a confirmation of this
  *   dialog waits for its key, by what is still waiting and the keys that act on it, as `waiting`
  *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
- *   `basketClosed`, when that request could not be sent either, and nothing after a reason with no
- *   words of its own); why a send or a withdrawal was refused (never a word of success: the
- *   request's status is the controller's to say); how a confirmation ended without consent; and
- *   what happened to a key. The readback and the withdraw offer are the gate's.
+ *   `basketClosed`, when that request could not be sent either, nothing after a reason with no
+ *   words of its own, and nothing in answer to a speech turn that is not known by then to have
+ *   been reported to the gate as worked out, since a 1 might not count: `answers`); why a send or
+ *   a withdrawal was refused (never a word of success: the request's status is the controller's to
+ *   say); how a confirmation ended without consent; and what happened to a key. The readback and
+ *   the withdraw offer are the gate's.
+ * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
+ *   read that fails on its own (of the view, the open request, the current draft or the gate's
+ *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
+ *   except that a consent or an end reported while the gate cannot be read counts as not the
+ *   gate's, so that nothing is done (`heldByGate`). The conversation takes a failure logged while
+ *   it handles a speech turn (as the turn arrives, or while its answer is acted on) as a failed
+ *   step of that turn, which it then does not report to the gate as worked out. A failure logged at
+ *   any other time, such as for a key, marks no turn.
  * - Log lines carry fixed words only: never a key, a transcript, spoken text or an amount.
  */
 
@@ -202,6 +212,26 @@ function names(record: Opened, subject: ConfirmationSubject): boolean {
   return subject.kind === 'withdrawal' && subject.requestId === record.requestId;
 }
 
+/** The answer to a speech turn that the conversation is acting on, or has acted on. */
+interface Answer {
+  /**
+   * True once the conversation has said that it reported the turn to the gate as worked out, false
+   * once it has said that it did not; null until it has said.
+   */
+  reported: boolean | null;
+}
+
+/**
+ * The confirmation waiting for its key, as a line in answer to a speech turn words it: as it
+ * stands once the turn is known to have been reported to the gate as worked out, and for a line
+ * that answers no speech turn; otherwise as being read, so that the line is said alone and names no
+ * key, since the gate may still hold the confirmation for that turn and a 1 would then not count.
+ */
+function asAnswered(answer: Answer | null, waiting: Waiting | null): Waiting | null {
+  if (waiting === null || answer === null || answer.reported === true) return waiting;
+  return { ...waiting, stage: 'reading' };
+}
+
 export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDialog => {
   const { facades, logger, clock } = deps;
 
@@ -217,6 +247,10 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   let withheldLine: UtteranceId | null = null;
   /** Which reading of which confirmation the last line about an early key was for. */
   let keyLineFor: string | null = null;
+  /** How many failures this dialog has logged (`draftDialogFailed`, `DraftDialog.failures`). */
+  let failuresLogged = 0;
+  /** The answer to a speech turn the conversation is acting on now, from `begin` to `end`. */
+  let answering: Answer | null = null;
 
   const log = (fields: Readonly<Record<string, string>>, message: string): void => {
     try {
@@ -227,6 +261,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   const failed = (step: string): void => {
+    failuresLogged += 1;
     try {
       logger.warn({ event: 'draftDialogFailed', step }, 'the draft dialog failed at a step');
     } catch {
@@ -736,10 +771,13 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // A refusal leaves the earlier draft, unless the book had already replaced it.
       endIfDraftGone();
       // One line: the refusal, then what still waits for its key as it stands when the line is
-      // sent. The view is read first, since reading it can end the confirmation.
+      // sent, unless the line answers a speech turn not known by then to have been reported to the
+      // gate as worked out: then the refusal alone (`asAnswered`). The view is read first, since
+      // reading it can end the confirmation.
+      const answer = answering;
       say(session, () => {
         const view = viewNow() ?? NO_VIEW;
-        return draftRefusalText(view, reason, item, waitingNow(session));
+        return draftRefusalText(view, reason, item, asAnswered(answer, waitingNow(session)));
       });
       return made;
     }
@@ -996,5 +1034,22 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // Reads only: no gate call but `pending`, and nothing kept or changed.
       return waitingNow(session);
     },
+
+    failures: Object.freeze({
+      get count(): number {
+        return failuresLogged;
+      },
+    }),
+
+    answers: Object.freeze({
+      begin(): void {
+        answering = { reported: null };
+      },
+      end(reported: boolean): void {
+        const answer = answering;
+        answering = null;
+        if (answer !== null) answer.reported = reported;
+      },
+    }),
   });
 };

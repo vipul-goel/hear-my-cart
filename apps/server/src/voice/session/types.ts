@@ -452,13 +452,16 @@ export interface ConsentGate {
    *   or that the resolver answered with anything but these: `abandoned`; a question back that the
    *   call asks; the recovery line, for any reason (after the language service failed, after a
    *   reply that could not be used, after the resolver failed inside itself, or after a second
-   *   question back on the same task). In both cases it reports the turn only when no step of the
-   *   conversation itself failed as the turn arrived or while its answer was acted on. A question
-   *   back that is not asked, because the line that a request is already open is said in its place,
-   *   counts as worked out, and so does a refusal, the line that the bill cannot be checked now
-   *   among them. It does not report a current turn that the resolver dropped, that it answered
-   *   with a question back it asked or with the recovery line, or that such a step failed on: those
-   *   words are not worked out, and a 1 may be the caller's answer to the question.
+   *   question back on the same task). In both cases it reports the turn only when no step logged a
+   *   failure as the turn arrived or while its answer was acted on: neither the conversation itself
+   *   (`conversationFailed`) nor the draft dialog (`draftDialogFailed`), as when a step of drafting
+   *   a change or offering a withdrawal for the turn fails. A question back that is not asked,
+   *   because the line that a request is already open is said in its place, counts as worked out,
+   *   and so does a refusal, the line that the bill cannot be checked now among them. It does not
+   *   report a current turn that the resolver dropped, that it answered with a question back it
+   *   asked or with the recovery line, or that such a step failed on: those words are not worked
+   *   out, and a 1 may be the caller's answer to the question. No line it says in answer to a turn
+   *   it did not report names 1 for a confirmation waiting for its key.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the

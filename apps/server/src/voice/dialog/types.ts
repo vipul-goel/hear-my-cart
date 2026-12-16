@@ -311,6 +311,29 @@ export interface Resolver {
  * Drafts, readback and consent
  * ------------------------------------------------------------------------------------------ */
 
+/** How many failures a dialog module has logged and caught itself, read when it is needed. */
+export interface FailureCount {
+  /** Every such failure since the module was built. */
+  readonly count: number;
+}
+
+/**
+ * Tells a dialog module when the conversation acts on the answer to a speech turn, and then whether
+ * that turn was reported to the consent gate as worked out (docs/TRD.md, section 9.4). A line the
+ * module queues in between answers that turn: it names 1 for a confirmation waiting for its key
+ * only once the turn is known to have been reported, since until then the gate may still hold the
+ * confirmation for that turn, and a 1 would not count.
+ */
+export interface SpokenAnswers {
+  /** The conversation starts acting on the answer to a speech turn. */
+  begin(): void;
+  /**
+   * It has acted on that answer. `reported` is true when it told the gate that the turn was worked
+   * out; false when it did not, for example because a step failed while it handled the turn.
+   */
+  end(reported: boolean): void;
+}
+
 /**
  * Drafts, their readback, and the confirmations of drafts and withdrawals at the consent gate. A
  * request is sent and withdrawn only from `consented`.
@@ -320,7 +343,8 @@ export interface DraftDialog {
    * Makes a draft of the change and opens its confirmation, which reads it back. It replaces a
    * pending draft. When the draft is refused the call says why, and nothing is read back. While a
    * confirmation waits for its key, the same line can go on with what is still waiting, depending
-   * on the reason and on the state of that confirmation (`draftRefusalText`).
+   * on the reason and on the state of that confirmation (`draftRefusalText`), and, for a change
+   * asked for in speech, on whether that speech turn was reported to the gate (`answers`).
    */
   propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */
@@ -338,15 +362,32 @@ export interface DraftDialog {
   /**
    * The confirmation waiting for its key now, as a line said now words it: what waits, the item its
    * request is for, and the state it is in. That is the gate's own state, with two exceptions that
-   * name no key. A draft whose last reading was not read, because the bill could not be checked,
-   * with nothing read since, is being read, also once the replays have stopped: the gate then tries
-   * that reading again by itself once the caller has spoken. An offer whose request no longer
-   * stands as offered is being read, in every state: any key ends it. It reads the gate's pending
-   * confirmation when called, and the open request for an offer; it changes nothing and never
-   * throws. Null when nothing is pending, when the pending confirmation is not one this dialog
-   * opened, or when the gate cannot be read.
+   * name no key. A draft whose reading was not read, because the bill could not be checked, with no
+   * reading of it said since (a reading lost to the caller's speech before it was sent is not
+   * said), is being read, also once the replays have stopped: the gate then tries the reading again
+   * by itself once the caller has spoken. An offer whose request no longer stands as offered is
+   * being read, in every state: any key ends it. It reads the gate's pending confirmation when
+   * called, and the open request for an offer; it changes nothing and never throws. Null when
+   * nothing is pending, when the pending confirmation is not one this dialog opened, or when the
+   * gate cannot be read.
    */
   waiting(session: FlowSession): Waiting | null;
+  /**
+   * The failures this dialog has logged and caught itself (`draftDialogFailed`), counted as they
+   * are logged. The conversation compares the count as a speech turn arrives and while its answer
+   * is acted on, so that such a failure is a failed step of that turn. A value, not a method:
+   * reading it is no step of the dialog. A dialog without it counts as never failing.
+   */
+  readonly failures?: FailureCount;
+  /**
+   * Where the conversation tells this dialog when it acts on the answer to a speech turn, and
+   * whether that turn was reported (`SpokenAnswers`). A refusal of a change asked for in speech
+   * then names what still waits, with its keys, only once the turn is known to have been reported;
+   * otherwise it is said alone, as while the confirmation is being read. A value, not a method:
+   * telling it is no step of the dialog. A dialog without it words its lines as if each turn were
+   * reported.
+   */
+  readonly answers?: SpokenAnswers;
 }
 
 /* ------------------------------------------------------------------------------------------ *
