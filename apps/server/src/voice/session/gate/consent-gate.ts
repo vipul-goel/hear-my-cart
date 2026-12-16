@@ -34,19 +34,20 @@ import {
  * finish, and arming checks that answer again. Speech never consents and never ends it. A
  * tracker that refuses the gate's listener leaves it closed for good.
  *
- * Caller input that cuts into a reading confirmation loses the readback in flight at once: one
- * interrupted readback, which can never arm the gate. The replay then waits for the end of the
- * caller's utterance. Each signal starts that wait again, and the latest alone sets its length:
- * after `speaking` (an `interrupt` message, a partial prompt, the tracker reporting the readback
- * cut off, or no signal given) it is REPLAY_HOLD_LIMIT_MS, or the quiet window when that is
- * longer; after `utteranceEnded` (a final prompt) it is the quiet window. So one utterance
- * reported first as an `interrupt` and then as a final prompt counts once when the final prompt
- * arrives within the wait that follows `speaking` and nothing was read in between. Until that
- * wait ends the gate reads nothing of its own accord; only a 7 pressed after the readbacks have
- * stopped or after a reading that rendered to no words, or a new confirmation, reads sooner. The
- * wait ends even if the utterance has not ended. When it has then read the readback again, the
- * next signal the gate is given for that utterance cuts into that reading and counts as another
- * interrupted readback, unless that reading has armed the confirmation by then, and the wait that
+ * Caller input that cuts into a reading confirmation loses the readback in flight at once, sent or
+ * not, and that reading can never arm the gate. It counts as one interrupted readback, unless the
+ * confirmation is marked (below). The replay then waits for the end of the caller's utterance.
+ * Each signal starts that wait again, and the latest alone sets its length: after `speaking` (an
+ * `interrupt` message, a partial prompt, the tracker reporting the readback cut off, or no signal
+ * given) it is REPLAY_HOLD_LIMIT_MS, or the quiet window when that is longer; after
+ * `utteranceEnded` (a final prompt) it is the quiet window. So one utterance reported first as an
+ * `interrupt` and then as a final prompt counts once when the final prompt arrives within the wait
+ * that follows `speaking` and nothing was read in between. Until that wait ends the gate reads
+ * nothing of its own accord; only a 7 pressed after the readbacks have stopped or while the
+ * confirmation is marked, or a new confirmation, reads sooner. The wait ends even if the utterance
+ * has not ended. When it has then read the readback again, the next signal the gate is given for
+ * that utterance cuts into that reading, and counts as another interrupted readback unless that
+ * reading has armed the confirmation by then or the confirmation is still marked; the wait that
  * follows is the one that signal sets. The wait only ever reads the readback again or says the
  * stopped line; it never arms anything. An armed confirmation ignores every signal.
  *
@@ -56,12 +57,24 @@ import {
  * guard window stops, its count of interrupted readbacks stays and no wait starts. The words the
  * request gives for this case are rendered in that reading's place, so they go out as the same
  * utterance: once for each such reading, never armed on, since no readback is in flight, and never
- * left waiting once a later reading starts or the confirmation ends. Until the next reading, 7
- * reads it again, as once the replays have stopped, and every other key is answered as while no
- * readback is in flight. Caller speech is then not an interrupted readback, and when the wait
- * after it ends the reading is tried again, also once the replays have stopped. Only the first
- * rendering of the reading the confirmation waits on at that moment has this effect; any other
- * rendering of a reading gives its words as they are and changes nothing.
+ * left waiting once a later reading starts or the confirmation ends. Only the first rendering of
+ * the reading the confirmation waits on at that moment has this effect.
+ *
+ * From then on the confirmation is marked: no reading of it has been said since. Queuing a reading
+ * does not end the mark, whether the end of a wait, a 7 or a re-prompt queues it, since nothing of
+ * that reading is said until the queue sends it. The mark ends when a reading of the confirmation
+ * renders with words, the first time the queue renders it, while the confirmation is still
+ * pending; it is set again when the reading it then waits on renders to no words. While it stands:
+ * - a reading the confirmation loses was never said, as the queue has sent no reading of it with
+ *   words while the mark stood, so it is no interrupted readback: the count stays, the mark stays,
+ *   the reading is dropped if it has not been sent, and the wait for the replay starts as for any
+ *   loss;
+ * - with no readback in flight, 7 reads it again, as once the replays have stopped, and every
+ *   other key is answered as while no readback is in flight; caller speech only starts the wait
+ *   again, and when the wait ends the reading is tried again, whatever the count.
+ * A confirmation whose readings always have words is never marked, so each reading it loses counts,
+ * sent or not. A rendering of a reading that is not its first once queued, or one inside `say`,
+ * gives the readback's words as they are and changes nothing.
  *
  * A key 2 cancels the pending confirmation in every state, before it armed too: nothing is sent,
  * nothing is said and nothing is read again.
@@ -124,8 +137,10 @@ interface Pending {
   utteranceId: UtteranceId | null;
   interruptions: number;
   /**
-   * True from the moment the reading this confirmation waited on rendered to no words until the
-   * next reading starts. No readback is in flight meanwhile.
+   * The mark: true from the moment the reading this confirmation waited on rendered to no words
+   * until a reading of it renders with words (`renderReading`). Queuing a reading does not end it.
+   * While it is true no reading of this confirmation has been said since, so a reading it loses is
+   * no interrupted readback (`loseReadback`).
    */
   withheld: boolean;
   /** When the guard window after the readback's reported finish ends; null until then. */
@@ -329,20 +344,29 @@ export function createGate(
 
   /**
    * Renders a reading as the speech queue takes it. The request's readback is asked every time; if
-   * it throws, so does this, and the gate goes on waiting for the reading, as for any render that
-   * fails. Words are given as they are. The first rendering of the reading the confirmation waits
-   * on now, if it has no words, is no reading: no readback is in flight from then on, the count of
-   * interrupted readbacks stays, no wait starts, and the words for that case are given in its
-   * place. Any other rendering, of a reading the confirmation no longer waits on, a second one, or
-   * one inside `say`, gives the readback's words as they are and changes nothing.
+   * it throws, so does this, the gate goes on waiting for the reading, as for any render that
+   * fails, and a mark stays. Words are given as they are. Only the first rendering of a reading
+   * once it is queued, the one the queue sends, changes anything, and only while its confirmation
+   * is still pending once the readback has returned:
+   * - with words, it ends the mark: a reading of this confirmation is being said;
+   * - with no words, if it is the reading the confirmation waits on now, it is no reading: no
+   *   readback is in flight from then on, the count of interrupted readbacks stays, no wait
+   *   starts, the confirmation is marked, and the words for that case are given in its place.
+   * Any other rendering, a second one or one inside `say`, gives the readback's words as they are
+   * and changes nothing; so does a first rendering with no words of a reading the confirmation no
+   * longer waits on.
    */
   const renderReading = (p: Pending, reading: Reading): string => {
     const first = reading.id !== null && !reading.rendered;
     if (reading.id !== null) reading.rendered = true;
     const words = p.request.readback();
-    if (hasWords(words) || !first) return words;
-    // Rendering may have called back into the gate: only the reading it still waits on counts.
-    if (pending !== p || p.state !== 'reading' || p.utteranceId !== reading.id) return words;
+    // Rendering may have called back into the gate: only a confirmation still pending changes.
+    if (!first || pending !== p) return words;
+    if (hasWords(words)) {
+      p.withheld = false;
+      return words;
+    }
+    if (p.state !== 'reading' || p.utteranceId !== reading.id) return words;
     stopGuard(p);
     p.utteranceId = null;
     p.withheld = true;
@@ -359,12 +383,12 @@ export function createGate(
 
   /**
    * Reads the readback (again) at once; the confirmation arms only after this one finishes. Lines
-   * of this confirmation still waiting to be sent are dropped first, so they never pile up.
+   * of this confirmation still waiting to be sent are dropped first, so they never pile up. A mark
+   * stays: the reading queued here ends it only once it renders with words (`renderReading`).
    */
   const sayReadback = (p: Pending): void => {
     stopGuard(p);
     p.utteranceId = null;
-    p.withheld = false;
     dropAllUnsent(p);
     p.stoppedLineSaid = false;
     p.utteranceId = sayReading(p);
@@ -424,8 +448,9 @@ export function createGate(
    * Starts, or starts again, the wait for the replay after an interruption. The signal given now
    * alone sets how long it is: the caller may still be speaking, or has just finished. When it
    * ends, the readback is read again, or, at the limit of interrupted readbacks, the stopped line
-   * is said once; after a reading that rendered to no words it is read again at that limit too,
-   * since speech over it interrupted no readback. It never arms anything.
+   * is said once; while the confirmation is marked it is read again at that limit too, since no
+   * reading of it has been said since one rendered to no words, and so none was interrupted. It
+   * never arms anything.
    */
   const restartWait = (p: Pending, signal: InterruptionSignal): void => {
     stopWait(p);
@@ -445,23 +470,28 @@ export function createGate(
   };
 
   /**
-   * The readback in flight was cut off: one interrupted readback, which can arm nothing now. The
-   * replay waits as the signal says.
+   * The readback in flight was cut off, or lost before it was sent: it can arm nothing now. That is
+   * one interrupted readback, unless the confirmation is marked: then no reading of it has been
+   * said since one rendered to no words, so the reading lost was never said, and the count stays,
+   * as does the mark. Either way the reading is dropped if it has not been sent, and the replay
+   * waits as the signal says. Whether the speech queue still held the reading is not asked: a
+   * render that failed has left the queue without saying anything.
    */
   const loseReadback = (p: Pending, signal: InterruptionSignal): void => {
     const lost = p.utteranceId;
     if (lost === null) return;
     stopGuard(p);
     p.utteranceId = null;
-    p.interruptions += 1;
+    if (!p.withheld) p.interruptions += 1;
     dropUnsent(lost);
     restartWait(p, signal);
   };
 
   /**
    * Caller input, as the session or the flow reports it. Only a reading confirmation hears it: the
-   * first signal loses the readback in flight, and every signal starts the wait again. A signal
-   * while no readback is in flight is not another interruption.
+   * first signal loses the readback in flight (`loseReadback`: an interrupted readback unless the
+   * confirmation is marked), and every signal starts the wait again. A signal while no readback is
+   * in flight is not another interruption and changes no count.
    */
   const interrupted = (given?: InterruptionSignal): void => {
     const signal = signalOf(given);
@@ -473,14 +503,14 @@ export function createGate(
 
   /**
    * It cannot be told whether the readback finished: say so, and read it again at once. The
-   * readback in flight is dropped if it has not been sent; the count of interruptions stays. The
-   * caller hears the readback again after their words, so a hold ends.
+   * readback in flight is dropped if it has not been sent; the count of interruptions stays, and
+   * so does a mark, which the reading queued here ends only once it renders with words. The caller
+   * hears the readback again after their words, so a hold ends.
    */
   const reprompt = (p: Pending): void => {
     p.hold = null;
     stopGuard(p);
     p.utteranceId = null;
-    p.withheld = false;
     dropAllUnsent(p);
     say(p, () => deps.prompts.consentUncertain());
     p.utteranceId = sayReading(p);
@@ -641,9 +671,10 @@ export function createGate(
         return 'discarded';
       }
 
-      // No readback is in flight. Once the replays have stopped, and while the last reading
-      // rendered to no words, 7 reads it again. Once the replays have stopped, `#` opens the
-      // keypad menu. Every other digit (1 included) does nothing.
+      // No readback is in flight. Once the replays have stopped, and while the confirmation is
+      // marked (no reading of it said since one rendered to no words, readings lost since
+      // included), 7 reads it again. Once the replays have stopped, `#` opens the keypad menu.
+      // Every other digit (1 included) does nothing.
       const stopped = replaysStopped(p);
       if (key === '7' && (stopped || p.withheld)) {
         repeatReadback(p);

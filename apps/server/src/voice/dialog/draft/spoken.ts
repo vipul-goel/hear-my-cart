@@ -202,12 +202,14 @@ export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as 
  *   (`waitingReminder`): none while it is being read again;
  * - `early`: a key while the readback was still playing, or before the gate armed;
  * - `interrupted`: a key while an interrupted readback waits to be read again;
- * - `lost`: a key while a draft's reading that was lost to the caller's speech before it was sent
- *   waits to be tried again, with nothing read since the words were last said in place of a
- *   reading. No message was interrupted, and while the bill cannot be checked, what is said in
- *   place of the reading tried again is those words again, after which a key does not count
- *   either. So the line gives no reason and names no key: "That key did not count. Nothing was
- *   sent.";
+ * - `lost`: a key while no reading of a draft is in flight, with nothing read since the words were
+ *   last said in place of a reading, when the consent gate's count of interrupted readbacks has
+ *   moved since those words: a reading was counted that was never sent, so no message was
+ *   interrupted. The gate as built counts no reading it loses in that time, so such a key gets
+ *   those words again instead; this line is kept for a count that differs from the one recorded.
+ *   While the bill cannot be checked, what is said in place of the reading tried again is those
+ *   words again, after which a key does not count either. So the line gives no reason and names
+ *   no key: "That key did not count. Nothing was sent.";
  * - `stopped`: a key other than 2 and 7 after the replays stopped.
  */
 export type KeyLine = (typeof KEY_LINES)[number];

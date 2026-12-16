@@ -14,16 +14,18 @@ import {
  * - stopped: three interrupted readbacks, no readback in flight, and no reading that the gate
  *   tries again by itself. 2, 7, star and the hash key act, and every 1 is dropped;
  * - reading: every other pending state. A reading is queued or playing, a replay is on its way
- *   after the caller spoke, or the last reading was not read because the bill could not be checked
- *   and nothing has been read since: the gate then tries it again by itself once the caller has
- *   spoken, also after the replays have stopped. A reading follows by itself, or the words said in
- *   its place have given the keys.
+ *   after the caller spoke, or a reading was not read because the bill could not be checked and no
+ *   reading has been read since: readings lost to the caller's speech before they were sent are
+ *   not read, and the gate does not count them as interrupted readbacks. The gate then tries the
+ *   reading again by itself once the caller has spoken, also after the replays have stopped. A
+ *   reading follows by itself, or the words said in its place have given the keys.
  *
- * `waitingStage` maps the gate's snapshot alone. The snapshot does not say whether the last
- * reading was not read, so a draft whose reading a 7 asked for after the replays stopped, and that
- * was not read, looks stopped there. The draft dialog knows, and decides that case where it words a
- * confirmation (`DraftDialog.waiting`); there it also words an offer whose request no longer stands
- * as offered as being read, in every state, since any key then ends the offer.
+ * `waitingStage` maps the gate's snapshot alone. The snapshot does not say whether a reading was
+ * not read with none read since, so a draft whose reading a 7 asked for after the replays stopped,
+ * and that was not read, looks stopped there, also after readings lost since. The draft dialog
+ * knows, and decides that case where it words a confirmation (`DraftDialog.waiting`); there it
+ * also words an offer whose request no longer stands as offered as being read, in every state,
+ * since any key then ends the offer.
  *
  * Nothing here reads the bill. The item is the catalog's spoken name of the item the request is
  * for, as the withdraw offer names it; without one, the words say only "your request".
@@ -59,7 +61,8 @@ export function replaysStopped(confirmation: Confirmation): boolean {
 
 /**
  * The state of a pending confirmation from the gate's snapshot alone, which does not say whether a
- * draft's last reading was not read: the draft dialog decides that (`DraftDialog.waiting`).
+ * draft's reading was not read with none read since: the draft dialog decides that
+ * (`DraftDialog.waiting`).
  */
 export function waitingStage(confirmation: Confirmation): WaitingStage {
   if (confirmation.state === 'armed') return 'armed';

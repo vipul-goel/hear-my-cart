@@ -247,10 +247,13 @@ export interface Confirmation {
   /**
    * The readback this confirmation is waiting for or armed by. Null when no readback is in
    * flight: between an interruption and the replay, after the replays stopped, and from the moment
-   * the reading it waited on rendered to no words until the next reading.
+   * the reading it waited on rendered to no words until a later reading is queued.
    */
   readonly utteranceId: UtteranceId | null;
-  /** How many readbacks of this confirmation were interrupted. */
+  /**
+   * How many readbacks of this confirmation were interrupted. A reading lost while the
+   * confirmation is marked (`ConsentGate`) was never said, and is not counted.
+   */
   readonly interruptions: number;
   readonly expiresAt: number;
 }
@@ -312,8 +315,8 @@ export const GATE_KEY_RESULTS = [
  * - `discarded`: the key arrived before the gate armed. It did nothing and never counts later.
  *   Before arming this is the answer to every key except `*` and 2, 1 and 7 included, unless the
  *   key is `reprompted`; once the replays have stopped it is the answer to every digit other than
- *   2 and 7; while the last reading of the confirmation rendered to no words it is the answer to
- *   every digit other than 2 and 7, and to `#` unless the replays have stopped.
+ *   2 and 7; while the confirmation is marked (`ConsentGate`) and no readback is in flight it is
+ *   the answer to every digit other than 2 and 7, and to `#` unless the replays have stopped.
  * - `reprompted`: as `discarded`, and because the tracker's answer for the readback in flight is
  *   `unknown` the caller was told that nothing was sent and the readback is read again at once.
  *   While that answer is `unknown` this is the answer to every key except `*` and 2, 1, 7 and `#`
@@ -327,9 +330,9 @@ export const GATE_KEY_RESULTS = [
  * - `cancelled`: 2, at any time while a confirmation is pending: before it armed, while its
  *   readback is read or waits to be read again, after the replays stopped, and armed. Ended
  *   `cancelled`; nothing is sent or withdrawn, and the caller is not re-prompted.
- * - `repeating`: 7, armed, after the replays stopped, or while the last reading of the
- *   confirmation rendered to no words: the readback is read again at once and the gate arms only
- *   after that finishes.
+ * - `repeating`: 7, armed, after the replays stopped, or while the confirmation is marked
+ *   (`ConsentGate`) and no readback is in flight: the readback is read again at once and the gate
+ *   arms only after that finishes.
  * Every result except `not-pending` and `released` means the key was consumed.
  */
 export type GateKeyResult = (typeof GATE_KEY_RESULTS)[number];
@@ -394,11 +397,20 @@ export interface ConsentEffects {
  * readbacks stays as it was, and it can arm only once a later reading with words has finished
  * and the guard window has passed. In that reading's place, as the same utterance, the gate says
  * the words the request gives for this (`readbackWithheld`): a line it never arms on, said once
- * for each reading it replaces. Until the next reading, 7 reads it again, 2 cancels and `*` is
- * released as always, and every other key does what it does while no readback is in flight;
- * caller speech is not an interrupted readback, and when the wait after it ends the reading is
- * tried again, also once the replays have stopped. A rendering of a reading the confirmation no
- * longer waits on, or a second rendering of the same reading, changes nothing.
+ * for each reading it replaces.
+ *
+ * From then on the confirmation is marked: no reading of it has been said since. The mark lasts
+ * until a reading of the confirmation renders with words, the first time it is rendered, while the
+ * confirmation is still pending. Queuing a reading does not end it, whether the end of a wait, a
+ * 7 or a re-prompt queues it. While the mark stands, a reading the confirmation loses was never
+ * said, so it is no interrupted readback: the count stays, the mark stays, and the wait for the
+ * replay starts as for any loss. With no readback in flight, 7 reads it again, 2 cancels and `*`
+ * is released as always, and every other key does what it does while no readback is in flight;
+ * caller speech only starts the wait again, and when the wait ends the reading is tried again,
+ * also once the replays have stopped. A confirmation whose readings always have words is never
+ * marked: each reading it loses counts, sent or not. A second rendering of a reading changes
+ * nothing, and neither does a rendering with no words of a reading the confirmation no longer
+ * waits on.
  */
 export interface ConsentGate {
   /**
@@ -459,8 +471,10 @@ export interface ConsentGate {
   understood(turn: Turn): void;
   /**
    * Caller input cut into the readback, or is still going on. A confirmation that is `reading`
-   * loses the readback in flight at once: that is one interrupted readback, and it can no longer
-   * arm the gate. A call while no readback is in flight is not another interruption.
+   * loses the readback in flight at once, and that reading can no longer arm the gate. That is one
+   * interrupted readback, unless the confirmation is marked (see above): then the reading lost was
+   * never said, and the count stays. A call while no readback is in flight is not another
+   * interruption.
    *
    * Every call starts the wait for the replay again, and the latest call alone decides how long
    * it is:
@@ -469,16 +483,17 @@ export interface ConsentGate {
    *   after it when that is longer.
    * - `utteranceEnded`: the wait ends `quietMs` after this call.
    * When the wait ends the readback is read again, or, at the limit of interrupted readbacks, the
-   * caller is told that nothing was sent; after a reading that rendered to no words it is read
-   * again at that limit too. So one caller utterance that the platform reports as an `interrupt`
-   * and, when it is complete, as a final prompt is one interrupted readback when that final prompt
-   * arrives within the hold limit (the wait that follows `speaking`) and nothing was read in
-   * between. Until that wait ends the gate reads nothing of its own accord; only a 7 pressed after
-   * the readbacks have stopped or after a reading that rendered to no words, or a new
-   * confirmation, reads sooner. The wait ends as described above even if the utterance has not
-   * ended. When it has then read the readback again, the next signal the gate is given for that
-   * utterance cuts into that reading and counts as another interrupted readback, unless that
-   * reading has armed the confirmation by then; the wait that follows is the one that signal sets.
+   * caller is told that nothing was sent; while the confirmation is marked it is read again at
+   * that limit too. So one caller utterance that the platform reports as an `interrupt` and, when
+   * it is complete, as a final prompt is one interrupted readback when that final prompt arrives
+   * within the hold limit (the wait that follows `speaking`) and nothing was read in between.
+   * Until that wait ends the gate reads nothing of its own accord; only a 7 pressed after the
+   * readbacks have stopped or while the confirmation is marked, or a new confirmation, reads
+   * sooner. The wait ends as described above even if the utterance has not ended. When it has then
+   * read the readback again, the next signal the gate is given for that utterance cuts into that
+   * reading, and counts as another interrupted readback unless that reading has armed the
+   * confirmation by then or the confirmation is still marked; the wait that follows is the one
+   * that signal sets.
    *
    * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
    * for the readback in flight as a `speaking` signal. Speech never consents and never ends a
@@ -661,10 +676,12 @@ export interface CallFlow {
    * This is a report, so that a flow can tell the caller what happened to a key, such as that an
    * early key was ignored. It is never consent: nothing is sent, withdrawn or cancelled because
    * of it. A `discarded` key with a readback in flight (`utteranceId` not null) came before the
-   * gate armed; with none in flight the readback had been interrupted. A `cancelled` key is a 2,
-   * armed or not, and `confirmationEnded` came first. A `held` key is a 1 that came while the
-   * call was still working out what the caller had just said: nothing was sent, the confirmation
-   * is still pending and armed, and the next 1 can consent.
+   * gate armed; with none in flight the readback had been interrupted, unless the confirmation is
+   * marked (`ConsentGate`): then no reading of it has been said since one rendered to no words,
+   * and none was interrupted. A `cancelled` key is a 2, armed or not, and `confirmationEnded` came
+   * first. A `held` key is a 1 that came while the call was still working out what the caller had
+   * just said: nothing was sent, the confirmation is still pending and armed, and the next 1 can
+   * consent.
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /** The call is over. Called once; nothing can be said any more. */

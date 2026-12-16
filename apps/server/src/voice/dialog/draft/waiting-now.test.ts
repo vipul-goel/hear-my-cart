@@ -610,7 +610,7 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
     expect(r.waiting(), 'after the caller spoke').toEqual(draft('stopped'));
   });
 
-  it('[T06] its first reading not read, then readings lost before they were sent, up to the limit: stopped, as the gate no longer tries a reading again by itself after the caller speaks', async () => {
+  it('[T06] its first reading not read, then three readings lost before they were sent: still being read, as nothing was read since and none of them counts, and the gate tries the reading again by itself after the caller speaks', async () => {
     const r = rig();
     await r.settle();
     r.proposeCoffee();
@@ -629,19 +629,27 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
       expect(r.pending(), 'the confirmation').toMatchObject({
         state: 'reading',
         utteranceId: null,
-        interruptions: lost,
+        interruptions: 0,
       });
     }
     await r.settle(replayWaitMs(r));
-    // No readback was said in this scene. The gate's own line when this wait ends is not checked.
-    expect(r.pending(), 'the confirmation at the limit').toMatchObject({
+    // No readback was said in this scene: the line for each 5, then the reading tried again as
+    // this wait ended, each in the words said in place of a reading.
+    expect(r.pending(), 'the confirmation after three losses').toMatchObject({
       state: 'reading',
       utteranceId: null,
-      interruptions: MAX_INTERRUPTED_READBACKS,
+      interruptions: 0,
     });
     expect(r.spoken(), 'what was said').not.toContain(COFFEE_TO_ONE);
-    expect(r.waiting(), 'the replays stopped').toEqual(draft('stopped'));
-    expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([]);
+    expect(r.spoken(), 'everything said').toEqual([
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+    ]);
+    expect(r.waiting(), 'nothing read since').toEqual(draft('reading'));
+    expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
   });
 
   it('[T06] the words said in place of a reading while the gate’s count could not be read: being read at the limit until a reading is read with words, then as the gate gives it', async () => {
