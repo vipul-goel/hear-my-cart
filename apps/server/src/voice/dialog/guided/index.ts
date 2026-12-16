@@ -68,6 +68,19 @@ export {
  * Every word is said at the `answer` priority and rendered when it is sent. No method throws: an
  * action that does not fit where the menu stands does nothing, and anything unexpected closes the
  * menu. Log lines carry fixed words only, never a key, a digit or an item.
+ *
+ * Keys pressed before a line is sent. Whoever routes the keys may withdraw a line of the menu that
+ * was not sent yet once the menu has moved on from the place it was queued for (the conversation
+ * does: `controller/conversation.ts`, "Lines that name keys"). So the lead of an item line that
+ * says that the list went back to the first item, or that the item the menu stood on left the
+ * bill, is worded as the line is sent, by the menu's line queued just before it, of whatever kind:
+ * when that line was not sent, the item is named plainly, as 2 names it, since that line may be
+ * the one the lead speaks of. The lead is plain then even when the caller heard the item in an
+ * earlier line: with the item line sent, then 1 and 0 before the action menu's line is sent, and
+ * the item gone from the bill in between, the first item is named plainly. A line counts as sent
+ * once the speech queue has rendered it to words, which it does as it sends it, before the socket
+ * takes them: a send that fails or is refused after the line was rendered leaves it counted as
+ * sent.
  */
 
 const CLOSED: GuidedStep = Object.freeze({ kind: 'closed' });
@@ -85,6 +98,21 @@ const DISCOUNT_REVIEW: Proposal = Object.freeze({ kind: 'discountReview' });
 interface Position {
   readonly context: GuidedContext;
   readonly lineId: LineId;
+}
+
+/** One line the menu queued: whether the speech queue has rendered it to words, to send them. */
+interface Queued {
+  sent: boolean;
+}
+
+/**
+ * The lead an item line is said with: the lead it was queued with, but plainly in place of a lead
+ * that speaks of an item named in an earlier line (`wrapped`: the last item; `gone`: the item the
+ * menu stood on) whenever the menu's line queued just before it (`before`) was not sent.
+ */
+function leadAsSent(lead: ItemLead, before: Queued | null): ItemLead {
+  if (lead !== 'wrapped' && lead !== 'gone') return lead;
+  return before?.sent === true ? lead : 'plain';
 }
 
 /** The item the menu stands on, as the bill shows it now. */
@@ -146,6 +174,8 @@ function quantityOf(digits: string): Quantity | null {
 
 export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu => {
   let position: Position | null = null;
+  /** The line the menu queued last since it was opened; null before the first. */
+  let lastQueued: Queued | null = null;
 
   const log = (level: 'info' | 'warn', fields: object, message: string): void => {
     try {
@@ -182,8 +212,22 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
     return onBill(facts).find((line) => line.lineId === lineId)?.quantity ?? null;
   };
 
+  /**
+   * Queues a line. It counts as sent (`leadAsSent`) once the speech queue has rendered it to words,
+   * which it does as it sends the line, before the socket takes them: a send that fails or is
+   * refused after that leaves the line counted as sent.
+   */
   const say = (session: FlowSession, render: () => string): void => {
-    session.speech.say({ priority: 'answer', render });
+    const line: Queued = { sent: false };
+    lastQueued = line;
+    session.speech.say({
+      priority: 'answer',
+      render: () => {
+        const words = render();
+        if (words.length > 0) line.sent = true;
+        return words;
+      },
+    });
   };
 
   const current = (): GuidedStep => (position === null ? CLOSED : MENU[position.context]);
@@ -196,11 +240,15 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
     return CLOSED;
   };
 
-  /** Offers one item of the list, with the list's keys. */
+  /**
+   * Offers one item of the list, with the list's keys. The lead is worded as the line is sent, by
+   * whether the menu's line queued before it was sent (`leadAsSent`).
+   */
   const offer = (session: FlowSession, lead: ItemLead, line: LineFacts): GuidedStep => {
     const { lineId, item } = line;
     position = { context: 'guidedItems', lineId };
-    say(session, () => itemLine(lead, item, quantityNow(lineId)));
+    const before = lastQueued;
+    say(session, () => itemLine(leadAsSent(lead, before), item, quantityNow(lineId)));
     return MENU.guidedItems;
   };
 
@@ -306,7 +354,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
       log(
         'info',
         { event: 'guidedMenuPromptAgain', reason: 'empty' },
-        'the guided menu asked again',
+        'the guided menu queued its prompt again',
       );
       return current();
     }
@@ -317,7 +365,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
       log(
         'info',
         { event: 'guidedMenuPromptAgain', reason: 'range' },
-        'the guided menu asked again',
+        'the guided menu queued its prompt again',
       );
       return current();
     }
@@ -331,6 +379,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
       return guarded(() => {
         endPending(session);
         position = null;
+        lastQueued = null;
         const facts = readBill();
         if (facts === null) return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
         const [first] = onBill(facts);
@@ -378,6 +427,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
 
     close(): void {
       position = null;
+      lastQueued = null;
     },
   });
 };

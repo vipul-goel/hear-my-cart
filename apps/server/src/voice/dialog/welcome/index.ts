@@ -1,6 +1,6 @@
 import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
-import type { FlowSession } from '../../session/types.js';
+import type { FlowSession, UtteranceId } from '../../session/types.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type {
   CallMode,
@@ -53,6 +53,18 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * the line still playing, or from the key when none is. 1 and 2 choose a mode and stop the wait.
  * When the call cannot take up the mode chosen, the controller has the menu say why and say the
  * choices again (`offerAgain`), and the menu waits as before.
+ *
+ * Lines that name the welcome's keys. The choices and the line for speech say what 0, 1 and 2 do
+ * at the welcome. Each is queued, and sent by the speech queue a moment later; a mode taken up in
+ * between (a key pressed before the line was sent) would leave it naming keys that no longer act
+ * so. So when the controller stops the menu (`stop`), as the call takes up a mode, each of those
+ * lines still waiting is withdrawn, on the session it was queued on, unless the call is over. A
+ * withdrawn line is never said. The menu withdraws no other line: the welcome itself, the reason a
+ * mode could not be taken up and the goodbye are said as they were queued, and the controller's
+ * prompt for a key with no action, which the menu says for it, is the controller's to withdraw
+ * (`controller/conversation.ts`, "Lines that name keys"). A line is counted in the estimate as it
+ * is queued; a withdrawn one counts too, which is harmless, since the menu waits for nothing once
+ * stopped.
  *
  * The menu asks the session to end the call as soon as the goodbye is queued, and does nothing to
  * delay it: when the goodbye plays relative to the end of the call is the session's to decide.
@@ -147,6 +159,11 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   let timer: TimerHandle | null = null;
   /** When the lines queued so far are estimated to have been said; null before the first. */
   let speakingUntil: number | null = null;
+  /**
+   * The choices and the lines for speech queued so far, each with the session it was queued on:
+   * the lines withdrawn when the menu is stopped, if still waiting.
+   */
+  let keyLines: { readonly session: FlowSession; readonly id: UtteranceId }[] = [];
 
   const log = (event: string, message: string): void => {
     try {
@@ -168,19 +185,43 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   const quietFrom = (now: number): number =>
     speakingUntil === null ? now : Math.max(now, speakingUntil);
 
-  /** Queues a line, and counts the time it takes to say after the lines queued before it. */
-  const say = (session: FlowSession, words: string): void => {
+  /**
+   * Queues a line, and counts the time it takes to say after the lines queued before it. A line
+   * that names the welcome's keys (`namesKeys`: the choices, the line for speech) is kept, to be
+   * withdrawn when the menu is stopped.
+   */
+  const say = (session: FlowSession, words: string, namesKeys = false): void => {
+    let id: unknown;
     try {
-      session.speech.say({ priority: 'answer', render: () => words });
+      id = session.speech.say({ priority: 'answer', render: () => words });
     } catch {
       // A line that was not queued is not heard: it adds no speaking time.
       failed('say');
       return;
     }
+    if (namesKeys && typeof id === 'string') {
+      keyLines.push({ session, id: id as UtteranceId });
+    }
     try {
       speakingUntil = quietFrom(clock.now()) + estimatedSpeakingMs(words);
     } catch {
       failed('estimate');
+    }
+  };
+
+  /**
+   * Withdraws the choices and the lines for speech that are still waiting, unless the call is over.
+   * One that cannot be withdrawn is logged, and may still be said.
+   */
+  const withdrawKeyLines = (): void => {
+    const lines = keyLines;
+    keyLines = [];
+    for (const { session, id } of lines) {
+      try {
+        if (!session.ended) session.speech.cancel(id);
+      } catch {
+        failed('cancel');
+      }
     }
   };
 
@@ -211,8 +252,8 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
     if (phase !== 'waiting' || session.ended) return;
     if (unanswered < UNANSWERED_REPEATS) {
       unanswered += 1;
-      say(session, welcomeChoices());
-      log('welcomeRepeated', 'the welcome choices were said again');
+      say(session, welcomeChoices(), true);
+      log('welcomeRepeated', 'the welcome choices were queued again');
       arm(session);
       return;
     }
@@ -266,7 +307,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
       if (phase === 'ended' || phase === 'stopped') return stepNow();
       switch (kindOf(action)) {
         case 'repeatChoices':
-          say(session, welcomeChoices());
+          say(session, welcomeChoices(), true);
           listen(session);
           return WAITING;
         case 'chooseMode': {
@@ -285,7 +326,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
 
     speech(session: FlowSession): void {
       if (phase !== 'waiting') return;
-      say(session, speechAtWelcome());
+      say(session, speechAtWelcome(), true);
       listen(session);
     },
 
@@ -299,7 +340,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
     offerAgain(reason: string, session: FlowSession): WelcomeStep {
       if (phase !== 'waiting' && phase !== 'chosen') return stepNow();
       if (typeof reason === 'string') say(session, reason);
-      say(session, welcomeChoices());
+      say(session, welcomeChoices(), true);
       listen(session);
       return WAITING;
     },
@@ -307,6 +348,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
     stop(): void {
       cancelTimer();
       if (phase !== 'ended') phase = 'stopped';
+      withdrawKeyLines();
     },
   };
   return Object.freeze(menu);

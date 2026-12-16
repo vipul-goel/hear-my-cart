@@ -1,0 +1,361 @@
+import type { Request, Sku } from '@hear-my-cart/contracts';
+import { expect } from 'vitest';
+
+import type { BasketView, DraftFacts, LineFacts } from '../../../services/facade.js';
+import {
+  MAX_INTERRUPTED_READBACKS,
+  REPLAY_HOLD_LIMIT_MS,
+  type Confirmation,
+} from '../../session/index.js';
+import { requestStatusAnswer } from '../../templates/query/index.js';
+import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import { sessionPrompts } from '../../templates/session-prompts.js';
+import type { DtmfKey } from '../../twilio/types.js';
+import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
+import { actionLine, itemLine, quantityPrompt } from '../guided/index.js';
+import { helpWords } from '../help/words.js';
+import { keypad } from '../keypad/index.js';
+import type { CallMode, KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
+
+/*
+ * Helpers for the tests of the lines that name keys. Every step gives the call one input (one key,
+ * one utterance or one interruption) and then lets the call's timers run, so that every line said
+ * for it has been sent before the next input arrives. Each step returns what was sent for its
+ * input, or checks it and fails at once when the call said anything else, so a call is always
+ * brought to a state by the same lines the tests of that state pin.
+ *
+ * The calls are those of the conversation tests: the sample basket, whose first item is instant
+ * coffee (two packets), then rice, bread and tea (one each). The keypad menu drafts the removal of
+ * instant coffee; that draft is sent with a fresh 1 once its readback was heard to the end; 6 then
+ * offers to withdraw it.
+ *
+ * Nothing here is used by production code. It imports no test harness: it works on any call that
+ * has the members of `KeyLinesCall`, as the conversation harness has.
+ */
+
+/** What these helpers use of a call under test. */
+export interface KeyLinesCall {
+  press(keys: string): void;
+  speak(text: string, final?: boolean): void;
+  interrupt(): void;
+  settle(ms?: number): Promise<void>;
+  fresh(): string[];
+  armReadback(): Promise<void>;
+  /** Declares the line sent most recently heard to the end. */
+  readonly tracker: { finish(): void };
+  readonly config: {
+    readonly timing: { readonly alertQuietMs: number; readonly coalesceMs: number };
+  };
+  readonly callSession: {
+    readonly gate: { pending(): Confirmation | null };
+    paused(): boolean;
+  };
+  readonly fakes: {
+    readonly register: { line(sku: Sku): LineFacts | null };
+    readonly query: { view(): BasketView };
+    readonly draft: { current(): DraftFacts | null };
+    readonly request: { open(): Request | null; latest(): Request | null };
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The sample basket
+ * ------------------------------------------------------------------------------------------ */
+
+export const COFFEE: Sku = 'COF-I';
+export const RICE: Sku = 'RIC';
+export const BREAD: Sku = 'BRD';
+export const TEA: Sku = 'TEA';
+
+/** The item's line on the bill now. */
+export function lineOf(h: KeyLinesCall, sku: Sku): LineFacts {
+  const line = h.fakes.register.line(sku);
+  if (line === null) throw new Error('expected the item on the bill');
+  return line;
+}
+
+/** The menu's line for an item on the bill now, with the lead the menu says before it. */
+export function itemLineOf(
+  h: KeyLinesCall,
+  lead: Parameters<typeof itemLine>[0],
+  sku: Sku,
+): string {
+  const line = lineOf(h, sku);
+  return itemLine(lead, line.item, line.quantity);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Time
+ * ------------------------------------------------------------------------------------------ */
+
+/** The quiet window after caller speech: the gate reads an interrupted readback again after it. */
+export function quietMs(h: KeyLinesCall): number {
+  return h.config.timing.alertQuietMs;
+}
+
+/** How long the gate waits after an interruption before it reads an interrupted readback again. */
+export function holdWaitMs(h: KeyLinesCall): number {
+  return Math.max(REPLAY_HOLD_LIMIT_MS, quietMs(h));
+}
+
+/** How long a line with a coalescing key waits before it is sent. */
+export function coalesceMs(h: KeyLinesCall): number {
+  return h.config.timing.coalesceMs;
+}
+
+/** Long enough for everything the call says by itself after a line to have been sent. */
+export const AFTER_MS = 5_000;
+
+/* ------------------------------------------------------------------------------------------ *
+ * One input at a time
+ * ------------------------------------------------------------------------------------------ */
+
+/** Fails when lines were sent that no step has read: a step starts from a quiet call. */
+function nothingUnread(h: KeyLinesCall): void {
+  expect(h.fresh(), 'lines sent before this input that no step read').toEqual([]);
+}
+
+/** One key, then the call's timers: every line sent for it. */
+export async function pressKey(h: KeyLinesCall, key: DtmfKey): Promise<string[]> {
+  nothingUnread(h);
+  h.press(key);
+  await h.settle();
+  return h.fresh();
+}
+
+/**
+ * Several keys, one after another with nothing run between them (a quantity and the hash key, for
+ * example), then the call's timers: every line sent for them.
+ */
+export async function pressKeys(h: KeyLinesCall, keys: string): Promise<string[]> {
+  nothingUnread(h);
+  h.press(keys);
+  await h.settle();
+  return h.fresh();
+}
+
+/** One final utterance, then the call's timers: every line sent for it. */
+export async function sayWords(h: KeyLinesCall, words: string): Promise<string[]> {
+  nothingUnread(h);
+  h.speak(words);
+  await h.settle();
+  return h.fresh();
+}
+
+/**
+ * The caller cuts into the speech, then the call's timers run until the gate's wait after an
+ * interruption has ended: every line sent for it, the reading again or the stopped line included.
+ */
+export async function cutIn(h: KeyLinesCall): Promise<string[]> {
+  nothingUnread(h);
+  h.interrupt();
+  await h.settle();
+  const atOnce = h.fresh();
+  await h.settle(holdWaitMs(h));
+  return [...atOnce, ...h.fresh()];
+}
+
+/**
+ * Lets the answer to an utterance arrive: promise callbacks run, and nothing else. The call's timers
+ * do not run, so no line queued so far is sent, and the next input still comes before them.
+ */
+export async function answerArrives(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
+/** Lines sent from now until `ms` from now, with no input. */
+export async function saidWithin(h: KeyLinesCall, ms: number): Promise<string[]> {
+  await h.settle(ms);
+  return h.fresh();
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The consent gate
+ * ------------------------------------------------------------------------------------------ */
+
+/** The confirmation the gate holds now. */
+export function pendingOf(h: KeyLinesCall): Confirmation {
+  const pending = h.callSession.gate.pending();
+  if (pending === null) throw new Error('expected a confirmation pending');
+  return pending;
+}
+
+/** The state of the pending confirmation, as the lines that speak of it word it. */
+export function stageOf(h: KeyLinesCall): WaitingStage {
+  const pending = pendingOf(h);
+  if (pending.state === 'armed') return 'armed';
+  const stopped =
+    pending.interruptions >= MAX_INTERRUPTED_READBACKS && pending.utteranceId === null;
+  return stopped ? 'stopped' : 'reading';
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Bringing a call to a context, one input at a time
+ * ------------------------------------------------------------------------------------------ */
+
+/** The hash key opens the keypad menu at instant coffee. */
+export async function openMenu(h: KeyLinesCall): Promise<void> {
+  const expected = [itemLineOf(h, 'opened', COFFEE)];
+  expect(await pressKey(h, '#'), 'the keypad menu opens').toEqual(expected);
+}
+
+/** The keypad menu, then 1: the action menu for instant coffee. */
+export async function chooseCoffee(h: KeyLinesCall): Promise<void> {
+  await openMenu(h);
+  const expected = [actionLine(lineOf(h, COFFEE).item)];
+  expect(await pressKey(h, '1'), 'instant coffee is chosen').toEqual(expected);
+}
+
+/** The action menu, then 1: the quantity entry for instant coffee. */
+export async function askQuantity(h: KeyLinesCall): Promise<void> {
+  await chooseCoffee(h);
+  const expected = [quantityPrompt(lineOf(h, COFFEE).item)];
+  expect(await pressKey(h, '1'), 'the quantity entry opens').toEqual(expected);
+}
+
+/** The action menu, then 2: the removal of instant coffee is drafted and read back. */
+export async function draftRemoval(h: KeyLinesCall): Promise<DraftFacts> {
+  await chooseCoffee(h);
+  const said = await pressKey(h, '2');
+  const facts = h.fakes.draft.current();
+  if (facts === null) throw new Error('expected a draft');
+  expect(said, 'the readback of the removal').toEqual([draftReadback(facts)]);
+  expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
+  expect(stageOf(h), 'the readback is being read').toBe('reading');
+  return facts;
+}
+
+/** The reading in flight is heard to the end and the guard window passes: nothing is said. */
+export async function hearToTheEnd(h: KeyLinesCall): Promise<void> {
+  nothingUnread(h);
+  await h.armReadback();
+  expect(h.fresh(), 'what is said while the reading is heard to the end').toEqual([]);
+  expect(stageOf(h), 'heard to the end').toBe('armed');
+}
+
+/**
+ * The caller cuts into the reading until the gate stops reading it again: it is read again after
+ * each cut but the last, after which the stopped line is said.
+ */
+export async function stopReplays(h: KeyLinesCall, reading: () => string): Promise<void> {
+  for (let cut = 1; cut <= MAX_INTERRUPTED_READBACKS; cut += 1) {
+    const expected = cut < MAX_INTERRUPTED_READBACKS ? [reading()] : [stoppedLine()];
+    expect(await cutIn(h), `what is said for interruption ${String(cut)}`).toEqual(expected);
+  }
+  expect(stageOf(h), 'the replays stopped').toBe('stopped');
+}
+
+/** The line the gate says once it has stopped reading an interrupted readback again. */
+export function stoppedLine(): string {
+  return sessionPrompts.readbackStopped();
+}
+
+/**
+ * The line the gate says when a key comes while it cannot tell whether the reading in flight
+ * finished, before it reads it again.
+ */
+export function repromptLine(): string {
+  return sessionPrompts.consentUncertain();
+}
+
+/**
+ * The removal of instant coffee is drafted, heard to the end and sent with 1: the call says the
+ * request's status, which is heard to the end, so that no later interruption keeps it for a
+ * replay. No confirmation is pending afterwards.
+ */
+export async function sendRemoval(h: KeyLinesCall): Promise<Request> {
+  await draftRemoval(h);
+  await hearToTheEnd(h);
+  const said = await pressKey(h, '1');
+  const sent = h.fakes.request.open();
+  if (sent === null) throw new Error('expected the request open');
+  expect(said, 'the status of the request sent').toEqual([
+    requestStatusAnswer(sent, h.fakes.query.view()),
+  ]);
+  h.tracker.finish();
+  expect(h.callSession.gate.pending(), 'nothing waits for a key').toBeNull();
+  return sent;
+}
+
+/**
+ * With the removal of instant coffee open and unapproved, 6: the request's status, then the offer
+ * to withdraw it, which is being read.
+ */
+export async function offerWithdrawal(h: KeyLinesCall): Promise<void> {
+  const latest = h.fakes.request.latest();
+  const item = lineOf(h, COFFEE).item;
+  const said = await pressKey(h, '6');
+  expect(said, 'the status, then the offer').toEqual([
+    requestStatusAnswer(latest, h.fakes.query.view()),
+    withdrawOffer(item),
+  ]);
+  expect(pendingOf(h).subject.kind, 'the offer waits for its key').toBe('withdrawal');
+  expect(stageOf(h), 'the offer is being read').toBe('reading');
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Words
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The keys of a confirmation context that act in each state, as help names them: 1, 2, 7 and star
+ * once a reading was heard to the end; 2, 7, star and the hash key once the replays stopped; 2 and
+ * star while it is being read.
+ */
+const ACTING_KEYS: Readonly<Record<WaitingStage, readonly DtmfKey[]>> = Object.freeze({
+  armed: ['1', '2', '7', '*'],
+  stopped: ['2', '7', '*', '#'],
+  reading: ['2', '*'],
+});
+
+/** The keypad context of what waits for a key. */
+function contextOf(subject: WaitingSubject): 'draftConfirmation' | 'withdrawalConfirmation' {
+  return subject === 'draft' ? 'draftConfirmation' : 'withdrawalConfirmation';
+}
+
+/** Help while a confirmation waits: the help words over the keys that act in its state. */
+export function waitingHelp(
+  subject: WaitingSubject,
+  stage: WaitingStage,
+  mode: CallMode,
+  paused = false,
+): string {
+  const table = keypad.table(contextOf(subject), mode);
+  const keys: Partial<Record<DtmfKey, KeyAction>> = {};
+  for (const key of ACTING_KEYS[stage]) {
+    const action = table.keys[key];
+    if (action === undefined) throw new Error('expected the key to act in that context');
+    keys[key] = action;
+  }
+  const shown: KeyTable = { ...table, keys };
+  return helpWords(shown, paused);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A resolver the test drives
+ * ------------------------------------------------------------------------------------------ */
+
+const ABANDONED: Resolution = Object.freeze({ kind: 'abandoned' });
+
+/** A resolver that answers every utterance as the test says, with no model. */
+export interface WordsResolver extends Resolver {
+  /** The resolution the next utterance gets. */
+  next: Resolution;
+  /** While true, a question back is marked as one that belongs to a change. */
+  marksQuestions: boolean;
+}
+
+export function wordsResolver(): WordsResolver {
+  const resolver: WordsResolver = {
+    next: ABANDONED,
+    marksQuestions: false,
+    resolve(input) {
+      const answer = resolver.next;
+      return Promise.resolve(input.signal.aborted ? ABANDONED : answer);
+    },
+    reset: () => undefined,
+    asksAboutChange: (resolution) => resolver.marksQuestions && resolution.kind === 'clarify',
+    forgetQuestion: () => undefined,
+  };
+  return resolver;
+}
