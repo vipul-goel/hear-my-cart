@@ -217,7 +217,10 @@ export function traced<T extends object>(name: string, target: T, trace: string[
   return copy as T;
 }
 
-/** Every module of a conversation, traced. */
+/**
+ * Every module of a conversation, traced. The key places, shared with the pause dialog, are passed
+ * on as they are, untraced: they are no dialog module.
+ */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
   return {
     welcome: traced('welcome', parts.welcome, trace),
@@ -227,6 +230,7 @@ export function tracedParts(parts: ConversationParts, trace: string[]): Conversa
     alerts: traced('alerts', parts.alerts, trace),
     help: traced('help', parts.help, trace),
     pause: traced('pause', parts.pause, trace),
+    keyPlaces: parts.keyPlaces,
   };
 }
 

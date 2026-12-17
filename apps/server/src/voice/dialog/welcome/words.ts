@@ -2,8 +2,9 @@ import { welcomeChoices } from '../../templates/welcome.js';
 
 /*
  * The welcome menu's own lines (docs/FEATURES.md, F01). The welcome itself and its choices are the
- * templates in templates/welcome.ts, said as they are. Keys are said as digits. Nothing the caller
- * said is ever repeated.
+ * templates in templates/welcome.ts; the welcome is worded as it is sent, without its choices once
+ * the menu no longer waits for one (`index.ts`). Keys are said as digits. Nothing the caller said
+ * is ever repeated.
  */
 
 /** Said to caller speech at the welcome, before the choices. The speech never reaches the model. */

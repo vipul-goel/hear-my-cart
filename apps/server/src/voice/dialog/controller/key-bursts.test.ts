@@ -88,7 +88,8 @@ import {
  *   The lines queued before them are said as they would be. The help dialog is still asked to
  *   repeat, so an outcome that the caller cut into, kept to be said again, is said at once, before
  *   those lines. The welcome and the solo start line carry the call's disclosure and are never
- *   withdrawn, so they are said even once the call has moved to the keypad menu.
+ *   withdrawn, so they are said even once the call has moved to the keypad menu, without their
+ *   sentences that name keys once the call has left the place those keys act in.
  * - While a confirmation waits for its key, the line for a key the consent gate took without acting
  *   on it (a key while the reading is in flight, or once the replays have stopped) is not said if
  *   the gate starts a later reading of that confirmation before the line is sent: for a 7, or as a
@@ -108,7 +109,8 @@ import {
  *   the bill, says the item plainly when the menu line before it was not said either.
  * - The welcome's choices, and its lines for speech and for a key with no action, are not said once
  *   a mode is taken up. The welcome itself and the reason a mode could not be taken up are always
- *   said.
+ *   said, the welcome without its two sentences of choices if a mode was taken up before it was
+ *   sent.
  * - The line that the review total waits, the recovery prompt, the line after two questions back,
  *   the refusal of an unsupported request and the two lines that a request is already open (said
  *   in place of a question back, and the draft dialog's refusal of a change) are not said once the
@@ -662,7 +664,11 @@ for (const mode of MODES) {
 it("[T12][F01][F03] a new call: 1, 7 and the hash key before anything is sent: the welcome and the solo start line, which carry the call's disclosure, are never withdrawn and are said though the call has moved to the keypad menu; 7 gets no line while they wait; then the item line", async () => {
   const h = followed(conversationHarness());
   h.press('17#');
-  expect(await heard(h)).toEqual([welcome(), SOLO_STARTED, opened(h)]);
+  expect(await heard(h)).toEqual([
+    'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call.',
+    'This is a solo demo, and the cashier is simulated.',
+    opened(h),
+  ]);
 });
 
 for (const mode of MODES) {
@@ -682,7 +688,10 @@ it('[T12][F01][F03] a new call: 1, then a spoken repeat before anything is sent:
   const c = await newCallHeard(false);
   c.h.press('1');
   await says(c, REPEAT, 'Say that again.');
-  expect(await heard(c.h)).toEqual([welcome(), SOLO_STARTED]);
+  expect(await heard(c.h)).toEqual([
+    'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call.',
+    SOLO_STARTED,
+  ]);
 });
 
 it('[T12][F01][F03] welcome sent: 1, then a spoken repeat before the solo start line is sent: only the solo start line, not the welcome again', async () => {

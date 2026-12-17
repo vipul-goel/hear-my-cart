@@ -18,9 +18,11 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * The welcome menu (docs/FEATURES.md, F01): the first thing the caller hears, and the choice of a
  * solo demo (1) or a staffed checkout (2). 0 says the choices again.
  *
- * The welcome is the template `welcome()`, said as it is: it says the call is an automated AI
- * assistant and the store a simulation, asks the caller not to say personal or payment details, and
- * offers the choices. It is ordinary tracked speech, queued like every other line.
+ * The welcome is the template `welcome()`: it says the call is an automated AI assistant and the
+ * store a simulation, asks the caller not to say personal or payment details, and offers the
+ * choices. It is ordinary tracked speech, queued like every other line, and worded as it is sent:
+ * with the choices while the menu has not been stopped and has not said goodbye, and without them
+ * once a mode has been taken up or the call is over (below).
  *
  * With no choice, the choices are said again after `WELCOME_REPEAT_MS` of silence (8 seconds by
  * default), twice; after the second unanswered repeat the call says goodbye and ends.
@@ -59,12 +61,17 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * between (a key pressed before the line was sent) would leave it naming keys that no longer act
  * so. So when the controller stops the menu (`stop`), as the call takes up a mode, each of those
  * lines still waiting is withdrawn, on the session it was queued on, unless the call is over. A
- * withdrawn line is never said. The menu withdraws no other line: the welcome itself, the reason a
- * mode could not be taken up and the goodbye are said as they were queued, and the controller's
- * prompt for a key with no action, which the menu says for it, is the controller's to withdraw
+ * withdrawn line is never said. The menu withdraws no other line. The welcome itself carries the
+ * call's disclosure and is always said, worded as it is sent (`sayWelcome`): with its last two
+ * sentences, the choices, while the menu has not been stopped and has not said goodbye, and
+ * otherwise with its first three sentences alone, word for word. A copy that the speech queue
+ * sends again after a platform error is worded the same way, as it is sent. A 1 or a 2 whose mode
+ * could not be taken up leaves the menu waiting, and the welcome whole. The reason a mode could
+ * not be taken up and the goodbye are said as they were queued, and the controller's prompt for a
+ * key with no action, which the menu says for it, is the controller's to withdraw
  * (`controller/conversation.ts`, "Lines that name keys"). A line is counted in the estimate as it
- * is queued; a withdrawn one counts too, which is harmless, since the menu waits for nothing once
- * stopped.
+ * is queued, the welcome with its choices; a withdrawn one counts too, which is harmless, since
+ * the menu waits for nothing once stopped.
  *
  * The menu asks the session to end the call as soon as the goodbye is queued, and does nothing to
  * delay it: when the goodbye plays relative to the end of the call is the session's to decide.
@@ -188,12 +195,18 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   /**
    * Queues a line, and counts the time it takes to say after the lines queued before it. A line
    * that names the welcome's keys (`namesKeys`: the choices, the line for speech) is kept, to be
-   * withdrawn when the menu is stopped.
+   * withdrawn when the menu is stopped. `render` gives the words as the line is sent: `words`
+   * unless it is given; the estimate counts `words`.
    */
-  const say = (session: FlowSession, words: string, namesKeys = false): void => {
+  const say = (
+    session: FlowSession,
+    words: string,
+    namesKeys = false,
+    render: () => string = () => words,
+  ): void => {
     let id: unknown;
     try {
-      id = session.speech.say({ priority: 'answer', render: () => words });
+      id = session.speech.say({ priority: 'answer', render });
     } catch {
       // A line that was not queued is not heard: it adds no speaking time.
       failed('say');
@@ -286,6 +299,15 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   }
 
   /**
+   * Queues the welcome, worded as it is sent: with the choices while the menu has not been stopped
+   * and has not said goodbye, and otherwise its first three sentences alone. The estimate counts
+   * the whole welcome.
+   */
+  const sayWelcome = (session: FlowSession): void => {
+    say(session, welcome(), false, () => welcome(phase !== 'stopped' && phase !== 'ended'));
+  };
+
+  /**
    * Waits for a choice again: the wait starts over, and so does the count of repeats. A mode chosen
    * before and not taken up no longer counts.
    */
@@ -299,7 +321,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   const menu: WelcomeMenu = {
     start(session: FlowSession): void {
       if (phase !== 'idle') return;
-      say(session, welcome());
+      sayWelcome(session);
       listen(session);
     },
 

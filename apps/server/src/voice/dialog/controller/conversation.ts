@@ -58,14 +58,14 @@ import {
   type WelcomeStep,
 } from '../types.js';
 import type { WelcomeAction, WelcomeMenu } from '../welcome/index.js';
+import { createKeyPlaces, type KeyPlaces } from './key-places.js';
 import { watchSessions } from './watched-session.js';
 import {
   APPROVED_WAITING,
-  CONNECTED,
   SOLO_NOT_STARTED,
-  SOLO_STARTED,
   STAFFED_NOT_AVAILABLE,
   keypadMenuSpeech,
+  linkedLine,
   noActionWords,
   soloRefusalText,
 } from './words.js';
@@ -221,12 +221,49 @@ import {
  * - Worded as it is sent: the lines above that the confirmation pending then words, the draft
  *   dialog's line for a held 1, and the lead of the keypad menu's item line, which the menu words
  *   as it is sent. In every line that names 7 for a draft, the words for 7 are worded as the line
- *   is sent, by the bill then (above), also in a line held for a place.
+ *   is sent, by the bill then (above), also in a line held for a place. So are six kinds of line
+ *   that end with a sentence naming a key, each of them a fact the caller must hear: each is said
+ *   with that sentence only while the call is still in the place the sentence was queued for, and
+ *   otherwise without it, every other sentence said in order, word for word. The kinds, and the
+ *   place:
+ *   - the welcome, which carries the call's disclosure: its last two sentences, the choices, while
+ *     the welcome menu has not been stopped and has not said goodbye (`WelcomeMenu`);
+ *   - the solo start line, which carries the call's disclosure too: its last sentence, which names
+ *     0 for help, while the call is in the linked call (`enterLinked`);
+ *   - "Connected.": its last sentence, which names 0 for help, in the same place;
+ *   - the pause message: "Press star to resume.", while speech is paused and the call is outside
+ *     the keypad menu (the pause dialog, told of each star through the key places);
+ *   - the receipt of a request in a solo demo, said for 6, for the status asked for in speech or
+ *     as an outcome: "Press 9 to have them review it." (`requestStatus`, `requestOutcome`). No
+ *     other request status or outcome names a key;
+ *   - the draft dialog's lines that end with "Press 6 for its status.": its refusal of a send
+ *     while a request is open, its refusals of a withdrawal that name 6, and its ends of an offer
+ *     to withdraw that name 6, each said for a consent or the end of a confirmation, for which the
+ *     dialog is handed the session through `places.statusView`. Its other refusals of a send or
+ *     of a withdrawal, and its other lines about the end of a confirmation, name no key.
+ *   For the last two kinds the place is outside the keypad menu and a draft's readback, an offer
+ *   to withdraw that waits included; when the keypad menu is open as the place is taken, the
+ *   place is the menu where it stood, and any move of the menu leaves it. So a receipt queued in
+ *   the menu and sent before the menu moves is said whole, and so is the end of an offer that the
+ *   hash key stopped to open the menu, since the menu opens as that end is handled.
+ *   For every kind but the welcome, whose choices follow the welcome menu as it is whenever the
+ *   welcome is sent, the place is taken once the input that queued the line has been handled
+ *   (`key-places.ts`): a key, a digit entry, a speech turn as it arrives and as its answer is
+ *   acted on, a message, a consent, the end of a confirmation. So the moves of that input itself
+ *   do not count, and an input on its own keeps the whole line. A refusal of a withdrawal,
+ *   queued when the request facade answers, takes the place of the consent that asked for it,
+ *   so an input handled after the consent counts also when it came before the refusal was
+ *   queued. A call that has left the place and come back before the line is first sent says the
+ *   line without its sentence. A line said again (by 7 or a repeat asked for in speech, also in
+ *   place of a line of the keypad menu, as a kept outcome released, or as a copy that the speech
+ *   queue sends again after a platform error) is worded as the call stands then. A fault in the
+ *   check gives the whole line.
  * - Withdrawn if the call leaves the place it was queued for before it is sent (`withdraw`). The
- *   controller hands every dialog one view of the session (`watched-session.ts`), which tells it
- *   the ids the queue gave back for the lines a dialog queued while it watched, also when the
- *   dialog threw (a call to the speech queue that throws gives back none, below), and it places
- *   each such line with what the line holds for (`Holds`):
+ *   controller hands every dialog one view of the session (`watched-session.ts`; for a consent or
+ *   the end of a confirmation, the draft dialog gets it wrapped by `places.statusView`), which
+ *   tells it the ids the queue gave back for the lines a dialog queued while it watched, also
+ *   when the dialog threw (a call to the speech queue that throws gives back none, below), and it
+ *   places each such line with what the line holds for (`Holds`):
  *   - help with nothing pending, the last answer said again (7, or a repeat asked for in speech
  *     with nothing pending), and the prompt for a key with no action, the welcome's included: the
  *     context they were queued in. The last answer said again holds for it whatever it repeats,
@@ -287,12 +324,10 @@ import {
  *   dialog's line for a key the gate discarded is withdrawn, if it has not been sent yet, once the
  *   gate starts a later reading of that confirmation, for a 7 or as a re-prompt
  *   (`followKeyLines`): the reading names the keys that act then.
- * - Said as it was queued, wherever the call has moved by then: the welcome and the solo start
- *   line, which carry the call's disclosure; "Connected."; the pause message; the request statuses
- *   and outcomes, the answer to 6 included; the draft dialog's lines about the end of a
- *   confirmation and about a withdrawal it refused (each of these a fact the caller must hear);
- *   and a copy that the speech queue sends again after a platform error, which the queue makes on
- *   its own.
+ * - Said as it was queued, wherever the call has moved by then: a copy that the speech queue sends
+ *   again after a platform error, which the queue makes on its own, of a line of fixed words. The
+ *   queue renders every copy again as it sends it, so a copy of a line worded as it is sent, the
+ *   six kinds above among them, is worded as the call stands when the copy is sent (above).
  * A withdrawn line was never sent: it is not the last answer that a repeat says again, nothing is
  * logged as sent for it, and a withdrawn prompt for a key with no action gives back the time of
  * the prompt before it. When each input comes after every line queued before it was sent, none of
@@ -341,6 +376,12 @@ export interface ConversationParts {
   readonly alerts: AlertsDialog;
   readonly help: HelpDialog;
   readonly pause: PauseDialog;
+  /**
+   * Where the call stands for the lines that end with a sentence naming a key (`key-places.ts`),
+   * shared with the pause dialog. Without it the conversation keeps its own, and the pause dialog
+   * it was not handed to says its whole message.
+   */
+  readonly keyPlaces?: KeyPlaces;
 }
 
 const TOTAL: Question = Object.freeze({ field: 'total' });
@@ -595,6 +636,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const { facades, logger, clock } = deps;
   const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
   const inputs = contextInputs(deps.config.timing);
+  /**
+   * Where the call stands for the lines that end with a sentence naming a key (`key-places.ts`):
+   * told every move of the context and of the keypad menu, and run around the handling of every
+   * input (`places.during`), so that each such line takes its place once its input is handled.
+   */
+  const places = parts.keyPlaces ?? createKeyPlaces();
 
   let context: KeypadContext = 'welcome';
   /** Null until a mode is chosen. */
@@ -604,7 +651,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** The confirmation the hash key ended: the keypad menu opens once that end is reported. */
   let menuAfterEnd: ConfirmationId | null = null;
   /**
-   * The one view of the session handed to every dialog module and used for every step here
+   * The one view of the session used for every step here and handed to every dialog module,
+   * wrapped by `places.statusView` for the draft dialog's consent and end of a confirmation
    * (`watched-session.ts`): the session itself, which also tells the conversation the ids of the
    * lines a dialog queued while the conversation watched, whether an answer queued earlier may
    * still be waiting to be sent, and whether the last answer sent is a line of the keypad menu,
@@ -924,11 +972,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * Moves to a context. The input changes only with the context, so no entry is cut short. Every
    * placed line that holds for the context left, or for a place of the keypad menu, is withdrawn,
    * and on entering the keypad menu so is every placed line that names keys the menu does not
-   * offer.
+   * offer. The key places are told of the move (`places.entered`).
    */
   const enter = (target: FlowSession, next: KeypadContext): void => {
     if (next === context) return;
     context = next;
+    places.entered(next);
     const intoMenu = GUIDED_CONTEXTS.has(next);
     withdraw(target, (line) => {
       switch (line.holds) {
@@ -1028,15 +1077,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     });
   };
 
-  /** The call can hear about its basket: the linked call of a mode, and its first line. */
-  const enterLinked = (target: FlowSession, next: CallMode, line: string): void => {
+  /**
+   * The call can hear about its basket: the linked call of a mode, and its first line. The first
+   * line names 0 for help: it is said with that sentence only while the call is still in the
+   * linked call it was queued in (`places.line`), and otherwise as its first sentence alone
+   * (`linkedLine`).
+   */
+  const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
     guard('welcome', () => {
       welcome.stop();
     });
     enter(target, 'linked');
     startAlerts(target);
-    say(target, () => line);
+    const namesKeys = places.line('linked');
+    say(target, () => linkedLine(next, namesKeys()));
     log({ event: 'conversationLinked', mode: next }, 'the conversation reached its basket');
   };
 
@@ -1062,7 +1117,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     // A call whose facades already hold its own solo demo goes on with that demo.
     if (started || standing() === 'solo') {
-      enterLinked(target, 'solo', SOLO_STARTED);
+      enterLinked(target, 'solo');
       return;
     }
     log({ event: 'soloNotStarted' }, 'the solo demo did not start');
@@ -1076,7 +1131,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const chooseStaffed = (target: FlowSession): void => {
     if (standing() === 'linked') {
-      enterLinked(target, 'staffed', CONNECTED);
+      enterLinked(target, 'staffed');
       return;
     }
     log({ event: 'staffedNotAvailable' }, 'the staffed checkout is not available');
@@ -1151,10 +1206,19 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
-  /** 6, or the status asked for in speech. */
+  /**
+   * 6, or the status asked for in speech. The receipt of a request in a solo demo names 9: it is
+   * said with that sentence only while the call is in the place it was queued for as it is sent
+   * (`places.line`): outside the keypad menu and a draft's readback, the offer to withdraw that
+   * follows included.
+   */
   const requestStatus = (target: FlowSession): void => {
     replayKeptOutcomes(target);
-    say(target, () => requestStatusAnswer(latestRequest(), viewNow()));
+    const namesKey = places.line('status');
+    say(target, () => {
+      const keyed = namesKey();
+      return requestStatusAnswer(latestRequest(), viewNow(), keyed);
+    });
     const open = openRequest();
     if (open === null || !UNAPPROVED.has(open.status)) return;
     guard('offer', () => {
@@ -1223,7 +1287,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * failed step, and closes the menu: the lines it queued before it threw held for a place in the
    * menu, are lines of the menu whatever they are, and are withdrawn with the call in the linked
    * call. A line whose call to the speech queue threw is neither marked, placed nor withdrawn here,
-   * whatever it is: no id came back for it (see "Lines that name keys").
+   * whatever it is: no id came back for it (see "Lines that name keys"). Each move of the menu
+   * that withdraws the lines placed before it is told to the key places too (`places.menuMoved`),
+   * as `enter` tells them of each move to another context.
    */
   const guidedStep = (target: FlowSession, step: () => GuidedStep, entry = false): void => {
     const taken = watched.watch(step);
@@ -1245,7 +1311,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     follow(target, next);
     if (next.kind !== 'menu' || queued.length === 0) return;
     const samePlace = entry && next.context === 'guidedQuantity';
-    if (!samePlace) withdraw(target, (line) => line.holds === 'position');
+    if (!samePlace) {
+      withdraw(target, (line) => line.holds === 'position');
+      places.menuMoved();
+    }
     place(queued, 'position');
   };
 
@@ -1744,6 +1813,18 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     resolution: Resolution,
     failedBefore: boolean,
   ): void => {
+    places.during(() => {
+      actOnTurn(target, live, resolution, failedBefore);
+    });
+  };
+
+  /** `finishTurn`'s work, inside the handling of the answer (`places.during`). */
+  const actOnTurn = (
+    target: FlowSession,
+    live: Turn,
+    resolution: Resolution,
+    failedBefore: boolean,
+  ): void => {
     let ran = false;
     try {
       ran = live.act(() => {
@@ -1847,11 +1928,29 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (request.status === 'APPROVED_PENDING') return;
     const { observed } = request;
     const key = observed === null ? undefined : lineChangeKey(request.lineId, observed.lineVersion);
-    say(target, () => requestStatusAnswer(request, viewNow()), 'outcome', key);
+    // The receipt in a solo demo names 9: said with that sentence only while the call is in the
+    // place the outcome was queued for, as it is sent, and as a kept outcome is said again.
+    const namesKey = places.line('status');
+    say(
+      target,
+      () => {
+        const keyed = namesKey();
+        return requestStatusAnswer(request, viewNow(), keyed);
+      },
+      'outcome',
+      key,
+    );
   };
 
   /** The call's messages. It only reads and queues speech: a delivery may be inside a register step. */
   const hear = (message: CallMessage): void => {
+    places.during(() => {
+      heard(message);
+    });
+  };
+
+  /** `hear`'s work, inside the handling of the message (`places.during`). */
+  const heard = (message: CallMessage): void => {
     const target = held;
     if (over || target === null) return;
     try {
@@ -1922,9 +2021,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     readbackStopped: (): string => stoppedLine(),
   });
 
-  const flow: CallFlow = {
-    prompts,
-
+  /**
+   * The handling of each input of the call flow. `flow` runs each inside `places.during`, so that
+   * a line naming a key that it queues takes its place once the input has been handled (see "Lines
+   * that name keys").
+   */
+  const handling = {
     started(session: FlowSession): void {
       if (begun || over) return;
       begun = true;
@@ -1986,15 +2088,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (!taken && workedOut(AT_ONCE, arrival.failed)) understood(target, turn.turn);
     },
 
+    /**
+     * The draft dialog is handed the session through `places.statusView`, so that a line it says
+     * for this consent that names 6, then or when the request facade answers, is said with that
+     * sentence only while the call is in the place it holds for, taken once this consent has been
+     * handled.
+     */
     consented(confirmation: Confirmation, session: FlowSession): void {
       if (over) return;
       const target = watched.viewOf(session);
+      const forStatus = places.statusView(target);
       guard('consent', () => {
-        draft.consented(confirmation, target);
+        draft.consented(confirmation, forStatus);
       });
       syncFromGate(target);
     },
 
+    /** The draft dialog is handed the session as for a consent (`places.statusView`). */
     confirmationEnded(
       confirmation: Confirmation,
       reason: ConfirmationEndReason,
@@ -2002,8 +2112,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     ): void {
       if (over) return;
       const target = watched.viewOf(session);
+      const forStatus = places.statusView(target);
       guard('ending', () => {
-        draft.confirmationEnded(confirmation, reason, target);
+        draft.confirmationEnded(confirmation, reason, forStatus);
       });
       syncFromGate(target);
       // The hash key ended this confirmation: the keypad menu opens now, after the words about it.
@@ -2023,6 +2134,56 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       });
       followKeyLines(target, result, pending, queued.keyed);
       syncFromGate(target);
+    },
+  };
+
+  const flow: CallFlow = {
+    prompts,
+
+    started(session: FlowSession): void {
+      places.during(() => {
+        handling.started(session);
+      });
+    },
+
+    key(key: DtmfKey, session: FlowSession): void {
+      places.during(() => {
+        handling.key(key, session);
+      });
+    },
+
+    digitsCollected(entry: CollectedDigits, session: FlowSession): void {
+      places.during(() => {
+        handling.digitsCollected(entry, session);
+      });
+    },
+
+    speech(turn: SpeechTurn, session: FlowSession): void {
+      places.during(() => {
+        handling.speech(turn, session);
+      });
+    },
+
+    consented(confirmation: Confirmation, session: FlowSession): void {
+      places.during(() => {
+        handling.consented(confirmation, session);
+      });
+    },
+
+    confirmationEnded(
+      confirmation: Confirmation,
+      reason: ConfirmationEndReason,
+      session: FlowSession,
+    ): void {
+      places.during(() => {
+        handling.confirmationEnded(confirmation, reason, session);
+      });
+    },
+
+    gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
+      places.during(() => {
+        handling.gateKey(result, pending, session);
+      });
     },
 
     ended(): void {

@@ -459,8 +459,9 @@ export const queryAnswer: QueryAnswerText = (view, question) => {
 /** The words of docs/FEATURES.md, section 7.4, for the states that need no fact from the bill. */
 const SENDING = 'Sending your request.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
-const SOLO_RECEIVED =
-  'The simulated cashier received your request. Press 9 to have them review it.';
+/** The receipt in a solo demo: its fact, then the sentence that names 9. */
+const SOLO_RECEIVED_FACT = 'The simulated cashier received your request.';
+const SOLO_RECEIVED = `${SOLO_RECEIVED_FACT} Press 9 to have them review it.`;
 /** Delivered, when the view cannot say whether the cashier is real or simulated. */
 const DELIVERED = 'Your request was delivered.';
 const DISCUSS = 'The cashier would like to check the item with you.';
@@ -503,8 +504,15 @@ function withOffer(sentence: string, view: BasketView): string {
   return paired ? `${sentence} ${NEW_REQUEST}` : sentence;
 }
 
-function deliveredWords(view: BasketView): string {
-  if (view.available) return view.mode === 'solo' ? SOLO_RECEIVED : ON_SCREEN;
+/**
+ * Delivered. In a solo demo, the receipt: without "Press 9 to have them review it." when
+ * `reviewKey` is false.
+ */
+function deliveredWords(view: BasketView, reviewKey: boolean): string {
+  if (view.available) {
+    if (view.mode !== 'solo') return ON_SCREEN;
+    return reviewKey ? SOLO_RECEIVED : SOLO_RECEIVED_FACT;
+  }
   // Only a staffed register's source goes stale; a solo source is always live.
   return view.reason === 'stale' ? ON_SCREEN : DELIVERED;
 }
@@ -618,7 +626,7 @@ function failedWords(request: Request, item: SpokenItem | null): string {
   }
 }
 
-function statusWords(request: Request | null, view: BasketView): string {
+function statusWords(request: Request | null, view: BasketView, reviewKey: boolean): string {
   if (request === null) return 'You have not sent a request on this call.';
   const facts = view.available ? view : null;
   const line = boundLine(facts, request.lineId);
@@ -627,7 +635,7 @@ function statusWords(request: Request | null, view: BasketView): string {
     case 'QUEUED':
       return SENDING;
     case 'DELIVERED':
-      return deliveredWords(view);
+      return deliveredWords(view, reviewKey);
     case 'DISCUSS':
       return DISCUSS;
     case 'APPROVED_PENDING':
@@ -656,11 +664,20 @@ function statusWords(request: Request | null, view: BasketView): string {
   }
 }
 
-/** The words for the status of the caller's latest request, or that there is none. */
-export const requestStatusAnswer: RequestStatusText = (request, view) => {
+/**
+ * The words for the status of the caller's latest request, or that there is none. With `reviewKey`
+ * false, for a line sent once the call has left the place its key sentence was queued for, the
+ * receipt in a solo demo is said without "Press 9 to have them review it."; no other status names
+ * a key, and each is the same either way.
+ */
+export const requestStatusAnswer = ((
+  request: Request | null,
+  view: BasketView,
+  reviewKey = true,
+): string => {
   try {
-    return statusWords(request, view);
+    return statusWords(request, view, reviewKey);
   } catch {
     return STATUS_FALLBACK;
   }
-};
+}) satisfies RequestStatusText;

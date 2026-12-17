@@ -3,7 +3,6 @@ import { expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
 import { draftReadback } from '../../templates/readback/index.js';
-import { welcome } from '../../templates/welcome.js';
 import { READBACK_WITHHELD, draftEndedText } from '../draft/spoken.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
@@ -31,6 +30,7 @@ import {
   waitingHelp,
   wordsResolver,
 } from './key-lines-support.js';
+import { WELCOME_DISCLOSURE, firstLineAlone } from './key-sentence-support.js';
 import {
   BY_SEVEN,
   BY_SPEECH,
@@ -676,8 +676,8 @@ for (const mode of MODES) {
     it(`${repeat.ids} new ${mode} call, ${choice} and the hash key at once before the welcome is sent, which queue the first line of the call and then the item line, all sent after the welcome; then a removal chosen in the action menu, ${SENT}: ${repeat.by} says the first line of the call again, the last answer queued before the hash key though sent after the menu opened, never the welcome and never a line of the menu`, async () => {
       const { c, said } = await keysBeforeTheWelcome(mode);
       expect(said, 'the lines sent for the keys').toEqual([
-        welcome(),
-        firstLine(mode),
+        WELCOME_DISCLOSURE,
+        firstLineAlone(mode),
         itemLineOf(c.h, 'opened', COFFEE),
       ]);
       expect(c.h.inputMode(), 'the input mode').toBe('menu');

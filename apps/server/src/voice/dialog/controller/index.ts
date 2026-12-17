@@ -7,6 +7,7 @@ import { createResolver } from '../resolve/index.js';
 import type { CreateConversation, DialogDeps, Resolution, Resolver } from '../types.js';
 import { createWelcomeMenu } from '../welcome/index.js';
 import { createConversationFlow, type ConversationParts } from './conversation.js';
+import { createKeyPlaces } from './key-places.js';
 
 export { createConversationFlow, type ConversationParts } from './conversation.js';
 
@@ -39,9 +40,11 @@ function resolverFor(deps: DialogDeps): Resolver {
 /**
  * The dialog modules of one call, each built once. The draft dialog and the resolver hear the
  * call's facades from the moment they are built; alerts start following the basket only once the
- * call has one.
+ * call has one. The call's key places (`key-places.ts`) are built here too, and shared by the
+ * conversation and the pause dialog.
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
+  const keyPlaces = createKeyPlaces();
   return Object.freeze({
     welcome: createWelcomeMenu(deps),
     resolver: resolverFor(deps),
@@ -49,7 +52,8 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     guided: createGuidedMenu(deps),
     alerts: createAlertsDialog(deps),
     help: createHelpDialog(deps),
-    pause: createPauseDialog(deps),
+    pause: createPauseDialog(deps, keyPlaces.pause),
+    keyPlaces,
   });
 }
 

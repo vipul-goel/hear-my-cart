@@ -23,6 +23,12 @@ import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } 
  * 7 for a draft still waiting, its words follow whether the call can check the bill as the line is
  * sent, which the caller passes (`canCheckBill`, true when left out): "7 to try again" while it
  * cannot, as `READBACK_WITHHELD` says (the rule is in `./waiting.ts`).
+ *
+ * The refusal of a send while a request is open, the refusals of a withdrawal that name 6, and the
+ * ends of an offer to withdraw that name 6 end with "Press 6 for its status.". Said once the call
+ * has left the place that sentence was queued for, each is said without it (`withoutStatusKey`;
+ * the place is the conversation's, `../controller/key-places.ts`): every other sentence stays,
+ * word for word.
  */
 
 export const NOTHING_SENT = 'Nothing was sent.';
@@ -149,6 +155,16 @@ export function withdrawRefusalText(reason: WithdrawRefusal | null): string {
     default:
       return `${NOT_WITHDRAWN} ${STATUS_KEY}`;
   }
+}
+
+/**
+ * A line of this dialog without its last sentence, "Press 6 for its status.", for a line sent once
+ * the call has left the place that sentence was queued for. A line that does not end with that
+ * sentence is given back as it is. Nothing else of the line changes.
+ */
+export function withoutStatusKey(line: string): string {
+  const ending = ` ${STATUS_KEY}`;
+  return line.endsWith(ending) ? line.slice(0, line.length - ending.length) : line;
 }
 
 /**

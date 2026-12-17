@@ -1,6 +1,6 @@
 import type { SoloSignalRefusal } from '../../../services/facade.js';
 import { helpWords } from '../help/words.js';
-import type { KeyTable } from '../types.js';
+import type { CallMode, KeyTable } from '../types.js';
 
 /*
  * The controller's own lines (docs/FEATURES.md, F01, F03 and section 6.2). Every amount, item and
@@ -9,15 +9,30 @@ import type { KeyTable } from '../types.js';
  * ever part of them.
  */
 
+/** The first sentence of the line when a staffed call is linked, said in every case. */
+const CONNECTED_ALONE = 'Connected.';
+
 /** When a staffed call is linked to its lane (docs/FEATURES.md, section 3.1, step 8). */
-export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+export const CONNECTED = `${CONNECTED_ALONE} Ask about your bill or press 0 for help.`;
+
+/** The first sentence of the solo start line: the cashier is simulated. Said in every case. */
+const SOLO_DISCLOSURE = 'This is a solo demo, and the cashier is simulated.';
 
 /**
  * When a solo demo starts: the cashier is simulated, and a sample question to begin with
  * (docs/FEATURES.md, section 3.2, step 2).
  */
-export const SOLO_STARTED =
-  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.';
+export const SOLO_STARTED = `${SOLO_DISCLOSURE} Ask about your bill, for example, how many coffees, or press 0 for help.`;
+
+/**
+ * The first line of the linked call of a mode: the solo start line or the connected line, whole,
+ * or without its last sentence, which names 0 for help, when `namesKeys` is false: "This is a solo
+ * demo, and the cashier is simulated." or "Connected.".
+ */
+export function linkedLine(mode: CallMode, namesKeys: boolean): string {
+  if (mode === 'solo') return namesKeys ? SOLO_STARTED : SOLO_DISCLOSURE;
+  return namesKeys ? CONNECTED : CONNECTED_ALONE;
+}
 
 /** When 1 at the welcome did not start a solo demo. The choices follow. */
 export const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';

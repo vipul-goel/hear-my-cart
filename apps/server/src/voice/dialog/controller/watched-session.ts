@@ -7,7 +7,8 @@ import type {
 } from '../../session/types.js';
 
 /*
- * The one view of a call's session that the conversation hands to every dialog module
+ * The one view of a call's session that the conversation hands to every dialog module, wrapped
+ * by the key places' `statusView` for the draft dialog's consent and end of a confirmation
  * (`conversation.ts`, "Lines that name keys"). Through it, by the ids the queue gives back, the
  * conversation learns which lines a step queued, so that it can withdraw a line that names keys
  * once the call has left the place the line was queued for; whether an answer queued earlier may

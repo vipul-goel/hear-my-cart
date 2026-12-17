@@ -258,7 +258,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const opened = new Map<ConfirmationId, Opened>();
   /** The confirmation being opened, while `begin` runs: it may report its end before it returns. */
   let opening: { readonly record: Opened; claimed: boolean } | null = null;
-  /** The session the dialog was last handed: the same frozen object for the whole call. */
+  /**
+   * The session the dialog was last handed, read for its gate only: one view of the session for
+   * the whole call, or, for a consent or the end of a confirmation, another view of it, which
+   * words the lines that name 6 as they are sent (`../controller/key-places.ts`). Both views have
+   * the call's one gate.
+   */
   let last: FlowSession | null = null;
   /** The key-result line said last, while it may still be waiting to be sent. */
   let keyLine: UtteranceId | null = null;
