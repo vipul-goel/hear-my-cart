@@ -103,6 +103,9 @@ const INTERRUPTED = 'The message was interrupted, so that key did not count. Not
 const NOT_COUNTED = 'That key did not count. Nothing was sent.';
 const STOPPED_KEY =
   'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+/** STOPPED_KEY as it is worded while the bill cannot be checked. */
+const STOPPED_KEY_WITHHELD =
+  'That key did not count. Nothing was sent. Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.';
 
 const toOne: Proposal = { kind: 'setQuantity', quantity: 1 };
 
@@ -851,6 +854,10 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     expect(r.spoken(), 'never the line for a key after the replays stopped').not.toContain(
       STOPPED_KEY,
     );
+    expect(
+      r.spoken(),
+      'never the line for a key after the replays stopped, as worded while the bill cannot be checked',
+    ).not.toContain(STOPPED_KEY_WITHHELD);
 
     const cancelled = rig();
     await lostThreeTimes(cancelled);
