@@ -2,6 +2,8 @@ import { createAlertsDialog } from '../alerts/index.js';
 import { createDraftDialog } from '../draft/index.js';
 import { createGuidedMenu } from '../guided/index.js';
 import { createHelpDialog } from '../help/index.js';
+import { createOutcomesDialog } from '../outcomes/index.js';
+import { createPairingDialog } from '../pairing/index.js';
 import { createPauseDialog } from '../pause/index.js';
 import { createResolver } from '../resolve/index.js';
 import type { CreateConversation, DialogDeps, Resolution, Resolver } from '../types.js';
@@ -41,7 +43,9 @@ function resolverFor(deps: DialogDeps): Resolver {
  * The dialog modules of one call, each built once. The draft dialog and the resolver hear the
  * call's facades from the moment they are built; alerts start following the basket only once the
  * call has one. The call's key places (`key-places.ts`) are built here too, and shared by the
- * conversation and the pause dialog.
+ * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
+ * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
+ * and "Messages").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
@@ -54,6 +58,8 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     help: createHelpDialog(deps),
     pause: createPauseDialog(deps, keyPlaces.pause),
     keyPlaces,
+    pairing: createPairingDialog(deps),
+    outcomes: createOutcomesDialog(deps),
   });
 }
 

@@ -3,10 +3,10 @@ import { helpWords } from '../help/words.js';
 import type { CallMode, KeyTable } from '../types.js';
 
 /*
- * The controller's own lines (docs/FEATURES.md, F01, F03 and section 6.2). Every amount, item and
- * request status is said by the templates of the other modules; these lines state no fact about the
- * bill. Keys are said as digits, `star` and `the hash key`. Nothing the model or the caller said is
- * ever part of them.
+ * The conversation's fixed lines (docs/FEATURES.md, F01, F03 and section 6.2), said by the
+ * controller or by a dialog it routes to. Every amount, item and request status is said by the
+ * templates of the other modules; these lines state no fact about the bill. Keys are said as
+ * digits, `star` and `the hash key`. Nothing the model or the caller said is ever part of them.
  */
 
 /** The first sentence of the line when a staffed call is linked, said in every case. */
@@ -37,7 +37,7 @@ export function linkedLine(mode: CallMode, namesKeys: boolean): string {
 /** When 1 at the welcome did not start a solo demo. The choices follow. */
 export const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';
 
-/** When 2 is pressed at the welcome: this conversation runs no pairing. The choices follow. */
+/** When 2 at the welcome leads to no pairing step (`pairing/index.ts`). The choices follow. */
 export const STAFFED_NOT_AVAILABLE = 'The staffed checkout is not available on this call yet.';
 
 /** The notice two seconds after an approval with no register result yet (section 7.4). */

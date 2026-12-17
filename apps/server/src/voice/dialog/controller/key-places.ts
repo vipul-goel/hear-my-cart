@@ -19,6 +19,8 @@ import type { KeypadContext } from '../types.js';
  *   solo demo, which names 9, and the draft dialog's lines that name 6. An offer to withdraw that
  *   waits does not leave it. When the keypad menu is open as the place is taken, the place is the
  *   menu where it stood, and any move of the menu leaves it.
+ * A line of the outcomes dialog is queued for the place the dialog gives it, any of the three
+ * (`conversation.ts`, `sayOutcome`).
  * The welcome's choices are not counted here: they follow the welcome menu, said while it has not
  * been stopped and has not said goodbye (`welcome/index.ts`).
  *

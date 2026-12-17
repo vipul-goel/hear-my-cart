@@ -31,6 +31,7 @@ import {
 } from './http/index.js';
 import { createLogger, type AppLogger, type CreateLoggerOptions } from './logging/index.js';
 import { selectPlugins, type PluginContext, type PluginName } from './plugins.js';
+import { composeApp } from './wiring/compose.js';
 
 export interface AppDeps {
   readonly config: AppConfig;
@@ -424,6 +425,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     // The app's one WebSocket registration, on the root before the plugin list, so that its hooks
     // reach every route and every socket route shares it.
     await registerWebSocketServer(fastify);
+    // The composition root runs before the plugin list: it gives the voice plugin its wiring.
+    composeApp(fastify, context);
     for (const entry of entries) await fastify.register(entry.plugin, { ...context });
     await fastify.ready();
   } catch (error) {

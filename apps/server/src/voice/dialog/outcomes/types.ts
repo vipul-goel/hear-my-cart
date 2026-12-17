@@ -1,0 +1,91 @@
+import type { BasketView, CallMessage } from '../../../services/facade.js';
+import type { SpeechPriority } from '../../session/types.js';
+import type { DialogDeps } from '../types.js';
+
+/*
+ * The contract between the conversation (`controller/conversation.ts`) and the outcomes dialog:
+ * what the call says when a request, the basket or the lane comes to something (docs/FEATURES.md,
+ * F06 and section 7.4; docs/TRD.md, sections 6.5, 6.8 and 9.2).
+ *
+ * The conversation hands the dialog every announcement for the call except the two about pairing
+ * (`OutcomeAnnouncement`); no other module gives words for them, though the draft dialog may end a
+ * confirmation that one of them overtakes, with its own words about that confirmation. The dialog
+ * gives back the words (`OutcomeWords`) and queues nothing itself. The conversation queues each
+ * line, in order, through its own view of the session:
+ * - at the priority the line gives, and under its coalescing key when it has one. A line about a
+ *   register write to a line uses `lineChangeKey(lineId, version)`, the key an alert about the
+ *   same write uses, so that the call says that change once (docs/TRD.md, section 9.2);
+ * - worded as it is sent (`OutcomeLine.render`), from the call's view read then. A line whose last
+ *   sentence names a key gives the place that sentence is queued for (`OutcomeLine.place`;
+ *   `controller/key-places.ts`): the sentence is said only while the call is still in that place,
+ *   and the render is told whether it is. Such a line is never withdrawn: every other sentence of
+ *   it is said in order, word for word;
+ * then ends the call when the words say so. For `laneEnded` the conversation then has alerts stop
+ * following the basket and the resolver forget it, as it does when the link ends.
+ *
+ * The words are asked for inside a delivery of the bus, so the dialog reads the facades only and
+ * takes no step through them (`services/facade.ts`). A fault in reading the announcement or the
+ * facades while the words are given is thrown on: the conversation logs it as a failed step
+ * (`message`) and says nothing for that announcement.
+ */
+
+/** An announcement queued for one call, as its session facade delivers it. */
+type CallAnnouncement = Extract<CallMessage, { readonly kind: 'announcement' }>['announcement'];
+
+/** The announcements the outcomes dialog alone answers: every one but the two about pairing. */
+export type OutcomeAnnouncement = Extract<
+  CallAnnouncement,
+  {
+    readonly kind:
+      | 'requestStatus'
+      | 'receiptOutstanding'
+      | 'approvedWaiting'
+      | 'closeBlocked'
+      | 'basketReady'
+      | 'reviewWithdrawn'
+      | 'checkoutCompleted'
+      | 'laneEnded';
+  }
+>;
+
+/**
+ * The place a line's last sentence that names a key is queued for (`controller/key-places.ts`):
+ * `linked`, the linked call; `paused`, speech paused outside the keypad menu; `status`, outside the
+ * keypad menu and a draft's readback.
+ */
+export type OutcomePlace = 'linked' | 'paused' | 'status';
+
+/** One line to say for an announcement. */
+export interface OutcomeLine {
+  readonly priority: SpeechPriority;
+  /** The coalescing key of the register write the line is about, when it is about one. */
+  readonly coalesceKey?: string;
+  /** The place of its last sentence, when that sentence names a key; none when no sentence does. */
+  readonly place?: OutcomePlace;
+  /**
+   * The words, rendered each time the line is sent. `keyed` is true when the last sentence, which
+   * names a key, is said, and always true for a line with no place. `view` reads the call's view
+   * of its basket then; words from a view that is not available state no fact about the bill.
+   */
+  readonly render: (keyed: boolean, view: () => BasketView) => string;
+}
+
+/** The words for one announcement. */
+export interface OutcomeWords {
+  /** Said in this order. None: the call says nothing for the announcement. */
+  readonly lines: readonly OutcomeLine[];
+  /**
+   * `end`: once the lines are queued, the conversation asks the session to end the call, which
+   * sends the speech still waiting, alerts excepted, then ends it; `stay`: the call goes on.
+   */
+  readonly then: 'stay' | 'end';
+}
+
+/** The outcomes dialog of one call. */
+export interface OutcomesDialog {
+  /** The words for one announcement, given as it arrives. Queues nothing. */
+  heard(announcement: OutcomeAnnouncement): OutcomeWords;
+}
+
+/** Builds the outcomes dialog of one call. */
+export type CreateOutcomesDialog = (deps: DialogDeps) => OutcomesDialog;

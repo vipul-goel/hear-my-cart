@@ -1,5 +1,9 @@
+import type { FastifyInstance } from 'fastify';
+
 import { createIntentProvider } from '../ai/index.js';
+import type { AppLogger } from '../logging/index.js';
 import type { AppPlugin } from '../plugins.js';
+import type { VoiceFacades } from '../services/facade.js';
 import { createCallFlow } from './dialog/probe/index.js';
 import { createCallSession, createPlaybackTracker } from './session/index.js';
 import { registerVoiceWebhooks } from './twilio/http/index.js';
@@ -7,7 +11,31 @@ import { relayMessages } from './twilio/messages/index.js';
 import { createPendingCallStore } from './twilio/pending-calls.js';
 import { registerRelaySocket } from './twilio/relay/index.js';
 import { createSignatureValidator } from './twilio/signature/index.js';
-import type { ConnectRelayCall } from './twilio/types.js';
+import type { AcceptedCall, ConnectRelayCall, PendingCallStore } from './twilio/types.js';
+
+/** The name under which the composition root shares the voice wiring with the voice plugin. */
+export const VOICE_WIRING = 'voiceWiring';
+
+/**
+ * What the composition root (`wiring/compose.ts`) gives the voice plugin: the services side of
+ * every call. It decorates the app's root with it before the app's plugin list is registered.
+ */
+export interface VoiceWiring {
+  /**
+   * Called once, as the voice plugin registers, with its store of calls, from which the wiring can
+   * hear the end of every call, whichever signal ends it first (`PendingCallStore.onEnded`).
+   */
+  attach(calls: PendingCallStore): void;
+  /** The facades of a call that has just connected; undefined when it gets none. */
+  facadesFor(call: AcceptedCall): VoiceFacades | undefined;
+}
+
+/** The voice wiring on the app's root, or null on an app whose root has none. */
+function voiceWiringOf(fastify: FastifyInstance): VoiceWiring | null {
+  return fastify.hasDecorator(VOICE_WIRING)
+    ? fastify.getDecorator<VoiceWiring>(VOICE_WIRING)
+    : null;
+}
 
 /**
  * The voice plugin: the signed telephony webhooks, the relay WebSocket, and one call session per
@@ -17,8 +45,11 @@ import type { ConnectRelayCall } from './twilio/types.js';
  * - one signature validator, built from the configured public origin, account and signing
  *   secret, used by both;
  * - one intent provider for the app;
+ * - the composition root's wiring, when the app's root has it (`VoiceWiring`): it is handed the
+ *   store of calls once, before any call, and is asked for the facades of each call that connects.
+ *   A call gets none when the wiring gives none, or when building them throws, which is logged;
  * - per call: a playback tracker of the configured kind, the call flow the configuration names,
- *   and the session that joins them to the socket.
+ *   over the call's facades when it has them, and the session that joins them to the socket.
  *
  * All state belongs to the app that registered the plugin.
  */
@@ -35,10 +66,23 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
   });
   const signatures = createSignatureValidator(config);
   const intents = createIntentProvider({ config, clock, scheduler, logger });
+  const wiring = voiceWiringOf(fastify);
+  wiring?.attach(calls);
+
+  /** The facades of a call from the composition root; none without it, or when they fail. */
+  const facadesOf = (call: AcceptedCall, callLogger: AppLogger): VoiceFacades | undefined => {
+    try {
+      return wiring?.facadesFor(call);
+    } catch (error) {
+      callLogger.error({ err: error }, 'the facades of a call could not be built');
+      return undefined;
+    }
+  };
 
   const connect: ConnectRelayCall = (call, port) => {
     // The handle is the only identifier of a call that appears in a log line.
     const callLogger = logger.child({ call: call.handle });
+    const facades = facadesOf(call, callLogger);
     const session = createCallSession({
       call,
       port,
@@ -55,6 +99,7 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
         clock,
         scheduler,
         intents,
+        ...(facades === undefined ? {} : { facades }),
       }),
     });
     session.start();

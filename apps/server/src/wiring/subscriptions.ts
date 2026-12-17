@@ -1,0 +1,234 @@
+import type { EventKind } from '@hear-my-cart/contracts';
+import type { AnnouncementKind } from '@hear-my-cart/domain/effects';
+
+import type { BasketNotice } from '../services/facade.js';
+import type { CallMessage, LaneMessage } from '../services/ports.js';
+
+/*
+ * Which part of the app acts on which delivery of the bus (`EventBus` in services/ports.ts), and
+ * what may say something on the call for it (docs/TRD.md, sections 6.4, 9.2 and 10).
+ *
+ * The bus has three kinds of subscriber: a lane's (`subscribeLane`: every message of one lane), a
+ * basket generation's (`subscribeBasket`: every numbered event of one generation) and a call's
+ * (`subscribeCall`: every message of one call). A call hears the events of its basket only through
+ * its basket source (`CallBasketSource`), which its query and draft facades follow; the query
+ * facade then tells the call's other parts what changed in the call's view (`BasketNotice`). A
+ * lane's subscribers hear the events of the lane's baskets only: a solo basket has no lane.
+ *
+ * As built, no call is joined to the bus: the composition root gives no call its facades, and the
+ * only session facade outside tests, the typed development caller's, delivers no message. So today
+ * only the lane and basket subscribers below hear the bus. The rows about a call are the rules the
+ * composition root keeps once it joins one, and a part below that is not built says so.
+ *
+ * Rules the wiring keeps:
+ * - Each announcement has exactly one module that gives its words (ANNOUNCEMENT_SPEAKER), and the
+ *   conversation routes it there and nowhere else: the two about pairing to the pairing dialog,
+ *   and every other one to the outcomes dialog, whose contract names exactly those
+ *   (`OutcomeAnnouncement`), so that an announcement neither dialog takes does not compile there.
+ * - A basket event is said on the call only by the speakers BASKET_EVENT_ROUTES gives it. Every
+ *   speaker of a change to a line queues under that write's coalescing key,
+ *   `lineChangeKey(lineId, version)`: an alert about it, the outcome of a request about it, and a
+ *   correction of a value that it made stale while the value was being said. So the call says that
+ *   change once, at the highest priority among them (docs/TRD.md, section 9.2).
+ * - Every other listener says nothing for a delivery, or says only that something the call was
+ *   doing has ended because of it: the draft dialog ends a confirmation that a delivery overtakes,
+ *   with its own words about that confirmation, and says nothing when the lane or the link ends.
+ * - A call's basket source subscribes to the call's messages as the call's facades are built,
+ *   before any dialog of the call does (CALL_MESSAGE_LISTENERS), so that the call's view follows a
+ *   new link before any dialog hears of it.
+ * - The feed-loss notice of the call session (`SessionPrompts.feedLoss`) is said when the
+ *   register's source turns stale (EC-FRESH-01 in docs/EDGE_CASES.md; docs/FEATURES.md, F08), as
+ *   well as after platform errors in a row. As built, only the platform errors give it, and no part
+ *   of the app hears the stale source for it yet.
+ */
+
+/** A part of the app that acts on a delivery of the bus, directly or through a call's facades. */
+export type Listener =
+  /**
+   * The register socket of a lane (register/ws): sends the lane's basket changes, request cards,
+   * pairing screens and session warnings on to the register, and when the lane closes, tells the
+   * register its session ended and closes. It drops the lane's other events, which reach the
+   * register in other ways.
+   */
+  | 'registerSocket'
+  /**
+   * The cashier session store (http/session): a closed lane ends its session, and the lane's
+   * `pairingChanged` events start and stop the session's idle timer. It does nothing with the rest.
+   */
+  | 'sessionStore'
+  /** The fault switch's watch (dev/inject), outside production: a closed lane clears its faults. */
+  | 'faultWatch'
+  /** The basket store (services/store): the last event delivered of each generation it holds. */
+  | 'basketStore'
+  /**
+   * A call's basket source (`CallBasketSource`): gives the call's scope, the basket generation it
+   * is linked to or its solo basket, changes it as a link goes live or ends, and passes on the
+   * events of that generation to the call's facades. As built, only the typed development caller
+   * has one, which hears nothing from the bus.
+   */
+  | 'callSource'
+  /**
+   * The query facade of a call (services/query): applies every event of the call's basket to the
+   * call's view, in sequence, and tells the call's other parts what changed (`BasketNotice`).
+   */
+  | 'queryFacade'
+  /**
+   * The draft facade of a call (services/draft): forgets the draft it holds when the call's scope
+   * changes, or when a request is created in the draft's generation.
+   */
+  | 'draftFacade'
+  /**
+   * The conversation (voice/dialog/controller): routes each announcement to the module that gives
+   * its words; the end of the link or of the lane stops alerts and resets the resolver.
+   */
+  | 'conversation'
+  /** The draft dialog (voice/dialog/draft): ends a confirmation that a delivery overtakes. */
+  | 'draftDialog'
+  /**
+   * The resolver (voice/dialog/resolve): forgets what it remembered of the basket when what the
+   * call's view can give changes.
+   */
+  | 'resolver'
+  /** Alerts (voice/dialog/alerts): repeat, discount and watch announcements about a line. */
+  | 'alertsDialog'
+  /**
+   * The record of facts already said: hears what changed in the call's view, to correct a value
+   * that was stale when it was said. Not built yet.
+   */
+  | 'spokenFacts';
+
+/**
+ * A module that gives the words of an announcement: the pairing dialog (voice/dialog/pairing) or
+ * the outcomes dialog (voice/dialog/outcomes).
+ */
+export type AnnouncementSpeaker = 'pairingDialog' | 'outcomesDialog';
+
+/** What may say something on the call for a basket event. */
+export type EventSpeaker =
+  /** Alerts: a repeat, a discount or a watch announcement about the line. */
+  | 'alertsDialog'
+  /**
+   * The announcement the domain queues for the call with the same change, said by its one speaker
+   * (ANNOUNCEMENT_SPEAKER). For a change to a line: the outcome of a request about that write.
+   */
+  | 'announcement'
+  /**
+   * The record of facts already said: one correction of a value that was stale when it was said,
+   * because the change came while it was being said (docs/TRD.md, section 10; EC-FRESH-07 in
+   * docs/EDGE_CASES.md). Not built yet.
+   */
+  | 'spokenFacts'
+  /**
+   * The call session's feed-loss notice, when the register's source turns stale (EC-FRESH-01).
+   * Not given for a stale source yet: as built, only platform errors in a row give it.
+   */
+  | 'feedLoss';
+
+export interface BasketEventRoute {
+  /**
+   * Who acts on the event: as a message of its lane, as an event of its generation, or through the
+   * basket source of the call linked to it (or whose solo basket it is). The register socket, the
+   * session store and the draft facade hear more events than they act on.
+   */
+  readonly listeners: readonly Listener[];
+  /** Who acts on the query facade's notice that the event was applied to the call's view. */
+  readonly noticed: readonly Listener[];
+  /** What may say something on the call for it; none when nothing on the call says it. */
+  readonly speakers: readonly EventSpeaker[];
+}
+
+const list = (...listeners: Listener[]): readonly Listener[] => Object.freeze(listeners);
+
+const speakers = (...said: EventSpeaker[]): readonly EventSpeaker[] => Object.freeze(said);
+
+const route = (
+  listeners: readonly Listener[],
+  noticed: readonly Listener[],
+  said: readonly EventSpeaker[],
+): BasketEventRoute => Object.freeze({ listeners, noticed, speakers: said });
+
+/**
+ * Who acts on every event: the basket store, and the basket source and query facade of the call
+ * that follows the basket, when one does.
+ */
+const EVERY_EVENT = list('basketStore', 'callSource', 'queryFacade');
+
+/** Who acts on a change of the basket itself: those above, and the register socket of its lane. */
+const BASKET_CHANGE = list('registerSocket', ...EVERY_EVENT);
+
+const NOBODY = list();
+
+const SILENT = speakers();
+
+const ANNOUNCED = speakers('announcement');
+
+/**
+ * Every message a lane's subscribers hear, and who acts on it. The register socket acts on each
+ * kind, but on an event only when it changes the basket itself; the session store acts on a closed
+ * lane and on the lane's `pairingChanged` events.
+ */
+export const LANE_MESSAGE_LISTENERS: Readonly<Record<LaneMessage['kind'], readonly Listener[]>> =
+  Object.freeze({
+    event: list('registerSocket', 'sessionStore'),
+    card: list('registerSocket'),
+    pairing: list('registerSocket'),
+    sessionWarning: list('registerSocket'),
+    laneClosed: list('registerSocket', 'sessionStore', 'faultWatch'),
+  });
+
+/** Every numbered basket event: who acts on it, who acts on its notice, and what may say it. */
+export const BASKET_EVENT_ROUTES: Readonly<Record<EventKind, BasketEventRoute>> = Object.freeze({
+  basketStarted: route(BASKET_CHANGE, NOBODY, SILENT),
+  sampleLoaded: route(BASKET_CHANGE, list('spokenFacts'), speakers('spokenFacts')),
+  lineChanged: route(
+    BASKET_CHANGE,
+    list('draftDialog', 'alertsDialog', 'spokenFacts'),
+    speakers('alertsDialog', 'announcement', 'spokenFacts'),
+  ),
+  basketStateChanged: route(BASKET_CHANGE, NOBODY, ANNOUNCED),
+  sourceHealthChanged: route(EVERY_EVENT, NOBODY, speakers('feedLoss')),
+  requestChanged: route(list(...EVERY_EVENT, 'draftFacade'), NOBODY, ANNOUNCED),
+  pairingChanged: route(list(...EVERY_EVENT, 'sessionStore'), NOBODY, ANNOUNCED),
+  closeBlocked: route(EVERY_EVENT, NOBODY, ANNOUNCED),
+});
+
+/**
+ * Every message a call's subscribers hear once the composition root joins the call, in the order
+ * they subscribe as the call is built: the call's basket source with the call's facades, which the
+ * voice plugin asks for before it builds the call flow; the draft dialog as the conversation's
+ * parts are built; the conversation as the call starts.
+ */
+export const CALL_MESSAGE_LISTENERS: Readonly<Record<CallMessage['kind'], readonly Listener[]>> =
+  Object.freeze({
+    link: list('callSource', 'draftDialog', 'conversation'),
+    announcement: list('draftDialog', 'conversation'),
+  });
+
+/**
+ * Every notice of a call's query facade, and the parts that act on it. A change of what the view
+ * can give (a link that goes live or ends, a gap, a resync, a stale source) is told as
+ * `availability`, whichever event caused it.
+ */
+export const NOTICE_LISTENERS: Readonly<Record<BasketNotice['kind'], readonly Listener[]>> =
+  Object.freeze({
+    applied: list('draftDialog', 'alertsDialog', 'spokenFacts'),
+    availability: list('resolver', 'draftDialog', 'alertsDialog', 'spokenFacts'),
+  });
+
+/**
+ * Every announcement, and the one module that gives its words: the pairing dialog for the two about
+ * pairing, the outcomes dialog for the rest.
+ */
+export const ANNOUNCEMENT_SPEAKER: Readonly<Record<AnnouncementKind, AnnouncementSpeaker>> =
+  Object.freeze({
+    requestStatus: 'outcomesDialog',
+    receiptOutstanding: 'outcomesDialog',
+    approvedWaiting: 'outcomesDialog',
+    closeBlocked: 'outcomesDialog',
+    basketReady: 'outcomesDialog',
+    reviewWithdrawn: 'outcomesDialog',
+    checkoutCompleted: 'outcomesDialog',
+    laneEnded: 'outcomesDialog',
+    pairingLinked: 'pairingDialog',
+    pairingNotCompleted: 'pairingDialog',
+  });
