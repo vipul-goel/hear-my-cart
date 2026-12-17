@@ -381,8 +381,13 @@ const CONFIRMATION_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>
  * - stopped (three interrupted readbacks, and none in flight): 2, 7, star and the hash key. The
  *   gate drops every 1;
  * - reading (every other state): 2 and star, the only keys sure to act as help says in each such
- *   state. A reading, or the words said in its place, follows by itself and gives the other keys;
- *   an offer whose request no longer stands as offered ends at any key.
+ *   state. A reading queued before help and still being read as help is sent is said before it,
+ *   and one queued after help, while help waits to be sent, can only come after it; while a replay
+ *   is on its way, or no reading has had words since one had none, the gate tries the reading
+ *   again by itself once the caller has spoken, unless the confirmation ends first. Every reading
+ *   that is said names 1, 2 and 7, and the words said in its place while the bill cannot be
+ *   checked name 7 and 2; an offer whose request no longer stands as offered ends at any key. A
+ *   reading whose send failed was not said, though the gate takes it as being read.
  * 2 cancels a draft or keeps the request an offer would withdraw, and star pauses, in every state.
  */
 const ACTING_BY_STAGE: Readonly<Record<WaitingStage, ReadonlySet<KeyActionKind>>> = Object.freeze({

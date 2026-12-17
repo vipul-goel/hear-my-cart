@@ -250,10 +250,14 @@ function refusalWords(
  *   again, 2 to cancel it, or the hash key for the keypad menu.";
  * - reading: "Sorry, I didn't catch that." alone, or "You can use the keypad instead. The hash key
  *   opens the keypad menu once your request is sent or cancelled.". Neither offers a key. A
- *   reading follows by itself and gives the keys, or, while the bill cannot be checked, the words
- *   said in its place do: the gate tries the reading again by itself once the caller has spoken. A
- *   confirmation whose state cannot be told for sure, as when the gate cannot be read or the draft
- *   dialog gives nothing for it, counts as being read too: no key is sure to act then.
+ *   reading queued before the prompt and still being read as the prompt is sent is said before it;
+ *   one queued after the prompt, while the prompt waits to be sent, can only come after it. While
+ *   a replay is on its way, or no reading has had words since one had none, the gate tries the
+ *   reading again by itself once the caller has spoken, unless the confirmation ends first. Every
+ *   reading that is said gives the keys, and so do the words said in its place while the bill
+ *   cannot be checked. A confirmation whose state cannot be told for sure, as when the gate cannot
+ *   be read or the draft dialog gives nothing for it, counts as being read too: no key is sure to
+ *   act then. A reading whose send failed was not said, though the gate takes it as being read.
  * For a withdraw offer the same, with the offer's words: "Press 7 to hear the offer again, or 2 to
  * keep your request.", "once the offer is answered", and "Press 7 to hear the offer again, 2 to
  * keep your request, or the hash key for the keypad menu.". An offer whose request no longer
