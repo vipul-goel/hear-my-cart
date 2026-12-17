@@ -156,6 +156,24 @@ export async function keyAndItsLine(h: MenuCall, key: DtmfKey): Promise<string[]
 }
 
 /* ------------------------------------------------------------------------------------------ *
+ * The prompt for a key with no action, in the keypad menu
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * 7 in the item list or the action menu, a key with no action there: its prompt is sent, and the
+ * menu stays open. The prompt.
+ */
+export async function promptForSeven(
+  c: Call,
+  context: 'guidedItems' | 'guidedAction',
+): Promise<string> {
+  const prompt = noActionIn(context, c.mode);
+  expect(await pressKey(c.h, '7'), 'the prompt for a key with no action there').toEqual([prompt]);
+  expect(c.h.inputMode(), 'the input mode once the prompt is sent').toBe('menu');
+  return prompt;
+}
+
+/* ------------------------------------------------------------------------------------------ *
  * An answer said before the keypad menu opens
  * ------------------------------------------------------------------------------------------ */
 
@@ -197,6 +215,21 @@ export function isReadback(h: MenuCall, said: readonly string[]): void {
   if (facts === null) throw new Error('expected a draft');
   expect(said, 'the readback of the request prepared in the menu').toEqual([draftReadback(facts)]);
   expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
+}
+
+/**
+ * Checks that the draft waiting for its key is the removal of instant coffee: the consent gate holds
+ * the draft the call holds now, and that draft is for the line of instant coffee and removes it.
+ */
+export function coffeeRemovalWaits(h: MenuCall): void {
+  const facts = h.fakes.draft.current();
+  if (facts === null) throw new Error('expected the removal of instant coffee drafted');
+  expect(pendingOf(h).subject, 'what waits for its key').toEqual({
+    kind: 'draft',
+    draftId: facts.draft.draftId,
+  });
+  expect(facts.draft.lineId, 'the line the draft is for').toBe(lineOf(h, COFFEE).lineId);
+  expect(facts.draft.kind, 'what the draft asks for').toBe('remove');
 }
 
 /** A request prepared in the keypad menu, from the linked call to its readback being read. */

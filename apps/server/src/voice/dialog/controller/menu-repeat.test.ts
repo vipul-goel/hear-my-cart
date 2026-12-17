@@ -8,7 +8,7 @@ import { READBACK_WITHHELD, draftEndedText } from '../draft/spoken.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
-import type { CallMode, KeypadContext } from '../types.js';
+import { NO_ACTION_PROMPT_INTERVAL_MS, type CallMode, type KeypadContext } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
 import {
   AFTER_MS,
@@ -23,8 +23,10 @@ import {
   openMenu,
   pendingOf,
   pressKey,
+  pressKeys,
   saidWithin,
   sayWords,
+  stageOf,
   stopReplays,
   waitingHelp,
   wordsResolver,
@@ -45,6 +47,7 @@ import {
   askAgainAtOnce,
   cashierDeclines,
   catalogItem,
+  coffeeRemovalWaits,
   failedSteps,
   failingMenu,
   firstLine,
@@ -54,6 +57,7 @@ import {
   menuKeys,
   noActionIn,
   outcomeCutAndKept,
+  promptForSeven,
   riceRemoval,
   riceRemovalArmedUnread,
   sendFromMenu,
@@ -75,28 +79,44 @@ import {
 /*
  * What 7 and a repeat asked for in speech say around the keypad menu (docs/FEATURES.md, F03 and
  * sections 6.4 and 6.6). The keypad menu's lines (an item, the action menu, the quantity prompt, the
- * range prompt, and the menu's keys said in answer to speech) name keys that do what they say only
- * in the menu. Once the menu has closed, none of them is said again by 7 or by a repeat asked for
- * in speech, except after a call to the speech queue throws or a send fails, which no test here
- * makes.
+ * range prompt, the menu's keys said in answer to speech, and the prompt for a key with no action
+ * queued in the item list or the action menu) name keys that do what they say only in the menu.
+ * Once the menu has closed, none of them is said again by 7 or by a repeat asked for in speech,
+ * except after a call to the speech queue throws or a send fails, which no test here makes.
  *
  * - While the menu is open, 7 and speech are answered there as in every other place of the menu:
- *   in the item list and the action menu 7 has no action and gets the prompt for such a key; in the
- *   quantity entry, after its prompt or after the range prompt, 7 is a digit of the entry; speech
- *   gets the menu's keys. None of them says an answer from before the menu.
+ *   in the item list and the action menu 7 has no action and gets the prompt for such a key, which
+ *   is said at most once in 10 seconds, so that 7 right after the prompt said for 5 gets nothing,
+ *   and gets the prompt again once 10 seconds have passed; in the quantity entry, after its prompt
+ *   or after the range prompt, 7 is a digit of the entry; speech gets the menu's keys, also right
+ *   after the prompt. None of them says an answer from before the menu.
  * - When the menu closed with a line that names no key of the menu as the last answer sent, a
  *   repeat says that line again: the line that the menu was left (0 in the item list), the line
  *   that the bill cannot be read, the pause message (star while the readback opened from the menu
  *   was being read), and how that readback ended: cancelled with 2, timed out, or its item changed
- *   on the bill.
+ *   on the bill. So it does when the prompt for a key with no action was the last answer sent
+ *   before 0 left the menu (from the action menu, 0 and 0 at once, so that the item line is not
+ *   said), or before the menu closed with a removal drafted in it whose readback was then
+ *   cancelled with 2: the line that the menu was left, or that the request was cancelled, came
+ *   after the prompt.
  * - When the request prepared in the menu was sent, by a fresh 1 once its readback was heard to the
  *   end, the call says the request's status, which is not an answer. A repeat then says the last
  *   answer sent before the menu opened, worded as it is now (the first line of the call and the
  *   total, from the bill as it is now), whichever line of the menu came last: the action line, the
- *   quantity prompt, the range prompt or the menu's keys. When that answer now has no words, the
- *   repeat says nothing, as a repeat of that answer would, and no line of the menu is said either.
- *   Two tests below pin that, where that answer is the one said for a 1 that did nothing while the
- *   bill could not be checked, which has no words once that request has been sent.
+ *   quantity prompt, the range prompt, the menu's keys, or the prompt for a key with no action,
+ *   whose 0 no longer acts as it says once the menu has closed. The action menu's prompt is the
+ *   last line of the menu when 2 drafts the removal right after it; the item list's, when 1 and 2
+ *   come at once after it, so that the action line is not said. When that answer now has no words,
+ *   the repeat says nothing, as a repeat of that answer would, and no line of the menu is said
+ *   either. Two tests below pin that, where that answer is the one said for a 1 that did nothing
+ *   while the bill could not be checked, which has no words once that request has been sent.
+ * - The prompt for a key with no action can also stay the last answer sent once the menu has
+ *   closed: when the step for 0 in the item list fails after it, and nothing is said, or when a
+ *   removal is drafted right after it and the lane's announcement that it ended the call's link
+ *   then ends the readback without a word (the readback is no answer). A repeat then says the
+ *   last answer sent before the menu opened, the total, as after a send. The tests deliver that
+ *   announcement alone, so the call keeps its link and the bill can be read; on a real call the
+ *   link ends in the same step, after it, and speech then gets the line for a call with no basket.
  * - Which answer is from before the menu goes by the order the lines were queued. An answer queued
  *   before the hash key and sent counts, even when it was sent after the menu opened: keys pressed
  *   before the welcome is sent, and the line that a request was cancelled as the hash key ended its
@@ -104,10 +124,6 @@ import {
  *   except the line that closed an earlier menu (that the menu was left), which counts for a later
  *   one. A step of the menu that fails closes it, and no line it queued is said. A second repeat
  *   says the same answer as the first.
- * - The prompt for a key with no action said in the menu is no line of the menu: when it is the
- *   last answer sent as the menu closes, 7 and a repeat asked for in speech say it again after the
- *   send, though the 0 it names no longer acts as it says. Two tests below pin that for the action
- *   menu's prompt.
  * - An outcome the caller cut into and that was kept to be said again is said first, as ever.
  * - A repeat asked for while an answer queued before it has not been sent gets no line of its own;
  *   the line said again holds for the context it was asked for in, and is not said once the hash key
@@ -187,6 +203,33 @@ function endedLine(reason: Parameters<typeof draftEndedText>[0], item: SpokenIte
   const line = draftEndedText(reason, item);
   if (line === null) throw new Error('expected a line for how the readback ended');
   return line;
+}
+
+/**
+ * 2 while the readback of the removal of instant coffee is being read: the line that the request
+ * was cancelled, with nothing left waiting for a key and no request sent. That line.
+ */
+async function cancelledWhileRead(c: HarnessCall): Promise<string> {
+  coffeeRemovalWaits(c.h);
+  expect(stageOf(c.h), 'the readback is being read').toBe('reading');
+  const cancelled = endedLine('cancelled', lineOf(c.h, COFFEE).item);
+  expect(await pressKey(c.h, '2'), 'the line that the request was cancelled').toEqual([cancelled]);
+  expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
+  expect(c.h.fakes.request.open(), 'the request sent').toBeNull();
+  return cancelled;
+}
+
+/**
+ * The lane's announcement that it ended the call's link, delivered alone, as the bus would deliver
+ * it. On a real call, pairing ends the link in the same step, after the announcement (the fake
+ * pairing's `endLink` does both); here the link is kept, so the call keeps its basket and the bill
+ * can be read.
+ */
+function laneEnds(h: ConversationHarness): void {
+  h.fakes.pairing.deliver({
+    kind: 'announcement',
+    announcement: { kind: 'laneEnded', reason: 'laneCancelled' },
+  });
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -272,6 +315,43 @@ for (const at of PLACES) {
   });
 }
 
+/* The places where a key can have no action: the quantity entry's digit entry takes every key. */
+const NO_ACTION_PLACES = PLACES.filter(
+  (at) => at.context === 'guidedItems' || at.context === 'guidedAction',
+);
+
+for (const at of NO_ACTION_PLACES) {
+  const where = `staffed call, the total said for 3 before the keypad menu, the menu at ${at.place}, and 5, a key with no action there, whose prompt is sent`;
+
+  it(`${BY_SEVEN.ids} ${where}: 7 right after it, itself a key with no action there, gets nothing, as that prompt is said at most once in 10 seconds, and once 10 seconds have passed since the prompt, 7 gets the prompt again; never the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await at.reach(c);
+    const prompt = noActionIn(at.context, c.mode);
+    expect(await pressKey(c.h, '5'), 'the prompt for 5').toEqual([prompt]);
+    expect(await pressKey(c.h, '7'), 'what is said for 7 right after the prompt').toEqual([]);
+    expect(
+      await saidWithin(c.h, NO_ACTION_PROMPT_INTERVAL_MS),
+      'what is said until 10 seconds have passed since the prompt',
+    ).toEqual([]);
+    expect(await pressKey(c.h, '7'), 'what is said for 7 then').toEqual([prompt]);
+    expect(c.h.inputMode(), 'the input mode').toBe(at.input);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${BY_SPEECH.ids} ${where}: a spoken repeat right after it gets the menu's keys there, not that prompt again and not the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await at.reach(c);
+    expect(await pressKey(c.h, '5'), 'the prompt for 5').toEqual([noActionIn(at.context, c.mode)]);
+    expect(await BY_SPEECH.ask(c), 'what is said for the words').toEqual([
+      menuKeys(at.context, c.mode),
+    ]);
+    expect(c.h.inputMode(), 'the input mode').toBe(at.input);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+}
+
 /* ------------------------------------------------------------------------------------------ *
  * The menu closed with a line that names no key of the menu
  * ------------------------------------------------------------------------------------------ */
@@ -310,6 +390,7 @@ const CLOSINGS: readonly Closing[] = [
     how: 'the readback of a removal chosen in the action menu cancelled with 2 while it is read',
     close: async (c) => {
       await draftRemoval(c.h);
+      coffeeRemovalWaits(c.h);
       const ended = endedLine('cancelled', lineOf(c.h, COFFEE).item);
       expect(await pressKey(c.h, '2'), 'the line that the request was cancelled').toEqual([ended]);
       expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
@@ -723,7 +804,7 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the removal ${SENT}: ${repeat.by} says that prompt again, which names 0 for the item list though the menu has closed, as the prompt is no line of the menu`, async () => {
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the removal ${SENT}: ${repeat.by} says the total again, never that prompt and never a line of the menu`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await chooseCoffee(c.h);
@@ -732,7 +813,99 @@ for (const repeat of REPEATS) {
     expect(c.h.inputMode(), 'the input mode once the prompt is sent').toBe('menu');
     isReadback(c.h, await pressKey(c.h, '2'));
     await sendHeard(c.h);
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([prompt]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open; then 1 and 2 at once, which choose instant coffee and draft its removal before the action line is sent, so that prompt is the last answer sent before the menu closes; the removal ${SENT}: ${repeat.by} says the total again, never that prompt and never a line of the menu`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await openMenu(c.h);
+    await promptForSeven(c, 'guidedItems');
+    isReadback(c.h, await pressKeys(c.h, '12'));
+    coffeeRemovalWaits(c.h);
+    await sendHeard(c.h);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 0 leaves the menu: ${repeat.by} says the line that the menu was left again, which 0 said after that prompt, not that prompt and not the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await openMenu(c.h);
+    await promptForSeven(c, 'guidedItems');
+    expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
+    expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([MENU_LEFT]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open; then 0 and 0 at once, which go back to the item list and leave the menu before the item line is sent, so that prompt is the last answer sent before the menu closes: ${repeat.by} says the line that the menu was left again, which the second 0 said after that prompt, not that prompt and not the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await chooseCoffee(c.h);
+    await promptForSeven(c, 'guidedAction');
+    expect(await pressKeys(c.h, '00'), 'the line that the menu was left').toEqual([MENU_LEFT]);
+    expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([MENU_LEFT]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open; then 1 and 2 at once, which choose instant coffee and draft its removal before the action line is sent, so that prompt is the last answer sent before the menu closes; the readback cancelled with 2 while it is read: ${repeat.by} says the line that the request was cancelled again, which came after that prompt, not that prompt and not the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await openMenu(c.h);
+    await promptForSeven(c, 'guidedItems');
+    isReadback(c.h, await pressKeys(c.h, '12'));
+    const cancelled = await cancelledWhileRead(c);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([cancelled]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the readback cancelled with 2 while it is read: ${repeat.by} says the line that the request was cancelled again, which came after that prompt, not that prompt and not the total`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await chooseCoffee(c.h);
+    await promptForSeven(c, 'guidedAction');
+    isReadback(c.h, await pressKey(c.h, '2'));
+    const cancelled = await cancelledWhileRead(c);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([cancelled]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open; then 0, whose step of the keypad menu fails once it has queued its line: the menu closes and nothing is said, so that prompt is still the last answer sent; ${repeat.by} says the total again, never that prompt and never a line of the menu`, async () => {
+    const c = await callWithFailingMenu();
+    await TOTAL.give(c);
+    await openMenu(c.h);
+    await promptForSeven(c, 'guidedItems');
+    c.fault.armed = true;
+    const queuedBefore = c.h.queued.length;
+    c.h.press('0');
+    expect(await saidWithin(c.h, AFTER_MS), 'what is said as the step fails').toEqual([]);
+    expect(
+      c.h.queued.slice(queuedBefore).map((line) => line.priority),
+      'the lines queued for 0',
+    ).toEqual(['answer']);
+    expect(c.fault.armed, 'the step failed').toBe(false);
+    expect(failedSteps(c.h), 'the steps logged as failed').toEqual(['guided']);
+    expect(c.h.inputMode(), 'the input mode once the menu closed').toBe('conversation');
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the lane then announces that it ended the call's link, which ends the readback without a word and leaves the bill readable, so that prompt is still the last answer sent: ${repeat.by} says the total again, never that prompt and never a line of the menu`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await chooseCoffee(c.h);
+    await promptForSeven(c, 'guidedAction');
+    isReadback(c.h, await pressKey(c.h, '2'));
+    coffeeRemovalWaits(c.h);
+    laneEnds(c.h);
+    expect(await saidWithin(c.h, 0), 'what is said as the lane ends').toEqual([]);
+    expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
+    expect(c.h.fakes.request.open(), 'the request sent').toBeNull();
+    expect(c.h.fakes.query.view().available, 'the bill can be read').toBe(true);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 }

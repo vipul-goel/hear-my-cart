@@ -237,10 +237,11 @@ import {
  *     the menu's keys said in answer to speech: the place where the menu stood. They are withdrawn
  *     once the menu moves: to another item, another menu, a change for the readback, or the linked
  *     call. The quantity prompt said again for a quantity entry, and the range prompt, keep the
- *     place. Each is a line of the menu, which 7 and a repeat asked for in speech do not say
- *     again outside the menu, but after a call to the speech queue that throws, or a send that
- *     fails (below). The lines that close the menu name no key and are said, unless the step that
- *     queued them threw (`guidedStep`);
+ *     place. Each is a line of the menu, and so is the prompt for a key with no action queued while
+ *     the menu is open, though it holds for its context (above). 7 and a repeat asked for in speech
+ *     do not say these lines again outside the menu, but after a call to the speech queue that
+ *     throws, or a send that fails (below). The lines that close the menu name no key and are said,
+ *     unless the step that queued them threw (`guidedStep`);
  *   - the line that the review total waits, the recovery prompt, the line after two questions
  *     back, the refusal of an unsupported request, and the two lines that a request is already
  *     open (said in place of a question back, and the draft dialog's refusal of a change): until
@@ -262,9 +263,8 @@ import {
  *   (`watched-session.ts`): the last answer before the menu opened, which can be a line about how
  *   an earlier request ended, such as the line that it was cancelled when the hash key ended its
  *   readback to open the menu. A prompt for a key with no action, queued while the menu is open,
- *   is no line of the menu: when it is still the last answer sent once the menu has closed, 7 and
- *   a repeat asked for in speech say it again, although the key it names, 0, no longer acts as it
- *   says. A call to the speech queue can throw once the queue has queued or dropped a line, and
+ *   is a line of the menu too (`noAction`), since the 0 it names does not act as it says outside
+ *   the menu. A call to the speech queue can throw once the queue has queued or dropped a line, and
  *   then gives back nothing: a line it queued is neither counted as waiting
  *   (`WatchedSessions.answerWaiting`), marked, placed nor taken back, so the line said again for a
  *   repeat whose call threw is left to be said, held for no context, also when it is a line of the
@@ -281,13 +281,12 @@ import {
  *   one (`watched-session.ts`). If the dropped line is no line of the menu and the kept one is, a
  *   repeat says that line of the menu again. If the dropped line is a line of the menu and the
  *   kept one is not, a repeat says the last answer sent from outside the menu in place of the
- *   kept one, which is skipped when it is another line, such as a prompt for a key with no action
- *   queued in the menu. A dropped line from outside the menu is also taken for the last answer
- *   sent from outside the menu, so a later repeat can say it in place of a line of the menu,
- *   worded as it is sent then, though its own send failed. The draft dialog's line for a key the
- *   gate discarded is withdrawn, if it has not been sent yet, once the gate starts a later reading
- *   of that confirmation, for a 7 or as a re-prompt (`followKeyLines`): the reading names the keys
- *   that act then.
+ *   kept one, which is skipped when it is another line. A dropped line from outside the menu is
+ *   also taken for the last answer sent from outside the menu, so a later repeat can say it in
+ *   place of a line of the menu, worded as it is sent then, though its own send failed. The draft
+ *   dialog's line for a key the gate discarded is withdrawn, if it has not been sent yet, once the
+ *   gate starts a later reading of that confirmation, for a 7 or as a re-prompt
+ *   (`followKeyLines`): the reading names the keys that act then.
  * - Said as it was queued, wherever the call has moved by then: the welcome and the solo start
  *   line, which carry the call's disclosure; "Connected."; the pause message; the request statuses
  *   and outcomes, the answer to 6 included; the draft dialog's lines about the end of a
@@ -1098,6 +1097,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * holds for the context it is queued in: withdrawn once the call leaves it, which gives back the
    * time of the prompt before it (`withdraw`). A welcome menu that throws is a failed step, and the
    * interval does not start; what it queued before it threw holds for the welcome all the same.
+   * Queued while the keypad menu is open, the prompt is also a line of the menu, marked as the
+   * menu's own lines are (`WatchedSessions.markMenuLines`), which 7 and a repeat asked for in
+   * speech do not say again outside the menu (`repeatLast`), but after a call to the speech queue
+   * that throws, or a send that fails. A call to the speech queue that throws as the prompt is
+   * queued gives back no id: the prompt is then neither marked nor placed, and the interval has
+   * started all the same.
    */
   const noAction = (target: FlowSession): void => {
     const now = clock.now();
@@ -1124,7 +1129,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (!due) return;
     lastNoActionAt = now;
     const id = say(target, () => words);
-    if (id !== null) place([id], 'context', { at: now, before });
+    if (id === null) return;
+    if (GUIDED_CONTEXTS.has(context)) watched.markMenuLines(target, [id]);
+    place([id], 'context', { at: now, before });
   };
 
   const answer = (target: FlowSession, question: Question): void => {
