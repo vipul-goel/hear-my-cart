@@ -30,6 +30,7 @@ import {
 import { STANDARD_VARIANT, type Catalog, type CatalogItem } from '@hear-my-cart/domain/catalog';
 import type { Announcement } from '@hear-my-cart/domain/effects';
 import { err, ok, type Clock, type Result } from '@hear-my-cart/domain/kernel';
+import { MAX_PAIRING_ATTEMPTS } from '@hear-my-cart/domain/pairing';
 import {
   DRAFT_EXPIRY_MS,
   type DraftDiscardReason,
@@ -74,7 +75,11 @@ import {
  *   line changed;
  * - listeners run synchronously, before the method that caused the message returns, as the bus
  *   delivers them; a submit announces the new request, a status change announces the request;
- * - nothing about a basket is available before the call is linked or its solo demo starts.
+ * - nothing about a basket is available before the call is linked or its solo demo starts;
+ * - pairing steps change the call as the pairing rules do: only a refused code uses an attempt, and
+ *   the attempts used are kept through a reservation, a confirmation and a link; a code that was
+ *   accepted once is spent; `pairingNotCompleted` is announced only to a call that had confirmed.
+ *   No pairing time limit runs by itself and no rate limit applies: the test ends a pairing.
  *
  * Every call that changes something is recorded in `calls`, in order. The test's controls
  * (`register`, `requests`, `pairing`) stand in for the cashier, the register and the bus.
@@ -109,7 +114,7 @@ export interface FakeFacadeOptions {
   readonly start?: 'linked' | 'solo' | 'unpaired';
   /** The basket's lines once the call has one. Default: the sample basket. */
   readonly lines?: readonly FakeLineSeed[];
-  /** The code `enterCode` accepts, and the lane it reserves. Default: no code matches. */
+  /** The code `enterCode` accepts, once, and the lane it reserves. Default: no code matches. */
   readonly pairing?: { readonly code: string; readonly lane: string };
 }
 
@@ -188,9 +193,16 @@ export interface FakeRequests {
 export interface FakePairing {
   /** The cashier accepts the confirmed caller: the link goes live and the call is told. */
   accept(): void;
-  /** The pairing did not complete after the shopper confirmed: the call is told. */
+  /**
+   * The pairing ended without a link: the cashier rejected it, or a time limit passed. The call is
+   * unpaired again. It is told only if the shopper had confirmed; a call that had only reserved
+   * hears nothing.
+   */
   notCompleted(): void;
-  /** The lane ended the call's link: the call is told why, then the link ends. */
+  /**
+   * The lane ended the call's link. At a cancellation or a reset the call is told why, then the
+   * link ends; at the end of the lane's session the link ends, then the call is told.
+   */
   endLink(reason: Extract<Announcement, { readonly kind: 'laneEnded' }>['reason']): void;
   /** Delivers any message to the call, as the bus would. */
   deliver(message: CallMessage): void;
@@ -252,6 +264,10 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
   // Pairing.
   let lane: LaneLabel = LaneLabelSchema.parse(options.pairing?.lane ?? FAKE_LANE);
   let standing: CallStanding = { state: 'unpaired', failedAttempts: 0 };
+  /** The refused codes of this call, kept whatever its standing. */
+  let failedAttempts = 0;
+  /** The code that can still be entered; null once it reserved the lane. */
+  let openCode: string | null = options.pairing?.code ?? null;
   let closed = false;
 
   const itemOf = (sku: Sku): CatalogItem => {
@@ -350,6 +366,11 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
     revision = lines.length === 0 ? 0 : 1;
     changes = [];
     notify({ kind: 'availability', view: view() });
+  };
+
+  /** Returns the call to unpaired with its failed attempts kept. */
+  const unpair = (): void => {
+    standing = { state: 'unpaired', failedAttempts };
   };
 
   const closeBasket = (): void => {
@@ -528,15 +549,18 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       if (standing.state !== 'confirmed' && standing.state !== 'reserved') {
         throw new Error('No pairing in progress.');
       }
-      standing = { state: 'unpaired', failedAttempts: 0 };
-      announce({ kind: 'pairingNotCompleted' });
+      const told = standing.state === 'confirmed';
+      unpair();
+      if (told) announce({ kind: 'pairingNotCompleted' });
     },
     endLink(reason) {
       if (standing.state !== 'linked') throw new Error('The call is not linked.');
-      announce({ kind: 'laneEnded', reason });
-      standing = { state: 'unpaired', failedAttempts: 0 };
+      // The lane's own step tells the call of a cancellation or a reset, while it is still linked.
+      if (reason !== 'sessionEnded') announce({ kind: 'laneEnded', reason });
+      unpair();
       closeBasket();
       deliver({ kind: 'link', link: null });
+      if (reason === 'sessionEnded') announce({ kind: 'laneEnded', reason });
     },
     deliver,
   };
@@ -731,11 +755,13 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
         const result = ((): Result<LaneReadback, PairingStepRefusal> => {
           if (standing.state === 'solo') return err('solo');
           if (standing.state !== 'unpaired') return err('callBusy');
-          if (standing.failedAttempts >= 3) return err('attemptsExhausted');
-          if (options.pairing === undefined || code !== options.pairing.code) {
-            standing = { state: 'unpaired', failedAttempts: standing.failedAttempts + 1 };
+          if (failedAttempts >= MAX_PAIRING_ATTEMPTS) return err('attemptsExhausted');
+          if (openCode === null || code !== openCode) {
+            failedAttempts += 1;
+            unpair();
             return err('codeNotAccepted');
           }
+          openCode = null;
           const readback: LaneReadback = Object.freeze({ store: catalog.store.name, lane });
           standing = { state: 'reserved', readback };
           return ok(readback);
@@ -746,6 +772,8 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       confirmLane() {
         const result = ((): Result<null, PairingStepRefusal> => {
           if (standing.state === 'solo') return err('solo');
+          // A repeated confirmation is accepted and changes nothing.
+          if (standing.state === 'confirmed') return ok(null);
           if (standing.state !== 'reserved') return err('notReserved');
           standing = { state: 'confirmed', readback: standing.readback };
           return ok(null);
@@ -754,13 +782,17 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
         return result;
       },
       rejectLane() {
+        const told = standing.state === 'confirmed';
         const result = ((): Result<null, PairingStepRefusal> => {
           if (standing.state === 'solo') return err('solo');
-          if (standing.state !== 'reserved') return err('notReserved');
-          standing = { state: 'unpaired', failedAttempts: 0 };
+          if (standing.state !== 'reserved' && standing.state !== 'confirmed') {
+            return err('notReserved');
+          }
+          unpair();
           return ok(null);
         })();
         calls.push({ method: 'session.rejectLane', result });
+        if (told) announce({ kind: 'pairingNotCompleted' });
         return result;
       },
       startSolo() {

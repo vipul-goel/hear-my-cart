@@ -245,3 +245,135 @@ describe('[F10] the fake facades for dialog tests', () => {
     expect(ready.available && ready.state).toBe('READY');
   });
 });
+
+describe('[F01] the pairing steps of the fake session facade', () => {
+  const CODE = '0'.repeat(6);
+  const WRONG = '1'.repeat(6);
+  const READBACK = { lane: 'Lane B' };
+  const ONE_FAILED = { state: 'unpaired', failedAttempts: 1 };
+
+  /** An unpaired call that can pair, and what it hears, each with where it stood as it heard it. */
+  function pairingCall() {
+    const facades = createFakeFacades({
+      clock: manualClock(),
+      start: 'unpaired',
+      pairing: { code: CODE, lane: 'Lane B' },
+    });
+    const heard: string[] = [];
+    facades.session.onMessage((message) => {
+      const what =
+        message.kind === 'announcement'
+          ? message.announcement.kind
+          : message.link === null
+            ? 'link ended'
+            : 'link live';
+      heard.push(`${what}, ${facades.session.standing().state}`);
+    });
+    return { facades, session: facades.session, heard };
+  }
+
+  /** The same call after one refused code, with its lane reserved by the right one. */
+  function reservedAfterOneFailure() {
+    const call = pairingCall();
+    expect(call.session.enterCode(WRONG)).toEqual({ ok: false, error: 'codeNotAccepted' });
+    expect(call.session.enterCode(CODE).ok).toBe(true);
+    expect(call.session.standing()).toMatchObject({ state: 'reserved', readback: READBACK });
+    return call;
+  }
+
+  it('[F01] the third refused code is still codeNotAccepted; after it even the right code is attemptsExhausted and no attempt is added', () => {
+    const { session, heard } = pairingCall();
+    for (const failedAttempts of [1, 2, 3]) {
+      expect(session.enterCode(WRONG)).toEqual({ ok: false, error: 'codeNotAccepted' });
+      expect(session.standing()).toEqual({ state: 'unpaired', failedAttempts });
+    }
+    expect(session.enterCode(CODE)).toEqual({ ok: false, error: 'attemptsExhausted' });
+    expect(session.standing()).toEqual({ state: 'unpaired', failedAttempts: 3 });
+    expect(heard).toEqual([]);
+  });
+
+  it('[F01] a reject at the readback keeps the failed attempts, adds none and announces nothing', () => {
+    const { session, heard } = reservedAfterOneFailure();
+    expect(session.rejectLane()).toEqual({ ok: true, value: null });
+    expect(session.standing()).toEqual(ONE_FAILED);
+    expect(session.rejectLane()).toEqual({ ok: false, error: 'notReserved' });
+    expect(heard).toEqual([]);
+  });
+
+  it('[F01] an accepted code is spent: entered again after a reject it is refused and uses an attempt', () => {
+    const { session } = reservedAfterOneFailure();
+    session.rejectLane();
+    expect(session.enterCode(CODE)).toEqual({ ok: false, error: 'codeNotAccepted' });
+    expect(session.standing()).toEqual({ state: 'unpaired', failedAttempts: 2 });
+  });
+
+  it('[F01] a code entered while the call holds a lane is callBusy and uses no attempt', () => {
+    const { session } = reservedAfterOneFailure();
+    expect(session.enterCode(WRONG)).toEqual({ ok: false, error: 'callBusy' });
+    session.confirmLane();
+    expect(session.enterCode(WRONG)).toEqual({ ok: false, error: 'callBusy' });
+    session.rejectLane();
+    expect(session.standing()).toEqual(ONE_FAILED);
+  });
+
+  it('[F01] a repeated confirmation is accepted and changes nothing', () => {
+    const { session, heard } = reservedAfterOneFailure();
+    expect(session.confirmLane()).toEqual({ ok: true, value: null });
+    expect(session.confirmLane()).toEqual({ ok: true, value: null });
+    expect(session.standing()).toMatchObject({ state: 'confirmed', readback: READBACK });
+    expect(heard).toEqual([]);
+  });
+
+  it('[F01] a reject after the confirmation unpairs the call and tells it that pairing did not complete', () => {
+    const { session, heard } = reservedAfterOneFailure();
+    session.confirmLane();
+    expect(session.rejectLane()).toEqual({ ok: true, value: null });
+    expect(session.standing()).toEqual(ONE_FAILED);
+    expect(heard).toEqual(['pairingNotCompleted, unpaired']);
+  });
+
+  it('[F01] a pairing that does not complete after the confirmation keeps the failed attempts and tells the call once', () => {
+    const { facades, session, heard } = reservedAfterOneFailure();
+    session.confirmLane();
+    facades.pairing.notCompleted();
+    expect(session.standing()).toEqual(ONE_FAILED);
+    expect(() => {
+      facades.pairing.notCompleted();
+    }).toThrow('No pairing in progress.');
+    expect(heard).toEqual(['pairingNotCompleted, unpaired']);
+  });
+
+  it('[F01] a pairing that ends while the lane is only reserved unpairs the call, keeps the failed attempts and announces nothing', () => {
+    const { facades, session, heard } = reservedAfterOneFailure();
+    facades.pairing.notCompleted();
+    expect(session.standing()).toEqual(ONE_FAILED);
+    expect(session.confirmLane()).toEqual({ ok: false, error: 'notReserved' });
+    expect(heard).toEqual([]);
+  });
+
+  it.each(['laneCancelled', 'laneReset'] as const)(
+    '[F01] at the end of a link by %s the call is told while linked, then the link ends, with the failed attempts kept',
+    (reason) => {
+      const { facades, session, heard } = reservedAfterOneFailure();
+      session.confirmLane();
+      facades.pairing.accept();
+      facades.pairing.endLink(reason);
+      expect(heard).toEqual([
+        'link live, linked',
+        'pairingLinked, linked',
+        'laneEnded, linked',
+        'link ended, unpaired',
+      ]);
+      expect(session.standing()).toEqual(ONE_FAILED);
+    },
+  );
+
+  it('[F01] at the end of the lane’s session the link ends first, then the call is told, with the failed attempts kept', () => {
+    const { facades, session, heard } = reservedAfterOneFailure();
+    session.confirmLane();
+    facades.pairing.accept();
+    facades.pairing.endLink('sessionEnded');
+    expect(heard.slice(2)).toEqual(['link ended, unpaired', 'laneEnded, unpaired']);
+    expect(session.standing()).toEqual(ONE_FAILED);
+  });
+});
