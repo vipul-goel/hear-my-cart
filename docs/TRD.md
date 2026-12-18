@@ -105,14 +105,14 @@ apps/
       services/     store, bus, cashier adapter, requests, pairing, query, draft
       voice/
         twilio/     Webhooks, TwiML, signature validation, relay socket, message schemas
-        session/    Input modes, turn serialiser, speech queue, playback tracker, consent gate, spoken-facts record
+        session/    Input modes, turn serialiser, speech queue, playback tracker, consent gate, spoken-facts record, call teardown
         dialog/     Welcome, pairing, keypad maps, guided menu, queries, drafts, alerts, pause, help, outcomes, solo
         templates/  Deterministic speech; rupees and paise in words
       ai/           IntentProvider interface, fake provider, live provider, context builder
       solo/         Solo session factory and the simulated cashier
       dev/          Development-only typed caller and fault injection (never registered in production)
       metrics/      Latency measurements
-      wiring/       Composition root: the only place that connects voice to services
+      wiring/       Composition root: connects each phone call to the register's services (the typed caller in dev/ builds its own demo facades)
     test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
   web/
     src/            net (socket client), state (event reducer), components, a11y
@@ -200,7 +200,7 @@ A draft is not a request. It becomes one only when the consent gate accepts a ke
 | From | Event | To |
 |---|---|---|
 | Draft | consent keypress accepted | `QUEUED` (card emitted) |
-| Draft | 45 seconds without consent; 2; opening the keypad menu; pause; replacement by a new request; a change to its target line; the call ending or the lane being reset | discarded. Speech alone never discards a draft (section 9.4) |
+| Draft | 45 seconds without consent; 2; opening the keypad menu; pause; replacement by a new request; a change to its target line; the call ending, the lane being reset or cancelled, or the cashier completing the checkout | discarded. Speech alone never discards a draft (section 9.4) |
 | `QUEUED` | the paired browser reports that it rendered this card on the active lane, or the simulated inbox accepts it | `DELIVERED` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier chooses Check with shopper | `DISCUSS` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier authorises the exact operation | `APPROVED_PENDING` (one conditional command is sent) |
@@ -247,11 +247,11 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 | Discount review, approved | The exact allocation observed on the bound line matches the applied offer |
 | Review closed with no change | The cashier resolved it explicitly, and the bill is checked to confirm that nothing changed |
 
-- A manual edit that satisfies the postcondition before approval closes the request as `VERIFIED` with origin `MANUAL` and invalidates any queued approval action. This includes a removal request whose target line the cashier removes by hand; a line re-added afterwards is a different line and needs its own request.
+- A manual edit that satisfies the postcondition before approval closes the request as `VERIFIED` with origin `MANUAL` and invalidates any queued approval action. This includes a removal request whose target line the cashier removes by hand; a line re-added afterwards is a different line and needs its own request. Asked for the status of such a request, the call says that the item was removed and added again, and how many are on the register now.
 - If the target is fixed by hand while a request is `APPROVED_PENDING`, the conditional command changes nothing and reconciliation closes the request as `VERIFIED` with origin `MANUAL`.
 - A price change alone never proves that the cashier reviewed a question.
 - When several changes intervene, a basket difference is not described as an item saving.
-- On hang-up, reset or expiry, the pairing is revoked, drafts are cleared and unapproved cards are cancelled. A command that may already be committed is reconciled on the same cashier session without new shopper disclosures. It is never applied to a new generation.
+- On hang-up, reset, cancellation or expiry, the pairing is revoked, drafts are cleared and unapproved cards are cancelled. When the cashier completes the checkout, the pairing ends and a draft is cleared too; no request can be open then (section 6.8). A command that may already be committed is reconciled on the same cashier session without new shopper disclosures. It is never applied to a new generation.
 
 ### 6.7 Pairing
 
@@ -260,10 +260,11 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 - States: issued on a lane, reserved by a call that entered it, confirmed by the shopper after hearing store and lane, accepted by the cashier, linked. Refusal, timeout or failure at any step reveals nothing about the basket and voids the code. A reserved code cannot be used by another call.
 - After the shopper confirms, the cashier has 30 seconds (configurable) to accept. After that the code is void and the caller hears that pairing did not complete.
 - The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. Digits typed as part of the code are never read as this choice.
-- A partial code entry is cleared after 10 seconds without a digit. That is not an attempt.
+- A partial code entry is cleared after 10 seconds without a digit. That is not an attempt. `#` in the code entry gets the short prompt for a key with no action (section 10), and the digits typed stay.
+- A code that is not accepted leaves the call in the code entry while it has attempts left. After the third such code the call goes back to the welcome menu. So does a caller over the rate limit, whose code is not checked and uses none of the three attempts. A 2 at the store and lane readback, a confirmation that is refused, a rejection by the cashier and no acceptance in time lead there too. The caller hears the reason, then the choices again, and the menu's usual timing applies.
 - After any void (expiry, rejection by either side, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
 - No code can be issued on a basket that End has closed; the cashier resets the lane first. No code can be issued either while the basket holds a request that is still `APPROVED_PENDING` or `UNCERTAIN` after its call ended; a code can be issued once that request settles, or after a Reset. In both cases the cashier is told why.
-- Rate-limit defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
+- Rate-limit defaults (configurable): 5 pairing attempts per caller in 10 minutes, where every code checked counts, a correct one included; 10 new lanes per IP address in 10 minutes. The hashed caller key is made once, at the start of a phone call. It is held for as long as the call lasts, and for 10 minutes after the caller's last counted attempt. Callers whose number is withheld share one limit.
 - The link, the relay token, cards and action versions are bound to the basket generation.
 
 ### 6.8 Lane states
@@ -283,7 +284,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 |---|---|
 | `POST /voice/incoming` | Validates the Twilio signature and the expected account SID. Returns TwiML with `<Connect>` and `<ConversationRelay>` pointing at the secure relay socket (section 8.1). |
 | `WSS /voice/relay` | Validates the handshake signature. The first message must be `setup`, and its call and one-use relay token must match a call announced by a signed webhook. One socket per call. |
-| `POST /voice/status` | Validates the signature. Handles the `<Connect action>` callback and the number's status callback. Terminal status is handled idempotently, including when the socket has already closed. |
+| `POST /voice/status` | Validates the signature. Handles the `<Connect action>` callback and the number's status callback. Terminal status is handled idempotently, including when the socket has already closed. Answers with a hang-up, after one spoken line when the relay session failed during the call (section 8.4). |
 | `POST /api/demo/lanes` | Allocates one synthetic register and a private cashier session for that browser. Rate limited. There is no endpoint that lists lanes. |
 | `WSS /register/events` | Authenticates the cookie session, scopes to its lane and validates `Origin`. Sends a snapshot, updates, pairing offers and cards. Receives typed actions with an action ID and expected versions. |
 | `GET /healthz` | Liveness only: `{"ok":true}`. Exposes no session identifiers or secrets. |
@@ -355,6 +356,8 @@ Rules:
 
 Call end reaches the server through the socket closing, the `<Connect action>` callback (`SessionStatus` of `ended`, `failed` or `completed`) and the number's status callback. All three lead to the same idempotent teardown (section 6.6).
 
+A callback that reports a failed relay session while the call is still in progress (`SessionStatus` is `failed` and `CallStatus` is `in-progress`) is answered with one line in the platform's own voice, "This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.", then a hang-up. Every other callback gets the hang-up alone. The callback's own fields decide this, so the answer is the same when the server no longer knows the call, as after a restart.
+
 ## 9. Call session
 
 ### 9.1 Input modes and turns
@@ -369,8 +372,9 @@ Priorities, highest first: safety or feed-loss notice; confirmed request outcome
 
 - The queue never talks over the caller. Optional alerts wait while the caller is speaking, and for a quiet window of 1.5 seconds afterwards (configurable). In pause mode optional alerts are not spoken; request outcomes still are.
 - Updates within 750 milliseconds (configurable) are coalesced. One logical change produces one announcement even when a watch and a request both match.
-- Repeat re-renders the last answer from the latest state, so amounts are fresh.
-- An outcome that was interrupted is kept and replayed at the next pause in the conversation, before any optional alert, and on keys 6 and 7.
+- Repeat re-renders the last answer from the latest state, so amounts are fresh. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it.
+- An outcome that was interrupted is kept and replayed at the next pause in the conversation, before any optional alert, and on keys 6 and 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
+- When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key, or not say it, where that key would no longer do what the sentence says.
 - A platform `error` message is recorded without values and unsent speech is queued again. Three errors in a row produce the feed-loss notice.
 - Help and repeat work without the language model.
 - All speech is short, complete text produced after server validation. Model text is never streamed to the caller.
@@ -397,7 +401,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - While factual replies are withheld, because the source is stale or a gap is open, no readback of a draft is spoken: the call says a fixed line in its place, on which the gate never arms, the draft stays, and 7 reads the request back once a fresh snapshot has arrived. Meanwhile, a line that names 7 for that draft says "7 to try again" in place of its words for hearing the request again; the call chooses these words each time it sends the line, from the view as it then reads it and from what it can tell of the draft.
 - When armed: 1 sends once, except while the call is still working out a caller utterance heard in full since the readback began, when 1 sends nothing. The first 1 pressed in that wait, armed or not, ends it, so the next fresh 1 sends. Apart from that 1, the wait ends only when the call has worked out the words, when 7 or a re-prompt reads the readback again, or when the confirmation ends; a replay after an interruption does not end it. 2 cancels, 7 repeats the readback and re-arms after it finishes. Other digits send nothing.
 - Speech that interrupts a readback cancels the confirmation, and the readback is replayed before the gate can arm again. The draft itself stays, unless the speech is a new request, which replaces it. After three interrupted readbacks of one draft the call stops replaying, says nothing was sent, and offers 7, 2 or the keypad menu.
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
+- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not read as hotkeys.
 - The same gate guards withdrawal. Pairing does not use it (section 6.7), so with the fail-closed tracker a live call can still pair, ask questions and hear alerts. Only sending and withdrawing a request are blocked.
 - Spoken "yes", partial transcripts and ambient speech never confirm anything. No terminal action is reachable by voice.
@@ -420,7 +424,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - Queries answer from the current snapshot. Unknown data and zero are different answers. "No item discount is listed" is said only with fresh and complete discount data. Totals are never hard-coded.
 - A record of facts already spoken, by revision, lets the session correct a value that was stale when it was said.
 - Relative changes ("one fewer") arrive as a `relativeQuantityDraft` carrying only the count the caller said. The application computes the absolute target from the current quantity and checks it is between 0 and 99. With no count, the caller is asked "How many should remain?". The readback always states the absolute target.
-- The development-only typed caller drives the same dialog through a fake relay port.
+- The development-only typed caller drives the same dialog through a fake relay port, over demo facades of its own.
 
 ## 11. Language model adapter
 
@@ -450,7 +454,7 @@ type Intent =
 - A discount query without an item lists all discounts. Other item-specific queries need a unique reference. A follow-up such as "the instant one" can resolve an outstanding clarification. A new item reference or an ambiguous pronoun discards the previous assumption. One task is handled at a time.
 - The request uses a low reasoning-effort setting, a small output limit that still leaves room for the reply, a client timeout of `MODEL_TIMEOUT_MS` (default 3000) and no automatic retries, so a slow reply cannot exceed the budget. The request is aborted when its turn is invalidated.
 - The stop reason is checked before the content is read. A refusal or a truncated reply is a typed failure.
-- On timeout, invalid output, or two consecutive clarifications on the same task, the caller gets a short recovery prompt and the keypad options.
+- On timeout, invalid output, or two consecutive clarifications on the same task, the caller gets a short recovery prompt and the keypad options. While a readback is being read or is about to be read again, the prompt offers no key to press, and that readback gives the keys.
 - Raw model payloads are never written to application logs. Logs record latency, outcome class and intent kind only.
 
 ### 11.4 Model choice
@@ -531,7 +535,7 @@ Local mock mode (`npm run dev:mock`) starts with no secrets. Scripts: `dev:mock`
 - Host requirements: always on (no sleep on idle), exactly one instance, HTTPS and long-lived secure WebSockets, a stable public URL, secrets held in the host's secret store, a health check on `/healthz`.
 - Deploys are triggered manually or from a dedicated `release` branch, never automatically from `main`.
 - The container sets no call-flow or tracker value. A release deployment runs with `VOICE_FLOW` unset or `full`, and with `PLAYBACK_TRACKER=event` only after the first-live-call observations are recorded. The value `probe` is set on the host only for the first live-call checks and removed afterwards. A start-up log line states both values.
-- A deploy or restart ends every call and session in progress. Callers who can still hear are told to pair again; new sessions start clean.
+- A deploy or restart ends every call and session in progress. When a running server answers a callback that reports the failed relay session of a call still in progress, the caller hears the line of section 8.4, which says to call again and ask for a new code. If no server answers it, that line is not said. New sessions start clean.
 - A passing health check does not prove that calls work. A test call is the only proof.
 
 ## 18. Performance targets

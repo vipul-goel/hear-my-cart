@@ -195,10 +195,14 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 - The welcome offers 1 for solo, 2 for staffed, and 0 to repeat the choices. Any other key gets the fixed prompt for a key with no action.
 - With no choice, the welcome menu is repeated after 8 seconds of silence. After two unanswered repeats the call says goodbye and ends.
-- Before a mode is chosen, and in staffed mode before pairing completes, no item is disclosed and caller speech is never sent to the language model. The caller hears a fixed prompt.
-- Staffed pairing takes a six-digit code, then reads store and lane back for the shopper to confirm. A partial code entry is cleared after 10 seconds without a digit and the prompt is repeated; this does not count as an attempt.
+- Before a mode is chosen, and in staffed mode before pairing completes, no item is disclosed and caller speech is never sent to the language model. The caller hears a fixed prompt, one for each place: the welcome, the code entry, the readback and the wait for the cashier.
+- Staffed pairing takes a six-digit code, then reads store and lane back for the shopper to confirm. A partial code entry is cleared after 10 seconds without a digit and the prompt is repeated; this does not count as an attempt. `#` there gets the short fixed prompt for a key with no action, at most once in 10 seconds; the digits typed stay, and the 10 seconds without a digit still count from the last digit.
+- After the prompt for the code the call says nothing unprompted before the first digit, and no timer of the code entry runs until a digit is typed. No key leaves the code entry: the caller leaves it with an accepted code, after three failed codes, by going over the limit of code entries, or by hanging up. A fault while a code is checked can also send the call back to the welcome.
+- A wrong code with attempts left gets “That code was not accepted.”, then the prompt for the code again, and the call stays in the code entry. The third wrong code goes back to the welcome. A caller over the limit of code entries hears “Too many codes have been tried. Please try again later.” and goes back to the welcome.
 - The connect-or-reject choice is an ordinary menu key. Digits typed as part of the six-digit code are never read as this choice.
 - The cashier must then accept the pending caller on the matching lane, within 30 seconds (configurable). Otherwise the code is void and the caller hears that pairing did not complete. The link is live only after both confirmations.
+- After 2 at the readback the call says “Not connected. Ask the cashier for a new code to try again.” After a 1 that the pairing refuses, for example because the code expired during the readback, or when the pairing ends while the call waits for the cashier, the call says “Pairing did not complete. Ask the cashier for a new code to try again.” Either way it goes back to the welcome.
+- Each time pairing leads back to the welcome, the call says why, then the choices, and the usual timing of the welcome applies.
 - Code rules, attempt limits, rate limits and code reissue are in [section 8](#8-privacy-and-safety).
 - Each basket has one active call at most. Many baskets can run at once, each isolated from the others.
 - Relay tokens, pairing reservations, cards and action versions belong to one basket generation. After Reset none of them works.
@@ -211,7 +215,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 2. Speech spoken at the welcome or during pairing produces the fixed prompt and no request to the language model.
 3. The code is checked only when the sixth digit is entered; a `*` before then clears the digits entered so far.
 4. A wrong, expired, consumed or void code links no basket and the call reveals no product details.
-5. After three failed attempts the call says pairing is unavailable on this call and returns to the welcome menu.
+5. After three failed attempts the call says that pairing is not available on this call and returns to the welcome menu.
 6. After a correct code the call reads back store and lane; pressing 2 at that point links nothing and reveals nothing.
 7. After the shopper presses 1, no product audio plays until the cashier accepts the pending caller.
 8. A cashier rejection, or a pairing that is never accepted, leaves the caller with no product information.
@@ -285,7 +289,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
 - In pause mode optional alerts are not spoken; request outcomes still are.
 - `*` pauses or resumes speech interpretation. Pause rules are in [section 6.7](#67-pause-mode).
-- 7 repeats the last answer with amounts refreshed from the latest state.
+- 7 repeats the last answer with amounts refreshed from the latest state. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it.
 - Help (0) and repeat (7) work without the language model.
 
 **Acceptance criteria**
@@ -323,7 +327,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A relative change (“one fewer”) has its own intent kind, `relativeQuantityDraft`, carrying the item reference and a non-zero whole-number change (for example -1 for “one fewer”). The language model reports only what the caller said. The application computes the absolute target from the current quantity and checks that it is between 0 and 99. When no count was said, the model returns a clarification and the call asks “How many should remain?”. The readback always states the absolute target.
 - One task is handled at a time. If one utterance contains two tasks, the caller is asked to do one thing at a time and nothing is drafted.
 - After two consecutive clarifications on the same task, the call offers the keypad menu.
-- If the language model times out (starting value 3 seconds), returns invalid output or stays ambiguous, the call gives a short recovery prompt with keypad options.
+- If the language model times out (starting value 3 seconds), returns invalid output or stays ambiguous, the call gives a short recovery prompt with keypad options. While a readback is being read or is about to be read again, the prompt offers no key to press, and that readback gives the keys.
 - Request types:
 
 | Type | Proposal | Readback states |
@@ -348,7 +352,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 7. A request for a quantity above 99 produces no draft.
 8. A product that is not in the catalog is never offered as a candidate.
 9. A second clarification on the same task is followed by an offer of the keypad menu.
-10. A model timeout or malformed model output produces a recovery prompt with keypad options and no draft.
+10. A model timeout or malformed model output produces a recovery prompt with keypad options and no draft. While a readback is being read or is about to be read again, the prompt names no key, and that readback gives the keys.
 11. A question with no request in it produces an answer and no draft.
 12. Each of the four request types can be prepared by voice and by keypad, and each produces a readback.
 13. With coffee at two, “one fewer” produces a readback stating current quantity two and proposed quantity one.
@@ -370,7 +374,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
 - A consent is single-use and bound to this call, this draft and the target version.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
+- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
 - On consent the request becomes QUEUED and the caller hears “Sending your request.”
 - The card goes only to the register of the paired lane and generation. Card delivery uses the authenticated register channel; a browser cannot claim another role, lane or price.
 - Only one request can be open per basket. While a request is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
@@ -397,7 +401,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 17. While a request is open, a new change request produces the message that a request is already open, with 6 for its status, and no draft; a question is still answered.
 18. Speech that interrupts a readback and is not a new request leaves the draft in place and the readback is replayed.
 19. Speech that interrupts a readback with a new request replaces the draft, and the new request is read back.
-20. After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu.
+20. After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
 21. While a confirmation is pending, a digit other than 1, 2 or 7 (for example 3 for the total) does nothing and triggers no hotkey.
 
 **Verified by:** T06, T07, T15.
@@ -507,17 +511,17 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Behaviour**
 
 - Background speech and ambient cashier speech never count as consent.
-- An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
+- An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
 - Earlier model turns are discarded on interruption, pause, new input or reset.
 - On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt and keypad options. The whole correction can be finished by keypad.
-- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared, and a request that is QUEUED, DELIVERED or DISCUSS becomes EXPIRED with the reason recorded and its card disabled.
+- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared, and a request that is QUEUED, DELIVERED or DISCUSS becomes EXPIRED with the reason recorded and its card disabled. A draft is also cleared when the cashier completes the checkout (End from READY).
 - A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired. If a command may already have been committed, it is reconciled on the same cashier session without new disclosures to the shopper. It is never applied to a new generation.
 - Call-end handling is the same whichever call-end signal arrives first, and runs once.
-- If the relay socket drops while the phone call is still up, the platform ends the call and the normal call-end handling runs.
+- If the relay socket drops while the phone call is still up, the normal call-end handling runs. When the platform's callback after the relay session reports that the session failed while the call is still in progress, the call hears, in the platform's own voice, “This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.” Then the call ends. This depends on the callback reaching a running server. It is the same for any dropped socket, on unpaired and solo calls too.
 - A platform error message during a call is recorded without values. Speech that could not be sent is queued again. Three errors in a row produce the feed-loss notice.
 - Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
 - A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
-- The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, or the end of the lane's session.
+- The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, or the end of the lane's session. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
 - A service restart ends every session. Callers who are still reachable are told to pair again. Nothing is presented as durable.
 - The shopper is told about an unresolved request before the session ends, while the call is still up. A session with an active caller does not expire through idleness, so this applies when the cashier ends, resets or cancels the lane.
 - Untrusted input (caller speech, product labels, tool-like text, modified prices from a browser) is rejected or rendered harmless. Text on the register is escaped.
@@ -620,7 +624,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Linked call | 4 | Last changes |
 | Linked call | 5 | Discounts |
 | Linked call | 6 | Request status |
-| Linked call | 7 | Repeat |
+| Linked call | 7 | Repeat; right after a request's outcome, that request's status |
 | Linked call | `*` | Pause or resume speech interpretation |
 | Linked call | `#` | Guided request menu |
 | Guided request: item list | 1 | Choose this item |
@@ -680,8 +684,8 @@ Quantity entry rules:
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
 - If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
-- After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu.
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends or the lane is reset. Speech alone never ends it.
+- After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
+- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not treated as hotkeys.
 - Withdrawal uses the same gate: the fresh 1 counts only after the withdraw offer has finished plus the guard window.
 
@@ -698,10 +702,11 @@ Rules:
 
 - The call never talks over the customer. Optional alerts are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
 - Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match.
-- Repeat refreshes amounts from the latest state.
+- Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it.
 - An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
 - Help and repeat work without the language model.
-- The welcome is ordinary tracked speech, like every other message.
+- The welcome is ordinary tracked speech, like every other message. When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key, or not say it, where that key would no longer do what the sentence says.
+- The line after a dropped connection ([F08](#f08-recovery)) is not tracked speech: the platform says it in its own voice.
 
 ### 6.7 Pause mode
 
@@ -814,7 +819,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 - A click is rejected if any relevant value has changed. A stale target becomes STALE and the shopper is offered a new readback.
 - If the matching line reaches the requested quantity by a manual edit before approval, the request closes as VERIFIED with a manual origin, the caller hears “Your bill already shows one.”, and every queued approval action is invalidated.
 - If the line is changed by a manual edit while the request is APPROVED_PENDING, the conditional command is rejected. If the bound line already meets the request, the request closes as VERIFIED with a manual origin. If the line changed to anything else, the request becomes STALE.
-- For removal, the original line must be gone. If the cashier removes the target line by hand before approving, the request closes as VERIFIED with a manual origin. A line re-added afterwards is a different line; it is not covered by the old request and needs its own.
+- For removal, the original line must be gone. If the cashier removes the target line by hand before approving, the request closes as VERIFIED with a manual origin. A line re-added afterwards is a different line; it is not covered by the old request and needs its own. Asked for the status of such a request, the call says that the item was removed and added again, and how many are on the register now.
 - For a manual discount, the call reports the exact amount observed.
 - A price change alone does not prove the cashier reviewed an arbitrary question.
 - A quantity command sets a value; it never subtracts a relative amount. The check and the write happen together.
@@ -823,7 +828,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 - Register events carry IDs for deduplication and increasing basket revisions. On a gap, factual replies are suspended until a fresh snapshot arrives.
 - A difference between totals is never described as an item saving when several changes intervened.
 - Withdrawal and approval compete in the same queue. Only one succeeds. There is no implicit rollback.
-- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared and open requests without a cashier decision expire as set out in [section 7.6](#76-state-rules). A command that may already be committed is reconciled on the same cashier session without new disclosures to the shopper, and is never applied to a new generation.
+- On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared and open requests without a cashier decision expire as set out in [section 7.6](#76-state-rules). A command that may already be committed is reconciled on the same cashier session without new disclosures to the shopper, and is never applied to a new generation. A draft is also cleared when the cashier completes the checkout (End from READY).
 
 ## 8. Privacy and safety
 
@@ -836,20 +841,20 @@ The request deadlines and the pairing code validity are fixed by this specificat
 ### Before pairing
 
 - No item is disclosed before pairing.
-- Speech before a mode is chosen, or before pairing completes, is never sent to the language model. The caller hears a fixed prompt.
+- Speech before a mode is chosen, or before pairing completes, is never sent to the language model. The caller hears a fixed prompt, one for each place: the welcome, the code entry, the readback and the wait for the cashier.
 - Refusal, timeout or failed pairing reveals nothing.
 
 ### Pairing codes
 
 - A code is six random digits, single-use and valid for 90 seconds.
 - It is unique among open codes and shown only on the issuing cashier's register.
-- The code is submitted on the sixth digit. `*` clears the entry. A partial entry is also cleared after 10 seconds without a digit; this does not count as an attempt.
-- A call has three attempts. After three failures the call says pairing is unavailable on this call and returns to the welcome menu.
+- The code is submitted on the sixth digit. `*` clears the entry. A partial entry is also cleared after 10 seconds without a digit; this does not count as an attempt. `#` leaves the digits and the 10 seconds as they are.
+- A call has three attempts. A wrong code with attempts left gets “That code was not accepted.” and the prompt for the code again, with no reason given. After three failures the call says that pairing is not available on this call and returns to the welcome menu.
 - Pairing needs two confirmations: the shopper presses 1 after the store and lane readback, and the cashier accepts the pending caller.
-- The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void and the caller hears that pairing did not complete.
+- The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void, the caller hears “Pairing did not complete. Ask the cashier for a new code to try again.”, and the call goes back to the welcome.
 - A pending reservation cannot be reused by another call.
 - After any void (expiry, rejection by either side, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.
-- Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number. Browsers are keyed by IP address. Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes; 10 new lanes per IP address in 10 minutes; the hashed caller key is held for 10 minutes.
+- Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number, made at the start of the call; callers whose number is withheld share one limit. Browsers are keyed by IP address. Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes, where every code checked counts, a correct one included; 10 new lanes per IP address in 10 minutes. The hashed caller key is held for as long as the call lasts, and for 10 minutes after the caller's last counted attempt.
 - A code spoken aloud in a queue is not suitable as the only proof of identity in a real deployment.
 
 ### Sessions and lanes
@@ -922,5 +927,5 @@ Not part of Hear My Cart:
 1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. These are observed on the first live call. Until then no request can be sent or withdrawn on a live call.
 2. Pause mode on live calls. Whether messages can be made non-interruptible by speech while paused is confirmed on the first live call.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
-4. Unfixed wording. The exact words are not yet fixed for: the welcome, the press-1 instruction at the end of a readback, the outstanding-acknowledgement notice, the pause explanation, the Ready-blocked reason, the STALE, EXPIRED and FAILED explanations, the pairing-unavailable message, the no-change message, the solo sample question and the closing words. The same applies to the prompt for a key with no action, the welcome goodbye, the pairing-did-not-complete message, the request-already-open message, the not-on-the-bill message, the one-thing-at-a-time prompt, the nothing-was-sent message after three interrupted readbacks, and the solo nothing-is-waiting message.
+4. Unfixed wording. The exact words are not yet fixed for: the welcome, the press-1 instruction at the end of a readback, the outstanding-acknowledgement notice, the pause explanation, the Ready-blocked reason, the STALE, EXPIRED and FAILED explanations, the pairing-unavailable message, the no-change message, the solo sample question and the closing words. The same applies to the prompt for a key with no action, the welcome goodbye, the request-already-open message, the not-on-the-bill message, the one-thing-at-a-time prompt, the nothing-was-sent message after three interrupted readbacks, and the solo nothing-is-waiting message.
 5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. A keypad toggle for alerts is a possible later addition.
