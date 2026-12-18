@@ -27,7 +27,12 @@ import type {
   VoiceFacades,
   WithdrawRefusal,
 } from '../services/facade.js';
-import type { RegisterServices, RequestService, ServiceDeps } from '../services/ports.js';
+import type {
+  CallerKey,
+  RegisterServices,
+  RequestService,
+  ServiceDeps,
+} from '../services/ports.js';
 import { createQueryFacade } from '../services/query/index.js';
 
 /*
@@ -49,9 +54,11 @@ import { createQueryFacade } from '../services/query/index.js';
  *   that kind of subject, each consent once, whatever the outcome; anything else is `notConsented`
  *   and changes nothing. A call whose link does not name its lane's current generation gets
  *   `notLinked`. A withdrawal names only a request this call sent.
- * - The session facade takes the pairing steps for this call. The caller's number is not kept by
- *   the relay, so every code entry goes to pairing with no caller key. No solo demo is built:
- *   `startSolo` is refused `callBusy` and every solo signal `notSolo`.
+ * - The session facade takes the pairing steps for this call. Every code entry goes to pairing
+ *   with the call's caller key, the keyed hash of the caller's number that the composition root
+ *   made as the call connected, or with none when the call has no number, so that the call shares
+ *   the limit of every caller whose number is withheld. The wiring never holds the number itself.
+ *   No solo demo is built: `startSolo` is refused `callBusy` and every solo signal `notSolo`.
  *
  * Deliveries
  * - One subscription to the call's messages on the bus. A change of link goes first to the basket
@@ -99,6 +106,11 @@ import { createQueryFacade } from '../services/query/index.js';
 
 export interface CallWiringDeps {
   readonly call: CallHandle;
+  /**
+   * The pairing service's key of the caller's number, or null when the call has none: every code
+   * entry of the call goes to pairing with it. It is never logged.
+   */
+  readonly callerKey: CallerKey | null;
   readonly services: RegisterServices;
   /**
    * The draft facade keeps each draft's time, and puts off its discards, on it; the wiring puts
@@ -183,7 +195,7 @@ export function wireCall(deps: CallWiringDeps): CallWiring {
 }
 
 function buildCall(deps: CallWiringDeps, subscriptions: Set<Unsubscribe>): CallWiring {
-  const { call, services, scheduler, logger, within } = deps;
+  const { call, callerKey, services, scheduler, logger, within } = deps;
   const { bus, catalog, pairing, requests, store } = services;
 
   let muted = false;
@@ -493,7 +505,7 @@ function buildCall(deps: CallWiringDeps, subscriptions: Set<Unsubscribe>): CallW
     enterCode: (code: string): Result<LaneReadback, PairingStepRefusal> =>
       pairingStep((): Result<LaneReadback, PairingStepRefusal> => {
         if (muted) return err('callBusy');
-        const entered = pairing.enterCode(call, code, null);
+        const entered = pairing.enterCode(call, code, callerKey);
         if (!entered.ok) return err(entered.error);
         const held = pairing.callPairing(call);
         return held.state === 'reserved' && held.lane !== null

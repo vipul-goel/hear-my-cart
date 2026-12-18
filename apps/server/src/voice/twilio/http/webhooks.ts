@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest, preValidationHookHandler } from 'fas
 
 import { parsePublicOrigin } from '../signature/index.js';
 import {
+  CONNECTION_LOST_TWIML,
   HANGUP_TWIML,
   REJECT_BUSY_TWIML,
   TWIML_CONTENT_TYPE,
@@ -16,7 +17,8 @@ import {
   type RegisterVoiceWebhooks,
   type SignatureFailure,
 } from '../types.js';
-import { isCallOver } from './call-status.js';
+import { callerNumberOf } from './caller-number.js';
+import { isCallOver, isSessionFailedDuringCall } from './call-status.js';
 import { NOT_A_FORM, readFormFields, readSignatureHeader } from './signed-request.js';
 
 /** The largest webhook body accepted, in bytes. A larger body is refused before it is parsed. */
@@ -36,6 +38,12 @@ export type WebhookRefusal = SignatureFailure | 'unreadable-call';
 
 /** What a status webhook did, in fixed words. */
 export type StatusOutcome = EndCallResult | 'not-over';
+
+/**
+ * The status line's name for the answer that says a line before the hang-up. The line names an
+ * answer only when it is this one; every other answer is a plain hang-up.
+ */
+export const CONNECTION_LOST_ANSWER = 'connection-lost';
 
 /** A request that passed the signature check and names a usable call, or the reason it does not. */
 type SignedCall =
@@ -73,10 +81,17 @@ function sendEmpty(reply: FastifyReply, status: 400 | 403): FastifyReply {
  *   request the hook did not pass.
  * - `/voice/incoming` admits the call and answers with the TwiML that connects it to the relay
  *   socket; a call that is already connected or over is hung up, and a call that cannot be taken
- *   is rejected as busy.
- * - `/voice/status` ends the call when the session or the call is reported over. Every answer is a
- *   hang-up, because the platform executes what the `<Connect action>` returns.
- * - A log line carries at most the call handle, a fixed outcome and a fixed reason.
+ *   is rejected as busy. The call is admitted with the caller's number when the signed `From`
+ *   field holds a phone number in E.164 form, and with none otherwise (`callerNumberOf`).
+ * - `/voice/status` ends the call when the session or the call is reported over. It answers with a
+ *   hang-up, because the platform executes what the `<Connect action>` returns. When the callback
+ *   reports that the relay session failed while the call is still in progress, the hang-up
+ *   follows one line said in the platform's own voice (CONNECTION_LOST_TWIML), so a caller who
+ *   can still hear is told how to carry on. The callback's own fields decide this, whatever the
+ *   store knows of the call: after a restart it knows none.
+ * - A log line carries at most the call handle, a fixed outcome and a fixed reason. The status
+ *   line also names the answer, with the fixed word CONNECTION_LOST_ANSWER, when it is the one
+ *   that says a line.
  *
  * There is no option, setting or mode that skips the signature check.
  */
@@ -134,7 +149,8 @@ export const registerVoiceWebhooks: RegisterVoiceWebhooks = async (fastify, deps
     if (!call.ok) return refuse(reply, call.reason);
     if (origin === null) return refuse(reply, 'not-configured');
 
-    const admitted = calls.admit(call.callSid);
+    // The caller's number goes to the store with the call, for the pairing attempt limit only.
+    const admitted = calls.admit(call.callSid, callerNumberOf(call.fields));
     if (admitted.ok) {
       // The handle is the only identifier of a call that a log line may carry.
       logger.info({ call: admitted.handle, outcome: 'admitted' }, 'incoming call admitted');
@@ -155,6 +171,11 @@ export const registerVoiceWebhooks: RegisterVoiceWebhooks = async (fastify, deps
     const outcome: StatusOutcome = isCallOver(call.fields)
       ? calls.end(call.callSid, 'status')
       : 'not-over';
+    // The answer rests on the callback's own fields, whatever the store said of the call.
+    if (isSessionFailedDuringCall(call.fields)) {
+      logger.info({ outcome, answer: CONNECTION_LOST_ANSWER }, 'call status received');
+      return sendTwiml(reply, CONNECTION_LOST_TWIML);
+    }
     logger.info({ outcome }, 'call status received');
     return sendTwiml(reply, HANGUP_TWIML);
   };

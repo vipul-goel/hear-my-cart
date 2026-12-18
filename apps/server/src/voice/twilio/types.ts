@@ -321,12 +321,28 @@ export interface RelayCallHandler {
   onClosed(source: CallEndSource): void;
 }
 
+/**
+ * A caller's number in E.164 form: a plus sign, then 7 to 15 digits, the first not 0. Only the
+ * incoming-call route makes one, from the `From` field of the signed webhook
+ * (`http/caller-number.ts`). Server-internal: never logged, never spoken, never sent on, and used
+ * only for the pairing attempt limit.
+ */
+export type CallerNumber = string & { readonly __callerNumber: true };
+
 /** A call whose socket passed the handshake, sent a valid `setup` and claimed its relay token. */
 export interface AcceptedCall {
   /** The internal handle: the only identifier of the call that may be logged. */
   readonly handle: CallHandle;
   /** The platform's identifier. Server-internal: never logged, never spoken, never sent on. */
   readonly callSid: CallSid;
+  /**
+   * The caller's number from the signed incoming-call webhook, present only when its `From` field
+   * holds a phone number in E.164 form. Absent when that field holds anything else or is missing:
+   * such a call shares the pairing attempt limit for withheld numbers. Server-internal: never
+   * logged, never spoken, never sent on. It is used only for the pairing attempt limit: the
+   * composition root turns it into a keyed hash once per call.
+   */
+  readonly callerNumber?: CallerNumber;
 }
 
 /**
@@ -431,7 +447,7 @@ export type ClaimCallResult =
 /** `ended`: this signal ended the call. `already-ended`: an earlier one did. `unknown-call`: never admitted. */
 export type EndCallResult = 'ended' | 'already-ended' | 'unknown-call';
 
-/** A call that has ended, as its listeners see it. */
+/** A call that has ended, as its listeners see it. It never carries the caller's number. */
 export interface EndedCall {
   readonly handle: CallHandle;
   /** Server-internal: never logged. */
@@ -456,19 +472,27 @@ export interface CallCounts {
  * - the socket claims the call with the token from `setup`, once;
  * - whichever signal arrives first ends the call, and every later one is a no-op.
  *
- * All state is in memory and belongs to one app. The store logs nothing.
+ * All state is in memory and belongs to one app. The store logs nothing. It keeps a caller's
+ * number only while the call waits for its socket.
  */
 export interface PendingCallStore {
   /**
    * Admits a call from a signed incoming-call webhook and issues its relay token. Admitting a
    * call that is still waiting for its socket again replaces the token: the earlier one stops
    * working. Refused when the call is already connected or over, or when the store is full.
+   *
+   * `callerNumber` is the caller's number from that webhook, or null, the default, when it named
+   * none. The store keeps it with the waiting call and hands it over once, in the call a claim
+   * returns; it keeps no number after the claim or the end of the call, and puts none in an
+   * ended call, the counts or a refusal. Admitting a waiting call again replaces its number with
+   * the one this admit gives, none included. A refused admit keeps no number.
    */
-  admit(callSid: CallSid): AdmitCallResult;
+  admit(callSid: CallSid, callerNumber?: CallerNumber | null): AdmitCallResult;
   /**
    * Claims a call for a socket whose `setup` named it. Succeeds once per call, with the current
    * token, before the token expires. A claim with a wrong token changes nothing, so the right
    * socket can still claim the call. A claim after the token ran out ends the call as `expired`.
+   * The claimed call carries the caller's number when its admit gave one.
    */
   claim(callSid: CallSid, relayToken: string | null): ClaimCallResult;
   /** Ends a call. Idempotent: only the first signal for a call has an effect. */
@@ -496,8 +520,11 @@ export interface VoiceWebhookDeps {
 /**
  * Registers `POST /voice/incoming` and `POST /voice/status` on the given instance. Both refuse a
  * request whose signature or account does not validate with status 403 and no TwiML. The
- * incoming-call route admits the call and answers with the TwiML that connects it to the relay
- * socket; the status route ends the call in the store.
+ * incoming-call route admits the call, with the caller's number when its `From` field holds a
+ * phone number, and answers with the TwiML that connects it to the relay socket. The status route
+ * ends the call in the store and answers with a hang-up; when the callback reports that the relay
+ * session failed while the call is still in progress, the hang-up follows one line said in the
+ * platform's own voice.
  */
 export type RegisterVoiceWebhooks = (
   fastify: FastifyInstance,

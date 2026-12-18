@@ -5,9 +5,11 @@ import { CallHandleSchema, type CallHandle, type CallSid } from '@hear-my-cart/c
 import type { Clock, RandomSource, Scheduler, TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type {
+  AcceptedCall,
   AdmitCallResult,
   CallCounts,
   CallEndSource,
+  CallerNumber,
   ClaimCallResult,
   EndCallResult,
   EndedCall,
@@ -57,6 +59,8 @@ interface LiveCall {
   state: 'pending' | 'connected';
   /** The current relay token; empty once the call is connected. */
   token: string;
+  /** The caller's number from the latest admit, until the claim hands it over; then null. */
+  callerNumber: CallerNumber | null;
   /** Clock time at which the token stops working. */
   expiresAt: number;
   /** The expiry timer while the call is pending. */
@@ -80,7 +84,9 @@ function sameToken(expected: string, given: string): boolean {
 
 /**
  * The in-memory store of calls between the incoming-call webhook and the end of the call. One
- * store belongs to one app; nothing is shared between stores. It logs nothing.
+ * store belongs to one app; nothing is shared between stores. It logs nothing. A caller's number
+ * stays with a call only from its admit to its claim: the claimed call takes it, and an end
+ * before the claim drops it.
  */
 export function createPendingCallStore(deps: PendingCallStoreDeps): PendingCallStore {
   const { clock, scheduler, random, reportError } = deps;
@@ -103,6 +109,7 @@ export function createPendingCallStore(deps: PendingCallStoreDeps): PendingCallS
     call.timer?.cancel();
     call.timer = null;
     call.token = '';
+    call.callerNumber = null;
 
     ended.set(
       callSid,
@@ -147,11 +154,12 @@ export function createPendingCallStore(deps: PendingCallStoreDeps): PendingCallS
   };
 
   return {
-    admit(callSid): AdmitCallResult {
+    admit(callSid, callerNumber = null): AdmitCallResult {
       if (ended.has(callSid)) return { ok: false, reason: 'ended' };
       const existing = live.get(callSid);
       if (existing !== undefined) {
         if (existing.state === 'connected') return { ok: false, reason: 'connected' };
+        existing.callerNumber = callerNumber;
         return { ok: true, handle: existing.handle, relayToken: issueToken(callSid, existing) };
       }
       if (live.size >= MAX_LIVE_CALLS) return { ok: false, reason: 'full' };
@@ -160,6 +168,7 @@ export function createPendingCallStore(deps: PendingCallStoreDeps): PendingCallS
         handle: newHandle(),
         state: 'pending',
         token: '',
+        callerNumber,
         expiresAt: 0,
         timer: null,
       };
@@ -185,7 +194,15 @@ export function createPendingCallStore(deps: PendingCallStoreDeps): PendingCallS
       call.token = '';
       call.timer?.cancel();
       call.timer = null;
-      return { ok: true, call: Object.freeze({ handle: call.handle, callSid }) };
+      // The number is handed over once, in the claimed call, and the store keeps it no longer. A
+      // call admitted with none has no number field at all.
+      const { callerNumber } = call;
+      call.callerNumber = null;
+      const accepted: AcceptedCall =
+        callerNumber === null
+          ? { handle: call.handle, callSid }
+          : { handle: call.handle, callSid, callerNumber };
+      return { ok: true, call: Object.freeze(accepted) };
     },
 
     end(callSid, source): EndCallResult {

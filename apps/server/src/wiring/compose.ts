@@ -5,7 +5,7 @@ import type { AppLogger } from '../logging/index.js';
 import type { PluginContext } from '../plugins.js';
 import { REGISTER_SERVICES } from '../register/plugin.js';
 import type { VoiceFacades } from '../services/facade.js';
-import type { RegisterServices } from '../services/ports.js';
+import type { CallerKey, PairingService, RegisterServices } from '../services/ports.js';
 import { VOICE_WIRING, type VoiceWiring } from '../voice/plugin.js';
 import { createCallLifecycle, type CallLifecycle } from '../voice/session/lifecycle/index.js';
 import type { AcceptedCall, PendingCallStore } from '../voice/twilio/types.js';
@@ -45,10 +45,17 @@ export interface VoiceWiringDeps {
  *   the call ends; undefined while the wiring has no services. It throws for a programming
  *   mistake, a call asked for twice, and passes on whatever stopped a call's facades being built:
  *   that call then has no facades, nothing stays subscribed for it, and its end tears nothing down.
+ * - The caller's number of a call, when it has one, is turned into the pairing service's key once,
+ *   as its facades are built (`callerKeyOf`). The facades keep the key for as long as they live
+ *   and hand it to pairing with every code entry; nothing here keeps or logs the number.
  */
 export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
   const { scheduler, logger } = deps;
-  let ready: { readonly calls: WiredCalls; readonly lifecycle: CallLifecycle } | null = null;
+  let ready: {
+    readonly calls: WiredCalls;
+    readonly lifecycle: CallLifecycle;
+    readonly pairing: Pick<PairingService, 'callerKey'>;
+  } | null = null;
   let attached = false;
 
   return Object.freeze({
@@ -60,7 +67,7 @@ export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
         if (services === null) return;
         const calls = createWiredCalls({ services, scheduler, logger });
         const lifecycle = createCallLifecycle({ steps: calls, scheduler, logger });
-        if (lifecycle.attach(store)) ready = { calls, lifecycle };
+        if (lifecycle.attach(store)) ready = { calls, lifecycle, pairing: services.pairing };
       } catch (error: unknown) {
         ready = null;
         try {
@@ -73,11 +80,42 @@ export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
 
     facadesFor(call: AcceptedCall): VoiceFacades | undefined {
       if (ready === null) return undefined;
-      const facades = ready.calls.connect(call.handle);
+      const facades = ready.calls.connect(call.handle, callerKeyOf(call, ready.pairing, logger));
       ready.lifecycle.track(call.handle);
       return facades;
     },
   });
+}
+
+/**
+ * The pairing service's key of a call's caller number (`PairingService.callerKey`, a keyed hash
+ * with a server secret), or null when the call has no number, so that the call shares the limit
+ * of every caller whose number is withheld.
+ *
+ * A key that cannot be made is null too: the call then shares that limit, which is the stricter
+ * choice, so a failure never frees a caller from the limit on code entries. The failure is logged
+ * with the call's handle and fixed words; nothing of the number or of the error goes in the line.
+ */
+function callerKeyOf(
+  call: AcceptedCall,
+  pairing: Pick<PairingService, 'callerKey'>,
+  logger: AppLogger,
+): CallerKey | null {
+  const number = call.callerNumber;
+  if (number === undefined) return null;
+  try {
+    return pairing.callerKey(number);
+  } catch {
+    try {
+      logger.error(
+        { call: call.handle, outcome: 'withheld', reason: 'callerKeyFailed' },
+        'the caller key of a call could not be made; its code entries share the limit for withheld numbers',
+      );
+    } catch {
+      // A failing log line changes nothing.
+    }
+    return null;
+  }
 }
 
 /** The register's services on the app's root, or null when the register plugin shared none. */

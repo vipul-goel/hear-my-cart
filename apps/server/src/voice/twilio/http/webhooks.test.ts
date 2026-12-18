@@ -17,7 +17,12 @@ import {
 } from '../../../logging/index.js';
 import { MAX_LIVE_CALLS, createPendingCallStore } from '../pending-calls.js';
 import { createSignatureValidator, parsePublicOrigin } from '../signature/index.js';
-import { HANGUP_TWIML, REJECT_BUSY_TWIML, buildConnectTwiml } from '../twiml/index.js';
+import {
+  CONNECTION_LOST_TWIML,
+  HANGUP_TWIML,
+  REJECT_BUSY_TWIML,
+  buildConnectTwiml,
+} from '../twiml/index.js';
 import {
   SIGNATURE_HEADER,
   VOICE_INCOMING_PATH,
@@ -25,7 +30,11 @@ import {
   type EndedCall,
   type PendingCallStore,
 } from '../types.js';
-import { VOICE_WEBHOOK_BODY_LIMIT, registerVoiceWebhooks } from './webhooks.js';
+import {
+  CONNECTION_LOST_ANSWER,
+  VOICE_WEBHOOK_BODY_LIMIT,
+  registerVoiceWebhooks,
+} from './webhooks.js';
 
 /*
  * Every signature here is computed with node:crypto, apart from the SDK: HMAC-SHA1 with the
@@ -930,5 +939,389 @@ describe('[T15] a body as the platform encodes it', () => {
     expect(over.statusCode).toBe(200);
     expect(over.body).toBe(HANGUP_TWIML);
     expect(ended.map((call) => call.source)).toEqual(['status']);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The caller's number
+ * ------------------------------------------------------------------------------------------ */
+
+/** A reserved test number other than the caller's. */
+const OTHER_CALLER = '+14155550101';
+
+/** The fields of an incoming-call webhook with no `From` field at all. */
+function incomingFieldsWithoutFrom(callSid: CallSid): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(incomingFields(callSid)).filter(([name]) => name !== 'From'),
+  );
+}
+
+/** Admits a call through the webhook with these fields, and claims it as its socket would. */
+async function claimAfterWebhook(
+  h: Harness,
+  callSid: CallSid,
+  fields: Readonly<Record<string, string>>,
+) {
+  const response = await post(h.fastify, VOICE_INCOMING_PATH, { fields });
+  expect(response.statusCode).toBe(200);
+  const claim = h.store.claim(callSid, relayTokenOf(response.body));
+  if (!claim.ok) throw new Error(`expected a claim, not ${claim.reason}`);
+  return claim.call;
+}
+
+describe('[F01] the incoming-call route carries the caller’s number to the call store', () => {
+  it('[F01] a signed From in E.164 form is admitted with the call, and the claimed call carries it', async () => {
+    const h = await harness();
+    const call = await claimAfterWebhook(h, sid(1), incomingFields(sid(1)));
+    expect(call).toStrictEqual({ handle: call.handle, callSid: sid(1), callerNumber: CALLER });
+  });
+
+  it('[F01] a From that is not a phone number in E.164 form, and a webhook with no From, admit the call with no number', async () => {
+    const h = await harness();
+    const values = [
+      '',
+      'anonymous',
+      'Anonymous',
+      'client:caller',
+      CALLER.slice(1),
+      `${CALLER} `,
+      '+1 415 555 0100',
+    ];
+    const cases = [
+      ...values.map((From, index) => incomingFields(sid(index + 10), { From })),
+      incomingFieldsWithoutFrom(sid(30)),
+    ];
+    for (const fields of cases) {
+      const callSid = CallSidSchema.parse(fields.CallSid);
+      const call = await claimAfterWebhook(h, callSid, fields);
+      expect(Object.hasOwn(call, 'callerNumber'), JSON.stringify(fields.From)).toBe(false);
+    }
+  });
+
+  it('[F01] a second signed webhook for a waiting call leaves it the number of the latest webhook', async () => {
+    const h = await harness();
+    await admitThroughWebhook(h.fastify, sid(1));
+    const latest = await claimAfterWebhook(
+      h,
+      sid(1),
+      incomingFields(sid(1), { From: OTHER_CALLER }),
+    );
+    expect(latest.callerNumber).toBe(OTHER_CALLER);
+
+    await admitThroughWebhook(h.fastify, sid(2));
+    const withheld = await claimAfterWebhook(h, sid(2), incomingFields(sid(2), { From: '' }));
+    expect(Object.hasOwn(withheld, 'callerNumber')).toBe(false);
+  });
+
+  it('[F01] a forged webhook for a waiting call changes neither its token nor its number', async () => {
+    const h = await harness();
+    const token = await admitThroughWebhook(h.fastify, sid(1));
+    const fields = incomingFields(sid(1));
+    const forged = await post(h.fastify, VOICE_INCOMING_PATH, {
+      fields: { ...fields, From: OTHER_CALLER },
+      signature: sign(TOKEN, `${ORIGIN}${VOICE_INCOMING_PATH}`, fields),
+    });
+    expectRefused(forged);
+
+    const claim = h.store.claim(sid(1), token);
+    expect(claim).toMatchObject({ ok: true, call: { callSid: sid(1), callerNumber: CALLER } });
+  });
+
+  it('[F08] the caller’s number reaches no log line of the webhooks and no ended call', async () => {
+    const h = await harness();
+    // A call admitted, admitted again with another number, claimed, hung up when it calls in
+    // again, and ended by its status callback; a call that ends before its socket claims it; and
+    // a forged webhook that names another number.
+    await admitThroughWebhook(h.fastify, sid(1));
+    await claimAfterWebhook(h, sid(1), incomingFields(sid(1), { From: OTHER_CALLER }));
+    await post(h.fastify, VOICE_INCOMING_PATH, { fields: incomingFields(sid(1)) });
+    await post(h.fastify, VOICE_STATUS_PATH, { fields: statusCallbackFields(sid(1)) });
+    await post(h.fastify, VOICE_INCOMING_PATH, {
+      fields: incomingFields(sid(2), { From: OTHER_CALLER }),
+    });
+    await post(h.fastify, VOICE_STATUS_PATH, { fields: connectActionFields(sid(2), 'failed') });
+    const forged = incomingFields(sid(3), { From: OTHER_CALLER });
+    await post(h.fastify, VOICE_INCOMING_PATH, { fields: forged, signature: 'Zm9yZ2Vk' });
+
+    expect(h.ended.map((call) => [call.source, call.wasConnected])).toEqual([
+      ['status', true],
+      ['status', false],
+    ]);
+    for (const call of h.ended) {
+      expect(Object.keys(call).sort()).toEqual(['callSid', 'handle', 'source', 'wasConnected']);
+    }
+    const text = h.capture.lines.join('');
+    const endedText = JSON.stringify(h.ended);
+    for (const value of [CALLER, CALLER.slice(1), OTHER_CALLER, OTHER_CALLER.slice(1)]) {
+      expect(text).not.toContain(value);
+      expect(endedText).not.toContain(value);
+    }
+    expect(text).not.toContain('[redacted]');
+    expect(/[0-9]{4,}/.test(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers()))).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The answer to a relay session that failed while the call is still up
+ * ------------------------------------------------------------------------------------------ */
+
+/** The whole answer: one line in the platform's own voice, then the hang-up. */
+const SPOKEN_THEN_HANGUP =
+  '<?xml version="1.0" encoding="UTF-8"?><Response><Say>This call lost its connection to the ' +
+  'service, so it will end now. To carry on, call again and ask the cashier for a new code.' +
+  '</Say><Hangup/></Response>';
+
+/** Other fields a `<Connect action>` callback may carry; none of them changes the answer. */
+const FAILURE_DETAILS = {
+  From: CALLER,
+  To: NUMBER,
+  Direction: 'inbound',
+  ErrorCode: '12345',
+  ErrorMessage: 'The relay socket closed.',
+} as const;
+
+/** A `<Connect action>` callback for a relay session that failed while the call is still up. */
+function failedDuringCallFields(
+  callSid: CallSid,
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
+  return { ...connectActionFields(callSid, 'failed'), CallStatus: 'in-progress', ...extra };
+}
+
+/** Admits a call through the webhook and claims it, as its relay socket would. */
+async function connectedCall(h: Harness, callSid: CallSid): Promise<void> {
+  const token = await admitThroughWebhook(h.fastify, callSid);
+  expect(h.store.claim(callSid, token).ok).toBe(true);
+}
+
+describe('[F08] the status route after a relay session that failed while the call is still up', () => {
+  it('[F08] answers with one line in the platform’s own voice, then the hang-up, as XML that is not cached, and ends the call as before', async () => {
+    expect(CONNECTION_LOST_TWIML).toBe(SPOKEN_THEN_HANGUP);
+    const h = await harness();
+    await connectedCall(h, sid(1));
+
+    const response = await post(h.fastify, VOICE_STATUS_PATH, {
+      fields: failedDuringCallFields(sid(1)),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe(XML_TYPE);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toBe(SPOKEN_THEN_HANGUP);
+    expect(h.ended).toMatchObject([{ callSid: sid(1), source: 'status', wasConnected: true }]);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 1 });
+  });
+
+  it('[F08] gives the same answer for a call waiting for its socket, a call whose socket already closed, a call it already ended, and a call it does not know, as after a restart', async () => {
+    const h = await harness();
+    const waiting = await admitThroughWebhook(h.fastify, sid(1));
+    await connectedCall(h, sid(2));
+    expect(h.store.end(sid(2), 'socket')).toBe('ended');
+
+    for (const callSid of [sid(1), sid(2), sid(9), sid(1)]) {
+      const response = await post(h.fastify, VOICE_STATUS_PATH, {
+        fields: failedDuringCallFields(callSid, FAILURE_DETAILS),
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toBe(XML_TYPE);
+      expect(response.body).toBe(SPOKEN_THEN_HANGUP);
+    }
+    // Each call ends once, exactly as before; the unknown call changes nothing.
+    expect(h.ended.map((call) => [call.callSid, call.source, call.wasConnected])).toEqual([
+      [sid(2), 'socket', true],
+      [sid(1), 'status', false],
+    ]);
+    expect(h.store.claim(sid(1), waiting)).toEqual({ ok: false, reason: 'ended' });
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 2 });
+  });
+
+  it('[F08] answers every other callback with the hang-up alone, and ends the call exactly when it did before', async () => {
+    type Case = readonly [name: string, fields: Record<string, string>, endsTheCall: boolean];
+    const withCallStatus = (session: string, call: string): Record<string, string> => ({
+      ...connectActionFields(sid(1), session),
+      CallStatus: call,
+    });
+    const cases: Case[] = [
+      ['session ended, call in progress', withCallStatus('ended', 'in-progress'), true],
+      ['session completed, call in progress', withCallStatus('completed', 'in-progress'), true],
+      ['session failed, no call status', connectActionFields(sid(1), 'failed'), true],
+      ...[
+        'completed',
+        'busy',
+        'failed',
+        'no-answer',
+        'canceled',
+        'queued',
+        'ringing',
+        'In-Progress',
+        'in progress',
+        '',
+      ].map((call): Case => [`session failed, call ${call}`, withCallStatus('failed', call), true]),
+      ...['Failed', 'FAILED', 'failure', ''].map((session): Case => [
+        `session ${session}, call in progress`,
+        withCallStatus(session, 'in-progress'),
+        false,
+      ]),
+      ['call completed, no session status', statusCallbackFields(sid(1)), true],
+      ['call in progress, no session status', statusCallbackFields(sid(1), 'in-progress'), false],
+      [
+        'session status under another name',
+        { ...statusCallbackFields(sid(1), 'in-progress'), sessionStatus: 'failed' },
+        false,
+      ],
+    ];
+    for (const [name, fields, endsTheCall] of cases) {
+      const h = await harness();
+      await connectedCall(h, sid(1));
+      const response = await post(h.fastify, VOICE_STATUS_PATH, { fields });
+      expect(response.statusCode, name).toBe(200);
+      expect(response.body, name).toBe(HANGUP_TWIML);
+      expect(
+        h.ended.map((call) => call.source),
+        name,
+      ).toEqual(endsTheCall ? ['status'] : []);
+    }
+
+    // A call the server does not know gets the hang-up alone for those callbacks too.
+    const h = await harness();
+    for (const [name, fields] of cases) {
+      const response = await post(h.fastify, VOICE_STATUS_PATH, {
+        fields: { ...fields, CallSid: sid(9) },
+      });
+      expect(response.body, name).toBe(HANGUP_TWIML);
+    }
+    expect(h.ended).toEqual([]);
+    expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 0 });
+  });
+
+  it('[F08] an unsigned or forged callback that reports a failed session is refused with 403, no TwiML and no change', async () => {
+    const h = await harness();
+    await connectedCall(h, sid(1));
+    const before = h.store.counts();
+    const url = `${ORIGIN}${VOICE_STATUS_PATH}`;
+    const fields = failedDuringCallFields(sid(1));
+    const attempts: [string, PostOptions][] = [
+      ['no signature', { fields, signature: null }],
+      ['an empty signature', { fields, signature: '' }],
+      ['another signing secret', { fields, signature: sign(OTHER_TOKEN, url, fields) }],
+      [
+        'the call status added to a signed callback',
+        { fields, signature: sign(TOKEN, url, connectActionFields(sid(1), 'failed')) },
+      ],
+      [
+        'an ended session reported as failed',
+        { fields, signature: sign(TOKEN, url, { ...fields, SessionStatus: 'ended' }) },
+      ],
+      ['an unknown call, unsigned', { fields: failedDuringCallFields(sid(9)), signature: null }],
+    ];
+    for (const [name, options] of attempts) {
+      h.capture.clear();
+      const response = await post(h.fastify, VOICE_STATUS_PATH, options);
+      expectRefused(response);
+      expect(response.body, name).toBe('');
+      expect(h.store.counts(), name).toEqual(before);
+      expect(
+        h.capture.records().filter((record) => record.msg === 'call status received'),
+        name,
+      ).toEqual([]);
+    }
+    expect(h.ended).toEqual([]);
+
+    // The call is still connected: a signed callback still ends it.
+    const signed = await post(h.fastify, VOICE_STATUS_PATH, { fields });
+    expect(signed.body).toBe(SPOKEN_THEN_HANGUP);
+    expect(h.ended).toMatchObject([{ callSid: sid(1), source: 'status', wasConnected: true }]);
+  });
+
+  it('[F08] the status line names the spoken answer with a fixed word, keeps the outcome as before, and carries nothing of the request', async () => {
+    const h = await harness();
+    await connectedCall(h, sid(1));
+    h.capture.clear();
+
+    await post(h.fastify, VOICE_STATUS_PATH, {
+      fields: failedDuringCallFields(sid(1), FAILURE_DETAILS),
+    });
+    await post(h.fastify, VOICE_STATUS_PATH, {
+      fields: failedDuringCallFields(sid(1), FAILURE_DETAILS),
+    });
+    await post(h.fastify, VOICE_STATUS_PATH, {
+      fields: failedDuringCallFields(sid(9), FAILURE_DETAILS),
+    });
+    await post(h.fastify, VOICE_STATUS_PATH, {
+      fields: { ...connectActionFields(sid(9), 'failed'), CallStatus: 'completed' },
+    });
+
+    expect(CONNECTION_LOST_ANSWER).toBe('connection-lost');
+    const own = h.capture
+      .records()
+      .filter((record) => record.msg !== 'request completed')
+      .map((record) => omit(record, ['level', 'time']));
+    expect(own).toEqual([
+      { msg: 'call status received', outcome: 'ended', answer: 'connection-lost' },
+      { msg: 'call status received', outcome: 'already-ended', answer: 'connection-lost' },
+      { msg: 'call status received', outcome: 'unknown-call', answer: 'connection-lost' },
+      { msg: 'call status received', outcome: 'unknown-call' },
+    ]);
+
+    const text = h.capture.lines.join('');
+    for (const value of [
+      sid(1),
+      sid(9),
+      ACCOUNT,
+      CALLER,
+      CALLER.slice(1),
+      NUMBER,
+      NUMBER.slice(1),
+      FAILURE_DETAILS.ErrorCode,
+      FAILURE_DETAILS.ErrorMessage,
+      'lost its connection',
+      '[redacted]',
+    ]) {
+      expect(text).not.toContain(value);
+    }
+  });
+
+  it('[F08] in the real app, a process that knows no call, as after a restart, answers such a callback with the spoken answer and any other with the hang-up', async () => {
+    const scheduler = createFakeScheduler(1_000_000);
+    const capture = createLineCapture();
+    const app = await buildApp({
+      config: configFrom(fullSource()),
+      logger: createLogger({ level: 'trace', destination: capture.destination }),
+      clock: scheduler,
+      scheduler,
+      random: createSeededRandom(17),
+      webRoot: null,
+    });
+    open.push(app);
+
+    const spoken = await post(app.fastify, VOICE_STATUS_PATH, {
+      fields: failedDuringCallFields(sid(1), FAILURE_DETAILS),
+    });
+    expect(spoken.statusCode).toBe(200);
+    expect(spoken.headers['content-type']).toBe(XML_TYPE);
+    expect(spoken.body).toBe(SPOKEN_THEN_HANGUP);
+    const plain = await post(app.fastify, VOICE_STATUS_PATH, {
+      fields: { ...connectActionFields(sid(2), 'ended'), CallStatus: 'in-progress' },
+    });
+    expect(plain.body).toBe(HANGUP_TWIML);
+    expectRefused(
+      await post(app.fastify, VOICE_STATUS_PATH, {
+        fields: failedDuringCallFields(sid(3)),
+        signature: null,
+      }),
+    );
+
+    expect(
+      capture
+        .records()
+        .filter((record) => record.msg === 'call status received')
+        .map((record) => omit(record, ['level', 'time'])),
+    ).toEqual([
+      { msg: 'call status received', outcome: 'unknown-call', answer: 'connection-lost' },
+      { msg: 'call status received', outcome: 'unknown-call' },
+    ]);
+    const text = capture.lines.join('');
+    for (const value of [sid(1), sid(2), sid(3), ACCOUNT, CALLER, CALLER.slice(1), NUMBER]) {
+      expect(text).not.toContain(value);
+    }
   });
 });

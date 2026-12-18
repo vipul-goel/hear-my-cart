@@ -12,7 +12,7 @@ import {
   RELAY_TOKEN_TTL_MS,
   createPendingCallStore,
 } from './pending-calls.js';
-import type { EndedCall, PendingCallStore } from './types.js';
+import type { AcceptedCall, CallerNumber, EndedCall, PendingCallStore } from './types.js';
 
 /** A well-formed call identifier, built at run time from a number. */
 function sid(index: number): CallSid {
@@ -323,5 +323,152 @@ describe('[F08] pending calls: listeners', () => {
     admitted(store, sid(1));
     store.end(sid(1), 'socket');
     expect(seen).toEqual(['already-ended']);
+  });
+});
+
+describe('[F01] pending calls: the caller’s number', () => {
+  /** Reserved test numbers: the only phone numbers in this file. */
+  const NUMBER = '+15005550006' as CallerNumber;
+  const OTHER_NUMBER = '+14155550101' as CallerNumber;
+
+  function admittedWith(
+    store: PendingCallStore,
+    callSid: CallSid,
+    callerNumber: CallerNumber | null,
+  ): { handle: string; token: string } {
+    const result = store.admit(callSid, callerNumber);
+    if (!result.ok) throw new Error(`admit was refused: ${result.reason}`);
+    return { handle: result.handle, token: result.relayToken };
+  }
+
+  function claimed(store: PendingCallStore, callSid: CallSid, token: string): AcceptedCall {
+    const claim = store.claim(callSid, token);
+    if (!claim.ok) throw new Error(`claim was refused: ${claim.reason}`);
+    return claim.call;
+  }
+
+  /** The values the store gave back, as text, to look for a number in. */
+  const textOf = (values: readonly unknown[]): string => JSON.stringify(values);
+
+  it('[F01] a call admitted with a number hands it over in the claimed call, which is frozen', () => {
+    const { store } = fixture();
+    const { handle, token } = admittedWith(store, sid(1), NUMBER);
+
+    const call = claimed(store, sid(1), token);
+    expect(call).toStrictEqual({ handle, callSid: sid(1), callerNumber: NUMBER });
+    expect(Object.isFrozen(call)).toBe(true);
+  });
+
+  it('[F01] a call admitted with no number, or with none given, has no number field at all', () => {
+    const { store } = fixture();
+    const calls = [
+      { callSid: sid(1), ...admitted(store, sid(1)) },
+      { callSid: sid(2), ...admittedWith(store, sid(2), null) },
+    ];
+    for (const { callSid, handle, token } of calls) {
+      const call = claimed(store, callSid, token);
+      expect(call).toStrictEqual({ handle, callSid });
+      expect(Object.hasOwn(call, 'callerNumber')).toBe(false);
+    }
+  });
+
+  it('[F01] admitting a waiting call again keeps the number of the latest admit, none included', () => {
+    const { store } = fixture();
+    const cases: [CallerNumber | null, CallerNumber | null][] = [
+      [NUMBER, OTHER_NUMBER],
+      [NUMBER, null],
+      [null, NUMBER],
+      [NUMBER, NUMBER],
+    ];
+    cases.forEach(([first, latest], index) => {
+      const callSid = sid(index + 1);
+      const before = admittedWith(store, callSid, first);
+      const again = admittedWith(store, callSid, latest);
+      expect(again.handle).toBe(before.handle);
+      expect(claimed(store, callSid, again.token).callerNumber ?? null).toBe(latest);
+    });
+  });
+
+  it('[F01] a claim with a wrong or missing token keeps the number for the socket with the right one', () => {
+    const { store } = fixture();
+    const { token } = admittedWith(store, sid(1), NUMBER);
+
+    const refused = [store.claim(sid(1), `${token}A`), store.claim(sid(1), null)];
+    expect(refused).toEqual([
+      { ok: false, reason: 'token-mismatch' },
+      { ok: false, reason: 'token-mismatch' },
+    ]);
+    expect(claimed(store, sid(1), token).callerNumber).toBe(NUMBER);
+  });
+
+  it('[F01] after the claim the store gives the number to no one: no later claim, admit, end, ended call or count carries it', () => {
+    const { store, ended } = fixture();
+    const { handle, token } = admittedWith(store, sid(1), NUMBER);
+    expect(claimed(store, sid(1), token).callerNumber).toBe(NUMBER);
+
+    const after: unknown[] = [
+      store.claim(sid(1), token),
+      store.admit(sid(1), OTHER_NUMBER),
+      store.counts(),
+      store.end(sid(1), 'socket'),
+      store.claim(sid(1), token),
+      store.admit(sid(1), NUMBER),
+      store.end(sid(1), 'status'),
+      store.counts(),
+    ];
+    expect(ended).toEqual([{ handle, callSid: sid(1), source: 'socket', wasConnected: true }]);
+    for (const number of [NUMBER, OTHER_NUMBER]) {
+      expect(textOf([...after, ...ended])).not.toContain(number.slice(1));
+    }
+  });
+
+  it('[F01] a call that ends or expires before its claim drops its number: the ended call carries none', () => {
+    const { store, scheduler, ended } = fixture();
+    const first = admittedWith(store, sid(1), NUMBER);
+    const second = admittedWith(store, sid(2), OTHER_NUMBER);
+
+    expect(store.end(sid(1), 'status')).toBe('ended');
+    scheduler.advanceBy(RELAY_TOKEN_TTL_MS);
+    expect(ended).toEqual([
+      { handle: first.handle, callSid: sid(1), source: 'status', wasConnected: false },
+      { handle: second.handle, callSid: sid(2), source: 'expired', wasConnected: false },
+    ]);
+    for (const call of ended) {
+      expect(Object.keys(call).sort()).toEqual(['callSid', 'handle', 'source', 'wasConnected']);
+    }
+    const refused = [store.claim(sid(1), first.token), store.claim(sid(2), second.token)];
+    expect(refused).toEqual([
+      { ok: false, reason: 'ended' },
+      { ok: false, reason: 'ended' },
+    ]);
+    for (const number of [NUMBER, OTHER_NUMBER]) {
+      expect(textOf([...ended, ...refused])).not.toContain(number.slice(1));
+    }
+  });
+
+  it('[F01] an ended call carries no number whatever ended it, after the claim too', () => {
+    const { store, ended } = fixture();
+    const sources = ['socket', 'status'] as const;
+    sources.forEach((source, index) => {
+      const { token } = admittedWith(store, sid(index + 1), NUMBER);
+      claimed(store, sid(index + 1), token);
+      expect(store.end(sid(index + 1), source)).toBe('ended');
+    });
+    expect(ended.map((call) => call.source)).toEqual(['socket', 'status']);
+    for (const call of ended) {
+      expect(Object.keys(call).sort()).toEqual(['callSid', 'handle', 'source', 'wasConnected']);
+    }
+    expect(textOf(ended)).not.toContain(NUMBER.slice(1));
+  });
+
+  it('[F01] an admit refused because the store is full keeps no number', () => {
+    const { store } = fixture();
+    for (let index = 0; index < MAX_LIVE_CALLS; index += 1) admitted(store, sid(index + 10));
+
+    expect(store.admit(sid(1), NUMBER)).toEqual({ ok: false, reason: 'full' });
+    store.end(sid(10), 'status');
+    // Admitted afresh once there is room, the call has only the number this admit gives: none.
+    const { token } = admittedWith(store, sid(1), null);
+    expect(Object.hasOwn(claimed(store, sid(1), token), 'callerNumber')).toBe(false);
   });
 });

@@ -1,17 +1,22 @@
 /*
  * A small XML serializer for the TwiML documents the server answers with. The documents are
- * built from fixed element and attribute names; only attribute values vary, and every value is
- * escaped. There is no text content.
+ * built from fixed element and attribute names; only attribute values and text vary, and both
+ * are escaped. Text is only ever the server's own words, such as a line for `<Say>`.
  */
 
 /** The declaration every TwiML document starts with, as the platform SDK writes it. */
 export const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>';
 
-/** One element: a fixed name, attributes in order, and child elements. */
+/**
+ * One element: a fixed name, attributes in order, and either child elements or text. An element
+ * with text has no child elements.
+ */
 export interface XmlElement {
   readonly name: string;
   readonly attributes: readonly (readonly [name: string, value: string])[];
   readonly children: readonly XmlElement[];
+  /** The element's text, escaped when it is written; absent for an element without text. */
+  readonly text?: string;
 }
 
 /** Element and attribute names are fixed words: letters and digits, starting with a letter. */
@@ -60,6 +65,26 @@ export function escapeAttribute(value: string): string {
   return value.replace(/[&<>"'\t\n\r]/g, (character) => ESCAPES[character] ?? character);
 }
 
+const TEXT_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  // Written as a character reference, since a reader turns a bare carriage return into a line feed.
+  '\r': '&#13;',
+};
+
+/**
+ * Escapes text: `&`, `<` and `>`, and a carriage return. Quotes, tabs and line feeds stand as
+ * they are in text. Throws a `TypeError` for a character XML cannot carry; text is the server's
+ * own words, so that is a programming mistake, never caller input.
+ */
+export function escapeText(value: string): string {
+  if (!allAllowedInXml(value)) {
+    throw new TypeError('A text holds a character XML cannot carry.');
+  }
+  return value.replace(/[&<>\r]/g, (character) => TEXT_ESCAPES[character] ?? character);
+}
+
 function assertName(name: string): void {
   if (!NAME.test(name)) throw new TypeError('An element or attribute name is not a plain word.');
 }
@@ -73,6 +98,12 @@ function serializeElement(element: XmlElement): string {
     if (seen.has(name)) throw new TypeError('An element names the same attribute twice.');
     seen.add(name);
     text += ` ${name}="${escapeAttribute(value)}"`;
+  }
+  if (element.text !== undefined) {
+    if (element.children.length > 0) {
+      throw new TypeError('An element holds both text and child elements.');
+    }
+    return `${text}>${escapeText(element.text)}</${element.name}>`;
   }
   if (element.children.length === 0) return `${text}/>`;
   return `${text}>${element.children.map(serializeElement).join('')}</${element.name}>`;
@@ -90,4 +121,13 @@ export function element(
   children: readonly XmlElement[] = [],
 ): XmlElement {
   return { name, attributes, children };
+}
+
+/** Builds an element that holds text and no child elements. */
+export function textElement(
+  name: string,
+  text: string,
+  attributes: readonly (readonly [string, string])[] = [],
+): XmlElement {
+  return { name, attributes, children: [], text };
 }

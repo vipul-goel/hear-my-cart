@@ -2,15 +2,16 @@ import type { CallHandle } from '@hear-my-cart/contracts';
 import type { Scheduler } from '@hear-my-cart/domain/kernel';
 
 import type { VoiceFacades } from '../services/facade.js';
-import type { RegisterServices, ServiceDeps } from '../services/ports.js';
+import type { CallerKey, RegisterServices, ServiceDeps } from '../services/ports.js';
 import { wireCall, type CallWiring } from './call.js';
 
 /*
  * The calls that have facades over the register's services, by handle, and the services' side of
  * the end of one (the steps the call lifecycle takes, in its order).
  *
- * - A call gets its facades once, when it connects (`wireCall`). A call whose facades cannot be
- *   built is not kept, and nothing stays subscribed for it.
+ * - A call gets its facades once, when it connects (`wireCall`), with the pairing service's key of
+ *   its caller's number, or none. A call whose facades cannot be built is not kept, and nothing
+ *   stays subscribed for it.
  * - `busy` is true while a delivery to any call's facades is under way, or a step that changes
  *   something through the services for a call: one its facades take at once, or a discard put off
  *   to the scheduler's next turn, when that turn comes. An end that arrives then must not reach
@@ -33,12 +34,15 @@ export interface WiredCallsDeps {
 
 export interface WiredCalls {
   /**
-   * Builds the facades of a call that has just connected, bound to it alone.
+   * Builds the facades of a call that has just connected, bound to it alone. `callerKey` is the
+   * pairing service's key of the caller's number, or null when the call has none: the call's
+   * session facade hands it to pairing with every code entry, and it goes when the call's
+   * facades go. The number itself never reaches this part.
    * @throws Error when the call already has facades: a call gets them once. Also the error that
    *   stopped the facades being built; the call is then not kept, and nothing stays subscribed
    *   for it.
    */
-  connect(call: CallHandle): VoiceFacades;
+  connect(call: CallHandle, callerKey: CallerKey | null): VoiceFacades;
   /**
    * True while a delivery to a call's facades, a step one of them takes at once, or a discard put
    * off to the scheduler's next turn is under way; not while a withdrawal's step runs on the
@@ -85,9 +89,9 @@ export function createWiredCalls(deps: WiredCallsDeps): WiredCalls {
   };
 
   return Object.freeze({
-    connect(call: CallHandle): VoiceFacades {
+    connect(call: CallHandle, callerKey: CallerKey | null): VoiceFacades {
       if (calls.has(call)) throw new Error('A call gets its facades once.');
-      const wired = wireCall({ call, services, scheduler, logger, within });
+      const wired = wireCall({ call, callerKey, services, scheduler, logger, within });
       calls.set(call, wired);
       return wired.facades;
     },

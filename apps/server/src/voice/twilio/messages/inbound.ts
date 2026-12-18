@@ -170,8 +170,10 @@ function readSetup(message: Readonly<Record<string, unknown>>): RelaySetup | Rel
   const callSid = CallSidSchema.safeParse(own(message, 'callSid'));
   const accountSid = own(message, 'accountSid');
   if (!callSid.success || typeof accountSid !== 'string') return observed(message);
-  // Only the relay token is kept from the custom parameters. The caller's number, the dialled
-  // number, the forwarding number and the caller's name are not kept at all.
+  // Only the relay token is kept from the custom parameters. The caller's number (`from`), the
+  // dialled number, the forwarding number and the caller's name are not kept from this message:
+  // the server takes the caller's number only from the signed incoming-call webhook
+  // (`http/webhooks.ts`, `callerNumberOf`).
   const parameters = own(message, 'customParameters');
   const token = isPlainObject(parameters) ? own(parameters, RELAY_TOKEN_PARAMETER) : undefined;
   return Object.freeze({
