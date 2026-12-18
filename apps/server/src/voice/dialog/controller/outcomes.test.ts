@@ -202,7 +202,7 @@ describe('[T12][F03] an interrupted outcome', () => {
 });
 
 describe('[F08] the end of the lane', () => {
-  it('[F08] alerts stop and the resolver forgets, with no words from the conversation', async () => {
+  it('[F08] alerts stop and the resolver forgets, and the conversation says only the words to pair again', async () => {
     const h = await staffedCall();
     h.fakes.pairing.endLink('laneReset');
     await h.settle(5_000);
@@ -212,6 +212,8 @@ describe('[F08] the end of the lane', () => {
       'alerts.stop',
       'resolver.reset',
     ]);
-    expect(h.fresh()).toEqual([]);
+    expect(h.fresh()).toEqual([
+      'The cashier reset this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+    ]);
   });
 });

@@ -319,17 +319,15 @@ describe('[T06] a refusal and what is still waiting are one line, worded as it i
       what: 'the line that the call cannot help',
       refusal: UNSUPPORTED,
       armed: `${CANNOT_HELP} ${REMOVAL_WAITING}`,
-      after: CANNOT_HELP_WITH_HELP_KEY,
     },
     {
       what: 'a quantity out of range',
       refusal: OUT_OF_RANGE_REFUSAL,
       armed: `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
-      after: OUT_OF_RANGE,
     },
   ])(
-    '[T06] $what with the removal armed, then the lane ends and the confirmation with it, without a word: a spoken repeat says the refusal again alone, in full',
-    async ({ refusal, armed, after }) => {
+    '[T06] $what with the removal armed, then the lane ends and the confirmation with it: the call says the words to pair again and ends, with nothing sent, and a spoken repeat after the end gets nothing said',
+    async ({ refusal, armed }) => {
       const { h, resolver } = await call();
       await removalArmed(h);
       resolver.next = refusal;
@@ -337,19 +335,27 @@ describe('[T06] a refusal and what is still waiting are one line, worded as it i
       await h.settle(TURN_MS);
       expect(h.fresh(), 'what the caller hears for the words').toEqual([armed]);
 
-      // The lane's end ends the confirmation, and nothing is said for it; the bill can still be read.
+      // The lane's end ends the confirmation, and the call says the words to pair again and ends.
       h.fakes.pairing.deliver({
         kind: 'announcement',
         announcement: { kind: 'laneEnded', reason: 'laneCancelled' },
       });
       await h.settle(TURN_MS);
       expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
-      expect(h.fresh(), 'what is said as the lane ends').toEqual([]);
+      expect(h.fresh(), 'what is said as the lane ends').toEqual([
+        'The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+      ]);
+      expect(
+        h.types().filter((type) => type === 'end'),
+        'the end of the call',
+      ).toHaveLength(1);
+      expect(h.types().at(-1), 'the last message').toBe('end');
+      expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
 
       resolver.next = { kind: 'repeat' };
       h.speak('Say that again.');
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what the repeat says').toEqual([after]);
+      expect(h.fresh(), 'what the repeat says').toEqual([]);
     },
   );
 });

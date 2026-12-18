@@ -25,8 +25,9 @@ import type { DialogDeps } from '../types.js';
  *
  * The words are asked for inside a delivery of the bus, so the dialog reads the facades only and
  * takes no step through them (`services/facade.ts`). A fault in reading the announcement or the
- * facades while the words are given is thrown on: the conversation logs it as a failed step
- * (`message`) and says nothing for that announcement.
+ * request facade while the words are given is thrown on: the conversation logs it as a failed step
+ * (`message`) and says nothing for that announcement. A fault in reading the view then, for the
+ * name of an item, only leaves the name out.
  */
 
 /** An announcement queued for one call, as its session facade delivers it. */
@@ -66,6 +67,8 @@ export interface OutcomeLine {
    * The words, rendered each time the line is sent. `keyed` is true when the last sentence, which
    * names a key, is said, and always true for a line with no place. `view` reads the call's view
    * of its basket then; words from a view that is not available state no fact about the bill.
+   * Empty words say nothing for the line: so it is for a line about a state the request has left.
+   * A line may give other words once it has been rendered, so it is rendered only to send it.
    */
   readonly render: (keyed: boolean, view: () => BasketView) => string;
 }

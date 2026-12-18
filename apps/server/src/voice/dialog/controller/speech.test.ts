@@ -4,7 +4,7 @@ import type { BasketFacts, LineFacts } from '../../../services/facade.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
-import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
+import { recoveryText, resolutionText } from '../resolve/spoken.js';
 import type { Resolution } from '../types.js';
 import { keypadMenuSpeech } from './words.js';
 import {
@@ -228,7 +228,7 @@ describe('[T01][T12] speech that never reaches the model', () => {
     expect(h.freshCalls()).toEqual(['guided.act']);
   });
 
-  it('[T01] with no basket, speech gets a fixed line and never reaches the model', async () => {
+  it('[T01] once the session ends the link, the call says the words to pair again and ends, with nothing sent and no confirmation waiting; speech after the end gets nothing said and never reaches the model', async () => {
     const h = await staffedCall();
     h.fakes.pairing.endLink('sessionEnded');
     await h.settle();
@@ -238,10 +238,19 @@ describe('[T01][T12] speech that never reaches the model', () => {
       'alerts.stop',
       'resolver.reset',
     ]);
-    h.fresh();
+    expect(h.fresh()).toEqual([
+      'The checkout session has ended, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+    ]);
+    expect(
+      h.types().filter((type) => type === 'end'),
+      'the end of the call',
+    ).toHaveLength(1);
+    expect(h.types().at(-1), 'the last message').toBe('end');
+    expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
+    expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
     h.speak('what is the total');
     await h.settle(5_000);
-    expect(h.fresh()).toEqual([refusalText(h.fakes.query.view(), 'unavailable', null)]);
+    expect(h.fresh()).toEqual([]);
     expect(h.freshCalls()).toEqual([]);
     expect(h.intents.calls).toBe(0);
     expect(h.understood).toEqual(h.turns.map((spoken) => spoken.turn));

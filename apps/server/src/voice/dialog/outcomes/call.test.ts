@@ -1,0 +1,829 @@
+import { CommandIdSchema, type Request } from '@hear-my-cart/contracts';
+import { describe, expect, it } from 'vitest';
+
+import { welcome } from '../../templates/welcome.js';
+import { relayMessages } from '../../twilio/messages/index.js';
+import {
+  COFFEE,
+  hearToTheEnd,
+  itemLineOf,
+  offerWithdrawal,
+  openMenu,
+} from '../controller/key-lines-support.js';
+import {
+  scriptedResolver,
+  sendRemovalOfFirstItem,
+  soloCall,
+  staffedCall,
+  type ConversationHarness,
+} from '../controller/test-support.js';
+import { MENU_LEFT } from '../guided/index.js';
+import type { OutcomeAnnouncement } from './index.js';
+
+/*
+ * The words of the outcomes dialog as a call says them (docs/FEATURES.md, F06, F08 and sections
+ * 7.4 and 7.5; docs/EDGE_CASES.md, EC-DELIV, EC-APPR, EC-READY and EC-CALL; docs/TEST_PLAN.md, T07
+ * to T14): over the conversation's harness, with the fake facades of a staffed call or a solo demo
+ * on the sample basket (instant coffee, two packets; rice, bread and tea, one each).
+ *
+ * Each test checks every line said once its call is set up, in order, and, where the call ends,
+ * that the end is the last message sent. The setup's own lines are not checked here: the welcome
+ * and the linked call's first line (`staffedCall`, `soloCall`), and, for a call that starts with a
+ * request open, the removal of instant coffee sent through the keypad menu, with its readback and
+ * its first status (`callWithRequest`; `readyCallWithRequest`, which checks the review total said
+ * for Ready before that request is sent).
+ *
+ * The fake pairing's `endLink` announces the lane's end and then ends the link, as pairing does; it
+ * does not expire an open request. Where the request open as the lane ends is one that the lane's
+ * end expires (QUEUED, DELIVERED or DISCUSS), a test delivers the domain's order itself: the
+ * announcement, the request's EXPIRED status, then the end of the link.
+ */
+
+const RESET_ENDS =
+  'The cashier reset this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.';
+const CANCELLED_ENDS =
+  'The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.';
+const SESSION_ENDS =
+  'The checkout session has ended, so this call will end now. To carry on, call again and ask the cashier for a new code.';
+const UNRESOLVED_COFFEE =
+  'Your request for instant coffee was approved, but the register has not confirmed the change. Please check with the cashier.';
+const CANCELLED_BY_RESET = 'Your request was cancelled, because the checkout was reset.';
+const CLOSING =
+  'The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye.';
+const READY_1140 =
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+const WITHDRAWN_1240 =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand two hundred forty rupees.';
+const NO_LONGER_READY_1240 =
+  'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Press 7 to hear it again.';
+const READY_660 =
+  'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+const WITHDRAWN_760 =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is seven hundred sixty rupees.';
+const READY_760 =
+  'Your basket is marked ready for checkout. Your current total is seven hundred sixty rupees. Press 7 to hear it again.';
+const READY_BLOCKED_COFFEE =
+  'Your basket cannot be marked ready yet, because your request for instant coffee is still open. Press 6 for its status.';
+const READY_BLOCKED_COFFEE_UNKEYED =
+  'Your basket cannot be marked ready yet, because your request for instant coffee is still open.';
+const END_BLOCKED_COFFEE =
+  'The checkout cannot be finished yet, because your request for instant coffee is still open. Press 6 for its status.';
+const END_BLOCKED_COFFEE_UNKEYED =
+  'The checkout cannot be finished yet, because your request for instant coffee is still open.';
+const READY_NO_BILL_UNKEYED =
+  'Your basket was marked ready for checkout. The total is unavailable right now, because this call is not connected to a bill.';
+const CONFIRMED_NO_BILL =
+  'The register confirmed your request. Current bill details are unavailable right now.';
+const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+const RECEIPT_OUTSTANDING =
+  'The register has not yet confirmed that your request is on the cashier’s screen.';
+const ON_SCREEN = 'Your request is on the cashier’s screen.';
+const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashier.';
+const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
+const COFFEE_GONE =
+  'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
+const COFFEE_DECLINED =
+  'The cashier declined your request for instant coffee. Two packets are on the register.';
+const DECLINED_NO_BILL = 'The cashier declined your request.';
+const REMOVAL_READBACK =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+const WATCHING_COFFEE = 'I am now following instant coffee. I will tell you when it changes.';
+
+type LaneEndReason = Extract<OutcomeAnnouncement, { readonly kind: 'laneEnded' }>['reason'];
+
+const LANE_ENDS: readonly { readonly reason: LaneEndReason; readonly words: string }[] = [
+  { reason: 'laneReset', words: RESET_ENDS },
+  { reason: 'laneCancelled', words: CANCELLED_ENDS },
+  { reason: 'sessionEnded', words: SESSION_ENDS },
+];
+
+/** Declares every utterance sent so far heard to the end. */
+function heardAll(h: ConversationHarness): void {
+  for (const sent of h.tracker.sent()) h.tracker.finish(sent.id);
+}
+
+/** A staffed call that has sent the removal of instant coffee, with every line heard. */
+async function callWithRequest(
+  options: Parameters<typeof staffedCall>[0] = {},
+): Promise<ConversationHarness> {
+  const h = await staffedCall(options);
+  await sendRemovalOfFirstItem(h);
+  heardAll(h);
+  h.fresh();
+  h.freshCalls();
+  return h;
+}
+
+/**
+ * A staffed call whose basket the cashier marked ready, its review total said; the caller then sent
+ * the removal of instant coffee, as a request may be sent while the basket is ready. Every line
+ * heard.
+ */
+async function readyCallWithRequest(): Promise<ConversationHarness> {
+  const h = await staffedCall();
+  h.fakes.register.setState('READY');
+  announce(h, { kind: 'basketReady' });
+  await h.settle();
+  expect(h.fresh(), 'Ready').toEqual([READY_1140]);
+  heardAll(h);
+  await sendRemovalOfFirstItem(h);
+  heardAll(h);
+  h.fresh();
+  h.freshCalls();
+  return h;
+}
+
+/** The request the call sent, as it stands now. */
+function sentRequest(h: ConversationHarness): Request {
+  const [sent] = h.fakes.requests.sent();
+  if (sent === undefined) throw new Error('expected a request');
+  return sent;
+}
+
+/** What a request takes on when the cashier approves it. */
+function approval(h: ConversationHarness, request: Request): Partial<Request> {
+  const now = h.scheduler.now();
+  return {
+    decision: 'approved',
+    commandId: CommandIdSchema.parse('fake-approved-command'),
+    timestamps: { ...request.timestamps, approvedAt: now, updatedAt: now },
+  };
+}
+
+/** The register removes the coffee as the request asked, and the request is verified on it. */
+function verifiedOnTheWrite(h: ConversationHarness, request: Request): void {
+  h.fakes.register.setQuantity('COF-I', 0);
+  const view = h.fakes.query.view();
+  if (!view.available) throw new Error('expected the bill');
+  const removed = view.removed.find((line) => line.lineId === request.lineId);
+  if (removed === undefined) throw new Error('expected the removed line');
+  h.fakes.requests.update(request.requestId, {
+    status: 'VERIFIED',
+    origin: 'COMMAND',
+    observed: {
+      revision: view.revision,
+      lineVersion: removed.version,
+      quantity: 0,
+      discountPaise: 0,
+    },
+    ...approval(h, request),
+  });
+}
+
+function announce(h: ConversationHarness, announcement: OutcomeAnnouncement): void {
+  h.fakes.pairing.deliver({ kind: 'announcement', announcement });
+}
+
+/** The lane's end as the domain delivers it with a request open: the request expires with it. */
+function laneResetWithRequestOpen(h: ConversationHarness, request: Request): void {
+  announce(h, { kind: 'laneEnded', reason: 'laneReset' });
+  h.fakes.requests.update(request.requestId, { status: 'EXPIRED', expiredReason: 'laneReset' });
+  h.fakes.pairing.deliver({ kind: 'link', link: null });
+}
+
+/** Fails unless the call was ended once, and the end is the last message sent. */
+function endedOnce(h: ConversationHarness): void {
+  expect(
+    h.types().filter((type) => type === 'end'),
+    'the end of the call',
+  ).toHaveLength(1);
+  expect(h.types().at(-1), 'the last message').toBe('end');
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The end of the lane
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T14][F08] the end of the lane, as the call says it', () => {
+  it.each(LANE_ENDS)(
+    '[T14][F08] staffed call with no request open, the lane ends ($reason): the words to pair again, then the end of the call, and nothing after it; alerts stop and the resolver forgets',
+    async ({ reason, words }) => {
+      const h = await staffedCall();
+      h.fakes.pairing.endLink(reason);
+      await h.settle(5_000);
+      expect(h.fresh()).toEqual([words]);
+      endedOnce(h);
+      expect(h.freshCalls()).toEqual([
+        'alerts.stop',
+        'resolver.reset',
+        'alerts.stop',
+        'resolver.reset',
+      ]);
+    },
+  );
+
+  it.each(['APPROVED_PENDING', 'UNCERTAIN'] as const)(
+    '[T14][F08] staffed call with the request %s, then the lane is reset: that the request for instant coffee was approved and the register has not confirmed the change, then the words to pair again, then the end',
+    async (status) => {
+      const h = await callWithRequest();
+      const request = sentRequest(h);
+      h.fakes.requests.update(request.requestId, { status, ...approval(h, request) });
+      await h.settle();
+      expect(h.fresh(), 'the status').toEqual(status === 'UNCERTAIN' ? [UNCERTAIN] : []);
+      heardAll(h);
+      h.fakes.pairing.endLink('laneReset');
+      await h.settle(5_000);
+      expect(h.fresh()).toEqual([UNRESOLVED_COFFEE, RESET_ENDS]);
+      endedOnce(h);
+    },
+  );
+
+  it('[T14][F08] staffed call with the request delivered, then the lane is reset in the domain’s order: that the request was cancelled because the checkout was reset, with no item and no offer, then the words to pair again, then the end', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, { status: 'DELIVERED' });
+    await h.settle();
+    expect(h.fresh(), 'the status').toEqual([ON_SCREEN]);
+    heardAll(h);
+    laneResetWithRequestOpen(h, request);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([CANCELLED_BY_RESET, RESET_ENDS]);
+    endedOnce(h);
+  });
+
+  it('[T12][T14] the delivered line cut into and kept, then the lane is reset in the domain’s order: the kept line is not said, only that the request was cancelled, then the words to pair again, then the end', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, { status: 'DELIVERED' });
+    await h.settle();
+    expect(h.fresh(), 'the status').toEqual([ON_SCREEN]);
+    h.interrupt();
+    await h.settle();
+    expect(h.fresh(), 'what is said once the line is cut into').toEqual([]);
+    laneResetWithRequestOpen(h, request);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([CANCELLED_BY_RESET, RESET_ENDS]);
+    endedOnce(h);
+  });
+
+  it('[T12][T14][F08] staffed call, the request declined and that line cut into, so it is kept; the lane is reset before the next pause: the kept line is said again first, worded as for a call with no bill, with no item and no quantity, then the words to pair again, then the end of the call, with nothing after it', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, { status: 'DELIVERED' });
+    await h.settle();
+    expect(h.fresh(), 'the receipt').toEqual([ON_SCREEN]);
+    heardAll(h);
+    h.fakes.requests.update(request.requestId, { status: 'DECLINED', decision: 'declined' });
+    await h.settle();
+    expect(h.fresh(), 'the decline').toEqual([COFFEE_DECLINED]);
+    h.interrupt();
+    await h.settle();
+    expect(h.fresh(), 'what is said once the line is cut into').toEqual([]);
+    // Within the quiet after the cut, so the kept line still waits as the lane ends.
+    h.fakes.pairing.endLink('laneReset');
+    await h.settle(5_000);
+    expect(h.fresh(), 'what is said as the lane ends').toEqual([DECLINED_NO_BILL, RESET_ENDS]);
+    endedOnce(h);
+    await h.settle(5_000);
+    expect(h.fresh(), 'what is said after the end').toEqual([]);
+    endedOnce(h);
+  });
+
+  it.each(LANE_ENDS)(
+    '[T14][F08] staffed call with a readback heard to the end, then the lane ends ($reason): after the words to pair again and the end, 1 and spoken words get nothing said, reach no model, send nothing and open no confirmation',
+    async ({ reason, words }) => {
+      const h = await staffedCall();
+      h.press('#12');
+      await h.settle();
+      await h.armReadback();
+      expect(h.callSession.gate.pending()?.state, 'the readback was heard to the end').toBe(
+        'armed',
+      );
+      // Keys at once: the menu's lines for the hash key and 1 are not said once the menu has
+      // moved on, so the removal's readback is the one line.
+      expect(h.fresh(), 'the hash key, 1 and 2').toEqual([REMOVAL_READBACK]);
+      h.fakes.pairing.endLink(reason);
+      await h.settle(5_000);
+      expect(h.fresh(), 'what is said as the lane ends').toEqual([words]);
+      endedOnce(h);
+      expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
+      const modelCalls = h.intents.calls;
+
+      h.press('1');
+      await h.settle(5_000);
+      expect(h.fresh(), 'what 1 says').toEqual([]);
+      h.speak('Remove the coffee.');
+      await h.settle(5_000);
+      expect(h.fresh(), 'what the words get').toEqual([]);
+      expect(h.intents.calls, 'the model calls').toBe(modelCalls);
+      expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
+      expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
+      endedOnce(h);
+    },
+  );
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Ready, End and the review total
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The refusals the lane announces for the removal open on a call: Ready while the basket is
+ * scanning, and End while it is ready, which needs the request sent after Ready. Each as said
+ * without its last sentence, "Press 6 for its status.".
+ */
+const REFUSALS = [
+  {
+    action: 'ready',
+    basket: 'scanning',
+    call: (): Promise<ConversationHarness> => callWithRequest(),
+    unkeyed: READY_BLOCKED_COFFEE_UNKEYED,
+  },
+  {
+    action: 'end',
+    basket: 'ready',
+    call: readyCallWithRequest,
+    unkeyed: END_BLOCKED_COFFEE_UNKEYED,
+  },
+] as const;
+
+describe('[T11][F06] Ready, End and the review total, as the call says them', () => {
+  it('[T11][F06] staffed call: Ready says the review total, and 7 says it again; after an edit, the earlier total no longer stands and the new total is said, and 7 then says the basket is no longer ready, with the new total and never the earlier one', async () => {
+    const h = await staffedCall();
+    h.fakes.register.setState('READY');
+    announce(h, { kind: 'basketReady' });
+    await h.settle();
+    expect(h.fresh(), 'Ready').toEqual([READY_1140]);
+    heardAll(h);
+    h.press('7');
+    await h.settle();
+    expect(h.fresh(), '7 after Ready').toEqual([READY_1140]);
+    heardAll(h);
+
+    h.fakes.register.scan('BRD');
+    h.fakes.register.setState('SCANNING');
+    announce(h, { kind: 'reviewWithdrawn' });
+    await h.settle();
+    expect(h.fresh(), 'the edit after Ready').toEqual([WITHDRAWN_1240]);
+    heardAll(h);
+    h.press('7');
+    await h.settle();
+    expect(h.fresh(), '7 after the edit').toEqual([NO_LONGER_READY_1240]);
+  });
+
+  it('[T11][F06] solo demo: 8 with no request open gets the review total, and 7 says it again', async () => {
+    const h = await soloCall();
+    h.press('8');
+    await h.settle();
+    expect(h.fresh(), '8').toEqual([READY_1140]);
+    heardAll(h);
+    h.press('7');
+    await h.settle();
+    expect(h.fresh(), '7').toEqual([READY_1140]);
+  });
+
+  it('[T11][F06] staffed call with a request open: Ready refused says why and names the request’s item, with "Press 6 for its status." in the linked call; with the keypad menu opened before it is sent, without that sentence, then the menu’s line for its first item; once the request has closed in the same step, it is not said', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    announce(h, { kind: 'closeBlocked', requestId: request.requestId, action: 'ready' });
+    await h.settle();
+    expect(h.fresh(), 'Ready refused').toEqual([READY_BLOCKED_COFFEE]);
+
+    const menu = await callWithRequest();
+    announce(menu, {
+      kind: 'closeBlocked',
+      requestId: sentRequest(menu).requestId,
+      action: 'ready',
+    });
+    menu.press('#');
+    await menu.settle();
+    expect(menu.fresh(), 'Ready refused, as the menu opens').toEqual([
+      READY_BLOCKED_COFFEE_UNKEYED,
+      itemLineOf(menu, 'opened', COFFEE),
+    ]);
+
+    const closed = await callWithRequest();
+    const closing = sentRequest(closed);
+    announce(closed, { kind: 'closeBlocked', requestId: closing.requestId, action: 'ready' });
+    closed.fakes.requests.update(closing.requestId, { status: 'DECLINED', decision: 'declined' });
+    await closed.settle();
+    expect(closed.fresh(), 'Ready refused as the request closes').toEqual([COFFEE_DECLINED]);
+  });
+
+  it('[T11][F06] staffed call, the basket marked ready, then a request sent, which leaves it ready: the second Ready, refused for the open request on a ready basket, is said as "The checkout cannot be finished yet, …", naming the request’s item, with "Press 6 for its status." in the linked call; then nothing more is said within five seconds, and the call stays', async () => {
+    const h = await readyCallWithRequest();
+    const request = sentRequest(h);
+    expect(request.status, 'the request sent').toBe('QUEUED');
+    expect(h.fakes.query.view(), 'the basket once the request is sent').toMatchObject({
+      available: true,
+      state: 'READY',
+    });
+    announce(h, { kind: 'closeBlocked', requestId: request.requestId, action: 'ready' });
+    await h.settle();
+    expect(h.fresh(), 'Ready again').toEqual([END_BLOCKED_COFFEE]);
+    heardAll(h);
+
+    // The lane announces a refusal once for an open request, so End or Ready refused again for it
+    // announces nothing (packages/domain/test/spec/lane/ready-end.test.ts pins that). The fakes
+    // have no lane, so nothing is pressed here: the test checks only that nothing more is said in
+    // the five seconds after, and that the call stays.
+    await h.settle(5_000);
+    expect(h.fresh(), 'what is said in the five seconds after').toEqual([]);
+    expect(h.types(), 'the messages sent').not.toContain('end');
+  });
+
+  it.each(REFUSALS)(
+    '[T11][F06] staffed call with a request open, the basket $basket: 6 gives the status and the offer to withdraw, which is heard to the end; $action refused while that offer waits for its key is said without "Press 6 for its status.", as 6 gives no status there',
+    async ({ action, call, unkeyed }) => {
+      const h = await call();
+      const request = sentRequest(h);
+      await offerWithdrawal(h);
+      await hearToTheEnd(h);
+      announce(h, { kind: 'closeBlocked', requestId: request.requestId, action });
+      await h.settle();
+      expect(h.fresh(), `${action} refused while the offer waits`).toEqual([unkeyed]);
+    },
+  );
+
+  it.each(REFUSALS)(
+    '[T11][F06] staffed call with a request open, the basket $basket: the hash key opens the keypad menu; $action refused while the menu is open is said without "Press 6 for its status.", as 6 has no action there',
+    async ({ action, call, unkeyed }) => {
+      const h = await call();
+      const request = sentRequest(h);
+      await openMenu(h);
+      announce(h, { kind: 'closeBlocked', requestId: request.requestId, action });
+      await h.settle();
+      expect(h.fresh(), `${action} refused in the keypad menu`).toEqual([unkeyed]);
+    },
+  );
+
+  it('[T11][T14][F06] staffed call: the request verified on the register’s write, then Ready, then a Reset, all within the hold for that write, so the review total still waits behind the verified outcome as the lane ends: the outcome, worded as for a call with no bill, then the review total, which has no bill to give a total from, without "Press 7 to hear it again.", as 7 does nothing once the call ends, then the words to pair again, then the end', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    expect(h.fresh(), 'the approval').toEqual([]);
+    verifiedOnTheWrite(h, request);
+    await h.settle();
+    expect(h.fresh(), 'while the outcome is held').toEqual([]);
+    h.fakes.register.setState('READY');
+    announce(h, { kind: 'basketReady' });
+    await h.settle();
+    expect(h.fresh(), 'Ready, behind the held outcome').toEqual([]);
+    h.fakes.pairing.endLink('laneReset');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([CONFIRMED_NO_BILL, READY_NO_BILL_UNKEYED, RESET_ENDS]);
+    endedOnce(h);
+  });
+
+  it('[T11][F06] staffed call, End from READY: the closing words, then the end; an alert still waiting in the quiet after the caller spoke is not said, and a key pressed after the end gets nothing', async () => {
+    const resolver = scriptedResolver();
+    const h = await staffedCall({ parts: (real) => ({ ...real, resolver }) });
+    const coffee = h.fakes.register.line('COF-I');
+    if (coffee === null) throw new Error('expected the coffee');
+    resolver.next = { kind: 'watch', lineId: coffee.lineId };
+    h.speak('watch it');
+    await h.settle();
+    expect(h.fresh(), 'the watch').toEqual([WATCHING_COFFEE]);
+    heardAll(h);
+    // A write to the watched line in the quiet after the caller spoke: its alert waits.
+    h.fakes.register.setQuantity('COF-I', 1);
+    expect(h.queued.at(-1)?.priority, 'the line queued for the write').toBe('alert');
+
+    h.fakes.register.setState('READY');
+    h.fakes.register.setState('CLOSED');
+    announce(h, { kind: 'checkoutCompleted' });
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([CLOSING]);
+    endedOnce(h);
+    h.press('3');
+    await h.settle(5_000);
+    expect(h.fresh(), 'what 3 says after the end').toEqual([]);
+    endedOnce(h);
+  });
+
+  it('[T11][F06] staffed call, End from READY, with the link not yet ended: after the closing words and the end, while the socket is still open, a key gets nothing said and nothing can be drafted, sent or withdrawn; spoken words still reach the model, whose answer is not said', async () => {
+    const h = await staffedCall();
+    h.fakes.register.setState('READY');
+    h.fakes.register.setState('CLOSED');
+    announce(h, { kind: 'checkoutCompleted' });
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([CLOSING]);
+    endedOnce(h);
+    expect(h.fakes.query.view(), 'the bill, still linked').toMatchObject({
+      available: true,
+      state: 'CLOSED',
+    });
+
+    h.press('3');
+    await h.settle(5_000);
+    expect(h.fresh(), 'what 3 says').toEqual([]);
+
+    const modelCalls = h.intents.calls;
+    h.speak('What is my total?');
+    await h.settle(10_000);
+    expect(h.fresh(), 'what the words get').toEqual([]);
+    // As built: speech after the end still goes to the model while the call has its basket.
+    expect(h.intents.calls, 'the model calls for the words').toBe(modelCalls + 1);
+
+    h.press('#12');
+    await h.settle(5_000);
+    expect(h.fresh(), 'what the hash key, 1 and 2 say').toEqual([]);
+    expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
+    h.press('1');
+    h.press('6');
+    await h.settle(5_000);
+    expect(h.fresh(), 'what 1 and 6 say').toEqual([]);
+    expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
+    expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
+    endedOnce(h);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Notices and statuses in one step
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T07][T08][F06] notices overtaken in the same step', () => {
+  it('[T07][F06] staffed call, the request queued: the receipt notice says the register has not yet confirmed it is on the cashier’s screen; with the receipt in the same step, only that it is on the cashier’s screen', async () => {
+    const h = await callWithRequest();
+    announce(h, { kind: 'receiptOutstanding', requestId: sentRequest(h).requestId });
+    await h.settle();
+    expect(h.fresh(), 'the receipt notice').toEqual([RECEIPT_OUTSTANDING]);
+
+    const received = await callWithRequest();
+    const request = sentRequest(received);
+    announce(received, { kind: 'receiptOutstanding', requestId: request.requestId });
+    received.fakes.requests.update(request.requestId, { status: 'DELIVERED' });
+    await received.settle();
+    expect(received.fresh(), 'the notice and the receipt').toEqual([ON_SCREEN]);
+  });
+
+  it('[T08][F07] staffed call, the request approved: the approval notice and the verified outcome in the same step say only the verified outcome, after the hold for its write', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    expect(h.fresh(), 'the approval').toEqual([]);
+    announce(h, { kind: 'approvedWaiting', requestId: request.requestId });
+    verifiedOnTheWrite(h, request);
+    await h.settle();
+    expect(h.fresh(), 'while the outcome is held').toEqual([]);
+    await h.settle(1_000);
+    expect(h.fresh(), 'the notice and the outcome').toEqual([COFFEE_GONE]);
+  });
+
+  it('[T08][F07] staffed call, the request approved: uncertain, then verified in the same step: both are said, the uncertain line first', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    expect(h.fresh(), 'the approval').toEqual([]);
+    h.fakes.requests.update(request.requestId, { status: 'UNCERTAIN' });
+    verifiedOnTheWrite(h, request);
+    await h.settle(1_000);
+    expect(h.fresh()).toEqual([UNCERTAIN, COFFEE_GONE]);
+  });
+
+  it('[T08][F07] the approval notice is said while the request is still approved and waiting', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    announce(h, { kind: 'approvedWaiting', requestId: request.requestId });
+    await h.settle();
+    expect(h.fresh()).toEqual([APPROVED_WAITING]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * An outcome cut into and kept, said again
+ * ------------------------------------------------------------------------------------------ */
+
+/** What says a kept outcome again, as the test names say it, and how a test brings it about. */
+interface SaidAgain {
+  readonly by: string;
+  readonly ask: (h: ConversationHarness) => Promise<void>;
+}
+
+/** 7, before the quiet after the cut has run out: the kept outcome, then the last answer. */
+const BY_SEVEN: SaidAgain = {
+  by: '7',
+  ask: async (h) => {
+    h.press('7');
+    await h.settle();
+  },
+};
+
+/** The next pause: the quiet after the cut runs out, with no input. */
+const AT_THE_PAUSE: SaidAgain = {
+  by: 'the next pause',
+  ask: (h) => h.settle(5_000),
+};
+
+describe('[T12][F08] an outcome cut into and kept, then said again', () => {
+  it.each([
+    { ...BY_SEVEN, said: [CONNECTED] },
+    { ...AT_THE_PAUSE, said: [] },
+  ])(
+    '[T08][T12][F08] staffed call, the request approved, then uncertain: the caller cuts into the uncertain line, so it is kept; the write then verifies the request, whose outcome is said after the hold for that write; $by then does not say the uncertain line again, as the request has left that state, and 7 says the last answer before the keypad menu, the connected line',
+    async ({ ask, said }) => {
+      const h = await callWithRequest();
+      const request = sentRequest(h);
+      h.fakes.requests.update(request.requestId, {
+        status: 'APPROVED_PENDING',
+        ...approval(h, request),
+      });
+      await h.settle();
+      expect(h.fresh(), 'the approval').toEqual([]);
+      h.fakes.requests.update(request.requestId, { status: 'UNCERTAIN' });
+      await h.settle();
+      expect(h.fresh(), 'the uncertain change').toEqual([UNCERTAIN]);
+      h.interrupt();
+      await h.settle();
+      expect(h.fresh(), 'what is said once the line is cut into').toEqual([]);
+      verifiedOnTheWrite(h, request);
+      // The hold for the write, within the quiet after the cut.
+      await h.settle(1_000);
+      expect(h.fresh(), 'the verified outcome').toEqual([COFFEE_GONE]);
+
+      await ask(h);
+      // 7 says only the last answer before the keypad menu that sent the request, the connected
+      // line; the pause says nothing.
+      expect(h.fresh(), 'what is said').toEqual(said);
+      await h.settle(5_000);
+      expect(h.fresh(), 'what is said after it').toEqual([]);
+      h.press('7');
+      await h.settle();
+      expect(h.fresh(), '7 at the end').toEqual([CONNECTED]);
+    },
+  );
+
+  it.each([
+    { ...BY_SEVEN, after: [READY_BLOCKED_COFFEE, MENU_LEFT] },
+    { ...AT_THE_PAUSE, after: [READY_BLOCKED_COFFEE] },
+  ])(
+    '[T11][T12][F06] staffed call with a request open: Ready refused while the keypad menu is open is said without "Press 6 for its status.", and the caller cuts into it, so it is kept; 0 leaves the menu; $by then says it again, with that sentence, as the call is back in the linked call',
+    async ({ ask, after }) => {
+      const h = await callWithRequest();
+      const request = sentRequest(h);
+      await openMenu(h);
+      announce(h, { kind: 'closeBlocked', requestId: request.requestId, action: 'ready' });
+      await h.settle();
+      expect(h.fresh(), 'Ready refused in the keypad menu').toEqual([READY_BLOCKED_COFFEE_UNKEYED]);
+      h.interrupt();
+      await h.settle();
+      expect(h.fresh(), 'what is said once the line is cut into').toEqual([]);
+      h.press('0');
+      await h.settle();
+      expect(h.fresh(), '0 in the item list').toEqual([MENU_LEFT]);
+
+      await ask(h);
+      // After the kept line, 7 also says the last answer: the line that the menu was left.
+      expect(h.fresh(), 'what is said').toEqual(after);
+      await h.settle(5_000);
+      expect(h.fresh(), 'what is said after it').toEqual([]);
+    },
+  );
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The uncertain line, copied after a platform error
+ * ------------------------------------------------------------------------------------------ */
+
+/** How many records of `event` the call logged. */
+function loggedCount(h: ConversationHarness, event: string): number {
+  return h.capture.records().filter((record) => record.event === event).length;
+}
+
+/**
+ * The platform reports an error, delivered to the call session as the relay delivers it. The
+ * speech queue queues a copy of the line sent last; nothing is sent until the call's timers run.
+ */
+function platformError(h: ConversationHarness): void {
+  const before = loggedCount(h, 'speechQueuedAgain');
+  const message = relayMessages.parseInbound(JSON.stringify({ type: 'error' }));
+  if (message.type === 'setup') throw new Error('not a call message');
+  h.callSession.onMessage(message);
+  expect(loggedCount(h, 'speechQueuedAgain'), 'copies queued for the error').toBe(before + 1);
+}
+
+/**
+ * A staffed call whose request the cashier approved and which then became uncertain: the uncertain
+ * line is the line sent last, and it is not known to have finished.
+ */
+async function uncertainSentLast(): Promise<{ h: ConversationHarness; request: Request }> {
+  const h = await callWithRequest();
+  const request = sentRequest(h);
+  h.fakes.requests.update(request.requestId, {
+    status: 'APPROVED_PENDING',
+    ...approval(h, request),
+  });
+  await h.settle();
+  expect(h.fresh(), 'the approval').toEqual([]);
+  h.fakes.requests.update(request.requestId, { status: 'UNCERTAIN' });
+  await h.settle();
+  expect(h.fresh(), 'the uncertain change').toEqual([UNCERTAIN]);
+  return { h, request };
+}
+
+describe('[T08][T12][F08] the uncertain line, copied after a platform error', () => {
+  it('[T08][T12][F07][F08] staffed call, the request approved, then uncertain, that line sent last and not heard to the end, then a platform error, which queues a copy of it: with the request verified on the write before the copy is sent, the copy says nothing, as the request has left that state, and only the verified outcome is said, after the hold for its write; with the request still uncertain, the copy says the uncertain line again', async () => {
+    const { h: settled, request } = await uncertainSentLast();
+    const emptyBefore = loggedCount(settled, 'speechRenderEmpty');
+    platformError(settled);
+    verifiedOnTheWrite(settled, request);
+    expect(settled.fresh(), 'what is sent before the timers run').toEqual([]);
+    await settled.settle(1_000);
+    expect(settled.fresh(), 'the copy, then the verified outcome').toEqual([COFFEE_GONE]);
+    expect(
+      loggedCount(settled, 'speechRenderEmpty') - emptyBefore,
+      'lines rendered with no words: the copy',
+    ).toBe(1);
+    await settled.settle(5_000);
+    expect(settled.fresh(), 'what is said after it').toEqual([]);
+
+    const { h: standing } = await uncertainSentLast();
+    platformError(standing);
+    expect(standing.fresh(), 'what is sent before the timers run').toEqual([]);
+    await standing.settle();
+    expect(standing.fresh(), 'the copy').toEqual([UNCERTAIN]);
+    await standing.settle(5_000);
+    expect(standing.fresh(), 'what is said after it').toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * What no line says
+ * ------------------------------------------------------------------------------------------ */
+
+/** The words no line may say (docs/FEATURES.md, F06 and "What is never said"). */
+const PAID = /\bpaid\b|\bpayment verified\b/i;
+/** No line after the welcome says any of these. */
+const PAYMENT = /\bpa(id|y|yment)\b/i;
+
+/**
+ * Fails if a line sent says paid or payment verified, or if a line after the welcome says paid, pay
+ * or payment. The welcome asks the caller not to say payment details, as it must.
+ */
+function expectNoPayment(h: ConversationHarness): void {
+  const said = h.said();
+  expect(said[0], 'the first line sent').toBe(welcome());
+  expect(
+    said.filter((line) => PAID.test(line)),
+    'lines that say paid or payment verified',
+  ).toEqual([]);
+  expect(
+    said.slice(1).filter((line) => PAYMENT.test(line)),
+    'lines after the welcome that say paid, pay or payment',
+  ).toEqual([]);
+}
+
+describe('[T11] what no line says, over whole calls', () => {
+  it('[T11] a staffed call with a request verified, Ready, an edit, Ready again and End, and one ended by a reset with a request open: no line says paid or payment verified, and no line after the welcome, which asks the caller not to say payment details, says paid, pay or payment', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, { status: 'DELIVERED' });
+    await h.settle();
+    expect(h.fresh(), 'the receipt').toEqual([ON_SCREEN]);
+    verifiedOnTheWrite(h, request);
+    await h.settle(1_000);
+    expect(h.fresh(), 'the verified outcome').toEqual([COFFEE_GONE]);
+    heardAll(h);
+    h.fakes.register.setState('READY');
+    announce(h, { kind: 'basketReady' });
+    await h.settle();
+    expect(h.fresh(), 'Ready').toEqual([READY_660]);
+    heardAll(h);
+    h.fakes.register.scan('BRD');
+    h.fakes.register.setState('SCANNING');
+    announce(h, { kind: 'reviewWithdrawn' });
+    await h.settle();
+    expect(h.fresh(), 'the edit after Ready').toEqual([WITHDRAWN_760]);
+    heardAll(h);
+    h.fakes.register.setState('READY');
+    announce(h, { kind: 'basketReady' });
+    await h.settle();
+    expect(h.fresh(), 'Ready again').toEqual([READY_760]);
+    heardAll(h);
+    h.fakes.register.setState('CLOSED');
+    announce(h, { kind: 'checkoutCompleted' });
+    await h.settle(5_000);
+    expect(h.fresh(), 'End').toEqual([CLOSING]);
+    endedOnce(h);
+    expectNoPayment(h);
+
+    const reset = await callWithRequest();
+    const open = sentRequest(reset);
+    reset.fakes.requests.update(open.requestId, { status: 'DELIVERED' });
+    await reset.settle();
+    expect(reset.fresh(), 'the receipt').toEqual([ON_SCREEN]);
+    laneResetWithRequestOpen(reset, open);
+    await reset.settle(5_000);
+    expect(reset.fresh(), 'the reset').toEqual([CANCELLED_BY_RESET, RESET_ENDS]);
+    endedOnce(reset);
+    expectNoPayment(reset);
+  });
+});

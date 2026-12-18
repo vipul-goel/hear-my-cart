@@ -111,12 +111,12 @@ import {
  *   either. Two tests below pin that, where that answer is the one said for a 1 that did nothing
  *   while the bill could not be checked, which has no words once that request has been sent.
  * - The prompt for a key with no action can also stay the last answer sent once the menu has
- *   closed: when the step for 0 in the item list fails after it, and nothing is said, or when a
- *   removal is drafted right after it and the lane's announcement that it ended the call's link
- *   then ends the readback without a word (the readback is no answer). A repeat then says the
- *   last answer sent before the menu opened, the total, as after a send. The tests deliver that
- *   announcement alone, so the call keeps its link and the bill can be read; on a real call the
- *   link ends in the same step, after it, and speech then gets the line for a call with no basket.
+ *   closed: when the step for 0 in the item list fails after it, and nothing is said. A repeat then
+ *   says the last answer sent before the menu opened, the total, as after a send. When a removal is
+ *   drafted right after it and the lane then announces that it ended the call's link, the readback
+ *   ends with the lane, the call says the words to pair again and ends, and a repeat after the end
+ *   gets nothing said. The tests deliver that announcement alone, so the call keeps its link and
+ *   the bill can be read; on a real call the link ends in the same step, after it.
  * - Which answer is from before the menu goes by the order the lines were queued. An answer queued
  *   before the hash key and sent counts, even when it was sent after the menu opened: keys pressed
  *   before the welcome is sent, and the line that a request was cancelled as the hash key ended its
@@ -223,7 +223,7 @@ async function cancelledWhileRead(c: HarnessCall): Promise<string> {
  * The lane's announcement that it ended the call's link, delivered alone, as the bus would deliver
  * it. On a real call, pairing ends the link in the same step, after the announcement (the fake
  * pairing's `endLink` does both); here the link is kept, so the call keeps its basket and the bill
- * can be read.
+ * can be read. The call says the words to pair again and ends.
  */
 function laneEnds(h: ConversationHarness): void {
   h.fakes.pairing.deliver({
@@ -893,7 +893,7 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the lane then announces that it ended the call's link, which ends the readback without a word and leaves the bill readable, so that prompt is still the last answer sent: ${repeat.by} says the total again, never that prompt and never a line of the menu`, async () => {
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 2 drafts the removal; the lane then announces that it ended the call's link, which ends the readback and leaves the bill readable: the call says the words to pair again and ends, with nothing sent, and ${repeat.by} after the end gets nothing said`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await chooseCoffee(c.h);
@@ -901,11 +901,19 @@ for (const repeat of REPEATS) {
     isReadback(c.h, await pressKey(c.h, '2'));
     coffeeRemovalWaits(c.h);
     laneEnds(c.h);
-    expect(await saidWithin(c.h, 0), 'what is said as the lane ends').toEqual([]);
+    expect(await saidWithin(c.h, 0), 'what is said as the lane ends').toEqual([
+      'The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+    ]);
+    expect(
+      c.h.types().filter((type) => type === 'end'),
+      'the end of the call',
+    ).toHaveLength(1);
+    expect(c.h.types().at(-1), 'the last message').toBe('end');
+    expect(c.h.fakes.requests.sent(), 'the requests sent').toEqual([]);
     expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
     expect(c.h.fakes.request.open(), 'the request sent').toBeNull();
     expect(c.h.fakes.query.view().available, 'the bill can be read').toBe(true);
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 }

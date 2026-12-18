@@ -851,18 +851,27 @@ describe('[T06] no reminder where nothing waits, where the request cannot be sen
     ]);
   });
 
-  it('[T06] the coffee readback heard to the end, then the lane ends: the confirmation ends with it, and the words after it get the line that the bill cannot be checked, alone', async () => {
+  it('[T06] the coffee readback heard to the end, then the lane ends: the confirmation ends with it, the call says the words to pair again and ends, with nothing sent, and the words after the end get nothing said and reach no model', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
     await coffeeDraftArmed(h, model);
     h.fakes.pairing.endLink('laneCancelled');
     await h.settle(TURN_MS);
+    expect(h.fresh(), 'what the caller hears as the lane ends').toEqual([
+      'The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+    ]);
+    expect(
+      h.types().filter((type) => type === 'end'),
+      'the end of the call',
+    ).toHaveLength(1);
+    expect(h.types().at(-1), 'the last message').toBe('end');
+    expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
     expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
     model.answer(REMOVE_TEA, teaRemoved);
+    const modelCalls = h.intents.calls;
 
-    expect(await turn(h, REMOVE_TEA), 'what the caller hears for the words').toEqual([
-      CANNOT_CHECK,
-    ]);
+    expect(await turn(h, REMOVE_TEA), 'what the caller hears for the words').toEqual([]);
+    expect(h.intents.calls, 'the model calls for the words').toBe(modelCalls);
   });
 
   interface NothingPending extends Refusal {

@@ -381,7 +381,7 @@ describe('[F01] the keys of a solo demo', () => {
     expect(h.trace.at(-1)).toBe('facade session.soloSignal');
   });
 
-  it('[F01] 8 waits while a request is open; after the review total, a closed checkout says so', async () => {
+  it('[F01] 8 waits while a request is open; with none open, the review total is said, and after it a closed checkout says so', async () => {
     const h = await soloCall();
     await sendRemovalOfFirstItem(h);
     h.fresh();
@@ -392,8 +392,11 @@ describe('[F01] the keys of a solo demo', () => {
     const closed = await soloCall();
     closed.press('8');
     await closed.settle();
-    // The review total itself is announced by the simulated cashier, not said by the key.
-    expect(closed.fresh()).toEqual([]);
+    // The simulated cashier announces the review total, and the call says it, with the key that
+    // repeats it.
+    expect(closed.fresh()).toEqual([
+      'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.',
+    ]);
     expect(closed.fakes.query.view()).toMatchObject({ state: 'READY' });
     closed.fakes.register.setState('CLOSED');
     closed.press('9');

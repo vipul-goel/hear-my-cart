@@ -267,7 +267,10 @@ async function says(
   await answerArrives();
 }
 
-/** The lane ends the call's link without a word, and with it any confirmation pending. */
+/**
+ * The lane announces that it ended the call's link, and with it any confirmation pending: the call
+ * says the words to pair again and ends. The announcement is delivered alone, so the link is kept.
+ */
 function laneEnds(h: ConversationHarness): void {
   h.fakes.pairing.deliver({
     kind: 'announcement',
@@ -1532,25 +1535,56 @@ it('[F05] staffed call with a request open: a spoken change gets that a request 
  * A line not said is gone: never repeated, never counted, never logged
  * ------------------------------------------------------------------------------------------ */
 
-it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, and the lane ending the readback without a word, 7 says the line heard before the menu', async () => {
+it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, 7 says the line heard before the menu', async () => {
   const { h } = await linkedCall('staffed');
   h.press('#12');
   expect(await heard(h), 'the lines sent').toContain(readbackNow(h));
-  laneEnds(h);
-  expect(await heard(h), 'what is said as the lane ends').toEqual([]);
+  await hearToTheEnd(h);
+  const said = await pressKey(h, '1');
+  const sent = h.fakes.request.open();
+  if (sent === null) throw new Error('expected the request open');
+  expect(said, 'the status of the request sent').toEqual([
+    requestStatusAnswer(sent, h.fakes.query.view()),
+  ]);
+  h.tracker.finish();
   expect(h.callSession.gate.pending(), 'what waits for its key').toBeNull();
   expect(await pressKey(h, '7')).toEqual([CONNECTED]);
 });
 
-it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, and the lane ending the readback without a word, a spoken repeat says the line heard before the menu', async () => {
+it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, a spoken repeat says the line heard before the menu', async () => {
   const c = await linkedCall('staffed');
   c.h.press('#12');
   expect(await heard(c.h), 'the lines sent').toContain(readbackNow(c.h));
-  laneEnds(c.h);
-  expect(await heard(c.h), 'what is said as the lane ends').toEqual([]);
+  await hearToTheEnd(c.h);
+  const said = await pressKey(c.h, '1');
+  const sent = c.h.fakes.request.open();
+  if (sent === null) throw new Error('expected the request open');
+  expect(said, 'the status of the request sent').toEqual([
+    requestStatusAnswer(sent, c.h.fakes.query.view()),
+  ]);
+  c.h.tracker.finish();
+  expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
   c.resolver.next = REPEAT;
   c.h.speak('Say that again.');
   expect(await heard(c.h)).toEqual([CONNECTED]);
+});
+
+it('[T14][F08] staffed call: after the hash key, 1 and 2 at once, and the lane ending the readback: the call says the words to pair again and ends, with nothing sent and no confirmation waiting, and 7 after the end gets nothing said', async () => {
+  const { h } = await linkedCall('staffed');
+  h.press('#12');
+  expect(await heard(h), 'the lines sent').toContain(readbackNow(h));
+  laneEnds(h);
+  expect(await heard(h), 'what is said as the lane ends').toEqual([
+    'The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.',
+  ]);
+  expect(
+    h.types().filter((type) => type === 'end'),
+    'the end of the call',
+  ).toHaveLength(1);
+  expect(h.types().at(-1), 'the last message').toBe('end');
+  expect(h.fakes.requests.sent(), 'the requests sent').toEqual([]);
+  expect(h.callSession.gate.pending(), 'what waits for its key').toBeNull();
+  expect(await pressKey(h, '7'), 'what 7 says after the end').toEqual([]);
 });
 
 it('[T12][F03][F04] staffed call: 1 and the hash key at once, then 5 in the item list within 10 seconds: its prompt is said, as the prompt for 1 never was', async () => {
