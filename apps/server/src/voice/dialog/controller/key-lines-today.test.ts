@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
+import { CODE_PROMPT } from '../../templates/pairing/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -60,7 +61,6 @@ import {
   REVIEW_TOTAL_WAITS,
   SOLO_NOT_STARTED,
   SOLO_STARTED,
-  STAFFED_NOT_AVAILABLE,
   keypadMenuSpeech,
   noActionWords,
 } from './words.js';
@@ -96,7 +96,7 @@ import {
  *    1. the first line of the call is the welcome itself
  *    2. 0 gets the choices
  *    3. with no input, the choices are said again after the silence
- *    4. 2 on a new call gets that the staffed checkout is not available, then the choices
+ *    4. 2 on a new call gets the prompt for the six-digit code
  *    5. 1 where no solo demo can start gets that it could not start, then the choices
  *    6. speech gets the prompt to choose with the keypad, then the choices
  *    7. <key> has no action and gets the prompt for a key with no action: one test for each of 3,
@@ -435,9 +435,9 @@ it('[T01][F01] welcome: with no input, the choices are said again after the sile
   expect(await saidWithin(h, 1)).toEqual([welcomeChoices()]);
 });
 
-it('[F01] welcome: 2 on a new call gets that the staffed checkout is not available, then the choices', async () => {
+it('[F01] welcome: 2 on a new call gets the prompt for the six-digit code', async () => {
   const h = await newCall();
-  expect(await pressKey(h, '2')).toEqual([STAFFED_NOT_AVAILABLE, welcomeChoices()]);
+  expect(await pressKey(h, '2')).toEqual([CODE_PROMPT]);
   expect(await saidWithin(h, AFTER_MS)).toEqual([]);
 });
 

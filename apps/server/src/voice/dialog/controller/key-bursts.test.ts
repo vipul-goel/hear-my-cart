@@ -2,6 +2,7 @@ import type { Sku } from '@hear-my-cart/contracts';
 import { afterEach, expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
+import { CODE_PROMPT } from '../../templates/pairing/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -68,7 +69,6 @@ import {
   REVIEW_TOTAL_WAITS,
   SOLO_NOT_STARTED,
   SOLO_STARTED,
-  STAFFED_NOT_AVAILABLE,
   keypadMenuSpeech,
   noActionWords,
 } from './words.js';
@@ -921,14 +921,10 @@ it('[T12][F01] welcome: 3, then speech before its prompt is sent: the prompt, th
   expect(await heard(h)).toEqual([noActionIn('welcome', null), speechAtWelcome()]);
 });
 
-it('[T12][F01] welcome: 3, then 2 on a new call before its prompt is sent: the prompt, that the staffed checkout is not available, then the choices', async () => {
+it('[T12][F01] welcome: 3, then 2 on a new call before its prompt is sent: only the prompt for the code', async () => {
   const h = await newCall();
   h.press('32');
-  expect(await heard(h)).toEqual([
-    noActionIn('welcome', null),
-    STAFFED_NOT_AVAILABLE,
-    welcomeChoices(),
-  ]);
+  expect(await heard(h)).toEqual([CODE_PROMPT]);
 });
 
 it('[T12][F01] welcome of a call linked to its lane: 3, then 1 before its prompt is sent: the prompt, that the solo demo could not start, then the choices', async () => {
@@ -1333,10 +1329,10 @@ it('[F01] welcome: 0, then speech before the choices are sent: the choices, then
   expect(await heard(h)).toEqual([welcomeChoices(), speechAtWelcome()]);
 });
 
-it('[F01] welcome: 0, then 2 on a new call before the choices are sent: the choices, that the staffed checkout is not available, then the choices', async () => {
+it('[F01] welcome: 0, then 2 on a new call before the choices are sent: only the prompt for the code', async () => {
   const h = await newCall();
   h.press('02');
-  expect(await heard(h)).toEqual([welcomeChoices(), STAFFED_NOT_AVAILABLE, welcomeChoices()]);
+  expect(await heard(h)).toEqual([CODE_PROMPT]);
 });
 
 it('[F01] welcome of a call linked to its lane: 0, then 1 before the choices are sent: the choices, that the solo demo could not start, then the choices', async () => {
@@ -1361,10 +1357,10 @@ it('[F01] welcome of a call linked to its lane: 2 as the silence brings the choi
   expect(h.fresh()).toEqual([CONNECTED]);
 });
 
-it('[F01] welcome: 2 on a new call, then 1 before the choices after the reason are sent: the reason, then the solo start line', async () => {
+it('[F01] welcome: 2 on a new call, then 1 before the prompt for the code is sent: the prompt for the code, and nothing for the 1, a digit of the code', async () => {
   const h = await newCall();
   h.press('21');
-  expect(await heard(h)).toEqual([STAFFED_NOT_AVAILABLE, SOLO_STARTED]);
+  expect(await heard(h)).toEqual([CODE_PROMPT]);
 });
 
 it('[F01] welcome of a call linked to its lane: 1, then 2 before the choices after the reason are sent: the reason, then "Connected."', async () => {

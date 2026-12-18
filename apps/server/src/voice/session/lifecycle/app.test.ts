@@ -19,8 +19,9 @@ import {
   linkThroughServices,
   servicesOfApp,
 } from '../../../wiring/test-support.js';
-import { SOLO_NOT_STARTED, STAFFED_NOT_AVAILABLE } from '../../dialog/controller/words.js';
+import { SOLO_NOT_STARTED } from '../../dialog/controller/words.js';
 import { welcome, welcomeChoices } from '../../templates/index.js';
+import { CODE_PROMPT } from '../../templates/pairing/index.js';
 import { ENDED_CALL_MEMORY_MS, RELAY_TOKEN_TTL_MS, twiml } from '../../twilio/index.js';
 
 /*
@@ -115,7 +116,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
     },
   );
 
-  it('[F01] on a phone call, 1 at the welcome starts no solo demo and 2 starts no pairing: each says so, then the choices again', async () => {
+  it('[F01] on a phone call, 1 at the welcome starts no solo demo: it says so, then the choices again; 2 then opens the code entry with its prompt', async () => {
     const testApp = await createTestApp({ env: localEnv('full') });
     const { call } = await connectedCall(testApp);
 
@@ -126,12 +127,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
 
     const heard = call.utterances();
     expect(heard[0]).toBe(welcome());
-    expect(heard.slice(1)).toEqual([
-      SOLO_NOT_STARTED,
-      welcomeChoices(),
-      STAFFED_NOT_AVAILABLE,
-      welcomeChoices(),
-    ]);
+    expect(heard.slice(1)).toEqual([SOLO_NOT_STARTED, welcomeChoices(), CODE_PROMPT]);
     expect(call.endReceived()).toBe(false);
     call.hangUp();
     await call.closed;

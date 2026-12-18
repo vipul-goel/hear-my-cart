@@ -49,13 +49,16 @@ const TOTAL_WORDS = 'one thousand one hundred forty rupees';
 const DRAFT_LIFE_MS = 45_000;
 
 /*
- * A phone call has no solo demo and no pairing, so at the welcome 1 and 2 are refused with these
- * two lines, each followed by the choices. They are the conversation's own words, from
+ * A phone call has no solo demo, so at the welcome 1 is refused with this line, followed by the
+ * choices. It is the conversation's own words, from
  * apps/server/src/voice/dialog/controller/words.ts, which the server package does not export, so
- * they are written out here.
+ * it is written out here.
  */
 const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';
-const STAFFED_NOT_AVAILABLE = 'The staffed checkout is not available on this call yet.';
+// Written out in the same way: the prompt with which 2 at the welcome opens the code entry, and the
+// fixed line for speech in the code entry (apps/server/src/voice/templates/pairing/index.ts).
+const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
+const SPEECH_IN_CODE_ENTRY = 'Please use the keypad to enter the code.';
 // Written out in the same way: the fixed prompt for speech at the welcome
 // (apps/server/src/voice/dialog/welcome/words.ts), and the prompt for a key with no action at
 // the welcome, where 0 repeats the choices (apps/server/src/voice/dialog/controller/words.ts).
@@ -291,7 +294,7 @@ describe('[F10] a call when the full conversation is configured', () => {
     ['unset', null],
     ['full', 'full'],
   ] as const)(
-    '[F10] with the voice flow %s the call runs the conversation: a phone call has no solo demo and no pairing, so 1 and 2 at the welcome are refused with a line each, then the choices; speech gets the fixed prompt, and the call goes on',
+    '[F10] with the voice flow %s the call runs the conversation: a phone call has no solo demo, so 1 at the welcome is refused with a line, then the choices, and speech gets the fixed prompt; 2 opens the code entry with its prompt, the choices still waiting are not said, speech there gets its fixed line, and the call goes on',
     async (_name, voiceFlow) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
@@ -310,10 +313,8 @@ describe('[F10] a call when the full conversation is configured', () => {
         welcomeChoices(),
         SPEECH_AT_WELCOME,
         SOLO_NOT_STARTED,
-        welcomeChoices(),
-        STAFFED_NOT_AVAILABLE,
-        welcomeChoices(),
-        SPEECH_AT_WELCOME,
+        CODE_PROMPT,
+        SPEECH_IN_CODE_ENTRY,
       ]);
       expect(call.endReceived()).toBe(false);
       expect(call.closeInfo()).toBeNull();

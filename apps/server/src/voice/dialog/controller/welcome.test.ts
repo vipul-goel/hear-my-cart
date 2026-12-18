@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { CODE_PROMPT } from '../../templates/pairing/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS } from '../types.js';
 import { WELCOME_GOODBYE, estimatedSpeakingMs, speechAtWelcome } from '../welcome/index.js';
-import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, STAFFED_NOT_AVAILABLE } from './words.js';
+import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED } from './words.js';
 import { createConversation } from './index.js';
 import {
   WELCOME_SILENCE_MS,
@@ -203,27 +204,25 @@ describe('[F01] 1: a solo demo', () => {
 });
 
 describe('[F01] 2: the staffed checkout', () => {
-  it('[F01] on a new call, 2 says the staffed checkout is not available yet, then the choices, and pairs nothing', async () => {
+  it('[F01] on a new call, 2 opens the code entry with its prompt and pairs nothing; the welcome says nothing more, and 1 is a digit of the code', async () => {
     const h = conversationHarness();
     await h.settle();
     h.fresh();
     await h.settle(WELCOME_MS);
     h.press('2');
     await h.settle();
-    expect(h.fresh()).toEqual([STAFFED_NOT_AVAILABLE, welcomeChoices()]);
+    expect(h.fresh()).toEqual([CODE_PROMPT]);
     expect(h.trace.filter((entry) => entry.startsWith('facade'))).toEqual([]);
     expect(h.fakes.calls).toEqual([]);
     expect(h.fakes.session.standing().state).toBe('unpaired');
-    expect(h.inputMode()).toBe('menu');
+    expect(h.inputMode()).toBe('codeDigits');
     expect(h.intents.calls).toBe(0);
-    // The welcome waits as before: the choices again after the silence that follows both lines,
-    // and 1 still works.
-    await saysAt(h, estimatedSpeakingMs(STAFFED_NOT_AVAILABLE) + CHOICES_MS + WELCOME_SILENCE_MS, [
-      welcomeChoices(),
-    ]);
+    // The welcome waits no more: no repeat of the choices and no goodbye in the whole time they
+    // would take, and 1 is a digit of the code, which says nothing.
+    await saysAt(h, WELCOME_TO_GOODBYE_MS, []);
     h.press('1');
     await h.settle();
-    expect(h.fresh()).toEqual([SOLO_STARTED]);
+    expect(h.fresh()).toEqual([]);
   });
 
   it('[F01] a call already linked to its lane is connected at once on 2', async () => {

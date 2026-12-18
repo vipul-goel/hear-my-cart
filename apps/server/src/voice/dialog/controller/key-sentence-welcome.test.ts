@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 
+import { CODE_PROMPT } from '../../templates/pairing/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -40,13 +41,7 @@ import {
   sendHeard,
 } from './menu-repeat-support.js';
 import { conversationHarness, type ConversationHarness } from './test-support.js';
-import {
-  CONNECTED,
-  SOLO_NOT_STARTED,
-  SOLO_STARTED,
-  STAFFED_NOT_AVAILABLE,
-  noActionWords,
-} from './words.js';
+import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './words.js';
 
 /*
  * The welcome, the solo start line and "Connected." when keys or speech come before they are sent
@@ -55,9 +50,10 @@ import {
  * example, how many coffees, or press 0 for help." and "Ask about your bill or press 0 for help.".
  *
  * - The welcome is said with its choices only while the welcome still waits for a choice when it
- *   is sent. Once 1 has started a solo demo, or 2 has connected a call already linked to its lane,
- *   it is said without them. A 1 or a 2 that cannot take up its mode, 0, speech and a key with no
- *   action leave the welcome waiting, and the welcome is said whole.
+ *   is sent. Once 1 has started a solo demo, 2 has connected a call already linked to its lane, or
+ *   2 has opened the code entry on a new call, it is said without them. A 1 or a 2 that cannot
+ *   take up its mode, 0, speech and a key with no action leave the welcome waiting, and the
+ *   welcome is said whole.
  * - The solo start line and "Connected." are said with their sentence that names 0 only while the
  *   call is still in the linked call when they are sent. The hash key into the keypad menu and a
  *   spoken change that opens a readback leave it; a call that leaves and comes back before the line
@@ -186,6 +182,15 @@ for (const mode of MODES) {
   });
 }
 
+it('[F01] a new call: 2 before the welcome is sent opens the code entry: the welcome without its two sentences of choices, then the prompt for the code; the disclosure is said; 1 then is a digit of the code and says nothing', async () => {
+  const c = newCall('solo', 'unpaired');
+  c.h.press('2');
+  const said = await heard(c.h);
+  expectDisclosed(said, DISCLOSURE_SENTENCES);
+  expect(said, 'the lines sent').toEqual([WELCOME_DISCLOSURE, CODE_PROMPT]);
+  expect(await pressKey(c.h, '1'), '1, a digit of the code').toEqual([]);
+});
+
 /* ------------------------------------------------------------------------------------------ *
  * The welcome: inputs before it is sent that leave it waiting for a choice
  * ------------------------------------------------------------------------------------------ */
@@ -204,15 +209,6 @@ interface WelcomeWaits {
 }
 
 const WELCOME_WAITS: readonly WelcomeWaits[] = [
-  {
-    what: '2 on a new call, where the staffed checkout is not available yet',
-    start: 'unpaired',
-    give: (c) => {
-      c.h.press('2');
-    },
-    after: [STAFFED_NOT_AVAILABLE, welcomeChoices()],
-    probe: { key: '1', gets: SOLO_STARTED },
-  },
   {
     what: '1 on a call linked to its lane, where no solo demo can start',
     start: 'linked',
