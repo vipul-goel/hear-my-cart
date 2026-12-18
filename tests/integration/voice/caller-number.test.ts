@@ -200,7 +200,7 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
   );
 
   it.each(cases)(
-    '[T15] a call from %s ended by the %s: no log record holds the number, its digits or its caller key, and neither does any relay message or the TwiML answer',
+    '[T15] a call from %s ended by the %s: no log record holds the number, its digits or its caller key, and neither does any relay message the server sends or the TwiML answer',
     async (_name, end, number) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
       expect(testApp.config.voiceFlow).toBe('full');

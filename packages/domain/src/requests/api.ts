@@ -11,10 +11,11 @@
  *   on a tombstone (`lineNotActive`), for a quantity outside 0 to 99 (`quantityOutOfRange`) and
  *   for the quantity the line already has (`noChange`: no draft, no card). An absolute quantity of
  *   zero is a removal. A new draft replaces the previous one. A draft lives `DRAFT_EXPIRY_MS` and
- *   is discarded by its deadline, by `discardDraft` (2, pause, target changed) and by
- *   `terminate`. Speech alone never discards a draft; the gate owns the readback state and the
- *   book's copy stays `reading`. A draft has expired once `ctx.now` reaches its `expiresAt`, even
- *   before its deadline is delivered: a submit at or after that time is `draftExpired`.
+ *   is discarded by its deadline, by `discardDraft` (2, pause, target changed, the end of the
+ *   call's link) and by `terminate`. Speech alone never discards a draft; the gate owns the
+ *   readback state and the book's copy stays `reading`. A draft has expired once `ctx.now` reaches
+ *   its `expiresAt`, even before its deadline is delivered: a submit at or after that time is
+ *   `draftExpired`.
  * - Submit (the consent gate accepted a fresh 1): only the stored draft, before it expires, with
  *   the target line still at the draft's line ID and version (`targetChanged` otherwise) and no
  *   request open. It creates the request QUEUED at `FIRST_REQUEST_VERSION`, mints its ID, emits
@@ -71,8 +72,10 @@
  *     `checkCodeIssue` names as `settlingRequest`, read in the same serial step (F08 in
  *     docs/FEATURES.md, and the Sessions row of docs/TRD.md section 14).
  *   - End from READY gives this book no `terminate`: the lane refuses it while a request is open,
- *     so none is open then. A draft left in the book ends at its own deadline, and a submit on the
- *     CLOSED basket is refused (`basketClosed`).
+ *     so none is open then. A submit of a draft left in the book is refused on the CLOSED basket
+ *     (`basketClosed`), and the draft ends at its own deadline at the latest: when the call's link
+ *     ends, the server asks on its scheduler's next turn to discard that call's own draft
+ *     (`discardDraft`, `cancelled`), which can be refused.
  * - This book announces nothing about a request in `callEnded`. With the hang-up order in
  *   `effects.ts`, the server gives this book `terminate` (`callEnded`) before it gives pairing
  *   `callEnded`, so such a request was approved while its call was still linked, when the lane

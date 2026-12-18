@@ -57,7 +57,7 @@ import { createQueryFacade } from '../../services/query/index.js';
  * - The request facade sends nothing anywhere: there is no request, and `submit` and `withdraw`
  *   are refused as `notLinked`, because no register is connected in this build.
  * - The session facade starts unpaired. `startSolo` succeeds once and gives the call the demo
- *   basket. Staffed pairing from the phone is not built, so no code is ever accepted: a code
+ *   basket. This typed call has no lane to pair with, so no code is ever accepted here: a code
  *   entry is refused as `codeNotAccepted` and counted against the call, as the pairing service
  *   counts it, until the attempts run out; the lane steps find nothing reserved. There is no
  *   simulated cashier yet, so the solo signals are refused as `nothingWaiting`. No message is

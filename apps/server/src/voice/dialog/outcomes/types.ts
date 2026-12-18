@@ -83,7 +83,8 @@ export interface OutcomeWords {
    * sends the speech still waiting, alerts excepted, then ends it. From then on the conversation's
    * view of the session drops each line queued later that the queue would send after these lines
    * (`controller/watched-session.ts`, "The end of the call"), and once the end has been sent the
-   * queue drops every later line itself. `stay`: the call goes on.
+   * queue drops every later line itself. The view's `repeat` then says nothing and gives null.
+   * `stay`: the call goes on.
    */
   readonly then: 'stay' | 'end';
 }

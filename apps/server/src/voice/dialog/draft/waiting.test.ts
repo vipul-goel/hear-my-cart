@@ -109,7 +109,7 @@ describe('[T06] what still waits, and the keys that act on it then', () => {
     expect(waitingReminder('withdrawal', COFFEE, 'stopped')).toBe(OFFER_STOPPED);
   });
 
-  it('[T06] while it is being read: nothing, since a reading follows and gives the keys', () => {
+  it('[T06] while it is being read: nothing, as "Press 1" would not be true yet', () => {
     for (const subject of SUBJECTS) {
       expect(waitingReminder(subject, COFFEE, 'reading'), subject).toBeNull();
       expect(waitingReminder(subject, null, 'reading'), subject).toBeNull();

@@ -442,7 +442,8 @@ export async function lineScene(
   if (approach === 'armed') await arm(h);
   if (approach === 'stopped') await stopReplays(h);
 
-  // In the reading state nothing more is waited for than the line itself: the replay follows.
+  // In the reading state only the line itself is waited for, so that a reading the gate says
+  // later by itself is not counted with it.
   const settled = approach === 'armed' || approach === 'stopped';
   const lastDelay = approach === 'readback playing' ? AFTER_REPLAY_MS : undefined;
   const lastWait = settled ? TURN_MS : (lastDelay ?? 0);

@@ -37,16 +37,18 @@ import type { IdSource, RandomSource } from './kernel/index.js';
  * generation End closed, or `laneReset` naming the generation Reset started, and its effects. The
  * server reduces and performs these steps as one serial step: no other action for that lane, its
  * request books or pairing runs between them. End from READY gives the request book no `terminate`,
- * since the lane refuses it while a request is open: a draft left there ends at its own deadline,
- * and a submit on the CLOSED basket is refused. An announcement to a basket goes to the call linked
- * to that generation when the announce effect is performed (see `AnnounceEffect`). So the End or
- * Reset words, and the request book's words on a request that End or Reset expired, reach the call
- * that was linked when the lane step returned; then its link ends, and nothing said afterwards
- * about that generation reaches a call. An APPROVED_PENDING or UNCERTAIN request is not expired and
- * `terminate` says nothing about it: what the request book says about it later goes to a generation
- * that no call is linked to and none can link to (End's closed flag refuses every code for it, and
- * Reset's codes are for the new generation), so it is reconciled without new disclosures to the
- * shopper (F08 in docs/FEATURES.md).
+ * since the lane refuses it while a request is open. A submit of a draft left there is refused on
+ * the CLOSED basket, and the draft ends at its own deadline at the latest: when the call's link
+ * ends, the server asks on its scheduler's next turn to discard that call's own draft
+ * (`discardDraft`, `cancelled`), which can be refused. An announcement to a basket goes to the call
+ * linked to that generation when the announce effect is performed (see `AnnounceEffect`). So the
+ * End or Reset words, and the request book's words on a request that End or Reset expired, reach
+ * the call that was linked when the lane step returned; then its link ends, and nothing said
+ * afterwards about that generation reaches a call. An APPROVED_PENDING or UNCERTAIN request is not
+ * expired and `terminate` says nothing about it: what the request book says about it later goes to
+ * a generation that no call is linked to and none can link to (End's closed flag refuses every code
+ * for it, and Reset's codes are for the new generation), so it is reconciled without new
+ * disclosures to the shopper (F08 in docs/FEATURES.md).
  *
  * When a linked call hangs up, the server gives the request book of the generation the call was
  * linked to its `terminate` (`callEnded`) before it gives pairing `callEnded`. So before the lane

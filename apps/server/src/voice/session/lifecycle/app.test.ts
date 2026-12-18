@@ -229,7 +229,9 @@ describe('[T14] the end of a call of the real app tears its facades down once', 
     const before = state();
     expect(before.link).toEqual({ lane: LANE_A, ...at });
     expect(before.open).toBeNull();
-    // Whatever the store answers, the status route answers with a hang-up (docs/twilio-setup.md).
+    // The status route answers with a hang-up, except for a session reported failed while the call
+    // is still in progress: one line in the platform's own voice then comes before the hang-up.
+    // None of the callbacks here is that case: none says a session failed with the call going.
     const hangUp = { status: 200, contentType: twiml.TWIML_CONTENT_TYPE, body: twiml.HANGUP_TWIML };
 
     expect(await stranger.postStatus({ CallStatus: 'completed' })).toEqual(hangUp);

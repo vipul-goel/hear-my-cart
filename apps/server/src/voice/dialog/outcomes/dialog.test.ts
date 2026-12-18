@@ -1374,7 +1374,7 @@ describe('[T14][F08] the end of the lane', () => {
   });
 
   it.each(LANE_ENDS)(
-    '[T14][F08] $reason when the open request cannot be read: the fault is thrown on, so nothing is said for it and the call is not ended by it',
+    '[T14][F08] $reason when the open request cannot be read: the fault is thrown on to the conversation, and the dialog gives no words for it',
     ({ reason }) => {
       const b = bench();
       b.controls.open = () => {

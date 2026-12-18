@@ -37,9 +37,6 @@ export function linkedLine(mode: CallMode, namesKeys: boolean): string {
 /** When 1 at the welcome did not start a solo demo. The choices follow. */
 export const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';
 
-/** When 2 at the welcome leads to no pairing step (`pairing/index.ts`). The choices follow. */
-export const STAFFED_NOT_AVAILABLE = 'The staffed checkout is not available on this call yet.';
-
 /** The notice two seconds after an approval with no register result yet (section 7.4). */
 export const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 

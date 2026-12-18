@@ -216,9 +216,9 @@ async function linkedCall(): Promise<WholeCall> {
   session.start();
   await flush(whole);
 
-  // The conversation takes no pairing step on a phone call, so the call is linked through the
-  // register's pairing service: the cashier issues a code, the code and the shopper's 1 go to
-  // pairing for this call, and the cashier accepts. 2 at the welcome then connects the call.
+  // This links the call through the register's pairing service directly, not by keying the code:
+  // the cashier issues a code, the code and the shopper's confirmation go to pairing for this
+  // call, and the cashier accepts. 2 at the welcome then connects the call.
   const { generation } = at;
   expect(await world.act(LANE_A, { type: 'IssueCode', generation })).toEqual(APPLIED);
   const code = world.services.pairing.laneView(LANE_A)?.state.code;
