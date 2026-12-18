@@ -530,8 +530,8 @@ export type CreateConversation = (deps: DialogDeps) => CallFlow;
 
 /**
  * What the flow of one connected call is built from: a call flow's dependencies and, when
- * something has given the call its facades, those facades. Until the composition root gives real
- * calls their facades, only tests and the typed development caller give them.
+ * something has given the call its facades, those facades: the composition root's, over the
+ * register's services, or those a test or the typed development caller builds.
  */
 export interface CallFlowChoiceDeps extends CallFlowDeps {
   /** The call's facades. With them, and the voice flow `full`, the call runs the conversation. */

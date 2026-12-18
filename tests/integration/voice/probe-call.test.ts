@@ -1,11 +1,12 @@
 import {
-  fullFlowUnavailable,
   probeConsentReadback,
   probeConsentResult,
   probeGoodbye,
   probeGreeting,
   probeUnderstood,
   sessionPrompts,
+  welcome,
+  welcomeChoices,
 } from '@hear-my-cart/server/voice/templates';
 import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -46,6 +47,20 @@ const READBACK = probeConsentReadback();
 const UNCERTAIN = sessionPrompts.consentUncertain();
 const TOTAL_WORDS = 'one thousand one hundred forty rupees';
 const DRAFT_LIFE_MS = 45_000;
+
+/*
+ * A phone call has no solo demo and no pairing, so at the welcome 1 and 2 are refused with these
+ * two lines, each followed by the choices. They are the conversation's own words, from
+ * apps/server/src/voice/dialog/controller/words.ts, which the server package does not export, so
+ * they are written out here.
+ */
+const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';
+const STAFFED_NOT_AVAILABLE = 'The staffed checkout is not available on this call yet.';
+// Written out in the same way: the fixed prompt for speech at the welcome
+// (apps/server/src/voice/dialog/welcome/words.ts), and the prompt for a key with no action at
+// the welcome, where 0 repeats the choices (apps/server/src/voice/dialog/controller/words.ts).
+const SPEECH_AT_WELCOME = `Please choose with the keypad. ${welcomeChoices()}`;
+const WELCOME_NO_ACTION = 'That key does nothing here. Press 0 to hear the choices again.';
 
 afterEach(async () => {
   closeCallers();
@@ -229,7 +244,7 @@ describe('[T15] the message trace of a probe call through the real app', () => {
     const call = await caller.connect({ closeOnEnd: false });
     call.press('4');
     await flush(call, testApp.scheduler);
-    expect(call.utterances()).toEqual([fullFlowUnavailable()]);
+    expect(call.utterances()).toEqual([welcome(), WELCOME_NO_ACTION]);
     call.hangUp();
     await call.closed;
     await vi.waitFor(() => {
@@ -276,7 +291,7 @@ describe('[F10] a call when the full conversation is configured', () => {
     ['unset', null],
     ['full', 'full'],
   ] as const)(
-    '[F10] with the voice flow %s the caller hears that it is not available and the call ends',
+    '[F10] with the voice flow %s the call runs the conversation: a phone call has no solo demo and no pairing, so 1 and 2 at the welcome are refused with a line each, then the choices; speech gets the fixed prompt, and the call goes on',
     async (_name, voiceFlow) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
@@ -289,8 +304,19 @@ describe('[F10] a call when the full conversation is configured', () => {
       call.press('12');
       call.say('yes');
       await flush(call, testApp.scheduler, DRAFT_LIFE_MS);
-      expect(call.utterances()).toEqual([fullFlowUnavailable()]);
-      expect(call.messages().at(-1)).toEqual({ type: 'end' });
+      expect(call.utterances()).toEqual([
+        welcome(),
+        SOLO_NOT_STARTED,
+        welcomeChoices(),
+        SPEECH_AT_WELCOME,
+        SOLO_NOT_STARTED,
+        welcomeChoices(),
+        STAFFED_NOT_AVAILABLE,
+        welcomeChoices(),
+        SPEECH_AT_WELCOME,
+      ]);
+      expect(call.endReceived()).toBe(false);
+      expect(call.closeInfo()).toBeNull();
       expect(linesWith(testApp.capture, 'intent proposal')).toBe(0);
       expect(linesWith(testApp.capture, 'a confirmation ended without consent')).toBe(0);
       expect(linesWith(testApp.capture, 'consent was given')).toBe(0);

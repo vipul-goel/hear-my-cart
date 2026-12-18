@@ -1,4 +1,10 @@
-export { composeApp, type ComposeApp } from './compose.js';
+export {
+  composeApp,
+  createVoiceWiring,
+  type ComposeApp,
+  type VoiceWiring,
+  type VoiceWiringDeps,
+} from './compose.js';
 export {
   ANNOUNCEMENT_SPEAKER,
   BASKET_EVENT_ROUTES,

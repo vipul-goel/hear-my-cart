@@ -1,0 +1,292 @@
+import { CallHandleSchema } from '@hear-my-cart/contracts';
+import type { FakeScheduler } from '@hear-my-cart/domain/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  closeAllTestApps,
+  createTestApp,
+  type TestApp,
+} from '../../../../../../tests/support/harness.js';
+import {
+  createMockRelayCaller,
+  type MockRelayCaller,
+  type RelayCall,
+} from '../../../../../../tests/support/mock-relay-caller/index.js';
+import {
+  APPLIED,
+  COFFEE,
+  LANE_A,
+  linkThroughServices,
+  servicesOfApp,
+} from '../../../wiring/test-support.js';
+import { SOLO_NOT_STARTED, STAFFED_NOT_AVAILABLE } from '../../dialog/controller/words.js';
+import { welcome, welcomeChoices } from '../../templates/index.js';
+import { ENDED_CALL_MEMORY_MS, RELAY_TOKEN_TTL_MS, twiml } from '../../twilio/index.js';
+
+/*
+ * Calls of the real app, through its signed webhook and relay socket, driven by the mock relay
+ * caller: the composition root gives each connected call its facades over the register's
+ * services, and whatever ends the call tears them down once.
+ */
+
+const PUBLIC_BASE_URL = 'https://example.com';
+/** Test values, built at run time. */
+const VALUES = { accountSid: 'AC' + 'd'.repeat(32), signingSecret: 'w'.repeat(40) } as const;
+
+function localEnv(voiceFlow: 'full' | 'probe' | null): Record<string, string> {
+  return {
+    PUBLIC_BASE_URL,
+    TWILIO_ACCOUNT_SID: VALUES.accountSid,
+    TWILIO_AUTH_TOKEN: VALUES.signingSecret,
+    ...(voiceFlow === null ? {} : { VOICE_FLOW: voiceFlow }),
+  };
+}
+
+const callers = new Set<MockRelayCaller>();
+
+function callerFor(testApp: TestApp, callSid?: string): MockRelayCaller {
+  const caller = createMockRelayCaller({
+    target: testApp.origin,
+    publicBaseUrl: PUBLIC_BASE_URL,
+    accountSid: VALUES.accountSid,
+    signingSecret: VALUES.signingSecret,
+    ...(callSid === undefined ? {} : { callSid }),
+  });
+  callers.add(caller);
+  return caller;
+}
+
+afterEach(async () => {
+  for (const caller of callers) caller.close();
+  callers.clear();
+  await closeAllTestApps();
+});
+
+/** Lets the server handle what the call sent, run due timers, and send what it has. */
+async function flush(call: RelayCall, scheduler: FakeScheduler, ms = 0): Promise<void> {
+  await call.sync();
+  await scheduler.advanceByAsync(0);
+  if (ms > 0) await scheduler.advanceByAsync(ms);
+  await call.sync();
+}
+
+function linesWith(testApp: TestApp, message: string): Record<string, unknown>[] {
+  return testApp.capture.records().filter((record) => record.msg === message);
+}
+
+/** The teardown lines, without the logger's own fields. */
+function teardowns(testApp: TestApp): Record<string, unknown>[] {
+  return testApp.capture
+    .records()
+    .filter((record) => record.event === 'callTornDown')
+    .map((record) => ({ call: record.call, source: record.source, outcome: record.outcome }));
+}
+
+function connectedHandle(testApp: TestApp): unknown {
+  const handles = linesWith(testApp, 'relay call connected').map((record) => record.call);
+  expect(handles).toHaveLength(1);
+  return handles[0];
+}
+
+async function connectedCall(testApp: TestApp, callSid?: string) {
+  const caller = callerFor(testApp, callSid);
+  await caller.dial();
+  const call = await caller.connect({ closeOnEnd: false });
+  await flush(call, testApp.scheduler);
+  return { caller, call, handle: connectedHandle(testApp) };
+}
+
+describe('[F10] a call of the real app gets the composition root’s facades', () => {
+  it.each([
+    ['unset', null],
+    ['full', 'full'],
+  ] as const)(
+    '[F10] with the voice flow %s, the call runs the conversation: its first line is the welcome, and the call goes on',
+    async (_name, voiceFlow) => {
+      const testApp = await createTestApp({ env: localEnv(voiceFlow) });
+      expect(testApp.config.voiceFlow).toBe('full');
+      const { call } = await connectedCall(testApp);
+
+      expect(call.utterances()).toEqual([welcome()]);
+      expect(call.endReceived()).toBe(false);
+      expect(linesWith(testApp, 'the facades of a call could not be built')).toEqual([]);
+      call.hangUp();
+      await call.closed;
+    },
+  );
+
+  it('[F01] on a phone call, 1 at the welcome starts no solo demo and 2 starts no pairing: each says so, then the choices again', async () => {
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const { call } = await connectedCall(testApp);
+
+    call.press('1');
+    await flush(call, testApp.scheduler);
+    call.press('2');
+    await flush(call, testApp.scheduler);
+
+    const heard = call.utterances();
+    expect(heard[0]).toBe(welcome());
+    expect(heard.slice(1)).toEqual([
+      SOLO_NOT_STARTED,
+      welcomeChoices(),
+      STAFFED_NOT_AVAILABLE,
+      welcomeChoices(),
+    ]);
+    expect(call.endReceived()).toBe(false);
+    call.hangUp();
+    await call.closed;
+  });
+});
+
+describe('[T14] the end of a call of the real app tears its facades down once', () => {
+  it('[T14] the caller hangs up, then the status callbacks arrive: one teardown, from the socket (EC-CALL-09, EC-CALL-10)', async () => {
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const { caller, call, handle } = await connectedCall(testApp);
+
+    call.hangUp();
+    await call.closed;
+    await vi.waitFor(() => {
+      expect(linesWith(testApp, 'relay call ended')).toHaveLength(1);
+    });
+    expect((await caller.postStatus({ SessionStatus: 'ended' })).status).toBe(200);
+    expect((await caller.postStatus({ CallStatus: 'completed' })).status).toBe(200);
+    await testApp.scheduler.advanceByAsync(0);
+
+    expect(teardowns(testApp)).toEqual([{ call: handle, source: 'socket', outcome: 'ended' }]);
+    expect(linesWith(testApp, 'call status received').map((record) => record.outcome)).toEqual([
+      'already-ended',
+      'already-ended',
+    ]);
+  });
+
+  it('[T14] the Connect action’s callback reports a failed session during the call: one teardown, as for a hang-up, and the socket that closes after it changes nothing (EC-CALL-15)', async () => {
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const { caller, call, handle } = await connectedCall(testApp);
+
+    expect((await caller.postStatus({ SessionStatus: 'failed' })).status).toBe(200);
+    await call.closed;
+    expect((await caller.postStatus({ CallStatus: 'completed' })).status).toBe(200);
+    await testApp.scheduler.advanceByAsync(0);
+
+    expect(teardowns(testApp)).toEqual([{ call: handle, source: 'status', outcome: 'ended' }]);
+    expect(linesWith(testApp, 'relay call ended')).toHaveLength(1);
+  });
+
+  it('[T14] a call that never connects expires with no facades, and its end changes nothing', async () => {
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const caller = callerFor(testApp);
+    await caller.dial();
+    await testApp.scheduler.advanceByAsync(60_000);
+    expect((await caller.postStatus({ CallStatus: 'completed' })).status).toBe(200);
+
+    expect(linesWith(testApp, 'call status received').map((record) => record.outcome)).toEqual([
+      'already-ended',
+    ]);
+    expect(teardowns(testApp)).toEqual([]);
+  });
+
+  it('[T14] a signed status callback for a call the store does not know, never admitted or already forgotten, is answered with a hang-up and reaches no teardown: no lane, link, draft or request of a linked call changes, nothing is delivered, and no teardown line is written', async () => {
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const services = servicesOfApp(testApp.app.fastify);
+    // A call that never connects expires, and the store forgets it later.
+    const forgotten = callerFor(testApp, 'CA' + 'f'.repeat(32));
+    expect((await forgotten.dial()).status).toBe(200);
+    await testApp.scheduler.advanceByAsync(RELAY_TOKEN_TTL_MS);
+    await testApp.scheduler.advanceByAsync(ENDED_CALL_MEMORY_MS);
+    // A call that was never admitted.
+    const stranger = callerFor(testApp, 'CA' + 'e'.repeat(32));
+
+    // A connected call linked to lane A, with a draft in the book of the lane's generation.
+    const at = services.openLane(LANE_A);
+    expect(
+      await services.cashier.act(
+        { kind: 'lane', lane: LANE_A },
+        { type: 'LoadSample', generation: at.generation },
+      ),
+    ).toEqual(APPLIED);
+    const connected = await connectedCall(testApp);
+    const { call } = connected;
+    const handle = CallHandleSchema.parse(connected.handle);
+    await linkThroughServices(services, LANE_A, handle);
+    const coffee = services.store.current(LANE_A)?.basket.lines.find((line) => line.sku === COFFEE);
+    if (coffee === undefined) throw new Error('expected the coffee line');
+    const drafted = services.requests.draft(at, coffee.lineId, { kind: 'remove' });
+    if (!drafted.ok) throw new Error(`expected a draft, not ${drafted.error}`);
+    await flush(call, testApp.scheduler);
+
+    const delivered: unknown[] = [];
+    services.bus.subscribeLane(LANE_A, (message) => {
+      delivered.push(message);
+    });
+    services.bus.subscribeCall(handle, (message) => {
+      delivered.push(message);
+    });
+    const state = () => ({
+      lane: services.store.current(LANE_A),
+      link: services.pairing.linkOf(handle),
+      pairing: services.pairing.callPairing(handle),
+      laneView: services.pairing.laneView(LANE_A),
+      open: services.requests.openRequest(at),
+      cards: services.requests.openCards(LANE_A),
+      heard: call.utterances(),
+    });
+    const before = state();
+    expect(before.link).toEqual({ lane: LANE_A, ...at });
+    expect(before.open).toBeNull();
+    // Whatever the store answers, the status route answers with a hang-up (docs/twilio-setup.md).
+    const hangUp = { status: 200, contentType: twiml.TWIML_CONTENT_TYPE, body: twiml.HANGUP_TWIML };
+
+    expect(await stranger.postStatus({ CallStatus: 'completed' })).toEqual(hangUp);
+    expect(await forgotten.postStatus({ SessionStatus: 'ended' })).toEqual(hangUp);
+    await flush(call, testApp.scheduler);
+
+    expect(linesWith(testApp, 'call status received').map((record) => record.outcome)).toEqual([
+      'unknown-call',
+      'unknown-call',
+    ]);
+    expect(teardowns(testApp)).toEqual([]);
+    expect(linesWith(testApp, 'relay call ended')).toEqual([]);
+    expect(delivered).toEqual([]);
+    expect(state()).toEqual(before);
+    expect(call.endReceived()).toBe(false);
+    // The draft is still in the book: it can be sent.
+    const sent = services.requests.submit(at, drafted.value.draftId);
+    if (!sent.ok) throw new Error(`expected a request, not ${sent.error}`);
+    await flush(call, testApp.scheduler);
+
+    // With a request open, another callback for the unknown call changes nothing either.
+    const withRequest = state();
+    const request = services.requests.request(at, sent.value.requestId);
+    const from = delivered.length;
+    expect(await stranger.postStatus({ SessionStatus: 'failed' })).toEqual(hangUp);
+    await flush(call, testApp.scheduler);
+
+    expect(linesWith(testApp, 'call status received').map((record) => record.outcome)).toEqual([
+      'unknown-call',
+      'unknown-call',
+      'unknown-call',
+    ]);
+    expect(delivered.slice(from)).toEqual([]);
+    expect(services.requests.request(at, sent.value.requestId)).toEqual(request);
+    expect(state()).toEqual(withRequest);
+    expect(teardowns(testApp)).toEqual([]);
+    // The call's own end still tears it down, once.
+    call.hangUp();
+    await call.closed;
+    await vi.waitFor(() => {
+      expect(teardowns(testApp)).toEqual([
+        { call: connected.handle, source: 'socket', outcome: 'ended' },
+      ]);
+    });
+  });
+
+  it('[T14] a probe call gets facades it never uses, and its hang-up tears them down once', async () => {
+    const testApp = await createTestApp({ env: localEnv('probe') });
+    const { call, handle } = await connectedCall(testApp);
+    call.hangUp();
+    await call.closed;
+    await vi.waitFor(() => {
+      expect(teardowns(testApp)).toEqual([{ call: handle, source: 'socket', outcome: 'ended' }]);
+    });
+  });
+});
