@@ -1347,6 +1347,50 @@ describe('[T15] messages reach the handler in order as application shapes', () =
  * Logs
  * ------------------------------------------------------------------------------------------ */
 
+/**
+ * Fails when a forbidden value is in the captured log. A value of digits alone is searched only
+ * outside the logger's time (its milliseconds can hold any digits by chance); every other value is
+ * searched in the raw lines. Each raw line must come back the same after parsing and writing again,
+ * so that no value is lost before the search.
+ */
+function expectNoValue(capture: LineCapture, values: readonly string[]): void {
+  const rawText = capture.lines.join('');
+  capture.lines.forEach((line, index) => {
+    const unchanged = JSON.stringify(JSON.parse(line)) === line.replace(/\r?\n$/, '');
+    expect(unchanged, `log line ${index} is not the same after parsing and writing again`).toBe(
+      true,
+    );
+  });
+  const withoutTime = capture.textWithoutTime();
+  for (const value of values) {
+    expect(/^\d+$/.test(value) ? withoutTime : rawText).not.toContain(value);
+  }
+}
+
+describe('[T15] the search for forbidden values in a log', () => {
+  const TIME = Number('17976160' + '4815');
+  function captureOf(...lines: Record<string, unknown>[]): LineCapture {
+    const capture = createLineCapture();
+    for (const line of lines) capture.destination.write(`${JSON.stringify(line)}\n`);
+    return capture;
+  }
+
+  it('[T15] digits that only the logger time holds do not fail; the same digits elsewhere do', () => {
+    const quiet = captureOf({ level: 30, time: TIME, msg: 'a line' });
+    expect(quiet.lines.join('')).toContain('4815');
+    expect(() => expectNoValue(quiet, ['4815'])).not.toThrow();
+    for (const line of [
+      { level: 30, time: TIME, msg: 'heard 4815' },
+      { level: 30, time: TIME, msg: 'a line', code: '4815' },
+      { level: 30, time: TIME, msg: 'a line', code: 4815 },
+      { level: 30, time: TIME, msg: 'a line', durationMs: 4815 },
+      { level: 30, time: TIME, msg: 'a line', port: 4815 },
+    ]) {
+      expect(() => expectNoValue(captureOf(line), ['4815'])).toThrow(/not to contain '4815'/);
+    }
+  });
+});
+
 describe('[T12][T15] relay logs carry no caller input and no identifier but the handle', () => {
   it('[T12][T15] keys, digits in prompts, long digit runs, refusals and teardown leave no value in the log', async () => {
     const h = await harness();
@@ -1385,7 +1429,6 @@ describe('[T12][T15] relay logs carry no caller input and no identifier but the 
     h.store.end(live.callSid, 'status');
     await live.client.closed;
 
-    const text = h.capture.lines.join('');
     const forbidden = [
       sid(1),
       sid(2),
@@ -1413,7 +1456,7 @@ describe('[T12][T15] relay logs carry no caller input and no identifier but the 
       VOICE_RELAY_PATH + '?',
       '[redacted]',
     ];
-    for (const value of forbidden) expect(text).not.toContain(value);
+    expectNoValue(h.capture, forbidden);
     expect(/[0-9]{4,}/.test(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers()))).toBe(false);
 
     // A relay line names a call only by its handle.
