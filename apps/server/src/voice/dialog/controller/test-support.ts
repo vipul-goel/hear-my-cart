@@ -218,10 +218,9 @@ export function traced<T extends object>(name: string, target: T, trace: string[
 }
 
 /**
- * Every module of a conversation, traced. The key places, shared with the pause dialog, are passed
- * on as they are, untraced: they are no dialog module. So are the pairing and outcomes dialogs: a
- * trace lists the calls into the seven modules below only, and those two are followed by what the
- * call says.
+ * The seven dialog modules of a conversation, traced. The key places, shared with the pause dialog,
+ * and the pairing and outcomes dialogs are passed on as they are, untraced: a trace lists the calls
+ * into the seven modules only, and those two dialogs are followed by what the call says.
  */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
   return {
