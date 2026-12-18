@@ -74,7 +74,6 @@ const READY_NO_BILL_UNKEYED =
   'Your basket was marked ready for checkout. The total is unavailable right now, because this call is not connected to a bill.';
 const CONFIRMED_NO_BILL =
   'The register confirmed your request. Current bill details are unavailable right now.';
-const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 const RECEIPT_OUTSTANDING =
   'The register has not yet confirmed that your request is on the cashier’s screen.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
@@ -82,6 +81,7 @@ const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashi
 const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
+const TOTAL_660 = 'Your current total is six hundred sixty rupees.';
 const COFFEE_DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const DECLINED_NO_BILL = 'The cashier declined your request.';
@@ -608,7 +608,11 @@ interface SaidAgain {
   readonly ask: (h: ConversationHarness) => Promise<void>;
 }
 
-/** 7, before the quiet after the cut has run out: the kept outcome, then the last answer. */
+/**
+ * 7, before the quiet after the cut has run out: the kept outcome, then the last answer; only the
+ * request's status as it stands now when an outcome of the request was the last thing said and the
+ * request has left the state the kept one was about.
+ */
 const BY_SEVEN: SaidAgain = {
   by: '7',
   ask: async (h) => {
@@ -625,10 +629,10 @@ const AT_THE_PAUSE: SaidAgain = {
 
 describe('[T12][F08] an outcome cut into and kept, then said again', () => {
   it.each([
-    { ...BY_SEVEN, said: [CONNECTED] },
+    { ...BY_SEVEN, said: [COFFEE_GONE] },
     { ...AT_THE_PAUSE, said: [] },
   ])(
-    '[T08][T12][F08] staffed call, the request approved, then uncertain: the caller cuts into the uncertain line, so it is kept; the write then verifies the request, whose outcome is said after the hold for that write; $by then does not say the uncertain line again, as the request has left that state, and 7 says the last answer before the keypad menu, the connected line',
+    '[T08][T12][F08] staffed call, the request approved, then uncertain: the caller cuts into the uncertain line, so it is kept; the write then verifies the request, whose outcome is said after the hold for that write; $by then does not say the uncertain line again, as the request has left that state, and 7 says the verified status again, as its outcome was said last, not the last answer before the keypad menu',
     async ({ ask, said }) => {
       const h = await callWithRequest();
       const request = sentRequest(h);
@@ -650,16 +654,45 @@ describe('[T12][F08] an outcome cut into and kept, then said again', () => {
       expect(h.fresh(), 'the verified outcome').toEqual([COFFEE_GONE]);
 
       await ask(h);
-      // 7 says only the last answer before the keypad menu that sent the request, the connected
-      // line; the pause says nothing.
+      // 7 says only the status of the request as it stands now, in the words of the verified
+      // outcome; the pause says nothing.
       expect(h.fresh(), 'what is said').toEqual(said);
       await h.settle(5_000);
       expect(h.fresh(), 'what is said after it').toEqual([]);
       h.press('7');
       await h.settle();
-      expect(h.fresh(), '7 at the end').toEqual([CONNECTED]);
+      expect(h.fresh(), '7 at the end').toEqual([COFFEE_GONE]);
     },
   );
+
+  it('[T08][T12][F08] staffed call, the uncertain line cut into and kept, then the request verified on the write and its outcome said; the total asked for with 3 then comes last: 7 says the total again, and neither the uncertain line nor the verified status', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    expect(h.fresh(), 'the approval').toEqual([]);
+    h.fakes.requests.update(request.requestId, { status: 'UNCERTAIN' });
+    await h.settle();
+    expect(h.fresh(), 'the uncertain change').toEqual([UNCERTAIN]);
+    h.interrupt();
+    await h.settle();
+    expect(h.fresh(), 'what is said once the line is cut into').toEqual([]);
+    verifiedOnTheWrite(h, request);
+    // The hold for the write, within the quiet after the cut.
+    await h.settle(1_000);
+    expect(h.fresh(), 'the verified outcome').toEqual([COFFEE_GONE]);
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), 'what 3 says').toEqual([TOTAL_660]);
+    h.press('7');
+    await h.settle();
+    expect(h.fresh(), 'what 7 says').toEqual([TOTAL_660]);
+    await h.settle(5_000);
+    expect(h.fresh(), 'what is said after it').toEqual([]);
+  });
 
   it.each([
     { ...BY_SEVEN, after: [READY_BLOCKED_COFFEE, MENU_LEFT] },

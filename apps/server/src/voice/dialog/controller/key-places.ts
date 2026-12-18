@@ -41,8 +41,9 @@ import type { KeypadContext } from '../types.js';
  *   queue sends again after a platform error): true when the call is in the place then, or, when
  *   the keypad menu was open as the place was taken, while the menu has not moved since.
  * A check reads only what this object was told: no gate, no facade and no session, and it logs
- * nothing. A fault inside it gives true: the whole line, today's words. So does a check of an
- * object that no conversation has used yet, so that a dialog handed one keeps its whole lines.
+ * nothing. A fault inside it, or a place not taken yet as the line is sent, gives false: nothing
+ * says then that the key does what the sentence says. A check of an object that no conversation has
+ * used yet gives true, so that a dialog handed one keeps its whole lines.
  */
 
 /** The places a key sentence can be queued for (see the header). */
@@ -103,6 +104,59 @@ interface Mark {
   taken: Taken | null;
 }
 
+/**
+ * `session` in every part but one: each answer queued through its speech queue gets a check of its
+ * own from `check`, run each time the answer is rendered, and loses a last sentence "Press 6 for
+ * its status." when that gives false (`withoutStatusKey`).
+ */
+function statusKeyChecked(session: FlowSession, check: () => () => boolean): FlowSession {
+  const speech: SpeechQueue = Object.freeze({
+    say(utterance: Utterance): UtteranceId {
+      if (utterance.priority !== 'answer') return session.speech.say(utterance);
+      const own = utterance.render;
+      const namesKey = check();
+      return session.speech.say({
+        ...utterance,
+        render: (): string => {
+          const keyed = namesKey();
+          const words = own();
+          return keyed ? words : withoutStatusKey(words);
+        },
+      });
+    },
+    repeat: (): UtteranceId | null => session.speech.repeat(),
+    cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
+    waiting: (): number => session.speech.waiting(),
+  });
+  return Object.freeze({
+    handle: session.handle,
+    turns: session.turns,
+    input: session.input,
+    speech,
+    playback: session.playback,
+    gate: session.gate,
+    get ended(): boolean {
+      return session.ended;
+    },
+    paused: (): boolean => session.paused(),
+    setPaused: (next: boolean): void => {
+      session.setPaused(next);
+    },
+    end: (): void => {
+      session.end();
+    },
+  });
+}
+
+/**
+ * The view of `session` that stands in for `KeyPlaces.statusView` when the key places fail: no
+ * answer queued through it carries a last sentence "Press 6 for its status.", since nothing says
+ * then whether 6 gives the status where the call is. It asks no key places.
+ */
+export function withoutStatusKeyView(session: FlowSession): FlowSession {
+  return statusKeyChecked(session, () => () => false);
+}
+
 /** Builds the key places of one call. */
 export function createKeyPlaces(): KeyPlaces {
   let context: KeypadContext = 'welcome';
@@ -161,7 +215,7 @@ export function createKeyPlaces(): KeyPlaces {
   /** The first rendering: in the place when it was taken, and not left since. */
   const first = (made: Mark): boolean => {
     const { taken } = made;
-    if (taken === null) return true;
+    if (taken === null) return false;
     const count = taken.inMenu ? menuMoves : left[made.place];
     return taken.held && count === taken.count;
   };
@@ -182,49 +236,14 @@ export function createKeyPlaces(): KeyPlaces {
         if (!used) return true;
         return firstTime ? first(made) : later(made);
       } catch {
-        return true;
+        return false;
       }
     };
   };
 
   const statusView = (session: FlowSession): FlowSession => {
     const made = mark('status');
-    const speech: SpeechQueue = Object.freeze({
-      say(utterance: Utterance): UtteranceId {
-        if (utterance.priority !== 'answer') return session.speech.say(utterance);
-        const own = utterance.render;
-        const namesKey = lineOf(made);
-        return session.speech.say({
-          ...utterance,
-          render: (): string => {
-            const keyed = namesKey();
-            const words = own();
-            return keyed ? words : withoutStatusKey(words);
-          },
-        });
-      },
-      repeat: (): UtteranceId | null => session.speech.repeat(),
-      cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
-      waiting: (): number => session.speech.waiting(),
-    });
-    return Object.freeze({
-      handle: session.handle,
-      turns: session.turns,
-      input: session.input,
-      speech,
-      playback: session.playback,
-      gate: session.gate,
-      get ended(): boolean {
-        return session.ended;
-      },
-      paused: (): boolean => session.paused(),
-      setPaused: (next: boolean): void => {
-        session.setPaused(next);
-      },
-      end: (): void => {
-        session.end();
-      },
-    });
+    return statusKeyChecked(session, () => lineOf(made));
   };
 
   const pause: PauseKeys = Object.freeze({

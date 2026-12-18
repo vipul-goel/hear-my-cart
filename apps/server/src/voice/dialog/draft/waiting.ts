@@ -13,24 +13,29 @@ import {
  * - armed: a reading played to the end and the guard window passed. 1, 2, 7 and star act;
  * - stopped: three interrupted readbacks, no readback in flight, and no reading that the gate
  *   tries again by itself. 2, 7, star and the hash key act, and every 1 is dropped;
- * - reading: every other pending state. A reading is queued or playing, a replay is on its way
- *   after the caller spoke, or a reading was not read because the bill could not be checked and no
- *   reading has been read since: readings lost to the caller's speech before they were sent are
- *   not read, and the gate does not count them as interrupted readbacks. The gate then tries the
- *   reading again by itself once the caller has spoken, also after the replays have stopped. A
- *   reading queued before a line and still being read as the line is sent is said before it; one
- *   queued after the line, as for a 7 while the line waits to be sent, can only come after it.
- *   While a replay is on its way as a line is sent, the gate tries the reading again by itself
- *   after the line, unless the confirmation ends first. Every reading that is said gives the keys,
- *   and so do the words said in place of one. A reading whose send failed was not said, though the
- *   gate takes it as being read.
+ * - reading: every other pending state, which is one of three:
+ *   - a reading is queued, playing, or played to the end with its guard window not yet passed. One
+ *     queued before a line is said before it; one queued after the line, as for a 7 while the line
+ *     waits to be sent, can only come after it. One whose send failed was not said, though the gate
+ *     takes it as being read;
+ *   - an interrupted reading waits to be read again: the gate reads it again by itself when the
+ *     wait after the caller's speech ends, unless the confirmation ends first;
+ *   - a reading was not read because the bill could not be checked, and no reading has been read
+ *     since: readings lost to the caller's speech before they were sent are not read, and the gate
+ *     does not count them as interrupted readbacks. The gate then reads nothing by itself until
+ *     the caller speaks; it tries the reading again after that, also once the replays have stopped,
+ *     or at a 7.
+ *   So a line said in this state cannot count on a reading to follow it: the only one may have been
+ *   said before it, none may come until the caller speaks or presses 7, and one that is tried again
+ *   has words only if the bill can be checked then. Every reading that is said gives the keys, and
+ *   so do the words said in place of a draft's.
  *
  * `waitingStage` maps the gate's snapshot alone. The snapshot does not say whether a reading was
  * not read with none read since, so a draft whose reading a 7 asked for after the replays stopped,
  * and that was not read, looks stopped there, also after readings lost since. The draft dialog
  * knows, and decides that case where it words a confirmation (`DraftDialog.waiting`); there it
  * also words an offer whose request no longer stands as offered as being read, in every state,
- * since any key then ends the offer.
+ * since no key can then withdraw the request, and any key the gate takes ends the offer.
  *
  * Nothing here reads the bill. The item is the catalog's spoken name of the item the request is
  * for, as the withdraw offer names it; without one, the words say only "your request".
@@ -149,16 +154,13 @@ function stillWaiting(subject: WaitingSubject, item: SpokenItem | null): string 
  * - stopped: the same first sentence, then "Press 7 to hear the request again, 2 to cancel it, or
  *   the hash key for the keypad menu."; for a withdraw offer, "Press 7 to hear the offer again, 2 to
  *   keep your request, or the hash key for the keypad menu.";
- * - reading: null. A reading queued before the line and still being read as the line is sent is
- *   said before it; one queued after the line, as for a 7 while the line waits to be sent, can
- *   only come after it. While a replay is on its way, or no reading has had words since one had
- *   none, the gate tries the reading again by itself once the caller has spoken, unless the
- *   confirmation ends first. Every reading that is said gives the keys, and so do the words said
- *   in its place while the bill cannot be checked. "Press 1" would not be true yet. An offer whose
- *   request no longer stands as offered counts as being read too: nothing is said in place of its
- *   readings, and any key ends it. So does a confirmation whose state cannot be told for sure: no
- *   key is sure to act then. A reading whose send failed was not said, though the gate takes it
- *   as being read.
+ * - reading: null, as "Press 1" would not be true yet. A reading may have been said before the
+ *   line, or may come after it, but none is sure to follow (see the header). Every reading that is
+ *   said gives the keys, and so do the words said in its place while the bill cannot be checked. An
+ *   offer whose request no longer stands as offered counts as being read too: nothing is said in
+ *   place of its readings, and any key the gate takes ends it. So does a confirmation whose state
+ *   cannot be told for sure: no key is sure to act then. A reading whose send failed was not said,
+ *   though the gate takes it as being read.
  * Without the item's name the first sentence is "Your request is still waiting." or "The offer to
  * withdraw your request is still waiting.". For a draft while the bill cannot be checked
  * (`canCheckBill` false), the keys say "7 to try again" in place of "7 to hear it again" and "7 to

@@ -15,9 +15,10 @@ import {
  * conversation learns which lines a step queued, so that it can withdraw a line that names keys
  * once the call has left the place the line was queued for; whether an answer queued earlier may
  * still be waiting to be sent, so that 7 and a spoken repeat get no line of their own while one is;
- * and whether the last answer sent was marked as a line of the keypad menu, with the last answer
- * sent from outside the menu, so that 7 and a spoken repeat say that one in its place once the menu
- * has closed.
+ * whether the last answer sent was marked as a line of the keypad menu, with the last answer sent
+ * from outside the menu, so that 7 and a spoken repeat say that one in its place once the menu has
+ * closed; and which line, of any priority, was said last, so that 7 and a spoken repeat after a
+ * request's outcome say the request's status.
  *
  * The view is the session in every part but its speech queue. The gate, the turns, the input and
  * the playback view are the session's own objects; `ended` is read from the session when asked;
@@ -27,7 +28,9 @@ import {
  * (see "The end of the call" below). A line at the `answer` priority is handed to the queue with
  * its own priority, coalescing key and words, through a render function of the view's own, which
  * notes that the line was rendered, calls the line's own render function, and notes the line as
- * the last answer sent when that gives words (below). Every other line is handed on as it is.
+ * the last answer sent when that gives words (below). A line of another priority is handed on the
+ * same way, through a render function that only notes the line as the last one said when it gives
+ * words. Anything that is no well-formed line is handed on as it is, for the queue to refuse.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -35,7 +38,8 @@ import {
  * `repeat` notes the id of the last answer said again. An alert or an outcome queued meanwhile, as
  * when a read of the view delivers a notice, is never noted, and nothing is noted while the
  * conversation does not watch. A call to the queue that throws gives back no id, and no id is noted
- * for it, though the queue may have queued its line before it threw.
+ * for it, though the queue may have queued its line before it threw: such an answer is only counted
+ * (`lost`), as is one for which the queue gave back anything but an id.
  *
  * Which answers may be waiting (`answerWaiting`). Every answer queued through the view, watched or
  * not, the last answer said again included, counts as waiting from the moment the queue takes it
@@ -86,16 +90,24 @@ import {
  *   no id, though the queue may have taken its line: that line is not marked, and the view does not
  *   take it for a line of the menu.
  * - From outside the menu: each answer is noted, as it is queued, as queued while a keypad menu was
- *   open or not, as the conversation says (`menuOpen`); the conversation marks the lines that close
- *   the menu as not (`markClosingLines`), by their ids too. The last answer sent from outside the
+ *   open or not, as the conversation says (`menuOpen`); the conversation marks as not the lines that
+ *   close the menu, and the answers of the outcomes dialog, such as the review total, which are no
+ *   lines of the menu (`markClosingLines`), by their ids too. The last answer sent from outside the
  *   menu is the last one whose rendering gave words that is not marked as a line of a menu and was
  *   not queued while a menu was open: an answer queued before a menu opened counts though it is
- *   sent after, and so does a line marked as closing a menu. A line whose call threw is taken as it
- *   was noted when queued: a line of the menu queued while no menu was open, as the item line is
- *   when the hash key opens the menu, counts, and a line that closed a menu, queued while it was
- *   open, does not.
+ *   sent after, and so does a line marked with `markClosingLines`. A line whose call threw is taken
+ *   as it was noted when queued: a line of the menu queued while no menu was open, as the item line
+ *   is when the hash key opens the menu, counts, and a line that closed a menu, or the review total,
+ *   queued while a menu was open, does not.
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent.
+ *
+ * Which line was said last (`lastSaid`). The last line of any of the four priorities, queued through
+ * the view, whose rendering gave words, at its first rendering or a later one: an outcome that the
+ * queue kept and says again counts again. The view gives the line's own render function, by which
+ * the conversation knows the line, also when the call that queued it threw. Whether the socket took
+ * the words cannot be seen here either. The lines of the consent gate and of the session itself do
+ * not pass through the view, and never count.
  *
  * The end of the call. Once the end of the call has been asked through the view (`endAfter`, or the
  * view's own `end`), the view hands the queue only the lines that the queue would send before the
@@ -129,6 +141,8 @@ export interface Queued {
   readonly keyed: readonly UtteranceId[];
   /** The last answer said again, queued with `repeat`. */
   readonly repeated: readonly UtteranceId[];
+  /** How many answers queued with `say` came back with no id, as when the queue threw. */
+  readonly lost: number;
 }
 
 /**
@@ -166,8 +180,9 @@ export interface WatchedSessions {
   markMenuLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**
    * Marks answers just queued with `say` through the view of a session as lines that closed the
-   * keypad menu: each counts as from outside the menu, also when it was queued while the menu was
-   * open (see the header). An id is passed by as `markMenuLines` passes it by.
+   * keypad menu, or that are no lines of it, as the review total is: each counts as from outside
+   * the menu, also when it was queued while the menu was open (see the header). An id is passed by
+   * as `markMenuLines` passes it by.
    */
   markClosingLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**
@@ -180,6 +195,17 @@ export interface WatchedSessions {
    * the keypad menu (see the header); null when none has been sent, and for a session never viewed.
    */
   lastSentOutsideMenu(view: FlowSession): (() => string) | null;
+  /**
+   * The own render function of the last line, of any priority, said through the view of a session
+   * (see the header); null when none has been said, and for a session never viewed.
+   */
+  lastSaid(view: FlowSession): (() => string) | null;
+  /**
+   * How many lines, of any priority, have been said through the view of a session, each time a line
+   * is said again included (see the header); 0 for a session never viewed. While it stays the same,
+   * `lastSaid` is still the same saying of the same line.
+   */
+  saidCount(view: FlowSession): number;
   /**
    * Asks the session of a view to end the call once the words just queued for that end have been
    * said, given by their priorities (`closing`): from then on the view hands the queue only the
@@ -194,6 +220,7 @@ interface Noting {
   readonly said: UtteranceId[];
   readonly keyed: UtteranceId[];
   readonly repeated: UtteranceId[];
+  lost: number;
 }
 
 /** What the view keeps of an answer queued with `say`, for 7 and a spoken repeat. */
@@ -202,7 +229,7 @@ interface Line {
   readonly render: () => string;
   /** True for a line marked as one of the keypad menu (`markMenuLines`). */
   menuLine: boolean;
-  /** True when it was queued while a keypad menu was open, unless marked as closing it. */
+  /** True when it was queued while a keypad menu was open, unless marked (`markClosingLines`). */
   inMenu: boolean;
 }
 
@@ -227,6 +254,10 @@ interface Track {
   last: Line | null;
   /** The line of the last answer sent from outside the keypad menu (see the header). */
   outside: Line | null;
+  /** The own render function of the last line said, of any priority (see the header). */
+  said: (() => string) | null;
+  /** How many times a line has been said (`saidCount`). */
+  saidCount: number;
   /**
    * Null until the end of the call is asked through the view; then the rank (`rankOf`) from which
    * a line is dropped, as it would be said after the words that end the call (see the header).
@@ -320,6 +351,8 @@ export function watchSessions(
       above: new Set<string>(),
       last: null,
       outside: null,
+      said: null,
+      saidCount: 0,
       endFrom: null,
       dropped: new Set<string>(),
     };
@@ -351,30 +384,55 @@ export function watchSessions(
       const oldest = track.waiting.find((answer) => answer.line === null);
       if (oldest !== undefined) leftThrough(oldest);
     };
-    /** A rendering of `line` gave `words`: when they are words, the line is the last answer sent. */
+    /** A rendering gave `words`: true when they are words, and the line is then the last one said. */
+    const noteSaid = (render: () => string, words: unknown): boolean => {
+      if (typeof words !== 'string' || words.length === 0) return false;
+      track.said = render;
+      track.saidCount += 1;
+      return true;
+    };
+    /** A rendering of an answer: when it gave words, the line is the last answer sent as well. */
     const noteRendering = (line: Line, words: unknown): void => {
-      if (typeof words !== 'string' || words.length === 0) return;
+      if (!noteSaid(line.render, words)) return;
       track.last = line;
       if (!line.menuLine && !line.inMenu) track.outside = line;
     };
+
+    /** Queues a line of another priority than `answer`, noted as the last one said (`lastSaid`). */
+    const sayOther = (utterance: Utterance, render: () => string): UtteranceId =>
+      session.speech.say({
+        ...utterance,
+        render: (): string => {
+          const words = render();
+          noteSaid(render, words);
+          return words;
+        },
+      });
 
     const sayAnswer = (utterance: Utterance, render: () => string): UtteranceId => {
       const key = utterance.coalesceKey;
       const line: Line = { render, menuLine: false, inMenu: menuOpenNow() };
       const answer: Answer = { id: null, key, line, rendered: false };
-      const id = session.speech.say({
-        ...utterance,
-        render: (): string => {
-          if (answer.rendered) repeatRendered();
-          else {
-            answer.rendered = true;
-            leftThrough(answer);
-          }
-          const words = render();
-          noteRendering(line, words);
-          return words;
-        },
-      });
+      let id: UtteranceId;
+      let named = false;
+      try {
+        id = session.speech.say({
+          ...utterance,
+          render: (): string => {
+            if (answer.rendered) repeatRendered();
+            else {
+              answer.rendered = true;
+              leftThrough(answer);
+            }
+            const words = render();
+            noteRendering(line, words);
+            return words;
+          },
+        });
+        named = isId(id);
+      } finally {
+        if (!named && noting !== null) noting.lost += 1;
+      }
       if (typeof key === 'string') {
         track.waiting = track.waiting.filter((other) => other.key !== key);
       }
@@ -389,7 +447,7 @@ export function watchSessions(
 
     const speech: SpeechQueue = Object.freeze({
       say(utterance: Utterance): UtteranceId {
-        // Anything but a well-formed answer goes to the queue as it is, to be queued or refused.
+        // Anything but a line with a priority and a render function goes on as it is, to be refused.
         const shaped = typeof utterance === 'object' && utterance !== null;
         const priority: unknown = shaped ? utterance.priority : undefined;
         if (afterEnd(priority)) return drop(priority as SpeechPriority);
@@ -398,7 +456,9 @@ export function watchSessions(
           return sayAnswer(utterance, render as () => string);
         }
         try {
-          return session.speech.say(utterance);
+          return rankOf(priority) !== -1 && typeof render === 'function'
+            ? sayOther(utterance, render as () => string)
+            : session.speech.say(utterance);
         } finally {
           // Also when the queue throws, since it may have dropped the answers with the key, or
           // queued this line, which keeps later ones out, before it threw: too low, never too high.
@@ -454,7 +514,7 @@ export function watchSessions(
 
   const watch = <T>(work: () => T): Watched<T> => {
     const outer = noting;
-    const own: Noting = { said: [], keyed: [], repeated: [] };
+    const own: Noting = { said: [], keyed: [], repeated: [], lost: 0 };
     noting = own;
     try {
       const result = work();
@@ -507,6 +567,11 @@ export function watchSessions(
   const lastSentOutsideMenu = (view: FlowSession): (() => string) | null =>
     known.get(view)?.track.outside?.render ?? null;
 
+  const lastSaid = (view: FlowSession): (() => string) | null =>
+    known.get(view)?.track.said ?? null;
+
+  const saidCount = (view: FlowSession): number => known.get(view)?.track.saidCount ?? 0;
+
   const endAfter = (view: FlowSession, closing: readonly SpeechPriority[]): void => {
     const track = known.get(view)?.track;
     if (track === undefined) {
@@ -524,6 +589,8 @@ export function watchSessions(
     markClosingLines,
     lastSentIsMenuLine,
     lastSentOutsideMenu,
+    lastSaid,
+    saidCount,
     endAfter,
   });
 }

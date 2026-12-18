@@ -57,6 +57,7 @@ import {
   wordsResolver,
   type WordsResolver,
 } from './key-lines-support.js';
+import { readyRefused, statusNow } from './menu-repeat-support.js';
 import {
   WELCOME_SILENCE_MS,
   conversationHarness,
@@ -611,6 +612,24 @@ it('[T12][F03] staffed call with a request open: 7, then 6 before the repeat is 
 
 it('[T12][F03] staffed call with a request open: a spoken repeat, then 6 before it is sent: only the status and the offer to withdraw', async () => {
   const c = await requestOpenCall('staffed');
+  await says(c, REPEAT, 'Say that again.');
+  c.h.press('6');
+  expect(await heard(c.h)).toEqual(statusThenOffer(c.h));
+});
+
+/* After the status of the request, the repeat above is that status. Once why the cashier's Ready was
+ * refused has been said after it, the repeat is the last answer again, "Connected.". */
+
+it("[T12][F03] staffed call with a request open and the cashier's Ready refused for it: 7, then 6 before the last answer is sent again: only the status and the offer to withdraw", async () => {
+  const { h } = await requestOpenCall('staffed');
+  await readyRefused(h);
+  h.press('76');
+  expect(await heard(h)).toEqual(statusThenOffer(h));
+});
+
+it("[T12][F03] staffed call with a request open and the cashier's Ready refused for it: a spoken repeat, then 6 before the last answer is sent again: only the status and the offer to withdraw", async () => {
+  const c = await requestOpenCall('staffed');
+  await readyRefused(c.h);
   await says(c, REPEAT, 'Say that again.');
   c.h.press('6');
   expect(await heard(c.h)).toEqual(statusThenOffer(c.h));
@@ -1531,23 +1550,11 @@ it('[F05] staffed call with a request open: a spoken change gets that a request 
  * A line not said is gone: never repeated, never counted, never logged
  * ------------------------------------------------------------------------------------------ */
 
-it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, 7 says the line heard before the menu', async () => {
-  const { h } = await linkedCall('staffed');
-  h.press('#12');
-  expect(await heard(h), 'the lines sent').toContain(readbackNow(h));
-  await hearToTheEnd(h);
-  const said = await pressKey(h, '1');
-  const sent = h.fakes.request.open();
-  if (sent === null) throw new Error('expected the request open');
-  expect(said, 'the status of the request sent').toEqual([
-    requestStatusAnswer(sent, h.fakes.query.view()),
-  ]);
-  h.tracker.finish();
-  expect(h.callSession.gate.pending(), 'what waits for its key').toBeNull();
-  expect(await pressKey(h, '7')).toEqual([CONNECTED]);
-});
-
-it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, a spoken repeat says the line heard before the menu', async () => {
+/**
+ * A staffed call after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending
+ * the request: its status is said and heard to the end, and nothing waits for a key.
+ */
+async function sentAtOnce(): Promise<Call> {
   const c = await linkedCall('staffed');
   c.h.press('#12');
   expect(await heard(c.h), 'the lines sent').toContain(readbackNow(c.h));
@@ -1560,9 +1567,36 @@ it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback h
   ]);
   c.h.tracker.finish();
   expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
+  return c;
+}
+
+/** "Say that again.", which the test resolver answers as a repeat: every line sent for it. */
+async function askedAgain(c: Call): Promise<string[]> {
   c.resolver.next = REPEAT;
   c.h.speak('Say that again.');
-  expect(await heard(c.h)).toEqual([CONNECTED]);
+  return heard(c.h);
+}
+
+it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is said last, 7 says that status again', async () => {
+  const { h } = await sentAtOnce();
+  expect(await pressKey(h, '7')).toEqual([statusNow(h)]);
+});
+
+it('[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is said last, a spoken repeat says that status again', async () => {
+  const c = await sentAtOnce();
+  expect(await askedAgain(c)).toEqual([statusNow(c.h)]);
+});
+
+it("[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, then the cashier's Ready refused as that request is open, 7 says the line heard before the menu", async () => {
+  const { h } = await sentAtOnce();
+  await readyRefused(h);
+  expect(await pressKey(h, '7')).toEqual([CONNECTED]);
+});
+
+it("[T12][F03] staffed call: after the hash key, 1 and 2 at once, the readback heard to the end and 1 sending the request, whose status is no answer, then the cashier's Ready refused as that request is open, a spoken repeat says the line heard before the menu", async () => {
+  const c = await sentAtOnce();
+  await readyRefused(c.h);
+  expect(await askedAgain(c)).toEqual([CONNECTED]);
 });
 
 it('[T14][F08] staffed call: after the hash key, 1 and 2 at once, and the lane ending the readback: the call says the words to pair again and ends, with nothing sent and no confirmation waiting, and 7 after the end gets nothing said', async () => {

@@ -38,7 +38,9 @@ import {
   REPEATS,
   isReadback,
   keyAndItsLine,
+  readyRefused,
   sendHeard,
+  statusNow,
 } from './menu-repeat-support.js';
 import { conversationHarness, type ConversationHarness } from './test-support.js';
 import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './words.js';
@@ -64,7 +66,8 @@ import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './word
  * - Said again by 7 or by a repeat asked for in speech, the first line of the call is worded as
  *   the call stands then: whole in the linked call, also when it was said without its sentence
  *   before and is said again in place of a line of the keypad menu after a request was sent from
- *   the menu.
+ *   the menu and a line of another kind, here why the cashier's Ready was refused, came after that
+ *   request's status. While the status is the last thing said, the repeat says the status again.
  * - The input that queued a line does not count as moving the call away from it: a single input
  *   gets today's words (key-lines-today.test.ts).
  *
@@ -366,7 +369,10 @@ for (const mode of MODES) {
   for (const repeat of REPEATS) {
     const ids = repeat === BY_SEVEN ? '[T12][F01][F03]' : '[F01][F03]';
 
-    it(`${ids} ${at}: ${choice} and the hash key at once say ${first} without its sentence that names 0; then a removal sent from the keypad menu: ${repeat.by} says ${first} again in place of the menu's line, whole, as the call is in the linked call; 0 then gives help`, async () => {
+    const sent = `${at}: ${choice} and the hash key at once say ${first} without its sentence that names 0; then a removal sent from the keypad menu`;
+
+    /** The call up to the status of the removal sent, every line checked on the way. */
+    const removalSent = async (): Promise<Call> => {
       const c = await welcomeSent(mode);
       c.h.press(`${choice}#`);
       expect(await heard(c.h), 'the lines sent for the keys').toEqual([
@@ -378,6 +384,18 @@ for (const mode of MODES) {
       ]);
       isReadback(c.h, await pressKey(c.h, '2'));
       await sendHeard(c.h);
+      return c;
+    };
+
+    it(`${ids} ${sent}, whose status is said last: ${repeat.by} says that status again, not ${first} and not the menu's line; 0 then gives help`, async () => {
+      const c = await removalSent();
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+      expect(await pressKey(c.h, '0'), '0 in the linked call').toEqual([linkedHelp(mode)]);
+    });
+
+    it(`${ids} ${sent}, and the cashier's Ready refused as that request is open: ${repeat.by} says ${first} again in place of the menu's line, whole, as the call is in the linked call; 0 then gives help`, async () => {
+      const c = await removalSent();
+      await readyRefused(c.h);
       const said = await repeat.ask(c);
       expectDisclosed(said, firstLineDisclosure(mode));
       expect(said, `what ${repeat.by} says`).toEqual([firstLineWhole(mode)]);

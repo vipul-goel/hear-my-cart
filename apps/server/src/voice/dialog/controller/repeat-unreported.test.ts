@@ -20,6 +20,7 @@ import { keypad } from '../keypad/index.js';
 import { refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
 import type { KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
+import { breadAlert, repeatAlertsOn } from './menu-repeat-support.js';
 import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
 
 /*
@@ -37,7 +38,9 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  * test resolver that answers each utterance as the test says, with no model. It goes through five
  * steps:
  * 1. The earlier answer is said, in answer to words that were reported as worked out, and the call
- *    is left with nothing waiting for a key and that answer as the last one said.
+ *    is left with nothing waiting for a key and that answer as the last one said. Where a request
+ *    was sent and declined in this step, the decline is said after the answer, and in a second test
+ *    of it an alert is said after the decline; neither is an answer.
  * 2. "Remove the rice." The removal is drafted and read back. From the moment it opens at the gate,
  *    the conversation can read the gate only while a line it queued is being sent (a fault the test
  *    makes), and no such line is sent until step 5. So the call stays outside the context of a
@@ -45,7 +48,8 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  * 3. The readback is heard to the end and the guard window passes: the removal is armed.
  * 4. "Say that again." The gate cannot be read as the words arrive or as they are routed, so the
  *    turn is not reported, and outside the context of a confirmation a spoken repeat says the last
- *    answer again. The gate holds the removal for these words.
+ *    answer again: the readback of step 2 came after a decline in step 1, so the repeat does not
+ *    say that request's status. The gate holds the removal for these words.
  * 5. The gate can be read again by the time the line is sent.
  * A 1 pressed as soon as the line has been heard then sends nothing and gets the line for a held 1,
  * and the next fresh 1 sends the removal once.
@@ -486,6 +490,22 @@ function helpLineSaid(asking: Asking): EarlierAnswer {
 }
 
 /**
+ * The same earlier answer with repeat alerts on, where the alert for bread scanned again, which is
+ * no answer either, is the last line of step 1, said after the decline.
+ */
+function thenAnAlert(earlier: EarlierAnswer): EarlierAnswer {
+  return {
+    name: `${earlier.name}, followed by a repeat alert for bread, turned on before`,
+    stepOne: async (c) => {
+      await repeatAlertsOn(c);
+      await earlier.stepOne(c);
+      await breadAlert(c.h);
+    },
+    saidAgain: earlier.saidAgain,
+  };
+}
+
+/**
  * The draft dialog's refusal of a change to the quantity the bill already shows, said with nothing
  * waiting. The draft dialog words this line itself, and keeps the answer of the turn it was said
  * for (`DraftDialog.answers`).
@@ -612,11 +632,17 @@ async function walk(earlier: EarlierAnswer): Promise<void> {
 const STEPS =
   'then the removal of rice drafted and heard to the end, and a spoken repeat, with the gate unreadable from the moment the removal opened until the line for the repeat was sent: the repeat is not reported and says that answer again naming no 1, a 1 pressed as soon as it has been heard sends nothing and gets the line for a held 1, and the next fresh 1 sends the removal once';
 
+/** Said before a request that the call sent and the cashier declined. */
+const BEFORE_A_DECLINE: readonly EarlierAnswer[] = [
+  OPEN_REQUEST_LINE,
+  ...ASKINGS.map(helpLineSaid),
+];
+
 const EARLIER_ANSWERS: readonly EarlierAnswer[] = [
   REFUSAL_NOT_ON_BILL,
   REFUSAL_UNSUPPORTED,
-  OPEN_REQUEST_LINE,
-  ...ASKINGS.map(helpLineSaid),
+  ...BEFORE_A_DECLINE,
+  ...BEFORE_A_DECLINE.map(thenAnAlert),
 ];
 
 describe('[T06][F03] an earlier answer said again for words the call did not report names no 1', () => {

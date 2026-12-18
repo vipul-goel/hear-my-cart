@@ -25,7 +25,14 @@ import {
   heard,
   says,
 } from './key-sentence-support.js';
-import { MODES, isReadback, noActionIn, sendHeard } from './menu-repeat-support.js';
+import {
+  MODES,
+  isReadback,
+  noActionIn,
+  readyRefused,
+  sendHeard,
+  statusNow,
+} from './menu-repeat-support.js';
 import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
 import { noActionWords } from './words.js';
 
@@ -46,7 +53,10 @@ import { noActionWords } from './words.js';
  * - Said again by 7, the message is worded as the call stands then: whole while speech is paused
  *   and the call is outside the keypad menu, also when it was said without its last sentence
  *   before and is said again in place of a line of the keypad menu after a request was sent from
- *   the menu; without its last sentence when star has turned speech on before it is sent.
+ *   the menu; without its last sentence when star has turned speech on before it is sent. While
+ *   the status of that request is the last thing said, 7 says that status instead; the message is
+ *   the answer 7 says again once a line of another kind came after it, here why the cashier's Ready
+ *   was refused.
  * - Star alone gets the message whole (key-lines-today.test.ts).
  *
  * Each burst gives its keys with nothing run between them, then checks every line sent, in order,
@@ -262,7 +272,8 @@ for (const mode of MODES) {
 for (const mode of MODES) {
   const at = `${mode} call`;
 
-  it(`[T12][F03][F04] ${at}: star and the hash key at once say the pause message without "Press star to resume."; then a removal sent from the keypad menu, still paused: 7 says the pause message again in place of the menu's line, whole, as speech is paused outside the menu; star then resumes speech`, async () => {
+  /** Star and the hash key at once, then a removal sent from the keypad menu, still paused. */
+  const pausedThenSent = async (): Promise<ConversationHarness> => {
     const { h } = await linkedCall(mode);
     h.press('*#');
     expect(await heard(h), 'the lines sent for the keys').toEqual([PAUSE_NOTICE, opened(h)]);
@@ -271,6 +282,19 @@ for (const mode of MODES) {
     ]);
     isReadback(h, await pressKey(h, '2'));
     await sendHeard(h);
+    expect(h.callSession.paused(), 'speech is paused').toBe(true);
+    return h;
+  };
+
+  it(`[T12][F03][F04] ${at}: star and the hash key at once say the pause message without "Press star to resume."; then a removal sent from the keypad menu, still paused, whose status is said last: 7 says that status again, not the pause message; star then resumes speech`, async () => {
+    const h = await pausedThenSent();
+    expect(await pressKey(h, '7'), 'what 7 says').toEqual([statusNow(h)]);
+    expect(await star(h), 'star').toEqual({ said: [SPEECH_RESUMED], paused: false });
+  });
+
+  it(`[T12][F03][F04] ${at}: star and the hash key at once say the pause message without "Press star to resume."; then a removal sent from the keypad menu, still paused, and the cashier's Ready refused as that request is open: 7 says the pause message again in place of the menu's line, whole, as speech is paused outside the menu; star then resumes speech`, async () => {
+    const h = await pausedThenSent();
+    await readyRefused(h);
     expect(h.callSession.paused(), 'speech is paused').toBe(true);
     expect(await pressKey(h, '7'), 'what 7 says').toEqual([SPEECH_PAUSED]);
     expect(await star(h), 'star').toEqual({ said: [SPEECH_RESUMED], paused: false });
@@ -283,7 +307,8 @@ for (const mode of MODES) {
     expect(h.callSession.paused(), 'speech is paused').toBe(false);
   });
 
-  it(`[T12][F03][F04] ${at}, paused, with a removal sent from the keypad menu: 7 and star at once: 7 says the pause message again in place of the menu's line, and it is sent once speech is on again, so it is said without "Press star to resume.", then that speech is on again; star then pauses speech`, async () => {
+  /** A call paused by star alone, then a removal sent from the keypad menu. */
+  const sentWhilePaused = async (): Promise<ConversationHarness> => {
     const { h } = await pausedCall(mode);
     expect(await pressKey(h, '#'), 'the keypad menu opens').toEqual([opened(h)]);
     expect(await pressKey(h, '1'), 'instant coffee is chosen').toEqual([
@@ -291,6 +316,19 @@ for (const mode of MODES) {
     ]);
     isReadback(h, await pressKey(h, '2'));
     await sendHeard(h);
+    return h;
+  };
+
+  it(`[T12][F03][F04] ${at}, paused, with a removal sent from the keypad menu, whose status is said last: 7 and star at once: that status again, then that speech is on again, with no pause message; star then pauses speech`, async () => {
+    const h = await sentWhilePaused();
+    h.press('7*');
+    expect(await heard(h), 'the lines sent').toEqual([statusNow(h), SPEECH_RESUMED]);
+    expect(await star(h), 'star').toEqual({ said: [SPEECH_PAUSED], paused: true });
+  });
+
+  it(`[T12][F03][F04] ${at}, paused, with a removal sent from the keypad menu and the cashier's Ready refused as that request is open: 7 and star at once: 7 says the pause message again in place of the menu's line, and it is sent once speech is on again, so it is said without "Press star to resume.", then that speech is on again; star then pauses speech`, async () => {
+    const h = await sentWhilePaused();
+    await readyRefused(h);
     h.press('7*');
     expect(await heard(h), 'the lines sent').toEqual([PAUSE_NOTICE, SPEECH_RESUMED]);
     expect(await star(h), 'star').toEqual({ said: [SPEECH_PAUSED], paused: true });

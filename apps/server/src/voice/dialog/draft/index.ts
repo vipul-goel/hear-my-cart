@@ -78,8 +78,10 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   the call ends or the lane is reset, and as `targetChanged` when the request's status changes or
  *   the cashier approves it. Its words are said only while the request still stands as offered, so
  *   no reading or replay offers a request that was approved before the call heard of it; and any
- *   key while it no longer stands ends it at once as `targetChanged`, before the gate's own words
- *   about that key are sent.
+ *   key the gate takes while it no longer stands ends it at once, before the gate's own words about
+ *   that key are sent: a 2 as `cancelled`, and any other as `targetChanged`. The keys the gate
+ *   leaves to the call are not reported here: the hash key, once the replays have stopped, and a
+ *   star that pauses speech end it as ever, and a star that turns speech on again leaves it waiting.
  * - It hears the call's basket and messages from the moment it is built:
  *   - a change of the target line, or a view made whole again that shows the line changed or gone,
  *     ends the pending draft confirmation as `targetChanged`;
@@ -124,10 +126,10 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   (`stageOf`): the gate's own state, except that a draft whose reading was not read, as above,
  *   with no reading read since (a reading lost before it was sent is not read), counts as being
  *   read, also once the replays have stopped, since the gate then tries that reading again by
- *   itself once the caller has spoken; and an
- *   offer whose request no longer stands as offered counts as being read in every state, since any
- *   key ends it. Lines name no key for either. It only reads: the gate's pending confirmation,
- *   this dialog's records, and for an offer the open request.
+ *   itself once the caller has spoken; and an offer whose request no longer stands as offered
+ *   counts as being read in every state, since any key the gate takes ends it. Lines name no key
+ *   for either. It only reads: the gate's pending confirmation, this dialog's records, and for an
+ *   offer the open request.
  * - It says only: why a draft was refused, followed in the same line, while a confirmation of this
  *   dialog waits for its key, by what is still waiting and the keys that act on it, as `waiting`
  *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
@@ -797,7 +799,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
    *   reading is in flight, until a reading renders with words (`withheldUncounted`).
    * - An offer whose request no longer stands as offered is being read, in every state. Its
    *   readings render to no words, which the gate marks the same way, though nothing is said in
-   *   their place and so nothing is recorded here; and any key ends it (`gateKey`).
+   *   their place and so nothing is recorded here; and any key the gate takes ends it (`gateKey`).
    */
   const stageOf = (record: Opened, now: Confirmation): WaitingStage => {
     if (record.kind === 'withdrawal') {
@@ -1051,10 +1053,14 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
       last = session;
       try {
-        // First, whatever the gate did with the key: a withdraw offer whose request no longer
-        // stands as offered has no words to read, so no reading of it can arm the gate. It ends
-        // now, and the gate drops its own lines for it that are still unsent: a re-prompt, or the
-        // offer read again. Its ending says the status changed.
+        // First, whatever the gate did with the key, short of ending the offer itself: a withdraw
+        // offer whose request no longer stands as offered ends now. A reading of it sent from then
+        // on has no words, so it cannot arm the gate; one said before can have, and the gate's own
+        // check of the request's version then refuses a 1. The gate drops its own lines for the
+        // offer that are still unsent: a re-prompt, or the offer read again. Its ending says the
+        // status changed. Only a key the gate took comes here: a star, or the hash key once the
+        // replays have stopped, goes to the call, and a star that turns speech on again ends
+        // nothing. An offer also stays when the gate cannot be read here, or fails to end it.
         const offered = pendingRecord();
         if (offered?.kind === 'withdrawal' && !standsAsOffered(offered)) {
           endPending('targetChanged');

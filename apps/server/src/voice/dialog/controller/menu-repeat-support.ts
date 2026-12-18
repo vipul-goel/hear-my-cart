@@ -1,7 +1,7 @@
-import type { InputMode, Request } from '@hear-my-cart/contracts';
+import type { InputMode, Request, Sku } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
-import type { LineFacts, SpokenItem } from '../../../services/facade.js';
+import type { CallMessage, LineFacts, SpokenItem } from '../../../services/facade.js';
 import type {
   CallFlow,
   FlowConsentGate,
@@ -12,6 +12,8 @@ import type {
   Utterance,
   UtteranceId,
 } from '../../session/index.js';
+import { alertsChanged, onRegister, repeatsPresent } from '../../templates/alerts/index.js';
+import { closeBlockedWords } from '../../templates/outcomes/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import type { DtmfKey } from '../../twilio/types.js';
@@ -19,6 +21,8 @@ import { quantityRangePrompt } from '../guided/index.js';
 import { keypad } from '../keypad/index.js';
 import type { CallMode, GuidedMenu, GuidedStep, KeypadContext, Resolution } from '../types.js';
 import {
+  AFTER_MS,
+  BREAD,
   COFFEE,
   RICE,
   askQuantity,
@@ -55,9 +59,11 @@ export interface MenuCall extends KeyLinesCall {
   /** The call's input mode now. */
   inputMode(): InputMode;
   readonly fakes: KeyLinesCall['fakes'] & {
+    readonly register: { scan(sku: Sku): LineFacts };
     readonly requests: {
       update(requestId: Request['requestId'], changes: Partial<Request>): Request;
     };
+    readonly pairing: { deliver(message: CallMessage): void };
   };
   readonly capture: { records(): readonly Readonly<Record<string, unknown>>[] };
   /** Every final caller utterance the session handed to the flow, oldest first. */
@@ -418,6 +424,70 @@ export async function cashierDeclines(h: MenuCall): Promise<void> {
 }
 
 /* ------------------------------------------------------------------------------------------ *
+ * A line after a request's outcome that is no answer
+ *
+ * When the outcome of a request is the last thing the call said, a repeat says that request's
+ * status. After another line it says the last answer, as it does on a call with no request. The two
+ * lines below come after an outcome and are no answers, so the last answer stays what it was.
+ * ------------------------------------------------------------------------------------------ */
+
+/** The status of the call's latest request, worded from the request and the bill as they are now. */
+export function statusNow(h: MenuCall): string {
+  return requestStatusAnswer(h.fakes.request.latest(), h.fakes.query.view());
+}
+
+/**
+ * The cashier's Ready is refused, as the request sent is still open: the call says why, at the
+ * priority of an outcome, and it is heard to the end. The call is in the linked call, so the line
+ * names 6. Its words. The announcement is delivered alone, as the lane would deliver it; in a solo
+ * demo no lane refuses Ready, since 8 gets an answer of its own there, so on that call the line
+ * stands for any line that is neither an answer nor the outcome of a request.
+ */
+export async function readyRefused(h: MenuCall): Promise<string> {
+  const open = h.fakes.request.open();
+  if (open === null) throw new Error('expected the request open');
+  const view = h.fakes.query.view();
+  if (!view.available) throw new Error('expected the bill to be readable');
+  const line = view.lines.find((candidate) => candidate.lineId === open.lineId);
+  if (line === undefined) throw new Error("expected the request's item on the bill");
+  h.fakes.pairing.deliver({
+    kind: 'announcement',
+    announcement: { kind: 'closeBlocked', requestId: open.requestId, action: 'ready' },
+  });
+  const words = closeBlockedWords('ready', view, line.item, true);
+  expect(await saidWithin(h, 0), 'why Ready was refused').toEqual([words]);
+  h.tracker.finish();
+  return words;
+}
+
+/**
+ * "Tell me about repeats.": repeat alerts are turned on, which the call answers with the items
+ * already on the bill more than once. Any call whose resolver answers with what the test sets will
+ * do.
+ */
+export async function repeatAlertsOn(c: {
+  readonly h: MenuCall;
+  readonly resolver: { next: Resolution };
+}): Promise<void> {
+  c.resolver.next = { kind: 'alerts', repeats: true };
+  expect(await sayWords(c.h, 'Tell me about repeats.'), 'that repeat alerts are on').toEqual([
+    alertsChanged({ repeats: { on: true, changed: true } }, repeatsPresent(c.h.fakes.query.view())),
+  ]);
+}
+
+/**
+ * With repeat alerts on, bread is scanned once more: the alert, said once its hold has passed and
+ * heard to the end. Its words.
+ */
+export async function breadAlert(h: MenuCall): Promise<string> {
+  h.fakes.register.scan(BREAD);
+  const words = onRegister(lineOf(h, BREAD));
+  expect(await saidWithin(h, AFTER_MS), 'the alert for bread').toEqual([words]);
+  h.tracker.finish();
+  return words;
+}
+
+/* ------------------------------------------------------------------------------------------ *
  * A new change asked for in speech
  * ------------------------------------------------------------------------------------------ */
 
@@ -537,6 +607,94 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
     },
     digitsCollected(entry, session) {
       flow.digitsCollected(entry, view(session));
+    },
+    speech(spoken, session) {
+      flow.speech(spoken, view(session));
+    },
+    consented(confirmation, session) {
+      flow.consented(confirmation, view(session));
+    },
+    confirmationEnded(confirmation, reason, session) {
+      flow.confirmationEnded(confirmation, reason, view(session));
+    },
+    gateKey(result, pending, session) {
+      flow.gateKey?.(result, pending, view(session));
+    },
+    ended(source, session) {
+      flow.ended(source, view(session));
+    },
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A speech queue that loses the id of a line
+ * ------------------------------------------------------------------------------------------ */
+
+/** A line the conversation hands to the speech queue and gets no id for. */
+export interface LostLine {
+  /** Whether the queue took the line before it failed: a line it took is said. */
+  readonly taken: boolean;
+  /** Whether the queue throws, or gives back no id. */
+  readonly throws: boolean;
+}
+
+/** What becomes of the next line the conversation queues: null, as ever. Set back once met. */
+export interface QueueFault {
+  next: LostLine | null;
+}
+
+/**
+ * The conversation over a view of the session whose speech queue loses the next line the test says.
+ * Everything else, and every other line, is the call's own.
+ */
+export function queueLosing(flow: CallFlow, fault: QueueFault): CallFlow {
+  let wrapped: FlowSession | null = null;
+  const view = (session: FlowSession): FlowSession => {
+    wrapped ??= Object.freeze({
+      handle: session.handle,
+      turns: session.turns,
+      input: session.input,
+      speech: Object.freeze({
+        say: (utterance: Utterance): UtteranceId => {
+          const lost = fault.next;
+          if (lost === null) return session.speech.say(utterance);
+          fault.next = null;
+          if (lost.taken) session.speech.say(utterance);
+          if (lost.throws) throw new Error('The speech queue failed.');
+          return undefined as unknown as UtteranceId;
+        },
+        repeat: (): UtteranceId | null => session.speech.repeat(),
+        cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
+        waiting: (): number => session.speech.waiting(),
+      }),
+      playback: session.playback,
+      gate: session.gate,
+      get ended(): boolean {
+        return session.ended;
+      },
+      paused: () => session.paused(),
+      setPaused: (next: boolean) => {
+        session.setPaused(next);
+      },
+      end: () => {
+        session.end();
+      },
+    });
+    return wrapped;
+  };
+  return {
+    prompts: flow.prompts,
+    started(session) {
+      flow.started(view(session));
+    },
+    key(key, session) {
+      flow.key(key, view(session));
+    },
+    digitsCollected(entry, session) {
+      flow.digitsCollected(entry, view(session));
+    },
+    digitsCleared(session) {
+      flow.digitsCleared?.(view(session));
     },
     speech(spoken, session) {
       flow.speech(spoken, view(session));

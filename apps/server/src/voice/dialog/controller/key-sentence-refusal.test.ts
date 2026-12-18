@@ -33,7 +33,9 @@ import {
   isReadback,
   keyAndItsLine,
   noActionIn,
+  readyRefused,
   sendHeard,
+  statusNow,
 } from './menu-repeat-support.js';
 import { staffedCall, type ConversationHarness } from './test-support.js';
 
@@ -53,8 +55,10 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  *   (the hash key at once with the 1): the hash key into the keypad menu, where 6 has no action, or
  *   a spoken change that opens a readback once the request has closed. So does leaving and coming
  *   back. The other sentence is always said.
- * - Said again by 7 or by a repeat asked for in speech in the linked call once a later request was
- *   sent, also in place of a line of the keypad menu, the refusal is said whole.
+ * - Once a later request was sent, 7 or a repeat asked for in speech says that request's status
+ *   while it is the last thing said. Once a line of another kind came after it (here why the
+ *   cashier's Ready was refused), they say the refusal again in the linked call, also in place of a
+ *   line of the keypad menu, and it is said whole.
  * - A version that moved on before the 1 is found by the consent gate at that 1: the offer ends,
  *   nothing is asked of the request book, and the line that the status changed and nothing was
  *   sent, which names 6 too, is said for the 1; whole for that 1 alone, and without "Press 6 for its
@@ -320,15 +324,19 @@ for (const refusal of REFUSALS) {
   for (const repeat of REPEATS) {
     const t = repeat === BY_SEVEN ? ['T12'] : [];
 
-    it(`${ids(refusal, t, [])} staffed call, the offer to withdraw armed: 1, ${refusal.what}; the cashier declines the request and a spoken change opens a readback before anything is sent, so the refusal is said without "Press 6 for its status."; the new request is sent: ${repeat.by} says the refusal again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+    const spokenAgain = `staffed call, the offer to withdraw armed: 1, ${refusal.what}; the cashier declines the request and a spoken change opens a readback before anything is sent, so the refusal is said without "Press 6 for its status."; the new request is sent`;
+    const menuAgain = `staffed call, the offer to withdraw armed: 1, ${refusal.what}; the answer arrives, then the hash key, so the refusal is said without "Press 6 for its status."; the cashier declines the request, and a removal is sent from the keypad menu`;
+
+    /** The call up to the status of the request sent after the refusal, by a spoken change. */
+    const sentBySpeech = async (): Promise<Call> => {
       const c = await offerArmed(refusal.answer);
       await refusedThenReadback(c, refusal);
       await sendHeard(c.h);
-      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([refusal.whole]);
-      expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
-    });
+      return c;
+    };
 
-    it(`${ids(refusal, t, [])} staffed call, the offer to withdraw armed: 1, ${refusal.what}; the answer arrives, then the hash key, so the refusal is said without "Press 6 for its status."; the cashier declines the request, and a removal is sent from the keypad menu: ${repeat.by} says the refusal again in place of the menu's line, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+    /** The call up to the status of the request sent after the refusal, from the keypad menu. */
+    const sentByMenu = async (): Promise<Call> => {
       const c = await offerArmed(refusal.answer);
       await refusedThenMenu(c, refusal);
       const declined = decline(c.h);
@@ -338,6 +346,31 @@ for (const refusal of REFUSALS) {
       ]);
       isReadback(c.h, await pressKey(c.h, '2'));
       await sendHeard(c.h);
+      return c;
+    };
+
+    it(`${ids(refusal, t, [])} ${spokenAgain}, and its status is said last: ${repeat.by} says that status again, not the refusal; 6 then gives the status and the offer to withdraw`, async () => {
+      const c = await sentBySpeech();
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+      expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+    });
+
+    it(`${ids(refusal, t, [])} ${spokenAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+      const c = await sentBySpeech();
+      await readyRefused(c.h);
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([refusal.whole]);
+      expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+    });
+
+    it(`${ids(refusal, t, [])} ${menuAgain}, and its status is said last: ${repeat.by} says that status again, not the refusal and not the menu's line; 6 then gives the status and the offer to withdraw`, async () => {
+      const c = await sentByMenu();
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+      expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+    });
+
+    it(`${ids(refusal, t, [])} ${menuAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again in place of the menu's line, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+      const c = await sentByMenu();
+      await readyRefused(c.h);
       expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([refusal.whole]);
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });

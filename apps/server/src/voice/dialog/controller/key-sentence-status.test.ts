@@ -39,7 +39,9 @@ import {
   isReadback,
   keyAndItsLine,
   noActionIn,
+  readyRefused,
   sendHeard,
+  statusNow,
 } from './menu-repeat-support.js';
 import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
 
@@ -69,7 +71,9 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * or a repeat asked for in speech in the linked call, whole; once the hash key has opened the
  * keypad menu, without its sentence that names 9. A line of the draft dialog said again by 7 or by
  * a repeat asked for in speech in the linked call, also in place of a line of the keypad menu after
- * a request was sent from the menu, is said whole.
+ * a request was sent from the menu, is said whole. While the status of a request sent after such a
+ * line is the last thing said, a repeat says that status instead; the tests have why the cashier's
+ * Ready was refused said after it, so that the line of the draft dialog is what a repeat says.
  *
  * Each burst gives its inputs, and the cashier's steps, with nothing run between them, then checks
  * every line sent, in order, word for word, and what the key the lines name does at that moment.
@@ -566,7 +570,13 @@ it('[T06][F04][F05] staffed call, the offer to withdraw stopped after its replay
 for (const repeat of REPEATS) {
   const ids = repeat === BY_SEVEN ? '[T12][F05]' : '[F05]';
 
-  it(`${ids} staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, and a spoken change opens a readback before anything is sent, so the line that the status changed is said without "Press 6 for its status."; the new request is sent: ${repeat.by} says that line again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+  const bySpeech =
+    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, and a spoken change opens a readback before anything is sent, so the line that the status changed is said without "Press 6 for its status."; the new request is sent';
+  const byMenu =
+    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then the hash key before anything is sent, so the line that the status changed is said without "Press 6 for its status."; a removal is sent from the keypad menu';
+
+  /** The call up to the status of the request sent after the offer ended, by a spoken change. */
+  const sentBySpeech = async (): Promise<Call> => {
     const c = await offerCall();
     const declined = decline(c.h);
     await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
@@ -576,11 +586,11 @@ for (const repeat of REPEATS) {
       readbackNow(c.h),
     ]);
     await sendHeard(c.h);
-    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
-    expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
-  });
+    return c;
+  };
 
-  it(`${ids} staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then the hash key before anything is sent, so the line that the status changed is said without "Press 6 for its status."; a removal is sent from the keypad menu: ${repeat.by} says that line again in place of the menu's line, whole, as the call is in the linked call`, async () => {
+  /** The call up to the status of the request sent after the offer ended, from the keypad menu. */
+  const sentByMenu = async (): Promise<Call> => {
     const c = await offerCall();
     const declined: Request = decline(c.h);
     c.h.press('#');
@@ -594,6 +604,31 @@ for (const repeat of REPEATS) {
     ]);
     isReadback(c.h, await pressKey(c.h, '2'));
     await sendHeard(c.h);
+    return c;
+  };
+
+  it(`${ids} ${bySpeech}, and its status is said last: ${repeat.by} says that status again, not the line that the status changed; 6 then gives the status and the offer to withdraw`, async () => {
+    const c = await sentBySpeech();
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+    expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+  });
+
+  it(`${ids} ${bySpeech}, and the cashier's Ready refused as it is open: ${repeat.by} says the line that the status changed again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+    const c = await sentBySpeech();
+    await readyRefused(c.h);
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
+    expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+  });
+
+  it(`${ids} ${byMenu}, and its status is said last: ${repeat.by} says that status again, not the line that the status changed and not the menu's line; 6 then gives the status and the offer to withdraw`, async () => {
+    const c = await sentByMenu();
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+    expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+  });
+
+  it(`${ids} ${byMenu}, and the cashier's Ready refused as it is open: ${repeat.by} says the line that the status changed again in place of the menu's line, whole, as the call is in the linked call`, async () => {
+    const c = await sentByMenu();
+    await readyRefused(c.h);
     expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });

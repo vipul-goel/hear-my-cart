@@ -44,13 +44,26 @@ export const createPauseDialog = ((deps: DialogDeps, keys?: PauseKeys): PauseDia
     }
   };
 
-  /** The check of a pause message queued now; null, for the whole message, without key places. */
-  const messageCheck = (): (() => boolean) | null => {
+  /**
+   * The check of a pause message queued now; always true, for the whole message, without key places.
+   * When the key places fail, as the message is queued or as it is sent, it is said without its
+   * sentence that names star.
+   */
+  const messageCheck = (): (() => boolean) => {
+    if (keys === undefined) return () => true;
+    let check: () => boolean;
     try {
-      return keys?.message() ?? null;
+      check = keys.message();
     } catch {
-      return null;
+      return () => false;
     }
+    return () => {
+      try {
+        return check();
+      } catch {
+        return false;
+      }
+    };
   };
 
   const dialog: PauseDialog = {
@@ -71,7 +84,7 @@ export const createPauseDialog = ((deps: DialogDeps, keys?: PauseKeys): PauseDia
       const namesStar = messageCheck();
       session.speech.say({
         priority: 'answer',
-        render: () => pauseMessage(namesStar === null || namesStar()),
+        render: () => pauseMessage(namesStar()),
       });
     },
   };

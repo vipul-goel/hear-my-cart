@@ -16,7 +16,9 @@ import {
 /*
  * Request outcomes and the messages of the call: every status is said at the outcome priority
  * whether alerts are on or off, an outcome about a register write shares that write's coalescing
- * key, and an interrupted outcome is kept and said again: at the next pause, and on 6 or 7.
+ * key, and an interrupted outcome is kept and said again: at the next pause, and on 6 or 7. 7 then
+ * says nothing more when the outcome was the last thing said, as the request's status has the same
+ * words, and the last answer when that answer came after the outcome.
  */
 
 /** Declares every utterance sent so far heard to the end. */
@@ -175,8 +177,23 @@ describe('[T12][F03] an interrupted outcome', () => {
     expect(h.fresh()).toEqual([outcome]);
   });
 
-  it('[T12][F03] 7 says it again before the last answer', async () => {
+  it('[T12][F03] 7 says it again once when it was said last, with no status after it in the same words and without the last answer', async () => {
+    const { h, outcome } = await interruptedOutcome();
+    expect(statusNow(h), 'the status, in the words of the outcome').toBe(outcome);
+    h.press('7');
+    await h.settle();
+    expect(h.fresh()).toEqual([outcome]);
+    // It was said once: the pause after it does not say it again.
+    await h.settle(QUIET_MS * 2);
+    expect(h.fresh()).toEqual([]);
+  });
+
+  it('[T12][F03] 7 says it again before the last answer, when that answer was said after it', async () => {
     const { h, total, outcome } = await interruptedOutcome();
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), 'the total asked for again, the last thing said').toEqual([total]);
+    heardAll(h);
     h.press('7');
     await h.settle();
     expect(h.fresh()).toEqual([outcome, total]);
