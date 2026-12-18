@@ -30,4 +30,10 @@ export { signHandshake, signWebhook } from './signing.js';
 export { parseConnectTwiml } from './twiml.js';
 export type { ConnectTwiml } from './twiml.js';
 export { createScriptedVoiceApp } from './voice-app.js';
-export type { ScriptedVoiceApp, ScriptedVoiceAppOptions } from './voice-app.js';
+export type {
+  ScriptedRegister,
+  ScriptedRegisterApp,
+  ScriptedRegisterAppOptions,
+  ScriptedVoiceApp,
+  ScriptedVoiceAppOptions,
+} from './voice-app.js';
