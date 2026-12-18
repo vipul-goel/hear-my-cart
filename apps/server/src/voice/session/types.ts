@@ -607,7 +607,10 @@ export type DigitCollection =
       /** A code of exactly `length` digits, complete on the last digit. `*` clears the entry. */
       readonly mode: 'codeDigits';
       readonly length: number;
-      /** Clears a partial entry after this long without a key. */
+      /**
+       * Clears a partial code when no digit has come for this long after its last digit. `#` is
+       * no digit: it neither adds to the code nor starts this time again.
+       */
       readonly idleClearMs?: number;
     }
   | {
@@ -657,6 +660,14 @@ export interface CallFlow {
   key(key: DtmfKey, session: FlowSession): void;
   /** A completed digit entry. */
   digitsCollected(entry: CollectedDigits, session: FlowSession): void;
+  /**
+   * Optional. A partial code entry was cleared because no digit came within its idle time
+   * (`idleClearMs`) after the last one: nothing was handed over, and the entry starts again from
+   * no digits. A `#` or a `*` is no digit: `#` changes nothing, so it does not start the idle time
+   * again, and `*` clears the entry itself. Not called for `*`, for a change of mode or
+   * collection, or when the call is over.
+   */
+  digitsCleared?(session: FlowSession): void;
   /**
    * A final caller utterance. Not called while speech interpretation is paused. The session has
    * already told the gate (`ConsentGate.heard`), so a pending confirmation is held by this turn:

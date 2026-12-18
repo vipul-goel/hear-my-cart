@@ -51,6 +51,7 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
       return NOT_AVAILABLE;
     },
     code: (): PairingStep => STAY,
+    cleared: (): PairingStep => STAY,
     act: (): PairingStep => STAY,
     speech: (): PairingStep => STAY,
     heard: (): PairingStep => STAY,

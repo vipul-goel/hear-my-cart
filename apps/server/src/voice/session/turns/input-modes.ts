@@ -19,6 +19,14 @@ export interface InputModesDeps {
   readonly scheduler: Scheduler;
   /** Receives each completed entry. The entry in progress has already been reset. */
   readonly completed: (entry: CollectedDigits) => void;
+  /**
+   * Told once each time a partial code is cleared because no digit came within its idle time
+   * (`idleClearMs`) after the last one, after the digits have been emptied. A `#` or a `*` is no
+   * digit: `#` changes nothing, and `*` clears the entry itself, which is never told. Never told
+   * for a change of mode, a new collection, a completed code or a quantity entry either, and never
+   * once closed. It runs from the idle timer, so it must not throw.
+   */
+  readonly idleCleared?: () => void;
 }
 
 /**
@@ -65,8 +73,10 @@ function checkedCollection(collection: DigitCollection): DigitCollection {
 /**
  * One input mode at a time. In `codeDigits` and `quantityDigits` every key offered belongs to the
  * entry, so no digit of a code or a quantity is ever read as a hotkey:
- * - a code completes on its last digit; `*` clears the digits entered so far; `#` does nothing;
- *   a partial code is cleared after `idleClearMs` without a key, when that is given;
+ * - a code completes on its last digit; `*` clears the digits entered so far; `#` does nothing,
+ *   so it neither adds to the code nor starts its idle time again; a partial code is cleared when
+ *   no digit came within `idleClearMs` after the last one, when that is given, and that clear
+ *   alone is told to `idleCleared`;
  * - a quantity completes on `#`, with whatever digits were entered, none included; `*` clears
  *   the digits entered so far.
  * A completed entry goes to `completed` and a fresh entry of the same kind starts: the mode stays
@@ -89,14 +99,20 @@ export function createInputModes(deps: InputModesDeps): DigitInput {
     digits = '';
   };
 
-  /** Starts the idle clear again after a key, while a partial code is held. */
+  /**
+   * Starts the idle clear again after a digit, while a partial code is held; no other key calls
+   * it. When it runs, the digits are emptied first and only then is the clear told, so digits
+   * pressed from `idleCleared` start a new code with an idle timer of its own.
+   */
   const touch = (): void => {
     stopIdleTimer();
     if (collection?.mode !== 'codeDigits' || collection.idleClearMs === undefined) return;
     if (digits.length === 0) return;
     idleTimer = deps.scheduler.schedule(collection.idleClearMs, () => {
       idleTimer = null;
+      if (closed) return;
       digits = '';
+      deps.idleCleared?.();
     });
   };
 
@@ -134,7 +150,9 @@ export function createInputModes(deps: InputModesDeps): DigitInput {
         return true;
       }
       if (collection.mode === 'codeDigits') {
-        if (key !== '#') digits += key;
+        // `#` is no digit: it changes neither the digits nor a running idle timer.
+        if (key === '#') return true;
+        digits += key;
         if (digits.length >= collection.length) complete('codeDigits');
         else touch();
         return true;

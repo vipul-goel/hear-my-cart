@@ -64,6 +64,7 @@ type FlowStep =
   | 'started'
   | 'key'
   | 'digitsCollected'
+  | 'digitsCleared'
   | 'speech'
   | 'consented'
   | 'confirmationEnded'
@@ -144,6 +145,19 @@ export const createCallSession: CreateCallSession = (deps) => {
     scheduler,
     completed: (entry: CollectedDigits) => {
       toFlow('digitsCollected', (target) => flow.digitsCollected(entry, target));
+    },
+    /*
+     * A partial code was cleared because no digit came within its idle time after the last one (a
+     * `#` or a `*` is no digit): nothing was handed over, and the entry starts again from no
+     * digits. The flow hears of it as of everything else, in order: a flow without `digitsCleared`
+     * is skipped, and the flow is not told once the call is over, also when the call ended while
+     * this report waited for its turn. Everything that reads the flow runs inside the guarded flow
+     * call, so the idle timer's work never throws.
+     */
+    idleCleared: () => {
+      toFlow('digitsCleared', (target) => {
+        if (!closed) flow.digitsCleared?.(target);
+      });
     },
   });
 

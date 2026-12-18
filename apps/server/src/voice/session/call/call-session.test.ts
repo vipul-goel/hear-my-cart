@@ -2442,3 +2442,310 @@ describe('[T06] call session: telling the flow what the gate did with a key', ()
     expect(h.capture.records().some((record) => record.event === 'gateKey')).toBe(false);
   });
 });
+
+/* ------------------------------------------------------------------------------------------ *
+ * A partial code cleared after its idle time
+ * ------------------------------------------------------------------------------------------ */
+
+/** The code entry's idle time in these tests, as configured by default. */
+const CODE_IDLE_MS = 10_000;
+
+/** A code entry as the staffed path collects one: six digits, cleared after the idle time. */
+const CODE_ENTRY = { mode: 'codeDigits', length: 6, idleClearMs: CODE_IDLE_MS } as const;
+
+/** The prompt a flow says for the code entry, and again when a partial code was cleared. */
+const CODE_PROMPT = 'Enter the code shown on the register.';
+
+type ClearStep =
+  | 'started'
+  | 'key'
+  | 'digitsCollected'
+  | 'digitsCleared'
+  | 'speech'
+  | 'consented'
+  | 'confirmationEnded'
+  | 'ended';
+
+/** One call of the flow, with the view of the session it was handed. */
+interface ClearFlowCall {
+  readonly step: ClearStep;
+  readonly view: FlowSession;
+  /** The digits of a completed entry. */
+  readonly digits?: string;
+}
+
+/** What the flow does besides recording each call. Set by each test. */
+interface ClearBehaviour {
+  digitsCleared?: (session: FlowSession) => void;
+  speech?: (turn: SpeechTurn, session: FlowSession) => void;
+}
+
+interface ClearHarness {
+  readonly session: CallSession;
+  readonly scheduler: FakeScheduler;
+  readonly capture: LineCapture;
+  readonly calls: ClearFlowCall[];
+  readonly behaviour: ClearBehaviour;
+  /** The deepest the flow was ever entered: 1 means never while already running. */
+  readonly maxDepth: () => number;
+  readonly steps: () => ClearStep[];
+  readonly clears: () => number;
+  /** The digits of every completed entry the flow was handed, in order. */
+  readonly collected: () => string[];
+  readonly tokens: () => string[];
+  readonly press: (keys: string) => void;
+  readonly speak: (text: string) => void;
+}
+
+interface ClearHarnessOptions {
+  /** False builds a flow without `digitsCleared`. */
+  readonly withClears?: boolean;
+  /** The flow's start; by default it collects `CODE_ENTRY`. */
+  readonly started?: (session: FlowSession) => void;
+}
+
+/** A started call whose flow collects a code from its start and records every call it gets. */
+function clearHarness(options: ClearHarnessOptions = {}): ClearHarness {
+  const scheduler = createFakeScheduler(1_000_000);
+  const port = fakePort();
+  const capture = createLineCapture();
+  // Every line of the test is checked for keypad characters after it.
+  capturesOfThisTest.push(capture);
+  const handle = CallHandleSchema.parse('callhandle');
+  const logger = createLogger({ destination: capture.destination }).child({ call: handle });
+  const calls: ClearFlowCall[] = [];
+  const behaviour: ClearBehaviour = {};
+  const started =
+    options.started ??
+    ((session: FlowSession): void => {
+      session.input.collect(CODE_ENTRY);
+    });
+  let depth = 0;
+  let deepest = 0;
+
+  const enter = (record: ClearFlowCall, then?: () => void): void => {
+    depth += 1;
+    deepest = Math.max(deepest, depth);
+    try {
+      calls.push(record);
+      then?.();
+    } finally {
+      depth -= 1;
+    }
+  };
+
+  const clearReports: Pick<CallFlow, 'digitsCleared'> =
+    options.withClears === false
+      ? {}
+      : {
+          digitsCleared: (view) =>
+            enter({ step: 'digitsCleared', view }, () => behaviour.digitsCleared?.(view)),
+        };
+
+  const flow: CallFlow = {
+    ...clearReports,
+    prompts: {
+      consentUncertain: () => UNCERTAIN,
+      readbackStopped: () => STOPPED,
+      feedLoss: () => FEED_LOSS,
+    },
+    started: (view) => enter({ step: 'started', view }, () => started(view)),
+    key: (_key, view) => enter({ step: 'key', view }),
+    digitsCollected: (entry, view) =>
+      enter({ step: 'digitsCollected', view, digits: entry.digits }),
+    speech: (turn, view) => enter({ step: 'speech', view }, () => behaviour.speech?.(turn, view)),
+    consented: (_confirmation, view) => enter({ step: 'consented', view }),
+    confirmationEnded: (_confirmation, _reason, view) => enter({ step: 'confirmationEnded', view }),
+    ended: (_source, view) => enter({ step: 'ended', view }),
+  };
+
+  const session = createCallSession({
+    // Built at run time: a well-formed identifier, never a real one.
+    call: { handle, callSid: CallSidSchema.parse('CA' + 'f'.repeat(32)) },
+    port,
+    messages: relayMessages,
+    clock: scheduler,
+    scheduler,
+    logger,
+    timing: { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: COALESCE_MS },
+    tracker: createScriptedPlaybackTracker(),
+    flow,
+  });
+
+  const deliver = (wire: Record<string, unknown>): void => {
+    const message = relayMessages.parseInbound(JSON.stringify(wire));
+    if (message.type === 'setup') throw new Error('not a call message');
+    session.onMessage(message);
+  };
+
+  const h: ClearHarness = {
+    session,
+    scheduler,
+    capture,
+    calls,
+    behaviour,
+    maxDepth: () => deepest,
+    steps: () => calls.map((call) => call.step),
+    clears: () => calls.filter((call) => call.step === 'digitsCleared').length,
+    collected: () => calls.flatMap((call) => (call.digits === undefined ? [] : [call.digits])),
+    tokens: () => port.sent.flatMap((message) => (message.type === 'text' ? [message.token] : [])),
+    press(keys) {
+      for (const key of keys) deliver({ type: 'dtmf', digit: key });
+    },
+    speak(text) {
+      deliver({ type: 'prompt', voicePrompt: text, last: true });
+    },
+  };
+  session.start();
+  return h;
+}
+
+const flowFailures = (h: ClearHarness): unknown[] =>
+  h.capture.records().filter((record) => record.event === 'flowFailed');
+
+describe('[F01] call session: a partial code cleared after its idle time', () => {
+  it.each([1, 2, 3, 4, 5])(
+    '[F01] a partial code of %i digits left without another digit reaches the flow’s digitsCleared once, the idle time after the last digit and not 1 ms before, with the view every flow call is handed; a later full code is handed over whole',
+    (count) => {
+      const h = clearHarness();
+      h.press('481516'.slice(0, count));
+      h.scheduler.advanceBy(CODE_IDLE_MS - 1);
+      expect(h.steps()).toEqual(['started']);
+      h.scheduler.advanceBy(1);
+      expect(h.steps()).toEqual(['started', 'digitsCleared']);
+      const [atStart, cleared] = h.calls;
+      expect(cleared?.view).toBe(atStart?.view);
+      expect(cleared?.view).not.toBe(h.session);
+      h.scheduler.advanceBy(CODE_IDLE_MS * 6);
+      expect(h.clears()).toBe(1);
+      // The entry starts again from no digits: the next six digits are the whole code.
+      h.press('237419');
+      expect(h.collected()).toEqual(['237419']);
+      expect(h.steps()).toEqual(['started', 'digitsCleared', 'digitsCollected']);
+      expect(flowFailures(h)).toEqual([]);
+    },
+  );
+
+  it('[F01] the idle time runs from the last digit, and each idle clear reaches the flow once', () => {
+    const h = clearHarness();
+    h.press('48');
+    h.scheduler.advanceBy(CODE_IDLE_MS - 1);
+    h.press('1');
+    h.scheduler.advanceBy(CODE_IDLE_MS - 1);
+    expect(h.clears()).toBe(0);
+    h.scheduler.advanceBy(1);
+    expect(h.clears()).toBe(1);
+    h.press('4815');
+    h.scheduler.advanceBy(CODE_IDLE_MS);
+    expect(h.clears()).toBe(2);
+    expect(h.collected()).toEqual([]);
+  });
+
+  it('[F01] digitsCleared is a flow call like the others: one at a time, and the flow can say its prompt again from it; the cleared digits are never handed over', () => {
+    const h = clearHarness({
+      started: (session) => {
+        session.speech.say({ priority: 'answer', render: () => CODE_PROMPT });
+        session.input.collect(CODE_ENTRY);
+      },
+    });
+    h.behaviour.digitsCleared = (session) => {
+      session.speech.say({ priority: 'answer', render: () => CODE_PROMPT });
+    };
+    h.scheduler.advanceBy(0);
+    expect(h.tokens()).toEqual([CODE_PROMPT]);
+    h.press('481');
+    h.scheduler.advanceBy(CODE_IDLE_MS);
+    h.scheduler.advanceBy(0);
+    expect(h.tokens()).toEqual([CODE_PROMPT, CODE_PROMPT]);
+    expect(h.maxDepth()).toBe(1);
+    expect(h.collected()).toEqual([]);
+    expect(flowFailures(h)).toEqual([]);
+  });
+
+  it('[F01] no digitsCleared for star, a completed code, hash alone, a quantity entry, a change of mode or a new collection', () => {
+    const h = clearHarness();
+    const waitLong = (): void => {
+      h.scheduler.advanceBy(CODE_IDLE_MS * 3);
+    };
+    // Star clears the digits at once; no idle clear follows.
+    h.press('48*');
+    waitLong();
+    // A completed code.
+    h.press('481516');
+    waitLong();
+    // Hash alone adds no digit to a code entry.
+    h.press('#');
+    waitLong();
+    // A change of mode drops the partial code.
+    h.press('48');
+    h.session.input.setMode('menu');
+    waitLong();
+    // A new collection drops it as well.
+    h.session.input.collect(CODE_ENTRY);
+    h.press('48');
+    h.session.input.collect(CODE_ENTRY);
+    waitLong();
+    // A quantity entry has no idle clear.
+    h.session.input.collect({ mode: 'quantityDigits', maxDigits: 2 });
+    h.press('12');
+    waitLong();
+    expect(h.steps()).toEqual(['started', 'digitsCollected']);
+    expect(h.collected()).toEqual(['481516']);
+  });
+
+  it('[F01] once the call is over no digitsCleared comes: the idle clear stops with the call', () => {
+    const h = clearHarness();
+    h.press('481');
+    h.session.onClosed('socket');
+    expect(h.scheduler.pendingCount()).toBe(0);
+    h.scheduler.advanceBy(CODE_IDLE_MS * 3);
+    expect(h.steps()).toEqual(['started', 'ended']);
+  });
+
+  it('[F01] a clear that waits behind the flow’s own work is not handed over when the call ended meanwhile', () => {
+    const h = clearHarness();
+    h.press('481');
+    h.behaviour.speech = () => {
+      // While the flow works on this speech, the idle time runs out, then the call ends.
+      h.scheduler.advanceBy(CODE_IDLE_MS);
+      h.session.onClosed('socket');
+    };
+    h.speak('what is the code');
+    expect(h.steps()).toEqual(['started', 'speech', 'ended']);
+    expect(flowFailures(h)).toEqual([]);
+  });
+
+  it('[F01] a flow without digitsCleared is skipped: the entry is still cleared, and nothing is logged as failed', () => {
+    const h = clearHarness({ withClears: false });
+    h.press('481');
+    h.scheduler.advanceBy(CODE_IDLE_MS * 3);
+    expect(h.steps()).toEqual(['started']);
+    h.press('237419');
+    expect(h.collected()).toEqual(['237419']);
+    expect(flowFailures(h)).toEqual([]);
+  });
+
+  it('[F01] a digitsCleared that throws is logged with fixed words, and the call goes on', () => {
+    const h = clearHarness();
+    h.behaviour.digitsCleared = () => {
+      throw new Error('could not say the prompt again after 481');
+    };
+    h.press('481');
+    h.scheduler.advanceBy(CODE_IDLE_MS);
+    expect(flowFailures(h)).toEqual([
+      expect.objectContaining({
+        event: 'flowFailed',
+        flowStep: 'digitsCleared',
+        call: 'callhandle',
+      }),
+    ]);
+    expect(h.capture.textWithoutOwnedNumbers()).not.toContain('prompt again');
+    h.behaviour.digitsCleared = undefined;
+    h.press('237419');
+    expect(h.collected()).toEqual(['237419']);
+    h.press('48');
+    h.scheduler.advanceBy(CODE_IDLE_MS);
+    expect(h.clears()).toBe(2);
+    expect(flowFailures(h)).toHaveLength(1);
+  });
+});

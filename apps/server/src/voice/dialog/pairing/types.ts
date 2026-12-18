@@ -14,6 +14,8 @@ import type { DialogDeps, KeyAction } from '../types.js';
  * What the conversation routes here:
  * - 2 at the welcome (`start`);
  * - a full code, as the code entry hands it over on its last digit, in the code entry (`code`);
+ * - the end of a partial code that the code entry cleared after its idle time, in the code entry
+ *   (`cleared`);
  * - 1 and 2 at the store and lane readback, as ordinary menu keys (`act`);
  * - caller speech in the code entry, the readback and the wait for the cashier, which is never sent
  *   to the model (`speech`);
@@ -50,7 +52,9 @@ export type PairingKeyAction = Extract<KeyAction, { readonly kind: 'connect' | '
  *   says its first line: "Connected. Ask about your bill or press 0 for help.", whose last sentence
  *   is said only while the call is still in the linked call.
  * - `welcome`: back to the welcome menu, before the call was ever linked. The welcome menu says
- *   `reason` as it was queued, then the choices, and waits for a choice again.
+ *   `reason` as it was queued, then the choices, and waits for a choice again. A step that leads
+ *   here queues no line of its own: what it has to say goes in `reason`, because the welcome menu
+ *   times its silence before the choices are said again from its own lines alone.
  */
 export type PairingStep =
   | { readonly kind: 'stay' }
@@ -66,6 +70,12 @@ export interface PairingDialog {
   start(session: FlowSession): PairingStep;
   /** A full code from the code entry. The digits are caller input: never logged. */
   code(digits: string, session: FlowSession): PairingStep;
+  /**
+   * The code entry cleared a partial code because no digit came within its idle time
+   * (docs/FEATURES.md, F01 acceptance criterion 16): the prompt is said again, and no attempt is
+   * counted. Nothing was handed over, so nothing reaches the pairing.
+   */
+  cleared(session: FlowSession): PairingStep;
   /** 1 or 2 at the store and lane readback. */
   act(action: PairingKeyAction, session: FlowSession): PairingStep;
   /** Caller speech in the code entry, the readback or the wait: a fixed answer, never the model. */
