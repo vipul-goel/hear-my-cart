@@ -28,9 +28,11 @@ import {
   type ConfirmationSubject,
   type ConsumedKeyResult,
   type FlowSession,
+  type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import { statedByRefusal } from '../resolve/index.js';
 import type { CreateDraftDialog, DialogDeps, DraftDialog, ProposedChange } from '../types.js';
 import {
   OFFER_FAILED,
@@ -370,9 +372,17 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     return line?.item ?? null;
   };
 
-  const say = (session: FlowSession, render: () => string): void => {
+  /**
+   * Queues a line. `states` says what its words state of the bill (`Utterance.states`), for a line
+   * that says so.
+   */
+  const say = (session: FlowSession, render: () => string, states?: Utterance['states']): void => {
     try {
-      session.speech.say({ priority: 'answer', render });
+      session.speech.say({
+        priority: 'answer',
+        render,
+        ...(states === undefined ? {} : { states }),
+      });
     } catch {
       failed('say');
     }
@@ -849,14 +859,21 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // sent, unless the line answers a speech turn not known by then to have been reported to the
       // gate as worked out, its own or, said again, a later spoken repeat's: then the refusal alone
       // (`asAnswered`). The view is read first, since reading it can end the confirmation; it also
-      // decides the words for 7 of a draft still waiting.
+      // decides the words for 7 of a draft still waiting. The line says what its words state of the
+      // bill, from that same view.
       const answer = answerAsSaid(answering);
-      say(session, () => {
-        const view = viewNow() ?? NO_VIEW;
-        const checkable = canCheck(view);
-        const waiting = asAnswered(answer(), waitingNow(session));
-        return draftRefusalText(view, reason, item, waiting, checkable);
-      });
+      let shown: BasketView = NO_VIEW;
+      say(
+        session,
+        () => {
+          const view = viewNow() ?? NO_VIEW;
+          shown = view;
+          const checkable = canCheck(view);
+          const waiting = asAnswered(answer(), waitingNow(session));
+          return draftRefusalText(view, reason, item, waiting, checkable);
+        },
+        () => statedByRefusal(shown, reason, item),
+      );
       return made;
     }
 

@@ -60,20 +60,24 @@ function sentenceStart(text: string): string {
   return `${text.charAt(0).toLocaleUpperCase('en')}${text.slice(1)}`;
 }
 
-/** "two packets", or null when the quantity cannot be said. */
-function countOf(item: SpokenItem, quantity: Quantity): string | null {
+/**
+ * "two packets", as an item line says the quantity; null when the line says the name alone, as the
+ * bill shows no quantity (null) or one that cannot be said.
+ */
+export function countSaid(item: SpokenItem, quantity: Quantity | null): string | null {
+  if (quantity === null || quantity < 1) return null;
   const count = countInWords(quantity);
-  if (count === null || quantity < 1) return null;
+  if (count === null) return null;
   return `${count} ${quantity === 1 ? item.unit : item.unitPlural}`;
 }
 
 /**
  * One item of the list and the list's keys: "Rice, one bag. Press 1 to choose it, 2 for the next
  * item, or 0 to leave the menu." The quantity is the line's on the bill now; when the bill does not
- * show the line now (null), only the name is said.
+ * show the line now (null), or the quantity cannot be said, only the name is said (`countSaid`).
  */
 export function itemLine(lead: ItemLead, item: SpokenItem, quantity: Quantity | null): string {
-  const count = quantity === null ? null : countOf(item, quantity);
+  const count = countSaid(item, quantity);
   const name = sentenceStart(item.spokenName);
   const said = count === null ? `${name}.` : `${name}, ${count}.`;
   const before = LEADS[lead];

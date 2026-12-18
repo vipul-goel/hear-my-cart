@@ -82,6 +82,7 @@ export {
   recoveryText,
   refusalText,
   resolutionText,
+  statedByRefusal,
 } from './spoken.js';
 export { CLARIFICATION_LIMIT } from './recovery.js';
 

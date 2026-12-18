@@ -1,4 +1,10 @@
-import type { FlowSession, SpeechQueue, Utterance, UtteranceId } from '../../session/types.js';
+import type {
+  FlowSayOptions,
+  FlowSession,
+  FlowSpeechQueue,
+  Utterance,
+  UtteranceId,
+} from '../../session/types.js';
 import { withoutStatusKey } from '../draft/spoken.js';
 import type { PauseKeys } from '../pause/index.js';
 import type { KeypadContext } from '../types.js';
@@ -107,22 +113,30 @@ interface Mark {
 /**
  * `session` in every part but one: each answer queued through its speech queue gets a check of its
  * own from `check`, run each time the answer is rendered, and loses a last sentence "Press 6 for
- * its status." when that gives false (`withoutStatusKey`).
+ * its status." when that gives false (`withoutStatusKey`). Every line is handed on with all else it
+ * was queued with, and with what its caller asked for beside it (`FlowSayOptions`). What an answer
+ * states (`Utterance.states`) holds with that sentence and without it, as it states no fact about
+ * the bill.
  */
 function statusKeyChecked(session: FlowSession, check: () => () => boolean): FlowSession {
-  const speech: SpeechQueue = Object.freeze({
-    say(utterance: Utterance): UtteranceId {
-      if (utterance.priority !== 'answer') return session.speech.say(utterance);
+  const handOn = (utterance: Utterance, options: FlowSayOptions | undefined): UtteranceId =>
+    options === undefined ? session.speech.say(utterance) : session.speech.say(utterance, options);
+  const speech: FlowSpeechQueue = Object.freeze({
+    say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
+      if (utterance.priority !== 'answer') return handOn(utterance, options);
       const own = utterance.render;
       const namesKey = check();
-      return session.speech.say({
-        ...utterance,
-        render: (): string => {
-          const keyed = namesKey();
-          const words = own();
-          return keyed ? words : withoutStatusKey(words);
+      return handOn(
+        {
+          ...utterance,
+          render: (): string => {
+            const keyed = namesKey();
+            const words = own();
+            return keyed ? words : withoutStatusKey(words);
+          },
         },
-      });
+        options,
+      );
     },
     repeat: (): UtteranceId | null => session.speech.repeat(),
     cancel: (id: UtteranceId): boolean => session.speech.cancel(id),

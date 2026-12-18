@@ -1,3 +1,6 @@
+import { createSpokenFacts } from '../../session/facts/index.js';
+import { queryAnswer } from '../../templates/query/index.js';
+import { sessionPrompts } from '../../templates/session-prompts.js';
 import { createAlertsDialog } from '../alerts/index.js';
 import { createDraftDialog } from '../draft/index.js';
 import { createGuidedMenu } from '../guided/index.js';
@@ -6,16 +9,32 @@ import { createOutcomesDialog } from '../outcomes/index.js';
 import { createPairingDialog } from '../pairing/index.js';
 import { createPauseDialog } from '../pause/index.js';
 import { createResolver } from '../resolve/index.js';
-import type { CreateConversation, DialogDeps, Resolution, Resolver } from '../types.js';
-import { createWelcomeMenu } from '../welcome/index.js';
-import { createConversationFlow, type ConversationParts } from './conversation.js';
+import {
+  lineChangeKey,
+  type CreateConversation,
+  type DialogDeps,
+  type Resolution,
+  type Resolver,
+} from '../types.js';
+import { createWelcomeMenu, estimatedSpeakingMs } from '../welcome/index.js';
+import { NO_VIEW, createConversationFlow, type ConversationParts } from './conversation.js';
 import { createKeyPlaces } from './key-places.js';
+import { recordListener, type NoticeListener } from './notice-listeners.js';
 
 export { createConversationFlow, type ConversationParts } from './conversation.js';
 export type { NoticeListener } from './notice-listeners.js';
 
 /** What speech gets when the resolver could not be built: the recovery prompt, with no model. */
 const RESOLVER_UNAVAILABLE: Resolution = Object.freeze({ kind: 'recover', reason: 'unavailable' });
+
+/** A part of the call that could not be built: logged with fixed words, and the call goes on. */
+function notBuilt(deps: DialogDeps, step: 'resolver' | 'spokenFacts'): void {
+  try {
+    deps.logger.warn({ event: 'conversationFailed', step }, 'the conversation failed at a step');
+  } catch {
+    // A failing log line never stops the call.
+  }
+}
 
 /**
  * The resolver of the call. Building it subscribes to the query facade; if that fails, speech gets
@@ -25,18 +44,42 @@ function resolverFor(deps: DialogDeps): Resolver {
   try {
     return createResolver(deps);
   } catch {
-    try {
-      deps.logger.warn(
-        { event: 'conversationFailed', step: 'resolver' },
-        'the conversation failed at a step',
-      );
-    } catch {
-      // A failing log line never stops the call.
-    }
+    notBuilt(deps, 'resolver');
     return Object.freeze({
       resolve: () => Promise.resolve(RESOLVER_UNAVAILABLE),
       reset: () => undefined,
     });
+  }
+}
+
+/**
+ * The notice listeners of the call: its record of spoken facts (`session/facts`), one for each
+ * call. The record gets the call's clock and timers, a read of the bill, and the words it may say,
+ * from the templates and helpers the dialogs use; it gets no facade, no consent gate and no way to
+ * end the call. If it cannot be built, the call has no listener and goes on without one.
+ */
+function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
+  try {
+    const { clock, scheduler, logger, facades } = deps;
+    const record = createSpokenFacts({
+      clock,
+      scheduler,
+      logger,
+      view: () => {
+        try {
+          return facades.query.view();
+        } catch {
+          return NO_VIEW;
+        }
+      },
+      words: Object.freeze({ answer: queryAnswer, feedLoss: () => sessionPrompts.feedLoss() }),
+      lineChangeKey,
+      speakingMs: estimatedSpeakingMs,
+    });
+    return Object.freeze([recordListener(record)]);
+  } catch {
+    notBuilt(deps, 'spokenFacts');
+    return Object.freeze([]);
   }
 }
 
@@ -46,8 +89,9 @@ function resolverFor(deps: DialogDeps): Resolver {
  * call has one. The call's key places (`key-places.ts`) are built here too, and shared by the
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
- * and "Messages"). No part hears the query facade's notices through the conversation yet: the
- * list of notice listeners is empty (`conversation.ts`, "Notices").
+ * and "Messages"). The call's record of spoken facts is the one part that hears the query facade's
+ * notices through the conversation, and it is told of each line the call says; it says nothing yet
+ * (`conversation.ts`, "Notices" and "The record of spoken facts").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
@@ -62,7 +106,7 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     keyPlaces,
     pairing: createPairingDialog(deps),
     outcomes: createOutcomesDialog(deps),
-    noticeListeners: Object.freeze([]),
+    noticeListeners: listenersFor(deps),
   });
 }
 

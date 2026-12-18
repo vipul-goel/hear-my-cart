@@ -2,7 +2,7 @@ import { MAX_QUANTITY, type LineId, type Quantity } from '@hear-my-cart/contract
 import type { Proposal } from '@hear-my-cart/domain/requests';
 
 import type { BasketFacts, LineFacts, SpokenItem } from '../../../services/facade.js';
-import type { CollectedDigits, FlowSession } from '../../session/types.js';
+import type { CollectedDigits, FlowSession, Utterance } from '../../session/types.js';
 import { GUIDED_QUANTITY_ENTRY } from '../keypad/index.js';
 import { REMOVAL, proposalForTarget } from '../resolve/relative.js';
 import {
@@ -20,6 +20,7 @@ import {
   MENU_LEFT,
   NO_ITEMS,
   actionLine,
+  countSaid,
   itemLine,
   quantityPrompt,
   quantityRangePrompt,
@@ -215,9 +216,10 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   /**
    * Queues a line. It counts as sent (`leadAsSent`) once the speech queue has rendered it to words,
    * which it does as it sends the line, before the socket takes them: a send that fails or is
-   * refused after that leaves the line counted as sent.
+   * refused after that leaves the line counted as sent. `states` says what the words state of the
+   * bill (`Utterance.states`), for a line that says so.
    */
-  const say = (session: FlowSession, render: () => string): void => {
+  const say = (session: FlowSession, render: () => string, states?: Utterance['states']): void => {
     const line: Queued = { sent: false };
     lastQueued = line;
     session.speech.say({
@@ -227,6 +229,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
         if (words.length > 0) line.sent = true;
         return words;
       },
+      ...(states === undefined ? {} : { states }),
     });
   };
 
@@ -242,13 +245,23 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
 
   /**
    * Offers one item of the list, with the list's keys. The lead is worded as the line is sent, by
-   * whether the menu's line queued before it was sent (`leadAsSent`).
+   * whether the menu's line queued before it was sent (`leadAsSent`). The line says that its words
+   * state the item's quantity, when they say it (`countSaid`).
    */
   const offer = (session: FlowSession, lead: ItemLead, line: LineFacts): GuidedStep => {
     const { lineId, item } = line;
     position = { context: 'guidedItems', lineId };
     const before = lastQueued;
-    say(session, () => itemLine(leadAsSent(lead, before), item, quantityNow(lineId)));
+    let shown: Quantity | null = null;
+    say(
+      session,
+      () => {
+        const asSent = leadAsSent(lead, before);
+        shown = quantityNow(lineId);
+        return itemLine(asSent, item, shown);
+      },
+      () => (countSaid(item, shown) === null ? [] : [{ field: 'quantity', lineId }]),
+    );
     return MENU.guidedItems;
   };
 

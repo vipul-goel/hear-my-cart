@@ -1,14 +1,16 @@
 import type { Event, EventId, LineId, Version } from '@hear-my-cart/contracts';
+import { isPaise } from '@hear-my-cart/domain/money';
 
 import type {
   BasketFacts,
   BasketNotice,
   BasketView,
   LineFacts,
+  Question,
   SpokenItem,
   Unsubscribe,
 } from '../../../services/facade.js';
-import type { FlowSession, UtteranceId } from '../../session/types.js';
+import type { FlowSession, Utterance, UtteranceId } from '../../session/types.js';
 import {
   alertsChanged,
   alertsStatus,
@@ -22,6 +24,7 @@ import {
   type LineTells,
   type SettingChange,
 } from '../../templates/alerts/index.js';
+import { countInWords } from '../resolve/spoken.js';
 import {
   lineChangeKey,
   type AlertSettings,
@@ -187,6 +190,32 @@ function lineIn(view: BasketFacts, lineId: LineId): LineFacts | undefined {
   );
 }
 
+const REPEATS: Question = Object.freeze({ field: 'repeats' });
+
+/**
+ * The questions about the bill that the words of an announcement (`lineAnnouncement`) answer, by
+ * the template's own conditions. None for a quantity it cannot say, told as "Rice was updated.",
+ * nor for a discount it cannot say, told as "The discount on rice changed.".
+ */
+function statedByAnnouncement(
+  view: BasketView,
+  lineId: LineId,
+  tells: LineTells,
+): readonly Question[] {
+  if (!view.available) return [];
+  const line = lineIn(view, lineId);
+  if (line === undefined) return [];
+  const quantity: Question = { field: 'quantity', lineId };
+  // A line off the bill is told as that, whatever else there was to tell.
+  if (line.quantity === 0) return [quantity];
+  const stated: Question[] = [];
+  if (tells.quantity && countInWords(line.quantity) !== null) stated.push(quantity);
+  if (tells.discount && view.discountsComplete && isPaise(line.discountPaise)) {
+    stated.push({ field: 'discount', lineId });
+  }
+  return stated;
+}
+
 export const createAlertsDialog: CreateAlertsDialog = (deps) => {
   const { facades } = deps;
 
@@ -207,9 +236,16 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
     }
   };
 
-  /** A direct answer: the reply to a request about alerts or the watch. */
-  const answer = (session: FlowSession, render: () => string): void => {
-    session.speech.say({ priority: 'answer', render });
+  /**
+   * A direct answer: the reply to a request about alerts or the watch. `states` says what its words
+   * state of the bill (`Utterance.states`), for a reply that says so.
+   */
+  const answer = (
+    session: FlowSession,
+    render: () => string,
+    states?: Utterance['states'],
+  ): void => {
+    session.speech.say({ priority: 'answer', render, ...(states === undefined ? {} : { states }) });
   };
 
   /** Queues one announcement about one write to a line, unless it has nothing to tell. */
@@ -221,10 +257,16 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
   ): void => {
     if (isEmpty(reasons)) return;
     const tells = tellsOf(reasons);
+    /** The view the announcement was last worded from. */
+    let shown: BasketView | null = null;
     const id = session.speech.say({
       priority: 'alert',
       coalesceKey: lineChangeKey(lineId, version),
-      render: () => lineAnnouncement(facades.query.view(), lineId, tells),
+      render: () => {
+        shown = facades.query.view();
+        return lineAnnouncement(shown, lineId, tells);
+      },
+      states: () => (shown === null ? [] : statedByAnnouncement(shown, lineId, tells)),
     });
     waiting.set(lineId, { id, lineId, version, reasons });
   };
@@ -391,8 +433,15 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
       discounts = wantDiscounts ?? discounts;
       if (!repeats) revise(session, withoutRepeat);
       if (!discounts) revise(session, withoutDiscount);
-      answer(session, () =>
-        alertsChanged(told, optedIn ? repeatsPresent(facades.query.view()) : null),
+      /** The mention of the quantities already present, as the line was last worded. */
+      let present: string | null = null;
+      answer(
+        session,
+        () => {
+          present = optedIn ? repeatsPresent(facades.query.view()) : null;
+          return alertsChanged(told, present);
+        },
+        () => (present === null ? [] : [REPEATS]),
       );
     },
 

@@ -17,8 +17,9 @@ import { conversationHarness, type ConversationHarness } from './test-support.js
 
 /*
  * The route from the call's query facade notices to the notice listeners the conversation is built
- * with (docs/TRD.md, section 10; docs/EDGE_CASES.md, EC-FRESH-01 and EC-FRESH-07). No listener is
- * built yet: the listeners here are the tests' own, and most only write down what they hear.
+ * with (docs/TRD.md, section 10; docs/EDGE_CASES.md, EC-FRESH-01 and EC-FRESH-07). One listener is
+ * plugged into a call now, its record of spoken facts, which says nothing. The listeners here are
+ * the tests' own, in its place, and most only write down what they hear.
  *
  * Each call has the real query facade over a test register, with the sample loaded and the call
  * linked to it, so the notices are those the facade gives today: a stale source and live again, a

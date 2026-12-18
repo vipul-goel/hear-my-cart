@@ -1,4 +1,4 @@
-import type { BasketView, CallMessage } from '../../../services/facade.js';
+import type { BasketView, CallMessage, Question } from '../../../services/facade.js';
 import type { SpeechPriority } from '../../session/types.js';
 import type { DialogDeps } from '../types.js';
 
@@ -72,6 +72,12 @@ export interface OutcomeLine {
    * A line may give other words once it has been rendered, so it is rendered only to send it.
    */
   readonly render: (keyed: boolean, view: () => BasketView) => string;
+  /**
+   * What the words last rendered state of the bill (`Utterance.states`), from the view that
+   * rendering read: for a request's status, the review total, and the notice that the review total
+   * no longer stands. None when they give no such fact. Left out on every other line.
+   */
+  readonly states?: () => readonly Question[];
 }
 
 /** The words for one announcement. */

@@ -15,10 +15,15 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  * facade then tells the call's other parts what changed in the call's view (`BasketNotice`). A
  * lane's subscribers hear the events of the lane's baskets only: a solo basket has no lane.
  *
- * As built, no call is joined to the bus: the composition root gives no call its facades, and the
- * only session facade outside tests, the typed development caller's, delivers no message. So today
- * only the lane and basket subscribers below hear the bus. The rows about a call are the rules the
- * composition root keeps once it joins one, and a part below that is not built says so.
+ * In an app with the register's services, each call is joined to the bus as it connects: the
+ * composition root builds the call's facades (compose.ts, call.ts) before the voice plugin builds
+ * the call flow, and until the call ends they hear its messages, and the events of the basket
+ * generation its link names. With the voice flow `full` the conversation runs over them; the probe
+ * flow uses none of them. Not joined are a call of an app without those services, a call whose
+ * facades could not be built, and the typed development caller's call, which has facades of its own
+ * and whose session facade delivers no message. The rows about a call hold for a joined call that
+ * runs the conversation. No solo demo is built for a connected call yet, so none follows a solo
+ * basket. A part below that is not built says so.
  *
  * Rules the wiring keeps:
  * - Each announcement has exactly one module that gives its words (ANNOUNCEMENT_SPEAKER), and the
@@ -38,8 +43,8 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  *   new link before any dialog hears of it.
  * - The feed-loss notice of the call session (`SessionPrompts.feedLoss`) is said when the
  *   register's source turns stale (EC-FRESH-01 in docs/EDGE_CASES.md; docs/FEATURES.md, F08), as
- *   well as after platform errors in a row. As built, only the platform errors give it, and no part
- *   of the app hears the stale source for it yet.
+ *   well as after platform errors in a row. As built, only the platform errors give it: the part
+ *   that hears the stale source for it, the record of facts already said, says nothing yet.
  */
 
 /** A part of the app that acts on a delivery of the bus, directly or through a call's facades. */
@@ -63,8 +68,9 @@ export type Listener =
   /**
    * A call's basket source (`CallBasketSource`): gives the call's scope, the basket generation it
    * is linked to or its solo basket, changes it as a link goes live or ends, and passes on the
-   * events of that generation to the call's facades. As built, only the typed development caller
-   * has one, which hears nothing from the bus.
+   * events of that generation to the call's facades. Each joined call has one, over its link as
+   * pairing records it (call.ts). The typed development caller has one of its own, over a demo
+   * basket, which hears nothing from the bus.
    */
   | 'callSource'
   /**
@@ -92,8 +98,11 @@ export type Listener =
   /** Alerts (voice/dialog/alerts): repeat, discount and watch announcements about a line. */
   | 'alertsDialog'
   /**
-   * The record of facts already said: hears what changed in the call's view, to correct a value
-   * that was stale when it was said. Not built yet.
+   * The record of facts already said (voice/session/facts): hears every notice of the call's query
+   * facade through the conversation (voice/dialog/controller/notice-listeners.ts), which also tells
+   * it of each line as it is said. It is there to correct a value that was stale when it was said,
+   * and to say that the register's source turned stale. As built, it does nothing with what it
+   * hears.
    */
   | 'spokenFacts';
 
@@ -115,12 +124,14 @@ export type EventSpeaker =
   /**
    * The record of facts already said: one correction of a value that was stale when it was said,
    * because the change came while it was being said (docs/TRD.md, section 10; EC-FRESH-07 in
-   * docs/EDGE_CASES.md). Not built yet.
+   * docs/EDGE_CASES.md). As built, the record hears the change and says nothing.
    */
   | 'spokenFacts'
   /**
-   * The call session's feed-loss notice, when the register's source turns stale (EC-FRESH-01).
-   * Not given for a stale source yet: as built, only platform errors in a row give it.
+   * The feed-loss notice, in the words of the call session's own, when the register's source turns
+   * stale (EC-FRESH-01): for the record of facts already said to queue, in the place of any still
+   * waiting (`FlowSayOptions.replaces`). As built, the record says nothing, so only platform errors
+   * in a row give the notice, from the session itself.
    */
   | 'feedLoss';
 
@@ -193,10 +204,11 @@ export const BASKET_EVENT_ROUTES: Readonly<Record<EventKind, BasketEventRoute>> 
 });
 
 /**
- * Every message a call's subscribers hear once the composition root joins the call, in the order
- * they subscribe as the call is built: the call's basket source with the call's facades, which the
- * voice plugin asks for before it builds the call flow; the draft dialog as the conversation's
- * parts are built; the conversation as the call starts.
+ * Every message a joined call hears, and the parts that act on it, in the order it reaches them.
+ * The call's one subscription hands a change of link first to the call's basket source, and through
+ * it to the query and draft facades, which are built with it as the call connects. Then it hands
+ * every message to the listeners of the call's session facade, in the order they subscribed: the
+ * draft dialog, as the conversation's parts are built, and the conversation, as the call starts.
  */
 export const CALL_MESSAGE_LISTENERS: Readonly<Record<CallMessage['kind'], readonly Listener[]>> =
   Object.freeze({

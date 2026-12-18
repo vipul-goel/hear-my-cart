@@ -5,8 +5,9 @@ import type { CallMessage, LineFacts, SpokenItem } from '../../../services/facad
 import type {
   CallFlow,
   FlowConsentGate,
+  FlowSayOptions,
   FlowSession,
-  SpeechQueue,
+  FlowSpeechQueue,
   SpeechTurn,
   Turn,
   Utterance,
@@ -536,9 +537,9 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
   const readable = (): boolean => access.reading === 'readable' || sending > 0;
   const view = (session: FlowSession): FlowSession => {
     if (wrapped !== null) return wrapped;
-    const speech: SpeechQueue = Object.freeze({
-      say: (utterance: Utterance): UtteranceId =>
-        session.speech.say({
+    const speech: FlowSpeechQueue = Object.freeze({
+      say: (utterance: Utterance, options?: FlowSayOptions): UtteranceId => {
+        const line: Utterance = {
           ...utterance,
           render: () => {
             sending += 1;
@@ -548,7 +549,9 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
               sending -= 1;
             }
           },
-        }),
+        };
+        return options === undefined ? session.speech.say(line) : session.speech.say(line, options);
+      },
       repeat: (): UtteranceId | null => session.speech.repeat(),
       cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
       waiting: (): number => session.speech.waiting(),
@@ -655,11 +658,15 @@ export function queueLosing(flow: CallFlow, fault: QueueFault): CallFlow {
       turns: session.turns,
       input: session.input,
       speech: Object.freeze({
-        say: (utterance: Utterance): UtteranceId => {
+        say: (utterance: Utterance, options?: FlowSayOptions): UtteranceId => {
+          const handOn = (): UtteranceId =>
+            options === undefined
+              ? session.speech.say(utterance)
+              : session.speech.say(utterance, options);
           const lost = fault.next;
-          if (lost === null) return session.speech.say(utterance);
+          if (lost === null) return handOn();
           fault.next = null;
-          if (lost.taken) session.speech.say(utterance);
+          if (lost.taken) handOn();
           if (lost.throws) throw new Error('The speech queue failed.');
           return undefined as unknown as UtteranceId;
         },

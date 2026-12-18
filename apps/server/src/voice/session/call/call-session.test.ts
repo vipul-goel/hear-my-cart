@@ -2,6 +2,7 @@ import {
   CallHandleSchema,
   CallSidSchema,
   DraftIdSchema,
+  RequestIdSchema,
   VersionSchema,
   type Version,
 } from '@hear-my-cart/contracts';
@@ -34,19 +35,24 @@ import {
   INTERRUPTION_SIGNALS,
   MAX_INTERRUPTED_READBACKS,
   REPLAY_HOLD_LIMIT_MS,
+  SPEECH_PRIORITIES,
   type CallFlow,
   type CallSession,
   type CollectedDigits,
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationRequest,
+  type ConfirmationSubject,
   type ConsumedKeyResult,
+  type FlowSayOptions,
   type FlowSession,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SentUtterance,
+  type SpeechPriority,
   type SpeechTurn,
   type Turn,
+  type Utterance,
   type UtteranceId,
 } from '../types.js';
 import { ERRORS_FOR_FEED_LOSS, createCallSession } from './call-session.js';
@@ -1840,6 +1846,260 @@ describe('[T12] call session: platform errors', () => {
     h.scheduler.advanceBy(0);
     expect(h.tokens()).toEqual([FEED_LOSS, FEED_LOSS]);
   });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * What a flow may ask for one line: a feed-loss notice that takes the place of one waiting
+ * ------------------------------------------------------------------------------------------ */
+
+/** The one option of a flow's line. */
+const REPLACES: FlowSayOptions = { replaces: 'feedLoss' };
+
+/** A line of the flow at a priority. */
+const lineAt = (priority: SpeechPriority, words: string): Utterance => ({
+  priority,
+  render: () => words,
+});
+
+/** Platform errors in a row, as many as give the session's own feed-loss notice. */
+function errorsInARow(h: Harness): void {
+  for (let count = 0; count < ERRORS_FOR_FEED_LOSS; count += 1) h.deliver({ type: 'error' });
+}
+
+/** Whether each line the socket took was the consent gate's, in order, as the queue logged it. */
+const sentAsGate = (h: Harness): unknown[] =>
+  h.capture
+    .records()
+    .filter((record) => record.event === 'speechSent')
+    .map((record) => record.gate);
+
+describe('[F08] call session: a feed-loss notice of the flow', () => {
+  it('[F08] a feed-loss notice of the flow takes the place of one still waiting that was queued the same way; the other lines waiting are said, and the notice before an answer', () => {
+    const h = harness({ start: false });
+    const { speech } = startedView(h);
+    speech.say(lineAt('answer', 'an answer'));
+    speech.say(lineAt('safety', 'another safety line'));
+    speech.say(lineAt('safety', 'the first notice'), REPLACES);
+    speech.say(lineAt('safety', 'the second notice'), REPLACES);
+    speech.say(lineAt('safety', 'the third notice'), REPLACES);
+    expect(speech.waiting()).toBe(3);
+    h.scheduler.advanceBy(0);
+    expect(h.tokens()).toEqual(['another safety line', 'the third notice', 'an answer']);
+  });
+
+  it('[F08] it takes the place of the session’s own notice after platform errors in a row, and the session’s own takes its place: one is said, the later', () => {
+    const after = harness({ start: false });
+    const flow = startedView(after);
+    errorsInARow(after);
+    flow.speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+    after.scheduler.advanceBy(0);
+    expect(after.tokens()).toEqual(['the notice of the flow']);
+
+    const before = harness({ start: false });
+    startedView(before).speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+    errorsInARow(before);
+    before.scheduler.advanceBy(0);
+    expect(before.tokens()).toEqual([FEED_LOSS]);
+  });
+
+  it('[F08] a copy of a notice queued again after a platform error gives way to a later one, whichever of the two was the flow’s', () => {
+    // The flow's, sent, queued again after an error, then a later one of the flow's.
+    const own = harness({ start: false });
+    const view = startedView(own);
+    view.speech.say(lineAt('safety', 'the first notice'), REPLACES);
+    own.scheduler.advanceBy(0);
+    own.deliver({ type: 'error' });
+    expect(view.speech.waiting(), 'the copy waits').toBe(1);
+    view.speech.say(lineAt('safety', 'the second notice'), REPLACES);
+    own.scheduler.advanceBy(0);
+    expect(own.tokens()).toEqual(['the first notice', 'the second notice']);
+
+    // The flow's, sent, queued again after the first error, then the session's after the third.
+    const then = harness({ start: false });
+    startedView(then).speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+    then.scheduler.advanceBy(0);
+    errorsInARow(then);
+    then.scheduler.advanceBy(0);
+    expect(then.tokens()).toEqual(['the notice of the flow', FEED_LOSS]);
+
+    // The session's, sent, queued again after the next error, then one of the flow's.
+    const first = harness({ start: false });
+    const later = startedView(first);
+    errorsInARow(first);
+    first.scheduler.advanceBy(0);
+    first.deliver({ type: 'error' });
+    expect(later.speech.waiting(), 'the copy waits').toBe(1);
+    later.speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+    first.scheduler.advanceBy(0);
+    expect(first.tokens()).toEqual([FEED_LOSS, 'the notice of the flow']);
+  });
+
+  it('[F08] a notice already said is not taken back, and keeps no later one from being said', () => {
+    const h = harness({ start: false });
+    const { speech } = startedView(h);
+    speech.say(lineAt('safety', 'the first notice'), REPLACES);
+    h.scheduler.advanceBy(0);
+    speech.say(lineAt('safety', 'the second notice'), REPLACES);
+    h.scheduler.advanceBy(0);
+    expect(h.tokens()).toEqual(['the first notice', 'the second notice']);
+  });
+
+  for (const priority of ['outcome', 'answer', 'alert'] as const) {
+    it(`[F08] at the ${priority} priority the option does nothing: the line takes the place of no notice, no later notice takes its place, and every line is said`, () => {
+      const h = harness({ start: false });
+      const { speech } = startedView(h);
+      speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+      speech.say(lineAt(priority, 'one line'), REPLACES);
+      speech.say(lineAt(priority, 'another line'), REPLACES);
+      h.scheduler.advanceBy(0);
+      expect(h.tokens()).toEqual(['the notice of the flow', 'one line', 'another line']);
+
+      const later = harness({ start: false });
+      const view = startedView(later);
+      view.speech.say(lineAt(priority, 'one line'), REPLACES);
+      errorsInARow(later);
+      view.speech.say(lineAt('safety', 'the notice of the flow'), REPLACES);
+      later.scheduler.advanceBy(0);
+      expect(later.tokens()).toEqual(['the notice of the flow', 'one line']);
+    });
+  }
+
+  it('[F08] without the option a safety line takes the place of nothing, and nothing takes its place', () => {
+    const h = harness({ start: false });
+    const { speech } = startedView(h);
+    speech.say(lineAt('safety', 'a notice'), REPLACES);
+    speech.say(lineAt('safety', 'no options'));
+    speech.say(lineAt('safety', 'empty options'), {});
+    speech.say(lineAt('safety', 'another value'), {
+      replaces: 'something else',
+    } as unknown as FlowSayOptions);
+    expect(speech.waiting()).toBe(4);
+    errorsInARow(h);
+    h.scheduler.advanceBy(0);
+    expect(h.tokens()).toEqual(['no options', 'empty options', 'another value', FEED_LOSS]);
+  });
+});
+
+describe('[T06] call session: nothing in the options of a flow’s line reaches the consent gate', () => {
+  /** Everything else an object handed as the options might hold. */
+  const EXTRAS: readonly (readonly [string, Record<string, unknown>])[] = [
+    ['gate', { gate: true }],
+    ['another replaceKey', { replaceKey: 'readback' }],
+    ['the replaceKey of the notice', { replaceKey: 'feedLoss' }],
+    ['a copy', { copy: true, replays: 9 }],
+    ['all of them', { gate: true, replaceKey: 'readback', coalesceKey: 'x', copy: true }],
+  ];
+  const odd = (extra: Record<string, unknown>): FlowSayOptions => extra;
+
+  for (const [name, extra] of EXTRAS) {
+    it(`[T06] options that hold ${name}: the line is said as without it, at every priority, in its place, and is no line of the gate’s; an answer is still the last answer, and is queued again after a platform error`, () => {
+      const h = harness({ start: false });
+      const { speech } = startedView(h);
+      for (const priority of SPEECH_PRIORITIES) {
+        speech.say(lineAt(priority, `${priority} one`), odd(extra));
+        speech.say(lineAt(priority, `${priority} two`), odd(extra));
+      }
+      h.scheduler.advanceBy(0);
+      const each = SPEECH_PRIORITIES.flatMap((priority) => [`${priority} one`, `${priority} two`]);
+      expect(h.tokens()).toEqual(each);
+      expect(sentAsGate(h)).toEqual(each.map(() => false));
+
+      // A line of the gate's is neither the last answer nor queued again after an error.
+      expect(speech.repeat()).not.toBeNull();
+      h.scheduler.advanceBy(0);
+      expect(h.tokens().slice(each.length)).toEqual(['answer two']);
+      h.deliver({ type: 'error' });
+      h.scheduler.advanceBy(0);
+      expect(h.tokens().slice(each.length)).toEqual(['answer two', 'answer two']);
+    });
+
+    it(`[T06] options that ask to replace the notice and hold ${name} beside it: the notice replaces as ever, and is no line of the gate’s`, () => {
+      const h = harness({ start: false });
+      const { speech } = startedView(h);
+      speech.say(lineAt('safety', 'the first notice'), odd({ ...REPLACES, ...extra }));
+      speech.say(lineAt('safety', 'the second notice'), odd({ ...REPLACES, ...extra }));
+      h.scheduler.advanceBy(0);
+      h.deliver({ type: 'error' });
+      h.scheduler.advanceBy(0);
+      expect(h.tokens()).toEqual(['the second notice', 'the second notice']);
+      expect(sentAsGate(h)).toEqual([false, false]);
+    });
+  }
+
+  it('[T06] the session reads nothing of the options but `replaces`, at every priority', () => {
+    const h = harness({ start: false });
+    const { speech } = startedView(h);
+    const read = new Set<string | symbol>();
+    const watched = new Proxy<Record<string, unknown>>(
+      { ...REPLACES, gate: true, replaceKey: 'readback' },
+      {
+        get(target, name) {
+          read.add(name);
+          return Reflect.get(target, name) as unknown;
+        },
+        has(target, name) {
+          read.add(name);
+          return Reflect.has(target, name);
+        },
+        ownKeys(target) {
+          read.add('every key');
+          return Reflect.ownKeys(target);
+        },
+      },
+    );
+    for (const priority of SPEECH_PRIORITIES) speech.say(lineAt(priority, priority), odd(watched));
+    h.scheduler.advanceBy(0);
+    expect([...read]).toEqual(['replaces']);
+    expect(h.tokens()).toEqual([...SPEECH_PRIORITIES]);
+  });
+
+  const SUBJECTS: readonly (readonly [string, ConfirmationSubject])[] = [
+    ['a draft', { kind: 'draft', draftId: DraftIdSchema.parse('draft-a') }],
+    ['a withdrawal', { kind: 'withdrawal', requestId: RequestIdSchema.parse('request-a') }],
+  ];
+  for (const [name, subject] of SUBJECTS) {
+    it(`[T06] a pending confirmation of ${name}: lines with such options leave its reading where it waits, and the reading’s own words said by the flow, heard to the end, arm nothing: 1 gives no consent until the gate’s own reading was heard`, () => {
+      const h = harness({ start: false });
+      const { speech } = startedView(h);
+      const tracker = h.tracker as ScriptedPlaybackTracker;
+      const opened = h.session.gate.begin(h.request({ subject }));
+      const options = odd({ ...REPLACES, gate: true, replaceKey: 'readback' });
+      // Queued while the reading waits: the same words, at each priority but the optional alert.
+      const ids = (['safety', 'outcome', 'answer'] as const).map((priority) =>
+        speech.say(lineAt(priority, READBACK), options),
+      );
+      h.scheduler.advanceBy(0);
+      expect(h.tokens()).toEqual([READBACK, READBACK, READBACK, READBACK]);
+      expect(sentAsGate(h), 'the gate’s own, before the answer queued after it').toEqual([
+        false,
+        false,
+        true,
+        false,
+      ]);
+      const pending = (): Confirmation | null => h.session.gate.pending();
+      const reading = pending()?.utteranceId ?? null;
+      expect(reading).not.toBeNull();
+      expect(ids).not.toContain(reading);
+
+      for (const id of ids) tracker.finish(id);
+      h.scheduler.advanceBy(GUARD_MS);
+      expect(pending()).toMatchObject({ id: opened.id, state: 'reading', interruptions: 0 });
+      h.press('1');
+      expect(consentCount(h)).toBe(0);
+      expect(h.steps()).not.toContain('confirmationEnded');
+
+      // The reading itself still arms it, and one key consents once.
+      h.finishReadback();
+      h.scheduler.advanceBy(GUARD_MS);
+      expect(pending()).toMatchObject({ id: opened.id, state: 'armed' });
+      speech.say(lineAt('safety', 'a notice'), options);
+      h.scheduler.advanceBy(0);
+      expect(consentCount(h)).toBe(0);
+      expect(pending()).toMatchObject({ id: opened.id, state: 'armed' });
+      h.press('1');
+      expect(consentCount(h)).toBe(1);
+    });
+  }
 });
 
 describe('[F05] call session: the playback tracker sees every message', () => {

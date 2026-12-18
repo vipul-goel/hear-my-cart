@@ -6,7 +6,8 @@ import {
   type RequestStatus,
 } from '@hear-my-cart/contracts';
 
-import type { BasketView, SpokenItem } from '../../../services/facade.js';
+import type { BasketView, Question, SpokenItem } from '../../../services/facade.js';
+import { statedByStatus, statedFrom } from '../../session/facts/index.js';
 import {
   CHECKOUT_COMPLETED,
   RECEIPT_OUTSTANDING,
@@ -91,6 +92,8 @@ export type {
 /** The view of a call with no bill. */
 const NO_BILL: BasketView = Object.freeze({ available: false, reason: 'notLinked' });
 
+const TOTAL: Question = Object.freeze({ field: 'total' });
+
 const NOTHING: OutcomeWords = Object.freeze({ lines: Object.freeze([]), then: 'stay' });
 
 /** The words for one announcement: these lines, in order, then what the call does. */
@@ -167,6 +170,8 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     const open = isOpenRequestStatus(status);
     /** Whether the line has been rendered: the queue renders it each time it tries to send it. */
     let rendered = false;
+    /** The view the status was last worded from. */
+    let shown = NO_BILL;
     return words([
       {
         priority: 'outcome',
@@ -184,10 +189,31 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
               return status === 'DELIVERED' ? receivedAlone(request, view) : '';
             }
           }
-          return requestStatusAnswer(request, billEnded ? NO_BILL : view(), keyed);
+          shown = billEnded ? NO_BILL : view();
+          return requestStatusAnswer(request, shown, keyed);
         },
+        states: () => statedByStatus(request, shown),
       },
     ]);
+  }
+
+  /**
+   * A line worded from the view, with the answer to the total in it: it states the total when that
+   * answer does (`statedFrom`), so not while the store's prices or discounts are incomplete.
+   */
+  function totalLine(
+    line: Pick<OutcomeLine, 'priority' | 'place'>,
+    worded: (view: BasketView, keyed: boolean) => string,
+  ): OutcomeLine {
+    let shown = NO_BILL;
+    return {
+      ...line,
+      render: (keyed, view) => {
+        shown = view();
+        return worded(shown, keyed);
+      },
+      states: () => statedFrom(shown, TOTAL),
+    };
   }
 
   function laneEndWords(reason: LaneEndReason): OutcomeWords {
@@ -248,17 +274,13 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
         }
         case 'basketReady':
           return words([
-            {
-              priority: 'answer',
-              place: 'linked',
+            totalLine({ priority: 'answer', place: 'linked' }, (view, keyed) =>
               // 7 does nothing once the call ends, so the key sentence is not said then.
-              render: (keyed, view) => reviewTotalWords(view(), keyed && !billEnded),
-            },
+              reviewTotalWords(view, keyed && !billEnded),
+            ),
           ]);
         case 'reviewWithdrawn':
-          return words([
-            { priority: 'outcome', render: (_keyed, view) => reviewWithdrawnWords(view()) },
-          ]);
+          return words([totalLine({ priority: 'outcome' }, (view) => reviewWithdrawnWords(view))]);
         case 'checkoutCompleted':
           billEnded = true;
           return CLOSING;

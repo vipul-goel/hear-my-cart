@@ -1,0 +1,1394 @@
+import {
+  EXPIRED_REASONS,
+  FAILED_REASONS,
+  REQUEST_KINDS,
+  REQUEST_STATUSES,
+  type LineId,
+  type Request,
+  type RequestKind,
+  type RequestStatus,
+} from '@hear-my-cart/contracts';
+import { isPaise } from '@hear-my-cart/domain/money';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  DRAFT_REFUSALS,
+  type BasketFacts,
+  type BasketView,
+  type DraftRefusal,
+  type LineChangeFacts,
+  type LineFacts,
+  type Question,
+  type SpokenItem,
+} from '../../../services/facade.js';
+import { createAlertsDialog } from '../../dialog/alerts/index.js';
+import { callHarness, type CallHarness } from '../../dialog/alerts/test-support.js';
+import { createDraftDialog } from '../../dialog/draft/index.js';
+import { draftRefusalText } from '../../dialog/draft/spoken.js';
+import { createGuidedMenu } from '../../dialog/guided/index.js';
+import { createOutcomesDialog } from '../../dialog/outcomes/index.js';
+import { refusalText, resolutionText, statedByRefusal } from '../../dialog/resolve/index.js';
+import type { WaitingConfirmation } from '../../dialog/resolve/spoken.js';
+import {
+  RESOLVE_REFUSALS,
+  type AlertsDialog,
+  type DialogDeps,
+  type ResolveRefusal,
+} from '../../dialog/types.js';
+import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import {
+  SKU,
+  UNAVAILABLE,
+  change,
+  item,
+  line,
+  lineIdOf,
+  request,
+  sampleView,
+  sizeLabel,
+  view,
+} from '../../templates/query/test-support.js';
+import {
+  createSpokenFacts,
+  statedByStatus,
+  statedFrom,
+  type FactsSession,
+  type SaidLine,
+  type SpokenFactsDeps,
+} from './index.js';
+
+/*
+ * What a line tells the call's record of spoken facts about its own words, held against the words
+ * themselves, and the record built today, which does nothing.
+ *
+ * The status of a request is worded by one function (`requestStatusAnswer`) and what it states is
+ * worked out by another (`statedByStatus`), from the same request and view. So the expectations
+ * here are read out of the words, twice: by what each sentence says, where a sentence this file
+ * does not know fails the test; and by which fact of the bill, changed alone, changes the words.
+ * The answers to questions, the review total, the refusals, the alerts and the item line of the
+ * keypad menu are held against their words in the same two ways.
+ */
+
+const COFFEE: LineId = lineIdOf(SKU.coffee);
+const DISCOUNT = 4_000;
+
+type Field = Question['field'];
+
+/* ------------------------------------------------------------------------------------------ *
+ * What the sentences of a status say of the bill
+ * ------------------------------------------------------------------------------------------ */
+
+/** Every sentence of a request's status that gives a fact of the bill, with the fact it gives. */
+const FACTS: readonly (readonly [RegExp, Field])[] = [
+  [/^[A-Z][a-z -]+ (?:is|are) on the register\.$/, 'quantity'],
+  [/^.+ is no longer on (?:the|your) bill\.$/, 'quantity'],
+  [/^.+ was already removed from your bill\.$/, 'quantity'],
+  [/^Your bill (?:now|already) shows (?!a discount )[a-z -]+\.$/, 'quantity'],
+  [/^Your bill (?:now|already) shows a discount of .+ on .+\.$/, 'discount'],
+  [/^No discount was added\.$/, 'discount'],
+  [/^The bill shows (?:no discount|a discount of .+) on .+\.$/, 'discount'],
+  [/^The unit price of .+ is .+\.$/, 'unitPrice'],
+  [/^Your current total is .+\.$/, 'total'],
+];
+
+/** Every other sentence of a request's status: it gives no fact of the bill. */
+const NO_FACT: readonly RegExp[] = [
+  /^You have not sent a request on this call\.$/,
+  /^Sending your request\.$/,
+  /^Your request is on the cashier’s screen\.$/,
+  /^The simulated cashier received your request\.$/,
+  /^Press 9 to have them review it\.$/,
+  /^Your request was delivered\.$/,
+  /^The cashier would like to check the item with you\.$/,
+  /^Approved\.$/,
+  /^I’m waiting for the register\.$/,
+  /^I can’t confirm the change yet\.$/,
+  /^Please check with the cashier\.$/,
+  /^The register confirmed your request\.$/,
+  /^Current bill details are unavailable right now\.$/,
+  /^The cashier reviewed the (?:[a-z ]+ )?offer\.$/,
+  /^No change was made\.$/,
+  /^The cashier reviewed the price(?: of [a-z ]+)? and made no change\.$/,
+  /^The cashier reviewed your request and made no change\.$/,
+  /^The cashier declined your request(?: for [a-z ]+)?\.$/,
+  /^You withdrew your request(?: for [a-z ]+)?\.$/,
+  /^Your request(?: for [a-z ]+)? was closed, because the item changed on the bill\.$/,
+  /^Your request(?: for [a-z ]+)? expired before the cashier acted on it\.$/,
+  /^Your request(?: for [a-z ]+)? was cancelled, because the (?:checkout was (?:reset|cancelled)|call ended)\.$/,
+  /^You can make a new request\.$/,
+  /^The register could not make the change(?: to [a-z ]+)?, because the (?:checkout is closed|quantity was out of range)\.$/,
+  /^The offer could not be applied(?: to [a-z ]+)?\.$/,
+  /^The register rejected the change(?: to [a-z ]+)?\.$/,
+];
+
+/** The facts the words give, in their order. A sentence that is in neither list fails the test. */
+function givenBy(words: string): Field[] {
+  const fields: Field[] = [];
+  for (const sentence of words.split(/(?<=\.) /)) {
+    const facts = FACTS.filter(([pattern]) => pattern.test(sentence)).map(([, field]) => field);
+    const known = facts.length + NO_FACT.filter((pattern) => pattern.test(sentence)).length;
+    expect(known, `a sentence of a status this test knows, once: ${sentence}`).toBe(1);
+    fields.push(...facts);
+  }
+  return fields;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * What the sentences of an answer say of the bill
+ * ------------------------------------------------------------------------------------------ */
+
+const TOTAL: Question = { field: 'total' };
+
+const ON_REGISTER = /^[A-Z][a-z -]+ (?:is|are) on the register\.$/;
+
+/** For each question, every sentence that gives its answer. */
+const ANSWERS: Readonly<Record<Field, readonly RegExp[]>> = {
+  quantity: [ON_REGISTER],
+  size: [/^.+ comes in an? .+\.$/],
+  unitPrice: [/^The unit price of [a-z ]+ is [a-z ,-]+ (?:rupees?|paise|paisa), for one [a-z]+\.$/],
+  linePrice: [/^The line price of [a-z ]+ is [a-z ,-]+ (?:rupees?|paise|paisa), for [a-z ,-]+\.$/],
+  total: [/^Your current total is .+\.$/],
+  discount: [/^[A-Z][a-z ]+ has a discount of .+\.$/, /^No item discount is listed(?: for .+)?\.$/],
+  repeats: [
+    ON_REGISTER,
+    /^Every item on the bill has a quantity of one\.$/,
+    /^No items are on the bill\.$/,
+  ],
+  changes: [
+    /^No item on the bill has changed since you connected\.$/,
+    /^Here (?:is the latest change|are the latest changes, oldest first)\.$/,
+    /^.+ (?:was|were) (?:added|updated|added and then removed from the bill)\.$/,
+    /^.+ was removed from the bill\.$/,
+    /^.+ changed from .+ to .+\.$/,
+    /^.+ (?:now has a discount of .+|no longer has a discount)\.$/,
+  ],
+};
+
+const FIELDS = Object.keys(ANSWERS) as Field[];
+
+/** The one sentence of an answer that gives another fact than the one asked about: the quantity. */
+const OFF_THE_BILL = /^[A-Z][a-z ]+ is no longer on the bill\.$/;
+
+/** Every other sentence of an answer: the item's name, why a fact is not given, and what is meant. */
+const BESIDE_IT: readonly RegExp[] = [
+  /^(?:Instant coffee|Rice|Bread|Tea)\.$/,
+  /^[A-Z][a-z ]+ was removed and added again\.$/,
+  /^No items are on the bill\.$/,
+  /^Please say which item you mean\.$/,
+  /^The item you asked about is not on the bill\.$/,
+  /^[A-Z][a-z ]+ (?:is|are) unavailable, because the (?:price|discount) information is incomplete\.$/,
+  /^[A-Z][a-z ]+ (?:is|are) unavailable right now\.$/,
+];
+
+const sentencesOf = (words: string): string[] => words.split(/(?<=\.) /);
+
+/** What the words of an answer give. A sentence that this file does not know fails the test. */
+function answeredBy(question: Question, words: string): Question[] {
+  let given = false;
+  let off = false;
+  for (const sentence of sentencesOf(words)) {
+    const gives = ANSWERS[question.field].some((pattern) => pattern.test(sentence));
+    const isOff = OFF_THE_BILL.test(sentence);
+    const known = gives || isOff || BESIDE_IT.some((pattern) => pattern.test(sentence));
+    expect(known, `a sentence of an answer this test knows: ${sentence}`).toBe(true);
+    given ||= gives;
+    off ||= isOff;
+  }
+  if (given) return [question];
+  return off ? [{ field: 'quantity', lineId: COFFEE }] : [];
+}
+
+/** A line with one of its facts changed, and nothing else. */
+function altered(each: LineFacts, field: Field): LineFacts {
+  switch (field) {
+    case 'quantity':
+      return { ...each, quantity: each.quantity + 5 };
+    case 'size':
+      return { ...each, item: { ...each.item, size: sizeLabel('750 g') } };
+    case 'unitPrice':
+      return { ...each, unitPricePaise: each.unitPricePaise + 1_000 };
+    case 'linePrice':
+      return { ...each, linePricePaise: each.linePricePaise + 1_000 };
+    case 'discount':
+      return { ...each, discountPaise: each.discountPaise + 1_000 };
+    default:
+      throw new Error('not a fact of one line');
+  }
+}
+
+/**
+ * The bill with the fact a question asks about changed alone, and that fact. About a line off the
+ * bill the fact is its quantity, and it is changed by putting the line back; when its item was
+ * scanned again, the fact is the new line's. A bill that does not hold the line, and a question that
+ * needs a line and has none, have no such fact: every line is changed then.
+ */
+function factChanged(
+  bill: BasketFacts,
+  question: Question,
+): { readonly fact: Question; readonly changed: BasketFacts } {
+  const { field, lineId } = question;
+  const added = line(SKU.filterCoffee, { quantity: 5, discountPaise: 1_000 });
+  const withAdded = { ...bill, lines: [...bill.lines, added] };
+  if (field === 'total') {
+    return { fact: question, changed: { ...bill, totalPaise: bill.totalPaise + 1_000 } };
+  }
+  if (field === 'changes') {
+    return {
+      fact: question,
+      changed: { ...bill, changes: [...bill.changes, change(null, added)] },
+    };
+  }
+  if (field === 'repeats' || (field === 'discount' && lineId === undefined)) {
+    return { fact: question, changed: withAdded };
+  }
+  const shown =
+    bill.lines.find((each) => each.lineId === lineId) ??
+    (bill.removed.some((each) => each.lineId === lineId)
+      ? bill.lines.find((each) => each.item.sku === SKU.coffee)
+      : undefined);
+  const off = bill.removed.find((each) => each.lineId === lineId);
+  if (lineId !== undefined && shown === undefined && off !== undefined) {
+    const lines = [...bill.lines, altered(off, 'quantity')];
+    return { fact: { field: 'quantity', lineId }, changed: { ...bill, lines, removed: [] } };
+  }
+  const lines = bill.lines.map((each) =>
+    shown === undefined || each === shown ? altered(each, field) : each,
+  );
+  return { fact: question, changed: { ...bill, lines } };
+}
+
+/** The question each fact answers: the total is the bill's, the rest are the line's. */
+const questionOf = (field: Field): Question =>
+  field === 'total' ? { field } : { field, lineId: COFFEE };
+
+/* ------------------------------------------------------------------------------------------ *
+ * Requests and bills
+ * ------------------------------------------------------------------------------------------ */
+
+/** The kinds a request can have in each status, by the contracts schema. */
+const VALID: Readonly<Record<RequestStatus, readonly RequestKind[]>> = {
+  QUEUED: REQUEST_KINDS,
+  DELIVERED: REQUEST_KINDS,
+  DISCUSS: REQUEST_KINDS,
+  APPROVED_PENDING: ['setQuantity', 'remove', 'discountReview'],
+  UNCERTAIN: ['setQuantity', 'remove', 'discountReview'],
+  VERIFIED: ['setQuantity', 'remove', 'discountReview'],
+  REVIEWED_NO_CHANGE: ['priceReview', 'discountReview'],
+  DECLINED: REQUEST_KINDS,
+  WITHDRAWN: REQUEST_KINDS,
+  STALE: REQUEST_KINDS,
+  EXPIRED: REQUEST_KINDS,
+  FAILED: ['setQuantity', 'remove', 'discountReview'],
+};
+
+/**
+ * Every request about instant coffee of a kind in a status: by command and by hand when verified,
+ * for each reason when expired or failed, and confirmed on a line with and without a discount. A
+ * pair of kind and status that the schema refuses is made from one it takes, as both functions
+ * give words and facts for any request.
+ */
+function requestsOf(kind: RequestKind, status: RequestStatus): Request[] {
+  const valid = VALID[status].includes(kind);
+  const made = (options: Parameters<typeof request>[1] = {}): Request =>
+    valid
+      ? request(status, { ...options, kind })
+      : { ...request(status, { ...options, kind: VALID[status][0] }), kind };
+  const base: Request[] =
+    status === 'VERIFIED'
+      ? [made({ origin: 'COMMAND' }), made({ origin: 'MANUAL' })]
+      : status === 'EXPIRED'
+        ? EXPIRED_REASONS.map((expiredReason) => made({ expiredReason }))
+        : status === 'FAILED'
+          ? FAILED_REASONS.map((failedReason) => made({ failedReason }))
+          : [made()];
+  return base.flatMap((each) =>
+    [0, DISCOUNT].map((discountPaise) => ({
+      ...each,
+      expected: { ...each.expected, discountPaise },
+    })),
+  );
+}
+
+const OTHERS: readonly LineFacts[] = [line(SKU.rice, { discountPaise: 3_000 }), line(SKU.tea)];
+
+/** Where instant coffee stands on a bill. */
+const PLACES: readonly {
+  readonly name: string;
+  readonly lines: readonly LineFacts[];
+  readonly removed: readonly LineFacts[];
+}[] = [
+  { name: 'two on the bill', lines: [line(SKU.coffee, { quantity: 2 }), ...OTHERS], removed: [] },
+  { name: 'one on the bill', lines: [line(SKU.coffee), ...OTHERS], removed: [] },
+  {
+    name: 'two on the bill with a discount',
+    lines: [line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT }), ...OTHERS],
+    removed: [],
+  },
+  { name: 'off the bill', lines: OTHERS, removed: [line(SKU.coffee, { quantity: 0 })] },
+  { name: 'off a bill left empty', lines: [], removed: [line(SKU.coffee, { quantity: 0 })] },
+  {
+    name: 'off the bill and scanned again as another line',
+    lines: [line(SKU.coffee, { quantity: 3, lineId: lineIdOf(SKU.coffee, 2) }), ...OTHERS],
+    removed: [line(SKU.coffee, { quantity: 0 })],
+  },
+  { name: 'not in the view', lines: OTHERS, removed: [] },
+  {
+    name: 'two on a bill with no discount',
+    lines: [line(SKU.coffee, { quantity: 2 })],
+    removed: [],
+  },
+  { name: 'not in the view of an empty bill', lines: [], removed: [] },
+];
+
+/** Each place, with and without complete prices and discounts, in each mode and basket state. */
+const BILLS: readonly (readonly [string, BasketFacts])[] = PLACES.flatMap(({ name, ...place }) =>
+  [true, false].flatMap((pricesComplete) =>
+    [true, false].flatMap((discountsComplete) =>
+      (['staffed', 'solo'] as const).flatMap((mode) =>
+        (['SCANNING', 'READY', 'CLOSED'] as const).map((state) => {
+          const data = `prices ${String(pricesComplete)}, discounts ${String(discountsComplete)}`;
+          const bill = view({ ...place, pricesComplete, discountsComplete, mode, state });
+          return [`${name}, ${data}, ${mode}, ${state}`, bill] as const;
+        }),
+      ),
+    ),
+  ),
+);
+
+/**
+ * Complete bills with a value that is no amount or no quantity of a line, on the bill and on a line
+ * scanned again, and one with the largest amounts there are. The register never gives the first:
+ * the words leave such a value out.
+ */
+const OUT_OF_RANGE: readonly (readonly [string, BasketFacts])[] = (() => {
+  const coffee = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT });
+  const amounts = [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER];
+  const odd: (readonly [string, Partial<LineFacts>])[] = [
+    ...amounts.flatMap((paise) =>
+      (['unitPricePaise', 'linePricePaise', 'discountPaise'] as const).map(
+        (name) => [`${name} ${String(paise)}`, { [name]: paise }] as const,
+      ),
+    ),
+    ...[2.5, 100].map((quantity) => [`quantity ${String(quantity)}`, { quantity }] as const),
+  ];
+  const removed = [line(SKU.coffee, { quantity: 0 })];
+  const totalPaise = 100_000;
+  return [
+    ...amounts.map((paise) => {
+      const lines = [coffee, ...OTHERS];
+      return [`total ${String(paise)}`, view({ lines, totalPaise: paise })] as const;
+    }),
+    ...odd.flatMap(([name, changes]) => {
+      const again = { ...coffee, ...changes, lineId: lineIdOf(SKU.coffee, 2) };
+      return [
+        [name, view({ lines: [{ ...coffee, ...changes }, ...OTHERS], totalPaise })] as const,
+        [
+          `${name}, scanned again`,
+          view({ lines: [again, ...OTHERS], removed, totalPaise }),
+        ] as const,
+      ];
+    }),
+  ];
+})();
+
+/* ------------------------------------------------------------------------------------------ *
+ * The status of a request
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F08] what the status of a request states is what its words give', () => {
+  for (const status of REQUEST_STATUSES) {
+    for (const kind of REQUEST_KINDS) {
+      it(`[F08] ${kind}, ${status}: each fact of the bill in the words is stated and no other, in their order, with the line on the bill and off it, with and without complete prices and discounts`, () => {
+        for (const each of requestsOf(kind, status)) {
+          for (const [name, bill] of BILLS) {
+            const words = requestStatusAnswer(each, bill);
+            expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(
+              givenBy(words).map(questionOf),
+            );
+          }
+        }
+      });
+    }
+  }
+
+  it('[F08] each kind of fact is given by some status of these, and some statuses give none', () => {
+    const seen = new Map<string, number>();
+    for (const status of REQUEST_STATUSES) {
+      for (const kind of REQUEST_KINDS) {
+        for (const each of requestsOf(kind, status)) {
+          for (const [, bill] of BILLS) {
+            const key = givenBy(requestStatusAnswer(each, bill)).join(' and ') || 'nothing';
+            seen.set(key, (seen.get(key) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    expect([...seen.keys()].sort()).toEqual([
+      'discount',
+      'discount and total',
+      'nothing',
+      'quantity',
+      'quantity and total',
+      'unitPrice',
+    ]);
+  });
+
+  it('[F08] word for word: a change verified by command and by hand, a review, a decline and a withdrawal, on the bill and off it', () => {
+    const quantity = questionOf('quantity');
+    const discount = questionOf('discount');
+    const price = questionOf('unitPrice');
+    const total = questionOf('total');
+    const one = line(SKU.coffee);
+    const reduced = line(SKU.coffee, { discountPaise: DISCOUNT });
+    const bill = view({ lines: [one] });
+    const gone = view({ removed: [line(SKU.coffee, { quantity: 0 })] });
+    const offer = view({ lines: [reduced] });
+    const verified = (kind: RequestKind, origin: 'COMMAND' | 'MANUAL'): Request =>
+      request('VERIFIED', { kind, origin });
+    const reviewed = (kind: RequestKind): Request => request('REVIEWED_NO_CHANGE', { kind });
+    const cases: readonly (readonly [Request | null, BasketView, string, readonly Question[]])[] = [
+      [
+        verified('setQuantity', 'COMMAND'),
+        bill,
+        'Your bill now shows one packet. Your current total is two hundred forty rupees.',
+        [quantity, total],
+      ],
+      [
+        verified('setQuantity', 'COMMAND'),
+        { ...bill, pricesComplete: false },
+        'Your bill now shows one packet.',
+        [quantity],
+      ],
+      [
+        verified('setQuantity', 'COMMAND'),
+        { ...bill, discountsComplete: false },
+        'Your bill now shows one packet.',
+        [quantity],
+      ],
+      [verified('setQuantity', 'MANUAL'), bill, 'Your bill already shows one.', [quantity]],
+      [
+        verified('remove', 'COMMAND'),
+        gone,
+        'Instant coffee is no longer on your bill. Your current total is zero rupees.',
+        [quantity, total],
+      ],
+      [
+        verified('remove', 'MANUAL'),
+        gone,
+        'Instant coffee was already removed from your bill.',
+        [quantity],
+      ],
+      [
+        verified('discountReview', 'COMMAND'),
+        offer,
+        'Your bill now shows a discount of forty rupees on instant coffee. Your current total is two hundred rupees.',
+        [discount, total],
+      ],
+      [
+        verified('discountReview', 'MANUAL'),
+        offer,
+        'Your bill already shows a discount of forty rupees on instant coffee.',
+        [discount],
+      ],
+      [verified('discountReview', 'COMMAND'), bill, 'The register confirmed your request.', []],
+      [
+        reviewed('discountReview'),
+        bill,
+        'The cashier reviewed the instant coffee offer. No discount was added.',
+        [discount],
+      ],
+      [
+        reviewed('discountReview'),
+        offer,
+        'The cashier reviewed the instant coffee offer. The bill shows a discount of forty rupees on instant coffee.',
+        [discount],
+      ],
+      [
+        reviewed('discountReview'),
+        gone,
+        'The cashier reviewed the instant coffee offer. Instant coffee is no longer on the bill.',
+        [quantity],
+      ],
+      [
+        reviewed('discountReview'),
+        { ...bill, discountsComplete: false },
+        'The cashier reviewed the instant coffee offer. No change was made.',
+        [],
+      ],
+      [
+        reviewed('priceReview'),
+        bill,
+        'The cashier reviewed the price of instant coffee and made no change. The unit price of instant coffee is two hundred forty rupees, for one packet.',
+        [price],
+      ],
+      [
+        reviewed('priceReview'),
+        { ...bill, pricesComplete: false },
+        'The cashier reviewed the price of instant coffee and made no change.',
+        [],
+      ],
+      [
+        reviewed('priceReview'),
+        gone,
+        'The cashier reviewed the price of instant coffee and made no change.',
+        [],
+      ],
+      [
+        request('DECLINED'),
+        bill,
+        'The cashier declined your request for instant coffee. One packet is on the register.',
+        [quantity],
+      ],
+      [
+        request('WITHDRAWN'),
+        gone,
+        'You withdrew your request for instant coffee. Instant coffee is no longer on the bill.',
+        [quantity],
+      ],
+      [request('DECLINED'), view(), 'The cashier declined your request.', []],
+      [null, bill, 'You have not sent a request on this call.', []],
+    ];
+    for (const [each, bills, words, stated] of cases) {
+      expect(requestStatusAnswer(each, bills)).toBe(words);
+      expect(statedByStatus(each, bills), words).toEqual(stated);
+    }
+  });
+
+  it('[F08] with the line on the bill, a fact is stated exactly when changing it alone in the view changes the words', () => {
+    const coffee = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT });
+    /** The bill with the line of coffee changed and nothing else: the total stays as it was. */
+    const withCoffee = (bill: BasketFacts, changes: Partial<LineFacts>): BasketFacts => ({
+      ...bill,
+      lines: bill.lines.map((each) => (each.lineId === COFFEE ? { ...each, ...changes } : each)),
+    });
+    const CHANGED: readonly (readonly [Field, (bill: BasketFacts) => BasketFacts])[] = [
+      ['quantity', (bill) => withCoffee(bill, { quantity: 5 })],
+      ['discount', (bill) => withCoffee(bill, { discountPaise: DISCOUNT + 1_000 })],
+      ['unitPrice', (bill) => withCoffee(bill, { unitPricePaise: coffee.unitPricePaise + 1_000 })],
+      ['total', (bill) => ({ ...bill, totalPaise: bill.totalPaise + 1_000 })],
+    ];
+    const found = new Set<Field>();
+    for (const pricesComplete of [true, false]) {
+      for (const discountsComplete of [true, false]) {
+        const bill = view({ lines: [coffee, ...OTHERS], pricesComplete, discountsComplete });
+        for (const status of REQUEST_STATUSES) {
+          for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+            const words = requestStatusAnswer(each, bill);
+            const given = CHANGED.filter(
+              ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
+            ).map(([field]) => field);
+            for (const field of given) found.add(field);
+            expect(statedByStatus(each, bill), words).toEqual(given.map(questionOf));
+          }
+        }
+      }
+    }
+    expect([...found].sort()).toEqual(['discount', 'quantity', 'total', 'unitPrice']);
+  });
+
+  it('[F08] an amount or a quantity out of range, which the words leave out, is not stated; the largest amount is', () => {
+    const seen = new Set<string>();
+    for (const status of REQUEST_STATUSES) {
+      for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+        for (const [name, bill] of OUT_OF_RANGE) {
+          const words = requestStatusAnswer(each, bill);
+          const given = givenBy(words);
+          seen.add(given.join(' and '));
+          expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(given.map(questionOf));
+        }
+      }
+    }
+    expect(seen.has('quantity'), 'a total left out').toBe(true);
+    expect(seen.has('quantity and total')).toBe(true);
+  });
+
+  it('[F08] from a view that is not available, and with no request, nothing is stated, and the words give nothing', () => {
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      for (const status of REQUEST_STATUSES) {
+        for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+          expect(statedByStatus(each, unavailable)).toEqual([]);
+          expect(givenBy(requestStatusAnswer(each, unavailable))).toEqual([]);
+        }
+      }
+    }
+    for (const bill of [sampleView(), ...Object.values(UNAVAILABLE)]) {
+      expect(statedByStatus(null, bill)).toEqual([]);
+      expect(givenBy(requestStatusAnswer(null, bill))).toEqual([]);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The answers to questions
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F08] what an answer states', () => {
+  const QUESTIONS: readonly Question[] = [
+    ...(['quantity', 'size', 'unitPrice', 'linePrice', 'discount'] as const).map((field) => ({
+      field,
+      lineId: COFFEE,
+    })),
+    ...(['total', 'discount', 'repeats', 'changes'] as const).map((field) => ({ field })),
+  ];
+
+  it('[F08] answered from a view that is not available, whatever the reason, words state nothing: they say that the fact is unavailable', () => {
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      for (const question of QUESTIONS) {
+        expect(queryAnswer(unavailable, question)).toMatch(/unavailable right now, because /);
+        expect(statedFrom(unavailable, question)).toEqual([]);
+      }
+      expect(statedFrom(unavailable, ...QUESTIONS)).toEqual([]);
+    }
+  });
+
+  it('[F08] answered from a bill whose data is complete, words state the questions they answer, in order and as they were asked', () => {
+    const bill = sampleView();
+    for (const question of QUESTIONS) {
+      expect(queryAnswer(bill, question)).not.toMatch(/unavailable/);
+      expect(statedFrom(bill, question)).toEqual([question]);
+    }
+    expect(statedFrom(bill, ...QUESTIONS)).toEqual(QUESTIONS);
+    expect(statedFrom(bill)).toEqual([]);
+  });
+
+  /* Every question, over every bill, against its own words. */
+
+  /** A bill as it is, and with a history: every kind of change the answer about changes tells. */
+  const withChanges = (bill: BasketFacts): readonly BasketFacts[] => {
+    const one = line(SKU.coffee);
+    const two = line(SKU.coffee, { quantity: 2 });
+    const reduced = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT });
+    const none = line(SKU.coffee, { quantity: 0 });
+    const histories: readonly (readonly LineChangeFacts[])[] = [
+      [change(null, one)],
+      [change(one, two), change(two, reduced), change(reduced, one)],
+      [change(two, none), change(null, none), change(one, one)],
+    ];
+    return [bill, ...histories.map((changes) => ({ ...bill, changes }))];
+  };
+
+  const questionsAbout = (field: Field): readonly Question[] => [
+    { field },
+    { field, lineId: COFFEE },
+  ];
+
+  for (const field of FIELDS) {
+    it(`[F08] ${field}, with a line and with none: stated exactly when the words give its answer, and the quantity of the line when they say only that it is off the bill, by what each sentence says`, () => {
+      for (const question of questionsAbout(field)) {
+        for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE]) {
+          for (const each of field === 'changes' ? withChanges(bill) : [bill]) {
+            const words = queryAnswer(each, question);
+            expect(statedFrom(each, question), `${name}: ${words}`).toEqual(
+              answeredBy(question, words),
+            );
+          }
+        }
+      }
+    });
+
+    it(`[F08] ${field}, with a line and with none: stated exactly when changing the fact alone in the bill changes the words, and the quantity of a line off the bill, as putting it back does`, () => {
+      const seen = { stated: 0, not: 0 };
+      for (const question of questionsAbout(field)) {
+        for (const [name, bill] of BILLS) {
+          for (const each of field === 'changes' ? withChanges(bill) : [bill]) {
+            const words = queryAnswer(each, question);
+            const { fact, changed } = factChanged(each, question);
+            const given = queryAnswer(changed, question) === words ? [] : [fact];
+            seen[given.length === 0 ? 'not' : 'stated'] += 1;
+            expect(statedFrom(each, question), `${name}: ${words}`).toEqual(given);
+          }
+        }
+      }
+      expect(seen.stated).toBeGreaterThan(0);
+      // The latest changes, and whether an item is there twice, are said from any bill.
+      expect(seen.not === 0).toBe(field === 'changes' || field === 'repeats');
+    });
+  }
+
+  it('[F08] the price, the size and the discount of a line off the bill are in no answer about it: changing one changes no word', () => {
+    const off = BILLS.filter(([name]) => /^off (?:the bill,|a bill left empty,)/.test(name));
+    expect(off.length).toBeGreaterThan(0);
+    for (const [, bill] of off) {
+      for (const field of ['size', 'unitPrice', 'linePrice', 'discount'] as const) {
+        const question: Question = { field, lineId: COFFEE };
+        const removed = bill.removed.map((each) => altered(each, field));
+        expect(queryAnswer({ ...bill, removed }, question)).toBe(
+          'Instant coffee is no longer on the bill.',
+        );
+        expect(queryAnswer(bill, question)).toBe('Instant coffee is no longer on the bill.');
+      }
+    }
+  });
+
+  it('[F08] what is stated has the answer that was said: asked of the same bill, a stated question gives the same words, so that a correction compares like with like', () => {
+    for (const question of FIELDS.flatMap(questionsAbout)) {
+      for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE]) {
+        for (const each of withChanges(bill)) {
+          const words = queryAnswer(each, question);
+          for (const stated of statedFrom(each, question)) {
+            expect(queryAnswer(each, stated), name).toBe(words);
+          }
+        }
+      }
+    }
+  });
+
+  it('[F08] several questions state what each does alone, in the order asked', () => {
+    const all = FIELDS.flatMap(questionsAbout);
+    for (const [, bill] of BILLS) {
+      expect(statedFrom(bill, ...all)).toEqual(all.flatMap((each) => statedFrom(bill, each)));
+    }
+  });
+
+  it('[F08] word for word: complete, incomplete, off the bill, scanned again, not in the view, and no line given', () => {
+    const coffee = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT });
+    const bill = view({ lines: [coffee] });
+    const noPrices = { ...bill, pricesComplete: false };
+    const noDiscounts = { ...bill, discountsComplete: false };
+    const gone = view({ removed: [line(SKU.coffee, { quantity: 0 })] });
+    const again = { ...gone, lines: [{ ...coffee, lineId: lineIdOf(SKU.coffee, 2) }] };
+    const changed = { changes: [change(line(SKU.coffee, { quantity: 2 }), coffee)] };
+    const off = 'Instant coffee is no longer on the bill.';
+    const twice = 'Instant coffee was removed and added again.';
+    const of = (field: Field): Question => ({ field, lineId: COFFEE });
+    const cases: readonly (readonly [BasketFacts, Question, string, readonly Question[]])[] = [
+      [bill, TOTAL, 'Your current total is four hundred forty rupees.', [TOTAL]],
+      [
+        noPrices,
+        TOTAL,
+        'The total is unavailable, because the price information is incomplete.',
+        [],
+      ],
+      [
+        noDiscounts,
+        TOTAL,
+        'The total is unavailable, because the discount information is incomplete.',
+        [],
+      ],
+      [gone, TOTAL, 'No items are on the bill. Your current total is zero rupees.', [TOTAL]],
+      [gone, { field: 'repeats' }, 'No items are on the bill.', [{ field: 'repeats' }]],
+      [
+        { ...noDiscounts, ...changed },
+        { field: 'changes' },
+        'Here is the latest change. Instant coffee was updated.',
+        [{ field: 'changes' }],
+      ],
+      [
+        bill,
+        { field: 'discount' },
+        'Instant coffee has a discount of forty rupees.',
+        [{ field: 'discount' }],
+      ],
+      [
+        noDiscounts,
+        { field: 'discount' },
+        'Discounts are unavailable, because the discount information is incomplete.',
+        [],
+      ],
+      [
+        bill,
+        of('linePrice'),
+        'The line price of instant coffee is four hundred forty rupees, for two packets, after a discount of forty rupees.',
+        [of('linePrice')],
+      ],
+      [
+        noDiscounts,
+        of('linePrice'),
+        'The line price of instant coffee is unavailable, because the discount information is incomplete.',
+        [],
+      ],
+      [
+        noDiscounts,
+        of('unitPrice'),
+        'The unit price of instant coffee is two hundred forty rupees, for one packet.',
+        [of('unitPrice')],
+      ],
+      [gone, of('quantity'), off, [of('quantity')]],
+      [gone, of('unitPrice'), off, [of('quantity')]],
+      [{ ...gone, pricesComplete: false }, of('unitPrice'), off, [of('quantity')]],
+      [again, of('quantity'), `${twice} Two packets are on the register.`, [of('quantity')]],
+      [
+        { ...again, pricesComplete: false },
+        of('unitPrice'),
+        `${twice} The unit price of instant coffee is unavailable, because the price information is incomplete.`,
+        [],
+      ],
+      [view(), of('unitPrice'), 'The item you asked about is not on the bill.', []],
+      [bill, { field: 'unitPrice' }, 'Please say which item you mean.', []],
+    ];
+    for (const [each, question, words, stated] of cases) {
+      expect(queryAnswer(each, question)).toBe(words);
+      expect(statedFrom(each, question), words).toEqual(stated);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The review total
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F08] what the review total states', () => {
+  const ANNOUNCEMENTS = ['basketReady', 'reviewWithdrawn'] as const;
+  /** The one line of an announcement, as a call queues it. */
+  const lineOf = (kind: (typeof ANNOUNCEMENTS)[number]) => {
+    // The dialog reads no facade for these two: the view comes with the rendering.
+    const dialog = createOutcomesDialog({} as DialogDeps);
+    const [only, ...more] = dialog.heard({ kind }).lines;
+    if (only === undefined || more.length > 0) throw new Error('expected one line');
+    return only;
+  };
+  /** What a sentence beside the total says: the state of the basket, and the key. */
+  const BESIDE: readonly RegExp[] = [
+    /^Your basket is (?:marked ready for checkout|no longer marked ready)\.$/,
+    /^Your basket was marked ready for checkout\.$/,
+    /^Your basket changed after it was marked ready, so the earlier review total no longer stands\.$/,
+    /^Press 7 to hear it again\.$/,
+  ];
+
+  for (const kind of ANNOUNCEMENTS) {
+    it(`[F08] ${kind}: the total, exactly when the words give it, by what each sentence says and as changing the total alone changes them; nothing before it is worded`, () => {
+      const seen = { stated: 0, not: 0 };
+      for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE]) {
+        for (const keyed of [true, false]) {
+          const said = lineOf(kind);
+          expect(said.states?.()).toEqual([]);
+          const words = said.render(keyed, () => bill);
+          const total = sentencesOf(words).filter((each) => !BESIDE.some((of) => of.test(each)));
+          const given = answeredBy(TOTAL, total.join(' '));
+          expect(said.states?.(), `${name}: ${words}`).toEqual(given);
+          seen[given.length === 0 ? 'not' : 'stated'] += 1;
+          if (!isPaise(bill.totalPaise + 1_000)) continue;
+          if (!isPaise(bill.totalPaise)) continue;
+          const other = { ...bill, totalPaise: bill.totalPaise + 1_000 };
+          expect(lineOf(kind).render(keyed, () => other) !== words).toBe(given.length > 0);
+        }
+      }
+      expect(Math.min(seen.stated, seen.not)).toBeGreaterThan(0);
+    });
+
+    it(`[F08] ${kind}: nothing from a view that is not available; worded again from one that is, the total, and from one that is not again, nothing`, () => {
+      const said = lineOf(kind);
+      const ready = sampleView({ state: 'READY' });
+      for (const unavailable of Object.values(UNAVAILABLE)) {
+        expect(said.render(true, () => unavailable)).toMatch(/unavailable right now, because /);
+        expect(said.states?.()).toEqual([]);
+        expect(said.render(true, () => ready)).toContain('one thousand one hundred forty rupees');
+        expect(said.states?.()).toEqual([TOTAL]);
+      }
+    });
+  }
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Refusals, alerts and the item line of the keypad menu
+ * ------------------------------------------------------------------------------------------ */
+
+/** Sentences of a line, each with the fact of the bill it gives, or null when it gives none. */
+type Sentences = readonly (readonly [RegExp, Field | null])[];
+
+/** The facts the words give, in their order. A sentence that is not listed once fails the test. */
+function factsIn(words: string, sentences: Sentences): Field[] {
+  if (words === '') return [];
+  return sentencesOf(words).flatMap((sentence) => {
+    const [found, ...more] = sentences.filter(([pattern]) => pattern.test(sentence));
+    expect(more, `a sentence listed once: ${sentence}`).toEqual([]);
+    if (found === undefined) throw new Error(`a sentence this test does not know: ${sentence}`);
+    return found[1] === null ? [] : [found[1]];
+  });
+}
+
+/** Every sentence of a refusal, and of what may follow it while a request for tea waits. */
+const REFUSED: Sentences = [
+  [/^The bill shows [a-z ]+ of [a-z ]+\.$/, 'quantity'],
+  [/^Nothing was sent\.$/, null],
+  [/^I can't help with that\.$/, null],
+  [/^Press 0 for help\.$/, null],
+  [/^Please ask for one thing at a time\.$/, null],
+  // A fact, and one no question can ask about: the bill has no line of that item.
+  [/^(?:Instant coffee|Filter coffee|Rice) is not on the bill\.$/, null],
+  [/^A quantity must be from zero to ninety-nine\.$/, null],
+  [/^I cannot check the bill right now\.$/, null],
+  [/^A request is already open\.$/, null],
+  [/^Press 6 for its status\.$/, null],
+  [/^This call is not connected to a checkout\.$/, null],
+  [/^The checkout is closed\.$/, null],
+  [/^Your request for tea is still waiting\.$/, null],
+  [/^Press 1 to send it, 2 to cancel, or 7 to hear it again\.$/, null],
+];
+
+/** Every sentence of an alert about one line. */
+const ALERTED: Sentences = [
+  [ON_REGISTER, 'quantity'],
+  [OFF_THE_BILL, 'quantity'],
+  [/^[A-Z][a-z ]+ now has a discount of [a-z ,-]+\.$/, 'discount'],
+  [/^[A-Z][a-z ]+ no longer has a discount\.$/, 'discount'],
+  [/^[A-Z][a-z ]+ was updated\.$/, null],
+  [/^The discount on [a-z ]+ changed\.$/, null],
+  [/^I have stopped following it\.$/, null],
+];
+
+/** Every sentence of the first item line of a keypad menu. */
+const OFFERED: Sentences = [
+  [/^Instant coffee, [a-z ]+\.$/, 'quantity'],
+  [/^Instant coffee\.$/, null],
+  [/^Keypad menu\.$/, null],
+  [/^Press 1 to choose it, 2 for the next item, or 0 to leave the menu\.$/, null],
+];
+
+/** A line worded from a bill: its words, and what it says they state. */
+type Worded = (bill: BasketView) => {
+  readonly words: string;
+  readonly states: readonly Question[];
+};
+
+/** The line a dialog queued last, worded from any bill, as the call words it when it is sent. */
+function lastQueued(h: CallHarness): Worded {
+  const queued = h.queued.at(-1);
+  if (queued === undefined) throw new Error('expected a line queued');
+  const read = vi.spyOn(h.facades.query, 'view');
+  return (bill) => {
+    read.mockReturnValue(bill);
+    const words = queued.render();
+    return { words, states: queued.states?.() ?? [] };
+  };
+}
+
+/** Each fact of these that, changed alone in one line on the bill, changes the words. */
+function changing(bill: BasketFacts, worded: Worded, ...fields: readonly Field[]): Question[] {
+  const { words } = worded(bill);
+  return fields.flatMap((field) =>
+    bill.lines
+      .filter((each) => {
+        const lines = bill.lines.map((other) => (other === each ? altered(other, field) : other));
+        return worded({ ...bill, lines }).words !== words;
+      })
+      .map(({ lineId }) => ({ field, lineId })),
+  );
+}
+
+/** The bill with the line of instant coffee known by this ID. */
+function withCoffeeAs(bill: BasketFacts, lineId: LineId): BasketFacts {
+  const known = (each: LineFacts): LineFacts =>
+    each.lineId === COFFEE ? { ...each, lineId } : each;
+  return { ...bill, lines: bill.lines.map(known), removed: bill.removed.map(known) };
+}
+
+/** Bills with two lines that "coffee" could be, so that the line stated can be the wrong one. */
+const TWO_KINDS: readonly (readonly [string, BasketFacts])[] = [
+  [
+    'instant and filter coffee',
+    view({ lines: [line(SKU.filterCoffee, { quantity: 4 }), line(SKU.coffee, { quantity: 2 })] }),
+  ],
+  [
+    'two lines of instant coffee',
+    view({
+      lines: [
+        line(SKU.tea),
+        line(SKU.coffee, { quantity: 2 }),
+        line(SKU.coffee, { quantity: 3, lineId: lineIdOf(SKU.coffee, 2) }),
+      ],
+    }),
+  ],
+];
+
+describe('[F08] what a refusal states', () => {
+  const TEA_WAITS: WaitingConfirmation = { subject: 'draft', stage: 'armed', item: item(SKU.tea) };
+
+  /** Every way a refusal is worded: the resolver's two, and the draft dialog's, for each reason. */
+  const REFUSALS: readonly {
+    readonly reason: ResolveRefusal | DraftRefusal;
+    readonly words: (
+      bill: BasketView,
+      of: SpokenItem | null,
+      waiting: WaitingConfirmation | null,
+    ) => string;
+  }[] = [
+    ...RESOLVE_REFUSALS.flatMap((reason) => [
+      {
+        reason,
+        words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
+          refusalText(bill, reason, of, waiting),
+      },
+      {
+        reason,
+        words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
+          resolutionText(bill, { kind: 'refuse', reason, item: of }, waiting) ?? '',
+      },
+    ]),
+    ...DRAFT_REFUSALS.map((reason) => ({
+      reason,
+      words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
+        draftRefusalText(bill, reason, of, waiting),
+    })),
+  ];
+  const ITEMS: readonly (SpokenItem | null)[] = [item(SKU.coffee), item(SKU.filterCoffee), null];
+
+  it('[F08] for every reason, however it is worded and with a request waiting or none: the quantity of the line shown exactly when the words say what the bill shows, and nothing otherwise', () => {
+    const seen = { stated: 0, not: 0 };
+    const bills = [...BILLS, ...OUT_OF_RANGE, ...TWO_KINDS];
+    for (const { reason, words } of REFUSALS) {
+      for (const of of ITEMS) {
+        for (const waiting of [null, TEA_WAITS]) {
+          for (const [name, bill] of bills) {
+            const said = words(bill, of, waiting);
+            // The first line of that item on the bill is the one the words are about.
+            const shown = bill.lines.find((each) => said.includes(` of ${each.item.spokenName}.`));
+            const given = factsIn(said, REFUSED).map((field) => ({ field, lineId: shown?.lineId }));
+            expect(statedByRefusal(bill, reason, of), `${name}: ${said}`).toEqual(given);
+            seen[given.length === 0 ? 'not' : 'stated'] += 1;
+          }
+        }
+      }
+    }
+    expect(Math.min(seen.stated, seen.not)).toBeGreaterThan(0);
+  });
+
+  it('[F08] for every reason: the quantity of a line exactly when changing that quantity alone changes the words', () => {
+    const found = new Set<string>();
+    for (const { reason, words } of REFUSALS) {
+      for (const of of ITEMS) {
+        for (const [name, bill] of [...BILLS, ...TWO_KINDS]) {
+          const given = changing(
+            bill,
+            (each) => ({ words: words(each, of, null), states: [] }),
+            'quantity',
+          );
+          expect(statedByRefusal(bill, reason, of), `${name}: ${reason}`).toEqual(given);
+          if (given.length > 0) found.add(reason);
+        }
+      }
+    }
+    expect([...found]).toEqual(['noChange']);
+  });
+
+  it('[F08] from a view that is not available, nothing, whatever the reason: the words give nothing', () => {
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      for (const { reason, words } of REFUSALS) {
+        for (const of of ITEMS) {
+          expect(factsIn(words(unavailable, of, null), REFUSED)).toEqual([]);
+          expect(statedByRefusal(unavailable, reason, of), reason).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('[F08] word for word: shown, scanned again as another line, off the bill, a quantity that cannot be said, and what is not the quantity', () => {
+    const coffee = line(SKU.coffee, { quantity: 2 });
+    const gone = view({ lines: OTHERS, removed: [line(SKU.coffee, { quantity: 0 })] });
+    const again = lineIdOf(SKU.coffee, 2);
+    const cases: readonly (readonly [
+      BasketView,
+      ResolveRefusal,
+      string,
+      string,
+      readonly Question[],
+    ])[] = [
+      [
+        sampleView(),
+        'noChange',
+        SKU.coffee,
+        'Nothing was sent. The bill shows two packets of instant coffee.',
+        [{ field: 'quantity', lineId: COFFEE }],
+      ],
+      [
+        { ...gone, lines: [...OTHERS, line(SKU.coffee, { lineId: again })] },
+        'noChange',
+        SKU.coffee,
+        'Nothing was sent. The bill shows one packet of instant coffee.',
+        [{ field: 'quantity', lineId: again }],
+      ],
+      [
+        view({ lines: [coffee, line(SKU.filterCoffee, { quantity: 99 })] }),
+        'noChange',
+        SKU.filterCoffee,
+        'Nothing was sent. The bill shows ninety nine packets of filter coffee.',
+        [{ field: 'quantity', lineId: lineIdOf(SKU.filterCoffee) }],
+      ],
+      [gone, 'noChange', SKU.coffee, 'Nothing was sent.', []],
+      [
+        view({ lines: [{ ...coffee, quantity: 100 }] }),
+        'noChange',
+        SKU.coffee,
+        'Nothing was sent.',
+        [],
+      ],
+      [UNAVAILABLE.stale, 'noChange', SKU.coffee, 'Nothing was sent.', []],
+      [sampleView(), 'notOnBill', SKU.filterCoffee, 'Filter coffee is not on the bill.', []],
+      [sampleView(), 'notOnBill', SKU.coffee, 'Nothing was sent.', []],
+      [
+        sampleView(),
+        'quantityOutOfRange',
+        SKU.coffee,
+        'A quantity must be from zero to ninety-nine. Nothing was sent.',
+        [],
+      ],
+    ];
+    for (const [bill, reason, sku, words, stated] of cases) {
+      expect(refusalText(bill, reason, item(sku))).toBe(words);
+      expect(statedByRefusal(bill, reason, item(sku)), words).toEqual(stated);
+    }
+  });
+
+  it('[F08] the line the draft dialog queues states the same, from the bill it was last worded from; nothing before it is worded', () => {
+    const h = callHarness();
+    const { lineId } = h.line(SKU.coffee);
+    const proposal = { kind: 'setQuantity', quantity: 2 } as const;
+    const made = createDraftDialog(h.deps).propose({ lineId, proposal }, h.session);
+    expect(made).toEqual({ ok: false, error: 'noChange' });
+    expect(h.queued.at(-1)?.states?.()).toEqual([]);
+    const worded = lastQueued(h);
+    for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE, ...TWO_KINDS]) {
+      const { words, states } = worded(bill);
+      const shown = bill.lines.find((each) => each.item.sku === SKU.coffee)?.lineId;
+      const given = factsIn(words, REFUSED).map((field) => ({ field, lineId: shown }));
+      expect(states, `${name}: ${words}`).toEqual(given);
+    }
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      expect(worded(unavailable)).toEqual({ words: 'Nothing was sent.', states: [] });
+    }
+  });
+});
+
+describe('[F08] what an alert states', () => {
+  const ALERTS: readonly {
+    readonly about: string;
+    /** What can be in its words. */
+    readonly fields: readonly Field[];
+    readonly heard: (h: CallHarness, alerts: AlertsDialog) => void;
+  }[] = [
+    {
+      about: 'an item scanned again',
+      fields: ['quantity'],
+      heard(h, alerts) {
+        alerts.set({ repeats: true }, h.session);
+        h.facades.register.scan(SKU.coffee);
+      },
+    },
+    {
+      about: 'a discount',
+      fields: ['discount'],
+      heard(h, alerts) {
+        alerts.set({ discounts: true }, h.session);
+        h.facades.register.setDiscount(SKU.coffee, DISCOUNT);
+      },
+    },
+    {
+      about: 'an item scanned again, then its discount, before the first is said',
+      fields: ['quantity', 'discount'],
+      heard(h, alerts) {
+        alerts.set({ repeats: true, discounts: true }, h.session);
+        h.facades.register.scan(SKU.coffee);
+        h.facades.register.setDiscount(SKU.coffee, DISCOUNT);
+      },
+    },
+    {
+      about: 'the item followed, taken off the bill',
+      fields: ['quantity'],
+      heard(h, alerts) {
+        alerts.watch(h.line(SKU.coffee).lineId, h.session);
+        h.facades.register.setQuantity(SKU.coffee, 0);
+      },
+    },
+  ];
+
+  /** The alert as a call queues it, and the line it is about. */
+  function alertAbout({ heard }: (typeof ALERTS)[number]): {
+    readonly worded: Worded;
+    readonly lineId: LineId;
+  } {
+    const h = callHarness();
+    const { lineId } = h.line(SKU.coffee);
+    const alerts = createAlertsDialog(h.deps);
+    alerts.start(h.session);
+    heard(h, alerts);
+    const queued = h.queued.at(-1);
+    expect(queued?.priority).toBe('alert');
+    expect(queued?.states?.(), 'before it is worded').toEqual([]);
+    return { worded: lastQueued(h), lineId };
+  }
+
+  const [, , both] = ALERTS;
+
+  for (const alert of ALERTS) {
+    it(`[F08] ${alert.about}: the quantity when the words say it or that the item is off the bill, the discount when they say it, and nothing for "was updated" or "changed"`, () => {
+      const { worded, lineId } = alertAbout(alert);
+      const seen = new Set<string>();
+      for (const [name, made] of [...BILLS, ...OUT_OF_RANGE]) {
+        const { words, states } = worded(withCoffeeAs(made, lineId));
+        const given = factsIn(words, ALERTED).map((field) => ({ field, lineId }));
+        expect(states, `${name}: ${words}`).toEqual(given);
+        seen.add(given.map(({ field }) => field).join(' and '));
+      }
+      // Off the bill, every alert tells that alone, which is the quantity.
+      const all = alert.fields.join(' and ');
+      expect([...seen].sort()).toEqual([...new Set(['', 'quantity', ...alert.fields, all])].sort());
+    });
+
+    it(`[F08] ${alert.about}: a fact exactly when changing it alone changes the words, and the quantity of a line off the bill, as putting it back does`, () => {
+      const { worded, lineId } = alertAbout(alert);
+      for (const [name, made] of BILLS) {
+        const bill = withCoffeeAs(made, lineId);
+        const { words, states } = worded(bill);
+        const back = bill.removed.map((each) => altered(each, 'quantity'));
+        const putBack = { ...bill, lines: [...bill.lines, ...back], removed: [] };
+        const given = changing(bill, worded, 'quantity', 'discount');
+        if (back.length > 0 && worded(putBack).words !== words) {
+          given.push({ field: 'quantity', lineId });
+        }
+        expect(states, `${name}: ${words}`).toEqual(given);
+      }
+    });
+
+    it(`[F08] ${alert.about}: from a view that is not available there are no words, and nothing is stated`, () => {
+      const { worded } = alertAbout(alert);
+      for (const unavailable of Object.values(UNAVAILABLE)) {
+        expect(worded(unavailable)).toEqual({ words: '', states: [] });
+      }
+    });
+  }
+
+  it('[F08] word for word, with both to tell: said, updated, changed, and off the bill', () => {
+    if (both === undefined) throw new Error('expected the alert that tells both');
+    const { worded, lineId } = alertAbout(both);
+    const quantity: Question = { field: 'quantity', lineId };
+    const discount: Question = { field: 'discount', lineId };
+    const two = 'Two packets of instant coffee are on the register.';
+    const coffee = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT, lineId });
+    const cases: readonly (readonly [Partial<BasketFacts>, string, readonly Question[]])[] = [
+      [
+        { lines: [coffee] },
+        `${two} Instant coffee now has a discount of forty rupees.`,
+        [quantity, discount],
+      ],
+      [
+        { lines: [{ ...coffee, discountPaise: 0 }] },
+        `${two} Instant coffee no longer has a discount.`,
+        [quantity, discount],
+      ],
+      [
+        { lines: [coffee], discountsComplete: false },
+        `${two} The discount on instant coffee changed.`,
+        [quantity],
+      ],
+      [
+        { lines: [{ ...coffee, discountPaise: 0.5 }] },
+        `${two} The discount on instant coffee changed.`,
+        [quantity],
+      ],
+      [
+        { lines: [{ ...coffee, quantity: 100 }] },
+        'Instant coffee was updated. Instant coffee now has a discount of forty rupees.',
+        [discount],
+      ],
+      [
+        { lines: [{ ...coffee, quantity: 100 }], discountsComplete: false },
+        'Instant coffee was updated. The discount on instant coffee changed.',
+        [],
+      ],
+      [
+        { removed: [{ ...coffee, quantity: 0 }], discountsComplete: false },
+        'Instant coffee is no longer on the bill.',
+        [quantity],
+      ],
+    ];
+    for (const [parts, words, stated] of cases) {
+      expect(worded({ ...view(), ...parts })).toEqual({ words, states: stated });
+    }
+  });
+});
+
+describe('[F08] what the item line of the keypad menu states', () => {
+  /** The first item line of a menu opened at instant coffee, as a call queues it. */
+  function itemLine(): { readonly worded: Worded; readonly lineId: LineId } {
+    const h = callHarness();
+    createGuidedMenu(h.deps).open(h.session);
+    expect(h.queued).toHaveLength(1);
+    expect(h.queued[0]?.states?.(), 'before it is worded').toEqual([]);
+    return { worded: lastQueued(h), lineId: h.line(SKU.coffee).lineId };
+  }
+
+  it('[F08] the quantity of its item exactly when the words say it, by what each sentence says; nothing when only the name is said', () => {
+    const { worded, lineId } = itemLine();
+    const seen = { stated: 0, not: 0 };
+    for (const [name, made] of [...BILLS, ...OUT_OF_RANGE]) {
+      const { words, states } = worded(withCoffeeAs(made, lineId));
+      const given = factsIn(words, OFFERED).map((field) => ({ field, lineId }));
+      expect(states, `${name}: ${words}`).toEqual(given);
+      seen[given.length === 0 ? 'not' : 'stated'] += 1;
+    }
+    expect(Math.min(seen.stated, seen.not)).toBeGreaterThan(0);
+  });
+
+  it('[F08] the quantity of its item exactly when changing that quantity alone changes the words', () => {
+    const { worded, lineId } = itemLine();
+    for (const [name, made] of BILLS) {
+      const bill = withCoffeeAs(made, lineId);
+      const { words, states } = worded(bill);
+      expect(states, `${name}: ${words}`).toEqual(changing(bill, worded, 'quantity'));
+    }
+  });
+
+  it('[F08] word for word: said, off the bill, scanned again as another line, a quantity that cannot be said, and a bill that cannot be checked', () => {
+    const { worded, lineId } = itemLine();
+    const coffee = line(SKU.coffee, { quantity: 2, lineId });
+    const removed = [{ ...coffee, quantity: 0 }];
+    const keys = 'Press 1 to choose it, 2 for the next item, or 0 to leave the menu.';
+    const name = `Keypad menu. Instant coffee. ${keys}`;
+    const cases: readonly (readonly [BasketView, string, readonly Question[]])[] = [
+      [
+        view({ lines: [coffee] }),
+        `Keypad menu. Instant coffee, two packets. ${keys}`,
+        [{ field: 'quantity', lineId }],
+      ],
+      [view({ lines: OTHERS, removed }), name, []],
+      [view({ lines: [...OTHERS, line(SKU.coffee)], removed }), name, []],
+      [view({ lines: [{ ...coffee, quantity: 100 }] }), name, []],
+      [view({ lines: [{ ...coffee, quantity: 2.5 }] }), name, []],
+      [UNAVAILABLE.stale, name, []],
+      [UNAVAILABLE.gap, name, []],
+      [UNAVAILABLE.notLinked, name, []],
+    ];
+    for (const [bill, words, stated] of cases) {
+      expect(worded(bill)).toEqual({ words, states: stated });
+    }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The record built today
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F08] the record built today', () => {
+  it('[F08] does nothing: building it, a notice, a line and the end of the call use nothing they are handed, so it reads no bill, starts no timer, logs nothing and says nothing', () => {
+    const used: string[] = [];
+    /** An object every use of which is written down. */
+    const untouched = <T extends object>(name: string): T =>
+      new Proxy({} as T, {
+        get: (_target, key) => {
+          used.push(`${name}.${String(key)}`);
+          return undefined;
+        },
+        has: (_target, key) => {
+          used.push(`${String(key)} in ${name}`);
+          return false;
+        },
+        ownKeys: () => {
+          used.push(`the keys of ${name}`);
+          return [];
+        },
+      });
+    const record = createSpokenFacts(untouched<SpokenFactsDeps>('deps'));
+    expect(Object.keys(record).sort()).toEqual(['noticed', 'said', 'stop']);
+    expect(Object.isFrozen(record)).toBe(true);
+    const notice = { kind: 'availability', view: UNAVAILABLE.stale } as const;
+    expect(record.noticed(notice, untouched<FactsSession>('session'))).toBeUndefined();
+    expect(record.said(untouched<SaidLine>('line'))).toBeUndefined();
+    expect(record.stop()).toBeUndefined();
+    expect(used).toEqual([]);
+  });
+
+  it('[F08] each call gets its own', () => {
+    const deps = {} as SpokenFactsDeps;
+    expect(createSpokenFacts(deps)).not.toBe(createSpokenFacts(deps));
+  });
+});

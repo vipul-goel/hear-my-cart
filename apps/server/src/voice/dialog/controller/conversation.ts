@@ -10,6 +10,7 @@ import type {
   SoloSignalRefusal,
   Unsubscribe,
 } from '../../../services/facade.js';
+import { statedByStatus, statedFrom, type SaidLine } from '../../session/facts/index.js';
 import {
   type CallFlow,
   type CollectedDigits,
@@ -22,6 +23,7 @@ import {
   type SpeechPriority,
   type SpeechTurn,
   type Turn,
+  type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
@@ -35,6 +37,7 @@ import { createOutcomesDialog } from '../outcomes/index.js';
 import type { OutcomeAnnouncement, OutcomeLine, OutcomesDialog } from '../outcomes/types.js';
 import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
+import { statedByRefusal } from '../resolve/index.js';
 import {
   recoveryText,
   refusalText,
@@ -69,7 +72,7 @@ import {
   type KeyPlaces,
 } from './key-places.js';
 import type { NoticeListener } from './notice-listeners.js';
-import { watchSessions } from './watched-session.js';
+import { watchSessions, type RenderedLine } from './watched-session.js';
 import {
   SOLO_NOT_STARTED,
   keypadMenuSpeech,
@@ -441,9 +444,27 @@ import {
  * they are never taken for that step's lines (`handOut`). So a listener queues no line that names
  * a key (see "Lines that name keys"): nothing would withdraw it once the call has left the place
  * where the key does what it says. The route says nothing itself, and never throws into the
- * facade's delivery. No listener is built yet: the conversation is built with none
- * (`conversationParts`). The draft dialog, the alerts dialog and the resolver subscribe to the
- * query facade themselves.
+ * facade's delivery. The conversation is built with one listener, the call's record of spoken facts
+ * (below), which says nothing yet (`conversationParts`). The draft dialog, the alerts dialog and
+ * the resolver subscribe to the query facade themselves.
+ *
+ * The record of spoken facts (`session/facts/types.ts`). A notice listener that has the methods is
+ * also told of each line the call says, and that the call is over (`notice-listeners.ts`); the
+ * record takes both.
+ * - A line (`said`): each time a line queued through the view of the session is rendered to words,
+ *   in the same step, before the queue hands the words to the socket (`watched-session.ts`, "What
+ *   is told of each rendering"; `tellSaid`). It is told with the call's clock, with what its words
+ *   state when the line says so, and with a read of the view for that moment, which is made only if
+ *   the listener asks. The lines that say what they state: the answer to a question about the bill
+ *   (`answer`), the request's status (`sayStatus`, `statedByStatus`), the resolver's refusals
+ *   (`sayResolution`, `statedByRefusal`), the earlier answer said again in place of a line of the
+ *   keypad menu, as it was first queued (`repeatLast`), and the lines of the outcomes, alerts,
+ *   guided and draft dialogs that are queued with it (`Utterance.states`). The words are never read
+ *   for it.
+ * - The end (`stop`): once, as the call ends, after the subscription to the notices.
+ * A listener that throws at either is logged as for a notice, with the method's name, and the line
+ * is said as it was rendered; so is a line that fails to say what it states, which is then told as
+ * stating nothing. Neither is a failed step.
  *
  * The end of the call. The call ends itself after the words that end it: the outcomes dialog's
  * words for the end of the lane and for a completed checkout (`endCall`), and the welcome menu's
@@ -509,8 +530,9 @@ export interface ConversationParts {
   readonly outcomes?: OutcomesDialog;
   /**
    * The parts of the call that hear the query facade's notices with the call's session
-   * (`notice-listeners.ts`), each notice handed to them in this order (see "Notices"). Without it,
-   * none.
+   * (`notice-listeners.ts`), each notice handed to them in this order (see "Notices"); those that
+   * take them also get each line the call says, and the end of the call (see "The record of spoken
+   * facts"). Without it, none.
    */
   readonly noticeListeners?: readonly NoticeListener[];
 }
@@ -538,7 +560,7 @@ const REQUEST_OUTCOMES: ReadonlySet<OutcomeAnnouncement['kind']> = new Set<
 >(['requestStatus', 'receiptOutstanding', 'approvedWaiting']);
 
 /** The view when it cannot be read: words from it state no fact about the bill. */
-const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
+export const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
 
 const GUIDED_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>([
   'guidedItems',
@@ -826,7 +848,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * name keys"). It reads whether the menu is open, by the keypad context, as each answer is
    * queued. Once the end of the call was asked through it, it drops each line that would be said
    * after the words that end the call, and each such line leaves one log line of fixed words, with
-   * its priority (see "The end of the call").
+   * its priority (see "The end of the call"). It tells of each line as it is rendered to words, for
+   * the listeners that take them (`tellSaid`).
    */
   const watched = watchSessions(
     () => GUIDED_CONTEXTS.has(context),
@@ -839,6 +862,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       } catch {
         // A failing log line never stops the call.
       }
+    },
+    (line) => {
+      tellSaid(line);
     },
   );
   /**
@@ -1042,18 +1068,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * Queues a line, and gives its id. A queue that throws is a failed step, and gives null; a queue
-   * that gives back anything but a string gives null too, with no failed step.
+   * that gives back anything but a string gives null too, with no failed step. `states` says what
+   * the words state (`Utterance.states`), for a line that says so.
    */
   const say = (
     target: FlowSession,
     render: () => string,
+    states?: Utterance['states'],
     priority: SpeechPriority = 'answer',
     coalesceKey?: string,
   ): UtteranceId | null => {
     try {
-      const id = target.speech.say(
-        coalesceKey === undefined ? { priority, render } : { priority, render, coalesceKey },
-      );
+      const id = target.speech.say({
+        priority,
+        render,
+        ...(coalesceKey === undefined ? {} : { coalesceKey }),
+        ...(states === undefined ? {} : { states }),
+      });
       return typeof id === 'string' ? id : null;
     } catch {
       failed('say');
@@ -1507,8 +1538,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     place([id], 'context', { at: now, before });
   };
 
+  /**
+   * The answer to one question, worded as it is sent. The line says what the answer states of the
+   * bill (`statedFrom`), which is nothing when its words only say why the fact cannot be given.
+   */
   const answer = (target: FlowSession, question: Question): void => {
-    say(target, () => queryAnswer(viewNow(), question));
+    let shown = NO_VIEW;
+    say(
+      target,
+      () => {
+        shown = viewNow();
+        return queryAnswer(shown, question);
+      },
+      () => statedFrom(shown, question),
+    );
   };
 
   /**
@@ -1539,6 +1582,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * to no words then too. The receipt counts as the same with and without its sentence about 9: a
    * receipt queued while the keypad menu was open is said without it once a step that failed has
    * closed the menu, while the line queued after that has it.
+   *
+   * The line says what its words state of the bill (`statedByStatus`), from the request and the
+   * view they were worked out from.
    */
   const sayStatus = (
     target: FlowSession,
@@ -1546,20 +1592,26 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   ): UtteranceId | null => {
     const namesKey = keySentence('status');
     let rendered = false;
-    return say(target, () => {
-      const keyed = namesKey();
-      const request = latestRequest();
-      const view = viewNow();
-      if (said !== null) {
-        const already = rendered ? [] : said();
-        rendered = true;
-        if (request === null) return '';
-        const again = (key: boolean): boolean =>
-          already.includes(requestStatusAnswer(request, view, key));
-        if (already.length > 0 && (again(true) || again(false))) return '';
-      }
-      return requestStatusAnswer(request, view, keyed);
-    });
+    let shown: { readonly request: Request | null; readonly view: BasketView } | null = null;
+    return say(
+      target,
+      () => {
+        const keyed = namesKey();
+        const request = latestRequest();
+        const view = viewNow();
+        shown = { request, view };
+        if (said !== null) {
+          const already = rendered ? [] : said();
+          rendered = true;
+          if (request === null) return '';
+          const again = (key: boolean): boolean =>
+            already.includes(requestStatusAnswer(request, view, key));
+          if (already.length > 0 && (again(true) || again(false))) return '';
+        }
+        return requestStatusAnswer(request, view, keyed);
+      },
+      () => (shown === null ? [] : statedByStatus(shown.request, shown.view)),
+    );
   };
 
   /**
@@ -1939,7 +1991,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       say(target, () => NOTHING_TO_REPEAT);
       return;
     }
-    placeOne(say(target, earlier), 'context');
+    placeOne(say(target, earlier.render, earlier.states), 'context');
   };
 
   /**
@@ -2057,22 +2109,33 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * (`refusalWaiting`). Said again for a later repeat asked for in speech, the refusal answers that
    * repeat's turn (`answerAsSaid`). A question back is worded without it. The view is read first,
    * since reading it can end the confirmation; it also decides the words for 7 of a draft still
-   * waiting: "7 to try again" while the bill cannot be checked (`availableOf`).
+   * waiting: "7 to try again" while the bill cannot be checked (`availableOf`). A refusal says what
+   * its words state of the bill, from that same view (`statedByRefusal`); a question back and the
+   * recovery prompt state nothing.
    */
   const sayResolution = (target: FlowSession, resolution: Resolution): void => {
     const answer = answerAsSaid(acting);
-    const id = say(target, () => {
-      const view = viewNow();
-      const checkable = availableOf(view);
-      const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
-      const now = reads ? waitingNow(target) : null;
-      const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
-      // Every resolution routed here has words of its own. Any other would get the recovery prompt.
-      return (
-        resolutionText(view, resolution, waiting, checkable) ??
-        recoveryText('unavailable', waitingNow(target), checkable)
-      );
-    });
+    let shown = NO_VIEW;
+    const id = say(
+      target,
+      () => {
+        const view = viewNow();
+        shown = view;
+        const checkable = availableOf(view);
+        const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
+        const now = reads ? waitingNow(target) : null;
+        const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
+        // Every resolution routed here has words of its own. Any other gets the recovery prompt.
+        return (
+          resolutionText(view, resolution, waiting, checkable) ??
+          recoveryText('unavailable', waitingNow(target), checkable)
+        );
+      },
+      () =>
+        resolution.kind === 'refuse'
+          ? statedByRefusal(shown, resolution.reason, resolution.item)
+          : [],
+    );
     // With nothing pending, the recovery prompt and the line after two questions back name the hash
     // key and 0 for help, and the refusal of an unsupported request names 0 for help: keys the
     // keypad menu does not offer as they say.
@@ -2358,7 +2421,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return words;
     };
     if (ofRequest) requestOutcomes.add(worded);
-    const id = say(target, worded, line.priority, line.coalesceKey);
+    const id = say(target, worded, line.states, line.priority, line.coalesceKey);
     if (id !== null && line.priority === 'answer') watched.markClosingLines(target, [id]);
   };
 
@@ -2438,12 +2501,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /* Notices. */
 
   /**
-   * A listener that threw: logged with fixed words, nothing of the notice. It is no failed step,
-   * so it decides nothing about whether a turn is reported to the gate.
+   * A listener that threw: logged with fixed words, nothing of the notice or the line. It is no
+   * failed step, so it decides nothing about whether a turn is reported to the gate. `at` names
+   * what was being done when it was not a notice: a line told (`said`), what a line states asked of
+   * the line itself (`states`), or the end of the call (`stop`).
    */
-  const listenerFailed = (): void => {
+  const listenerFailed = (at?: 'said' | 'states' | 'stop'): void => {
     try {
-      logger.warn({ event: 'noticeListenerFailed' }, 'a listener of the basket notices failed');
+      logger.warn(
+        { event: 'noticeListenerFailed', ...(at === undefined ? {} : { step: at }) },
+        'a listener of the basket notices failed',
+      );
     } catch {
       // A failing log line never stops the call.
     }
@@ -2480,6 +2548,38 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       });
     } catch {
       // The route never throws into the query facade's delivery.
+    }
+  };
+
+  /**
+   * A line just rendered to words, told to every listener that takes lines, in their order (see
+   * "The record of spoken facts"). It runs inside the rendering, straight after the line's own
+   * render function, and nothing here reads or changes the view unless a listener calls
+   * `SaidLine.view`. What the line states is asked once, for all of them; each gets an object of
+   * its own, whose view reads nothing more once its own `said` has returned or thrown, before the
+   * next listener is told. With no listener that takes lines, nothing is asked of the line. Nothing
+   * thrown here reaches the rendering (`watched-session.ts`).
+   */
+  const tellSaid = ({ priority, words, states }: RenderedLine): void => {
+    if (over || listeners.every((listener) => listener.said === undefined)) return;
+    let stated: readonly Question[] = [];
+    try {
+      stated = states?.() ?? [];
+    } catch {
+      listenerFailed('states');
+    }
+    const at = clock.now();
+    for (const listener of listeners) {
+      if (listener.said === undefined) continue;
+      let telling = true;
+      const view = (): BasketView => (telling ? viewNow() : NO_VIEW);
+      try {
+        listener.said(Object.freeze<SaidLine>({ priority, words, states: stated, at, view }));
+      } catch {
+        listenerFailed('said');
+      } finally {
+        telling = false;
+      }
     }
   };
 
@@ -2725,8 +2825,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (over) return;
       over = true;
       // The welcome menu and the pairing dialog stop first, with any timer they hold; then
-      // everything that follows the basket stops, the notices are no longer heard, and the query
-      // facade ends every subscription to it.
+      // everything that follows the basket stops, the notices are no longer heard, the record of
+      // spoken facts stops, and the query facade ends every subscription to it.
       guard('welcome', () => {
         welcome.stop();
       });
@@ -2752,6 +2852,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       guard('noticeUnsubscribe', () => {
         stopNoticed?.();
       });
+      for (const listener of listeners) {
+        try {
+          listener.stop?.();
+        } catch {
+          listenerFailed('stop');
+        }
+      }
       guard('close', () => {
         facades.query.close();
       });

@@ -30,10 +30,11 @@ import {
   type CallFlow,
   type CallSession,
   type FlowConsentGate,
+  type FlowSayOptions,
   type FlowSession,
+  type FlowSpeechQueue,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
-  type SpeechQueue,
   type SpeechTurn,
   type Turn,
   type Utterance,
@@ -270,10 +271,12 @@ function recordingView(
   understood: Turn[],
   endThrows: () => boolean,
 ): FlowSession {
-  const speech: SpeechQueue = Object.freeze({
-    say(utterance: Utterance): UtteranceId {
+  const speech: FlowSpeechQueue = Object.freeze({
+    say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
       queued.push(utterance);
-      return inner.speech.say(utterance);
+      return options === undefined
+        ? inner.speech.say(utterance)
+        : inner.speech.say(utterance, options);
     },
     repeat: (): UtteranceId | null => inner.speech.repeat(),
     cancel: (id: UtteranceId): boolean => inner.speech.cancel(id),

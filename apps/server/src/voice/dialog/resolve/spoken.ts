@@ -1,4 +1,10 @@
-import type { BasketView, LineFacts, SpokenItem } from '../../../services/facade.js';
+import type {
+  BasketView,
+  DraftRefusal,
+  LineFacts,
+  Question,
+  SpokenItem,
+} from '../../../services/facade.js';
 import {
   menuOnceEnded,
   repeatOrEndKeys,
@@ -148,14 +154,21 @@ function shownOnBill(
   return { line: line ?? null };
 }
 
-/** "two packets of instant coffee", from the view as it is now; null when it cannot be said. */
-function quantityOnBill(view: BasketView, item: SpokenItem): string | null {
-  const line = shownOnBill(view, item)?.line;
+/**
+ * "two packets of instant coffee", from the view as it is now, and the line that quantity is of;
+ * null when it cannot be said. The words for `noChange` (`refusalWords`) and what they state of the
+ * bill (`statedByRefusal`) both come from here.
+ */
+function quantityOnBill(
+  view: BasketView,
+  item: SpokenItem | null,
+): { readonly lineId: LineFacts['lineId']; readonly words: string } | null {
+  const line = item === null ? null : shownOnBill(view, item)?.line;
   if (line === undefined || line === null) return null;
   const count = countInWords(line.quantity);
   if (count === null) return null;
   const unit = line.quantity === 1 ? line.item.unit : line.item.unitPlural;
-  return `${count} ${unit} of ${line.item.spokenName}`;
+  return { lineId: line.lineId, words: `${count} ${unit} of ${line.item.spokenName}` };
 }
 
 /**
@@ -228,12 +241,32 @@ function refusalWords(
     case 'quantityOutOfRange':
       return `A quantity must be from zero to ninety-nine. ${NOTHING_SENT}`;
     case 'noChange': {
-      const onBill = item === null ? null : quantityOnBill(view, item);
-      return onBill === null ? NOTHING_SENT : `${NOTHING_SENT} The bill shows ${onBill}.`;
+      const onBill = quantityOnBill(view, item);
+      return onBill === null ? NOTHING_SENT : `${NOTHING_SENT} The bill shows ${onBill.words}.`;
     }
     case 'unavailable':
       return 'I cannot check the bill right now.';
   }
+}
+
+/**
+ * The questions about the bill whose answers a refusal's words give, for the call's record of
+ * spoken facts (`Utterance.states`). It holds for the words `refusalText` gives for this reason and
+ * item from this view, also as `resolutionText` and the draft dialog (`draftRefusalText`) say them,
+ * so it is given the view those words were worked out from:
+ * - `noChange`: the quantity of the line that "The bill shows two packets of instant coffee." is
+ *   about. Nothing when the words are only "Nothing was sent.";
+ * - every other reason: nothing. "Filter coffee is not on the bill." does give a fact, and the bill
+ *   shows no line of that item to ask about.
+ * What may follow a refusal in the same line (`withReminder`) gives no fact of the bill.
+ */
+export function statedByRefusal(
+  view: BasketView,
+  reason: ResolveRefusal | DraftRefusal,
+  item: SpokenItem | null,
+): readonly Question[] {
+  const onBill = reason === 'noChange' ? quantityOnBill(view, item) : null;
+  return onBill === null ? [] : [{ field: 'quantity', lineId: onBill.lineId }];
 }
 
 /**

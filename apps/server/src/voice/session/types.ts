@@ -13,6 +13,7 @@ import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
 import type { IntentProvider } from '../../ai/types.js';
 import type { AppConfig, TimingConfig } from '../../config/index.js';
 import type { AppLogger } from '../../logging/index.js';
+import type { Question } from '../../services/facade.js';
 import type {
   AcceptedCall,
   CallEndSource,
@@ -76,6 +77,17 @@ export interface Utterance {
    * an id for it that no message is sent under.
    */
   readonly coalesceKey?: string;
+  /**
+   * The questions about the bill whose answers the words last rendered give, for the call's record
+   * of spoken facts (`facts/types.ts`): data beside `render`, never read out of the words. None
+   * when those words state no such fact, as when they only say why it cannot be given: the view
+   * they were worked out from was not available, or the store's prices or discounts are incomplete
+   * (`statedFrom` in `facts/index.ts` has the rule for each question). Absent on a line that states
+   * none, and on one that states a fact and does not say which. It is asked right after a rendering
+   * that gave words, in the same step, and tells what that rendering read: it asks no facade
+   * itself. The speech queue never asks it.
+   */
+  readonly states?: () => readonly Question[];
 }
 
 /** An utterance whose last text token has been handed to the socket. */
@@ -98,15 +110,53 @@ export interface SpeechQueue {
   /** Queues an utterance and returns the id it is sent under. */
   say(utterance: Utterance): UtteranceId;
   /**
-   * Says the last direct answer again, rendered from the latest state, and any interrupted
-   * outcome before it. Returns the id of the repeated answer, or null when there is nothing to
-   * repeat.
+   * Queues the last direct answer again, rendered from the latest state as it is sent, after the
+   * interrupted outcomes the queue kept. The last direct answer is the last `answer` the socket
+   * took that is not the consent gate's. Returns the id of the repeated answer, or null when no
+   * answer is repeated:
+   * - with no such answer yet, the kept outcomes are still queued, and null is given for the answer
+   *   alone;
+   * - once the queue has sent the end of the call, or the call is over, nothing is queued, kept
+   *   outcomes included. Until the end is sent, also once it was asked, the queue repeats as ever;
+   * - in the view of the session that the conversation hands its dialogs
+   *   (`dialog/controller/watched-session.ts`), once the end of the call was asked through that
+   *   view, the queue is not asked: nothing is repeated, and the kept outcomes stay with the queue,
+   *   which says them itself as it ends the call.
    */
   repeat(): UtteranceId | null;
   /** Drops an utterance that has not been sent yet. False when it was already sent or is unknown. */
   cancel(id: UtteranceId): boolean;
   /** How many utterances are waiting to be sent. */
   waiting(): number;
+}
+
+/** What a call flow may ask for one line, beside the line itself. */
+export interface FlowSayOptions {
+  /**
+   * `feedLoss`: the line is a feed-loss notice. It takes the place of every feed-loss notice still
+   * waiting to be sent, whoever queued it: one queued with this option, the call session's own
+   * after platform errors in a row, and a copy of either queued again after a platform error. The
+   * session's own takes the place of one queued with this option in the same way. So at most one
+   * waits. A notice already sent is not taken back, and does not keep a later one from being said.
+   *
+   * The notice replaced is dropped at once, as this line is queued, and does not come back. So when
+   * the flow then takes its own line back (`cancel`), or the line renders to no words, no feed-loss
+   * notice is said at all.
+   *
+   * Honoured for a line at the `safety` priority alone: at any other priority it does nothing, and
+   * the line is queued as it would be without it. A line the queue never sends, as once the end of
+   * the call has been sent, takes the place of nothing.
+   */
+  readonly replaces?: 'feedLoss';
+}
+
+/**
+ * The speech queue as a call flow sees it, inside its view of the session (`FlowSession`). A line
+ * queued here is never the consent gate's: the session reads `replaces` alone from the options,
+ * whatever else the object holds, so nothing a flow hands over makes a line one of the gate's.
+ */
+export interface FlowSpeechQueue extends SpeechQueue {
+  say(utterance: Utterance, options?: FlowSayOptions): UtteranceId;
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -349,7 +399,8 @@ export interface SessionPrompts {
   consentUncertain(): string;
   /**
    * The readback was interrupted for the third time: nothing was sent; 7 reads the request
-   * again, 2 cancels it, and the keypad menu is available.
+   * again, 2 cancels it, and the keypad menu is available. While factual replies are withheld, the
+   * offer for 7 is to try again. That is so for a draft; an offer to withdraw keeps its words.
    */
   readbackStopped(): string;
   /** The feed-loss notice, after three platform errors in a row. */
@@ -735,7 +786,7 @@ export interface CallSession extends RelayCallHandler {
   readonly handle: CallHandle;
   readonly turns: TurnSerialiser;
   readonly input: InputModes;
-  readonly speech: SpeechQueue;
+  readonly speech: FlowSpeechQueue;
   /**
    * What the flow sees of the playback tracker: the event shapes it recorded, and nothing else.
    * The tracker hears of inbound messages only through `onMessage`, which the flow's view of the
