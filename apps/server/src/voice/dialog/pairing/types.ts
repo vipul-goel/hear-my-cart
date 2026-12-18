@@ -44,8 +44,9 @@ export type PairingKeyAction = Extract<KeyAction, { readonly kind: 'connect' | '
 /**
  * Where the call goes after a step of the pairing dialog.
  * - `stay`: where the call stands does not change.
- * - `code`: the code entry (`pairingCode`). Its digit entry takes every key and hands over a full
- *   code; once in it, the next entry starts by itself after each one.
+ * - `code`: the code entry (`pairingCode`). Its digit entry takes the digits, and star, which
+ *   clears it; the hash key is left to the call. It hands over a full code; once in it, the next
+ *   entry starts by itself after each one.
  * - `readback`: the store and lane readback (`pairingReadback`): 1 and 2 are menu keys.
  * - `wait`: the shopper connected and the cashier has not accepted (`pairingWait`).
  * - `linked`: the link is live. The conversation enters the linked call of a staffed checkout and

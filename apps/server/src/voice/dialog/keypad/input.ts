@@ -10,18 +10,18 @@ import type { KeypadContext } from '../types.js';
  * section 6.3). One input mode is active at a time: a menu, a code entry, a quantity entry, or open
  * conversation. Only speech that arrives in conversation mode may be sent to the language model,
  * and the welcome and every pairing context are a menu or the code entry: speech before a mode is
- * chosen, or before pairing completes, is never for the model (F01). A digit entry takes every key
- * before any key is read as a hotkey.
+ * chosen, or before pairing completes, is never for the model (F01). A digit entry takes its
+ * digits before any key is read as a hotkey.
  */
 
 /** What the call's input modes are set to while the call is in a context. */
 export type ContextInput =
   /** Handed to `setMode`: menu keys, or open conversation. */
   | { readonly kind: 'mode'; readonly mode: Extract<InputMode, 'menu' | 'conversation'> }
-  /** Handed to `collect`: a digit entry, which takes every key until it is complete. */
+  /** Handed to `collect`: a digit entry, which takes every key but a code entry's `#`. */
   | { readonly kind: 'collect'; readonly collection: DigitCollection };
 
-/** The one timing the inputs depend on: how long a partial code is kept without a key. */
+/** The one timing the inputs depend on: how long a partial code is kept after its last digit. */
 export type ContextInputTiming = Pick<TimingConfig, 'codeEntryIdleMs'>;
 
 export type CodeEntry = Extract<DigitCollection, { readonly mode: 'codeDigits' }>;
@@ -29,8 +29,9 @@ export type QuantityEntry = Extract<DigitCollection, { readonly mode: 'quantityD
 
 /**
  * The pairing code entry: exactly six digits, submitted on the sixth. `*` clears the digits typed
- * so far, and so does the configured time without a key (10 seconds by default); neither counts as
- * an attempt (F01; docs/FEATURES.md, section 8).
+ * so far, and so does the configured time without a digit (10 seconds by default); neither counts as
+ * an attempt (F01; docs/FEATURES.md, section 8). `#` has no action here: the entry leaves it to the
+ * call flow, the digits stay, and that time still runs from the last digit.
  */
 export function pairingCodeEntry(timing: ContextInputTiming): CodeEntry {
   return Object.freeze({

@@ -604,7 +604,10 @@ export interface SpeechTurn {
 /** A run of digits to collect before any key is read as a hotkey. */
 export type DigitCollection =
   | {
-      /** A code of exactly `length` digits, complete on the last digit. `*` clears the entry. */
+      /**
+       * A code of exactly `length` digits, complete on the last digit. `*` clears the entry. `#` is
+       * not taken: it goes to the call flow's `key`, and the digits stay.
+       */
       readonly mode: 'codeDigits';
       readonly length: number;
       /**
@@ -636,9 +639,9 @@ export interface InputModes {
   /** Switches to `menu` or `conversation`, dropping any partial entry. */
   setMode(mode: Extract<InputMode, 'menu' | 'conversation'>): void;
   /**
-   * Switches to collecting digits. Until the entry is complete every key belongs to it; the
-   * completed entry goes to the call flow's `digitsCollected`, and the mode stays as it is until
-   * the flow changes it.
+   * Switches to collecting digits. The entry takes every key, but for `#` in a code entry, which
+   * goes to the call flow's `key`. A completed entry goes to the call flow's `digitsCollected`, and
+   * the mode stays as it is until the flow changes it.
    */
   collect(collection: DigitCollection): void;
 }
@@ -656,16 +659,16 @@ export interface CallFlow {
   readonly prompts: SessionPrompts;
   /** The call is connected. Called once, by `CallSession.start`. */
   started(session: FlowSession): void;
-  /** A key that neither the consent gate nor a digit entry consumed. */
+  /** A key that neither the consent gate nor a digit entry took, `#` in a code entry included. */
   key(key: DtmfKey, session: FlowSession): void;
   /** A completed digit entry. */
   digitsCollected(entry: CollectedDigits, session: FlowSession): void;
   /**
    * Optional. A partial code entry was cleared because no digit came within its idle time
    * (`idleClearMs`) after the last one: nothing was handed over, and the entry starts again from
-   * no digits. A `#` or a `*` is no digit: `#` changes nothing, so it does not start the idle time
-   * again, and `*` clears the entry itself. Not called for `*`, for a change of mode or
-   * collection, or when the call is over.
+   * no digits. A `#` or a `*` is no digit: `#` goes to `key` and does not start the idle time again,
+   * and `*` clears the entry itself. Not called for `*`, for a change of mode or collection, or
+   * when the call is over.
    */
   digitsCleared?(session: FlowSession): void;
   /**

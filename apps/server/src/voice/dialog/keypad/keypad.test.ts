@@ -411,9 +411,9 @@ describe('[T12] key tables, against the key map', () => {
     for (const mode of MODES) expect(row('welcome', mode)).toEqual(welcome);
   });
 
-  it('[T01] pairing code: every digit belongs to the code and none is a hotkey; * clears; # does nothing and says nothing', () => {
+  it('[T01] pairing code: every digit belongs to the code and none is a hotkey; * clears; # has no action, so it gets the fixed prompt', () => {
     expect(row('pairingCode', 'staffed')).toEqual(
-      everyKey('codeDigit', { '*': 'clearCode', '#': 'silent' }),
+      everyKey('codeDigit', { '*': 'clearCode', '#': 'noAction' }),
     );
   });
 

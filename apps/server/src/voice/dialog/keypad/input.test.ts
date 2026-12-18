@@ -80,9 +80,9 @@ describe('[T12] the input of each context', () => {
     expect(contextInputs(timing).pairingCode).toEqual({ kind: 'collect', collection: entry });
   });
 
-  it('[T01] during code entry every key is the entry’s, never a hotkey: 3, 7 and # do nothing else, and the sixth digit submits the code', () => {
+  it('[T01] during code entry every digit is the entry’s, never a hotkey, 3 and 7 included; # alone is left to the call flow and changes no digit; the sixth digit submits the code', () => {
     const call = enter(contextInputs(defaultTiming()).pairingCode);
-    expect(call.press('37#012')).toEqual(Array<boolean>(6).fill(true));
+    expect(call.press('37#012')).toEqual([true, true, false, true, true, true]);
     expect(call.entries).toEqual([]);
     expect(call.press('9')).toEqual([true]);
     expect(call.entries).toEqual([{ mode: 'codeDigits', digits: '370129' }]);

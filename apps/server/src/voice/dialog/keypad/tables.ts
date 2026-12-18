@@ -16,10 +16,11 @@ import type { CallMode, KeyAction, KeyTable, KeypadContext } from '../types.js';
  * - On a staffed call 8 and 9 are ignored silently wherever they have no action (the paragraph
  *   after the key map, and F01). In a solo demo they act in the linked call only, as the rows
  *   "Solo only" say, and elsewhere have no action like any other key.
- * - Code and quantity digits are collected before any key is read as a hotkey (section 6.3): in
- *   `pairingCode` and `guidedQuantity` the digit entry takes every key before the call flow sees
- *   it. The code entry does nothing with `#`, and the quantity entry clears its digits on `*`, so
- *   those two keys are silent here: never a hotkey, and never a prompt.
+ * - Code and quantity digits are collected before any key is read as a hotkey (section 6.3). In
+ *   `pairingCode` the digit entry takes the digits and `*` before the call flow sees them; it leaves
+ *   `#`, which has no action there and gets the prompt like any other such key. In `guidedQuantity`
+ *   the digit entry takes every key and clears its digits on `*`, so `*` is silent there: never a
+ *   hotkey, and never a prompt.
  * - In the two confirmation contexts the consent gate takes every key first. It acts on 1, 2 and 7
  *   and takes every other digit without acting on it, so those digits are silent. It leaves `*` to
  *   the call at any time, which pauses and so cancels an unsent draft (EC-PAUSE-05 and EC-PAUSE-06
@@ -191,7 +192,7 @@ export const KEY_TABLES: Readonly<Record<KeypadContext, ContextKeyTables>> = Obj
   }),
   pairingCode: contextTables('pairingCode', {
     none: CANNOT_OCCUR,
-    staffed: { keys: PAIRING_CODE, silent: ['#'] },
+    staffed: { keys: PAIRING_CODE, silent: [] },
     solo: CANNOT_OCCUR,
   }),
   pairingReadback: contextTables('pairingReadback', {

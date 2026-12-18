@@ -639,6 +639,33 @@ describe('[T06] call session: keys and the consent gate', () => {
     expect(keysToFlow(h)).toEqual(['3']);
   });
 
+  it('[T12] in a code entry # reaches the flow’s key once for each press, with the digits kept, and neither * nor any digit ever does', () => {
+    const h = harness({ start: false });
+    h.behaviour.started = (session) => {
+      session.input.collect({ mode: 'codeDigits', length: 6, idleClearMs: 10_000 });
+    };
+    h.session.start();
+    h.press('480#');
+    expect(h.calls).toEqual([{ step: 'started' }, { step: 'key', key: '#' }]);
+    h.press('257');
+    const firstCode = {
+      step: 'digitsCollected',
+      entry: { mode: 'codeDigits', digits: '480257' },
+    };
+    expect(h.calls).toEqual([{ step: 'started' }, { step: 'key', key: '#' }, firstCode]);
+    // Every other key of the keypad, with no digit held, with some held and after a star.
+    h.press('*0123*456789');
+    expect(h.calls).toEqual([
+      { step: 'started' },
+      { step: 'key', key: '#' },
+      firstCode,
+      { step: 'digitsCollected', entry: { mode: 'codeDigits', digits: '456789' } },
+    ]);
+    h.press('#');
+    expect(keysToFlow(h)).toEqual(['#', '#']);
+    expect(h.maxDepth()).toBe(1);
+  });
+
   it('[T06] with a confirmation pending, the keys the gate consumes never reach a digit entry', () => {
     const h = harness({ start: false });
     h.behaviour.started = (session) => {
@@ -2662,7 +2689,7 @@ describe('[F01] call session: a partial code cleared after its idle time', () =>
     expect(flowFailures(h)).toEqual([]);
   });
 
-  it('[F01] no digitsCleared for star, a completed code, hash alone, a quantity entry, a change of mode or a new collection', () => {
+  it('[F01] no digitsCleared for star, a completed code, hash alone, a quantity entry, a change of mode or a new collection; of all these keys only the hash reaches the flow’s key', () => {
     const h = clearHarness();
     const waitLong = (): void => {
       h.scheduler.advanceBy(CODE_IDLE_MS * 3);
@@ -2673,7 +2700,7 @@ describe('[F01] call session: a partial code cleared after its idle time', () =>
     // A completed code.
     h.press('481516');
     waitLong();
-    // Hash alone adds no digit to a code entry.
+    // Hash alone adds no digit to a code entry: it goes to the flow's key.
     h.press('#');
     waitLong();
     // A change of mode drops the partial code.
@@ -2689,7 +2716,7 @@ describe('[F01] call session: a partial code cleared after its idle time', () =>
     h.session.input.collect({ mode: 'quantityDigits', maxDigits: 2 });
     h.press('12');
     waitLong();
-    expect(h.steps()).toEqual(['started', 'digitsCollected']);
+    expect(h.steps()).toEqual(['started', 'digitsCollected', 'key']);
     expect(h.collected()).toEqual(['481516']);
   });
 

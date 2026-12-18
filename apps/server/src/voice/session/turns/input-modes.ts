@@ -7,8 +7,9 @@ import type { CollectedDigits, DigitCollection, InputModes } from '../types.js';
 /** The input modes plus what the call session needs to drive them. */
 export interface DigitInput extends InputModes {
   /**
-   * Offers a key that neither the consent gate nor anything before it consumed. True when a digit
-   * entry is being collected: then the key belongs to the entry, whatever it is.
+   * Offers a key that neither the consent gate nor anything before it consumed. True when the digit
+   * entry being collected took it. False when no entry is being collected, and for `#` in a code
+   * entry, which is no key of that entry: the key is then the flow's.
    */
   offer(key: DtmfKey): boolean;
   /** Drops any partial entry, stops its timer and takes no key any more. */
@@ -71,14 +72,14 @@ function checkedCollection(collection: DigitCollection): DigitCollection {
 }
 
 /**
- * One input mode at a time. In `codeDigits` and `quantityDigits` every key offered belongs to the
- * entry, so no digit of a code or a quantity is ever read as a hotkey:
- * - a code completes on its last digit; `*` clears the digits entered so far; `#` does nothing,
- *   so it neither adds to the code nor starts its idle time again; a partial code is cleared when
- *   no digit came within `idleClearMs` after the last one, when that is given, and that clear
- *   alone is told to `idleCleared`;
- * - a quantity completes on `#`, with whatever digits were entered, none included; `*` clears
- *   the digits entered so far.
+ * One input mode at a time. In `codeDigits` and `quantityDigits` the entry takes every digit, so no
+ * digit of a code or a quantity is ever read as a hotkey:
+ * - a code completes on its last digit; `*` clears the digits entered so far; `#` is not taken, so
+ *   it goes to the flow, and it neither changes the digits nor starts their idle time again; a
+ *   partial code is cleared when no digit came within `idleClearMs` after the last one, when that
+ *   is given, and that clear alone is told to `idleCleared`;
+ * - a quantity takes every key: it completes on `#`, with whatever digits were entered, none
+ *   included; `*` clears the digits entered so far.
  * A completed entry goes to `completed` and a fresh entry of the same kind starts: the mode stays
  * as it is until the flow changes it.
  */
@@ -150,8 +151,9 @@ export function createInputModes(deps: InputModesDeps): DigitInput {
         return true;
       }
       if (collection.mode === 'codeDigits') {
-        // `#` is no digit: it changes neither the digits nor a running idle timer.
-        if (key === '#') return true;
+        // `#` is no key of a code entry: the digits and a running idle timer stay as they are, and
+        // the flow answers it.
+        if (key === '#') return false;
         digits += key;
         if (digits.length >= collection.length) complete('codeDigits');
         else touch();

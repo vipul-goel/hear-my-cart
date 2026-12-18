@@ -43,11 +43,12 @@ describe('[T12] input modes', () => {
     expect(input.mode()).toBe('menu');
   });
 
-  it('[T12] a code is collected before any key is a hotkey and completes on its last digit', () => {
+  it('[T12] the digits of a code are collected before any key is a hotkey, # is not taken, and the code completes on its last digit', () => {
     const { input, entries } = fixture();
     input.collect({ mode: 'codeDigits', length: 6 });
-    // 3, 7 and # would be hotkeys in a linked call; here they all belong to the entry.
-    expect(press(input, '37#012')).toEqual(Array<boolean>(6).fill(true));
+    // 3 and 7 would be hotkeys in a linked call; here they belong to the entry. # does not: it is
+    // left to the flow.
+    expect(press(input, '37#012')).toEqual([true, true, false, true, true, true]);
     expect(entries).toEqual([]);
     expect(input.offer('9')).toBe(true);
     expect(entries).toEqual([{ mode: 'codeDigits', digits: '370129' }]);
@@ -62,7 +63,7 @@ describe('[T12] input modes', () => {
     expect(entries).toEqual([{ mode: 'codeDigits', digits: '5678' }]);
   });
 
-  it('[T12] a partial code is cleared after the idle time without a key', () => {
+  it('[T12] a partial code is cleared after the idle time without a digit', () => {
     const { input, entries, scheduler } = fixture();
     input.collect({ mode: 'codeDigits', length: 4, idleClearMs: 10_000 });
     press(input, '12');
@@ -342,15 +343,15 @@ describe('[F01] input modes: telling the owner that a partial code was cleared',
 const HASH_AFTER_MS = 5_000;
 
 /**
- * Three digits of a six-digit code, a `#` 5 s after the last of them, and then the time up to
- * 1 ms before the idle time after that last digit.
+ * Three digits of a six-digit code, a `#` 5 s after the last of them, which the entry does not
+ * take, and then the time up to 1 ms before the idle time after that last digit.
  */
 function threeDigitsThenHash(): ClearingFixture {
   const f = clearingFixture();
   f.input.collect(SIX_DIGIT_CODE);
   press(f.input, '481');
   f.scheduler.advanceBy(HASH_AFTER_MS);
-  expect(press(f.input, '#')).toEqual([true]);
+  expect(press(f.input, '#')).toEqual([false]);
   f.scheduler.advanceBy(IDLE_CLEAR_MS - HASH_AFTER_MS - 1);
   return f;
 }
@@ -392,7 +393,7 @@ describe('[F01] input modes: a # in a code entry is no digit', () => {
     expect(clears()).toBe(1);
     for (let count = 0; count < 4; count += 1) {
       scheduler.advanceBy(9_000);
-      expect(press(input, '#')).toEqual([true]);
+      expect(press(input, '#')).toEqual([false]);
     }
     expect(scheduler.pendingCount()).toBe(0);
     expect(clears()).toBe(1);
@@ -401,10 +402,10 @@ describe('[F01] input modes: a # in a code entry is no digit', () => {
     expect(entries).toEqual([]);
   });
 
-  it('[F01] a # with no digits held still does nothing: no idle time starts, nothing is told and no digit is added', () => {
+  it('[F01] a # with no digits held is not taken either and changes nothing: no idle time starts, nothing is told and no digit is added', () => {
     const { input, scheduler, entries, clears } = clearingFixture();
     input.collect(SIX_DIGIT_CODE);
-    expect(press(input, '##')).toEqual([true, true]);
+    expect(press(input, '##')).toEqual([false, false]);
     expect(scheduler.pendingCount()).toBe(0);
     scheduler.advanceBy(IDLE_CLEAR_MS * 3);
     // After a star and after an idle clear as well.
