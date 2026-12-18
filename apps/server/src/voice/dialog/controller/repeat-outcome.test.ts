@@ -118,6 +118,10 @@ const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashier.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
+const COFFEE_AGAIN =
+  'Instant coffee was removed and added again. One packet is on the register. Your current total is nine hundred rupees.';
+const COFFEE_AGAIN_TWO =
+  'Instant coffee was removed and added again. Two packets are on the register. Your current total is one thousand one hundred forty rupees.';
 const DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const REVIEWED = 'The cashier reviewed the rice offer. No discount was added.';
@@ -516,6 +520,39 @@ for (const repeat of REPEATS) {
       `Instant coffee is no longer on your bill. ${totalNow(c.h)}`,
     );
     await repeatSays(c, repeat, [status]);
+  });
+}
+
+/** A call whose removal of instant coffee was verified and said, and the coffee then scanned again. */
+async function coffeeScannedAgain(mode: CallMode): Promise<HarnessCall> {
+  const c = await sentCall(mode);
+  const { lineId } = openNow(c.h);
+  verifyOnTheWrite(c.h);
+  await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS);
+  expect(c.h.fakes.register.scan(COFFEE).lineId, 'the new line').not.toBe(lineId);
+  expect(await saidWithin(c.h, AFTER_MS), 'what is said for the scan').toEqual([]);
+  return c;
+}
+
+for (const mode of MODES) {
+  for (const repeat of REPEATS) {
+    it(`[T09]${ID} ${mode} call, a removal of instant coffee verified and said, then instant coffee scanned again: ${repeat.by} right after the outcome says that it was removed and added again, with its quantity and the total, and not that it is gone; scanned once more, a second one gives the quantity as it is then, and 6 says the same`, async () => {
+      const c = await coffeeScannedAgain(mode);
+      await repeatSays(c, repeat, [COFFEE_AGAIN]);
+      c.h.fakes.register.scan(COFFEE);
+      expect(await saidWithin(c.h, AFTER_MS), 'what is said for the second scan').toEqual([]);
+      await repeatSays(c, repeat, [COFFEE_AGAIN_TWO]);
+      expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([COFFEE_AGAIN_TWO]);
+    });
+  }
+
+  it(`[T09][F07] ${mode} call, a removal of instant coffee verified and said, then instant coffee scanned again: 6 says that it was removed and added again, with its quantity and the total, offers nothing and sends nothing`, async () => {
+    const c = await coffeeScannedAgain(mode);
+    const made = c.h.fakes.calls.length;
+    expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([COFFEE_AGAIN]);
+    expect(await saidWithin(c.h, AFTER_MS), 'what is said after it').toEqual([]);
+    expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
+    expect(c.h.fakes.calls.slice(made), 'what the facades were asked').toEqual([]);
   });
 }
 

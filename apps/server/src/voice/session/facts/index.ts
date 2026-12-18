@@ -69,17 +69,23 @@ function lineIn(view: BasketFacts, lineId: LineId): LineFacts | undefined {
   return view.lines.find(held) ?? view.removed.find(held);
 }
 
+/**
+ * The line the item of this line has on the bill now: the line itself, or the one its item was
+ * scanned again as; undefined when the item is off the bill.
+ */
+function lineOnBill(view: BasketFacts, line: LineFacts): LineFacts | undefined {
+  if (line.quantity > 0) return line;
+  const { sku, variant } = line.item;
+  return view.lines.find(
+    ({ item, quantity }) => quantity > 0 && item.sku === sku && item.variant === variant,
+  );
+}
+
 /** What the answer to a question about one line states; null for nothing. */
 function statedOfLine(view: BasketFacts, lineId: LineId, question: Question): Question | null {
   const asked = lineIn(view, lineId);
   if (asked === undefined) return null;
-  const { sku, variant } = asked.item;
-  const line =
-    asked.quantity > 0
-      ? asked
-      : view.lines.find(
-          ({ item, quantity }) => quantity > 0 && item.sku === sku && item.variant === variant,
-        );
+  const line = lineOnBill(view, asked);
   if (line === undefined) return { field: 'quantity', lineId };
   return givenOf(view, line, question.field) ? question : null;
 }
@@ -154,26 +160,33 @@ export function statedFrom(
  *   for a discount the quantity alone once the line is off the bill;
  * - declined or withdrawn: the quantity of the line.
  * That the line is off the bill answers its quantity, and that no discount was added its discount:
- * both hold only while the bill shows so. None for every other status, for a line the view does not
- * hold, and for an amount the store's data does not back, which the words leave out.
+ * both hold only while the bill shows so. When the line is off the bill and its item was scanned
+ * again as another line, the quantity said is the new line's, stated under the request's own line;
+ * when it cannot be said, only the total is stated, where the words give it. None for every other
+ * status, for a line the view does not hold, and for an amount the store's data does not back,
+ * which the words leave out.
  */
 export function statedByStatus(request: Request | null, view: BasketView): readonly Question[] {
   if (request === null || !view.available) return NONE;
   const { lineId, kind, status } = request;
   const line = lineIn(view, lineId);
   if (line === undefined) return NONE;
+  const onBill = line.quantity > 0;
+  /** The line the item was scanned again as, once the request's own line is off the bill. */
+  const again = onBill ? undefined : lineOnBill(view, line);
   /** The question about the line, when the bill gives its answer. */
   const about = (field: Field): readonly Question[] =>
-    givenOf(view, line, field) ? [{ field, lineId }] : NONE;
-  const onBill = line.quantity > 0;
+    givenOf(view, again ?? line, field) ? [{ field, lineId }] : NONE;
   switch (status) {
     case 'VERIFIED': {
       const changed = kind === 'setQuantity' || kind === 'remove';
       const discounted = kind === 'discountReview' && onBill && line.discountPaise !== 0;
       const said = changed ? about('quantity') : discounted ? about('discount') : NONE;
+      if (request.origin === 'MANUAL') return said;
       // With nothing said of the line, the words are only that the register confirmed the request.
-      if (said.length === 0 || request.origin === 'MANUAL') return said;
-      return [...said, ...statedFrom(view, TOTAL)];
+      // That the item was scanned again is said, with the total, also when its quantity cannot be.
+      const withTotal = said.length > 0 || (changed && again !== undefined);
+      return withTotal ? [...said, ...statedFrom(view, TOTAL)] : NONE;
     }
     case 'REVIEWED_NO_CHANGE':
       if (kind === 'discountReview' && view.discountsComplete) {

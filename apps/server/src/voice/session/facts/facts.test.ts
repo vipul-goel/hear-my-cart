@@ -112,6 +112,10 @@ const NO_FACT: readonly RegExp[] = [
   /^The cashier reviewed your request and made no change\.$/,
   /^The cashier declined your request(?: for [a-z ]+)?\.$/,
   /^You withdrew your request(?: for [a-z ]+)?\.$/,
+  // The item scanned again as another line: no later change makes the first untrue, and the second
+  // gives no quantity.
+  /^[A-Z][a-z ]+ was removed and added again\.$/,
+  /^The quantity of [a-z ]+ is unavailable right now\.$/,
   /^Your request(?: for [a-z ]+)? was closed, because the item changed on the bill\.$/,
   /^Your request(?: for [a-z ]+)? expired before the cashier acted on it\.$/,
   /^Your request(?: for [a-z ]+)? was cancelled, because the (?:checkout was (?:reset|cancelled)|call ended)\.$/,
@@ -443,6 +447,17 @@ describe('[F08] what the status of a request states is what its words give', () 
     const bill = view({ lines: [one] });
     const gone = view({ removed: [line(SKU.coffee, { quantity: 0 })] });
     const offer = view({ lines: [reduced] });
+    /** The line off the bill, and instant coffee on it as another line. */
+    const scanned = (changes: Partial<LineFacts> = {}): BasketFacts =>
+      view({
+        lines: [{ ...one, ...changes, lineId: lineIdOf(SKU.coffee, 2) }],
+        removed: gone.removed,
+        totalPaise: 24_000,
+      });
+    const again = scanned();
+    const againReduced = scanned({ discountPaise: DISCOUNT });
+    const uncounted = scanned({ quantity: 100 });
+    const twice = 'Instant coffee was removed and added again.';
     const verified = (kind: RequestKind, origin: 'COMMAND' | 'MANUAL'): Request =>
       request('VERIFIED', { kind, origin });
     const reviewed = (kind: RequestKind): Request => request('REVIEWED_NO_CHANGE', { kind });
@@ -545,6 +560,84 @@ describe('[F08] what the status of a request states is what its words give', () 
         'You withdrew your request for instant coffee. Instant coffee is no longer on the bill.',
         [quantity],
       ],
+      // The item scanned again: its quantity is stated under the line of the request.
+      ...(['setQuantity', 'remove'] as const).flatMap(
+        (kind): (readonly [Request, BasketView, string, readonly Question[]])[] => [
+          [
+            verified(kind, 'COMMAND'),
+            again,
+            `${twice} One packet is on the register. Your current total is two hundred forty rupees.`,
+            [quantity, total],
+          ],
+          [
+            verified(kind, 'COMMAND'),
+            { ...again, pricesComplete: false },
+            `${twice} One packet is on the register.`,
+            [quantity],
+          ],
+          [
+            verified(kind, 'COMMAND'),
+            { ...again, discountsComplete: false },
+            `${twice} One packet is on the register.`,
+            [quantity],
+          ],
+          [verified(kind, 'MANUAL'), again, `${twice} One packet is on the register.`, [quantity]],
+          [
+            verified(kind, 'COMMAND'),
+            uncounted,
+            `${twice} The quantity of instant coffee is unavailable right now. Your current total is two hundred forty rupees.`,
+            [total],
+          ],
+          [
+            verified(kind, 'MANUAL'),
+            uncounted,
+            `${twice} The quantity of instant coffee is unavailable right now.`,
+            [],
+          ],
+        ],
+      ),
+      [
+        request('DECLINED'),
+        again,
+        `The cashier declined your request for instant coffee. ${twice} One packet is on the register.`,
+        [quantity],
+      ],
+      [
+        request('WITHDRAWN'),
+        again,
+        `You withdrew your request for instant coffee. ${twice} One packet is on the register.`,
+        [quantity],
+      ],
+      [
+        request('DECLINED'),
+        uncounted,
+        `The cashier declined your request for instant coffee. ${twice} The quantity of instant coffee is unavailable right now.`,
+        [],
+      ],
+      [
+        reviewed('discountReview'),
+        againReduced,
+        `The cashier reviewed the instant coffee offer. ${twice} One packet is on the register.`,
+        [quantity],
+      ],
+      [
+        reviewed('discountReview'),
+        { ...againReduced, discountsComplete: false },
+        'The cashier reviewed the instant coffee offer. No change was made.',
+        [],
+      ],
+      [
+        verified('discountReview', 'COMMAND'),
+        againReduced,
+        'The register confirmed your request.',
+        [],
+      ],
+      [
+        reviewed('priceReview'),
+        again,
+        'The cashier reviewed the price of instant coffee and made no change.',
+        [],
+      ],
       [request('DECLINED'), view(), 'The cashier declined your request.', []],
       [null, bill, 'You have not sent a request on this call.', []],
     ];
@@ -584,6 +677,54 @@ describe('[F08] what the status of a request states is what its words give', () 
       }
     }
     expect([...found].sort()).toEqual(['discount', 'quantity', 'total', 'unitPrice']);
+  });
+
+  it("[F08] with the line off the bill and its item scanned again, a fact is stated exactly when changing it alone changes the words: the new line's quantity, under the line of the request, and the total; never the new line's discount or price", () => {
+    const again = line(SKU.coffee, {
+      quantity: 2,
+      discountPaise: DISCOUNT,
+      lineId: lineIdOf(SKU.coffee, 2),
+    });
+    const off = line(SKU.coffee, { quantity: 0 });
+    /** The bill with the new line changed and nothing else: the total stays as it was. */
+    const withAgain = (bill: BasketFacts, changes: Partial<LineFacts>): BasketFacts => ({
+      ...bill,
+      lines: bill.lines.map((each) =>
+        each.lineId === again.lineId ? { ...each, ...changes } : each,
+      ),
+    });
+    const CHANGED: readonly (readonly [Field, (bill: BasketFacts) => BasketFacts])[] = [
+      ['quantity', (bill) => withAgain(bill, { quantity: 5 })],
+      ['discount', (bill) => withAgain(bill, { discountPaise: DISCOUNT + 1_000 })],
+      ['unitPrice', (bill) => withAgain(bill, { unitPricePaise: again.unitPricePaise + 1_000 })],
+      ['total', (bill) => ({ ...bill, totalPaise: bill.totalPaise + 1_000 })],
+    ];
+    const found = new Map<Field, number>();
+    let without = 0;
+    // The line off the bill among the removed lines, and among the lines with a quantity of zero.
+    for (const place of [
+      { lines: [again, ...OTHERS], removed: [off] },
+      { lines: [off, again, ...OTHERS] },
+    ]) {
+      for (const pricesComplete of [true, false]) {
+        for (const discountsComplete of [true, false]) {
+          const bill = view({ ...place, pricesComplete, discountsComplete });
+          for (const status of REQUEST_STATUSES) {
+            for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+              const words = requestStatusAnswer(each, bill);
+              const given = CHANGED.filter(
+                ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
+              ).map(([field]) => field);
+              for (const field of given) found.set(field, (found.get(field) ?? 0) + 1);
+              if (given.length === 0) without += 1;
+              expect(statedByStatus(each, bill), words).toEqual(given.map(questionOf));
+            }
+          }
+        }
+      }
+    }
+    expect([...found.keys()].sort()).toEqual(['quantity', 'total']);
+    expect(without, 'statuses that state nothing').toBeGreaterThan(0);
   });
 
   it('[F08] an amount or a quantity out of range, which the words leave out, is not stated; the largest amount is', () => {

@@ -3,6 +3,7 @@ import {
   FAILED_REASONS,
   REQUEST_KINDS,
   REQUEST_STATUSES,
+  VariantSchema,
   type Request,
   type RequestKind,
   type RequestStatus,
@@ -14,6 +15,7 @@ import { queryAnswer, requestStatusAnswer } from './index.js';
 import {
   SKU,
   UNAVAILABLE,
+  item,
   line,
   lineIdOf,
   request,
@@ -311,6 +313,282 @@ describe('request status: a discount review closed with no change, by the discou
     expect(requestStatusAnswer(review, UNAVAILABLE.stale)).toBe(
       'The cashier reviewed the offer. No change was made.',
     );
+  });
+});
+
+describe('request status: the item of the request removed and scanned again as another line', () => {
+  const coffee = lineIdOf(SKU.coffee);
+  const again = lineIdOf(SKU.coffee, 2);
+  /** The line the request is about, taken off the bill. */
+  const taken = line(SKU.coffee, { quantity: 0, version: 2 });
+  /** Rice, bread and tea, one each: six hundred sixty rupees. */
+  const others = sampleLines().filter((entry) => entry.item.sku !== SKU.coffee);
+
+  const ONE = 'Instant coffee was removed and added again. One packet is on the register.';
+  const THREE = 'Instant coffee was removed and added again. Three packets are on the register.';
+  const OFFER_REVIEWED = 'The cashier reviewed the instant coffee offer.';
+
+  type Parts = Parameters<typeof view>[0];
+  type Lines = readonly ReturnType<typeof line>[];
+
+  /**
+   * The bill with the line of the request off it and these lines on it beside the others, in the two
+   * ways a view can show a line that is off the bill: among the removed lines only, and among the
+   * lines with a quantity of zero.
+   */
+  function billsWith(lines: Lines, parts: Parts = {}): readonly BasketView[] {
+    return [
+      view({ lines: [...others, ...lines], removed: [taken], ...parts }),
+      view({ lines: [taken, ...others, ...lines], ...parts }),
+    ];
+  }
+
+  /** The bill with instant coffee scanned again, at this quantity and with this discount. */
+  function scannedAgain(
+    quantity: number,
+    parts: Parts = {},
+    discountPaise = 0,
+  ): readonly BasketView[] {
+    return billsWith([line(SKU.coffee, { lineId: again, quantity, discountPaise })], parts);
+  }
+
+  /** Fails unless the request has these words from each of the bills. */
+  function says(each: Request, bills: readonly BasketView[], words: string): void {
+    for (const bill of bills) {
+      expect(requestStatusAnswer(each, bill), `${each.kind}, ${each.status}`).toBe(words);
+    }
+  }
+
+  const CHANGES = ['setQuantity', 'remove'] as const;
+
+  for (const kind of CHANGES) {
+    it(`[T09] ${kind} verified by command, then the item scanned again: that it was removed and added again, the quantity on the register and the total (EC-RACE-06)`, () => {
+      const verified = request('VERIFIED', { kind });
+      says(verified, scannedAgain(1), `${ONE} Your current total is nine hundred rupees.`);
+      says(
+        verified,
+        scannedAgain(3),
+        `${THREE} Your current total is one thousand three hundred eighty rupees.`,
+      );
+    });
+
+    it(`[T03] ${kind} verified by command, then the item scanned again: no total while prices or discounts are incomplete`, () => {
+      const verified = request('VERIFIED', { kind });
+      for (const incomplete of [
+        { pricesComplete: false },
+        { discountsComplete: false },
+        { pricesComplete: false, discountsComplete: false },
+      ]) {
+        says(verified, scannedAgain(1, incomplete), ONE);
+        says(verified, scannedAgain(3, incomplete), THREE);
+      }
+    });
+
+    it(`[T09] ${kind} verified by a manual fix, then the item scanned again: the same words, with no total (EC-RACE-06)`, () => {
+      const verified = request('VERIFIED', { kind, origin: 'MANUAL' });
+      says(verified, scannedAgain(1), ONE);
+      says(verified, scannedAgain(3), THREE);
+    });
+  }
+
+  for (const kind of REQUEST_KINDS) {
+    it(`[F06] ${kind} declined or withdrawn, then the item scanned again: which happened, then what the answer about the item's quantity says`, () => {
+      const declined = 'The cashier declined your request for instant coffee.';
+      const withdrew = 'You withdrew your request for instant coffee.';
+      says(request('DECLINED', { kind }), scannedAgain(1), `${declined} ${ONE}`);
+      says(request('DECLINED', { kind }), scannedAgain(3), `${declined} ${THREE}`);
+      says(request('WITHDRAWN', { kind }), scannedAgain(1), `${withdrew} ${ONE}`);
+      says(request('WITHDRAWN', { kind }), scannedAgain(3), `${withdrew} ${THREE}`);
+      for (const bill of scannedAgain(3)) {
+        expect(queryAnswer(bill, { field: 'quantity', lineId: coffee })).toBe(THREE);
+      }
+    });
+  }
+
+  it('[T10] a discount review closed with no change, then the item scanned again: the quantity, and nothing of a discount on the new line, whatever the request was confirmed with', () => {
+    const review = request('REVIEWED_NO_CHANGE', { kind: 'discountReview' });
+    for (const confirmedWith of [0, 4000]) {
+      const each = { ...review, expected: { ...review.expected, discountPaise: confirmedWith } };
+      for (const discountNow of [0, 4000]) {
+        says(each, scannedAgain(1, {}, discountNow), `${OFFER_REVIEWED} ${ONE}`);
+        says(each, scannedAgain(3, {}, discountNow), `${OFFER_REVIEWED} ${THREE}`);
+        says(
+          each,
+          scannedAgain(1, { discountsComplete: false }, discountNow),
+          `${OFFER_REVIEWED} No change was made.`,
+        );
+      }
+    }
+  });
+
+  it('[F06] an item removed and scanned again more than once: the quantity is that of its line on the bill now', () => {
+    const bills = billsWith([
+      line(SKU.coffee, { lineId: again, quantity: 0, version: 2 }),
+      line(SKU.coffee, { lineId: lineIdOf(SKU.coffee, 3), quantity: 3 }),
+    ]);
+    says(request('VERIFIED', { kind: 'remove', origin: 'MANUAL' }), bills, THREE);
+    says(
+      request('DECLINED'),
+      bills,
+      `The cashier declined your request for instant coffee. ${THREE}`,
+    );
+  });
+
+  it('[F06] a discount review verified and a price review closed with no change say nothing of the item scanned again', () => {
+    for (const discountNow of [0, 4000]) {
+      const bills = scannedAgain(1, {}, discountNow);
+      for (const origin of ['COMMAND', 'MANUAL'] as const) {
+        says(
+          request('VERIFIED', { kind: 'discountReview', origin }),
+          bills,
+          'The register confirmed your request.',
+        );
+      }
+      says(
+        request('REVIEWED_NO_CHANGE', { kind: 'priceReview' }),
+        bills,
+        'The cashier reviewed the price of instant coffee and made no change.',
+      );
+    }
+  });
+
+  it('[F07] every other status says nothing of the item scanned again', () => {
+    const fresh = 'You can make a new request.';
+    const cases: readonly (readonly [Request, string])[] = [
+      [request('QUEUED'), 'Sending your request.'],
+      [request('DELIVERED'), 'Your request is on the cashier’s screen.'],
+      [request('DISCUSS'), 'The cashier would like to check the item with you.'],
+      [request('APPROVED_PENDING'), 'Approved. I’m waiting for the register.'],
+      [request('UNCERTAIN'), 'I can’t confirm the change yet. Please check with the cashier.'],
+      [
+        request('STALE'),
+        `Your request for instant coffee was closed, because the item changed on the bill. ${fresh}`,
+      ],
+      [
+        request('EXPIRED'),
+        `Your request for instant coffee expired before the cashier acted on it. ${fresh}`,
+      ],
+      [request('FAILED'), `The register rejected the change to instant coffee. ${fresh}`],
+    ];
+    for (const [each, words] of cases) says(each, scannedAgain(1), words);
+  });
+
+  it('[F07] with the item off the bill, and only another item or another variant of it on the bill, it is still said to be gone', () => {
+    const variant = VariantSchema.parse('other');
+    /** The bills, each with the same total, so that only the lines tell them apart. */
+    const bills = [
+      [],
+      // Another item of the same variant, then the same item in another variant.
+      [line(SKU.filterCoffee)],
+      [line(SKU.coffee, { lineId: again, item: item(SKU.coffee, { variant }) })],
+      // Scanned again, and removed again.
+      [line(SKU.coffee, { lineId: again, quantity: 0, version: 2 })],
+    ].flatMap((lines) => billsWith(lines, { totalPaise: 66_000 }));
+    const gone = 'Instant coffee is no longer on the bill.';
+    for (const kind of CHANGES) {
+      says(
+        request('VERIFIED', { kind }),
+        bills,
+        'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.',
+      );
+      says(
+        request('VERIFIED', { kind, origin: 'MANUAL' }),
+        bills,
+        'Instant coffee was already removed from your bill.',
+      );
+    }
+    for (const kind of REQUEST_KINDS) {
+      says(
+        request('DECLINED', { kind }),
+        bills,
+        `The cashier declined your request for instant coffee. ${gone}`,
+      );
+      says(
+        request('WITHDRAWN', { kind }),
+        bills,
+        `You withdrew your request for instant coffee. ${gone}`,
+      );
+    }
+    says(
+      request('REVIEWED_NO_CHANGE', { kind: 'discountReview' }),
+      bills,
+      `${OFFER_REVIEWED} ${gone}`,
+    );
+  });
+
+  it("[F07] with the request's own line still on the bill beside another line of the item, the status is about its own line", () => {
+    const both = [
+      view({
+        lines: [
+          line(SKU.coffee, { lineId: again, quantity: 3 }),
+          ...others,
+          line(SKU.coffee, { version: 2 }),
+        ],
+        totalPaise: 90_000,
+      }),
+    ];
+    says(
+      request('VERIFIED'),
+      both,
+      'Your bill now shows one packet. Your current total is nine hundred rupees.',
+    );
+    says(request('VERIFIED', { origin: 'MANUAL' }), both, 'Your bill already shows one.');
+    says(
+      request('DECLINED'),
+      both,
+      'The cashier declined your request for instant coffee. One packet is on the register.',
+    );
+    says(
+      request('REVIEWED_NO_CHANGE', { kind: 'discountReview' }),
+      both,
+      `${OFFER_REVIEWED} No discount was added.`,
+    );
+  });
+
+  it('[T09] for every status, kind and origin, with the item on the bill as another line, no words say that it is gone or tie the request to the new line', () => {
+    const untrue = /no longer on|already removed|your bill now shows|your bill already shows/i;
+    // Every request the contracts allow, then each of them as every kind and origin, also the pairs
+    // the contracts refuse: the status has words for any request.
+    const allowed = everyRequest();
+    const requests = [
+      ...allowed,
+      ...allowed.flatMap((each) =>
+        REQUEST_KINDS.flatMap((kind) =>
+          ([null, 'COMMAND', 'MANUAL'] as const).map((origin): Request => ({
+            ...each,
+            kind,
+            origin,
+          })),
+        ),
+      ),
+    ];
+    const bills = [1, 3].flatMap((quantity) =>
+      [0, 4000].flatMap((discountPaise) =>
+        [true, false].flatMap((pricesComplete) =>
+          [true, false].flatMap((discountsComplete) =>
+            (['staffed', 'solo'] as const).flatMap((mode) =>
+              (['SCANNING', 'READY', 'CLOSED'] as const).flatMap((state) =>
+                scannedAgain(
+                  quantity,
+                  { pricesComplete, discountsComplete, mode, state },
+                  discountPaise,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (const each of requests) {
+      for (const bill of bills) {
+        const about = `${each.kind}, ${each.status}, ${String(each.origin)}`;
+        expect(requestStatusAnswer(each, bill), about).not.toMatch(untrue);
+      }
+    }
+    // The same requests do get those words from a bill on which they are true.
+    const [gone] = billsWith([]);
+    if (gone === undefined) throw new Error('expected a bill');
+    expect(requests.some((each) => untrue.test(requestStatusAnswer(each, gone)))).toBe(true);
   });
 });
 

@@ -310,15 +310,23 @@ function lineAnswer(view: BasketFacts, line: LineFacts, field: Field, named = tr
   }
 }
 
+/** "Instant coffee was removed and added again.", then the answer about the item's line now. */
+function addedAgainAnswer(
+  view: BasketFacts,
+  target: Extract<LineTarget, { kind: 'addedAgain' }>,
+  field: Field,
+): string {
+  const removed = `${capitalized(nameOf(target.removed.item))} was removed and added again.`;
+  return `${removed} ${lineAnswer(view, target.line, field, false)}`;
+}
+
 function aboutLine(view: BasketFacts, lineId: LineId, field: Field): string {
   const target = targetOf(view, lineId);
   switch (target.kind) {
     case 'onBill':
       return lineAnswer(view, target.line, field);
-    case 'addedAgain': {
-      const removed = `${capitalized(nameOf(target.removed.item))} was removed and added again.`;
-      return `${removed} ${lineAnswer(view, target.line, field, false)}`;
-    }
+    case 'addedAgain':
+      return addedAgainAnswer(view, target, field);
     case 'removed':
       return `${capitalized(nameOf(target.line.item))} is no longer on the bill.`;
     case 'unknown':
@@ -488,9 +496,24 @@ function boundLine(view: BasketFacts | null, lineId: LineId): LineFacts | null {
   );
 }
 
-/** Where the bound line stands now: its quantity, or that it is off the bill. */
-function lineNow(line: LineFacts | null): string | null {
+/**
+ * When the bound line was removed and its item scanned again: that it was, and the item's quantity
+ * now. Null otherwise. The request stays about the line that was removed, so these words never tie
+ * it to the new one.
+ */
+function scannedAgain(view: BasketFacts | null, lineId: LineId): string | null {
+  if (view === null) return null;
+  const target = targetOf(view, lineId);
+  return target.kind === 'addedAgain' ? addedAgainAnswer(view, target, 'quantity') : null;
+}
+
+/**
+ * Where the bound line stands now: its quantity, that it is off the bill, or `again`, the words of
+ * `scannedAgain`, when there are any.
+ */
+function lineNow(line: LineFacts | null, again: string | null): string | null {
   if (line === null) return null;
+  if (again !== null) return again;
   if (line.quantity === 0) return `${capitalized(nameOf(line.item))} is no longer on the bill.`;
   return onRegister(line.item, line.quantity);
 }
@@ -517,7 +540,12 @@ function deliveredWords(view: BasketView, reviewKey: boolean): string {
   return view.reason === 'stale' ? ON_SCREEN : DELIVERED;
 }
 
-function verifiedWords(request: Request, view: BasketFacts | null, line: LineFacts | null): string {
+function verifiedWords(
+  request: Request,
+  view: BasketFacts | null,
+  line: LineFacts | null,
+  again: string | null,
+): string {
   if (view === null) return `${CONFIRMED} ${BILL_UNAVAILABLE}`;
   if (line === null) return CONFIRMED;
   const manual = request.origin === 'MANUAL';
@@ -525,6 +553,7 @@ function verifiedWords(request: Request, view: BasketFacts | null, line: LineFac
   switch (request.kind) {
     case 'setQuantity':
     case 'remove': {
+      if (again !== null) return manual ? again : joined(again, totalSentence(view));
       if (line.quantity === 0) {
         return manual
           ? `${capitalized(name)} was already removed from your bill.`
@@ -554,7 +583,12 @@ function verifiedWords(request: Request, view: BasketFacts | null, line: LineFac
   }
 }
 
-function reviewedWords(request: Request, view: BasketFacts | null, line: LineFacts | null): string {
+function reviewedWords(
+  request: Request,
+  view: BasketFacts | null,
+  line: LineFacts | null,
+  again: string | null,
+): string {
   const name = line === null ? null : nameOf(line.item);
   switch (request.kind) {
     case 'discountReview': {
@@ -568,6 +602,8 @@ function reviewedWords(request: Request, view: BasketFacts | null, line: LineFac
       if (view === null || line === null || name === null || !view.discountsComplete) {
         return `${reviewed} No change was made.`;
       }
+      // The quantity alone: the discount on a line scanned since could pass for one reviewed here.
+      if (again !== null) return `${reviewed} ${again}`;
       if (line.quantity === 0) return `${reviewed} ${capitalized(name)} is no longer on the bill.`;
       const amount = moneyInWords(line.discountPaise);
       if (amount === null) return `${reviewed} No change was made.`;
@@ -631,6 +667,7 @@ function statusWords(request: Request | null, view: BasketView, reviewKey: boole
   const facts = view.available ? view : null;
   const line = boundLine(facts, request.lineId);
   const item = line === null ? null : line.item;
+  const again = scannedAgain(facts, request.lineId);
   switch (request.status) {
     case 'QUEUED':
       return SENDING;
@@ -643,13 +680,13 @@ function statusWords(request: Request | null, view: BasketView, reviewKey: boole
     case 'UNCERTAIN':
       return UNCERTAIN;
     case 'VERIFIED':
-      return verifiedWords(request, facts, line);
+      return verifiedWords(request, facts, line, again);
     case 'REVIEWED_NO_CHANGE':
-      return reviewedWords(request, facts, line);
+      return reviewedWords(request, facts, line, again);
     case 'DECLINED':
-      return joined(`The cashier declined your request${forItem(item)}.`, lineNow(line));
+      return joined(`The cashier declined your request${forItem(item)}.`, lineNow(line, again));
     case 'WITHDRAWN':
-      return joined(`You withdrew your request${forItem(item)}.`, lineNow(line));
+      return joined(`You withdrew your request${forItem(item)}.`, lineNow(line, again));
     case 'STALE':
       return withOffer(
         `Your request${forItem(item)} was closed, because the item changed on the bill.`,

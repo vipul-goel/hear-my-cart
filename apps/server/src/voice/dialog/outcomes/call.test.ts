@@ -81,6 +81,8 @@ const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashi
 const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
+const COFFEE_AGAIN =
+  'Instant coffee was removed and added again. One packet is on the register. Your current total is nine hundred rupees.';
 const TOTAL_660 = 'Your current total is six hundred sixty rupees.';
 const COFFEE_DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
@@ -582,6 +584,30 @@ describe('[T07][T08][F06] notices overtaken in the same step', () => {
     verifiedOnTheWrite(h, request);
     await h.settle(1_000);
     expect(h.fresh()).toEqual([UNCERTAIN, COFFEE_GONE]);
+  });
+
+  it('[T09][F07] staffed call, the removal of instant coffee verified on its write, then instant coffee scanned again while the outcome is held: the outcome says that it was removed and added again, with its quantity and the total, and not that it is gone; 6, and then 7, say the same', async () => {
+    const h = await callWithRequest();
+    const request = sentRequest(h);
+    h.fakes.requests.update(request.requestId, {
+      status: 'APPROVED_PENDING',
+      ...approval(h, request),
+    });
+    await h.settle();
+    expect(h.fresh(), 'the approval').toEqual([]);
+    verifiedOnTheWrite(h, request);
+    await h.settle();
+    expect(h.fresh(), 'while the outcome is held').toEqual([]);
+    expect(h.fakes.register.scan('COF-I').lineId, 'the new line').not.toBe(request.lineId);
+    await h.settle(5_000);
+    expect(h.fresh(), 'the outcome').toEqual([COFFEE_AGAIN]);
+    heardAll(h);
+    for (const key of ['6', '7']) {
+      h.press(key);
+      await h.settle();
+      expect(h.fresh(), key).toEqual([COFFEE_AGAIN]);
+      heardAll(h);
+    }
   });
 
   it('[T08][F07] the approval notice is said while the request is still approved and waiting', async () => {

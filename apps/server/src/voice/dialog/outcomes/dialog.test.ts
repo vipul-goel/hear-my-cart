@@ -813,6 +813,76 @@ describe('[T08][T09][T10][F06] the outcome of a settled request', () => {
     );
   });
 
+  it.each([
+    {
+      origin: 'COMMAND',
+      gone: 'Bread is no longer on your bill. Your current total is one thousand forty rupees.',
+      once: 'Bread was removed and added again. One loaf is on the register. Your current total is one thousand one hundred forty rupees.',
+      twice:
+        'Bread was removed and added again. Two loaves are on the register. Your current total is one thousand two hundred forty rupees.',
+    },
+    {
+      origin: 'MANUAL',
+      gone: 'Bread was already removed from your bill.',
+      once: 'Bread was removed and added again. One loaf is on the register.',
+      twice: 'Bread was removed and added again. Two loaves are on the register.',
+    },
+  ] as const)(
+    '[T09][F07] a removal of bread VERIFIED ($origin), then bread scanned again, which is a different line: the line already given, and one given after the scan, say that bread was removed and added again, with its quantity as they are sent, under the coalescing key of the removal’s write and not of the scan (EC-RACE-06)',
+    ({ origin, gone, once, twice }) => {
+      const b = bench();
+      const bread = lineNow(b, BREAD);
+      b.fakes.register.setQuantity(BREAD, 0);
+      const observed = observedNow(b, bread);
+      const request = record(bread, 'remove', 'VERIFIED', { origin, observed });
+      b.controls.latest = () => request;
+      const before = only(b.dialog.heard({ kind: 'requestStatus', request }));
+      sameEverywhere(before, [billNow(b)], gone);
+
+      expect(b.fakes.register.scan(BREAD).lineId, 'the new line').not.toBe(bread.lineId);
+      const after = only(b.dialog.heard({ kind: 'requestStatus', request }));
+      for (const line of [before, after]) {
+        expect(shapeOf(line)).toEqual({
+          priority: 'outcome',
+          coalesceKey: lineChangeKey(bread.lineId, observed.lineVersion),
+          place: 'status',
+        });
+        sameEverywhere(line, [billNow(b)], once);
+        sameEverywhere(line, NOT_AVAILABLE, CONFIRMED_NO_BILL);
+      }
+      b.fakes.register.scan(BREAD);
+      for (const line of [before, after]) sameEverywhere(line, [billNow(b)], twice);
+    },
+  );
+
+  it('[T10][F06] DECLINED, WITHDRAWN and REVIEWED_NO_CHANGE for rice, then rice removed and scanned again with the offer applied: which happened, then that rice was removed and added again and its quantity, with nothing of the discount; with incomplete discounts, the review says only that no change was made', () => {
+    const b = bench();
+    const rice = lineNow(b, RICE);
+    const lines = (['DECLINED', 'WITHDRAWN', 'REVIEWED_NO_CHANGE'] as const).map((status) =>
+      only(
+        b.dialog.heard({
+          kind: 'requestStatus',
+          request: record(rice, 'discountReview', status),
+        }),
+      ),
+    );
+    b.fakes.register.setQuantity(RICE, 0);
+    b.fakes.register.scan(RICE);
+    b.fakes.register.setDiscount(RICE, 4_000);
+    const again = 'Rice was removed and added again. One bag is on the register.';
+    expect(lines.map((line) => render(line, billNow(b)))).toEqual([
+      `The cashier declined your request for rice. ${again}`,
+      `You withdrew your request for rice. ${again}`,
+      `The cashier reviewed the rice offer. ${again}`,
+    ]);
+    b.fakes.register.setCompleteness({ prices: true, discounts: false });
+    expect(lines.map((line) => render(line, billNow(b)))).toEqual([
+      `The cashier declined your request for rice. ${again}`,
+      `You withdrew your request for rice. ${again}`,
+      'The cashier reviewed the rice offer. No change was made.',
+    ]);
+  });
+
   it('[T10][F06] REVIEWED_NO_CHANGE for the price of tea: reviewed with no change, then the unit price from the bill; with no view, without the price', () => {
     const b = bench();
     const request = record(lineNow(b, TEA), 'priceReview', 'REVIEWED_NO_CHANGE');
