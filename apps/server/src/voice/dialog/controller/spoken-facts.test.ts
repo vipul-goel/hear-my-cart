@@ -1051,6 +1051,55 @@ describe('[F08] an alert and the item line of the keypad menu state a fact only 
     expect(record.fresh()).toEqual([{ ...line(h, 'alert', gone, [rice], 3), at }]);
   });
 
+  it('[F08] an alert about a line taken off the bill whose item is scanned again before it is said: with how many there are now it states the quantity, under that line; with only a discount to tell it states nothing', async () => {
+    const call = await recordedCall();
+    const { h, record } = call;
+    const { register } = h.fakes;
+    await say(call, { kind: 'alerts', discounts: true });
+    const coffee = lineOf(h, COFFEE).lineId;
+    await say(call, { kind: 'watch', lineId: coffee });
+    await h.settle(AFTER_MS);
+    record.fresh();
+    /** The one alert once the line of an item is removed and the item scanned again, as it is told. */
+    const alerted = async (
+      sku: typeof COFFEE,
+      words: string,
+      states: readonly Question[],
+      bill: number,
+    ): Promise<void> => {
+      const { lineId } = lineOf(h, sku);
+      register.setQuantity(sku, 0);
+      expect(register.scan(sku).lineId, 'the new line').not.toBe(lineId);
+      const at = h.scheduler.now() + h.config.timing.coalesceMs;
+      await h.settle(AFTER_MS);
+      expect(record.fresh()).toEqual([{ ...line(h, 'alert', words, states, bill), at }]);
+    };
+    const again =
+      'Instant coffee was removed and added again. One packet of instant coffee is on the register. I have stopped following it.';
+    await alerted(COFFEE, again, [about('quantity', coffee)], 3);
+    register.setDiscount(RICE, 4_000);
+    await alerted(RICE, 'Rice was removed and added again.', [], 6);
+  });
+
+  it('[F08] asked to follow an item taken off the bill: the reply, and 7 after it, say what the bill shows then, off it or removed and added again, and state nothing', async () => {
+    const call = await recordedCall();
+    const { h, record } = call;
+    const { register } = h.fakes;
+    const bread = lineOf(h, BREAD).lineId;
+    register.setQuantity(BREAD, 0);
+    await say(call, { kind: 'watch', lineId: bread });
+    const gone = 'Bread is no longer on the bill, so I cannot follow it.';
+    expect(record.fresh()).toEqual([line(h, 'answer', gone, [], 2)]);
+    register.scan(BREAD);
+    await press(h, '7');
+    expect(record.fresh()).toEqual([
+      line(h, 'answer', 'Bread was removed and added again.', [], 3),
+    ]);
+    register.setQuantity(BREAD, 0);
+    await press(h, '7');
+    expect(record.fresh()).toEqual([line(h, 'answer', gone, [], 4)]);
+  });
+
   const KEYS = 'Press 1 to choose it, 2 for the next item, or 0 to leave the menu.';
 
   it('[F08] the item line states nothing when only the name is said: its item off the bill as the line is sent, scanned again as another line, or with a quantity that cannot be said; and the quantity when the words give it again', async () => {

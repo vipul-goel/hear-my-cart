@@ -5,6 +5,7 @@ import type { SpokenItem } from '../../../services/facade.js';
 import {
   ACTION_KEYS,
   BILL_UNAVAILABLE,
+  ITEM_ADDED_AGAIN,
   ITEM_GONE,
   ITEM_KEYS,
   ITEM_LEADS,
@@ -88,6 +89,16 @@ describe('[T12] guided menu: the words', () => {
   it('[T12] an item that left the bill is said to be gone before the list starts again', () => {
     expect(itemLine('gone', BREAD, 1)).toBe(
       `That item is no longer on the bill. Back to the first item. Bread, one loaf. ${ITEM_KEYS}`,
+    );
+  });
+
+  it('[T12] an item that was removed and scanned again is said to have been added again, not to be gone, before the list starts again', () => {
+    expect(ITEM_ADDED_AGAIN).toBe('That item was removed and added again. Back to the first item.');
+    expect(itemLine('addedAgain', BREAD, 1)).toBe(
+      `That item was removed and added again. Back to the first item. Bread, one loaf. ${ITEM_KEYS}`,
+    );
+    expect(itemLine('addedAgain', BREAD, null)).toBe(
+      `That item was removed and added again. Back to the first item. Bread. ${ITEM_KEYS}`,
     );
   });
 

@@ -9,7 +9,10 @@
  *   register.") and never diagnose a duplicate or a mistake.
  * - Counts and amounts are said in words. A discount amount, and that a line no longer has a
  *   discount, are said only when the store declares its discount data complete.
- * - Short: one or two sentences, except where a list of items is asked for.
+ * - Short: one or two sentences, except where a list of items is asked for, and three for a watched
+ *   item that was removed and scanned again.
+ * - An item whose line was removed is never said to be off the bill while the bill shows it as
+ *   another line: it was removed and added again.
  * - When the view cannot back a fact, an announcement says nothing at all (an empty string, which
  *   the speech queue drops) rather than a guess.
  */
@@ -56,6 +59,19 @@ function lineIn(view: BasketFacts, lineId: LineId): LineFacts | undefined {
   );
 }
 
+/**
+ * The line an item has on the bill now, when `line` of it was removed and the item scanned again;
+ * undefined while `line` itself is on the bill, and when the item is off it.
+ */
+export function scannedAgainAs(view: BasketFacts, line: LineFacts): LineFacts | undefined {
+  if (line.quantity > 0) return undefined;
+  const { sku, variant } = line.item;
+  return view.lines.find(
+    ({ item, lineId, quantity }) =>
+      quantity > 0 && lineId !== line.lineId && item.sku === sku && item.variant === variant,
+  );
+}
+
 /* ------------------------------------------------------------------------------------------ *
  * What one line shows
  * ------------------------------------------------------------------------------------------ */
@@ -75,6 +91,11 @@ export function offTheBill(item: SpokenItem): string {
   return `${capitalized(nameOf(item))} is no longer on the bill.`;
 }
 
+/** "Instant coffee was removed and added again.", as the answer about a removed line says it. */
+function addedAgain(item: SpokenItem): string {
+  return `${capitalized(nameOf(item))} was removed and added again.`;
+}
+
 /**
  * The line's discount as it stands: "Rice now has a discount of forty rupees." or "Rice no longer
  * has a discount." Without complete discount data no amount and no absence is claimed: "The
@@ -91,11 +112,17 @@ export function discountNow(view: BasketFacts, line: LineFacts): string {
 
 /** What an announcement about one line tells. */
 export interface LineTells {
-  /** How many the register shows, or that the line is no longer on the bill. */
+  /**
+   * How many the register shows, or that the line is no longer on the bill; of an item that was
+   * scanned again, how many its line on the bill now shows.
+   */
   readonly quantity: boolean;
   /** The line's discount as it stands. */
   readonly discount: boolean;
-  /** The line was the watched one, and its removal ended the watch. */
+  /**
+   * The line was the watched one, its removal ended the watch, and its item is not followed again
+   * as another line.
+   */
   readonly watchEnded: boolean;
 }
 
@@ -104,18 +131,24 @@ const WATCH_ENDED = 'I have stopped following it.';
 
 /**
  * One alert or watch announcement about one line, from the view as it is when it is said. A line
- * off the bill is told as that, whatever else was to be told. Empty when the view is unavailable,
- * does not hold the line (another basket), or there is nothing to tell.
+ * off the bill is told as that, whatever else was to be told. When its item was scanned again as
+ * another line, that is told instead, with how many the register shows of it now if the quantity
+ * was to be told; never its discount, which is the new line's. That following stopped comes last,
+ * when it is to be told. Empty when the view is unavailable, does not hold the line (another
+ * basket), or there is nothing to tell.
  */
 export function lineAnnouncement(view: BasketView, lineId: LineId, tells: LineTells): string {
   if (!view.available) return '';
   const line = lineIn(view, lineId);
   if (line === undefined) return '';
-  if (line.quantity === 0) {
-    const removed = offTheBill(line.item);
-    return tells.watchEnded ? `${removed} ${WATCH_ENDED}` : removed;
-  }
   const sentences: string[] = [];
+  if (line.quantity === 0) {
+    const again = scannedAgainAs(view, line);
+    sentences.push(again === undefined ? offTheBill(line.item) : addedAgain(line.item));
+    if (again !== undefined && tells.quantity) sentences.push(onRegister(again));
+    if (tells.watchEnded) sentences.push(WATCH_ENDED);
+    return sentences.join(' ');
+  }
   if (tells.quantity) sentences.push(onRegister(line));
   if (tells.discount) sentences.push(discountNow(view, line));
   return sentences.join(' ');
@@ -220,10 +253,17 @@ export function alreadyWatching(item: SpokenItem): string {
   return `I am already following ${nameOf(item)}.`;
 }
 
-/** Why no watch was started; the watch, if any, is unchanged. */
+/**
+ * Why no watch was started; the watch, if any, is unchanged. When the item of the line asked about
+ * was scanned again, only that: the item is on the bill, and can be followed if asked for again.
+ */
 export function cannotWatch(view: BasketView, lineId: LineId): string {
   if (!view.available) {
     return 'Current bill details are unavailable right now, so I cannot follow an item.';
+  }
+  const asked = lineIn(view, lineId);
+  if (asked !== undefined && scannedAgainAs(view, asked) !== undefined) {
+    return addedAgain(asked.item);
   }
   const removed = view.removed.find((line) => line.lineId === lineId);
   if (removed !== undefined) {

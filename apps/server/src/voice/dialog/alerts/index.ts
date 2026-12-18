@@ -19,6 +19,7 @@ import {
   lineAnnouncement,
   notWatching,
   repeatsPresent,
+  scannedAgainAs,
   stoppedWatching,
   watching,
   type LineTells,
@@ -70,7 +71,10 @@ import {
  * when the line is removed (said once), when it is stopped or replaced, and, without a word, when
  * the call's basket changes: the link ends, or a view of another basket no longer holds the line.
  * When a change of the watched line was missed while the view was unavailable, the view that comes
- * back tells it once.
+ * back tells it once. When the item is scanned again before its removal is said, the announcement
+ * says that it was removed and added again, how many there are now, and that following stopped. The
+ * last is left out when, as the announcement is said, the caller already follows the item's new
+ * line: it would no longer be true.
  *
  * Nothing here calls the intent provider, and no log line holds an item, a quantity or an amount.
  */
@@ -158,9 +162,14 @@ const withoutWatch = (reasons: Reasons): Reasons => ({ ...reasons, watch: null }
 const withoutRepeat = (reasons: Reasons): Reasons => ({ ...reasons, repeat: false });
 const withoutDiscount = (reasons: Reasons): Reasons => ({ ...reasons, discount: false });
 
+/**
+ * What an announcement made for these reasons tells. The end of the watch always tells the quantity
+ * too: stopping or replacing a later watch takes back only what a watch still has to tell
+ * (`withoutWatch`), and the watch of a removed line had already ended.
+ */
 function tellsOf(reasons: Reasons): LineTells {
   return {
-    quantity: reasons.repeat || reasons.watch?.quantity === true,
+    quantity: reasons.repeat || reasons.watchEnded || reasons.watch?.quantity === true,
     discount: reasons.discount || reasons.watch?.discount === true,
     watchEnded: reasons.watchEnded,
   };
@@ -195,7 +204,9 @@ const REPEATS: Question = Object.freeze({ field: 'repeats' });
 /**
  * The questions about the bill that the words of an announcement (`lineAnnouncement`) answer, by
  * the template's own conditions. None for a quantity it cannot say, told as "Rice was updated.",
- * nor for a discount it cannot say, told as "The discount on rice changed.".
+ * nor for a discount it cannot say, told as "The discount on rice changed.". When the line is off
+ * the bill and its item was scanned again, the quantity said is the new line's, stated under the
+ * line the announcement is about; that it was removed and added again states nothing by itself.
  */
 function statedByAnnouncement(
   view: BasketView,
@@ -206,8 +217,12 @@ function statedByAnnouncement(
   const line = lineIn(view, lineId);
   if (line === undefined) return [];
   const quantity: Question = { field: 'quantity', lineId };
-  // A line off the bill is told as that, whatever else there was to tell.
-  if (line.quantity === 0) return [quantity];
+  if (line.quantity === 0) {
+    const again = scannedAgainAs(view, line);
+    // A line off the bill is told as that, whatever else there was to tell.
+    if (again === undefined) return [quantity];
+    return tells.quantity && countInWords(again.quantity) !== null ? [quantity] : [];
+  }
   const stated: Question[] = [];
   if (tells.quantity && countInWords(line.quantity) !== null) stated.push(quantity);
   if (tells.discount && view.discountsComplete && isPaise(line.discountPaise)) {
@@ -248,7 +263,19 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
     session.speech.say({ priority: 'answer', render, ...(states === undefined ? {} : { states }) });
   };
 
-  /** Queues one announcement about one write to a line, unless it has nothing to tell. */
+  /** True when this line was removed, its item scanned again, and the watch is now on the new line. */
+  const followedAgain = (view: BasketView, lineId: LineId): boolean => {
+    if (watched === null || !view.available) return false;
+    const line = lineIn(view, lineId);
+    if (line === undefined || scannedAgainAs(view, line) === undefined) return false;
+    return watched.item.sku === line.item.sku && watched.item.variant === line.item.variant;
+  };
+
+  /**
+   * Queues one announcement about one write to a line, unless it has nothing to tell. That the
+   * removal ended the watch is told by the watch as it is when the announcement is worded: not when
+   * the item is followed again by then (`followedAgain`).
+   */
   const announce = (
     session: FlowSession,
     lineId: LineId,
@@ -263,8 +290,10 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
       priority: 'alert',
       coalesceKey: lineChangeKey(lineId, version),
       render: () => {
-        shown = facades.query.view();
-        return lineAnnouncement(shown, lineId, tells);
+        const view = facades.query.view();
+        shown = view;
+        const watchEnded = tells.watchEnded && !followedAgain(view, lineId);
+        return lineAnnouncement(view, lineId, { ...tells, watchEnded });
       },
       states: () => (shown === null ? [] : statedByAnnouncement(shown, lineId, tells)),
     });
@@ -453,7 +482,17 @@ export const createAlertsDialog: CreateAlertsDialog = (deps) => {
         ? view.lines.find((candidate) => candidate.lineId === lineId && candidate.quantity > 0)
         : undefined;
       if (line === undefined) {
-        answer(session, () => cannotWatch(view, lineId));
+        // Why it was refused is told from the bill as it was when asked, with two exceptions, both
+        // judged each time the reply is said, also when it is said again. While the bill shows the
+        // line as removed, it is told from the bill as it is then: the item may have been scanned
+        // since. While the bill cannot be read, the reply says that and nothing of the item. A bill
+        // that could not be read when asked keeps that reply, whatever a later bill shows.
+        answer(session, () => {
+          const now = view.available ? facades.query.view() : view;
+          if (!now.available) return cannotWatch(now, lineId);
+          const removedNow = lineIn(now, lineId)?.quantity === 0;
+          return cannotWatch(removedNow ? now : view, lineId);
+        });
         return;
       }
       const previous = watched;

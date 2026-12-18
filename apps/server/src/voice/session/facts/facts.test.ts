@@ -1066,6 +1066,8 @@ const ALERTED: Sentences = [
   [/^[A-Z][a-z ]+ was updated\.$/, null],
   [/^The discount on [a-z ]+ changed\.$/, null],
   [/^I have stopped following it\.$/, null],
+  // The item scanned again as another line: no later change makes it untrue.
+  [/^[A-Z][a-z ]+ was removed and added again\.$/, null],
 ];
 
 /** Every sentence of the first item line of a keypad menu. */
@@ -1074,6 +1076,14 @@ const OFFERED: Sentences = [
   [/^Instant coffee\.$/, null],
   [/^Keypad menu\.$/, null],
   [/^Press 1 to choose it, 2 for the next item, or 0 to leave the menu\.$/, null],
+];
+
+/** Every sentence of the item line that starts the list again after an item left the bill. */
+const OFFERED_AGAIN: Sentences = [
+  ...OFFERED,
+  // About the item the menu stood on, which the line does not name: it states nothing.
+  [/^That item (?:is no longer on the bill|was removed and added again)\.$/, null],
+  [/^Back to the first item\.$/, null],
 ];
 
 /** A line worded from a bill: its words, and what it says they state. */
@@ -1372,8 +1382,15 @@ describe('[F08] what an alert states', () => {
         const { words, states } = worded(bill);
         const back = bill.removed.map((each) => altered(each, 'quantity'));
         const putBack = { ...bill, lines: [...bill.lines, ...back], removed: [] };
-        const given = changing(bill, worded, 'quantity', 'discount');
-        if (back.length > 0 && worded(putBack).words !== words) {
+        // Its item scanned again: the fact is the new line's, stated under the line of the alert.
+        const again =
+          back.length > 0
+            ? bill.lines.find((each) => each.item.sku === SKU.coffee && each.quantity > 0)?.lineId
+            : undefined;
+        const given = changing(bill, worded, 'quantity', 'discount').map((each) =>
+          again !== undefined && each.lineId === again ? { ...each, lineId } : each,
+        );
+        if (back.length > 0 && again === undefined && worded(putBack).words !== words) {
           given.push({ field: 'quantity', lineId });
         }
         expect(states, `${name}: ${words}`).toEqual(given);
@@ -1436,6 +1453,77 @@ describe('[F08] what an alert states', () => {
       expect(worded({ ...view(), ...parts })).toEqual({ words, states: stated });
     }
   });
+
+  /**
+   * Bills with the line of an alert off them, among the removed lines and among the lines with a
+   * quantity of zero, and instant coffee on them as another line, changed like this.
+   */
+  function scannedAgain(lineId: LineId, changes: Partial<LineFacts> = {}): readonly BasketFacts[] {
+    const off = line(SKU.coffee, { quantity: 0, lineId });
+    const again = {
+      ...line(SKU.coffee, {
+        quantity: 2,
+        discountPaise: DISCOUNT,
+        lineId: lineIdOf(SKU.coffee, 2),
+      }),
+      ...changes,
+    };
+    return [
+      view({ lines: [again, ...OTHERS], removed: [off] }),
+      view({ lines: [off, again, ...OTHERS] }),
+    ];
+  }
+
+  for (const alert of ALERTS) {
+    it(`[F08] ${alert.about}, then the line off the bill and its item scanned again: a fact is stated exactly when changing it alone changes the words: the new line's quantity, under the line of the alert; never the new line's discount or price`, () => {
+      const { worded, lineId } = alertAbout(alert);
+      const tellsQuantity = alert.fields.includes('quantity');
+      for (const made of scannedAgain(lineId)) {
+        for (const discountsComplete of [true, false]) {
+          const bill = { ...made, discountsComplete };
+          const { words, states } = worded(bill);
+          expect(words).toMatch(/^Instant coffee was removed and added again\./);
+          expect(words).not.toMatch(/no longer|discount/);
+          const lines = (field: Field): LineFacts[] =>
+            bill.lines.map((each) =>
+              each.lineId === lineIdOf(SKU.coffee, 2) ? altered(each, field) : each,
+            );
+          const given = (['quantity', 'discount', 'unitPrice', 'linePrice'] as const).filter(
+            (field) => worded({ ...bill, lines: lines(field) }).words !== words,
+          );
+          expect(given).toEqual(tellsQuantity ? ['quantity'] : []);
+          expect(states, words).toEqual(given.map((field) => ({ field, lineId })));
+        }
+      }
+    });
+  }
+
+  it('[F08] word for word, the line off the bill and its item scanned again: how many there are now when that can be said, and nothing of the discount of the new line', () => {
+    const again = 'Instant coffee was removed and added again.';
+    const two = 'Two packets of instant coffee are on the register.';
+    const unsaid = 'Instant coffee was updated.';
+    const stopped = 'I have stopped following it.';
+    const [scan, discount, scanAndDiscount, followed] = ALERTS;
+    const cases = [
+      [scan, `${again} ${two}`, `${again} ${unsaid}`],
+      [discount, again, again],
+      [scanAndDiscount, `${again} ${two}`, `${again} ${unsaid}`],
+      [followed, `${again} ${two} ${stopped}`, `${again} ${unsaid} ${stopped}`],
+    ] as const;
+    for (const [alert, counted, uncounted] of cases) {
+      if (alert === undefined) throw new Error('expected an alert');
+      const { worded, lineId } = alertAbout(alert);
+      const states = alert === discount ? [] : [{ field: 'quantity', lineId }];
+      for (const bill of scannedAgain(lineId)) {
+        expect(worded(bill)).toEqual({ words: counted, states });
+      }
+      for (const quantity of [100, 2.5]) {
+        for (const bill of scannedAgain(lineId, { quantity })) {
+          expect(worded(bill)).toEqual({ words: uncounted, states: [] });
+        }
+      }
+    }
+  });
 });
 
 describe('[F08] what the item line of the keypad menu states', () => {
@@ -1491,6 +1579,51 @@ describe('[F08] what the item line of the keypad menu states', () => {
     ];
     for (const [bill, words, stated] of cases) {
       expect(worded(bill)).toEqual({ words, states: stated });
+    }
+  });
+
+  it('[F08] after the item the menu stood on left the bill: the quantity of the first item exactly when the words say it, by what each sentence says and as changing it alone changes them; nothing of the item that left, off the bill or scanned again', () => {
+    const h = callHarness();
+    const menu = createGuidedMenu(h.deps);
+    const { lineId } = h.line(SKU.coffee);
+    const rice = h.line(SKU.rice).lineId;
+    menu.open(h.session);
+    menu.act({ kind: 'nextItem' }, h.session);
+    h.settle();
+    h.facades.register.setQuantity(SKU.rice, 0);
+    menu.act({ kind: 'chooseItem' }, h.session);
+    expect(h.queued.at(-1)?.states?.(), 'before it is worded').toEqual([]);
+    const worded = lastQueued(h);
+
+    const off = line(SKU.rice, { quantity: 0, lineId: rice });
+    const again = line(SKU.rice, { quantity: 3, lineId: lineIdOf(SKU.rice, 2) });
+    const gone = 'That item is no longer on the bill. Back to the first item.';
+    const added = 'That item was removed and added again. Back to the first item.';
+    const seen = { stated: 0, not: 0 };
+    for (const [name, made] of [...BILLS, ...OUT_OF_RANGE]) {
+      const bill = withCoffeeAs(made, lineId);
+      const others = bill.lines.filter((each) => each.item.sku !== SKU.rice);
+      const removed = [...bill.removed, off];
+      for (const [lead, each] of [
+        [gone, { ...bill, lines: others, removed }],
+        [added, { ...bill, lines: [...others, again], removed }],
+        [added, { ...bill, lines: [off, ...others, again] }],
+      ] as const) {
+        const { words, states } = worded(each);
+        expect(words.startsWith(`${lead} Instant coffee`), `${name}: ${words}`).toBe(true);
+        const given = factsIn(words, OFFERED_AGAIN).map((field) => ({ field, lineId }));
+        expect(states, `${name}: ${words}`).toEqual(given);
+        // The line of rice that left the bill is never changed again: every other line is.
+        const changed = changing(each, worded, 'quantity').filter((of) => of.lineId !== rice);
+        expect(changed, `${name}: ${words}`).toEqual(given);
+        seen[given.length === 0 ? 'not' : 'stated'] += 1;
+      }
+    }
+    expect(Math.min(seen.stated, seen.not)).toBeGreaterThan(0);
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      const { words, states } = worded(unavailable);
+      expect(factsIn(words, OFFERED_AGAIN)).toEqual([]);
+      expect(states).toEqual([]);
     }
   });
 });

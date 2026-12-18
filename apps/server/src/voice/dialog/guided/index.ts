@@ -30,6 +30,7 @@ import {
 export {
   ACTION_KEYS,
   BILL_UNAVAILABLE,
+  ITEM_ADDED_AGAIN,
   ITEM_GONE,
   ITEM_KEYS,
   ITEM_LEADS,
@@ -59,7 +60,11 @@ export {
  * Every change is handed back as a step for the readback, like any other: the menu never makes a
  * draft, opens a confirmation, sends or withdraws anything, or asks the model. It reads the bill
  * through the query facade's view alone, and finds the item it stands on again by its line ID at
- * every step, so an item that has left the bill is never acted on. It never changes the input
+ * every step, so an item that has left the bill is never acted on, nor is the new line of an item
+ * that was scanned again: the list starts again from the first item, and says which of the two it
+ * was by the bill as the line is sent. When the bill cannot be read then, it says that the item was
+ * removed and added again if the bill showed that at the key, which stays true; otherwise it names
+ * the first item plainly, as the item may be on the bill again by then. It never changes the input
  * mode: whoever routes the keys applies the input of the context each step names.
  *
  * Opening the menu while a confirmation is pending ends that confirmation as cancelled, the same
@@ -74,14 +79,14 @@ export {
  * was not sent yet once the menu has moved on from the place it was queued for (the conversation
  * does: `controller/conversation.ts`, "Lines that name keys"). So the lead of an item line that
  * says that the list went back to the first item, or that the item the menu stood on left the
- * bill, is worded as the line is sent, by the menu's line queued just before it, of whatever kind:
- * when that line was not sent, the item is named plainly, as 2 names it, since that line may be
- * the one the lead speaks of. The lead is plain then even when the caller heard the item in an
- * earlier line: with the item line sent, then 1 and 0 before the action menu's line is sent, and
- * the item gone from the bill in between, the first item is named plainly. A line counts as sent
- * once the speech queue has rendered it to words, which it does as it sends it, before the socket
- * takes them: a send that fails or is refused after the line was rendered leaves it counted as
- * sent.
+ * bill or was removed and added again, is worded as the line is sent, by the menu's line queued
+ * just before it, of whatever kind: when that line was not sent, the item is named plainly, as 2
+ * names it, since that line may be the one the lead speaks of. The lead is plain then even when
+ * the caller heard the item in an earlier line: with the item line sent, then 1 and 0 before the
+ * action menu's line is sent, and the item gone from the bill in between, the first item is named
+ * plainly. A line counts as sent once the speech queue has rendered it to words, which it does as
+ * it sends it, before the socket takes them: a send that fails or is refused after the line was
+ * rendered leaves it counted as sent.
  */
 
 const CLOSED: GuidedStep = Object.freeze({ kind: 'closed' });
@@ -108,18 +113,25 @@ interface Queued {
 
 /**
  * The lead an item line is said with: the lead it was queued with, but plainly in place of a lead
- * that speaks of an item named in an earlier line (`wrapped`: the last item; `gone`: the item the
- * menu stood on) whenever the menu's line queued just before it (`before`) was not sent.
+ * that speaks of an item named in an earlier line (`wrapped`: the last item; `gone` and
+ * `addedAgain`: the item the menu stood on) whenever the menu's line queued just before it
+ * (`before`) was not sent.
  */
 function leadAsSent(lead: ItemLead, before: Queued | null): ItemLead {
-  if (lead !== 'wrapped' && lead !== 'gone') return lead;
+  if (lead === 'opened' || lead === 'plain') return lead;
   return before?.sent === true ? lead : 'plain';
+}
+
+/** An item the menu stood on that left the bill: its line, and what the bill showed of it then. */
+interface Left {
+  readonly lineId: LineId;
+  readonly lead: Extract<ItemLead, 'gone' | 'addedAgain'>;
 }
 
 /** The item the menu stands on, as the bill shows it now. */
 type Lookup =
   | { readonly kind: 'unavailable' }
-  | { readonly kind: 'gone'; readonly lines: readonly LineFacts[] }
+  | { readonly kind: 'gone'; readonly lines: readonly LineFacts[]; readonly left: Left }
   | {
       readonly kind: 'found';
       readonly lines: readonly LineFacts[];
@@ -138,6 +150,19 @@ const DIGITS_ONLY = /^[0-9]+$/;
 /** The lines on the bill, in register order. A removed line is never offered (EC-DATA-29). */
 function onBill(facts: BasketFacts): readonly LineFacts[] {
   return facts.lines.filter((line) => line.quantity > 0);
+}
+
+/**
+ * How the list starts again after this line left the bill: `addedAgain` when its item is on the
+ * bill as another line, `gone` otherwise, also when the bill does not hold the line at all.
+ */
+function leadAfter(facts: BasketFacts, lineId: LineId): Left['lead'] {
+  const held = (line: LineFacts): boolean => line.lineId === lineId;
+  const left = facts.lines.find(held) ?? facts.removed.find(held);
+  if (left === undefined || left.quantity > 0) return 'gone';
+  const { sku, variant } = left.item;
+  const again = onBill(facts).some(({ item }) => item.sku === sku && item.variant === variant);
+  return again ? 'addedAgain' : 'gone';
 }
 
 /** What kind of key action a value is, read without trusting its shape. */
@@ -203,14 +228,9 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
     const lines = onBill(facts);
     const index = lines.findIndex((line) => line.lineId === lineId);
     const line = lines[index];
-    return line === undefined ? { kind: 'gone', lines } : { kind: 'found', lines, line, index };
-  };
-
-  /** The line's quantity on the bill when the words are rendered, or null when it is not shown. */
-  const quantityNow = (lineId: LineId): Quantity | null => {
-    const facts = readBill();
-    if (facts === null) return null;
-    return onBill(facts).find((line) => line.lineId === lineId)?.quantity ?? null;
+    return line === undefined
+      ? { kind: 'gone', lines, left: { lineId, lead: leadAfter(facts, lineId) } }
+      : { kind: 'found', lines, line, index };
   };
 
   /**
@@ -245,20 +265,34 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
 
   /**
    * Offers one item of the list, with the list's keys. The lead is worded as the line is sent, by
-   * whether the menu's line queued before it was sent (`leadAsSent`). The line says that its words
-   * state the item's quantity, when they say it (`countSaid`).
+   * whether the menu's line queued before it was sent (`leadAsSent`), and after an item that left
+   * the bill (`Left`) by what the bill shows of that item then (`leadAfter`). When the bill cannot
+   * be read then, `addedAgain` from the key is kept, and `gone` gives way to `plain`: that the item
+   * is off the bill may no longer be true. The quantity is the bill's as the line is sent, from the
+   * same read. The line says that its words state the offered item's quantity, when they say it
+   * (`countSaid`); the lead states nothing.
    */
-  const offer = (session: FlowSession, lead: ItemLead, line: LineFacts): GuidedStep => {
+  const offer = (
+    session: FlowSession,
+    after: Exclude<ItemLead, Left['lead']> | Left,
+    line: LineFacts,
+  ): GuidedStep => {
     const { lineId, item } = line;
     position = { context: 'guidedItems', lineId };
     const before = lastQueued;
     let shown: Quantity | null = null;
+    const leadNow = (facts: BasketFacts | null): ItemLead => {
+      if (typeof after === 'string') return after;
+      if (facts !== null) return leadAfter(facts, after.lineId);
+      return after.lead === 'addedAgain' ? 'addedAgain' : 'plain';
+    };
     say(
       session,
       () => {
-        const asSent = leadAsSent(lead, before);
-        shown = quantityNow(lineId);
-        return itemLine(asSent, item, shown);
+        const facts = readBill();
+        const onBillNow = facts === null ? [] : onBill(facts);
+        shown = onBillNow.find((each) => each.lineId === lineId)?.quantity ?? null;
+        return itemLine(leadAsSent(leadNow(facts), before), item, shown);
       },
       () => (countSaid(item, shown) === null ? [] : [{ field: 'quantity', lineId }]),
     );
@@ -266,12 +300,15 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   };
 
   /** The item the menu stood on has left the bill: the list starts again from the first item. */
-  const startAgain = (session: FlowSession, lines: readonly LineFacts[]): GuidedStep => {
+  const startAgain = (
+    session: FlowSession,
+    { lines, left }: Extract<Lookup, { kind: 'gone' }>,
+  ): GuidedStep => {
     log('info', { event: 'guidedMenuItemGone' }, 'the guided menu item left the bill');
     const [first] = lines;
     return first === undefined
       ? closeWith(session, NO_ITEMS, 'noItems')
-      : offer(session, 'gone', first);
+      : offer(session, left, first);
   };
 
   /** Closes the menu with a change for the readback. */
@@ -310,7 +347,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   const chooseItem = (session: FlowSession, at: Position): GuidedStep => {
     const found = lookUp(at.lineId);
     if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
-    if (found.kind === 'gone') return startAgain(session, found.lines);
+    if (found.kind === 'gone') return startAgain(session, found);
     const { item } = found.line;
     position = { context: 'guidedAction', lineId: at.lineId };
     say(session, () => actionLine(item));
@@ -320,7 +357,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   const nextItem = (session: FlowSession, at: Position): GuidedStep => {
     const found = lookUp(at.lineId);
     if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
-    if (found.kind === 'gone') return startAgain(session, found.lines);
+    if (found.kind === 'gone') return startAgain(session, found);
     const next = found.lines[found.index + 1];
     if (next !== undefined) return offer(session, 'plain', next);
     // 2 at the last item: back to the first, saying so (EC-PAUSE-24).
@@ -331,14 +368,14 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   const backToItems = (session: FlowSession, at: Position): GuidedStep => {
     const found = lookUp(at.lineId);
     if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
-    if (found.kind === 'gone') return startAgain(session, found.lines);
+    if (found.kind === 'gone') return startAgain(session, found);
     return offer(session, 'plain', found.line);
   };
 
   const chooseAction = (session: FlowSession, at: Position, action: GuidedAction): GuidedStep => {
     const found = lookUp(at.lineId);
     if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
-    if (found.kind === 'gone') return startAgain(session, found.lines);
+    if (found.kind === 'gone') return startAgain(session, found);
     switch (action) {
       case 'quantity': {
         const { item } = found.line;
@@ -359,7 +396,7 @@ export const createGuidedMenu: CreateGuidedMenu = (deps: DialogDeps): GuidedMenu
   const enterQuantity = (session: FlowSession, at: Position, digits: string | null): GuidedStep => {
     const found = lookUp(at.lineId);
     if (found.kind === 'unavailable') return closeWith(session, BILL_UNAVAILABLE, 'unavailable');
-    if (found.kind === 'gone') return startAgain(session, found.lines);
+    if (found.kind === 'gone') return startAgain(session, found);
     const item: SpokenItem = found.line.item;
     if (digits === '') {
       // `#` alone: the prompt again (EC-PAUSE-17).

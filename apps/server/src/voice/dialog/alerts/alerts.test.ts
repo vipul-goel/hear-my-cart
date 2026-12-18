@@ -1,7 +1,8 @@
-import { LineIdSchema, type LineId } from '@hear-my-cart/contracts';
+import { LineIdSchema, type LineId, type Sku } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import type { BasketNotice } from '../../../services/facade.js';
+import type { BasketNotice, Question } from '../../../services/facade.js';
+import type { Utterance } from '../../session/index.js';
 import { lineChangeKey, type AlertsDialog } from '../types.js';
 import { createAlertsDialog } from './index.js';
 import { callHarness, type CallHarness, type CallHarnessOptions } from './test-support.js';
@@ -71,7 +72,7 @@ function lastLineNotice(h: CallHarness): BasketNotice {
 }
 
 /** The utterances the alerts dialog queued at the alert priority. */
-function alertsQueued(h: CallHarness): readonly { priority: string; coalesceKey?: string }[] {
+function alertsQueued(h: CallHarness): readonly Utterance[] {
   return h.queued.filter((utterance) => utterance.priority === 'alert');
 }
 
@@ -534,6 +535,277 @@ describe('the watch', () => {
     expect(h.fresh()).toEqual([
       'Instant coffee is no longer on the bill. I have stopped following it.',
     ]);
+    expect(alerts.settings().watchedLineId).toBeNull();
+  });
+});
+
+describe('a line removed, and its item scanned again before the call says so', () => {
+  const COFFEE_AGAIN = 'Instant coffee was removed and added again.';
+  const ONE_COFFEE = 'One packet of instant coffee is on the register.';
+  const TWO_COFFEES = 'Two packets of instant coffee are on the register.';
+  const STOPPED = 'I have stopped following it.';
+  const FOLLOWING = 'I am now following instant coffee. I will tell you when it changes.';
+  const COFFEE_GONE = 'Instant coffee is no longer on the bill. I have stopped following it.';
+  const BREAD_GONE = 'Bread is no longer on the bill, so I cannot follow it.';
+  const BREAD_AGAIN = 'Bread was removed and added again.';
+  const CANNOT_CHECK =
+    'Current bill details are unavailable right now, so I cannot follow an item.';
+
+  /** Removes the line of an item and scans the item again, this many times: the old and new line. */
+  function removedAndScanned(
+    { h }: Call,
+    sku: Sku,
+    scans = 1,
+  ): { readonly old: LineId; readonly again: LineId } {
+    const old = h.line(sku).lineId;
+    h.facades.register.setQuantity(sku, 0);
+    for (let n = 0; n < scans; n += 1) h.facades.register.scan(sku);
+    const again = h.line(sku).lineId;
+    expect(again, 'the new line').not.toBe(old);
+    return { old, again };
+  }
+
+  /** A call that follows instant coffee, which is then removed and scanned again; nothing is said. */
+  function coffeeScannedAgain(scans = 1): Call & { readonly old: LineId; readonly again: LineId } {
+    const call = linkedCall();
+    watchLine(call, call.h.line('COF-I').lineId);
+    const lines = removedAndScanned(call, 'COF-I', scans);
+    expect(call.h.fresh(), 'before the announcement').toEqual([]);
+    return { ...call, ...lines };
+  }
+
+  /** What the announcement queued last states, as it was last worded. */
+  function statedLast(h: CallHarness): readonly Question[] {
+    const alert = alertsQueued(h).at(-1);
+    if (alert?.states === undefined) throw new Error('expected an announcement that states facts');
+    return alert.states();
+  }
+
+  for (const [scans, count] of [
+    [1, ONE_COFFEE],
+    [2, TWO_COFFEES],
+    [3, 'Three packets of instant coffee are on the register.'],
+  ] as const) {
+    it(`[T05] the watched line, with ${String(scans)} on the new line: said once, that it was removed and added again, how many there are now and that following stopped; the quantity is stated under the old line; nothing is watched after it and a later scan is not announced (EC-SPEECH-19, EC-SPEECH-20)`, () => {
+      const { h, alerts, old } = coffeeScannedAgain(scans);
+      h.settle();
+      expect(h.fresh()).toEqual([`${COFFEE_AGAIN} ${count} ${STOPPED}`]);
+      expect(statedLast(h)).toEqual([{ field: 'quantity', lineId: old }]);
+      expect(alerts.settings().watchedLineId).toBeNull();
+      h.facades.register.scan('COF-I');
+      h.facades.register.setDiscount('COF-I', 1000);
+      h.settle();
+      expect(h.fresh()).toEqual([]);
+    });
+  }
+
+  it('[T05] scanned once more while the announcement waits: it tells how many there are as it is said', () => {
+    const { h } = coffeeScannedAgain();
+    h.advance(h.config.timing.coalesceMs - 1);
+    h.facades.register.scan('COF-I');
+    h.settle();
+    expect(h.fresh()).toEqual([`${COFFEE_AGAIN} ${TWO_COFFEES} ${STOPPED}`]);
+  });
+
+  it('[F03] the removal and the scan both missed while the view was unavailable: said once, in the same words', () => {
+    const call = linkedCall();
+    const { h, alerts } = call;
+    watchLine(call, h.line('COF-I').lineId);
+    h.facades.register.setAvailability('gap');
+    removedAndScanned(call, 'COF-I');
+    h.settle();
+    expect(h.fresh()).toEqual([]);
+    h.facades.register.setAvailability(null);
+    h.settle();
+    expect(h.fresh()).toEqual([`${COFFEE_AGAIN} ${ONE_COFFEE} ${STOPPED}`]);
+    expect(alerts.settings().watchedLineId).toBeNull();
+  });
+
+  it('[F03] the caller follows the item again before the announcement is said: it does not say that following stopped, and the new line is followed', () => {
+    const { h, alerts, old, again } = coffeeScannedAgain();
+    alerts.watch(again, h.session);
+    h.settle();
+    expect(h.fresh()).toEqual([FOLLOWING, `${COFFEE_AGAIN} ${ONE_COFFEE}`]);
+    expect(statedLast(h)).toEqual([{ field: 'quantity', lineId: old }]);
+    expect(alerts.settings().watchedLineId).toBe(again);
+    h.facades.register.scan('COF-I');
+    h.settle();
+    expect(h.fresh()).toEqual([TWO_COFFEES]);
+  });
+
+  it('[F03] the caller follows another item before the announcement is said: it says that following stopped, and the other item is followed', () => {
+    const { h, alerts } = coffeeScannedAgain();
+    const tea = h.line('TEA').lineId;
+    alerts.watch(tea, h.session);
+    h.settle();
+    expect(h.fresh()).toEqual([
+      'I am now following tea. I will tell you when it changes.',
+      `${COFFEE_AGAIN} ${ONE_COFFEE} ${STOPPED}`,
+    ]);
+    expect(alerts.settings().watchedLineId).toBe(tea);
+  });
+
+  for (const { how, ends, reply } of [
+    {
+      how: 'stops again',
+      ends: ({ h, alerts }: Call): void => {
+        alerts.stopWatch(h.session);
+      },
+      reply: 'I have stopped following instant coffee.',
+    },
+    {
+      how: 'then follows tea instead',
+      ends: ({ h, alerts }: Call): void => {
+        alerts.watch(h.line('TEA').lineId, h.session);
+      },
+      reply: 'I am now following tea instead of instant coffee. I will tell you when it changes.',
+    },
+  ]) {
+    it(`[F03] the caller follows the item again and ${how}, both before the announcement is said: it says how many there are now and that following stopped`, () => {
+      const call = coffeeScannedAgain();
+      const { h, alerts, again } = call;
+      alerts.watch(again, h.session);
+      ends(call);
+      h.settle();
+      expect(h.fresh()).toEqual([FOLLOWING, reply, `${COFFEE_AGAIN} ${ONE_COFFEE} ${STOPPED}`]);
+      expect(alerts.settings().watchedLineId).not.toBe(again);
+    });
+  }
+
+  it('[F03] a discount alert about a line that was removed and scanned again says only that, and states nothing', () => {
+    const call = linkedCall();
+    const { h } = call;
+    discountsOn(call);
+    h.facades.register.setDiscount('RIC', 4000);
+    removedAndScanned(call, 'RIC');
+    h.settle();
+    expect(h.fresh()).toEqual(['Rice was removed and added again.']);
+    expect(statedLast(h)).toEqual([]);
+  });
+
+  it('[F03] a repeat alert about a line that was removed and scanned again says that and how many there are now', () => {
+    const call = linkedCall();
+    const { h } = call;
+    repeatsOn(call);
+    h.facades.register.scan('COF-I');
+    const { old } = removedAndScanned(call, 'COF-I');
+    h.settle();
+    expect(h.fresh()).toEqual([`${COFFEE_AGAIN} ${ONE_COFFEE}`]);
+    expect(statedLast(h)).toEqual([{ field: 'quantity', lineId: old }]);
+  });
+
+  it('[F03] the new line is removed too before the announcement is said: the item is said to be off the bill', () => {
+    const { h, old } = coffeeScannedAgain();
+    h.facades.register.setQuantity('COF-I', 0);
+    h.settle();
+    expect(h.fresh()).toEqual([COFFEE_GONE]);
+    expect(statedLast(h)).toEqual([{ field: 'quantity', lineId: old }]);
+  });
+
+  it('[F03] only another item is scanned: the watched one is said to be off the bill', () => {
+    const call = linkedCall();
+    const { h } = call;
+    watchLine(call, h.line('COF-I').lineId);
+    h.facades.register.setQuantity('COF-I', 0);
+    h.facades.register.scan('COF-F');
+    h.settle();
+    expect(h.fresh()).toEqual([COFFEE_GONE]);
+  });
+
+  /** A call that follows instant coffee and has been asked to follow bread, which is off the bill. */
+  function breadRefused(): Call & { readonly coffee: LineId } {
+    const call = linkedCall();
+    const coffee = call.h.line('COF-I').lineId;
+    const bread = call.h.line('BRD').lineId;
+    watchLine(call, coffee);
+    call.h.facades.register.setQuantity('BRD', 0);
+    call.alerts.watch(bread, call.h.session);
+    return { ...call, coffee };
+  }
+
+  /** The last answer said again, as 7 does. */
+  function saidAgain(h: CallHarness): string[] {
+    h.session.speech.repeat();
+    h.settle();
+    return h.fresh();
+  }
+
+  it('[F03] asked to follow a line that was removed: scanned again before the reply is said, the reply is only that it was removed and added again; it states nothing and the item followed stays', () => {
+    const { h, alerts, coffee } = breadRefused();
+    const reply = h.queued.at(-1);
+    h.facades.register.scan('BRD');
+    h.settle();
+    expect(h.fresh()).toEqual([BREAD_AGAIN]);
+    expect(reply?.priority).toBe('answer');
+    expect(reply?.states?.() ?? []).toEqual([]);
+    expect(alerts.settings().watchedLineId).toBe(coffee);
+    // Neither line of bread is followed, and coffee still is.
+    h.facades.register.scan('BRD');
+    h.facades.register.scan('COF-I');
+    h.settle();
+    expect(h.fresh()).toEqual(['Three packets of instant coffee are on the register.']);
+  });
+
+  it('[F03] asked to follow a line whose item was scanned again already: the reply is the same', () => {
+    const call = linkedCall();
+    const { h, alerts } = call;
+    const coffee = h.line('COF-I').lineId;
+    watchLine(call, coffee);
+    const { old } = removedAndScanned(call, 'BRD');
+    alerts.watch(old, h.session);
+    h.settle();
+    expect(h.fresh()).toEqual([BREAD_AGAIN]);
+    expect(alerts.settings().watchedLineId).toBe(coffee);
+  });
+
+  it('[F03] the reply said again follows the bill: off it, scanned again, and off it once more; the item followed stays', () => {
+    const { h, alerts, coffee } = breadRefused();
+    h.settle();
+    expect(h.fresh()).toEqual([BREAD_GONE]);
+    expect(saidAgain(h)).toEqual([BREAD_GONE]);
+    h.facades.register.scan('BRD');
+    expect(saidAgain(h)).toEqual([BREAD_AGAIN]);
+    h.facades.register.scan('COF-F');
+    h.facades.register.setQuantity('BRD', 0);
+    expect(saidAgain(h)).toEqual([BREAD_GONE]);
+    expect(alerts.settings().watchedLineId).toBe(coffee);
+  });
+
+  for (const reason of ['stale', 'gap'] as const) {
+    it(`[F03] a bill that cannot be checked (${reason}) as the reply is said, or said again: the reply is that, and not that the item is off the bill; once the bill can be checked, what it shows`, () => {
+      const first = breadRefused();
+      first.h.facades.register.setAvailability(reason);
+      first.h.settle();
+      expect(first.h.fresh()).toEqual([CANNOT_CHECK]);
+
+      const { h } = breadRefused();
+      h.settle();
+      expect(h.fresh()).toEqual([BREAD_GONE]);
+      h.facades.register.scan('BRD');
+      h.facades.register.setAvailability(reason);
+      expect(saidAgain(h)).toEqual([CANNOT_CHECK]);
+      h.facades.register.setAvailability(null);
+      expect(saidAgain(h)).toEqual([BREAD_AGAIN]);
+    });
+  }
+
+  it('[F03] an item not on the bill, and a bill that could not be checked when the caller asked: the replies do not change with a later bill', () => {
+    const { h, alerts } = linkedCall();
+    alerts.watch(OTHER_LINE, h.session);
+    h.facades.register.scan('BRD');
+    h.settle();
+    const unknown = 'That item is not on the bill, so I cannot follow it.';
+    expect(h.fresh()).toEqual([unknown]);
+    expect(saidAgain(h)).toEqual([unknown]);
+    const bread = h.line('BRD').lineId;
+    h.facades.register.setQuantity('BRD', 0);
+    h.facades.register.setAvailability('gap');
+    alerts.watch(bread, h.session);
+    h.facades.register.setAvailability(null);
+    h.facades.register.scan('BRD');
+    h.settle();
+    expect(h.fresh()).toEqual([CANNOT_CHECK]);
+    expect(saidAgain(h)).toEqual([CANNOT_CHECK]);
     expect(alerts.settings().watchedLineId).toBeNull();
   });
 });

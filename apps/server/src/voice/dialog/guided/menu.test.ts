@@ -1,7 +1,9 @@
+import { VariantSchema } from '@hear-my-cart/contracts';
 import type { Proposal } from '@hear-my-cart/domain/requests';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { AppLogger } from '../../../logging/index.js';
+import type { BasketFacts } from '../../../services/facade.js';
 import type { CollectedDigits, FlowSession } from '../../session/types.js';
 import type { GuidedAction, GuidedKeyAction, GuidedStep } from '../types.js';
 import {
@@ -13,7 +15,12 @@ import {
   QUANTITY_RANGE,
   createGuidedMenu,
 } from './index.js';
-import { menuHarness, stoppedConfirmation, type MenuHarness } from './test-support.js';
+import {
+  menuHarness,
+  stoppedConfirmation,
+  type BuildOptions,
+  type MenuHarness,
+} from './test-support.js';
 
 /*
  * The guided request menu on its own (docs/FEATURES.md, sections 6.2 and 6.4): what it says, the
@@ -42,6 +49,7 @@ const BREAD = `Bread, one loaf. ${ITEM_KEYS}`;
 const TEA = `Tea, one box. ${ITEM_KEYS}`;
 const WRAPPED_TO_COFFEE = `That was the last item. Back to the first item. ${COFFEE}`;
 const GONE_TO_COFFEE = `That item is no longer on the bill. Back to the first item. ${COFFEE}`;
+const AGAIN_TO_COFFEE = `That item was removed and added again. Back to the first item. ${COFFEE}`;
 
 const prompt = (name: string): string =>
   `Enter the new quantity for ${name}, then press the hash key.`;
@@ -432,7 +440,7 @@ describe('[T12] guided menu: the bill changes under the menu', () => {
     h.heard();
     expect(act(h, action('remove'))).toEqual(ITEMS);
     expect(h.heard()).toEqual([
-      `That item is no longer on the bill. Back to the first item. ${RICE}`,
+      `That item was removed and added again. Back to the first item. ${RICE}`,
     ]);
   });
 
@@ -469,6 +477,173 @@ describe('[T12] guided menu: the bill changes under the menu', () => {
     failing = true;
     expect(act(h, action('discountReview'))).toEqual(CLOSED);
     expect(h.heard()).toEqual([BILL_UNAVAILABLE]);
+  });
+});
+
+describe('[T12] guided menu: the item the menu stands on was removed and scanned again', () => {
+  /** Where the menu stands on rice, and a key pressed there. */
+  const PLACES: readonly {
+    readonly at: string;
+    readonly to: (h: MenuHarness) => void;
+    readonly key: (h: MenuHarness) => GuidedStep;
+  }[] = [
+    { at: 'item list: 1', to: (h) => act(h, NEXT), key: (h) => act(h, CHOOSE) },
+    { at: 'item list: 2', to: (h) => act(h, NEXT), key: (h) => act(h, NEXT) },
+    ...(['quantity', 'remove', 'priceReview', 'discountReview'] as const).map((chosen) => ({
+      at: `action menu: the key for ${chosen}`,
+      to: (h: MenuHarness) => act(h, NEXT, CHOOSE),
+      key: (h: MenuHarness) => act(h, action(chosen)),
+    })),
+    { at: 'action menu: 0', to: (h) => act(h, NEXT, CHOOSE), key: (h) => act(h, BACK) },
+    ...['3', '0', '', '100'].map((digits) => ({
+      at: `quantity entry: ${digits}#`,
+      to: (h: MenuHarness) => act(h, NEXT, CHOOSE, action('quantity')),
+      key: (h: MenuHarness) => h.menu.quantity(entry(digits), h.session),
+    })),
+  ];
+  const [FIRST] = PLACES;
+  if (FIRST === undefined) throw new Error('expected a place');
+
+  /** A menu that stands at a place on rice, with every line of it said. */
+  function standing({ to }: (typeof PLACES)[number], options: BuildOptions = {}): MenuHarness {
+    const h = menuHarness(options);
+    h.menu.open(h.session);
+    to(h);
+    h.heard();
+    return h;
+  }
+
+  function scanRiceAgain(h: MenuHarness): void {
+    const old = h.line('RIC').lineId;
+    h.facades.register.setQuantity('RIC', 0);
+    h.facades.register.scan('RIC');
+    expect(h.line('RIC').lineId, 'the new line').not.toBe(old);
+  }
+
+  /** Every later read of the bill gives this bill, made from the one there is. */
+  function billReadAs(h: MenuHarness, made: (bill: BasketFacts) => BasketFacts): void {
+    const bill = h.facades.query.view();
+    if (!bill.available) throw new Error('expected a view with facts');
+    vi.spyOn(h.facades.query, 'view').mockReturnValue(made(bill));
+  }
+
+  for (const place of PLACES) {
+    it(`[T12] ${place.at}: scanned again before the key, or between the key and the line being sent, the menu says that the item was removed and added again and starts again from the first item; neither line of it is acted on`, () => {
+      const before = standing(place);
+      scanRiceAgain(before);
+      expect(place.key(before)).toEqual(ITEMS);
+      expect(before.heard()).toEqual([AGAIN_TO_COFFEE]);
+
+      const between = standing(place);
+      between.facades.register.setQuantity('RIC', 0);
+      expect(place.key(between)).toEqual(ITEMS);
+      between.facades.register.scan('RIC');
+      expect(between.heard()).toEqual([AGAIN_TO_COFFEE]);
+
+      // The menu stands on the first item now: the next keys are about that one.
+      for (const h of [before, between]) {
+        expectNothingDone(h);
+        expect(act(h, CHOOSE)).toEqual(ACTIONS);
+        expect(h.heard()).toEqual([`You chose instant coffee. ${ACTION_KEYS}`]);
+        expect(act(h, action('remove'))).toEqual(change(h, 'COF-I', { kind: 'remove' }));
+      }
+    });
+  }
+
+  it('[T12] the new line removed too before the line is sent: the menu says that the item is no longer on the bill', () => {
+    const h = standing(FIRST);
+    scanRiceAgain(h);
+    expect(FIRST.key(h)).toEqual(ITEMS);
+    h.facades.register.setQuantity('RIC', 0);
+    expect(h.heard()).toEqual([GONE_TO_COFFEE]);
+    expectNothingDone(h);
+  });
+
+  for (const how of ['unavailable', 'failing'] as const) {
+    it(`[T12] the bill ${how} as the line is sent: the menu says that the item was removed and added again if the bill showed it at the key, never that it is off the bill, and no count`, () => {
+      const noCount = `Instant coffee. ${ITEM_KEYS}`;
+      for (const [again, words] of [
+        [true, `That item was removed and added again. Back to the first item. ${noCount}`],
+        [false, noCount],
+      ] as const) {
+        let failing = false;
+        const h = standing(FIRST, { viewFails: () => failing });
+        if (again) scanRiceAgain(h);
+        else h.facades.register.setQuantity('RIC', 0);
+        expect(FIRST.key(h)).toEqual(ITEMS);
+        // The bill changes the other way, which the call cannot read.
+        if (again) h.facades.register.setQuantity('RIC', 0);
+        else h.facades.register.scan('RIC');
+        if (how === 'failing') failing = true;
+        else h.facades.register.setAvailability('stale');
+        expect(h.heard()).toEqual([words]);
+      }
+    });
+  }
+
+  it('[T12] the line of the menu before it was not sent: the first item is named plainly, scanned again before the key or after it', () => {
+    for (const after of [false, true]) {
+      const h = menuHarness();
+      h.menu.open(h.session);
+      h.heard();
+      act(h, NEXT);
+      if (after) h.facades.register.setQuantity('RIC', 0);
+      else scanRiceAgain(h);
+      expect(act(h, CHOOSE)).toEqual(ITEMS);
+      if (after) h.facades.register.scan('RIC');
+      // Rice was never named to the caller: its line is withdrawn unsent.
+      expect(h.said.at(-1)?.render()).toBe(COFFEE);
+    }
+  });
+
+  it('[T12] the only item on the bill: its new line is the first item, offered and not acted on until a later key', () => {
+    const h = menuHarness({ lines: [{ sku: 'TEA', quantity: 1 }] });
+    h.menu.open(h.session);
+    act(h, CHOOSE);
+    h.heard();
+    h.facades.register.setQuantity('TEA', 0);
+    h.facades.register.scan('TEA');
+    expect(act(h, action('remove'))).toEqual(ITEMS);
+    expect(h.heard()).toEqual([
+      `That item was removed and added again. Back to the first item. ${TEA}`,
+    ]);
+    expectNothingDone(h);
+    expect(act(h, CHOOSE)).toEqual(ACTIONS);
+    expect(act(h, action('remove'))).toEqual(change(h, 'TEA', { kind: 'remove' }));
+  });
+
+  it('[T12] a bill that holds the removed line among its lines, with a quantity of zero: the same words', () => {
+    for (const [again, words] of [
+      [true, AGAIN_TO_COFFEE],
+      [false, GONE_TO_COFFEE],
+    ] as const) {
+      const h = standing(FIRST);
+      if (again) scanRiceAgain(h);
+      else h.facades.register.setQuantity('RIC', 0);
+      billReadAs(h, (bill) => ({ ...bill, lines: [...bill.removed, ...bill.lines], removed: [] }));
+      expect(FIRST.key(h)).toEqual(ITEMS);
+      expect(h.heard()).toEqual([words]);
+    }
+  });
+
+  it('[T12] only another variant of the item, or another item, on the bill: the menu says that the item is no longer on it', () => {
+    const variant = VariantSchema.parse('other');
+    const h = standing(FIRST);
+    scanRiceAgain(h);
+    billReadAs(h, (bill) => ({
+      ...bill,
+      lines: bill.lines.map((line) =>
+        line.item.sku === 'RIC' ? { ...line, item: { ...line.item, variant } } : line,
+      ),
+    }));
+    expect(FIRST.key(h)).toEqual(ITEMS);
+    expect(h.heard()).toEqual([GONE_TO_COFFEE]);
+
+    const other = standing(FIRST);
+    other.facades.register.setQuantity('RIC', 0);
+    other.facades.register.scan('COF-F');
+    expect(FIRST.key(other)).toEqual(ITEMS);
+    expect(other.heard()).toEqual([GONE_TO_COFFEE]);
   });
 });
 

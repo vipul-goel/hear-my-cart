@@ -1,4 +1,4 @@
-import { LineIdSchema, type Sku } from '@hear-my-cart/contracts';
+import { LineIdSchema, VariantSchema, type LineId, type Sku } from '@hear-my-cart/contracts';
 import { createFakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
@@ -176,6 +176,147 @@ describe('one announcement about one line', () => {
     // Nothing to tell.
     const nothing: LineTells = { quantity: false, discount: false, watchEnded: false };
     expect(lineAnnouncement(fakes.query.view(), coffee.lineId, nothing)).toBe('');
+  });
+});
+
+describe('a line that was removed and its item scanned again', () => {
+  /** The bill after the line of an item was removed and the item scanned again this many times. */
+  function scannedAgain(
+    sku: Sku,
+    scans = 1,
+  ): { readonly fakes: FakeFacades; readonly old: LineId } {
+    const fakes = basket();
+    const old = lineOf(fakes, sku).lineId;
+    fakes.register.setQuantity(sku, 0);
+    for (let n = 0; n < scans; n += 1) fakes.register.scan(sku);
+    expect(lineOf(fakes, sku).lineId, 'the new line').not.toBe(old);
+    return { fakes, old };
+  }
+
+  /**
+   * The same bill in the two ways a view can show a line that is off it: among the removed lines,
+   * and among the lines with a quantity of zero.
+   */
+  function bothWays(view: BasketFacts): readonly BasketFacts[] {
+    return [view, { ...view, lines: [...view.removed, ...view.lines], removed: [] }];
+  }
+
+  const AGAIN = 'Instant coffee was removed and added again.';
+  const ONE = 'One packet of instant coffee is on the register.';
+  const TWO = 'Two packets of instant coffee are on the register.';
+  const STOPPED = 'I have stopped following it.';
+  const DISCOUNT_ENDED: LineTells = { quantity: false, discount: true, watchEnded: true };
+
+  it('[T05] says that it was removed and added again, how many the register shows now, and that following stopped when it did; never that it is off the bill (EC-SPEECH-20)', () => {
+    for (const [scans, count] of [
+      [1, ONE],
+      [2, TWO],
+      [3, 'Three packets of instant coffee are on the register.'],
+    ] as const) {
+      const { fakes, old } = scannedAgain('COF-I', scans);
+      for (const view of bothWays(facts(fakes))) {
+        expect(lineAnnouncement(view, old, QUANTITY)).toBe(`${AGAIN} ${count}`);
+        expect(lineAnnouncement(view, old, WATCH_ENDED)).toBe(`${AGAIN} ${count} ${STOPPED}`);
+      }
+    }
+  });
+
+  it('[F03] with only a discount to tell, says that it was removed and added again and nothing more; the discount of the new line is never told as the discount of the old one', () => {
+    const { fakes, old } = scannedAgain('COF-I');
+    for (const discountPaise of [0, 4000]) {
+      fakes.register.setDiscount('COF-I', discountPaise);
+      for (const discounts of [true, false]) {
+        fakes.register.setCompleteness({ prices: true, discounts });
+        for (const view of bothWays(facts(fakes))) {
+          expect(lineAnnouncement(view, old, DISCOUNT)).toBe(AGAIN);
+          expect(lineAnnouncement(view, old, BOTH)).toBe(`${AGAIN} ${ONE}`);
+          expect(lineAnnouncement(view, old, DISCOUNT_ENDED)).toBe(`${AGAIN} ${STOPPED}`);
+        }
+      }
+    }
+  });
+
+  it('[F03] removed and scanned again more than once: how many is that of the line on the bill now', () => {
+    const { fakes, old } = scannedAgain('COF-I', 3);
+    const second = lineOf(fakes, 'COF-I').lineId;
+    fakes.register.setQuantity('COF-I', 0);
+    fakes.register.scan('COF-I');
+    for (const view of bothWays(facts(fakes))) {
+      for (const lineId of [old, second]) {
+        expect(lineAnnouncement(view, lineId, WATCH_ENDED)).toBe(`${AGAIN} ${ONE} ${STOPPED}`);
+      }
+    }
+  });
+
+  it('[F03] an announcement about the new line is about that line alone: how many there are, with nothing of the old one', () => {
+    const { fakes } = scannedAgain('COF-I', 2);
+    const { lineId } = lineOf(fakes, 'COF-I');
+    for (const view of bothWays(facts(fakes))) {
+      expect(lineAnnouncement(view, lineId, QUANTITY)).toBe(TWO);
+    }
+  });
+
+  /** Bills that show the line of coffee off them and nothing of that item on them. */
+  function coffeeGone(): { readonly bills: readonly BasketFacts[]; readonly old: LineId } {
+    const { fakes, old } = scannedAgain('COF-I', 2);
+    const again = lineOf(fakes, 'COF-I');
+    fakes.register.scan('COF-F');
+    const scanned = facts(fakes);
+    const variant = VariantSchema.parse('other');
+    const otherVariant = { ...again, item: { ...again.item, variant } };
+    fakes.register.setQuantity('COF-I', 0);
+    return {
+      old,
+      bills: [
+        // Scanned again and removed again, with another item, filter coffee, on the bill.
+        ...bothWays(facts(fakes)),
+        // The same item on the bill in another variant only.
+        ...bothWays({
+          ...scanned,
+          lines: scanned.lines.map((line) => (line.lineId === again.lineId ? otherVariant : line)),
+        }),
+      ],
+    };
+  }
+
+  it('[F03] with the new line removed too, or only another item or another variant on the bill, it is still said to be off the bill', () => {
+    const { bills, old } = coffeeGone();
+    const gone = 'Instant coffee is no longer on the bill.';
+    for (const view of bills) {
+      for (const tells of [QUANTITY, DISCOUNT, BOTH]) {
+        expect(lineAnnouncement(view, old, tells)).toBe(gone);
+      }
+      expect(lineAnnouncement(view, old, WATCH_ENDED)).toBe(`${gone} ${STOPPED}`);
+    }
+  });
+
+  it('[F03] asked to follow the old line, says only that the item was removed and added again', () => {
+    for (const scans of [1, 2]) {
+      const { fakes, old } = scannedAgain('COF-I', scans);
+      for (const view of bothWays(facts(fakes))) expect(cannotWatch(view, old)).toBe(AGAIN);
+    }
+  });
+
+  it('[F03] asked to follow the old line with the new one removed too, or only another item or another variant on the bill, says that it is off the bill and cannot be followed', () => {
+    const { bills, old } = coffeeGone();
+    for (const view of bills.filter(({ removed }) => removed.length > 0)) {
+      expect(cannotWatch(view, old)).toBe(
+        'Instant coffee is no longer on the bill, so I cannot follow it.',
+      );
+    }
+  });
+
+  it('[T05] the words are neutral, say counts in words, and are at most three short sentences', () => {
+    const { fakes, old } = scannedAgain('COF-I', 2);
+    const view = facts(fakes);
+    for (const words of [
+      ...[QUANTITY, DISCOUNT, BOTH, WATCH_ENDED].map((tells) => lineAnnouncement(view, old, tells)),
+      cannotWatch(view, old),
+    ]) {
+      expect(words).not.toMatch(DIAGNOSIS);
+      expect(words).not.toMatch(/\d/);
+      expect(words.split(/(?<=\.)\s+/u).length).toBeLessThanOrEqual(3);
+    }
   });
 });
 

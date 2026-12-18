@@ -1756,6 +1756,44 @@ it('[F04] item list at instant coffee, said: instant coffee leaving the bill, th
   expect(await heard(h)).toEqual([itemLineOf(h, 'gone', RICE)]);
 });
 
+for (const { when, change } of [
+  {
+    when: 'removed and scanned again, then 1 at once, get',
+    change: (h: ConversationHarness) => {
+      h.fakes.register.setQuantity(COFFEE, 0);
+      h.fakes.register.scan(COFFEE);
+      h.press('1');
+    },
+  },
+  {
+    when: 'removed, then 1, then scanned again before the line is sent, get',
+    change: (h: ConversationHarness) => {
+      h.fakes.register.setQuantity(COFFEE, 0);
+      h.press('1');
+      h.fakes.register.scan(COFFEE);
+    },
+  },
+]) {
+  it(`[F04] item list at instant coffee, said: instant coffee ${when} rice with the lead that the item was removed and added again`, async () => {
+    const { h } = await linkedCall('staffed');
+    await openMenu(h);
+    change(h);
+    const words = `That item was removed and added again. Back to the first item. ${itemLineOf(h, 'plain', RICE)}`;
+    expect(await heard(h)).toEqual([words]);
+    expect(await pressKey(h, '1'), 'rice is chosen').toEqual([actionLine(lineOf(h, RICE).item)]);
+    expect(h.fakes.calls, 'what the facades were asked').toEqual([]);
+  });
+}
+
+it('[F04] staffed call: the hash key, instant coffee removed and scanned again, then 1, all at once, get only rice, with no lead, as instant coffee was not said', async () => {
+  const { h } = await linkedCall('staffed');
+  h.press('#');
+  h.fakes.register.setQuantity(COFFEE, 0);
+  h.fakes.register.scan(COFFEE);
+  h.press('1');
+  expect(await heard(h)).toEqual([itemLineOf(h, 'plain', RICE)]);
+});
+
 /* ------------------------------------------------------------------------------------------ *
  * A confirmation read again before the line for a key the gate took is sent
  * ------------------------------------------------------------------------------------------ */

@@ -23,8 +23,17 @@ export const MENU_OPENED = 'Keypad menu.';
 /** Said when 2 at the last item goes back to the first. */
 export const LAST_ITEM = 'That was the last item. Back to the first item.';
 
-/** Said when the item the menu stood on has left the bill, before the list starts again. */
+/**
+ * Said when the item the menu stood on has left the bill, before the list starts again; never while
+ * the bill cannot be read.
+ */
 export const ITEM_GONE = 'That item is no longer on the bill. Back to the first item.';
+
+/**
+ * Said in its place when that item was scanned again: it is on the bill as a new line, which the
+ * menu does not take for the old one, so the list starts again all the same.
+ */
+export const ITEM_ADDED_AGAIN = 'That item was removed and added again. Back to the first item.';
 
 /** The menu cannot work without the bill: it closes. */
 export const BILL_UNAVAILABLE = 'I cannot read the bill right now.';
@@ -38,13 +47,15 @@ export const MENU_LEFT = 'You have left the keypad menu.';
 /** Said before the quantity prompt when an entry was not a quantity from 0 to 99. */
 export const QUANTITY_RANGE = 'A quantity must be from zero to ninety-nine.';
 
-export const ITEM_LEADS = ['opened', 'plain', 'wrapped', 'gone'] as const;
+export const ITEM_LEADS = ['opened', 'plain', 'wrapped', 'gone', 'addedAgain'] as const;
 /**
  * What comes before an item in the list:
  * - `opened`: the menu has just opened;
- * - `plain`: nothing, for the next item, or the same item again after 0 in the action menu;
+ * - `plain`: nothing, for the next item, or the same item again after 0 in the action menu, and in
+ *   place of a lead below that cannot be said as the line is sent (`offer` in `index.ts`);
  * - `wrapped`: 2 at the last item went back to the first;
- * - `gone`: the item the menu stood on left the bill, so the list starts again.
+ * - `gone`: the item the menu stood on left the bill, so the list starts again;
+ * - `addedAgain`: the same, and the item is on the bill again as another line.
  */
 export type ItemLead = (typeof ITEM_LEADS)[number];
 
@@ -53,6 +64,7 @@ const LEADS: Readonly<Record<ItemLead, string | null>> = Object.freeze({
   plain: null,
   wrapped: LAST_ITEM,
   gone: ITEM_GONE,
+  addedAgain: ITEM_ADDED_AGAIN,
 });
 
 /** The text with its first letter in capitals, for the start of a sentence. */
