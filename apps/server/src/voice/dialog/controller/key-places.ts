@@ -22,14 +22,15 @@ import type { KeypadContext } from '../types.js';
  * A line of the outcomes dialog is queued for the place the dialog gives it, any of the three
  * (`conversation.ts`, `sayOutcome`).
  * The welcome's choices are not counted here: they follow the welcome menu, said while it has not
- * been stopped and has not said goodbye (`welcome/index.ts`).
+ * been stopped and has not said goodbye and the call is not on the staffed path
+ * (`welcome/index.ts`).
  *
  * The place of a line is taken as the call stands once the input that queued it has been handled
- * (`during`): a key, a digit entry, a speech turn as it arrives and as its answer is acted on, a
- * message, a consent, or the end of a confirmation. So the moves of that input itself do not
- * count, and a single input keeps today's words. A line queued later, when a promise settles,
- * takes the place of the input that asked for it: the draft dialog's refusal of a withdrawal, the
- * consent's (`statusView`).
+ * (`during`): a key, a digit entry or the end of a partial code, a speech turn as it arrives and as
+ * its answer is acted on, a message, a notice, a consent, or the end of a confirmation. So the
+ * moves of that input itself do not count, and a single input keeps today's words. A line queued
+ * later, when a promise settles, takes the place of the input that asked for it: the draft dialog's
+ * refusal of a withdrawal, the consent's (`statusView`).
  *
  * Each line has its own check, run each time the speech queue renders the line (`line`):
  * - the first time, as the line is first sent: true when the call was in the place as the place

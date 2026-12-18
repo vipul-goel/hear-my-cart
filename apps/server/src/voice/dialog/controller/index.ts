@@ -12,6 +12,7 @@ import { createConversationFlow, type ConversationParts } from './conversation.j
 import { createKeyPlaces } from './key-places.js';
 
 export { createConversationFlow, type ConversationParts } from './conversation.js';
+export type { NoticeListener } from './notice-listeners.js';
 
 /** What speech gets when the resolver could not be built: the recovery prompt, with no model. */
 const RESOLVER_UNAVAILABLE: Resolution = Object.freeze({ kind: 'recover', reason: 'unavailable' });
@@ -45,7 +46,8 @@ function resolverFor(deps: DialogDeps): Resolver {
  * call has one. The call's key places (`key-places.ts`) are built here too, and shared by the
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
- * and "Messages").
+ * and "Messages"). No part hears the query facade's notices through the conversation yet: the
+ * list of notice listeners is empty (`conversation.ts`, "Notices").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
@@ -60,6 +62,7 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     keyPlaces,
     pairing: createPairingDialog(deps),
     outcomes: createOutcomesDialog(deps),
+    noticeListeners: Object.freeze([]),
   });
 }
 

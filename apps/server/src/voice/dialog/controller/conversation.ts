@@ -1,6 +1,7 @@
 import type { Request, RequestStatus } from '@hear-my-cart/contracts';
 
 import type {
+  BasketNotice,
   BasketView,
   CallMessage,
   CallStanding,
@@ -62,6 +63,7 @@ import {
 } from '../types.js';
 import type { WelcomeAction, WelcomeMenu } from '../welcome/index.js';
 import { createKeyPlaces, type KeyPlaces } from './key-places.js';
+import type { NoticeListener } from './notice-listeners.js';
 import { watchSessions } from './watched-session.js';
 import {
   SOLO_NOT_STARTED,
@@ -74,8 +76,9 @@ import {
 /*
  * The conversation of one call (docs/FEATURES.md, sections 5 and 6; docs/TRD.md, sections 9 and
  * 10). It keeps where the call stands (its keypad context and mode) and routes every key, digit
- * entry, speech turn and consent report to exactly one dialog module, over the call's facades. It
- * states no fact itself: every word is a template filled from the facades when it is sent.
+ * entry, speech turn and consent report to exactly one dialog module, over the call's facades; the
+ * notices of the call's query facade go to its notice listeners (see "Notices"). It states no fact
+ * itself: every word is a template filled from the facades when it is sent.
  *
  * Keys. A key the consent gate and a digit entry did not take is looked up in the key table of the
  * context (`keypad.resolve`). A key with an action goes to the one module that owns the action. A key
@@ -107,7 +110,10 @@ import {
  *   request is sent or withdrawn only from the draft dialog's `consented`.
  * On the staffed path before the link (see "Modes"): 1 and 2 at the store and lane readback go to
  * the pairing dialog, and in the code entry the digit entry takes every key before the call flow
- * sees it and hands over a full code, which goes to the pairing dialog too.
+ * sees it and hands over a full code, which goes to the pairing dialog too, and so does the report
+ * that it cleared a partial code after its idle time (`digitsCleared`). No key reaches the welcome
+ * menu on the path: the path's contexts have key tables of their own, and a key with no action
+ * there gets the conversation's own prompt.
  *
  * Speech. Speech goes to the resolver only in open conversation: when the context's input is
  * conversation (the linked call and the two confirmation contexts) and the turn arrived in that
@@ -232,7 +238,8 @@ import {
  *   otherwise without it, every other sentence said in order, word for word. The kinds, and the
  *   place:
  *   - the welcome, which carries the call's disclosure: its last two sentences, the choices, while
- *     the welcome menu has not been stopped and has not said goodbye (`WelcomeMenu`);
+ *     the welcome menu has not been stopped and has not said goodbye, and the call is not on the
+ *     staffed path (`WelcomeMenu`, `enterPairing`);
  *   - the solo start line, which carries the call's disclosure too: its last sentence, which names
  *     0 for help, while the call is in the linked call (`enterLinked`);
  *   - "Connected.": its last sentence, which names 0 for help, in the same place;
@@ -256,16 +263,16 @@ import {
  *   as the solo start line does; the pause, as the pause message does; or `status`.
  *   For every kind but the welcome, whose choices follow the welcome menu as it is whenever the
  *   welcome is sent, the place is taken once the input that queued the line has been handled
- *   (`key-places.ts`): a key, a digit entry, a speech turn as it arrives and as its answer is
- *   acted on, a message, a consent, the end of a confirmation. So the moves of that input itself
- *   do not count, and an input on its own keeps the whole line. A refusal of a withdrawal,
- *   queued when the request facade answers, takes the place of the consent that asked for it,
- *   so an input handled after the consent counts also when it came before the refusal was
- *   queued. A call that has left the place and come back before the line is first sent says the
- *   line without its sentence. A line said again (by 7 or a repeat asked for in speech, also in
- *   place of a line of the keypad menu, as a kept outcome released, or as a copy that the speech
- *   queue sends again after a platform error) is worded as the call stands then. A fault in the
- *   check gives the whole line.
+ *   (`key-places.ts`): a key, a digit entry or the end of a partial code, a speech turn as it
+ *   arrives and as its answer is acted on, a message, a notice, a consent, the end of a
+ *   confirmation. So the moves of that input itself do not count, and an input on its own keeps
+ *   the whole line. A refusal of a withdrawal, queued when the request facade answers, takes the
+ *   place of the consent that asked for it, so an input handled after the consent counts also
+ *   when it came before the refusal was queued. A call that has left the place and come back
+ *   before the line is first sent says the line without its sentence. A line said again (by 7 or
+ *   a repeat asked for in speech, also in place of a line of the keypad menu, as a kept outcome
+ *   released, or as a copy that the speech queue sends again after a platform error) is worded as
+ *   the call stands then. A fault in the check gives the whole line.
  * - Withdrawn if the call leaves the place it was queued for before it is sent (`withdraw`). The
  *   controller hands every dialog one view of the session (`watched-session.ts`; for a consent or
  *   the end of a confirmation, the draft dialog gets it wrapped by `places.statusView`), which
@@ -293,11 +300,12 @@ import {
  *     the call enters the keypad menu. Otherwise they stay, an offer to withdraw opened by 6
  *     included, and those the confirmation words are worded by it as they are sent;
  *   - the pairing dialog's lines: the context the step that queued them leads to, whether the step
- *     was taken for a key, a code, speech or a message (`pairingStep`).
+ *     was taken for a key, a code, the end of a partial code, speech or a message (`pairingStep`).
  *   The welcome menu withdraws its own choices and its line for speech once the call enters its
- *   linked call (`WelcomeMenu.stop`). The draft dialog drops its own lines about a key when their
- *   confirmation ends, and its line said in place of a reading once a later reading starts; the
- *   gate drops its own lines when it closes.
+ *   linked call (`WelcomeMenu.stop`) or the staffed path (`WelcomeMenu.staffedPathEntered`, from
+ *   `enterPairing`). The draft dialog drops its own lines about a key when their confirmation
+ *   ends, and its line said in place of a reading once a later reading starts; the gate drops its
+ *   own lines when it closes.
  * - Not said at all. 7, or a repeat asked for in speech with nothing pending, handled while an
  *   answer queued before it may still be waiting to be sent (`WatchedSessions.answerWaiting`), gets
  *   no line of its own: the line said again, or "There is nothing to repeat yet.", is withdrawn at
@@ -365,25 +373,67 @@ import {
  *   same write uses, so the call says that change once. Each is worded as it is sent, from the
  *   view read then, with its last sentence said only while the call is in the place the dialog
  *   gives for it (see "Lines that name keys"). When the words say so, the call then ends
- *   (`endCall`). A fault while the dialog gives its words is a failed step (`message`), and
- *   nothing is said for that announcement;
- * - the end of the lane (`laneEnded`, after its words, also when they fail) or of the link: alerts
- *   stop following and the resolver forgets what it remembered.
+ *   (`endCall`; see "The end of the call"). A fault while the dialog gives its words is a failed
+ *   step (`message`), and nothing is said for that announcement;
+ * - the end of the lane (`laneEnded`) ends the call after its words, which say so; when they fail,
+ *   the call still ends, with nothing said of the conversation's own, since the outcomes dialog is
+ *   the one speaker of the lane's end. After the words, also when they fail, and at the end of the
+ *   link, alerts stop following and the resolver forgets what it remembered.
  * The draft dialog hears the same messages, to end a confirmation that one of them overtakes.
+ *
+ * Notices. The controller hears the notices of the call's query facade too
+ * (`notice-listeners.ts`). It subscribes once, as the call starts, as it does to the messages, and
+ * the subscription ends as the call ends; one that cannot be made, or ended, is a failed step
+ * (`noticeSubscribe`, `noticeUnsubscribe`), and the call goes on. Each notice is handed, inside the
+ * handling of the notice (`places.during`), as a message is, to every notice listener the
+ * conversation was built with, in their order, with the view of the session the flow was started
+ * with, the one every dialog is handed: from the start of the call until it is over, in whatever
+ * context the call is, and never before or after. A listener that throws is logged with fixed
+ * words, nothing of the notice (`noticeListenerFailed`); that is no failed step, and the listeners
+ * after it still get the notice. The lines a listener queues are its own: never placed, never
+ * withdrawn here, also when a read of the view inside a step of a dialog delivers the notice, as
+ * they are never taken for that step's lines (`handOut`). So a listener queues no line that names
+ * a key (see "Lines that name keys"): nothing would withdraw it once the call has left the place
+ * where the key does what it says. The route says nothing itself, and never throws into the
+ * facade's delivery. No listener is built yet: the conversation is built with none
+ * (`conversationParts`). The draft dialog, the alerts dialog and the resolver subscribe to the
+ * query facade themselves.
+ *
+ * The end of the call. The call ends itself after the words that end it: the outcomes dialog's
+ * words for the end of the lane and for a completed checkout (`endCall`), and the welcome menu's
+ * goodbye. The end is asked through the view of the session (`watched-session.ts`, "The end of the
+ * call"), which from then on drops every line that the speech queue would send after those words
+ * while they wait, from the conversation and from every dialog that queues through the view: a
+ * line as urgent as the least urgent of those words, or less. All of them end with an answer, so
+ * an answer and an alert are dropped, while a safety line and an outcome are handed on, since the
+ * queue sends them before a waiting answer: so is the status of a request that the lane's end
+ * expired, which arrives after the announcement in the same step. The view's `repeat` repeats
+ * nothing then: 7 and a repeat asked for in speech get the line that there is nothing to repeat,
+ * an answer, which is dropped, and 6 releases no kept outcome that way (`replayKeptOutcomes`),
+ * since the queue releases them itself as it ends the call. Each line the view drops leaves one
+ * log line of fixed words, with its priority (`conversationLineDropped`). Once the queue has sent
+ * the end of the call, it drops every later line itself, with no log line: a safety line or an
+ * outcome handed on then, and a copy it would send again after a platform error, are not said and
+ * leave no trace. Inputs and messages are still routed until the call is over; only what they
+ * would say after those words is dropped.
  *
  * Modes. 1 at the welcome starts a solo demo through the session facade; once it has started the
  * call is in the linked context of a solo demo. 2 at the welcome hands the call to the pairing
  * dialog (`pairing/`), and so do these inputs of the staffed path until the link: a full code from
- * the code entry, 1 and 2 at the store and lane readback, caller speech in the three pairing
- * contexts, which never reaches the model, and the pairing announcements. In the readback and the
- * wait every other key gets the prompt for a key with no action, but 8 and 9, which a staffed call
- * ignores silently. Each step of the dialog says where the call goes (`PairingStep`): nowhere; the
- * code entry, the readback or the wait for the cashier, as a staffed call; the linked call of a
- * staffed checkout, whose first line is said here (`enterLinked`); or back to the welcome menu,
- * with no mode. The welcome menu is stopped only as the call enters its linked call, or as the call
- * ends, so that it can still say the choices again: a mode that cannot be taken up, and a staffed
- * path that leads back to the welcome, are said by the welcome menu (`offerAgain`), with the
- * choices after the reason, so that both lines count before the choices are said again.
+ * the code entry, the report that the code entry cleared a partial code after its idle time, in the
+ * code entry alone (`digitsCleared`), 1 and 2 at the store and lane readback, caller speech in the
+ * three pairing contexts, which never reaches the model, and the pairing announcements. In the
+ * readback and the wait every other key gets the prompt for a key with no action, but 8 and 9,
+ * which a staffed call ignores silently. Each step of the dialog says where the call goes
+ * (`PairingStep`): nowhere; the code entry, the readback or the wait for the cashier, as a staffed
+ * call; the linked call of a staffed checkout, whose first line is said here (`enterLinked`); or
+ * back to the welcome menu, with no mode. The welcome menu is stopped only as the call enters its
+ * linked call, or as the call ends, so that it can still say the choices again: a mode that cannot
+ * be taken up, and a staffed path that leads back to the welcome, are said by the welcome menu
+ * (`offerAgain`), with the choices after the reason, so that both lines count before the choices
+ * are said again. As the call enters the code entry, the readback or the wait, the welcome menu is
+ * told instead (`enterPairing`): it withdraws its lines that name 0, 1 and 2 still waiting, and
+ * neither says the choices again nor says goodbye while the call is on the path.
  *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
@@ -411,6 +461,12 @@ export interface ConversationParts {
    * conversation builds its own.
    */
   readonly outcomes?: OutcomesDialog;
+  /**
+   * The parts of the call that hear the query facade's notices with the call's session
+   * (`notice-listeners.ts`), each notice handed to them in this order (see "Notices"). Without it,
+   * none.
+   */
+  readonly noticeListeners?: readonly NoticeListener[];
 }
 
 const TOTAL: Question = Object.freeze({ field: 'total' });
@@ -673,6 +729,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
   const pairing = parts.pairing ?? createPairingDialog(deps);
   const outcomes = parts.outcomes ?? createOutcomesDialog(deps);
+  /** The notice listeners, as the conversation was built with them (see "Notices"). */
+  const listeners: readonly NoticeListener[] = Object.freeze([...(parts.noticeListeners ?? [])]);
   const inputs = contextInputs(deps.config.timing);
   /**
    * Where the call stands for the lines that end with a sentence naming a key (`key-places.ts`):
@@ -697,9 +755,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * with the last answer sent from outside the menu (`repeatLast`), but for a line whose call to
    * the speech queue threw, which gives back no id, and a line whose send failed or was refused,
    * which the view takes for sent (see "Lines that name keys"). It reads whether the menu is open,
-   * by the keypad context, as each answer is queued.
+   * by the keypad context, as each answer is queued. Once the end of the call was asked through it,
+   * it drops each line that would be said after the words that end the call, and each such line
+   * leaves one log line of fixed words, with its priority (see "The end of the call").
    */
-  const watched = watchSessions(() => GUIDED_CONTEXTS.has(context));
+  const watched = watchSessions(
+    () => GUIDED_CONTEXTS.has(context),
+    (priority) => {
+      try {
+        logger.info(
+          { event: 'conversationLineDropped', priority },
+          'a line queued after the end of the call was asked was dropped',
+        );
+      } catch {
+        // A failing log line never stops the call.
+      }
+    },
+  );
   /**
    * The lines that name keys and may not have been sent yet, each with what it holds for: each is
    * withdrawn once the call has left the place it was queued for (`withdraw`).
@@ -715,6 +787,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** The view of the session the flow was started with: the same object for the whole call. */
   let held: FlowSession | null = null;
   let stopHearing: Unsubscribe | null = null;
+  /** Ends the subscription to the query facade's notices (see "Notices"). */
+  let stopNotices: Unsubscribe | null = null;
   let begun = false;
   let over = false;
   /**
@@ -1165,10 +1239,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /* The staffed path. */
 
-  /** Moves a staffed call into a context of the staffed path before the link. */
+  /**
+   * Moves a staffed call into a context of the staffed path before the link, then tells the welcome
+   * menu, which withdraws its lines that name 0, 1 and 2 still waiting and waits for no choice while
+   * the call is on the path, but is not stopped, so that it can still offer the choices if the path
+   * leads back (`WelcomeMenu.staffedPathEntered`). It is told again at each move between the code
+   * entry, the readback and the wait, which changes nothing more. A welcome menu that throws is a
+   * failed step, and the call is on the path all the same.
+   */
   const enterPairing = (target: FlowSession, next: KeypadContext): void => {
     mode = 'staffed';
     enter(target, next);
+    guard('welcome', () => {
+      welcome.staffedPathEntered();
+    });
   };
 
   /**
@@ -1287,7 +1371,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * Says the interrupted outcomes kept for replay. The speech queue releases them through `repeat`,
-   * which also queues the last answer again; that copy is taken back before it is sent.
+   * which also queues the last answer again; that copy is taken back before it is sent. Once the
+   * end of the call was asked, the view's `repeat` gives null and releases nothing, and the queue
+   * releases them itself as it ends the call (see "The end of the call").
    */
   const replayKeptOutcomes = (target: FlowSession): void => {
     try {
@@ -2043,12 +2129,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * Asks the session to end the call, as the outcomes dialog's words say, once they are queued:
-   * when they play relative to the end of the call is the session's to decide.
+   * Asks the session to end the call, as the outcomes dialog's words say, once they are queued,
+   * through the view, given the priorities of those words (`closing`; none when no words were
+   * given): from then on the view drops every line that would be said after them (see "The end of
+   * the call"). When the words play relative to the end of the call is the session's to decide.
    */
-  const endCall = (target: FlowSession): void => {
+  const endCall = (target: FlowSession, closing: readonly SpeechPriority[]): void => {
     try {
-      target.end();
+      watched.endAfter(target, closing);
     } catch {
       failed('end');
     }
@@ -2060,8 +2148,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const outcomeHeard = (target: FlowSession, announcement: OutcomeAnnouncement): void => {
     const words = outcomes.heard(announcement);
-    for (const line of words.lines) sayOutcome(target, line);
-    if (words.then === 'end') endCall(target);
+    const closing: SpeechPriority[] = [];
+    for (const line of words.lines) {
+      sayOutcome(target, line);
+      closing.push(line.priority);
+    }
+    if (words.then === 'end') endCall(target, closing);
   };
 
   /**
@@ -2092,14 +2184,67 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         outcomeHeard(target, announcement);
         return;
       }
-      // The end of the lane: its words, then the basket is gone, also when the words fail.
+      // The end of the lane: its words, then the basket is gone, also when the words fail. A call
+      // whose words for it failed still ends, with nothing said of the conversation's own: the
+      // outcomes dialog is the one speaker of the lane's end.
+      let worded = false;
       try {
         outcomeHeard(target, announcement);
+        worded = true;
       } finally {
+        if (!worded) endCall(target, []);
         basketEnded();
       }
     } catch {
       failed('message');
+    }
+  };
+
+  /* Notices. */
+
+  /**
+   * A listener that threw: logged with fixed words, nothing of the notice. It is no failed step,
+   * so it decides nothing about whether a turn is reported to the gate.
+   */
+  const listenerFailed = (): void => {
+    try {
+      logger.warn({ event: 'noticeListenerFailed' }, 'a listener of the basket notices failed');
+    } catch {
+      // A failing log line never stops the call.
+    }
+  };
+
+  /**
+   * `noticed`'s work: every listener, in order, with the view of the session held for the call. The
+   * listeners run in a watch of their own (`WatchedSessions.watch`), whose ids nothing reads: a
+   * notice that a read of the view delivers inside a step of a dialog leaves the lines a listener
+   * queues out of that step's lines, so they are neither placed nor withdrawn with them.
+   */
+  const handOut = (notice: BasketNotice): void => {
+    const target = held;
+    if (over || target === null) return;
+    watched.watch(() => {
+      for (const listener of listeners) {
+        try {
+          listener.noticed(notice, target);
+        } catch {
+          listenerFailed();
+        }
+      }
+    });
+  };
+
+  /**
+   * A notice of the call's query facade (see "Notices"), handed out inside the handling of the
+   * notice (`places.during`), as a message is. Nothing of it throws into the facade's delivery.
+   */
+  const noticed = (notice: BasketNotice): void => {
+    try {
+      places.during(() => {
+        handOut(notice);
+      });
+    } catch {
+      // The route never throws into the query facade's delivery.
     }
   };
 
@@ -2162,6 +2307,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       } catch {
         failed('subscribe');
       }
+      try {
+        stopNotices = facades.query.onNotice(noticed);
+      } catch {
+        failed('noticeSubscribe');
+      }
       applyInput(target, 'welcome');
       guard('welcome', () => {
         welcome.start(target);
@@ -2196,6 +2346,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         }
         if (context !== 'guidedQuantity' || entry.mode !== 'quantityDigits') return;
         guidedStep(target, () => guided.quantity(entry, target), true);
+      } catch {
+        failed('digits');
+      }
+    },
+
+    digitsCleared(session: FlowSession): void {
+      if (over) return;
+      try {
+        const target = watched.viewOf(session);
+        forgetSent(target);
+        // A partial code cleared after the entry's idle time: the pairing dialog's, in the code
+        // entry alone (see "Modes").
+        if (context !== 'pairingCode') return;
+        pairingStep(target, () => pairing.cleared(target));
       } catch {
         failed('digits');
       }
@@ -2288,6 +2452,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       });
     },
 
+    digitsCleared(session: FlowSession): void {
+      places.during(() => {
+        handling.digitsCleared(session);
+      });
+    },
+
     speech(turn: SpeechTurn, session: FlowSession): void {
       places.during(() => {
         handling.speech(turn, session);
@@ -2320,8 +2490,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (over) return;
       over = true;
       // The welcome menu and the pairing dialog stop first, with any timer they hold; then
-      // everything that follows the basket stops, and the query facade ends every subscription to
-      // it.
+      // everything that follows the basket stops, the notices are no longer heard, and the query
+      // facade ends every subscription to it.
       guard('welcome', () => {
         welcome.stop();
       });
@@ -2341,6 +2511,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       stopHearing = null;
       guard('unsubscribe', () => {
         stop?.();
+      });
+      const stopNoticed = stopNotices;
+      stopNotices = null;
+      guard('noticeUnsubscribe', () => {
+        stopNoticed?.();
       });
       guard('close', () => {
         facades.query.close();

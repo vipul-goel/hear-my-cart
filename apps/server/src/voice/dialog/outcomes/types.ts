@@ -26,8 +26,9 @@ import type { DialogDeps } from '../types.js';
  * The words are asked for inside a delivery of the bus, so the dialog reads the facades only and
  * takes no step through them (`services/facade.ts`). A fault in reading the announcement or the
  * request facade while the words are given is thrown on: the conversation logs it as a failed step
- * (`message`) and says nothing for that announcement. A fault in reading the view then, for the
- * name of an item, only leaves the name out.
+ * (`message`) and says nothing for that announcement. For `laneEnded` the conversation still ends
+ * the call then, with nothing said of its own, and alerts stop and the resolver forgets as above. A
+ * fault in reading the view then, for the name of an item, only leaves the name out.
  */
 
 /** An announcement queued for one call, as its session facade delivers it. */
@@ -79,7 +80,10 @@ export interface OutcomeWords {
   readonly lines: readonly OutcomeLine[];
   /**
    * `end`: once the lines are queued, the conversation asks the session to end the call, which
-   * sends the speech still waiting, alerts excepted, then ends it; `stay`: the call goes on.
+   * sends the speech still waiting, alerts excepted, then ends it. From then on the conversation's
+   * view of the session drops each line queued later that the queue would send after these lines
+   * (`controller/watched-session.ts`, "The end of the call"), and once the end has been sent the
+   * queue drops every later line itself. `stay`: the call goes on.
    */
   readonly then: 'stay' | 'end';
 }

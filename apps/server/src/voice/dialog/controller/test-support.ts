@@ -101,6 +101,11 @@ export interface ConversationHarnessOptions {
    * through the scripted one. Default: the scripted one as it is.
    */
   readonly track?: (scripted: ScriptedPlaybackTracker) => PlaybackTracker;
+  /**
+   * Asked each time the flow asks its view of the session to end the call: true makes that call
+   * throw, and the session is not asked. Default: every call reaches the session.
+   */
+  readonly endThrows?: () => boolean;
 }
 
 interface FakePort extends RelaySocketPort {
@@ -219,8 +224,9 @@ export function traced<T extends object>(name: string, target: T, trace: string[
 
 /**
  * The seven dialog modules of a conversation, traced. The key places, shared with the pause dialog,
- * and the pairing and outcomes dialogs are passed on as they are, untraced: a trace lists the calls
- * into the seven modules only, and those two dialogs are followed by what the call says.
+ * the pairing and outcomes dialogs and the notice listeners are passed on as they are, untraced: a
+ * trace lists the calls into the seven modules only, and the others are followed by what the call
+ * says.
  */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
   return {
@@ -234,6 +240,7 @@ export function tracedParts(parts: ConversationParts, trace: string[]): Conversa
     keyPlaces: parts.keyPlaces,
     pairing: parts.pairing,
     outcomes: parts.outcomes,
+    noticeListeners: parts.noticeListeners,
   };
 }
 
@@ -253,8 +260,16 @@ export function outermost(trace: readonly string[]): string[] {
   return calls;
 }
 
-/** The flow's view of the session, recording every utterance queued and every turn worked out. */
-function recordingView(inner: FlowSession, queued: Utterance[], understood: Turn[]): FlowSession {
+/**
+ * The flow's view of the session, recording every utterance queued and every turn worked out. Its
+ * `end` throws, without asking the session, whenever `endThrows` says so.
+ */
+function recordingView(
+  inner: FlowSession,
+  queued: Utterance[],
+  understood: Turn[],
+  endThrows: () => boolean,
+): FlowSession {
   const speech: SpeechQueue = Object.freeze({
     say(utterance: Utterance): UtteranceId {
       queued.push(utterance);
@@ -293,6 +308,7 @@ function recordingView(inner: FlowSession, queued: Utterance[], understood: Turn
       inner.setPaused(next);
     },
     end: () => {
+      if (endThrows()) throw new Error('The session could not end the call.');
       inner.end();
     },
   });
@@ -398,7 +414,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
   const turns: SpeechTurn[] = [];
   let recorded: FlowSession | null = null;
   const viewOf = (inner: FlowSession): FlowSession => {
-    recorded ??= recordingView(inner, queued, understood);
+    recorded ??= recordingView(inner, queued, understood, options.endThrows ?? (() => false));
     return recorded;
   };
 
@@ -420,6 +436,9 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     },
     digitsCollected(entry, target) {
       inner.digitsCollected(entry, viewOf(target));
+    },
+    digitsCleared(target) {
+      inner.digitsCleared?.(viewOf(target));
     },
     speech(turn, target) {
       turns.push(turn);

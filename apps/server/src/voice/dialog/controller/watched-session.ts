@@ -1,9 +1,11 @@
-import type {
-  FlowSession,
-  SpeechPriority,
-  SpeechQueue,
-  Utterance,
-  UtteranceId,
+import { createIdSequence } from '../../session/ids.js';
+import {
+  SPEECH_PRIORITIES,
+  type FlowSession,
+  type SpeechPriority,
+  type SpeechQueue,
+  type Utterance,
+  type UtteranceId,
 } from '../../session/types.js';
 
 /*
@@ -19,12 +21,13 @@ import type {
  *
  * The view is the session in every part but its speech queue. The gate, the turns, the input and
  * the playback view are the session's own objects; `ended` is read from the session when asked;
- * `paused`, `setPaused` and `end` call the session's own. The speech queue's four calls go to the
- * session's queue and give back exactly what it gives. A line at the `answer` priority is handed to
- * the queue with its own priority, coalescing key and words, through a render function of the
- * view's own, which notes that the line was rendered, calls the line's own render function, and
- * notes the line as the last answer sent when that gives words (below). Every other line is handed
- * on as it is.
+ * `paused`, `setPaused` and `end` call the session's own, and `end` first notes that the end of the
+ * call was asked. The speech queue's four calls go to the session's queue and give back exactly
+ * what it gives, but for the lines the view drops, and `repeat`, once the end of the call was asked
+ * (see "The end of the call" below). A line at the `answer` priority is handed to the queue with
+ * its own priority, coalescing key and words, through a render function of the view's own, which
+ * notes that the line was rendered, calls the line's own render function, and notes the line as
+ * the last answer sent when that gives words (below). Every other line is handed on as it is.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -93,6 +96,29 @@ import type {
  *   open, does not.
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent.
+ *
+ * The end of the call. Once the end of the call has been asked through the view (`endAfter`, or the
+ * view's own `end`), the view hands the queue only the lines that the queue would send before the
+ * words that end the call while those words still wait. The queue sends the most urgent line
+ * first, and the oldest first within a priority, so a line queued later goes before those words
+ * only when it is more urgent than the least urgent of them; alerts are not counted among them,
+ * since the queue drops alerts as it ends the call. The words are the priorities `endAfter` is
+ * given. With none, and when `end` is called alone, as the welcome menu does just after it queues
+ * its goodbye, an answer, they count as an answer, so that only safety lines and outcomes are
+ * handed on.
+ * - Every other line is dropped by the view: it is not handed to the queue, not noted, and never
+ *   counted as waiting, and it gets an id of the view's own, which names nothing sent; `cancel`
+ *   with that id drops nothing and gives false. Each line the view drops is told to `dropped` once,
+ *   with its priority, and the conversation logs it.
+ * - `repeat` repeats nothing and gives null, as when there is nothing to repeat, and nothing is
+ *   told to `dropped`: the line said again would follow those words, and the queue releases the
+ *   outcomes it kept as it ends the call.
+ * - A line whose priority is none of the four is handed on as before, for the queue to refuse.
+ * - The lines handed on are the queue's. Once the queue has sent the end of the call, it drops
+ *   every later line itself and leaves no trace of it: a safety line or an outcome handed on then,
+ *   and a copy that it would send again after a platform error, are not said and not logged.
+ * An end asked again keeps what it was first asked with. A call to `end` that throws leaves no end
+ * asked. The consent gate's lines never pass through the view.
  */
 
 /** The ids that came back for the lines queued through a view while the conversation watched. */
@@ -154,6 +180,14 @@ export interface WatchedSessions {
    * the keypad menu (see the header); null when none has been sent, and for a session never viewed.
    */
   lastSentOutsideMenu(view: FlowSession): (() => string) | null;
+  /**
+   * Asks the session of a view to end the call once the words just queued for that end have been
+   * said, given by their priorities (`closing`): from then on the view hands the queue only the
+   * lines it sends before those words (see the header, "The end of the call"). What the session's
+   * `end` throws is thrown on, and leaves no end asked. A session never viewed is asked through
+   * the object given.
+   */
+  endAfter(view: FlowSession, closing: readonly SpeechPriority[]): void;
 }
 
 interface Noting {
@@ -193,6 +227,13 @@ interface Track {
   last: Line | null;
   /** The line of the last answer sent from outside the keypad menu (see the header). */
   outside: Line | null;
+  /**
+   * Null until the end of the call is asked through the view; then the rank (`rankOf`) from which
+   * a line is dropped, as it would be said after the words that end the call (see the header).
+   */
+  endFrom: number | null;
+  /** The ids the view gave the lines it dropped: `cancel` drops nothing for them. */
+  readonly dropped: Set<string>;
 }
 
 interface Viewed {
@@ -203,6 +244,43 @@ interface Viewed {
 /** The priorities whose lines the queue sends before any answer. */
 const ABOVE_ANSWER: ReadonlySet<SpeechPriority> = new Set<SpeechPriority>(['safety', 'outcome']);
 
+/** Where a priority stands in the queue's order: 0 for the most urgent; -1 for none of the four. */
+function rankOf(priority: unknown): number {
+  return (SPEECH_PRIORITIES as readonly unknown[]).indexOf(priority);
+}
+
+const ANSWER_RANK = rankOf('answer');
+
+/**
+ * The rank from which a line queued once the end is asked would be said after the words that end
+ * the call: the least urgent of those words, alerts aside; an answer when there are none.
+ */
+function endFromOf(closing: readonly SpeechPriority[]): number {
+  let from: number | null = null;
+  for (const priority of closing) {
+    const rank = rankOf(priority);
+    if (rank === -1 || priority === 'alert') continue;
+    from = from === null ? rank : Math.max(from, rank);
+  }
+  return from ?? ANSWER_RANK;
+}
+
+/**
+ * Asks the session to end the call, with the rank from which lines are dropped noted first,
+ * unless an end was asked already; a call that throws leaves the track as it was.
+ */
+function askEnd(track: Track, from: number): void {
+  const before = track.endFrom;
+  track.endFrom ??= from;
+  let asked = false;
+  try {
+    track.session.end();
+    asked = true;
+  } finally {
+    if (!asked) track.endFrom = before;
+  }
+}
+
 /** True for an id the queue could have given: a string. */
 function isId(id: unknown): id is UtteranceId {
   return typeof id === 'string';
@@ -212,11 +290,18 @@ function isId(id: unknown): id is UtteranceId {
  * The views of one call's sessions. `menuOpen` says whether a keypad menu is open now; it is read
  * as each answer is queued through a view, and one that throws counts as open, so that the answer
  * is not taken for one from outside the menu unless the conversation marks it as closing the menu.
+ * `dropped` is told of each line dropped because the end of the call was asked (see the header);
+ * one that throws is passed by.
  */
-export function watchSessions(menuOpen: () => boolean): WatchedSessions {
+export function watchSessions(
+  menuOpen: () => boolean,
+  dropped: (priority: SpeechPriority) => void = () => undefined,
+): WatchedSessions {
   /** Each viewed session, under the session and under its view. */
   const known = new WeakMap<FlowSession, Viewed>();
   let noting: Noting | null = null;
+  /** The view's own ids, for the lines it drops once the end of the call was asked. */
+  const droppedId = createIdSequence('drop');
 
   const menuOpenNow = (): boolean => {
     try {
@@ -235,6 +320,25 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
       above: new Set<string>(),
       last: null,
       outside: null,
+      endFrom: null,
+      dropped: new Set<string>(),
+    };
+
+    /** True for a line of this priority once the end was asked, when it would follow its words. */
+    const afterEnd = (priority: unknown): boolean => {
+      const rank = rankOf(priority);
+      return track.endFrom !== null && rank !== -1 && rank >= track.endFrom;
+    };
+    /** Drops a line queued once the end was asked (see the header), and gives the view's own id. */
+    const drop = (priority: SpeechPriority): UtteranceId => {
+      try {
+        dropped(priority);
+      } catch {
+        // A failing report never stops the call.
+      }
+      const id = droppedId() as UtteranceId;
+      track.dropped.add(id);
+      return id;
     };
 
     /** `answer` has left the queue: so has every answer queued before it. */
@@ -287,6 +391,8 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
       say(utterance: Utterance): UtteranceId {
         // Anything but a well-formed answer goes to the queue as it is, to be queued or refused.
         const shaped = typeof utterance === 'object' && utterance !== null;
+        const priority: unknown = shaped ? utterance.priority : undefined;
+        if (afterEnd(priority)) return drop(priority as SpeechPriority);
         const render: unknown = shaped ? utterance.render : undefined;
         if (shaped && utterance.priority === 'answer' && typeof render === 'function') {
           return sayAnswer(utterance, render as () => string);
@@ -304,6 +410,9 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
         }
       },
       repeat(): UtteranceId | null {
+        // The answer said again is an answer: once the end is asked, it would follow its words, so
+        // nothing is repeated. The queue releases the outcomes it kept as it ends the call.
+        if (afterEnd('answer')) return null;
         const id = session.speech.repeat();
         if (isId(id)) {
           track.waiting.push({ id, key: undefined, line: null, rendered: false });
@@ -312,9 +421,10 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
         return id;
       },
       cancel(id: UtteranceId): boolean {
-        const dropped = session.speech.cancel(id);
+        if (track.dropped.has(id)) return false;
+        const cancelled = session.speech.cancel(id);
         track.waiting = track.waiting.filter((answer) => answer.id !== id);
-        return dropped;
+        return cancelled;
       },
       waiting: (): number => session.speech.waiting(),
     });
@@ -333,7 +443,7 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
         session.setPaused(next);
       },
       end: (): void => {
-        session.end();
+        askEnd(track, ANSWER_RANK);
       },
     });
     const viewed: Viewed = { view, track };
@@ -397,6 +507,15 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
   const lastSentOutsideMenu = (view: FlowSession): (() => string) | null =>
     known.get(view)?.track.outside?.render ?? null;
 
+  const endAfter = (view: FlowSession, closing: readonly SpeechPriority[]): void => {
+    const track = known.get(view)?.track;
+    if (track === undefined) {
+      view.end();
+      return;
+    }
+    askEnd(track, endFromOf(closing));
+  };
+
   return Object.freeze({
     viewOf,
     watch,
@@ -405,5 +524,6 @@ export function watchSessions(menuOpen: () => boolean): WatchedSessions {
     markClosingLines,
     lastSentIsMenuLine,
     lastSentOutsideMenu,
+    endAfter,
   });
 }
