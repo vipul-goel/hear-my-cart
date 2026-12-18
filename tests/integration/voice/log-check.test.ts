@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { expectCleanLog } from './voice-call.js';
 
 /*
- * The shared log check, shown to look for a value of digits alone only outside the logger's own
- * numbers, and to keep failing on a real leak.
+ * The shared log check, shown to look for a value of digits alone only outside the logger's time,
+ * and to keep failing on a real leak, in any other numeric field too.
  */
 
 const DIGITS = '7356';
@@ -56,6 +56,21 @@ describe('[T15] the shared log check', () => {
 
   it('[T15] a value of digits alone as a string under a logger name fails in the search for the value', () => {
     const capture = captureOf({ level: 30, time: TIME, msg: 'a line', port: DIGITS });
+    expect(() => expectCleanLog(capture, [DIGITS])).toThrow(notContain(DIGITS));
+  });
+
+  it('[T15] a value of digits alone as a durationMs number fails in the search for the value', () => {
+    const capture = captureOf({ level: 30, time: TIME, msg: 'a line', durationMs: 7356 });
+    expect(() => expectCleanLog(capture, [DIGITS])).toThrow(notContain(DIGITS));
+  });
+
+  it('[T15] a value of digits alone as a statusCode number fails in the search for the value', () => {
+    const capture = captureOf({ level: 30, time: TIME, msg: 'a line', statusCode: 7356 });
+    expect(() => expectCleanLog(capture, [DIGITS])).toThrow(notContain(DIGITS));
+  });
+
+  it('[T15] a value of digits alone as a port number fails in the search for the value', () => {
+    const capture = captureOf({ level: 30, time: TIME, msg: 'a line', port: 7356 });
     expect(() => expectCleanLog(capture, [DIGITS])).toThrow(notContain(DIGITS));
   });
 

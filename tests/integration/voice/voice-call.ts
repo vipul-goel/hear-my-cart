@@ -126,13 +126,13 @@ export async function voiceTestApp(options: TestAppOptions): Promise<TestApp> {
 /**
  * The log oracle: the strict keypad check, no run of four or more digits once separated digits
  * are joined, and none of the given values (the caller's words, the relay token, identifiers, the
- * signing secret). A value of digits alone is looked for in the text without the logger's own
- * numbers, since it can match the logger's time by chance; every other value is looked for in the
- * raw lines.
+ * signing secret). A value of digits alone is looked for in the text without the logger's time,
+ * since it can match the time by chance; every other numeric field stays in that text. Every other
+ * value is looked for in the raw lines.
  */
 export function expectCleanLog(capture: LineCapture, forbidden: readonly string[]): void {
   const rawText = capture.lines.join('');
-  // The text without the logger's numbers is parsed and written again; a line that does not come
+  // The text without the logger's time is parsed and written again; a line that does not come
   // back the same (a key written twice, for one) would lose a value before the search.
   capture.lines.forEach((line, index) => {
     const unchanged = JSON.stringify(JSON.parse(line)) === line.replace(/\r?\n$/, '');
@@ -140,10 +140,10 @@ export function expectCleanLog(capture: LineCapture, forbidden: readonly string[
       true,
     );
   });
-  const textWithoutLoggerNumbers = capture.textWithoutLoggerNumbers();
+  const textWithoutTime = capture.textWithoutTime();
   for (const value of forbidden) {
     expect(value.length).toBeGreaterThan(3);
-    expect(/^\d+$/.test(value) ? textWithoutLoggerNumbers : rawText).not.toContain(value);
+    expect(/^\d+$/.test(value) ? textWithoutTime : rawText).not.toContain(value);
   }
   expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\d{4,}/);
   expectNoKeypadCharacter(capture);
