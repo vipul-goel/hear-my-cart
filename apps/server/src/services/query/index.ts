@@ -68,6 +68,8 @@
  *   (`notLinked`), because the view could not stay fresh. Either error goes back to the source.
  * - `view()` and the facade's creation never throw: a reader gets the view as it stands, even
  *   when a listener failed while hearing about the snapshot the read caused.
+ * - A catalog whose offers cannot be read costs a line `hasOffer` alone, which is then false: every
+ *   other fact of the line is given.
  */
 import type { Basket, Event, Line, LineChangeCause, Revision } from '@hear-my-cart/contracts';
 import type { CatalogItem } from '@hear-my-cart/domain/catalog';
@@ -190,9 +192,20 @@ export const createQueryFacade: CreateQueryFacade = (deps: QueryFacadeDeps): Que
             unitPricePaise: line.unitPricePaise,
             discountPaise: line.discountPaise,
             linePricePaise: line.extendedNetPaise,
+            hasOffer: hasOffer(line),
           });
     lineFactsCache.set(line, facts);
     return facts;
+  }
+
+  /** True when the catalog has an offer for the line's item; false when it cannot be read. */
+  function hasOffer(line: Line): boolean {
+    try {
+      return catalog.offerFor(line.sku, line.variant) !== null;
+    } catch {
+      // Every other fact of the line still stands, and no offer is claimed.
+      return false;
+    }
   }
 
   function changeFacts(

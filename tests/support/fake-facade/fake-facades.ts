@@ -287,6 +287,15 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       unitPlural: item.unitPlural,
     });
 
+  /** True when the catalog has an offer for the line's item; false when it cannot be read. */
+  const hasOffer = (line: Line): boolean => {
+    try {
+      return catalog.offerFor(line.sku, line.variant) !== null;
+    } catch {
+      return false;
+    }
+  };
+
   const factsOf = (line: Line): LineFacts =>
     Object.freeze({
       lineId: line.lineId,
@@ -296,6 +305,7 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       unitPricePaise: line.unitPricePaise,
       discountPaise: line.discountPaise,
       linePricePaise: line.extendedNetPaise,
+      hasOffer: hasOffer(line),
     });
 
   const makeLine = (sku: Sku, quantity: Quantity, discountPaise: Paise): Line => {

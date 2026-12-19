@@ -109,6 +109,7 @@ const NO_FACT: readonly RegExp[] = [
   /^The register confirmed your request\.$/,
   /^Current bill details are unavailable right now\.$/,
   /^The cashier reviewed the (?:[a-z ]+ )?offer\.$/,
+  /^The cashier reviewed your discount request for [a-z ]+\.$/,
   /^No change was made\.$/,
   /^The cashier reviewed the price(?: of [a-z ]+)? and made no change\.$/,
   /^The cashier reviewed your request and made no change\.$/,
@@ -511,25 +512,25 @@ describe('[F08] what the status of a request states is what its words give', () 
       [
         reviewed('discountReview'),
         bill,
-        'The cashier reviewed the instant coffee offer. No discount was added.',
+        'The cashier reviewed your discount request for instant coffee. No discount was added.',
         [discount],
       ],
       [
         reviewed('discountReview'),
         offer,
-        'The cashier reviewed the instant coffee offer. The bill shows a discount of forty rupees on instant coffee.',
+        'The cashier reviewed your discount request for instant coffee. The bill shows a discount of forty rupees on instant coffee.',
         [discount],
       ],
       [
         reviewed('discountReview'),
         gone,
-        'The cashier reviewed the instant coffee offer. Instant coffee is no longer on the bill.',
+        'The cashier reviewed your discount request for instant coffee. Instant coffee is no longer on the bill.',
         [quantity],
       ],
       [
         reviewed('discountReview'),
         { ...bill, discountsComplete: false },
-        'The cashier reviewed the instant coffee offer. No change was made.',
+        'The cashier reviewed your discount request for instant coffee. No change was made.',
         [],
       ],
       [
@@ -619,13 +620,13 @@ describe('[F08] what the status of a request states is what its words give', () 
       [
         reviewed('discountReview'),
         againReduced,
-        `The cashier reviewed the instant coffee offer. ${twice} One packet is on the register.`,
+        `The cashier reviewed your discount request for instant coffee. ${twice} One packet is on the register.`,
         [quantity],
       ],
       [
         reviewed('discountReview'),
         { ...againReduced, discountsComplete: false },
-        'The cashier reviewed the instant coffee offer. No change was made.',
+        'The cashier reviewed your discount request for instant coffee. No change was made.',
         [],
       ],
       [
@@ -647,6 +648,28 @@ describe('[F08] what the status of a request states is what its words give', () 
       expect(requestStatusAnswer(each, bills)).toBe(words);
       expect(statedByStatus(each, bills), words).toEqual(stated);
     }
+  });
+
+  it('[F08] a discount review closed with no change states the same of the bill whether or not the store has an offer for the item: only the sentence that gives no fact differs', () => {
+    const offered = 'The cashier reviewed the instant coffee offer.';
+    const neutral = 'The cashier reviewed your discount request for instant coffee.';
+    const withOffer = (bill: BasketFacts, hasOffer: boolean): BasketFacts => {
+      const told = (each: LineFacts): LineFacts => ({ ...each, hasOffer });
+      return { ...bill, lines: bill.lines.map(told), removed: bill.removed.map(told) };
+    };
+    let compared = 0;
+    for (const each of requestsOf('discountReview', 'REVIEWED_NO_CHANGE')) {
+      for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE]) {
+        const [known, unknown] = [withOffer(bill, true), withOffer(bill, false)];
+        const words = requestStatusAnswer(each, known);
+        const stated = givenBy(words).map(questionOf);
+        expect(requestStatusAnswer(each, unknown), name).toBe(words.replace(offered, neutral));
+        expect(statedByStatus(each, known), `${name}: ${words}`).toEqual(stated);
+        expect(statedByStatus(each, unknown), `${name}: ${words}`).toEqual(stated);
+        if (words.startsWith(offered)) compared += 1;
+      }
+    }
+    expect(compared, 'bills that name the item').toBeGreaterThan(0);
   });
 
   it('[F08] word for word, a verified quantity request by the count asked for and the count now: the quantity whenever the words say how the line stands, the total where they give it, and nothing beside a confirmation alone', () => {

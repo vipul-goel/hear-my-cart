@@ -6,6 +6,7 @@ import type {
   BasketNotice,
   BasketView,
   CallBasketSource,
+  LineFacts,
   QueryFacade,
 } from '../facade.js';
 import { createQueryFacade } from './index.js';
@@ -104,6 +105,7 @@ describe('query facade: linking', () => {
       unitPricePaise: 24_000,
       discountPaise: 0,
       linePricePaise: 48_000,
+      hasOffer: false,
     });
     expect(view.catalog.map((item) => item.sku)).toEqual(['COF-I', 'RIC', 'BRD', 'TEA', 'COF-F']);
     expect(view.pricesComplete).toBe(true);
@@ -455,6 +457,105 @@ describe('query facade: lines and latest changes', () => {
     const again = view.lines.find((line) => line.item.sku === SKU.bread);
     expect(again?.lineId).not.toBe(bread.lineId);
     expect(view.removed.map((line) => line.lineId)).toEqual([bread.lineId]);
+  });
+
+  /** Whether each line the view shows has an offer, by SKU: on the bill, then removed. */
+  function offers(query: QueryFacade): {
+    readonly lines: readonly (readonly [string, boolean])[];
+    readonly removed: readonly (readonly [string, boolean])[];
+  } {
+    const { lines, removed } = facts(query.view());
+    const told = (line: LineFacts): readonly [string, boolean] => [line.item.sku, line.hasOffer];
+    return { lines: lines.map(told), removed: removed.map(told) };
+  }
+
+  it('[F07] a line has an offer when the catalog has one for its item: the rice and no other, also with the offer already on it', () => {
+    const { register, query } = linkedSample();
+    register.scan(SKU.filterCoffee);
+    const onlyRice = [
+      ['COF-I', false],
+      ['RIC', true],
+      ['BRD', false],
+      ['TEA', false],
+      ['COF-F', false],
+    ];
+
+    expect(offers(query)).toEqual({ lines: onlyRice, removed: [] });
+    register.applyOffer(SKU.rice);
+    expect(facts(query.view()).lines[1]?.discountPaise).toBe(4000);
+    expect(offers(query)).toEqual({ lines: onlyRice, removed: [] });
+  });
+
+  it('[F07] a removed line still says whether its item has an offer, and so does the line it is scanned again as', () => {
+    const { register, query } = linkedSample();
+
+    register.setQuantity(SKU.rice, 0);
+    register.setQuantity(SKU.tea, 0);
+    const removed = [
+      ['RIC', true],
+      ['TEA', false],
+    ];
+    const left = [
+      ['COF-I', false],
+      ['BRD', false],
+    ];
+    expect(offers(query)).toEqual({ lines: left, removed });
+
+    register.scan(SKU.rice);
+    register.scan(SKU.tea);
+    expect(offers(query)).toEqual({ lines: [...left, ...removed], removed });
+  });
+
+  it('[F07] a catalog whose offers cannot be read: no line has a known offer, and every other fact is given as before', () => {
+    const { register, query } = linkedSample();
+    let reads = 0;
+    const failing = createQueryFacade({
+      catalog: {
+        ...register.catalog,
+        offerFor: () => {
+          reads += 1;
+          throw new Error('the offers cannot be read');
+        },
+      },
+      source: register.source,
+    });
+    const notices = listen(failing);
+    register.applyOffer(SKU.rice);
+    register.setQuantity(SKU.bread, 0);
+
+    const whole = facts(query.view());
+    const view = facts(failing.view());
+    const unknown = (line: LineFacts): LineFacts => ({ ...line, hasOffer: false });
+    expect(reads).toBeGreaterThan(0);
+    expect(whole.lines.map((line) => line.hasOffer)).toContain(true);
+    expect(view).toEqual({
+      ...whole,
+      lines: whole.lines.map(unknown),
+      removed: whole.removed.map(unknown),
+      changes: whole.changes.map((change) => ({
+        ...change,
+        before: change.before === null ? null : unknown(change.before),
+        after: unknown(change.after),
+      })),
+    });
+    expect(notices.map(label)).toEqual(['applied lineChanged', 'applied lineChanged']);
+  });
+
+  it('[F07] the offer is on the line alone: no item the view gives, on a line or in the catalog, carries it', () => {
+    const { query } = linkedSample();
+    const view = facts(query.view());
+
+    for (const item of [...view.lines.map((line) => line.item), ...view.catalog]) {
+      expect(Object.keys(item).sort()).toEqual([
+        'name',
+        'size',
+        'sku',
+        'spokenName',
+        'unit',
+        'unitPlural',
+        'variant',
+      ]);
+    }
   });
 
   it('[F02] latest changes keep the last three line writes since the link, oldest first', () => {

@@ -79,7 +79,15 @@ export function lineIdOf(sku: string, copy = 1): LineId {
   return LineIdSchema.parse(`line-${sku.toLowerCase()}-${String(copy)}`);
 }
 
-/** A line of the bill, priced from the fixture: quantity times unit price, less the discount. */
+/** True when the fixture has an offer for an item. */
+function hasOffer({ sku, variant }: SpokenItem): boolean {
+  return fixture.offers.some((offer) => offer.sku === sku && offer.variant === variant);
+}
+
+/**
+ * A line of the bill, priced from the fixture: quantity times unit price, less the discount. It has
+ * an offer when the fixture has one for its item.
+ */
 export function line(
   sku: string,
   options: {
@@ -93,14 +101,16 @@ export function line(
   const quantity = options.quantity ?? 1;
   const discountPaise = quantity === 0 ? 0 : (options.discountPaise ?? 0);
   const price = unitPrice(sku);
+  const of = options.item ?? item(sku);
   return {
     lineId: options.lineId ?? lineIdOf(sku),
     version: options.version ?? 1,
-    item: options.item ?? item(sku),
+    item: of,
     quantity,
     unitPricePaise: price,
     discountPaise,
     linePricePaise: quantity * price - discountPaise,
+    hasOffer: hasOffer(of),
   };
 }
 

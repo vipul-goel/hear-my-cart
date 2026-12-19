@@ -8,9 +8,10 @@ import {
   type RequestKind,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { BasketView, Question } from '../../../services/facade.js';
+import type { BasketFacts, BasketView, LineFacts, Question } from '../../../services/facade.js';
+import { harness } from '../../dialog/resolve/test-support.js';
 import { queryAnswer, requestStatusAnswer } from './index.js';
 import {
   SKU,
@@ -402,6 +403,144 @@ describe('request status: a discount review closed with no change, by the discou
   });
 });
 
+describe('request status: a discount review closed with no change, by whether the store has an offer for the item', () => {
+  type Parts = Parameters<typeof view>[0];
+
+  /** The first sentence for each item: rice has an offer in the catalog, tea has none. */
+  const ITEMS = [
+    { sku: SKU.rice, name: 'rice', unit: 'bag', first: 'The cashier reviewed the rice offer.' },
+    {
+      sku: SKU.tea,
+      name: 'tea',
+      unit: 'box',
+      first: 'The cashier reviewed your discount request for tea.',
+    },
+  ] as const;
+  type Item = (typeof ITEMS)[number];
+
+  /** A review of the item, confirmed while its line had this discount, closed with no change. */
+  function reviewOf({ sku }: Item, confirmedWith = 0): Request {
+    const review = request('REVIEWED_NO_CHANGE', {
+      kind: 'discountReview',
+      lineId: lineIdOf(sku),
+    });
+    return { ...review, expected: { ...review.expected, discountPaise: confirmedWith } };
+  }
+
+  /** A bill with instant coffee and the line of the item as it is now. */
+  function billWith({ sku }: Item, discountPaise: number, parts: Parts = {}): BasketFacts {
+    return view({ lines: [line(SKU.coffee), line(sku, { discountPaise, version: 2 })], ...parts });
+  }
+
+  /** A bill with the line of the item off it, and these lines on it. */
+  function billWithout({ sku }: Item, lines: LineFacts[] = [], parts: Parts = {}): BasketFacts {
+    const removed = [line(sku, { quantity: 0, version: 2 })];
+    return view({ lines: [line(SKU.coffee), ...lines], removed, ...parts });
+  }
+
+  for (const each of ITEMS) {
+    const { sku, name, unit, first } = each;
+    const named = name.charAt(0).toUpperCase() + name.slice(1);
+
+    it(`[T10] ${name}: the same discount as when the request was confirmed, none or some: that no discount was added (EC-APPR-16, EC-APPR-18)`, () => {
+      for (const discountPaise of [0, 4000]) {
+        expect(
+          requestStatusAnswer(reviewOf(each, discountPaise), billWith(each, discountPaise)),
+        ).toBe(`${first} No discount was added.`);
+      }
+    });
+
+    it(`[T10] ${name}: a discount that changed since the request was confirmed: the one the bill shows, or that it shows none (EC-APPR-17)`, () => {
+      expect(requestStatusAnswer(reviewOf(each), billWith(each, 4000))).toBe(
+        `${first} The bill shows a discount of forty rupees on ${name}.`,
+      );
+      expect(requestStatusAnswer(reviewOf(each, 4000), billWith(each, 0))).toBe(
+        `${first} The bill shows no discount on ${name}.`,
+      );
+    });
+
+    it(`[T10] ${name}: discounts that are incomplete, or an amount that cannot be said: that no change was made`, () => {
+      const incomplete = { discountsComplete: false };
+      for (const bill of [
+        billWith(each, 0, incomplete),
+        billWith(each, 4000, incomplete),
+        billWithout(each, [], incomplete),
+        billWith(each, 0.5),
+      ]) {
+        expect(requestStatusAnswer(reviewOf(each), bill)).toBe(`${first} No change was made.`);
+      }
+    });
+
+    it(`[T10] ${name}: off the bill: that it is gone; scanned again as another line: that it was added again, with its quantity`, () => {
+      expect(requestStatusAnswer(reviewOf(each), billWithout(each))).toBe(
+        `${first} ${named} is no longer on the bill.`,
+      );
+      for (const discountPaise of [0, 4000]) {
+        const again = line(sku, { lineId: lineIdOf(sku, 2), discountPaise });
+        expect(requestStatusAnswer(reviewOf(each), billWithout(each, [again]))).toBe(
+          `${first} ${named} was removed and added again. One ${unit} is on the register.`,
+        );
+      }
+    });
+
+    it(`[T10] ${name}: with the bill unavailable, or a bill that does not hold the line, no item is named`, () => {
+      const unnamed = 'The cashier reviewed the offer. No change was made.';
+      for (const bill of [...Object.values(UNAVAILABLE), view({ lines: [line(SKU.coffee)] })]) {
+        expect(requestStatusAnswer(reviewOf(each), bill)).toBe(unnamed);
+      }
+    });
+  }
+
+  /** The bill with every line saying this of the offer for its item. */
+  function saying(bill: BasketFacts, hasOffer: boolean | undefined): BasketFacts {
+    const told = (each: LineFacts): LineFacts => ({ ...each, hasOffer }) as LineFacts;
+    return { ...bill, lines: bill.lines.map(told), removed: bill.removed.map(told) };
+  }
+
+  it('[T10] a line that does not say whether there is an offer, or says that none is known, claims none, whatever the item', () => {
+    for (const each of ITEMS) {
+      for (const hasOffer of [false, undefined]) {
+        expect(requestStatusAnswer(reviewOf(each), saying(billWith(each, 0), hasOffer))).toBe(
+          `The cashier reviewed your discount request for ${each.name}. No discount was added.`,
+        );
+      }
+    }
+  });
+
+  it('[F07] no other status, no other kind of request and no answer depends on whether there is an offer', () => {
+    const others = everyRequest().filter(
+      ({ kind, status }) => !(kind === 'discountReview' && status === 'REVIEWED_NO_CHANGE'),
+    );
+    for (const bill of [sampleView(), riceOffer, coffeeOne, breadGone]) {
+      const [known, unknown] = [saying(bill, true), saying(bill, false)];
+      for (const each of others) {
+        expect(requestStatusAnswer(each, known)).toBe(requestStatusAnswer(each, unknown));
+      }
+      for (const field of ['discount', 'unitPrice', 'linePrice', 'quantity'] as const) {
+        for (const question of [{ field }, { field, lineId: rice }]) {
+          expect(queryAnswer(known, question)).toBe(queryAnswer(unknown, question));
+        }
+      }
+    }
+  });
+
+  it('[F04] what is sent to the model is the same whether the lines have an offer or not, and says nothing of one', async () => {
+    const sentFor = async (hasOffer: boolean): Promise<readonly unknown[]> => {
+      const h = harness();
+      const bill = h.facades.query.view();
+      if (!bill.available) throw new Error('expected an available bill');
+      vi.spyOn(h.facades.query, 'view').mockReturnValue(saying(bill, hasOffer));
+      await h.say('Is there a discount on the tea?');
+      await h.say('Ask them to check the discount on the rice.');
+      return h.sent;
+    };
+    const sent = await sentFor(true);
+    expect(sent).toHaveLength(2);
+    expect(await sentFor(false)).toEqual(sent);
+    expect(JSON.stringify(sent)).not.toMatch(/offer/i);
+  });
+});
+
 describe('request status: the item of the request removed and scanned again as another line', () => {
   const coffee = lineIdOf(SKU.coffee);
   const again = lineIdOf(SKU.coffee, 2);
@@ -412,7 +551,7 @@ describe('request status: the item of the request removed and scanned again as a
 
   const ONE = 'Instant coffee was removed and added again. One packet is on the register.';
   const THREE = 'Instant coffee was removed and added again. Three packets are on the register.';
-  const OFFER_REVIEWED = 'The cashier reviewed the instant coffee offer.';
+  const DISCOUNT_REVIEWED = 'The cashier reviewed your discount request for instant coffee.';
 
   type Parts = Parameters<typeof view>[0];
   type Lines = readonly ReturnType<typeof line>[];
@@ -496,12 +635,12 @@ describe('request status: the item of the request removed and scanned again as a
     for (const confirmedWith of [0, 4000]) {
       const each = { ...review, expected: { ...review.expected, discountPaise: confirmedWith } };
       for (const discountNow of [0, 4000]) {
-        says(each, scannedAgain(1, {}, discountNow), `${OFFER_REVIEWED} ${ONE}`);
-        says(each, scannedAgain(3, {}, discountNow), `${OFFER_REVIEWED} ${THREE}`);
+        says(each, scannedAgain(1, {}, discountNow), `${DISCOUNT_REVIEWED} ${ONE}`);
+        says(each, scannedAgain(3, {}, discountNow), `${DISCOUNT_REVIEWED} ${THREE}`);
         says(
           each,
           scannedAgain(1, { discountsComplete: false }, discountNow),
-          `${OFFER_REVIEWED} No change was made.`,
+          `${DISCOUNT_REVIEWED} No change was made.`,
         );
       }
     }
@@ -607,7 +746,7 @@ describe('request status: the item of the request removed and scanned again as a
     says(
       request('REVIEWED_NO_CHANGE', { kind: 'discountReview' }),
       bills,
-      `${OFFER_REVIEWED} ${gone}`,
+      `${DISCOUNT_REVIEWED} ${gone}`,
     );
   });
 
@@ -636,7 +775,7 @@ describe('request status: the item of the request removed and scanned again as a
     says(
       request('REVIEWED_NO_CHANGE', { kind: 'discountReview' }),
       both,
-      `${OFFER_REVIEWED} No discount was added.`,
+      `${DISCOUNT_REVIEWED} No discount was added.`,
     );
   });
 

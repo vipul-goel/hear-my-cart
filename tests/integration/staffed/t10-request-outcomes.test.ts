@@ -399,7 +399,9 @@ describe('[T10] an item without an offer', () => {
     await expectToldOnce(shop, DISCUSS_LINE);
     expect(controls(cashier.card())).not.toContain('ApplyRequest');
     expect(await cashier.closeReview()).toEqual(APPLIED);
-    await expectToldOnce(shop, 'The cashier reviewed the tea offer. No discount was added.');
+    const reviewedLine =
+      'The cashier reviewed your discount request for tea. No discount was added.';
+    await expectToldOnce(shop, reviewedLine);
     expect(cashier.card().status).toBe('REVIEWED_NO_CHANGE');
 
     expect(cashier.bill()).toEqual(bill);

@@ -594,6 +594,18 @@ function verifiedWords(
   }
 }
 
+/**
+ * That the cashier reviewed the discount of the request's line. The offer is named only when the
+ * store's catalog is known to have one for the item, also while it is already on the line and once
+ * the line is off the bill. Otherwise the words are about the request, and claim no offer.
+ */
+function discountReviewed(line: LineFacts | null): string {
+  if (line === null) return 'The cashier reviewed the offer.';
+  return line.hasOffer
+    ? `The cashier reviewed the ${nameOf(line.item)} offer.`
+    : `The cashier reviewed your discount request${forItem(line.item)}.`;
+}
+
 function reviewedWords(
   request: Request,
   view: BasketFacts | null,
@@ -603,10 +615,7 @@ function reviewedWords(
   const name = line === null ? null : nameOf(line.item);
   switch (request.kind) {
     case 'discountReview': {
-      const reviewed =
-        name === null
-          ? 'The cashier reviewed the offer.'
-          : `The cashier reviewed the ${name} offer.`;
+      const reviewed = discountReviewed(line);
       // "No discount was added" is said only when the bill shows the line's discount unchanged
       // since the shopper confirmed the request (`request.expected.discountPaise`). A discount
       // that changed since then is told as the bill shows it now: its amount, or none.

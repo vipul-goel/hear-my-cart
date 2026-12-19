@@ -92,6 +92,18 @@ describe('the demo facades', () => {
     expect(view.lines.map((line) => line.item.name)).not.toContain('Filter coffee');
   });
 
+  it('[F07] the lines of the demo basket say whether the store has an offer for the item: the rice alone', () => {
+    const { facades } = demo();
+    facades.session.startSolo();
+    const view = available(facades.query.view());
+    expect(view.lines.map((line) => [line.item.name, line.hasOffer])).toEqual([
+      ['Instant coffee', false],
+      ['Rice', true],
+      ['Bread', false],
+      ['Tea', false],
+    ]);
+  });
+
   it('[F10] no pairing code is accepted: the attempts run out, and no lane is ever reserved', () => {
     const { facades } = demo();
     expect(facades.session.confirmLane()).toEqual({ ok: false, error: 'notReserved' });

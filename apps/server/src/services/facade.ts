@@ -99,6 +99,13 @@ export interface LineFacts {
   readonly discountPaise: Paise;
   /** The line price: the quantity times the unit price, less the discount. */
   readonly linePricePaise: Paise;
+  /**
+   * True when the store's catalog has an offer for the line's item, whether or not it can be applied
+   * now or is already on the line, and also once the line was removed. False when the catalog has
+   * none or could not be read, so false alone never says that there is no offer. Only the words about
+   * a discount review read it; it is not on `SpokenItem`, from which the model's candidates are made.
+   */
+  readonly hasOffer: boolean;
 }
 
 /** One register write to a line of the call's basket, as the latest-changes answer tells it. */
