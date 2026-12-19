@@ -289,7 +289,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
 - In pause mode optional alerts are not spoken; request outcomes still are.
 - `*` pauses or resumes speech interpretation. Pause rules are in [section 6.7](#67-pause-mode).
-- 7 repeats the last answer with amounts refreshed from the latest state. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it. 7 and a spoken repeat pass over the keypad menu's lines, “You have left the keypad menu.” among them, and say the last answer that is not one of them; a line that closes the menu for another reason, such as that the bill cannot be read, is repeated.
+- 7 repeats the last answer with amounts refreshed from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer. 7 and a spoken repeat pass over the keypad menu's lines, “You have left the keypad menu.” among them, and say the last answer that is not one of them; a line that closes the menu for another reason, such as that the bill cannot be read, is repeated.
 - Help (0) and repeat (7) work without the language model.
 
 **Acceptance criteria**
@@ -626,7 +626,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Linked call | 4 | Last changes |
 | Linked call | 5 | Discounts |
 | Linked call | 6 | Request status |
-| Linked call | 7 | Repeat; right after a request's outcome, that request's status |
+| Linked call | 7 | Repeat; right after a request's outcome, or in place of an answer that said “Nothing was sent.” before a request was sent, the latest request's status |
 | Linked call | `*` | Pause or resume speech interpretation |
 | Linked call | `#` | Guided request menu |
 | Guided request: item list | 1 | Choose this item |
@@ -705,7 +705,7 @@ Rules:
 - The call never talks over the customer. Optional alerts are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
 - Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match. When the change also makes false a value the call is still saying, and the announcement does not give the new value itself, the call corrects that value in a line of its own. That line leaves out the answers that the announcement has already given; a corrected line price still names the quantity, and any discount, it is for.
 - That correction takes an optional alert's place in this order and waits like one, but no alert setting turns it off. While speech is paused it is said as a direct answer, so it comes before an interrupted outcome that waits to be said again. An optional alert about the same change that the pause holds back is said once speech is on again; a quantity or a discount that the correction has already given is then heard a second time.
-- Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it.
+- Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer.
 - An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
 - Help and repeat work without the language model.
 - The welcome is ordinary tracked speech, like every other message. When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key, or not say it, where that key would no longer do what the sentence says. The first time the welcome and the solo start line are said, the welcome's first three sentences, and the sentence that the cashier is simulated, are never left out for this reason.

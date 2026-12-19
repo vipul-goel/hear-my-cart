@@ -118,12 +118,13 @@ import {
  *   quantity prompt, the range prompt, the menu's keys, or the prompt for a key with no action,
  *   whose 0 no longer acts as it says once the menu has closed. The action menu's prompt is the
  *   last line of the menu when 2 drafts the removal right after it; the item list's, when 1 and 2
- *   come at once after it, so that the action line is not said. When that answer now has no words,
- *   the repeat says nothing, as a repeat of that answer would, and no line of the menu is said
- *   either. Two tests below pin that, where that answer is the one said for a 1 that did nothing
- *   while the bill could not be checked, which has no words once that request has been sent. Each
- *   route from a send is therefore tested twice, with the status said last and with such a line
- *   after it.
+ *   come at once after it, so that the action line is not said. Each route from a send is therefore
+ *   tested twice, with the status said last and with such a line after it.
+ * - When that answer said that nothing was sent, and a request was sent after it, a repeat says the
+ *   status of the latest request instead, and no line of the menu. Four tests below pin that, where
+ *   the answer is the line that an earlier request was cancelled, and the one said for a 1 that did
+ *   nothing while the bill could not be checked, which has no words once that request has been sent.
+ *   More of this is in repeat-after-send.test.ts.
  * - The prompt for a key with no action can also stay the last answer sent once the menu has
  *   closed: when the step for 0 in the item list fails after it, and nothing is said. A repeat then
  *   says the last answer sent before the menu opened, the total. When a removal is
@@ -1026,10 +1027,11 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} ${sent}; ${REFUSED}: ${repeat.by} says the line that the request was cancelled again, the last answer queued before the menu opened, not the total and never a line of the menu`, async () => {
+  it(`${repeat.ids} ${sent}; ${REFUSED}: ${repeat.by} says the status of the request sent again, not the line that the first was cancelled, the last answer queued before the menu opened, as that line says nothing was sent and a request was sent after it, not the total and never a line of the menu`, async () => {
     const { c, cancelled } = await cancelledThenSent();
     await readyRefused(c.h);
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([cancelled]);
+    expect(cancelled, 'the last answer').toContain('Nothing was sent.');
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([statusNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 }
@@ -1236,10 +1238,10 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} ${sent}; ${REFUSED}: ${repeat.by} says nothing, as the last answer before that menu, the words said for that 1, has no words once its request was sent, and the line of the menu is not said either`, async () => {
+  it(`${repeat.ids} ${sent}; ${REFUSED}: ${repeat.by} says the status of the second request again, as the last answer before that menu, the words said for that 1, says nothing was sent and has no words once its request was sent, and the line of the menu is not said either`, async () => {
     const c = await bothSent();
     await readyRefused(c.h);
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([statusNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 }

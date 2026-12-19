@@ -53,16 +53,18 @@ import {
  * What 7 and a repeat asked for in speech say once 0 in the item list has left the keypad menu
  * (docs/FEATURES.md, F03 and sections 6.2 and 6.4): 0 says "You have left the keypad menu.", and a
  * repeat passes over that line, as it passes over every line of the menu, and says the last answer
- * sent from outside the menu before it, worded from the bill as it is now.
+ * sent from outside the menu before it, worded from the bill as it is now, or the status of a
+ * request whose outcome was the last thing said before the menu.
  *
  * - That answer is whatever the call answered last outside the menu: the first line of the call,
  *   the total, the review total, or the answer to a spoken question. The review total announced
  *   while the menu is open is tested in repeat-outcome.test.ts. A second repeat says the same.
  * - The line itself is said as ever, also when keys come at once. A repeat that comes before it is
  *   sent gets no line of its own, and the next one says the earlier answer.
- * - A request's outcome is no answer. Said before the menu opened, it is no longer the last thing
- *   said once the line that the menu was left has been said, so a repeat says the last answer and
- *   not the request's status; 6 still says the status.
+ * - A request's outcome is no answer. Said last before the menu opened, it is still the last thing
+ *   said once the menu has been left, as the lines of the menu and the line that it was left do not
+ *   count as said since, so a repeat says the request's status, as 6 does, and not the last answer.
+ *   More of this is in repeat-after-send.test.ts.
  * - A call that has said no answer before the line says that there is nothing to repeat yet. Only a
  *   speech queue that loses the first lines of the call brings that about here.
  * - The two other lines that close the menu without a request, that the bill cannot be checked and
@@ -229,14 +231,14 @@ it(`${BY_SPEECH.ids} staffed call, the total said for 3, then the hash key and 0
 
 for (const mode of MODES) {
   for (const repeat of REPEATS) {
-    it(`${repeat.ids}[F08] ${mode} call, the total said for 3, then a request sent and declined, which is said, then the keypad menu opened and left with 0: ${repeat.by} says the total, the last answer, and not the request's status, as its outcome is no longer the last thing said; a second one says the same, and 6 says the status`, async () => {
+    it(`${repeat.ids}[F08] ${mode} call, the total said for 3, then a request sent and declined, which is said, then the keypad menu opened and left with 0: ${repeat.by} says the request's status, as its outcome is still the last thing said but for the lines of the menu, and not the total, the last answer; a second one says the same, and so does 6`, async () => {
       const c = await linkedCall(mode);
       await TOTAL.give(c);
       await sendFromMenu(c, REMOVAL);
       await cashierDeclines(c.h);
       await openMenu(c.h);
       await leaveMenu(c);
-      await twiceSays(c, repeat, [totalNow(c.h)]);
+      await twiceSays(c, repeat, [statusNow(c.h)]);
       expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([statusNow(c.h)]);
     });
   }

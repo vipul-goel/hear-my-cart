@@ -8,6 +8,7 @@ import {
   type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
+import { NOTHING_SENT } from '../draft/spoken.js';
 
 /*
  * The one view of a call's session that the conversation hands to every dialog module, wrapped
@@ -18,9 +19,11 @@ import {
  * still be waiting to be sent, so that 7 and a spoken repeat get no line of their own while one is;
  * whether the last answer sent was marked as a line of the keypad menu, with the last answer sent
  * from outside the menu, so that 7 and a spoken repeat say that one in its place once the menu has
- * closed; and which line, of any priority, was said last, so that 7 and a spoken repeat after a
- * request's outcome say the request's status. It is also told of each line as it is rendered to
- * words, for the call's record of spoken facts (`session/facts/types.ts`).
+ * closed; which line, of any priority, was said last, leaving out the lines of the menu, so that 7
+ * and a spoken repeat after a request's outcome say the request's status; and whether the answer
+ * that a repeat would say told that nothing was sent before a request was sent, so that they say the
+ * status then too. It is also told of each line as it is rendered to words, for the call's record of
+ * spoken facts (`session/facts/types.ts`).
  *
  * The view is the session in every part but its speech queue. The gate, the turns, the input and
  * the playback view are the session's own objects; `ended` is read from the session when asked;
@@ -109,11 +112,17 @@ import {
  * that the line said again states it too.
  *
  * Which line was said last (`lastSaid`). The last line of any of the four priorities, queued through
- * the view, whose rendering gave words, at its first rendering or a later one: an outcome that the
- * queue kept and says again counts again. The view gives the line's own render function, by which
- * the conversation knows the line, also when the call that queued it threw. Whether the socket took
- * the words cannot be seen here either. The lines of the consent gate and of the session itself do
- * not pass through the view, and never count.
+ * the view and not marked as a line of the keypad menu, whose rendering gave words, at its first
+ * rendering or a later one: an outcome that the queue kept and says again counts again. The view
+ * gives the line's own render function, by which the conversation knows the line, also when the call
+ * that queued it threw. Whether the socket took the words cannot be seen here either. The lines of
+ * the consent gate and of the session itself do not pass through the view, and never count.
+ *
+ * Whether a repeat would say "Nothing was sent." too late (`sentSinceNothingSent`). The conversation
+ * tells the view of each request sent (`requestSent`). The view notes of each answer whether the
+ * words it last gave say "Nothing was sent.", and how many requests had been sent when it was first
+ * said: a copy that the queue sends again after a platform error does not make it newer. A line
+ * queued before a send and first said after it counts as said after it.
  *
  * What is told of each rendering (`rendered`). Each time a line of any priority that counts as said
  * is rendered, the first time or a later one, `rendered` is told its priority, its words, and the
@@ -220,16 +229,24 @@ export interface WatchedSessions {
    */
   lastSentOutsideMenu(view: FlowSession): Pick<Utterance, 'render' | 'states'> | null;
   /**
-   * The own render function of the last line, of any priority, said through the view of a session
-   * (see the header); null when none has been said, and for a session never viewed.
+   * The own render function of the last line, of any priority, said through the view of a session,
+   * leaving out the lines marked as lines of the keypad menu (see the header); null when none has
+   * been said, and for a session never viewed.
    */
   lastSaid(view: FlowSession): (() => string) | null;
   /**
-   * How many lines, of any priority, have been said through the view of a session, each time a line
-   * is said again included (see the header); 0 for a session never viewed. While it stays the same,
-   * `lastSaid` is still the same saying of the same line.
+   * How many lines `lastSaid` has counted, each time a line is said again included; 0 for a session
+   * never viewed. While it stays the same, `lastSaid` is still the same saying of the same line.
    */
   saidCount(view: FlowSession): number;
+  /** Tells the view of a session that a request was just sent. Nothing for one never viewed. */
+  requestSent(view: FlowSession): void;
+  /**
+   * True when the answer that a repeat would say outside the keypad menu, the last one sent or the
+   * one that stands in for a line of the menu, said "Nothing was sent." as it was last said, and a
+   * request was sent after it was said (see the header). False for a session never viewed.
+   */
+  sentSinceNothingSent(view: FlowSession): boolean;
   /**
    * Asks the session of a view to end the call once the words just queued for that end have been
    * said, given by their priorities (`closing`): from then on the view hands the queue only the
@@ -257,6 +274,10 @@ interface Line {
   menuLine: boolean;
   /** True when it was queued while a keypad menu was open, unless marked (`markClosingLines`). */
   inMenu: boolean;
+  /** How many requests had been sent when the line was first said; null until it is. */
+  firstSaidAfter: number | null;
+  /** True when the words the line last gave say "Nothing was sent.". */
+  nothingSent: boolean;
 }
 
 /** An answer queued through a view, while it may be waiting to be sent. */
@@ -280,10 +301,12 @@ interface Track {
   last: Line | null;
   /** The line of the last answer sent from outside the keypad menu (see the header). */
   outside: Line | null;
-  /** The own render function of the last line said, of any priority (see the header). */
+  /** The own render function of the last line said, of any priority (`lastSaid`). */
   said: (() => string) | null;
-  /** How many times a line has been said (`saidCount`). */
+  /** How many times such a line has been said (`saidCount`). */
   saidCount: number;
+  /** How many requests have been sent (`requestSent`). */
+  requestsSent: number;
   /**
    * Null until the end of the call is asked through the view; then the rank (`rankOf`) from which
    * a line is dropped, as it would be said after the words that end the call (see the header).
@@ -380,6 +403,7 @@ export function watchSessions(
       outside: null,
       said: null,
       saidCount: 0,
+      requestsSent: 0,
       endFrom: null,
       dropped: new Set<string>(),
     };
@@ -411,16 +435,20 @@ export function watchSessions(
       const oldest = track.waiting.find((answer) => answer.line === null);
       if (oldest !== undefined) leftThrough(oldest);
     };
-    /** A rendering gave `words`: true when they are words, and the line is then the last one said. */
-    const noteSaid = (render: () => string, words: unknown): boolean => {
-      if (typeof words !== 'string' || words.length === 0) return false;
+    /** True when a rendering gave words. */
+    const isWords = (words: unknown): words is string =>
+      typeof words === 'string' && words.length > 0;
+    /** A line that is none of the menu was rendered to words: it is the last one said. */
+    const noteSaid = (render: () => string): void => {
       track.said = render;
       track.saidCount += 1;
-      return true;
     };
-    /** A rendering of an answer: when it gave words, the line is the last answer sent as well. */
+    /** A rendering of an answer: when it gave words, the line is the last answer sent. */
     const noteRendering = (line: Line, words: unknown): boolean => {
-      if (!noteSaid(line.render, words)) return false;
+      if (!isWords(words)) return false;
+      if (!line.menuLine) noteSaid(line.render);
+      line.firstSaidAfter ??= track.requestsSent;
+      line.nothingSent = words.includes(NOTHING_SENT);
       track.last = line;
       if (!line.menuLine && !line.inMenu) track.outside = line;
       return true;
@@ -454,7 +482,10 @@ export function watchSessions(
           ...utterance,
           render: (): string => {
             const words = render();
-            if (noteSaid(render, words)) tell(utterance, words);
+            if (isWords(words)) {
+              noteSaid(render);
+              tell(utterance, words);
+            }
             return words;
           },
         },
@@ -467,7 +498,14 @@ export function watchSessions(
       options: FlowSayOptions | undefined,
     ): UtteranceId => {
       const { coalesceKey: key, states } = utterance;
-      const line: Line = { render, states, menuLine: false, inMenu: menuOpenNow() };
+      const line: Line = {
+        render,
+        states,
+        menuLine: false,
+        inMenu: menuOpenNow(),
+        firstSaidAfter: null,
+        nothingSent: false,
+      };
       const answer: Answer = { id: null, key, line, rendered: false };
       let id: UtteranceId;
       let named = false;
@@ -631,6 +669,19 @@ export function watchSessions(
 
   const saidCount = (view: FlowSession): number => known.get(view)?.track.saidCount ?? 0;
 
+  const requestSent = (view: FlowSession): void => {
+    const track = known.get(view)?.track;
+    if (track !== undefined) track.requestsSent += 1;
+  };
+
+  const sentSinceNothingSent = (view: FlowSession): boolean => {
+    const track = known.get(view)?.track;
+    if (track === undefined) return false;
+    const line = track.last?.menuLine === true ? track.outside : track.last;
+    if (line === null || !line.nothingSent) return false;
+    return line.firstSaidAfter !== null && line.firstSaidAfter < track.requestsSent;
+  };
+
   const endAfter = (view: FlowSession, closing: readonly SpeechPriority[]): void => {
     const track = known.get(view)?.track;
     if (track === undefined) {
@@ -650,6 +701,8 @@ export function watchSessions(
     lastSentOutsideMenu,
     lastSaid,
     saidCount,
+    requestSent,
+    sentSinceNothingSent,
     endAfter,
   });
 }

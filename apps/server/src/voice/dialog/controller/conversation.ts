@@ -96,8 +96,8 @@ import {
  * withdrawn before it was sent does not count (see "Lines that name keys"). A silent key does
  * nothing: 8 and 9 on a staffed call, and the digits the gate takes without acting on them.
  * In the linked call:
- * - 0 help and 7 repeat: the help dialog, but for a 7 after a request's outcome, which gets the
- *   request's status (see "The repeat after a request's outcome"); 3, 4 and 5: the total, the latest
+ * - 0 help and 7 repeat: the help dialog, but for a 7 that gets the request's status instead (see
+ *   "The repeat after a request's outcome"); 3, 4 and 5: the total, the latest
  *   changes and the discounts, from the query templates; star: the pause dialog; the hash key: the
  *   guided menu.
  * - The hash key reaches the call while a confirmation is pending only once the readback's replays
@@ -131,16 +131,21 @@ import {
  * `requestStatus`, `receiptOutstanding` and `approvedWaiting` (`REQUEST_OUTCOMES`). It is no answer,
  * so the last answer is an older one. When the last line the call said is such an outcome, 7 and a
  * repeat asked for in speech with nothing pending say the request's status in place of the last
- * answer, or of "There is nothing to repeat yet." (`repeatLast`, `statusAgain`).
+ * answer, or of "There is nothing to repeat yet." (`repeatLast`, `statusAgain`). They also say it,
+ * whatever was said last, in place of an answer that said "Nothing was sent." as it was last said,
+ * when a request was sent after it was said (`WatchedSessions.sentSinceNothingSent`, `consented`).
+ * Any other answer is said again as ever, also when a request was sent since.
  * - The last line said is the last one, of any priority, whose rendering through the view of the
- *   session gave words (`WatchedSessions.lastSaid`): after an alert, a safety line or an answer said
- *   since, a repeat is as ever. The lines of the consent gate and of the session itself do not pass
- *   through the view. The readback of a draft counts all the same: once a draft was made, the line
- *   said last before it is not the last thing said (`propose`), and a repeat is as ever until an
- *   outcome of a request is said after that, the same one said again included.
+ *   session gave words, leaving out the lines of the keypad menu, the line that it was left among
+ *   them (`WatchedSessions.lastSaid`): after an alert, a safety line or another answer said since, a
+ *   repeat is as ever. The lines of the consent gate and of the session itself do not pass through
+ *   the view. The readback of a draft counts all the same: once a draft was made, the line said last
+ *   before it is not the last thing said (`propose`), and a repeat is as ever until an outcome of a
+ *   request is said after that, the same one said again included.
  * - The line is said only while the latest request can be read, so that it never says that no
- *   request was sent: when it cannot be read as the input comes, the repeat is as ever, and when it
- *   cannot be read as the line is worded, the line says nothing.
+ *   request was sent: when it cannot be read as the input comes, the repeat is as ever, but for an
+ *   answer that said "Nothing was sent." before a send, which is not said again; and when it cannot
+ *   be read as the line is worded, the line says nothing.
  * - The outcomes the queue kept are said first, as for 6. Then comes one answer, the status line of
  *   6, worded as it is sent, with no offer to withdraw. When a request's outcome said between the
  *   input and that line, one released by it or another, had the same words, the line says nothing,
@@ -368,9 +373,9 @@ import {
  *   answer queued before it may still be waiting to be sent (`WatchedSessions.answerWaiting`), gets
  *   no line of its own: the line said again, or "There is nothing to repeat yet.", is withdrawn at
  *   once (`repeatLast`). Handled once they have all been sent, outside the keypad menu, and not
- *   after a request's outcome, it does not say a line of the menu again, nor the line that the menu
- *   was left, which is marked as one (`guidedStep`): when the last answer sent is such a line, the
- *   line said again is taken back at once, and in its place the call says the last answer sent from
+ *   answered with a request's status, it does not say a line of the menu again, nor the line that
+ *   the menu was left, which is marked as one (`guidedStep`): when the last answer sent is such a
+ *   line, the line said again is taken back at once, and in its place the call says the last answer sent from
  *   outside the menu, worded as it is sent and held for the context as a line said again is, or
  *   "There is nothing to repeat yet." when it has sent none (`repeatLast`). That answer is the last
  *   one sent that is not marked as a line of a menu and was queued while no keypad menu was open, or
@@ -859,10 +864,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * (`watched-session.ts`): the session itself, which also tells the conversation the ids of the
    * lines a dialog queued while the conversation watched, whether an answer queued earlier may
    * still be waiting to be sent, and whether the last answer sent is a line of the keypad menu,
-   * with the last answer sent from outside the menu, and which line was said last, of any priority
-   * (`repeatLast`), but for a line whose call to the speech queue threw, which gives back no id,
-   * and a line whose send failed or was refused, which the view takes for sent (see "Lines that
-   * name keys"). It reads whether the menu is open, by the keypad context, as each answer is
+   * with the last answer sent from outside the menu, which line was said last, of any priority,
+   * leaving out the lines of the menu, and whether a request was sent since the answer a repeat
+   * would say told that nothing was (`repeatLast`), but for a line whose call to the speech queue
+   * threw, which gives back no id, and a line whose send failed or was refused, which the view
+   * takes for sent (see "Lines that name keys"). It reads whether the menu is open, by the keypad context, as each answer is
    * queued. Once the end of the call was asked through it, it drops each line that would be said
    * after the words that end the call, and each such line leaves one log line of fixed words, with
    * its priority (see "The end of the call"). It tells of each line as it is rendered to words, for
@@ -1915,9 +1921,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * True when the last line the call said, as the view of the session knows it, is a request's
-   * outcome (see "The repeat after a request's outcome"), and no draft was made since it was said:
-   * the readback of one came after it, and does not pass through the view (`propose`).
+   * True when the last line the call said, as the view of the session knows it, leaving out the
+   * lines of the keypad menu, is a request's outcome (see "The repeat after a request's outcome"),
+   * and no draft was made since it was said: the readback of one came after it, and does not pass
+   * through the view (`propose`).
    */
   const saidOutcomeLast = (target: FlowSession): boolean => {
     const last = watched.lastSaid(target);
@@ -1926,9 +1933,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * 7, or a repeat asked for in speech, after a request's outcome: the outcomes the queue kept, as
-   * for 6, then the status of the latest request as it is when the line is sent, in place of the
-   * last answer (see "The repeat after a request's outcome"). The line makes no offer, opens no
+   * 7, or a repeat asked for in speech, after a request's outcome, or in place of an answer that
+   * told, before a request was sent, that nothing was: the outcomes the queue kept, as for 6, then
+   * the status of the latest request as it is when the line is sent, in place of the last answer
+   * (see "The repeat after a request's outcome"). The line makes no offer, opens no
    * confirmation and takes no step through a facade. When a request's outcome said between this
    * input and the line had the same words, or the latest request cannot be read as the line is
    * worded, the line says nothing (`sayStatus`). It holds for the context, as the last answer said
@@ -1950,10 +1958,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * 7, or a repeat asked for in speech with nothing pending: the last answer again, through the
    * help dialog, which is asked every time but the first case below, so that the queue also
    * releases the outcomes it kept (`SpeechQueue.repeat`).
-   * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), the last
-   *   line said is a request's outcome (`saidOutcomeLast`) and the latest request can be read now,
-   *   the request's status in place of the last answer, whatever that is (`statusAgain`). In every
-   *   other case:
+   * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), and the
+   *   last line said is a request's outcome (`saidOutcomeLast`) and the latest request can be read
+   *   now, or the answer it would say told that nothing was sent before a request was sent
+   *   (`WatchedSessions.sentSinceNothingSent`), the request's status in place of that answer
+   *   (`statusAgain`). In every other case:
    * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), the line
    *   said again holds for the context it was asked for in, whatever it repeats, and is withdrawn
    *   once the call leaves that context; "There is nothing to repeat yet." names no key and stays.
@@ -1986,7 +1995,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const repeatLast = (target: FlowSession): void => {
     const behind = watched.answerWaiting(target);
-    if (!behind && saidOutcomeLast(target) && latestRequest() !== null) {
+    if (
+      !behind &&
+      (watched.sentSinceNothingSent(target) ||
+        (saidOutcomeLast(target) && latestRequest() !== null))
+    ) {
       statusAgain(target);
       return;
     }
@@ -2026,7 +2039,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * A repeat asked for in speech that `giveHelp` does not answer with help: the last answer again,
-   * or the request's status after its outcome, through `repeatLast` as 7. The turn is recorded,
+   * or the request's status in its place, through `repeatLast` as 7. The turn is recorded,
    * and the draft dialog told (`answers.again`), before `repeatLast` runs, so also when the line
    * said again is withdrawn at once or there is nothing to repeat. From now until the next such
    * turn, each line that reads its answer as it is sent and was first worded before now takes this
@@ -2754,14 +2767,24 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
      * for this consent that names 6, then or when the request facade answers, is said with that
      * sentence only while the call is in the place it holds for, taken once this consent has been
      * handled; when the key places fail, the line never has that sentence (`statusSession`).
+     *
+     * The view is told of a request sent by this consent: the latest request is another one than
+     * before it. When it cannot be read after the consent, or could not before, a send is assumed,
+     * so that no repeat says an earlier "Nothing was sent." (`repeatLast`); if nothing was sent
+     * after all, the line that says so comes after the consent, and is repeated.
      */
     consented(confirmation: Confirmation, session: FlowSession): void {
       if (over) return;
       const target = watched.viewOf(session);
       const forStatus = statusSession(target);
+      const before = latestRequest();
       guard('consent', () => {
         draft.consented(confirmation, forStatus);
       });
+      if (confirmation.subject.kind === 'draft') {
+        const after = latestRequest();
+        if (after === null || after.requestId !== before?.requestId) watched.requestSent(target);
+      }
       syncFromGate(target);
     },
 

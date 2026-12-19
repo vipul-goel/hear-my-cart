@@ -83,7 +83,9 @@ import {
  *   stands then.
  * - An answer, the refusal of a change, an alert, a safety line, a refused Ready, a review total or
  *   an earlier review total withdrawn, said after the outcome, makes a repeat say the last answer,
- *   as on a call with no request. An alert that is queued and not yet said changes nothing.
+ *   as on a call with no request, unless that answer said that nothing was sent and a request was
+ *   sent after it (repeat-after-send.test.ts). An alert that is queued and not yet said changes
+ *   nothing, and neither does a line of the keypad menu once the menu has closed.
  * - When the bill makes false what the call may still be saying, the call corrects it by itself a
  *   moment later, with a line like an alert. It is checked where it comes; a test in which it would
  *   come between the line said last and the repeat has the caller hear everything out before the
@@ -1171,14 +1173,14 @@ for (const repeat of REPEATS) {
     await repeatSays(c, repeat, [SOLO_RECEIVED]);
   });
 
-  it(`${ID} staffed call, a request received, then the keypad menu opened, whose item line is said, and closed by a step that fails: ${repeat.by} says the total, the last answer before the menu, as the item line came after the outcome`, async () => {
+  it(`${ID} staffed call, a request received, then the keypad menu opened, whose item line is said, and closed by a step that fails: ${repeat.by} says the request's status, as the item line, a line of the menu, does not count as said since the outcome, not the total, the last answer before the menu`, async () => {
     const c = await callWithFailingMenu('staffed');
     await TOTAL.give(c);
     await sendSpoken(c, coffeeRemoval(c.h));
     await RECEIVED?.reach(c);
     await openMenu(c.h);
     await menuFails(c, '1');
-    await repeatSays(c, repeat, [totalNow(c.h)]);
+    await repeatSays(c, repeat, [ON_SCREEN]);
   });
 }
 

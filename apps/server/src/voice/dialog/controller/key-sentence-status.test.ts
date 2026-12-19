@@ -36,7 +36,6 @@ import {
 import {
   BY_SEVEN,
   REPEATS,
-  firstLine,
   isReadback,
   keyAndItsLine,
   noActionIn,
@@ -69,12 +68,13 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * sentence is always said.
  *
  * A receipt that the caller cut into is kept and said again, worded as the call stands then: by 7
- * or a repeat asked for in speech in the linked call, whole; once the hash key has opened the
- * keypad menu, without its sentence that names 9. A line of the draft dialog said again by 7 or by
- * a repeat asked for in speech in the linked call, also in place of a line of the keypad menu after
- * a request was sent from the menu, is said whole. While the status of a request sent after such a
- * line is the last thing said, a repeat says that status instead; the tests have why the cashier's
- * Ready was refused said after it, so that the line of the draft dialog is what a repeat says.
+ * or a repeat asked for in speech in the linked call, whole, and with nothing after it, also once
+ * the keypad menu was opened and left; once the hash key has opened the keypad menu, without its
+ * sentence that names 9. The line that the status changed and nothing was sent, said again by 7 or
+ * by a repeat asked for in speech in the linked call, is said whole, also when it was first said
+ * without its sentence that names 6. Once a request was sent after that line, a repeat says the
+ * status of that request instead, whether the status is the last thing said or why the cashier's
+ * Ready was refused was said after it.
  *
  * Each burst gives its inputs, and the cashier's steps, with nothing run between them, then checks
  * every line sent, in order, word for word, and what the key the lines name does at that moment.
@@ -89,11 +89,21 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
 
 const callsOfThisTest: ConversationHarness[] = [];
 
+/** How many lines a call drops as empty, where a test states it. Every other call drops none. */
+const statedEmpty = new WeakMap<ConversationHarness, number>();
+
+/** The priority of each line the call dropped as empty so far, oldest first. */
+function droppedAsEmpty(h: ConversationHarness): unknown[] {
+  return h.capture
+    .records()
+    .filter((record) => record.event === 'speechRenderEmpty')
+    .map((record) => record.priority);
+}
+
 afterEach(() => {
   for (const h of callsOfThisTest.splice(0)) {
     const records = h.capture.records();
-    const empty = records.filter((record) => record.event === 'speechRenderEmpty');
-    expect(empty, 'lines dropped as empty').toEqual([]);
+    expect(droppedAsEmpty(h).length, 'lines dropped as empty').toBe(statedEmpty.get(h) ?? 0);
     const logged = records.filter((record) => record.event === 'speechSent');
     expect(logged.length, 'lines logged as sent, one for each line sent').toBe(h.said().length);
   }
@@ -395,7 +405,7 @@ it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: t
 for (const repeat of REPEATS) {
   const ids = repeat === BY_SEVEN ? '[T12][F04][F06]' : '[F04][F06]';
 
-  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said without "Press 9 to have them review it."; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, then the first line of the call, the last answer before the menu, and not the line that the menu was left`, async () => {
+  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said without "Press 9 to have them review it."; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, and nothing after it: not the first line of the call, the last answer before the menu, and not the line that the menu was left; 9 then reaches the simulated cashier`, async () => {
     const c = await requestOpenCall('solo');
     receive(c.h);
     c.h.press('#0');
@@ -405,10 +415,12 @@ for (const repeat of REPEATS) {
     ]);
     c.h.interrupt();
     expect(await heard(c.h), 'what is said for the cut').toEqual([]);
-    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([
-      receiptWhole(c.h),
-      firstLine(c.mode),
-    ]);
+    // The repeat says the kept receipt, then the status, which has the same words as the receipt and
+    // so is not said twice: that one answer is dropped as empty, and no other line of the call is.
+    statedEmpty.set(c.h, 1);
+    expect(droppedAsEmpty(c.h), `lines dropped as empty before ${repeat.by}`).toEqual([]);
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([receiptWhole(c.h)]);
+    expect(droppedAsEmpty(c.h), `lines dropped as empty after ${repeat.by}`).toEqual(['answer']);
     await nineActs(c.h);
   });
 }
@@ -617,10 +629,10 @@ for (const repeat of REPEATS) {
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
-  it(`${ids} ${bySpeech}, and the cashier's Ready refused as it is open: ${repeat.by} says the line that the status changed again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+  it(`${ids} ${bySpeech}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the new request, not the line that the status changed, as that line says nothing was sent and a request was sent after it; 6 then gives the status and the offer to withdraw`, async () => {
     const c = await sentBySpeech();
     await readyRefused(c.h);
-    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
@@ -630,9 +642,22 @@ for (const repeat of REPEATS) {
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
-  it(`${ids} ${byMenu}, and the cashier's Ready refused as it is open: ${repeat.by} says the line that the status changed again in place of the menu's line, whole, as the call is in the linked call`, async () => {
+  it(`${ids} ${byMenu}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the removal sent, not the menu's line and not the line that the status changed, as that line says nothing was sent and a request was sent after it; 6 then gives the status and the offer to withdraw`, async () => {
     const c = await sentByMenu();
     await readyRefused(c.h);
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+    expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+  });
+
+  it(`${ids} staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key and 0 before anything is sent, so the line that the status changed is said without "Press 6 for its status."; with no request sent after that line, ${repeat.by} in the linked call says it again, whole; 6 then gives the status and the offer to withdraw`, async () => {
+    const c = await offerCall();
+    const received = receive(c.h);
+    c.h.press('#0');
+    expect(await heard(c.h), 'the lines sent').toEqual([
+      statusOf(c.h, received),
+      STATUS_CHANGED_ENDED,
+      MENU_LEFT,
+    ]);
     expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
