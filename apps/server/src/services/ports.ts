@@ -27,6 +27,7 @@
  * `callEnded`.
  */
 import type {
+  BasketMode,
   CallHandle,
   CashierCommand,
   CommandResult,
@@ -506,6 +507,13 @@ export interface RegisterCoreDeps extends ServiceDeps {
   readonly pairing: PairingService;
   /** Null in production. */
   readonly faults: FaultSwitch | null;
+  /**
+   * The mode of every basket the core opens, fixed as the core is built. Left out, as the register's
+   * services leave it out: staffed. A core built for the solo demo opens baskets with no lane and a
+   * source that is always live; the label its lane was opened with is then in none of its snapshots
+   * or events. So no core ever holds baskets of both modes.
+   */
+  readonly mode?: BasketMode;
 }
 
 export interface RegisterCore {

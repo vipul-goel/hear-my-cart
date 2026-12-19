@@ -20,10 +20,11 @@ import { createRegisterPort } from './register-port.js';
  */
 export const createRegisterCore: CreateRegisterCore = (deps: RegisterCoreDeps): RegisterCore => {
   const { bus, catalog, clock, config, faults, logger, pairing, random, scheduler } = deps;
+  const { mode = 'staffed' } = deps;
   const ids = createIdSource(random);
   const queue = createSerialQueue();
 
-  const store = createStoreCore({ config, logger, clock, scheduler, random, bus, ids });
+  const store = createStoreCore({ config, logger, clock, scheduler, random, bus, ids, mode });
   const port = createRegisterPort({ store, catalog, scheduler, faults });
   const commands = createLaneCommands({ port, queue });
   const requests = createRequestsCore({

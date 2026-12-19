@@ -54,6 +54,7 @@
 import type {
   Basket,
   BasketId,
+  BasketMode,
   Generation,
   LaneLabel,
   RequestId,
@@ -79,7 +80,7 @@ import {
   type SourceHealthState,
 } from '@hear-my-cart/domain/events';
 import type { IdSource, TimerHandle } from '@hear-my-cart/domain/kernel';
-import { startLane, type LaneState } from '@hear-my-cart/domain/lane';
+import { startLane, type LaneStart, type LaneState } from '@hear-my-cart/domain/lane';
 import { createRequestBook, type RequestBook } from '@hear-my-cart/domain/requests';
 
 import type { BasketStore, EventBus, ServiceDeps, Unsubscribe } from '../ports.js';
@@ -158,6 +159,8 @@ export interface StoreCoreDeps extends ServiceDeps {
   readonly bus: EventBus;
   /** The register core's one identifier source. */
   readonly ids: IdSource;
+  /** The mode of every basket the store opens (`RegisterCoreDeps.mode`). Left out: staffed. */
+  readonly mode?: BasketMode;
 }
 
 export interface StoreCore {
@@ -220,7 +223,7 @@ function lastOf<G>(generations: readonly G[]): G {
 }
 
 export function createStoreCore(deps: StoreCoreDeps): StoreCore {
-  const { bus, clock, config, ids, logger, random, scheduler } = deps;
+  const { bus, clock, config, ids, logger, mode = 'staffed', random, scheduler } = deps;
   const lanes = new Map<LaneLabel, LaneRecord>();
   /** Every generation of every open lane, by basket ID. */
   const baskets = new Map<BasketId, GenerationRecord>();
@@ -437,12 +440,14 @@ export function createStoreCore(deps: StoreCoreDeps): StoreCore {
   const port: BasketStore = {
     openLane(label: LaneLabel): BasketScope {
       if (lanes.has(label)) throw new Error('This lane is already open.');
-      const started = startLane({ mode: 'staffed', lane: label }, ctx());
+      // A solo basket and its source have no lane: the label is then only the store's key for them.
+      const start: LaneStart = { mode, lane: mode === 'solo' ? null : label };
+      const started = startLane(start, ctx());
       const lane: LaneRecord = {
         label,
         generations: [],
         blockAnnouncedFor: started.state.blockAnnouncedFor,
-        source: createSourceHealth({ lane: label, mode: 'staffed' }),
+        source: createSourceHealth(start),
         open: true,
         timers: new Map(),
         holds: new Set(),
