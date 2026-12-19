@@ -223,8 +223,10 @@ export interface BasketStore {
  *   (`CardRendered`) name a request of any generation the lane still holds, at the version shown.
  *   `ApplyRequest` checks the bound line inside the same serial queue as the write it then runs.
  * - `Ready` and `End` read the open request of the current generation's request book in the same
- *   serial step; `End` and `Reset` follow the order in this module's header. `IssueCode` passes
- *   pairing the request book's check, taken in the same serial step.
+ *   step. While it is APPROVED_PENDING or UNCERTAIN, `Ready`, and `End` on a READY basket, are
+ *   refused at once, without waiting for its write. `End` and `Reset` follow the order in this
+ *   module's header. `IssueCode` passes pairing the request book's check, taken in the same serial
+ *   step.
  * - `Heartbeat` starts the lane's register source on its first arrival and restarts the staleness
  *   deadline on every later one. When the source turns live again, every open request of the lane
  *   is reconciled.

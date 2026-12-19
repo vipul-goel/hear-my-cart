@@ -21,10 +21,11 @@
  *   step runs inside `atomic`. The cashier adapter runs inside `atomic` the task of every action
  *   it queues itself (all but a register write, which the executor queues), with the pairing
  *   steps it calls there (Issue code, accept and reject, `basketClosed`, `laneReset`), an accept
- *   or reject it answers at once, and the processing of a heartbeat or a render receipt; the
- *   request service runs a withdrawal there. While it is true, the request service refuses a
- *   draft, a discard, a submit or a hang-up, and the adapter puts off a heartbeat or a receipt
- *   until the step returns.
+ *   or reject it answers at once, a Ready or End it refuses at once, and the processing of a
+ *   heartbeat or a render receipt; the request service runs a withdrawal there. While it is true,
+ *   the request service refuses a draft, a discard, a submit or a hang-up, and the adapter puts
+ *   off a heartbeat, a receipt, or a Ready or End that an approved request holds until the step
+ *   returns.
  * - `performing` is false for every delivery made outside those: the bus's `laneClosed` at the
  *   end of `closeLane`; pairing's `laneOpened` and `laneClosed`, which the composition calls
  *   outside any step; every pairing step called from outside the core (a code entry, the

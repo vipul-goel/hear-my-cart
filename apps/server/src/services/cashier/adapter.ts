@@ -5,9 +5,9 @@
  *
  * - Every action first finds the open lane the capability names; a lane that is not open is
  *   `sessionExpired`. `act` never throws: a failure is a rejected promise.
- * - Actions take effect in the order `act` is called. Every action but Heartbeat and CardRendered
- *   is a task of a basket generation's serial queue, the queue the register writes use, so no
- *   action overtakes one that came before it:
+ * - Actions take effect in the order `act` is called. Every action but Heartbeat, CardRendered and
+ *   a Ready or End refused at once (below) is a task of a basket generation's serial queue, the
+ *   queue the register writes use, so no action overtakes one that came before it:
  *   - a register write, in the queue of the generation it names, through its lane's executor;
  *   - ApplyRequest, Discuss, Decline and CloseReview, in the queue of the generation they name
  *     when the lane holds it (otherwise `staleGeneration` at once);
@@ -20,6 +20,14 @@
  * - Heartbeat and CardRendered never wait in a queue, so a slow write holds up neither a
  *   heartbeat nor a receipt. One called while the core performs a step (by a bus listener) is
  *   taken just after that step returns, and answered then.
+ * - Ready, and End on a READY basket, do not wait for an approved write. When the press names the
+ *   current generation and its open request is APPROVED_PENDING or UNCERTAIN, the lane refuses it
+ *   at once, outside the queue, and it has no effect later. Only a refusal is ever stored there: if
+ *   the lane would allow the press, nothing is stored and it joins the queue. Such a press made
+ *   while the core performs a step is judged just after that step, and joins the queue then if the
+ *   step settled the request: the one exception to the order above, for it takes its place in the
+ *   queue of the generation current then, behind anything sent before it was judged. Every other
+ *   Ready or End joins the queue when `act` is called.
  * - An open lane gets an executor and a command ledger of its own at its first register command,
  *   over the core's one serial queue and register port (./lane-commands.ts). The adapter alone
  *   hands commands to the executors, each to the executor of the lane it acts on, and the lane's
@@ -82,6 +90,7 @@ type WriteAction = ActionOf<'LoadSample' | 'Scan' | 'SetQuantity' | 'ApplyRiceOf
 type DecisionAction = ActionOf<'Discuss' | 'Decline' | 'CloseReview'>;
 type OfferAction = ActionOf<'AcceptPair' | 'RejectPair'>;
 type UnqueuedAction = ActionOf<'Heartbeat' | 'CardRendered'>;
+type CloseAction = ActionOf<'Ready' | 'End'>;
 
 const DECISIONS = Object.freeze({
   Discuss: 'discuss',
@@ -320,11 +329,14 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
     return APPLIED;
   }
 
+  /** Takes an action just after the step the core is performing, if its lane is still open. */
+  function afterStep(lane: LaneEntry, take: () => Promise<CommandResult>): Promise<CommandResult> {
+    return Promise.resolve().then(() => (lane.open ? take() : SESSION_EXPIRED));
+  }
+
   /** Heartbeat and CardRendered: taken now, or just after the step the core is performing. */
   function unqueued(lane: LaneEntry, action: UnqueuedAction): Promise<CommandResult> {
-    if (store.performing()) {
-      return Promise.resolve().then(() => (lane.open ? unqueued(lane, action) : SESSION_EXPIRED));
-    }
+    if (store.performing()) return afterStep(lane, () => unqueued(lane, action));
     return action.type === 'Heartbeat'
       ? Promise.resolve(heartbeat(lane))
       : cardRendered(lane, action);
@@ -350,13 +362,51 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
     if (!result.ok) logger.warn({ refusal: result.error, step }, 'Pairing refused a lane step.');
   }
 
+  /** Ready or End as the lane takes it, with the open request of the current generation's book. */
+  function closing(lane: LaneEntry, action: CloseAction): LaneAction {
+    return {
+      type: action.type === 'Ready' ? 'ready' : 'end',
+      generation: action.generation,
+      openRequest: store.current(lane).book.open?.request.requestId ?? null,
+    };
+  }
+
+  /**
+   * True for Ready, and for End on a READY basket, when it names the current generation and that
+   * generation's open request is APPROVED_PENDING or UNCERTAIN.
+   */
+  function heldByApproval(lane: LaneEntry, action: CloseAction): boolean {
+    const { scope, basket, book } = store.current(lane);
+    return (
+      action.generation === scope.generation &&
+      (action.type === 'Ready' || basket.state === 'READY') &&
+      checkCodeIssue(book).settlingRequest !== null
+    );
+  }
+
+  /** Refuses Ready or End outside the queue. Null, with nothing stored, if the lane allows it. */
+  function refuseNow(lane: LaneEntry, action: CloseAction): CommandResult | null {
+    const step = reduceLane(store.laneState(lane), closing(lane, action), store.ctx());
+    if (step.outcome !== 'rejected') return null;
+    store.commitLane(lane, step.state, step.effects);
+    return laneResult(step);
+  }
+
+  /** Ready and End: refused at once while an approval holds them, otherwise taken in their turn. */
+  function close(lane: LaneEntry, action: CloseAction): Promise<CommandResult> {
+    if (heldByApproval(lane, action)) {
+      if (store.performing()) return afterStep(lane, () => close(lane, action));
+      const refused = store.atomic(() => refuseNow(lane, action));
+      if (refused !== null) return Promise.resolve(refused);
+    }
+    return laneTask(lane, () =>
+      action.type === 'Ready' ? ready(lane, action) : end(lane, action),
+    );
+  }
+
   function ready(lane: LaneEntry, action: ActionOf<'Ready'>): CommandResult {
     const latest = store.current(lane);
-    const step = laneStep(lane, {
-      type: 'ready',
-      generation: action.generation,
-      openRequest: latest.book.open?.request.requestId ?? null,
-    });
+    const step = laneStep(lane, closing(lane, action));
     if (step.outcome === 'applied') requests.reconcile(latest);
     return laneResult(step);
   }
@@ -364,11 +414,7 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
   function end(lane: LaneEntry, action: ActionOf<'End'>): CommandResult {
     const latest = store.current(lane);
     const cancels = latest.basket.state === 'SCANNING';
-    const step = laneStep(lane, {
-      type: 'end',
-      generation: action.generation,
-      openRequest: latest.book.open?.request.requestId ?? null,
-    });
+    const step = laneStep(lane, closing(lane, action));
     if (step.outcome === 'applied') {
       if (cancels) requests.step(latest, { type: 'terminate', reason: 'laneCancelled' });
       refusedByPairing(pairing.basketClosed(lane.label, latest.scope), 'basketClosed');
@@ -420,9 +466,8 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
       case 'CloseReview':
         return decide(lane, action);
       case 'Ready':
-        return laneTask(lane, () => ready(lane, action));
       case 'End':
-        return laneTask(lane, () => end(lane, action));
+        return close(lane, action);
       case 'Reset':
         return laneTask(lane, () => reset(lane, action));
       case 'IssueCode':
