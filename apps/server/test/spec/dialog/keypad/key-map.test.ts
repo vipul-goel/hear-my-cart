@@ -140,6 +140,7 @@ const ROW_CHECKS: ReadonlyMap<string, RowCheck> = new Map<string, RowCheck>([
     'Pairing code | `*`',
     row(PAIRING, ['pairingCode'], PAIRING_MODES, keys(['*'], act({ kind: 'clearCode' }))),
   ],
+  ['Pairing code | `#`', row(PAIRING, ['pairingCode'], PAIRING_MODES, keys(['#'], NO_ACTION))],
   [
     'Pairing readback | 1',
     row(PAIRING, ['pairingReadback'], PAIRING_MODES, keys(['1'], act({ kind: 'connect' }))),

@@ -18,9 +18,9 @@ import { conversationHarness, type ConversationHarness } from './test-support.js
  *   prompt, and it counts no attempt either;
  * - `#` is no digit: it is not part of the six-digit code, the digits typed before it stay, and it
  *   does not hold off the clear, which counts from the last digit;
- * - `#` has no row in the key map for the pairing code, so it is a key with no action there: it gets
- *   one short fixed prompt, at most once in 10 seconds (the paragraph after the key map), and counts
- *   no attempt. 0 is a digit of the code, so the prompt points to no key;
+ * - the key map gives `#` no action in the pairing code: it gets one short
+ *   fixed prompt, at most once in 10 seconds (the paragraph after the key map), and counts no
+ *   attempt. 0 is a digit of the code, so the prompt points to no key;
  * - speech during the code entry gets a fixed prompt, never reaches the language model, and the code
  *   entry goes on; speech is no digit, so it does not hold off the clear;
  * - nothing about a basket is said before pairing completes.
@@ -303,7 +303,7 @@ describe('[T01] hash in the code entry', () => {
     const { h, pairing } = await intoCodeEntry();
     h.press('139');
     expect(await heard(h, 5_000), 'said in the 5 seconds after the last digit').toEqual([]);
-    // Hash is no digit and has no row in the key map for the pairing code: a key with no action.
+    // Hash is no digit, and the key map gives it no action in the pairing code.
     h.press('#');
     expect(await heard(h), 'said for hash').toEqual([NO_ACTION]);
     expect(h.inputMode(), 'the input after hash').toBe('codeDigits');

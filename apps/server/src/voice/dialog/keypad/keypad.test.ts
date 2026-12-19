@@ -115,6 +115,14 @@ const KEY_MAP_ROWS: readonly KeyMapRow[] = [
     expected: 'clearCode',
   },
   {
+    name: '[T01] Pairing code, #: the fixed prompt for a key with no action',
+    doc: 'Pairing code | `#`',
+    contexts: ['pairingCode'],
+    modes: ['staffed'],
+    keys: ['#'],
+    expected: 'noAction',
+  },
+  {
     name: '[T01] Pairing readback, 1: connect',
     doc: 'Pairing readback | 1',
     contexts: ['pairingReadback'],

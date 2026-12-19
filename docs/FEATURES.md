@@ -617,6 +617,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Welcome | any other key | Fixed prompt for a key with no action |
 | Pairing code | 0–9 | Exactly six digits; the code is submitted on the sixth digit |
 | Pairing code | `*` | Clear the entry |
+| Pairing code | `#` | Fixed prompt for a key with no action; the digits typed so far stay |
 | Pairing readback | 1 | Connect |
 | Pairing readback | 2 | Reject |
 | Linked call | 0 | Help |
