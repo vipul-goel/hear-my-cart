@@ -1,4 +1,3 @@
-import { welcomeChoices } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../../support/harness.js';
@@ -14,6 +13,7 @@ import {
   DEFAULT_ENTRY_WINDOW_MS,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
+  WELCOME_CHOICES,
   accept,
   advance,
   callPairingOf,
@@ -104,7 +104,7 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
       const heard = await press(world, current, otherCode(code, step));
       entries += 1;
       if (lastAttempt) {
-        expect(heard).toEqual([CODE_ATTEMPTS_USED, welcomeChoices()]);
+        expect(heard).toEqual([CODE_ATTEMPTS_USED, WELCOME_CHOICES]);
         await hangUp(world, current);
         current = null;
       } else {
@@ -120,7 +120,7 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
     const attemptsBefore = callPairingOf(world, current).failedAttempts;
     expect(attemptsBefore).toBeLessThan(ATTEMPTS_PER_CALL);
     const limited = await press(world, current, code);
-    expect(limited).toEqual([TOO_MANY_CODES, welcomeChoices()]);
+    expect(limited).toEqual([TOO_MANY_CODES, WELCOME_CHOICES]);
     expectRevealsNothing(world, limited);
     expect(callPairingOf(world, current)).toMatchObject({
       state: 'unpaired',
@@ -134,7 +134,7 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
 
     // A call from another number pairs with that same code.
     const other = await inCodeEntry(world, OTHER_CALLER);
-    expect(await press(world, other, code)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, other, code)).toEqual([readbackOf(lane)]);
     await confirmAndAccept(world, other, lane);
     await hangUp(world, current);
     await hangUp(world, other);
@@ -146,7 +146,7 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
     const laterCode = await issueCode(world, later);
     const again = await inCodeEntry(world, LIMITED_CALLER);
     const stillLimited = await press(world, again, laterCode);
-    expect(stillLimited).toEqual([TOO_MANY_CODES, welcomeChoices()]);
+    expect(stillLimited).toEqual([TOO_MANY_CODES, WELCOME_CHOICES]);
     expectRevealsNothing(world, stillLimited);
     expect(pairingOf(world, later)).toEqual({ status: 'issued', voidReason: null });
     expect(linesOf(capture, LIMITED_ENTRY_LINE)).toHaveLength(2);
@@ -154,7 +154,7 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
     // Once the window has passed, the first number enters a code again, and it pairs.
     await advance(world, 1);
     expect(await press(world, again, '2')).toEqual([CODE_PROMPT]);
-    expect(await press(world, again, laterCode)).toEqual([readbackOf(world, later)]);
+    expect(await press(world, again, laterCode)).toEqual([readbackOf(later)]);
     await confirmAndAccept(world, again, later);
     expect(linesOf(capture, LIMITED_ENTRY_LINE)).toHaveLength(2);
     expectCleanCalls(world);

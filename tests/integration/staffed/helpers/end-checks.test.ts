@@ -1,6 +1,7 @@
 import { FakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
+import { KEY_PART_LENGTH } from '../pairing/staffed-call.js';
 import {
   APPLIED,
   CODE_PROMPT,
@@ -113,6 +114,32 @@ describe('[T15] the end check of the server log fails when it should', () => {
     }
     log.write(`${JSON.stringify({ level: 50, time: 1, msg: 'something failed' })}\n`);
     await expect(endStaffedTest()).rejects.toThrow(/Errors in the server log/);
+  });
+
+  it('[T15] a prefix, a middle part and the end of a caller’s key in the log each fail its check and the last of them the end; the log without them passes', async () => {
+    const { world, a } = await openTwoLanes();
+    expectCleanServerLog(world);
+    const key = world.services.pairing.callerKey(a.caller.number);
+    const write = (part: string): void => {
+      world.capture.destination.write(`${JSON.stringify({ level: 30, time: 1, msg: part })}\n`);
+    };
+    const end = key.slice(-KEY_PART_LENGTH);
+    for (const part of [
+      key.slice(0, KEY_PART_LENGTH),
+      key.slice(27, 27 + KEY_PART_LENGTH),
+      key.slice(22, 35),
+      end,
+    ]) {
+      const before = world.capture.lines.length;
+      write(part);
+      expect(() => {
+        expectCleanServerLog(world);
+      }).toThrow();
+      (world.capture.lines as string[]).length = before;
+      expectCleanServerLog(world);
+    }
+    write(end);
+    await expect(endStaffedTest()).rejects.toThrow(end);
   });
 
   it('[T15] what the caller said in the log fails the end', async () => {

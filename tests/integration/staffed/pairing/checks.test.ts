@@ -1,5 +1,4 @@
 import { KEYPAD_CHARACTER } from '@hear-my-cart/server/logging';
-import { welcome, welcomeChoices } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../../support/harness.js';
@@ -10,6 +9,7 @@ import {
   CODE_NOT_ACCEPTED,
   CODE_PROMPT,
   CONNECTED,
+  KEY_PART_LENGTH,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
@@ -18,8 +18,11 @@ import {
   SPEECH_IN_CODE_ENTRY,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
+  WELCOME,
+  WELCOME_CHOICES,
   accept,
   advance,
+  basketOf,
   createStaffedWorld,
   dial,
   expectCleanCalls,
@@ -33,7 +36,6 @@ import {
   say,
   scan,
   settle,
-  totalWords,
   type StaffedWorld,
 } from './staffed-call.js';
 
@@ -64,8 +66,8 @@ async function twoLanes(): Promise<StaffedWorld> {
 /** Every line the staffed path may say before the link, with the readback of each lane. */
 function pathLines(world: StaffedWorld): string[] {
   return [
-    welcome(),
-    welcomeChoices(),
+    WELCOME,
+    WELCOME_CHOICES,
     SPEECH_AT_WELCOME,
     CODE_PROMPT,
     CODE_NOT_ACCEPTED,
@@ -77,7 +79,7 @@ function pathLines(world: StaffedWorld): string[] {
     PAIRING_NOT_COMPLETED,
     SPEECH_IN_CODE_ENTRY,
     SPEECH_AT_READBACK,
-    ...world.lanes.map((lane) => readbackOf(world, lane)),
+    ...world.lanes.map((lane) => readbackOf(lane)),
   ];
 }
 
@@ -87,9 +89,11 @@ describe('[T01] the checks of the staffed pairing tests', () => {
     expectNoProductText(world, pathLines(world));
     const [lane, other] = world.lanes;
     if (lane === undefined || other === undefined) throw new Error('expected two lanes');
+    expect(basketOf(world, lane).totalPaise).toBe(114_000);
+    expect(basketOf(world, other).totalPaise).toBe(16_000);
     const productLines = [
-      `Your current total is ${totalWords(world, lane)}.`,
-      `The bill comes to ${totalWords(world, other)}.`,
+      'Your current total is one thousand one hundred forty rupees.',
+      'The bill comes to one hundred sixty rupees.',
       'Two packets of instant coffee are on the register.',
       'One box of tea.',
       'The rice offer is applied.',
@@ -112,7 +116,7 @@ describe('[T01] the checks of the staffed pairing tests', () => {
       CODE_PROMPT,
       CODE_NOT_ACCEPTED,
       CODE_ATTEMPTS_USED,
-      welcomeChoices(),
+      WELCOME_CHOICES,
       PAIRING_UNAVAILABLE,
       TOO_MANY_CODES,
       NOT_CONNECTED,
@@ -121,10 +125,10 @@ describe('[T01] the checks of the staffed pairing tests', () => {
     const [lane] = world.lanes;
     if (lane === undefined) throw new Error('expected a lane');
     const revealing = [
-      readbackOf(world, lane),
+      readbackOf(lane),
       CONNECTED,
       'That code is for another lane.',
-      `That code belongs to ${world.services.catalog.store.name}.`,
+      'That code belongs to Hear My Cart Demo Store.',
       'That code was for checkout 4821.',
     ];
     for (const line of revealing) {
@@ -141,7 +145,7 @@ describe('[T01] the checks of the staffed pairing tests', () => {
     const code = await issueCode(world, lane);
     const staffed = await dial(world, CALLER);
     expect(await press(world, staffed, '2')).toEqual([CODE_PROMPT]);
-    expect(await press(world, staffed, code)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, staffed, code)).toEqual([readbackOf(lane)]);
     expect(await press(world, staffed, '1')).toEqual([WAITING_FOR_CASHIER]);
     expect(await say(world, staffed, 'what is the total')).toEqual([WAITING_FOR_CASHIER]);
     expect(linesWith(world.testApp.capture, 'intent proposal')).toBe(0);
@@ -161,7 +165,7 @@ describe('[T01] the checks of the staffed pairing tests', () => {
     // 0 at the welcome repeats the choices; the test sends it without reading what it heard.
     staffed.call.press('0');
     await settle(world);
-    expect(staffed.call.utterances().at(-1)).toBe(welcomeChoices());
+    expect(staffed.call.utterances().at(-1)).toBe(WELCOME_CHOICES);
     expect(() => {
       expectCleanCalls(world);
     }).toThrow();
@@ -172,8 +176,17 @@ describe('[T01] the checks of the staffed pairing tests', () => {
     ['a lane label', () => LANE],
     ['a caller number', () => CALLER],
     [
-      'part of a caller key',
-      (world: StaffedWorld) => world.services.pairing.callerKey(CALLER).slice(0, 16),
+      'a prefix of a caller key, of the shortest length looked for,',
+      (world: StaffedWorld) => world.services.pairing.callerKey(CALLER).slice(0, KEY_PART_LENGTH),
+    ],
+    [
+      'a middle part of a caller key, of the shortest length looked for,',
+      (world: StaffedWorld) =>
+        world.services.pairing.callerKey(CALLER).slice(27, 27 + KEY_PART_LENGTH),
+    ],
+    [
+      'the last 16 characters of a caller key',
+      (world: StaffedWorld) => world.services.pairing.callerKey(CALLER).slice(-16),
     ],
   ] as const)(
     '[T01] the log check fails on %s logged through the app’s logger',

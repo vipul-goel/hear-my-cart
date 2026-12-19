@@ -130,8 +130,9 @@ test('[T06] [T07] a request with nothing held back: the page reports its card in
   await shop.runUntil(() => call.lines().includes(ON_SCREEN), 'the line that the card is shown');
   await shop.settle();
   expect(shop.app.services.faults?.receiptFault(lane)).toEqual({ kind: 'none' });
-  // Both lines and no other, whichever came first.
-  expect(call.heard().sort()).toEqual([SENDING, ON_SCREEN].sort());
+  // Both lines and no other, in this order: the first is said only of a request still being sent,
+  // the second only of one on the screen, and a request never goes back.
+  expect(call.heard()).toEqual([SENDING, ON_SCREEN]);
   const card = reg.card(coffee);
   await expect(reg.cardStatus(card)).toHaveText(CARD_STATUS.delivered);
   await expect(reg.cards()).toHaveCount(1);

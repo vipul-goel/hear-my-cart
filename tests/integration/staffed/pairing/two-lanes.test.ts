@@ -1,5 +1,4 @@
 import type { CallMessage } from '@hear-my-cart/server/services';
-import { welcome } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../../support/harness.js';
@@ -9,6 +8,7 @@ import {
   CODE_PROMPT,
   CONNECTED,
   WAITING_FOR_CASHIER,
+  WELCOME,
   accept,
   act,
   advance,
@@ -142,8 +142,8 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     const callB = await dial(world, CALLER_B);
     expect(await press(world, callA, '2')).toEqual([CODE_PROMPT]);
     expect(await press(world, callB, '2')).toEqual([CODE_PROMPT]);
-    expect(await press(world, callA, codeA)).toEqual([readbackOf(world, laneA)]);
-    expect(await press(world, callB, codeB)).toEqual([readbackOf(world, laneB)]);
+    expect(await press(world, callA, codeA)).toEqual([readbackOf(laneA)]);
+    expect(await press(world, callB, codeB)).toEqual([readbackOf(laneB)]);
     expect(pairingOf(world, laneA).status).toBe('reserved');
     expect(pairingOf(world, laneB).status).toBe('reserved');
 
@@ -198,12 +198,10 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
 
     // Each asks for its total and hears its own lane's basket only.
     const totalA = await press(world, callA, '3');
-    expect(totalA).toHaveLength(1);
-    expect(totalA[0]).toContain(wordsA);
+    expect(totalA).toEqual([`Your current total is ${wordsA}.`]);
     expect(totalA[0]).not.toContain(wordsB);
     const totalB = await press(world, callB, '3');
-    expect(totalB).toHaveLength(1);
-    expect(totalB[0]).toContain(wordsB);
+    expect(totalB).toEqual([`Your current total is ${wordsB}.`]);
     expect(totalB[0]).not.toContain(wordsA);
     expect(heard(callA)).toEqual([]);
 
@@ -220,8 +218,7 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     expect(wordsA).not.toContain(wordsB2);
     expect(wordsB2).not.toContain(wordsA);
     const answerA = heard(callA);
-    expect(answerA).toHaveLength(1);
-    expect(answerA[0]).toContain(wordsA);
+    expect(answerA).toEqual([`Your current total is ${wordsA}.`]);
     expect(answerA[0]).not.toContain(wordsB2);
     const correctedB = heard(callB);
     expect(correctedB).toEqual([`Your current total is ${wordsB2}.`]);
@@ -239,8 +236,9 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
       { kind: 'announcement', announcement: { kind: 'basketReady' } },
     ]);
     const heardB = heard(callB);
-    expect(heardB).toHaveLength(1);
-    expect(heardB[0]).toContain(wordsB2);
+    expect(heardB).toEqual([
+      `Your basket is marked ready for checkout. Your current total is ${wordsB2}. Press 7 to hear it again.`,
+    ]);
     expect(heardB[0]).not.toContain(wordsA);
     expect(heardB[0]).not.toContain(laneA.lane);
     expect(heard(callA)).toEqual([]);
@@ -249,14 +247,12 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     // Once lane B's changes have settled, call A asks again: its own total, unchanged.
     expect(basketOf(world, laneA).totalPaise).toBe(114_000);
     const againA = await press(world, callA, '3');
-    expect(againA).toHaveLength(1);
-    expect(againA[0]).toContain(wordsA);
+    expect(againA).toEqual([`Your current total is ${wordsA}.`]);
     expect(againA[0]).not.toContain(wordsB);
     expect(againA[0]).not.toContain(wordsB2);
     // Lane B's caller hears its own lane's new total.
     const totalB2 = await press(world, callB, '3');
-    expect(totalB2).toHaveLength(1);
-    expect(totalB2[0]).toContain(wordsB2);
+    expect(totalB2).toEqual([`Your current total is ${wordsB2}.`]);
     expect(heard(callA)).toEqual([]);
     expect(newDeliveries(callA)).toEqual([]);
     expect(newDeliveries(callB)).toEqual([]);
@@ -273,15 +269,15 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     }
     // Before "Connected", each call heard the welcome and its own pairing path, nothing more.
     expect(linesBeforeLink(callA)).toEqual([
-      welcome(),
+      WELCOME,
       CODE_PROMPT,
-      readbackOf(world, laneA),
+      readbackOf(laneA),
       WAITING_FOR_CASHIER,
     ]);
     expect(linesBeforeLink(callB)).toEqual([
-      welcome(),
+      WELCOME,
       CODE_PROMPT,
-      readbackOf(world, laneB),
+      readbackOf(laneB),
       WAITING_FOR_CASHIER,
     ]);
 

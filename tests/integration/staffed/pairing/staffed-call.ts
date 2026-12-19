@@ -16,7 +16,7 @@ import type {
   LaneMessage,
   RegisterServices,
 } from '@hear-my-cart/server/services';
-import { amountInWords, welcome, welcomeChoices } from '@hear-my-cart/server/voice/templates';
+import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { expect, vi } from 'vitest';
 
 import type { TestApp } from '../../../support/harness.js';
@@ -43,9 +43,23 @@ import {
  * ------------------------------------------------------------------------------------------ */
 
 /*
- * The words of the staffed path before the link. The server package does not export them, so they
- * are written out here from apps/server/src/voice/templates/pairing/index.ts.
+ * Every line a test expects is written out by hand, never taken from the server, so that a changed
+ * line fails.
  */
+
+/** The choices of the welcome menu; they also follow the reason a pairing led back to it. */
+export const WELCOME_CHOICES =
+  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+/** The first line of every call. */
+export const WELCOME =
+  'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
+  'Please do not say personal or payment details on this call. ' +
+  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+
+/** The name of the demo store, as the readback says it. */
+export const STORE = 'Hear My Cart Demo Store';
+
+/* The staffed path before the link. */
 export const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
 export const CODE_NOT_ACCEPTED = `That code was not accepted. ${CODE_PROMPT}`;
 export const PAIRING_UNAVAILABLE = 'Pairing is not available on this call.';
@@ -58,22 +72,16 @@ export const PAIRING_NOT_COMPLETED =
 export const SPEECH_IN_CODE_ENTRY = 'Please use the keypad to enter the code.';
 export const SPEECH_AT_READBACK = 'Please use the keypad. Press 1 to connect, or 2 to cancel.';
 
-/** The store and lane read back after a correct code, from the same file. */
-export function laneReadback(lane: string, store: string): string {
-  return `The code is for ${lane} at ${store}. Press 1 to connect, or 2 to cancel.`;
+/** The store and lane read back after a correct code of this lane. */
+export function readbackOf(lane: WatchedLane): string {
+  return `The code is for ${lane.lane} at ${STORE}. Press 1 to connect, or 2 to cancel.`;
 }
 
-/**
- * The line when the cashier accepts the pending caller, written out from
- * apps/server/src/voice/dialog/controller/words.ts, which the server package does not export.
- */
+/** The line when the cashier accepts the pending caller. */
 export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 
-/**
- * The fixed prompt for speech at the welcome, written out from
- * apps/server/src/voice/dialog/welcome/words.ts, which the server package does not export.
- */
-export const SPEECH_AT_WELCOME = `Please choose with the keypad. ${welcomeChoices()}`;
+/** The fixed prompt for speech at the welcome. */
+export const SPEECH_AT_WELCOME = `Please choose with the keypad. ${WELCOME_CHOICES}`;
 
 /* ------------------------------------------------------------------------------------------ *
  * The documented limits
@@ -177,13 +185,6 @@ export function basketOf(world: StaffedWorld, lane: WatchedLane) {
   return snapshotOf(world, lane).basket;
 }
 
-/** The lane's total now, in the words the call says amounts in. */
-export function totalWords(world: StaffedWorld, lane: WatchedLane): string {
-  const total = basketOf(world, lane).totalPaise;
-  if (!isPaise(total)) throw new Error('expected a total in paise');
-  return amountInWords(total);
-}
-
 /** A cashier action without its generation: each action of the union keeps its own fields. */
 export type LaneAction = CashierAction extends infer A
   ? A extends CashierAction
@@ -273,11 +274,6 @@ export function reject(world: StaffedWorld, lane: WatchedLane): Promise<CommandR
   return act(world, lane, { type: 'RejectPair', offerId: offer.offerId });
 }
 
-/** The store and lane read back for this lane. */
-export function readbackOf(world: StaffedWorld, lane: WatchedLane): string {
-  return laneReadback(lane.lane, world.services.catalog.store.name);
-}
-
 /** A well-formed call identifier with digits in it, distinct for each index below 16. */
 function callSidFor(index: number): string {
   const hex = '0123456789abcdef';
@@ -301,7 +297,7 @@ export async function dial(world: StaffedWorld, number: string): Promise<Staffed
   if (typeof relayToken !== 'string') throw new Error('expected a relay token');
   const call = await caller.connect({ closeOnEnd: false });
   await settle(world, [call]);
-  expect(call.utterances()).toEqual([welcome()]);
+  expect(call.utterances()).toEqual([WELCOME]);
   const handles = connectedHandles(testApp);
   expect(handles).toHaveLength(connectedBefore + 1);
   const handle = CallHandleSchema.parse(handles.at(-1));
@@ -524,9 +520,8 @@ export function linesBeforeLink(staffed: StaffedCall): string[] {
 export function expectRevealsNothing(world: StaffedWorld, lines: readonly string[]): void {
   expect(lines.length).toBeGreaterThan(0);
   expectNoProductText(world, lines);
-  const store = world.services.catalog.store.name;
   for (const line of lines) {
-    expect(line, `the store in ${line}`).not.toContain(store);
+    expect(line, `the store in ${line}`).not.toContain(STORE);
     expect(line, `a lane in ${line}`).not.toMatch(/\blanes?\b/i);
     expect(line, `the connected line in ${line}`).not.toMatch(/^connected\b/i);
     for (const lane of world.lanes) {
@@ -571,11 +566,30 @@ function formsOf(number: string): string[] {
   return [number, digits, digits.slice(1), digits.slice(-7)];
 }
 
-/** The caller key the app's own pairing service gives a number, whole and as its two ends. */
-function keyFormsOf(world: StaffedWorld, number: string): string[] {
-  const key: string = world.services.pairing.callerKey(number);
-  expect(key.length).toBeGreaterThan(16);
-  return [key, key.slice(0, 16), key.slice(-16)];
+/**
+ * The shortest part of a caller key the checks look for. The key is 64 letters from a to p. The
+ * test servers have a fixed session secret, so a number has the same key in every run. A part of it
+ * could equal other text by coincidence:
+ * - a fixed word with eight such letters in a row, as in "incoming", "cancelled" and "abandoned":
+ *   one chance in 16^8 for each of the key's 57 stretches when a number is chosen. Such a match
+ *   would fail in every run, and another test number answers it;
+ * - eight letters of an identifier, from a to z: one chance in 26^8 for each stretch. The servers
+ *   draw them from a seeded source, so they change only with the seed or the order of the draws.
+ */
+export const KEY_PART_LENGTH = 8;
+
+/**
+ * What a check looks for to find a caller key or a part of it: the whole key, then every stretch of
+ * KEY_PART_LENGTH characters, wherever it lies. Any longer part holds such a stretch; a shorter one
+ * is not found.
+ */
+export function keyFormsOf(key: string): string[] {
+  expect(key).toMatch(/^[a-p]{64}$/);
+  const starts = key.length - KEY_PART_LENGTH + 1;
+  return [
+    key,
+    ...Array.from({ length: starts }, (_, start) => key.slice(start, start + KEY_PART_LENGTH)),
+  ];
 }
 
 /**
@@ -583,9 +597,10 @@ function keyFormsOf(world: StaffedWorld, number: string): string[] {
  * - every line each call heard was observed by the test (`heard`), so none escaped an exact check;
  * - no line any call heard before "Connected. ..." holds product text;
  * - no caller speech reached the intent provider (no log line with the message `intent proposal`);
- * - the log holds no caller number in any form, no caller key, no code, no digits of a lane label,
- *   no call identifier, relay token, account or signing secret, none of `spoken`, and no line the
- *   logger withheld, cut or redacted, which would hide a value from these checks.
+ * - the log holds no caller number in any form, no caller key or part of one (`keyFormsOf`),
+ *   no code, no digits of a lane label, no call identifier, relay token, account or signing secret,
+ *   none of `spoken`, and no line the logger withheld, cut or redacted, which would hide a value
+ *   from these checks.
  * A value of digits alone is looked for in every line without the logger's time, which changes from
  * run to run and could hold it by chance; every other numeric field stays in that text. Every other
  * value is looked for in the whole log.
@@ -601,7 +616,7 @@ export function expectCleanCalls(world: StaffedWorld, spoken: readonly string[] 
   const forbidden = [
     ...world.calls.flatMap((staffed) => [
       ...formsOf(staffed.number),
-      ...keyFormsOf(world, staffed.number),
+      ...keyFormsOf(world.services.pairing.callerKey(staffed.number)),
       staffed.callSid,
       staffed.relayToken,
     ]),

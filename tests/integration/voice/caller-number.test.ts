@@ -11,6 +11,7 @@ import {
   type MockRelayCaller,
   type RelayCall,
 } from '../../support/mock-relay-caller/index.js';
+import { KEY_PART_LENGTH, keyFormsOf } from '../staffed/pairing/staffed-call.js';
 import {
   DIGIT_CALL_SID,
   LOCAL_VALUES,
@@ -70,14 +71,13 @@ function formsOf(number: string): string[] {
 }
 
 /**
- * The caller key the app's own pairing service gives a number, whole and as its first and last 16
- * characters. A keyed hash of the number never holds the number.
+ * The caller key the app's own pairing service gives a number, whole and as every part of it that
+ * `keyFormsOf` looks for. A keyed hash of the number never holds the number.
  */
-function keyFormsOf(testApp: TestApp, number: string): string[] {
+function callerKeyFormsOf(testApp: TestApp, number: string): string[] {
   const key: string = registerServicesOf(testApp.app.fastify).pairing.callerKey(number);
-  expect(key.length).toBeGreaterThan(16);
   for (const form of formsOf(number)) expect(key).not.toContain(form);
-  return [key, key.slice(0, 16), key.slice(-16)];
+  return keyFormsOf(key);
 }
 
 /** Fails when any record of the app's log, as JSON text, holds one of `values`. */
@@ -207,7 +207,7 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
       const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
       const { answer, call } = await wholeCall(testApp, caller, number, end);
 
-      const forbidden = [...formsOf(number), ...keyFormsOf(testApp, number)];
+      const forbidden = [...formsOf(number), ...callerKeyFormsOf(testApp, number)];
       expectNoLogRecordHolds(testApp, forbidden);
       expectNothingHidden(testApp.capture.lines);
       expectNoRelayMessageHolds(call, forbidden);
@@ -230,7 +230,7 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
     const caller = callerFor(testApp.origin, PRODUCTION, { callSid: DIGIT_CALL_SID });
     const { answer, call } = await wholeCall(testApp, caller, CALLER_NUMBER, 'status callback');
 
-    const forbidden = [...formsOf(CALLER_NUMBER), ...keyFormsOf(testApp, CALLER_NUMBER)];
+    const forbidden = [...formsOf(CALLER_NUMBER), ...callerKeyFormsOf(testApp, CALLER_NUMBER)];
     expectNoLogRecordHolds(testApp, forbidden);
     expectNothingHidden(testApp.capture.lines);
     expectNoRelayMessageHolds(call, forbidden);
@@ -263,8 +263,8 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
     const forbidden = [
       ...formsOf(CALLER_NUMBER),
       ...formsOf(OTHER_CALLER_NUMBER),
-      ...keyFormsOf(testApp, CALLER_NUMBER),
-      ...keyFormsOf(testApp, OTHER_CALLER_NUMBER),
+      ...callerKeyFormsOf(testApp, CALLER_NUMBER),
+      ...callerKeyFormsOf(testApp, OTHER_CALLER_NUMBER),
     ];
     expectNoLogRecordHolds(testApp, forbidden);
     expectNothingHidden(testApp.capture.lines);
@@ -282,15 +282,34 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
 });
 
 describe('[T15] the log checks of these tests', () => {
-  it('[T15] fails on part of a caller key logged through the app’s logger', async () => {
-    const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
-    const forms = keyFormsOf(testApp, CALLER_NUMBER);
-    expectNoLogRecordHolds(testApp, forms);
-    testApp.app.fastify.log.info({ note: forms[1] }, 'part of a key was logged');
-    expect(() => {
+  it.each([
+    ['a prefix of the shortest length looked for', 0, KEY_PART_LENGTH],
+    ['a prefix of 16 characters', 0, 16],
+    ['a middle part of the shortest length looked for', 27, KEY_PART_LENGTH],
+    ['a middle part of 13 characters', 22, 13],
+    ['a suffix of the shortest length looked for', 64 - KEY_PART_LENGTH, KEY_PART_LENGTH],
+  ] as const)(
+    '[T15] passes a log without the caller key and fails on %s of it logged through the app’s logger',
+    async (_name, start, length) => {
+      const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
+      const forms = callerKeyFormsOf(testApp, CALLER_NUMBER);
       expectNoLogRecordHolds(testApp, forms);
-    }).toThrow();
-  });
+      expectCleanLog(testApp.capture, forms);
+      const key = registerServicesOf(testApp.app.fastify).pairing.callerKey(CALLER_NUMBER);
+      const part = key.slice(start, start + length);
+      expect(part).toHaveLength(length);
+      testApp.app.fastify.log.info({ note: part }, 'part of a key was logged');
+      // The logger leaves so short a part as it is, so only the value checks can find it.
+      expect(testApp.capture.lines.at(-1)).toContain(`"${part}"`);
+      expectNothingHidden(testApp.capture.lines);
+      expect(() => {
+        expectNoLogRecordHolds(testApp, forms);
+      }).toThrow();
+      expect(() => {
+        expectCleanLog(testApp.capture, forms);
+      }).toThrow();
+    },
+  );
 
   /** Ways a call's number or caller key could be handed to the call's logger by mistake. */
   const leaks: readonly (readonly [
@@ -341,7 +360,7 @@ describe('[T15] the log checks of these tests', () => {
       const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
       const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
       await wholeCall(testApp, caller, CALLER_NUMBER, 'socket closing');
-      const forbidden = [...formsOf(CALLER_NUMBER), ...keyFormsOf(testApp, CALLER_NUMBER)];
+      const forbidden = [...formsOf(CALLER_NUMBER), ...callerKeyFormsOf(testApp, CALLER_NUMBER)];
       expectNothingHidden(testApp.capture.lines);
 
       // The voice plugin gives each call the app's logger bound to the call's handle.

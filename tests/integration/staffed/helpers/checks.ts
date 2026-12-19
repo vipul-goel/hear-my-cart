@@ -3,7 +3,7 @@ import { expect, onTestFinished } from 'vitest';
 
 import { CATALOG, SAMPLE_ITEMS } from '../../../e2e/register/demo-data.js';
 import { LOCAL_VALUES, expectCleanLog } from '../../voice/voice-call.js';
-import { isDigitsOnly, stringsIn } from '../pairing/staffed-call.js';
+import { isDigitsOnly, keyFormsOf, stringsIn } from '../pairing/staffed-call.js';
 import { SPOKEN_SO_FAR, type Caller } from './caller.js';
 import type { Cashier } from './cashier.js';
 import { CONNECTED, inWords } from './words.js';
@@ -120,7 +120,7 @@ function ownedByCall(world: World, caller: Caller): string[] {
     caller.callSid,
     caller.relayToken,
     ...formsOf(caller.number),
-    ...keyFormsOf(world, caller.number),
+    ...keyFormsOf(world.services.pairing.callerKey(caller.number)),
   ];
 }
 
@@ -206,8 +206,8 @@ export function expectNoProductTextBeforeLink(world: World): void {
 
 /**
  * The log has no error, no line the logger withheld or cut, no keypad character, and none of: a
- * caller's number, key, call identifier, relay token or words; a cookie; a code; the digits of a
- * lane; the account and signing values.
+ * caller's number, key or part of a key (`keyFormsOf`), call identifier, relay token or words; a
+ * cookie; a code; the digits of a lane; the account and signing values.
  */
 export function expectCleanServerLog(world: World): void {
   const records = world.capture.records();
@@ -224,7 +224,7 @@ export function expectCleanServerLog(world: World): void {
   const forbidden = [
     ...world.callers().flatMap((caller) => [
       ...formsOf(caller.number),
-      ...keyFormsOf(world, caller.number),
+      ...keyFormsOf(world.services.pairing.callerKey(caller.number)),
       caller.callSid,
       caller.relayToken,
       // Shorter words turn up inside the log's own by chance.
@@ -259,12 +259,6 @@ const END_CHECKS: readonly ((world: World) => void)[] = [
 function formsOf(number: string): string[] {
   const digits = number.slice(1);
   return [number, digits, digits.slice(1), digits.slice(-7)];
-}
-
-/** The key the pairing service gives a number, whole and as its two ends. */
-function keyFormsOf(world: World, number: string): string[] {
-  const key: string = world.services.pairing.callerKey(number);
-  return [key, key.slice(0, 16), key.slice(-16)];
 }
 
 /* ------------------------------------------------------------------------------------------ *

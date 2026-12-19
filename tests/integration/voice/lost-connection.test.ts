@@ -265,6 +265,8 @@ describe('[T14] the callback reporting that the relay session failed while the c
     );
     await plain.call.closed;
     await expectTornDownOnce(plainApp);
+    expectCleanLog(plainApp.capture, REQUEST_VALUES);
+    expectNothingHidden(plainApp.capture.lines);
 
     const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
     const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
@@ -357,6 +359,8 @@ describe('[T14] the callback reporting that the relay session failed while the c
       const reference = await connectedCall(referenceApp, referenceCaller);
       const expected = await referenceCaller.postStatus(callbackFields(SESSION_FAILED_DURING_CALL));
       expectLineThenHangUp(expected, reference.twimlType);
+      expectCleanLog(referenceApp.capture, REQUEST_VALUES);
+      expectNothingHidden(referenceApp.capture.lines);
 
       if (restart) {
         const stopped = await voiceTestApp({ env: localVoiceEnv('full') });
@@ -364,6 +368,8 @@ describe('[T14] the callback reporting that the relay session failed while the c
         const { call } = await connectedCall(stopped, first);
         await stopped.close();
         await call.closed;
+        expectCleanLog(stopped.capture, REQUEST_VALUES);
+        expectNothingHidden(stopped.capture.lines);
       }
 
       const fresh = await voiceTestApp({ env: localVoiceEnv('full') });

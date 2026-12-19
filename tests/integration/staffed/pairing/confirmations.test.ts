@@ -1,4 +1,3 @@
-import { welcome, welcomeChoices } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../../support/harness.js';
@@ -16,9 +15,12 @@ import {
   SPEECH_AT_WELCOME,
   SPEECH_IN_CODE_ENTRY,
   WAITING_FOR_CASHIER,
+  WELCOME,
+  WELCOME_CHOICES,
   accept,
   act,
   advance,
+  basketOf,
   createStaffedWorld,
   dial,
   expectCleanCalls,
@@ -39,7 +41,6 @@ import {
   reject,
   say,
   scan,
-  totalWords,
   type StaffedCall,
   type StaffedWorld,
   type WatchedLane,
@@ -74,7 +75,7 @@ async function atReadback(
   const code = await issueCode(world, lane);
   const staffed = await dial(world, number);
   expect(await press(world, staffed, '2')).toEqual([CODE_PROMPT]);
-  expect(await press(world, staffed, code)).toEqual([readbackOf(world, lane)]);
+  expect(await press(world, staffed, code)).toEqual([readbackOf(lane)]);
   expect(pairingOf(world, lane).status).toBe('reserved');
   return { lane, code, staffed };
 }
@@ -84,7 +85,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     const world = await createStaffedWorld();
     const { lane, code, staffed } = await atReadback(world);
     const cancelled = await press(world, staffed, '2');
-    expect(cancelled).toEqual([NOT_CONNECTED, welcomeChoices()]);
+    expect(cancelled).toEqual([NOT_CONNECTED, WELCOME_CHOICES]);
     expectRevealsNothing(world, cancelled);
     expect(linkOf(world, staffed)).toBeNull();
     expect(offerOf(world, lane)).toBeNull();
@@ -101,7 +102,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
 
     // The cashier issues a new code, and it pairs.
     const fresh = await issueCode(world, lane);
-    expect(await press(world, other, fresh)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, other, fresh)).toEqual([readbackOf(lane)]);
     expect(staffed.call.utterances()).not.toContain(CONNECTED);
     expectCleanCalls(world);
   });
@@ -129,12 +130,12 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     expect(pairingOf(world, lane).status).toBe('linked');
     // Only now is basket data available to the call: its total is the basket as it stands.
     const total = await press(world, staffed, '3');
-    expect(total).toHaveLength(1);
-    expect(total[0]).toContain(totalWords(world, lane));
+    expect(total).toEqual(['Your current total is one thousand three hundred rupees.']);
+    expect(basketOf(world, lane).totalPaise, 'the sample and one tea').toBe(130_000);
     expect(linesBeforeLink(staffed)).toEqual([
-      welcome(),
+      WELCOME,
       CODE_PROMPT,
-      readbackOf(world, lane),
+      readbackOf(lane),
       WAITING_FOR_CASHIER,
     ]);
     expectCleanCalls(world);
@@ -147,7 +148,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     expect(await reject(world, lane)).toEqual(APPLIED);
     await advance(world, 0);
     const ended = heard(staffed);
-    expect(ended).toEqual([PAIRING_NOT_COMPLETED, welcomeChoices()]);
+    expect(ended).toEqual([PAIRING_NOT_COMPLETED, WELCOME_CHOICES]);
     expectRevealsNothing(world, ended);
     expect(linkOf(world, staffed)).toBeNull();
     expect(offerOf(world, lane)).toBeNull();
@@ -174,7 +175,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
 
     await advance(world, 1);
     const ended = heard(staffed);
-    expect(ended).toEqual([PAIRING_NOT_COMPLETED, welcomeChoices()]);
+    expect(ended).toEqual([PAIRING_NOT_COMPLETED, WELCOME_CHOICES]);
     expectRevealsNothing(world, ended);
     expect(pairingOf(world, lane)).toEqual({ status: 'void', voidReason: 'notAccepted' });
     expect(offerOf(world, lane)).toBeNull();
@@ -202,7 +203,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     expect(pairingOf(world, lane)).toEqual({ status: 'void', voidReason: 'expired' });
 
     const refused = await press(world, staffed, '1');
-    expect(refused).toEqual([PAIRING_NOT_COMPLETED, welcomeChoices()]);
+    expect(refused).toEqual([PAIRING_NOT_COMPLETED, WELCOME_CHOICES]);
     expectRevealsNothing(world, refused);
     expect(offerOf(world, lane)).toBeNull();
     expect(offersDelivered(lane)).toEqual([]);
@@ -229,7 +230,7 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     expect(await say(world, staffed, 'what is the total for the marmalade')).toEqual([
       SPEECH_IN_CODE_ENTRY,
     ]);
-    expect(await press(world, staffed, code.slice(3))).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, staffed, code.slice(3))).toEqual([readbackOf(lane)]);
     expect(await say(world, staffed, 'yes connect me and read my pineapple total')).toEqual([
       SPEECH_AT_READBACK,
     ]);

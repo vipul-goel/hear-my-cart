@@ -1,4 +1,3 @@
-import { welcomeChoices } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../../support/harness.js';
@@ -15,9 +14,11 @@ import {
   PAIRING_UNAVAILABLE,
   SPEECH_AT_WELCOME,
   WAITING_FOR_CASHIER,
+  WELCOME_CHOICES,
   accept,
   act,
   advance,
+  basketOf,
   callPairingOf,
   createStaffedWorld,
   dial,
@@ -39,7 +40,6 @@ import {
   press,
   readbackOf,
   say,
-  totalWords,
   type StaffedCall,
   type StaffedWorld,
   type WatchedLane,
@@ -94,7 +94,7 @@ async function pairFully(
   lane: WatchedLane,
   code: string,
 ): Promise<void> {
-  expect(await enterCode(world, staffed, code)).toEqual([readbackOf(world, lane)]);
+  expect(await enterCode(world, staffed, code)).toEqual([readbackOf(lane)]);
   expect(await press(world, staffed, '1')).toEqual([WAITING_FOR_CASHIER]);
   expect(await accept(world, lane)).toEqual(APPLIED);
   await advance(world, 0);
@@ -124,7 +124,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     expect(linkOf(world, staffed)).toBeNull();
 
     // The issued code still pairs the same call.
-    expect(await press(world, staffed, code)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, staffed, code)).toEqual([readbackOf(lane)]);
     expectCleanCalls(world);
   });
 
@@ -138,8 +138,8 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     await advance(world, CODE_VALIDITY_MS - 1);
     expect(pairingOf(world, late)).toEqual({ status: 'issued', voidReason: null });
     const first = await dial(world, FIRST_CALLER);
-    expect(await enterCode(world, first, earlyCode)).toEqual([readbackOf(world, early)]);
-    expect(await press(world, first, '2')).toEqual([NOT_CONNECTED, welcomeChoices()]);
+    expect(await enterCode(world, first, earlyCode)).toEqual([readbackOf(early)]);
+    expect(await press(world, first, '2')).toEqual([NOT_CONNECTED, WELCOME_CHOICES]);
 
     // After the 90 seconds, the other lane's code is refused and reveals nothing.
     await advance(world, 2);
@@ -176,8 +176,8 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     expect(issued.outcome).toBe('rejected');
     expect(pairingOf(world, lane).status).toBe('linked');
     const total = await press(world, first, '3');
-    expect(total).toHaveLength(1);
-    expect(total[0]).toContain(totalWords(world, lane));
+    expect(total).toEqual(['Your current total is one thousand one hundred forty rupees.']);
+    expect(basketOf(world, lane).totalPaise, 'the sample').toBe(114_000);
     expectCleanCalls(world);
   });
 
@@ -185,7 +185,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     const world = await createStaffedWorld();
     const { lane, code } = await laneWithCode(world);
     const first = await dial(world, FIRST_CALLER);
-    expect(await enterCode(world, first, code)).toEqual([readbackOf(world, lane)]);
+    expect(await enterCode(world, first, code)).toEqual([readbackOf(lane)]);
     await hangUp(world, first);
     expect(pairingOf(world, lane)).toEqual({ status: 'void', voidReason: 'abandoned' });
 
@@ -198,7 +198,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
 
     // No code is issued again until the cashier asks; then the new code pairs.
     const fresh = await issueCode(world, lane);
-    expect(await press(world, second, fresh)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, second, fresh)).toEqual([readbackOf(lane)]);
     expectCleanCalls(world);
   });
 
@@ -209,7 +209,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     const other = await dial(world, SECOND_CALLER);
     expect(await press(world, other, '2')).toEqual([CODE_PROMPT]);
     const first = await dial(world, FIRST_CALLER);
-    expect(await enterCode(world, first, code)).toEqual([readbackOf(world, lane)]);
+    expect(await enterCode(world, first, code)).toEqual([readbackOf(lane)]);
     expect(await press(world, first, '1')).toEqual([WAITING_FOR_CASHIER]);
     const offer = offerOf(world, lane);
     if (offer === null) throw new Error('expected a pending caller on the register');
@@ -251,7 +251,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     expectRevealsNothing(world, linesAfterWelcome(other));
     const fresh = await issueCode(world, lane);
     expect(codesDelivered(lane)).toEqual([...codesShown, fresh]);
-    expect(await press(world, other, fresh)).toEqual([readbackOf(world, lane)]);
+    expect(await press(world, other, fresh)).toEqual([readbackOf(lane)]);
     expectCleanCalls(world);
   });
 
@@ -264,7 +264,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
       const world = await createStaffedWorld();
       const { lane, code } = await laneWithCode(world);
       const first = await dial(world, FIRST_CALLER);
-      expect(await enterCode(world, first, code)).toEqual([readbackOf(world, lane)]);
+      expect(await enterCode(world, first, code)).toEqual([readbackOf(lane)]);
       if (confirmed) expect(await press(world, first, '1')).toEqual([WAITING_FOR_CASHIER]);
       const held = confirmed ? 'confirmed' : 'reserved';
       expect(pairingOf(world, lane).status).toBe(held);
@@ -300,7 +300,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     }
     expect(await press(world, staffed, otherCode(code, ATTEMPTS_PER_CALL))).toEqual([
       CODE_ATTEMPTS_USED,
-      welcomeChoices(),
+      WELCOME_CHOICES,
     ]);
     expect(callPairingOf(world, staffed)).toMatchObject({
       state: 'unpaired',
@@ -310,7 +310,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
 
     // Back at the welcome: 2 says pairing is unavailable and opens no code entry; speech gets the
     // welcome's prompt, not the code entry's.
-    expect(await press(world, staffed, '2')).toEqual([PAIRING_UNAVAILABLE, welcomeChoices()]);
+    expect(await press(world, staffed, '2')).toEqual([PAIRING_UNAVAILABLE, WELCOME_CHOICES]);
     expect(await say(world, staffed, SPOKEN)).toEqual([SPEECH_AT_WELCOME]);
     expectRevealsNothing(world, linesAfterWelcome(staffed));
 
@@ -319,7 +319,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     expect(callPairingOf(world, staffed)).toMatchObject({ failedAttempts: ATTEMPTS_PER_CALL });
     expect(pairingOf(world, lane)).toEqual({ status: 'issued', voidReason: null });
     const other = await dial(world, SECOND_CALLER);
-    expect(await enterCode(world, other, code)).toEqual([readbackOf(world, lane)]);
+    expect(await enterCode(world, other, code)).toEqual([readbackOf(lane)]);
     expectCleanCalls(world, SPOKEN_WORDS);
   });
 
@@ -333,8 +333,8 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     expect(callPairingOf(world, staffed).failedAttempts).toBe(ATTEMPTS_PER_CALL - 1);
 
     // The correct code, then 2 at its readback: the code is void, and 2 there is not an attempt.
-    expect(await press(world, staffed, code)).toEqual([readbackOf(world, lane)]);
-    expect(await press(world, staffed, '2')).toEqual([NOT_CONNECTED, welcomeChoices()]);
+    expect(await press(world, staffed, code)).toEqual([readbackOf(lane)]);
+    expect(await press(world, staffed, '2')).toEqual([NOT_CONNECTED, WELCOME_CHOICES]);
     expect(pairingOf(world, lane)).toEqual({ status: 'void', voidReason: 'shopperRejected' });
     expect(callPairingOf(world, staffed)).toMatchObject({
       state: 'unpaired',
@@ -350,7 +350,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
       .find((candidate) => candidate !== code);
     if (wrong === undefined) throw new Error('expected a wrong code');
     const ended = await press(world, staffed, wrong);
-    expect(ended).toEqual([CODE_ATTEMPTS_USED, welcomeChoices()]);
+    expect(ended).toEqual([CODE_ATTEMPTS_USED, WELCOME_CHOICES]);
     expect(callPairingOf(world, staffed)).toMatchObject({
       state: 'unpaired',
       lane: null,
@@ -360,12 +360,12 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     // 2 offers no code entry, and no code is looked up: the new code stays issued and still
     // pairs another call.
     const unavailable = await press(world, staffed, '2');
-    expect(unavailable).toEqual([PAIRING_UNAVAILABLE, welcomeChoices()]);
+    expect(unavailable).toEqual([PAIRING_UNAVAILABLE, WELCOME_CHOICES]);
     expectRevealsNothing(world, [...ended, ...unavailable]);
     expect(callPairingOf(world, staffed)).toMatchObject({ failedAttempts: ATTEMPTS_PER_CALL });
     expect(pairingOf(world, lane)).toEqual({ status: 'issued', voidReason: null });
     const other = await dial(world, SECOND_CALLER);
-    expect(await enterCode(world, other, fresh)).toEqual([readbackOf(world, lane)]);
+    expect(await enterCode(world, other, fresh)).toEqual([readbackOf(lane)]);
     expectCleanCalls(world);
   });
 });
