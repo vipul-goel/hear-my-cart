@@ -6,7 +6,9 @@ import type { IntentCandidate, IntentContext } from '../types.js';
  * The fake provider's built-in answers: plain keyword rules over the redacted utterance and the
  * candidate labels. They make local mode usable without a model. They are deliberately simple and
  * never guess an item: when the item is unclear the answer is `clarify`, even with one item on
- * the bill. A question never prepares a change.
+ * the bill. A question never prepares a change. A question about discounts is about one item when
+ * it names that item, or when it points back to an item of an earlier turn ("is there a discount on
+ * it"); otherwise it is about every discount, whatever was said before.
  */
 
 const COUNT_WORDS: ReadonlyMap<string, number> = new Map([
@@ -139,6 +141,42 @@ export function namedCandidate(context: IntentContext): IntentRef | undefined {
   return undefined;
 }
 
+/*
+ * A question about discounts points back to an earlier item when "it", "this", "that", "this one",
+ * "this item", "the same one" or the like:
+ *
+ *   - ends the sentence after on, for or with ("a discount on it?", "any offer for that one
+ *     please"); or
+ *   - is what has the discount ("does it have", "has it got", "is that on offer", "its discount").
+ *
+ * Anything else is about every discount, and so is a sentence that names the whole bill. In doubt
+ * the rule leans that way: that answer is true too. So it misses some that do point back ("is it
+ * still on offer", "what about that, any discounts"), and plurals ("on any of them") never do. It
+ * reads words, not meaning: an "it" that stands for the bill in "does it have any discounts" is
+ * taken for the item.
+ */
+const AFTER_PREPOSITION =
+  /\b(?:on|for|with) (?:it|(?:this|that)(?: one| item)?|the same one)(?:,? (?:too|as well|at all|please|now|today))*\s*[.?!]*\s*$/;
+const AS_SUBJECT =
+  /\b(?:does|did|has|is|was|will|would|can) (?:it|(?:this|that)(?: one| item)?|the same one) (?:have|get|got|come|qualify|discounted|reduced|on (?:offer|sale|discount))\b|\bits discount\b/;
+const WHOLE_BILL = /\b(?:bill|basket|cart|total|order|everything)\b/;
+
+/** Whether a question about discounts points back to an item said earlier. */
+function pointsBack(utterance: string): boolean {
+  if (WHOLE_BILL.test(utterance)) return false;
+  return AFTER_PREPOSITION.test(utterance) || AS_SUBJECT.test(utterance);
+}
+
+/**
+ * The item a question about discounts is about, or undefined for every discount. `named` is the
+ * answer of `namedCandidate`; when it comes from an earlier turn or a pending question, it counts
+ * only if the question points back.
+ */
+function discountItem(context: IntentContext, named: IntentRef | undefined): IntentRef | undefined {
+  const saysLabelWord = matchByLabel(context.utterance, context.candidates).kind !== 'none';
+  return saysLabelWord || pointsBack(context.utterance.toLowerCase()) ? named : undefined;
+}
+
 /** An intent about one item, or `clarify` when the item is not clear. */
 function aboutItem(ref: IntentRef | undefined, make: (ref: IntentRef) => Intent): Intent {
   return ref === undefined ? { kind: 'clarify' } : make(ref);
@@ -185,9 +223,10 @@ export function defaultFakeIntent(context: IntentContext): Intent {
   }
 
   if (DISCOUNT.test(utterance)) {
-    return ref === undefined
+    const item = discountItem(context, ref);
+    return item === undefined
       ? { kind: 'query', field: 'discount' }
-      : { kind: 'query', field: 'discount', ref };
+      : { kind: 'query', field: 'discount', ref: item };
   }
   if (TOTAL.test(utterance)) return { kind: 'query', field: 'total' };
   if (PRICE.test(utterance)) {

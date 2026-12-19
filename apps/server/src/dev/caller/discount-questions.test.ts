@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+
+import { agentLine as agent, labelled, runOnFakeClock } from './test-support.js';
+
+/*
+ * Questions about discounts in a typed call through the full conversation: typed words, the local
+ * intent provider's keyword rules, the resolver and the spoken answer. The demo basket has no
+ * discount on it.
+ */
+
+const BREAD = 'How much is the bread?';
+const BREAD_ANSWER = 'The line price of bread is one hundred rupees, for one loaf.';
+const DISCOUNTS = 'Are there any discounts?';
+const NO_DISCOUNT = 'No item discount is listed.';
+const TOTAL = 'What is the total?';
+const TOTAL_ANSWER = 'Your current total is one thousand one hundred forty rupees.';
+
+/** What is printed from the first typed question to the end of the input, in a solo demo. */
+async function ask(...questions: readonly string[]): Promise<string[]> {
+  const { code, out, err } = await runOnFakeClock({}, ['/1', ...questions]);
+  expect(code).toBe(0);
+  expect(err.text()).toBe('');
+  const lines = out.lines();
+  const first = lines.indexOf(labelled(`You said: ${questions[0] ?? ''}`));
+  const end = lines.indexOf(labelled('End of input.'));
+  expect(first).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(first);
+  return lines.slice(first, end);
+}
+
+/** One question and its one spoken answer, as printed. */
+const exchange = (question: string, answer: string): string[] => [
+  labelled(`You said: ${question}`),
+  agent(answer),
+];
+
+describe('questions about discounts in a typed call', () => {
+  it('[F10] after a question about the bread, a question that names no item is about every discount', async () => {
+    expect(await ask(BREAD, DISCOUNTS)).toEqual([
+      ...exchange(BREAD, BREAD_ANSWER),
+      ...exchange(DISCOUNTS, NO_DISCOUNT),
+    ]);
+  });
+
+  it('[F10] asked twice in a row after the bread, it gets the same answer both times', async () => {
+    expect(await ask(BREAD, DISCOUNTS, DISCOUNTS)).toEqual([
+      ...exchange(BREAD, BREAD_ANSWER),
+      ...exchange(DISCOUNTS, NO_DISCOUNT),
+      ...exchange(DISCOUNTS, NO_DISCOUNT),
+    ]);
+  });
+
+  it('[F10] with the total asked in between, it is still about every discount', async () => {
+    expect(await ask(BREAD, TOTAL, DISCOUNTS)).toEqual([
+      ...exchange(BREAD, BREAD_ANSWER),
+      ...exchange(TOTAL, TOTAL_ANSWER),
+      ...exchange(DISCOUNTS, NO_DISCOUNT),
+    ]);
+  });
+
+  it('[F10] a question that points back is about the bread', async () => {
+    const pointing = 'Is there a discount on it?';
+    expect(await ask(BREAD, pointing)).toEqual([
+      ...exchange(BREAD, BREAD_ANSWER),
+      ...exchange(pointing, 'No item discount is listed for bread.'),
+    ]);
+  });
+});

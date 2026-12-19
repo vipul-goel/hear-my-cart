@@ -474,6 +474,134 @@ describe('fake intent provider: built-in rules', () => {
   });
 });
 
+describe('fake intent provider: which item a question about discounts is about', () => {
+  const LABELS = ['Rice 5 kg', 'Tea 250 g', 'Instant coffee 200 g', 'Filter coffee 500 g'];
+  const ALL = { kind: 'query', field: 'discount' };
+  const TEA = { ...ALL, ref: 'r2' };
+
+  /** The question after the tea was asked about and answered. */
+  const afterTea = (utterance: string): IntentContext => ({
+    ...context(utterance, LABELS),
+    recentTurns: [
+      { speaker: 'caller', text: text('How much is the tea?') },
+      { speaker: 'service', text: text('The line price of tea is one hundred rupees.') },
+    ],
+  });
+
+  const answerTo = async (asked: IntentContext): Promise<unknown> => {
+    const proposal = await setup().fake.propose(asked, live());
+    return proposal.ok ? proposal.intent : proposal;
+  };
+
+  it.each([
+    'Are there any discounts?',
+    'any offers',
+    'Do I have any deals',
+    'Tell me all the discounts on my bill.',
+    'Which items have a discount?',
+    'Are there any items that have a discount?',
+    'Is there anything that has an offer?',
+    'Are there any discounts this week?',
+    'Any offers for this week?',
+    'Are there discounts on this bill?',
+    'Does this store have offers?',
+    'Is that all the discounts?',
+    'Are those all the offers?',
+    'What are those offers?',
+    'What is that one offer?',
+    'Is there a discount on any of these items?',
+    'Which one has a discount?',
+    'After that, are there any discounts?',
+    'Thanks for that, any discounts?',
+    'What about that, any discounts?',
+    'what about that are there any discounts',
+    'Is there a discount on any of them?',
+    'Is there a discount on any of these?',
+    'Are any of them on offer?',
+    'Is there a discount on all of them?',
+    'Is there a discount on each of these?',
+    'Is there a discount on one of those?',
+    'Tell me the discounts, all of them.',
+    'Are there discounts on those?',
+    'any deals on these today',
+    'Do they have a discount?',
+    'Does my bill have any discounts on it?',
+    'Is everything on offer, or is there a discount on it?',
+    'How much is it with the discounts?',
+    'Is it possible to get a discount?',
+    'Is it true there are offers?',
+    'Are there any offers, and is it too late?',
+    'Is that on top of the discount?',
+    'How much of that is discount?',
+    'Is it still on offer?',
+  ])('[F04] after an item, "%s" is about every discount', async (utterance) => {
+    expect(await answerTo(afterTea(utterance))).toEqual(ALL);
+  });
+
+  it.each([
+    'Is there a discount on it?',
+    'does it have an offer',
+    'What is its discount?',
+    'Is there a discount on that?',
+    'Any offers on that one?',
+    'any discount for this one please',
+    'Is there an offer on this item?',
+    'Any discount on the same one?',
+    'Any discount on that?',
+    'Is there a discount on that one?',
+    'Is there a discount on it today, please?',
+    'Can I get a deal with it?',
+    'Does it have an offer?',
+    'Does that have a discount?',
+    'Does this one come with an offer?',
+    'Has it got an offer?',
+    'Is it on offer?',
+    'Is this on offer?',
+    'Is that item on sale, or is there an offer?',
+    'Is it reduced, or is there a discount?',
+  ])('[F04] after an item, "%s" is about that item', async (utterance) => {
+    expect(await answerTo(afterTea(utterance))).toEqual(TEA);
+  });
+
+  it('[F04] an item named in the question wins over the earlier item, even with a word that points back', async () => {
+    const rice = { ...ALL, ref: 'r1' };
+    expect(await answerTo(afterTea('Is there a discount on the rice?'))).toEqual(rice);
+    expect(await answerTo(afterTea('Does it have an offer, the rice?'))).toEqual(rice);
+  });
+
+  it('[F04] a label word that fits several items is about every discount, never the earlier item', async () => {
+    expect(await answerTo(afterTea('Is there a discount on the coffee?'))).toEqual(ALL);
+    expect(await answerTo(afterTea('The coffee, is there a discount on it?'))).toEqual(ALL);
+  });
+
+  it('[F04] a pending question about one item counts only when the question points back', async () => {
+    const pending = (utterance: string): IntentContext => ({
+      ...afterTea(utterance),
+      pendingClarification: { kind: 'whichItem', refs: ['r1'] },
+    });
+    expect(await answerTo(pending('Are there any discounts?'))).toEqual(ALL);
+    expect(await answerTo(pending('Is there a discount on it?'))).toEqual({ ...ALL, ref: 'r1' });
+  });
+
+  it('[F04] with nothing said before, it is about every discount, even when it points back', async () => {
+    expect(await answerTo(context('Are there any discounts?', LABELS))).toEqual(ALL);
+    expect(await answerTo(context('Is there a discount on it?', LABELS))).toEqual(ALL);
+  });
+
+  it.each([
+    ['how much', { kind: 'query', field: 'linePrice', ref: 'r2' }],
+    ['how much is each', { kind: 'query', field: 'unitPrice', ref: 'r2' }],
+    ['how many', { kind: 'query', field: 'quantity', ref: 'r2' }],
+    ['what is the total', { kind: 'query', field: 'total' }],
+    ['remove', { kind: 'removeDraft', ref: 'r2' }],
+  ])(
+    '[F04] other rules need no word that points back: after an item, "%s" is answered as before',
+    async (utterance, intent) => {
+      expect(await answerTo(afterTea(utterance))).toEqual(intent);
+    },
+  );
+});
+
 describe('fake intent provider: logging', () => {
   it('[T15] writes one line per proposal with latency, outcome and intent kind only', async () => {
     const { fake, scheduler, capture } = setup();
