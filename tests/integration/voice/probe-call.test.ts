@@ -49,12 +49,13 @@ const TOTAL_WORDS = 'one thousand one hundred forty rupees';
 const DRAFT_LIFE_MS = 45_000;
 
 /*
- * A phone call has no solo demo, so at the welcome 1 is refused with this line, followed by the
- * choices. It is the conversation's own words, from
- * apps/server/src/voice/dialog/controller/words.ts, which the server package does not export, so
- * it is written out here.
+ * What 1 at the welcome says as it starts a solo demo, and what 9 says there with no request sent.
+ * They are the conversation's own words, from apps/server/src/voice/dialog/controller/words.ts,
+ * which the server package does not export, so they are written out here.
  */
-const SOLO_NOT_STARTED = 'The solo demo could not start on this call.';
+const SOLO_STARTED =
+  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.';
+const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 // Written out in the same way: the prompt with which 2 at the welcome opens the code entry, and the
 // fixed line for speech in the code entry (apps/server/src/voice/templates/pairing/index.ts).
 const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
@@ -294,25 +295,21 @@ describe('[F10] a call when the full conversation is configured', () => {
     ['unset', null],
     ['full', 'full'],
   ] as const)(
-    '[F10] with the voice flow %s the call runs the conversation: a phone call has no solo demo, so 1 at the welcome is refused with a line, then the choices, and speech gets the fixed prompt; 2 opens the code entry with its prompt, the choices still waiting are not said, speech there gets its fixed line, and the call goes on',
+    '[F10] with the voice flow %s the call runs the conversation: speech at the welcome gets the fixed prompt; 2 opens the code entry with its prompt, speech there gets its fixed line, and the call goes on',
     async (_name, voiceFlow) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
       const caller = callerFor(testApp.origin, LOCAL_VALUES);
       await caller.dial();
       const call = await caller.connect({ closeOnEnd: false });
-      call.press('1');
       call.say('what is the total');
       await flush(call, testApp.scheduler);
-      call.press('12');
+      call.press('2');
       call.say('yes');
       await flush(call, testApp.scheduler, DRAFT_LIFE_MS);
       expect(call.utterances()).toEqual([
         welcome(),
-        SOLO_NOT_STARTED,
-        welcomeChoices(),
         SPEECH_AT_WELCOME,
-        SOLO_NOT_STARTED,
         CODE_PROMPT,
         SPEECH_IN_CODE_ENTRY,
       ]);
@@ -320,6 +317,37 @@ describe('[F10] a call when the full conversation is configured', () => {
       expect(call.closeInfo()).toBeNull();
       expect(linesWith(testApp.capture, 'intent proposal')).toBe(0);
       expect(linesWith(testApp.capture, 'a confirmation ended without consent')).toBe(0);
+      expect(linesWith(testApp.capture, 'consent was given')).toBe(0);
+      call.hangUp();
+      await call.closed;
+    },
+  );
+
+  it.each([
+    ['unset', null],
+    ['full', 'full'],
+  ] as const)(
+    '[F10] with the voice flow %s 1 at the welcome starts a solo demo: its start line is said, 3 gives the total, 9 says that nothing is waiting, and 8 marks the checkout ready and gives the total again',
+    async (_name, voiceFlow) => {
+      const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
+      expect(testApp.config.voiceFlow).toBe('full');
+      const caller = callerFor(testApp.origin, LOCAL_VALUES);
+      await caller.dial();
+      const call = await caller.connect({ closeOnEnd: false });
+      await flush(call, testApp.scheduler);
+      for (const key of ['1', '3', '9', '8']) {
+        call.press(key);
+        await flush(call, testApp.scheduler);
+      }
+      expect(call.utterances()).toEqual([
+        welcome(),
+        SOLO_STARTED,
+        `Your current total is ${TOTAL_WORDS}.`,
+        NOTHING_WAITING,
+        `Your basket is marked ready for checkout. Your current total is ${TOTAL_WORDS}. Press 7 to hear it again.`,
+      ]);
+      expect(call.endReceived()).toBe(false);
+      expect(call.closeInfo()).toBeNull();
       expect(linesWith(testApp.capture, 'consent was given')).toBe(0);
       call.hangUp();
       await call.closed;

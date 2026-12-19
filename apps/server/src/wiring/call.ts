@@ -46,7 +46,8 @@ import { createRequestFacade } from '../services/request-facade/index.js';
  *   with the call's caller key, the keyed hash of the caller's number that the composition root
  *   made as the call connected, or with none when the call has no number, so that the call shares
  *   the limit of every caller whose number is withheld. The wiring never holds the number itself.
- *   No solo demo is built: `startSolo` is refused `callBusy` and every solo signal `notSolo`.
+ *   These facades start no solo demo: `startSolo` is refused `callBusy` and every solo signal
+ *   `notSolo`. A call's start and its demo are in solo-calls.ts.
  *
  * Deliveries
  * - One subscription to the call's messages on the bus. A change of link goes first to the basket

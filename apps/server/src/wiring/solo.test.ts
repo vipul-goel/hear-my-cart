@@ -6,11 +6,12 @@
  * its demo is tested in `solo-calls.test.ts`.
  */
 import type { CallHandle } from '@hear-my-cart/contracts';
-import { ok } from '@hear-my-cart/domain/kernel';
+import { createSeededRandom, err, ok } from '@hear-my-cart/domain/kernel';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildApp, type App } from '../app.js';
-import { serviceDeps } from '../services/bus/test-support.js';
+import { createLogger } from '../logging/index.js';
+import { callHandle, serviceDeps } from '../services/bus/test-support.js';
 import type * as CashierModule from '../services/cashier/index.js';
 import {
   SOLO_SIGNALS,
@@ -187,11 +188,66 @@ describe('[F01] what the app hands its solo demos', () => {
     }
   });
 
-  it('[F01] a call of the app is refused a demo by the demos themselves: 1 at the welcome is unavailable', async () => {
-    const { app } = await startApp();
+  it('[F01] 1 at the welcome gives a call of the app its own demo, with a register built then and the sample once it is written; a staffed lane beside it, and the app’s bus, see nothing of it or of a change in it', async () => {
+    const { app, scheduler, core, services } = await startApp();
+    const { bus, cashier, pairing, requests, store } = services;
+    const lane = { kind: 'lane', lane: LANE_A } as const;
+    services.openLane(LANE_A);
+    expect(await cashier.act(lane, { type: 'LoadSample', generation: 1 })).toEqual(APPLIED);
+    expect(await cashier.act(lane, { type: 'IssueCode', generation: 1 })).toEqual(APPLIED);
+    const delivered: unknown[] = [];
+    bus.subscribeLane(LANE_A, (message) => delivered.push(message));
+    bus.subscribeCall(CALL_A, (message) => delivered.push(message));
+    const staffed = () =>
+      structuredClone({
+        lane: store.current(LANE_A),
+        pairing: pairing.laneView(LANE_A),
+        cards: requests.openCards(LANE_A),
+        link: pairing.linkOf(CALL_A),
+        call: pairing.callPairing(CALL_A),
+        otherLane: store.hasLane(LANE_B),
+        delivered,
+      });
+    const before = staffed();
+    expect(before.lane?.basket).toMatchObject({ generation: 1, totalPaise: 114_000 });
+
     const wiring = app.fastify.getDecorator<VoiceWiring>('voiceWiring');
     const facades = wiring.facadesFor({ handle: CALL_A, callSid: callSidOf('a') });
-    expect(facades?.session.startSolo()).toEqual({ ok: false, error: 'unavailable' });
+    if (facades === undefined) throw new Error('expected the call to get its facades');
+    expect(built.map((entry) => entry.what)).toEqual(['demos', 'core']);
+    expect(facades.session.startSolo()).toEqual({ ok: true, value: null });
+    expect(facades.session.standing()).toEqual({ state: 'solo' });
+    // One more register was built, at the start: a solo one, on a bus of its own.
+    const cores = built.flatMap((entry) => (entry.what === 'core' ? [entry.deps] : []));
+    expect(cores.map(({ mode }) => mode)).toEqual([undefined, 'solo']);
+    expect(cores[0]).toBe(core);
+    expect(cores[1]?.bus).not.toBe(core.bus);
+
+    // The answer comes before the sample is written: until then there is no fact about the bill.
+    expect(facades.query.view()).toEqual({ available: false, reason: 'notLinked' });
+    await scheduler.advanceByAsync(0);
+    expect(facades.query.view()).toMatchObject({
+      available: true,
+      mode: 'solo',
+      state: 'SCANNING',
+      totalPaise: 114_000,
+      changes: [],
+    });
+    expect(staffed()).toEqual(before);
+
+    sendOneCoffee(CALL_A, facades);
+    await scheduler.advanceByAsync(0);
+    expect(facades.session.soloSignal('advance')).toEqual({ ok: true, value: null });
+    await scheduler.advanceByAsync(0);
+    expect(facades.query.view()).toMatchObject({ totalPaise: 90_000 });
+    expect(staffed()).toEqual(before);
+    expect(built).toHaveLength(3);
+
+    // The same look at the lane shows a change that is made there.
+    expect(await cashier.act(lane, { type: 'Scan', generation: 1, sku: COFFEE })).toEqual(APPLIED);
+    expect(staffed()).not.toEqual(before);
+    expect(delivered).not.toEqual([]);
+    expect(facades.query.view()).toMatchObject({ totalPaise: 90_000 });
   });
 });
 
@@ -794,82 +850,219 @@ describe('[T02] the end of a call and its solo demo', () => {
 });
 
 /* ------------------------------------------------------------------------------------------ *
- * The demos as they are today
+ * The app's own demos, and demos that refuse
  * ------------------------------------------------------------------------------------------ */
 
-describe('[F01] while no solo demo is built', () => {
-  /** A world with the app's own demos. */
-  function createTodaysWorld() {
-    const { deps } = serviceDeps();
-    const demos = createSoloMode({ ...deps, createCashier: createSimulatedCashier });
-    return { demos, world: createWorld(demos) };
-  }
+const CALL_C = callHandle('callerc');
 
-  it('[F01] a start is unavailable on an unpaired call and callBusy on any other, 8 and 9 are never a solo call’s, and none of it changes anything', async () => {
-    const { world } = createTodaysWorld();
+/** Demos none of which can be built: every start is refused, and nothing is made for it. */
+const REFUSING: SoloMode = { start: () => err('unavailable') };
+
+/**
+ * A world with the app's own demos, on the clock, scheduler and log of that world. They draw from a
+ * random source of their own, so that what they draw changes no identifier of a staffed call.
+ */
+function createOwnWorld() {
+  const { deps } = serviceDeps({ random: createSeededRandom(11) });
+  let demos: SoloMode | null = null;
+  const world = createWorld({
+    start(call) {
+      if (demos === null) throw new Error('expected the demos of the world');
+      return demos.start(call);
+    },
+  });
+  const { scheduler, capture } = world;
+  demos = createSoloMode({
+    ...deps,
+    clock: scheduler,
+    scheduler,
+    logger: createLogger({ destination: capture.destination }),
+    createCashier: createSimulatedCashier,
+  });
+  return { demos, world, settle: () => scheduler.advanceByAsync(0) };
+}
+
+const coresBuilt = (): number => built.filter((entry) => entry.what === 'core').length;
+
+/** The request for one coffee on the bill the call has now, confirmed. */
+function sendOneCoffee(call: CallHandle, facades: VoiceFacades): void {
+  const view = facades.query.view();
+  if (!view.available) throw new Error(`expected the bill, not ${view.reason}`);
+  const coffee = view.lines.find((line) => line.item.sku === COFFEE);
+  if (coffee === undefined) throw new Error('expected the coffee line');
+  const drafted = facades.draft.create(coffee.lineId, { kind: 'setQuantity', quantity: 1 });
+  if (!drafted.ok) throw new Error(`expected a draft, not ${drafted.error}`);
+  const { draftId, lineVersion } = drafted.value.draft;
+  const sent = facades.request.submit({
+    id: 'confirmation-of-the-demo',
+    call,
+    subject: { kind: 'draft', draftId },
+    targetVersion: lineVersion,
+    state: 'consumed',
+  });
+  if (!sent.ok) throw new Error(`expected a request, not ${sent.error}`);
+}
+
+/**
+ * 1, 9 and 8 on this call at this standing: the start is refused for this reason and the signals as
+ * `notSolo`, the call and lane A stay as they were, and no register is built.
+ */
+function expectRefused(
+  world: World,
+  call: ReturnType<World['connect']>,
+  state: string,
+  refusal: 'unavailable' | 'callBusy',
+): void {
+  const { session, query } = call.facades;
+  const seen = () =>
+    JSON.stringify([
+      session.standing(),
+      query.view(),
+      world.services.store.current(LANE_A),
+      world.services.pairing.laneView(LANE_A),
+      call.heard,
+      world.subscriptions(),
+    ]);
+  const before = seen();
+  const cores = coresBuilt();
+  world.asked.length = 0;
+  expect(session.standing().state).toBe(state);
+  expect(session.startSolo()).toEqual({ ok: false, error: refusal });
+  for (const signal of SOLO_SIGNALS) {
+    expect(session.soloSignal(signal)).toEqual({ ok: false, error: 'notSolo' });
+  }
+  expect(seen()).toBe(before);
+  // Only a live unpaired call is put to the demos, by its handle alone: the one they can refuse.
+  expect(world.asked).toEqual(refusal === 'unavailable' ? [['start', call.handle]] : []);
+  expect(coresBuilt()).toBe(cores);
+}
+
+describe('[F01] a start that is refused', () => {
+  it('[F01] by demos that refuse, it is unavailable on an unpaired call and callBusy on any other, 8 and 9 are never a solo call’s, and none of it changes anything', async () => {
+    const world = createWorld(REFUSING);
     world.services.openLane(LANE_A);
     const call = world.connect(CALL_A, 'a');
     const { session } = call.facades;
-    const cores = built.filter((entry) => entry.what === 'core').length;
+    const cores = coresBuilt();
 
-    /** 1, 9 and 8 at this standing: each refused, and the call and the lane stay as they were. */
-    const expectRefused = (state: string, refusal: string): void => {
-      const seen = () =>
-        JSON.stringify([
-          session.standing(),
-          world.services.store.current(LANE_A),
-          world.services.pairing.laneView(LANE_A),
-          call.heard,
-          world.subscriptions(),
-        ]);
-      const before = seen();
-      world.asked.length = 0;
-      expect(session.standing().state).toBe(state);
-      expect(session.startSolo()).toEqual({ ok: false, error: refusal });
-      for (const signal of SOLO_SIGNALS) {
-        expect(session.soloSignal(signal)).toEqual({ ok: false, error: 'notSolo' });
-      }
-      expect(seen()).toBe(before);
-      // Only an unpaired call is put to the demos, by its handle alone.
-      expect(world.asked).toEqual(state === 'unpaired' ? [['start', CALL_A]] : []);
-    };
-
-    expectRefused('unpaired', 'unavailable');
+    expectRefused(world, call, 'unpaired', 'unavailable');
     expect(session.enterCode(await world.issueCode(LANE_A)).ok).toBe(true);
-    expectRefused('reserved', 'callBusy');
+    expectRefused(world, call, 'reserved', 'callBusy');
     expect(session.rejectLane().ok).toBe(true);
-    expectRefused('unpaired', 'unavailable');
+    expectRefused(world, call, 'unpaired', 'unavailable');
     expect(session.enterCode(await world.issueCode(LANE_A)).ok).toBe(true);
     expect(session.confirmLane().ok).toBe(true);
-    expectRefused('confirmed', 'callBusy');
+    expectRefused(world, call, 'confirmed', 'callBusy');
     await world.acceptCaller(LANE_A);
-    expectRefused('linked', 'callBusy');
+    expectRefused(world, call, 'linked', 'callBusy');
     // No register was built for any of it.
-    expect(built.filter((entry) => entry.what === 'core')).toHaveLength(cores);
+    expect(coresBuilt()).toBe(cores);
     expect(world.failuresLogged()).toBe(0);
   });
 
-  it('[F01] a staffed call is told exactly what it is told with no solo demos at all, also after a start that was refused', async () => {
-    /** Every answer and message of one staffed call, from its connection to its end. */
-    const transcript = async (world: World, start: boolean): Promise<string> => {
-      const said: unknown[] = [];
-      world.services.openLane(LANE_B);
-      const early = world.connect(CALL_B, 'b');
-      if (start) early.facades.session.startSolo();
-      const { query, session, draft, request } = early.facades;
-      query.onNotice((notice) => said.push(notice));
-      said.push(session.standing(), query.view(), session.enterCode('000'), session.standing());
-      said.push(session.confirmLane(), session.rejectLane(), draft.current(), request.open());
-      said.push(early.hangUp(), session.standing(), session.enterCode('000000'));
+  it('[F01] with the app’s own demos, it is callBusy on a reserved, confirmed, linked or ended call, which no demo hears of, and nothing is built or changed', async () => {
+    const { world, settle } = createOwnWorld();
+    world.services.openLane(LANE_A);
+    const call = world.connect(CALL_A, 'a');
+    const { session } = call.facades;
+    const cores = coresBuilt();
 
-      const call = await linkedCall(world);
-      call.facades.query.onNotice((notice) => said.push(notice));
-      said.push(call.facades.query.view(), await approvedRequest(world, call.facades));
-      said.push(call.facades.query.view(), call.facades.draft.current());
-      said.push(call.hangUp(), call.facades.query.view(), call.heard, early.heard);
-      return JSON.stringify(said);
-    };
-    const { world } = createTodaysWorld();
+    expect(session.enterCode(await world.issueCode(LANE_A)).ok).toBe(true);
+    expectRefused(world, call, 'reserved', 'callBusy');
+    expect(session.confirmLane().ok).toBe(true);
+    expectRefused(world, call, 'confirmed', 'callBusy');
+    await world.acceptCaller(LANE_A);
+    expectRefused(world, call, 'linked', 'callBusy');
+    expect(call.hangUp()).toBe('ended');
+    expectRefused(world, call, 'unpaired', 'callBusy');
+    const early = world.connect(CALL_B, 'b');
+    expect(early.hangUp()).toBe('ended');
+    expectRefused(world, early, 'unpaired', 'callBusy');
+
+    await settle();
+    expect(coresBuilt()).toBe(cores);
+    expect(world.failuresLogged()).toBe(0);
+  });
+});
+
+describe('[F01] a call in one of the app’s own demos', () => {
+  it('[F01] an unpaired call starts one, and 9 and 8 then reach its own simulated cashier; the call linked to a staffed lane beside it, and that lane, stay as they were', async () => {
+    const { world, settle } = createOwnWorld();
+    const staffed = await linkedCall(world);
+    const seen = () =>
+      JSON.stringify([
+        staffed.facades.session.standing(),
+        staffed.facades.query.view(),
+        staffed.heard,
+        world.services.store.current(LANE_A),
+        world.services.pairing.laneView(LANE_A),
+        world.services.requests.openCards(LANE_A),
+      ]);
+    const before = seen();
+    const cores = coresBuilt();
+
+    const call = world.connect(CALL_B, 'b');
+    const { session, query } = call.facades;
+    expect(session.startSolo()).toEqual({ ok: true, value: null });
+    expect(session.standing()).toEqual({ state: 'solo' });
+    expect(coresBuilt()).toBe(cores + 1);
+    await settle();
+    expect(query.view()).toMatchObject({ mode: 'solo', state: 'SCANNING', totalPaise: 114_000 });
+
+    expect(session.soloSignal('advance')).toEqual({ ok: false, error: 'nothingWaiting' });
+    expect(session.soloSignal('reviewTotal')).toEqual({ ok: true, value: null });
+    await settle();
+    expect(query.view()).toMatchObject({ mode: 'solo', state: 'READY', totalPaise: 114_000 });
+    expect(call.heard).toEqual([{ kind: 'announcement', announcement: { kind: 'basketReady' } }]);
+
+    expect(seen()).toBe(before);
+    expect(world.failuresLogged()).toBe(0);
+    // The lane's own cashier marks it ready, and the same look shows that.
+    expect(
+      await world.services.cashier.act(
+        { kind: 'lane', lane: LANE_A },
+        { type: 'Ready', generation: 1 },
+      ),
+    ).toEqual(APPLIED);
+    expect(seen()).not.toBe(before);
+  });
+});
+
+describe('[F01] what a staffed call is told while the app has solo demos', () => {
+  /**
+   * Every answer and message of one staffed call, from its connection to its end, after another
+   * that ended early and that asked for a demo first when `start` says so. `meanwhile` runs between
+   * the steps of both.
+   */
+  async function transcript(
+    world: World,
+    start: boolean,
+    meanwhile: () => Promise<void> = () => Promise.resolve(),
+  ): Promise<string> {
+    const said: unknown[] = [];
+    world.services.openLane(LANE_B);
+    const early = world.connect(CALL_B, 'b');
+    if (start) early.facades.session.startSolo();
+    const { query, session, draft, request } = early.facades;
+    query.onNotice((notice) => said.push(notice));
+    said.push(session.standing(), query.view(), session.enterCode('000'), session.standing());
+    await meanwhile();
+    said.push(session.confirmLane(), session.rejectLane(), draft.current(), request.open());
+    said.push(early.hangUp(), session.standing(), session.enterCode('000000'));
+    await meanwhile();
+
+    const call = await linkedCall(world);
+    call.facades.query.onNotice((notice) => said.push(notice));
+    await meanwhile();
+    said.push(call.facades.query.view(), await approvedRequest(world, call.facades));
+    await meanwhile();
+    said.push(call.facades.query.view(), call.facades.draft.current());
+    said.push(call.hangUp(), call.facades.query.view(), call.heard, early.heard);
+    return JSON.stringify(said);
+  }
+
+  it('[F01] after a start that was refused, exactly what it is told with no solo demos at all', async () => {
+    const world = createWorld(REFUSING);
     const without = createWorld(null);
     const said = await transcript(world, true);
     expect(world.asked).toContainEqual(['start', CALL_B]);
@@ -878,15 +1071,86 @@ describe('[F01] while no solo demo is built', () => {
     expect(without.asked.filter(([what]) => what === 'start')).toEqual([]);
   });
 
-  it('[F01] the demos offer a start and nothing else, and a call that was refused one ends as any other', () => {
-    const { world, demos } = createTodaysWorld();
-    expect(Object.keys(demos)).toEqual(['start']);
-    expect(demos.start(CALL_A)).toEqual({ ok: false, error: 'unavailable' });
+  it('[F01] while the demo of another call starts, changes its bill and is marked ready, exactly what it is told with no solo demos at all', async () => {
+    const { world, settle } = createOwnWorld();
+    const solo = world.connect(CALL_C, 'c');
+    const { session, query } = solo.facades;
+    const steps: (() => void)[] = [
+      () => {
+        expect(session.startSolo()).toEqual({ ok: true, value: null });
+      },
+      () => {
+        sendOneCoffee(CALL_C, solo.facades);
+      },
+      () => {
+        expect(session.soloSignal('advance')).toEqual({ ok: true, value: null });
+      },
+      () => {
+        expect(query.view()).toMatchObject({ state: 'SCANNING', totalPaise: 90_000 });
+        expect(session.soloSignal('reviewTotal')).toEqual({ ok: true, value: null });
+      },
+    ];
+    const said = await transcript(world, false, async () => {
+      steps.shift()?.();
+      await settle();
+    });
+    // The demo took every step, and its own call heard of each.
+    expect(steps).toHaveLength(0);
+    expect(query.view()).toMatchObject({ mode: 'solo', state: 'READY', totalPaise: 90_000 });
+    expect(JSON.stringify(solo.heard)).toMatch(/QUEUED.*DELIVERED.*VERIFIED.*basketReady/);
+
+    const without = createWorld(null);
+    expect(said).toBe(await transcript(without, false));
+    expect(said).toContain('VERIFIED');
+    expect(without.asked.filter(([what]) => what === 'start')).toEqual([]);
+    expect(world.failuresLogged()).toBe(0);
+  });
+});
+
+describe('[F01] the end of a call that asked for a demo', () => {
+  it('[F01] the app’s own demos offer a start and nothing else', () => {
+    expect(Reflect.ownKeys(createOwnWorld().demos)).toEqual(['start']);
+  });
+
+  it('[F01] a call that was refused one ends as any other', () => {
+    const world = createWorld(REFUSING);
     const call = world.connect(CALL_A, 'a');
+    const other = world.connect(CALL_B, 'b');
     expect(call.facades.session.startSolo()).toEqual({ ok: false, error: 'unavailable' });
     expect(call.facades.session.standing()).toEqual({ state: 'unpaired', failedAttempts: 0 });
     expect(call.hangUp()).toBe('ended');
+    expect(other.hangUp()).toBe('ended');
+    expect(world.outcomes()).toEqual([
+      [CALL_A, 'ended'],
+      [CALL_B, 'ended'],
+    ]);
+    expect(world.subscriptions()).toBe(0);
+    expect(world.scheduler.pendingCount()).toBe(0);
+  });
+
+  it('[F01] a call whose demo started ends once, with no subscription and no timer left, though a request was waiting', async () => {
+    const { world, settle } = createOwnWorld();
+    const call = world.connect(CALL_A, 'a');
+    expect(call.facades.session.startSolo()).toEqual({ ok: true, value: null });
+    await settle();
+    sendOneCoffee(CALL_A, call.facades);
+    await settle();
+    expect(call.facades.request.open()?.status).toBe('DELIVERED');
+    expect(world.subscriptions()).toBeGreaterThan(0);
+    expect(world.scheduler.pendingCount()).toBeGreaterThan(0);
+    const heard = call.heard.length;
+
+    expect(call.hangUp()).toBe('ended');
     expect(world.outcomes()).toEqual([[CALL_A, 'ended']]);
     expect(world.subscriptions()).toBe(0);
+    expect(world.scheduler.pendingCount()).toBe(0);
+    expect(call.facades.session.standing().state).toBe('unpaired');
+
+    // Past the time at which the request would have expired, nothing more is heard or logged.
+    expect(call.hangUp()).toBe('already-ended');
+    await world.scheduler.advanceByAsync(120_000);
+    expect(call.heard).toHaveLength(heard);
+    expect(world.outcomes()).toEqual([[CALL_A, 'ended']]);
+    expect(world.failuresLogged()).toBe(0);
   });
 });

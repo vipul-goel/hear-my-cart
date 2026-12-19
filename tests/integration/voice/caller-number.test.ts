@@ -54,6 +54,19 @@ const PRODUCTION = {
 type CallEnd = 'status callback' | 'socket closing';
 const CALL_ENDS: readonly CallEnd[] = ['status callback', 'socket closing'];
 
+/** What the caller chooses at the welcome: 2 for a staffed checkout, or 1 for a solo demo. */
+type CallPath = 'staffed' | 'solo';
+const CALL_PATHS: readonly CallPath[] = ['staffed', 'solo'];
+
+/*
+ * Words that show where a call is. The prompt of the code entry is the conversation's own, from
+ * apps/server/src/voice/templates/pairing/index.ts, which the server package does not export, so its
+ * first sentence is written out here. Only a call with a bill is told a total, and this is the
+ * sample bill's.
+ */
+const CODE_PROMPT = 'Enter the six-digit code from the cashier.';
+const TOTAL_WORDS = 'one thousand one hundred forty rupees';
+
 afterEach(async () => {
   closeCallers();
   await closeAllTestApps();
@@ -126,16 +139,20 @@ interface WholeCall {
 
 /**
  * One whole call through the real app, dialled with `from` in From (and in Caller, which the
- * platform fills the same way): the welcome, a key with no action there, caller speech, the choices
- * 1 and 2, each answered with at least one line, then the end of the call, by the number's status
- * callback (which carries From as well) or by the relay socket closing. Resolves once the relay and
- * the register's services have each torn the call down.
+ * platform fills the same way): the welcome, a key with no action there, caller speech, then the
+ * call's path. A staffed call presses 2 and is asked for its code. A solo call presses 1 and, in its
+ * demo, asks for the total, presses 9 with nothing waiting and 8 for the review total; it says
+ * nothing there, since speech in a demo goes to the language model. Each input is answered with at
+ * least one line. Then comes the end of the call, by the number's status callback (which carries
+ * From as well) or by the relay socket closing. Resolves once the relay and the register's services
+ * have each torn the call down.
  */
 async function wholeCall(
   testApp: TestApp,
   caller: MockRelayCaller,
   from: string,
   end: CallEnd,
+  path: CallPath,
 ): Promise<WholeCall> {
   const relayEndsBefore = linesWith(testApp.capture, 'relay call ended');
   const teardownsBefore = linesWith(testApp.capture, 'call torn down');
@@ -146,26 +163,32 @@ async function wholeCall(
   await flush(call, testApp.scheduler);
   expect(call.utterances()).toEqual([welcome()]);
 
+  const pressing = (key: string) => (): void => {
+    call.press(key);
+  };
   const inputs: readonly (() => void)[] = [
     // A key with no action at the welcome.
-    () => {
-      call.press('4');
-    },
+    pressing('4'),
     () => {
       call.say(SPOKEN);
     },
-    () => {
-      call.press('1');
-    },
-    () => {
-      call.press('2');
-    },
+    ...(path === 'staffed' ? ['2'] : ['1', '3', '9', '8']).map(pressing),
   ];
   for (const input of inputs) {
     const heard = call.utterances().length;
     input();
     await flush(call, testApp.scheduler);
     expect(call.utterances().length).toBeGreaterThan(heard);
+  }
+  // The call was where its path leads, and not still at the welcome.
+  const said = call.utterances().join('\n');
+  if (path === 'staffed') {
+    expect(call.utterances().at(-1)).toContain(CODE_PROMPT);
+    expect(said).not.toContain(TOTAL_WORDS);
+  } else {
+    // The total of the sample, for 3 and again for 8.
+    expect(said.split(TOTAL_WORDS)).toHaveLength(3);
+    expect(said).not.toContain(CODE_PROMPT);
   }
 
   if (end === 'status callback') {
@@ -195,17 +218,17 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
     ['a number of the example range', CALLER_NUMBER],
     ['the reserved test number', TEST_NUMBER],
   ];
-  const cases = numbers.flatMap(([name, number]) =>
-    CALL_ENDS.map((end) => [name, end, number] as const),
+  const cases = CALL_PATHS.flatMap((path) =>
+    numbers.flatMap(([name, number]) => CALL_ENDS.map((end) => [path, name, end, number] as const)),
   );
 
   it.each(cases)(
-    '[T15] a call from %s ended by the %s: no log record holds the number, its digits or its caller key, and neither does any relay message the server sends or the TwiML answer',
-    async (_name, end, number) => {
+    '[T15] a %s call from %s ended by the %s: no log record holds the number, its digits or its caller key, and neither does any relay message the server sends or the TwiML answer',
+    async (path, _name, end, number) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
       expect(testApp.config.voiceFlow).toBe('full');
       const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
-      const { answer, call } = await wholeCall(testApp, caller, number, end);
+      const { answer, call } = await wholeCall(testApp, caller, number, end, path);
 
       const forbidden = [...formsOf(number), ...callerKeyFormsOf(testApp, number)];
       expectNoLogRecordHolds(testApp, forbidden);
@@ -223,62 +246,75 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
     },
   );
 
-  it('[T15] in production mode, a call from a number of the example range ended by the status callback leaves no trace of the number or its caller key', async () => {
-    const testApp = await voiceTestApp({ env: productionSource() });
-    expect(testApp.config.mode).toBe('production');
-    expect(testApp.config.voiceFlow).toBe('full');
-    const caller = callerFor(testApp.origin, PRODUCTION, { callSid: DIGIT_CALL_SID });
-    const { answer, call } = await wholeCall(testApp, caller, CALLER_NUMBER, 'status callback');
+  it.each(CALL_PATHS)(
+    '[T15] in production mode, a %s call from a number of the example range ended by the status callback leaves no trace of the number or its caller key',
+    async (path) => {
+      const testApp = await voiceTestApp({ env: productionSource() });
+      expect(testApp.config.mode).toBe('production');
+      expect(testApp.config.voiceFlow).toBe('full');
+      const caller = callerFor(testApp.origin, PRODUCTION, { callSid: DIGIT_CALL_SID });
+      const { answer, call } = await wholeCall(
+        testApp,
+        caller,
+        CALLER_NUMBER,
+        'status callback',
+        path,
+      );
 
-    const forbidden = [...formsOf(CALLER_NUMBER), ...callerKeyFormsOf(testApp, CALLER_NUMBER)];
-    expectNoLogRecordHolds(testApp, forbidden);
-    expectNothingHidden(testApp.capture.lines);
-    expectNoRelayMessageHolds(call, forbidden);
-    for (const value of forbidden) expect(answer.body).not.toContain(value);
-    expectCleanLog(testApp.capture, [
-      ...forbidden,
-      ...SPOKEN_WORDS,
-      answer.twiml?.relayToken ?? 'missing token',
-      DIGIT_CALL_SID,
-      PRODUCTION_VALUES.accountSid,
-      PRODUCTION_VALUES.authToken,
-      PRODUCTION_VALUES.apiKey,
-      PRODUCTION_VALUES.sessionSecret,
-    ]);
-  });
+      const forbidden = [...formsOf(CALLER_NUMBER), ...callerKeyFormsOf(testApp, CALLER_NUMBER)];
+      expectNoLogRecordHolds(testApp, forbidden);
+      expectNothingHidden(testApp.capture.lines);
+      expectNoRelayMessageHolds(call, forbidden);
+      for (const value of forbidden) expect(answer.body).not.toContain(value);
+      expectCleanLog(testApp.capture, [
+        ...forbidden,
+        ...SPOKEN_WORDS,
+        answer.twiml?.relayToken ?? 'missing token',
+        DIGIT_CALL_SID,
+        PRODUCTION_VALUES.accountSid,
+        PRODUCTION_VALUES.authToken,
+        PRODUCTION_VALUES.apiKey,
+        PRODUCTION_VALUES.sessionSecret,
+      ]);
+    },
+  );
 
-  it('[T15] two calls from two numbers on one app: neither number, nor the caller key the app’s pairing service gives each, reaches the log or the relay socket; that service gives a number the same key each time and the two numbers different keys', async () => {
-    const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
-    const first = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
-    const second = callerFor(testApp.origin, LOCAL_VALUES, { callSid: OTHER_DIGIT_CALL_SID });
-    const one = await wholeCall(testApp, first, CALLER_NUMBER, 'status callback');
-    const two = await wholeCall(testApp, second, OTHER_CALLER_NUMBER, 'socket closing');
+  it.each(CALL_PATHS)(
+    '[T15] two %s calls from two numbers on one app: neither number, nor the caller key the app’s pairing service gives each, reaches the log or the relay socket; that service gives a number the same key each time and the two numbers different keys',
+    async (path) => {
+      const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
+      const first = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
+      const second = callerFor(testApp.origin, LOCAL_VALUES, { callSid: OTHER_DIGIT_CALL_SID });
+      const one = await wholeCall(testApp, first, CALLER_NUMBER, 'status callback', path);
+      const two = await wholeCall(testApp, second, OTHER_CALLER_NUMBER, 'socket closing', path);
 
-    // The keys are read from the pairing service: no step of these calls types a code, so neither
-    // call hands its key to pairing here.
-    const { pairing } = registerServicesOf(testApp.app.fastify);
-    expect(pairing.callerKey(CALLER_NUMBER)).toBe(pairing.callerKey(CALLER_NUMBER));
-    expect(pairing.callerKey(CALLER_NUMBER)).not.toBe(pairing.callerKey(OTHER_CALLER_NUMBER));
+      // The keys are read from the pairing service: a staffed call ends here at the prompt for its
+      // code, with no digit of one typed, and a solo call has no code, so neither hands its key to
+      // pairing.
+      const { pairing } = registerServicesOf(testApp.app.fastify);
+      expect(pairing.callerKey(CALLER_NUMBER)).toBe(pairing.callerKey(CALLER_NUMBER));
+      expect(pairing.callerKey(CALLER_NUMBER)).not.toBe(pairing.callerKey(OTHER_CALLER_NUMBER));
 
-    const forbidden = [
-      ...formsOf(CALLER_NUMBER),
-      ...formsOf(OTHER_CALLER_NUMBER),
-      ...callerKeyFormsOf(testApp, CALLER_NUMBER),
-      ...callerKeyFormsOf(testApp, OTHER_CALLER_NUMBER),
-    ];
-    expectNoLogRecordHolds(testApp, forbidden);
-    expectNothingHidden(testApp.capture.lines);
-    expectNoRelayMessageHolds(one.call, forbidden);
-    expectNoRelayMessageHolds(two.call, forbidden);
-    expectCleanLog(testApp.capture, [
-      ...forbidden,
-      ...SPOKEN_WORDS,
-      DIGIT_CALL_SID,
-      OTHER_DIGIT_CALL_SID,
-      LOCAL_VALUES.accountSid,
-      LOCAL_VALUES.signingSecret,
-    ]);
-  });
+      const forbidden = [
+        ...formsOf(CALLER_NUMBER),
+        ...formsOf(OTHER_CALLER_NUMBER),
+        ...callerKeyFormsOf(testApp, CALLER_NUMBER),
+        ...callerKeyFormsOf(testApp, OTHER_CALLER_NUMBER),
+      ];
+      expectNoLogRecordHolds(testApp, forbidden);
+      expectNothingHidden(testApp.capture.lines);
+      expectNoRelayMessageHolds(one.call, forbidden);
+      expectNoRelayMessageHolds(two.call, forbidden);
+      expectCleanLog(testApp.capture, [
+        ...forbidden,
+        ...SPOKEN_WORDS,
+        DIGIT_CALL_SID,
+        OTHER_DIGIT_CALL_SID,
+        LOCAL_VALUES.accountSid,
+        LOCAL_VALUES.signingSecret,
+      ]);
+    },
+  );
 });
 
 describe('[T15] the log checks of these tests', () => {
@@ -354,12 +390,16 @@ describe('[T15] the log checks of these tests', () => {
     ],
   ];
 
-  it.each(leaks)(
-    '[T15] when %s is logged, after a whole call has ended, through a child of the app’s logger bound to the call’s handle as the voice plugin binds a call’s logger, the value checks cannot see it and the check that nothing was hidden fails',
-    async (_name, leak) => {
+  const leakCases = CALL_PATHS.flatMap((path) =>
+    leaks.map(([name, leak]) => [name, path, leak] as const),
+  );
+
+  it.each(leakCases)(
+    '[T15] when %s is logged, after a whole %s call has ended, through a child of the app’s logger bound to the call’s handle as the voice plugin binds a call’s logger, the value checks cannot see it and the check that nothing was hidden fails',
+    async (_name, path, leak) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
       const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
-      await wholeCall(testApp, caller, CALLER_NUMBER, 'socket closing');
+      await wholeCall(testApp, caller, CALLER_NUMBER, 'socket closing', path);
       const forbidden = [...formsOf(CALLER_NUMBER), ...callerKeyFormsOf(testApp, CALLER_NUMBER)];
       expectNothingHidden(testApp.capture.lines);
 
@@ -383,24 +423,25 @@ describe('[T15] a call whose From holds no number', () => {
     ['an empty value', ''],
     ['a client identity', 'client:xylophonist'],
   ];
-  const cases = withheld.flatMap(([name, from]) =>
-    CALL_ENDS.map((end) => [name, end, from] as const),
+  const cases = CALL_PATHS.flatMap((path) =>
+    withheld.flatMap(([name, from]) => CALL_ENDS.map((end) => [path, name, end, from] as const)),
   );
 
   it.each(cases)(
-    '[T15] a call dialled with %s in From and ended by the %s is answered and says the same lines as a call dialled with a number',
-    async (_name, end, from) => {
+    '[T15] a %s call dialled with %s in From and ended by the %s is answered and says the same lines as such a call dialled with a number',
+    async (path, _name, end, from) => {
       const numbered = await voiceTestApp({ env: localVoiceEnv('full') });
       const reference = await wholeCall(
         numbered,
         callerFor(numbered.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID }),
         CALLER_NUMBER,
         end,
+        path,
       );
 
       const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
       const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
-      const { answer, call } = await wholeCall(testApp, caller, from, end);
+      const { answer, call } = await wholeCall(testApp, caller, from, end, path);
 
       expect(answer.status).toBe(reference.answer.status);
       expect(answer.contentType).toBe(reference.answer.contentType);

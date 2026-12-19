@@ -22,8 +22,9 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  * flow uses none of them. Not joined are a call of an app without those services, a call whose
  * facades could not be built, and the typed development caller's call, which has facades of its own
  * and whose session facade delivers no message. The rows about a call hold for a joined call that
- * runs the conversation. No solo demo is built for a connected call yet, so none follows a solo
- * basket. A part below that is not built says so.
+ * runs the conversation. What a call in a solo demo hears comes from the register of that demo,
+ * which has a bus of its own (solo/register.ts), not from this bus. A part below that is not built
+ * says so.
  *
  * Rules the wiring keeps:
  * - Each announcement has exactly one module that gives its words (ANNOUNCEMENT_SPEAKER), and the

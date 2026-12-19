@@ -1,4 +1,4 @@
-import { CallHandleSchema } from '@hear-my-cart/contracts';
+import { CallHandleSchema, type CommandResult } from '@hear-my-cart/contracts';
 import type { FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,16 +19,66 @@ import {
   linkThroughServices,
   servicesOfApp,
 } from '../../../wiring/test-support.js';
-import { SOLO_NOT_STARTED } from '../../dialog/controller/words.js';
+import type { SoloMode } from '../../../services/facade.js';
+import { SOLO_NOT_STARTED, SOLO_STARTED } from '../../dialog/controller/words.js';
+import { speechAtWelcome } from '../../dialog/welcome/words.js';
 import { welcome, welcomeChoices } from '../../templates/index.js';
-import { CODE_PROMPT } from '../../templates/pairing/index.js';
+import { CODE_PROMPT, SPEECH_IN_CODE_ENTRY } from '../../templates/pairing/index.js';
 import { ENDED_CALL_MEMORY_MS, RELAY_TOKEN_TTL_MS, twiml } from '../../twilio/index.js';
 
 /*
  * Calls of the real app, through its signed webhook and relay socket, driven by the mock relay
  * caller: the composition root gives each connected call its facades over the register's
- * services, and whatever ends the call tears them down once.
+ * services, and whatever ends the call tears them down once. The app's solo demos are the real
+ * ones, except where a test has them refuse every start, or their registers refuse the sample.
  */
+
+/** While `refuse` is true, the demos of every app refuse each start as one that cannot be built. */
+const demos = vi.hoisted(() => ({ refuse: false }));
+
+vi.mock('../../../solo/index.js', async (importOriginal) => {
+  const original = await importOriginal<{
+    readonly createSoloMode: (deps: unknown) => SoloMode;
+  }>();
+  return {
+    ...original,
+    createSoloMode: (deps: unknown): SoloMode => {
+      const real = original.createSoloMode(deps);
+      return {
+        start: (call) => (demos.refuse ? { ok: false, error: 'unavailable' } : real.start(call)),
+      };
+    },
+  };
+});
+
+/** While `refuse` is true, the register of every demo refuses its sample. */
+const samples = vi.hoisted(() => ({ refuse: false }));
+
+vi.mock('../../../solo/register.js', async (importOriginal) => {
+  const original = await importOriginal<{
+    readonly openSoloRegister: (deps: unknown) => {
+      readonly loadSample: () => Promise<CommandResult>;
+    };
+  }>();
+  return {
+    ...original,
+    openSoloRegister: (deps: unknown) => {
+      const register = original.openSoloRegister(deps);
+      return {
+        ...register,
+        loadSample: (): Promise<CommandResult> =>
+          samples.refuse
+            ? Promise.resolve({ outcome: 'rejected', reason: 'notAllowed' })
+            : register.loadSample(),
+      };
+    },
+  };
+});
+
+afterEach(() => {
+  demos.refuse = false;
+  samples.refuse = false;
+});
 
 const PUBLIC_BASE_URL = 'https://example.com';
 /** Test values, built at run time. */
@@ -116,19 +166,121 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
     },
   );
 
-  it('[F01] on a phone call, 1 at the welcome starts no solo demo: it says so, then the choices again; 2 then opens the code entry with its prompt', async () => {
+  it('[F01] on a phone call, 1 at the welcome starts a solo demo: it says that the cashier is simulated, 3 then gives the total of the sample, and the call goes on', async () => {
     const testApp = await createTestApp({ env: localEnv('full') });
     const { call } = await connectedCall(testApp);
 
     call.press('1');
     await flush(call, testApp.scheduler);
-    call.press('2');
+    expect(call.utterances()).toEqual([welcome(), SOLO_STARTED]);
+    call.press('3');
     await flush(call, testApp.scheduler);
 
     const heard = call.utterances();
-    expect(heard[0]).toBe(welcome());
-    expect(heard.slice(1)).toEqual([SOLO_NOT_STARTED, welcomeChoices(), CODE_PROMPT]);
+    expect(heard).toHaveLength(3);
+    expect(heard[2]).toContain('one thousand one hundred forty rupees');
     expect(call.endReceived()).toBe(false);
+    expect(call.closeInfo()).toBeNull();
+    call.hangUp();
+    await call.closed;
+  });
+
+  it.each([
+    ['unset', null],
+    ['full', 'full'],
+  ] as const)(
+    '[F01] with the voice flow %s, when the demo cannot be built 1 at the welcome says so, then the choices again; 2 then opens the code entry with its prompt, and choices still waiting are not said when 1 and 2 come in one burst',
+    async (_name, voiceFlow) => {
+      demos.refuse = true;
+      const testApp = await createTestApp({ env: localEnv(voiceFlow) });
+      expect(testApp.config.voiceFlow).toBe('full');
+      const { call } = await connectedCall(testApp);
+
+      call.press('1');
+      await flush(call, testApp.scheduler);
+      call.press('2');
+      await flush(call, testApp.scheduler);
+
+      const heard = call.utterances();
+      expect(heard[0]).toBe(welcome());
+      expect(heard.slice(1)).toEqual([SOLO_NOT_STARTED, welcomeChoices(), CODE_PROMPT]);
+      expect(call.endReceived()).toBe(false);
+      call.hangUp();
+      await call.closed;
+
+      // Another call that sends each key together with words, and the two keys together.
+      const caller = callerFor(testApp, 'CA' + 'b'.repeat(32));
+      await caller.dial();
+      const burst = await caller.connect({ closeOnEnd: false });
+      burst.press('1');
+      burst.say('what is the total');
+      await flush(burst, testApp.scheduler);
+      burst.press('12');
+      burst.say('yes');
+      await flush(burst, testApp.scheduler, 45_000);
+      expect(burst.utterances()).toEqual([
+        welcome(),
+        SOLO_NOT_STARTED,
+        welcomeChoices(),
+        speechAtWelcome(),
+        SOLO_NOT_STARTED,
+        CODE_PROMPT,
+        SPEECH_IN_CODE_ENTRY,
+      ]);
+      expect(burst.endReceived()).toBe(false);
+      expect(burst.closeInfo()).toBeNull();
+      expect(linesWith(testApp, 'intent proposal')).toEqual([]);
+      expect(linesWith(testApp, 'a confirmation ended without consent')).toEqual([]);
+      expect(linesWith(testApp, 'consent was given')).toEqual([]);
+      burst.hangUp();
+      await burst.closed;
+      await vi.waitFor(() => {
+        expect(linesWith(testApp, 'relay call ended')).toHaveLength(2);
+      });
+      // No key that was pressed is in any log line.
+      expect(testApp.capture.textWithoutLoggerNumbers()).not.toMatch(/[0-9*#]/);
+    },
+  );
+
+  it('[F01] when the register refuses the sample of a demo that has started, the demo is closed with one log line, the call goes on, and apart from the example in the start line no line of it holds an amount, a quantity or an item of the bill', async () => {
+    samples.refuse = true;
+    const testApp = await createTestApp({ env: localEnv('full') });
+    const { call, handle } = await connectedCall(testApp);
+
+    for (const key of ['1', '3', '8', '9']) {
+      call.press(key);
+      await flush(call, testApp.scheduler);
+    }
+    for (const words of ['what is the total', 'how many packets of rice are on my bill']) {
+      call.say(words);
+      await flush(call, testApp.scheduler);
+    }
+    await flush(call, testApp.scheduler, 45_000);
+    const heard = call.utterances();
+    expect(heard).toEqual([
+      welcome(),
+      SOLO_STARTED,
+      'The total is unavailable right now, because this call is not connected to a bill.',
+      'The demo checkout is closed.',
+      'The demo checkout is closed.',
+      'I cannot check the bill right now.',
+      'I cannot check the bill right now.',
+    ]);
+
+    // Apart from the keys to press and the example in the start line, no line has a number, a word
+    // of an amount or the name of an item.
+    const ofTheBill =
+      /\d|₹|\b(rupees?|paise|packets?|coffees?|rice|bread|tea|one|two|three|four|five|six|seven|eight|nine|ten|forty|hundred|thousand)\b/i;
+    const ofTheLine = (line: string): string =>
+      line.replace('for example, how many coffees,', '').replace(/\b(press|or) \d\b/gi, '');
+    for (const line of heard) expect(ofTheLine(line)).not.toMatch(ofTheBill);
+    expect(ofTheLine('Your current total is ₹1,140.')).toMatch(ofTheBill);
+    expect(ofTheLine('There are two packets of it.')).toMatch(ofTheBill);
+
+    expect(call.endReceived()).toBe(false);
+    expect(call.closeInfo()).toBeNull();
+    const closed = linesWith(testApp, 'A solo demo has no sample on its bill, so it was closed.');
+    expect(closed.map((record) => [record.call, record.outcome])).toEqual([[handle, 'rejected']]);
     call.hangUp();
     await call.closed;
   });
