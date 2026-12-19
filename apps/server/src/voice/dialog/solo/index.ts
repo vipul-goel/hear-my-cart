@@ -38,7 +38,7 @@ export interface SoloCall {
 export interface SoloDialog {
   /**
    * The call is in its solo demo, and its first line there is queued. Called once. The sample is not
-   * on the bill yet, so the query facade gives no fact here (`SoloMode.start`).
+   * on the bill yet, so the query facade gives no fact here.
    */
   started(call: SoloCall): void;
   /**
