@@ -328,8 +328,10 @@ describe('[F01] what the pairing dialog logs', () => {
 
   /** What the log lines of a rig must never hold. */
   function holdsNothingOfTheCall(rig: PairingRig): void {
-    const text = rig.capture.textWithoutLoggerNumbers();
-    expect(text).not.toMatch(KEYPAD_CHARACTER);
+    // The level is a number, so the keypad check leaves the logger's numbers out; a value of the
+    // call is looked for in everything but the time, so that a numeric field cannot hold it.
+    expect(rig.capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
+    const text = rig.capture.textWithoutTime();
     for (const words of [CODE, LANE, STORE, '111111']) expect(text).not.toContain(words);
   }
 

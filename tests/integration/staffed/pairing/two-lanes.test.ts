@@ -33,7 +33,6 @@ import {
   scan,
   settle,
   stringsIn,
-  totalWords,
   type StaffedCall,
   type StaffedWorld,
   type WatchedLane,
@@ -48,6 +47,11 @@ import {
 
 const LANE_A = 'Lane 4821';
 const LANE_B = 'Lane 7356';
+// The totals the calls must hear, written out by hand: lane A holds the sample basket, lane B two
+// scanned items and then a second tea. They are not read from the store being tested.
+const WORDS_A = 'one thousand one hundred forty rupees';
+const WORDS_B = 'two hundred sixty rupees';
+const WORDS_B2 = 'four hundred twenty rupees';
 const CALLER_A = '+14155550101';
 const CALLER_B = '+14155550102';
 
@@ -122,8 +126,8 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     await loadSample(world, laneA);
     await scan(world, laneB, 'TEA');
     await scan(world, laneB, 'BRD');
-    const wordsA = totalWords(world, laneA);
-    const wordsB = totalWords(world, laneB);
+    const wordsA = WORDS_A;
+    const wordsB = WORDS_B;
     expect(wordsA).not.toContain(wordsB);
     expect(wordsB).not.toContain(wordsA);
 
@@ -211,7 +215,7 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     await scan(world, laneB, 'TEA');
     const { alertQuietMs, coalesceMs } = world.testApp.config.timing;
     await advance(world, alertQuietMs + coalesceMs);
-    const wordsB2 = totalWords(world, laneB);
+    const wordsB2 = WORDS_B2;
     expect(wordsB2).not.toBe(wordsB);
     expect(wordsA).not.toContain(wordsB2);
     expect(wordsB2).not.toContain(wordsA);
@@ -243,7 +247,7 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     expect(newDeliveries(callA)).toEqual([]);
 
     // Once lane B's changes have settled, call A asks again: its own total, unchanged.
-    expect(totalWords(world, laneA)).toBe(wordsA);
+    expect(basketOf(world, laneA).totalPaise).toBe(114_000);
     const againA = await press(world, callA, '3');
     expect(againA).toHaveLength(1);
     expect(againA[0]).toContain(wordsA);

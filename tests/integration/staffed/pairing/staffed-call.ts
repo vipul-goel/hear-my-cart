@@ -586,9 +586,9 @@ function keyFormsOf(world: StaffedWorld, number: string): string[] {
  * - the log holds no caller number in any form, no caller key, no code, no digits of a lane label,
  *   no call identifier, relay token, account or signing secret, none of `spoken`, and no line the
  *   logger withheld, cut or redacted, which would hide a value from these checks.
- * A value of digits alone is looked for in every line without the numbers of the logger's own
- * fields (the level, the time, a duration, a status, the port), which change from run to run and
- * could hold it by chance; every other value is looked for in the whole log.
+ * A value of digits alone is looked for in every line without the logger's time, which changes from
+ * run to run and could hold it by chance; every other numeric field stays in that text. Every other
+ * value is looked for in the whole log.
  * The strict keypad check of the log runs after each test as well.
  */
 export function expectCleanCalls(world: StaffedWorld, spoken: readonly string[] = []): void {
@@ -611,15 +611,7 @@ export function expectCleanCalls(world: StaffedWorld, spoken: readonly string[] 
     LOCAL_VALUES.accountSid,
     LOCAL_VALUES.signingSecret,
   ];
-  expectCleanLog(
-    capture,
-    forbidden.filter((value) => !isDigitsOnly(value)),
-  );
-  const withoutLoggerNumbers = capture.textWithoutLoggerNumbers();
-  for (const value of forbidden.filter(isDigitsOnly)) {
-    expect(value.length).toBeGreaterThan(3);
-    expect(withoutLoggerNumbers).not.toContain(value);
-  }
+  expectCleanLog(capture, forbidden);
   expect(capture.lines.length).toBeGreaterThan(0);
   for (const line of capture.lines) {
     expect(line).not.toBe(WITHHELD_LINE);
