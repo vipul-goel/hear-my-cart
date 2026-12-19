@@ -68,7 +68,9 @@ interface Sequence {
   readonly steps: readonly Step[];
   /**
    * How often the request is read back in the whole call: the first time, when it is made again,
-   * and after each 1 or 7 while a draft lives, which is 45 seconds. A burst of keys is one answer.
+   * and after each 1 or 7 while a draft lives, which is 45 seconds. A burst of keys read with the
+   * clock standing still is one answer; keys with speech between them are one answer each, as in
+   * 'a 1 again and again'.
    */
   readonly readbacks: number;
 }
@@ -152,6 +154,10 @@ describe.each(PLAYBACK_TRACKERS)(
             await world.pass(step);
           } else {
             caller.relay.press(step);
+            // Wait until the server has read every key of the burst, with its clock standing still.
+            // Settling runs the timers due now, also while keys still arrive, and a line said between
+            // two keys would make the keys after it a second answer.
+            await caller.relay.sync();
             await world.settle();
           }
           expectNoCardAnywhere(world, `after ${String(step)}`);

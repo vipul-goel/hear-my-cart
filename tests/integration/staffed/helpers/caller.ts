@@ -76,8 +76,9 @@ export class Caller {
   readonly credentials: RelayCredentials;
   readonly relayToken: string;
   /**
-   * The raw relay socket, for frames no method here sends. Follow it with the world's `settle`. Every
-   * send on it throws once it is closed.
+   * The raw relay socket, for frames no method here sends. Follow it with the world's `settle`; after
+   * several frames sent in one go, `await relay.sync()` first, so that the server has read them all
+   * before its clock runs. Every send on it throws once it is closed.
    */
   readonly relay: RelayCall;
 
@@ -204,10 +205,17 @@ export class Caller {
     });
   }
 
-  /** Sends so many messages, settles, and sees in the log that the server got each of them. */
+  /**
+   * Sends so many messages, settles, and sees in the log that the server got each of them. Several
+   * sent in one go are first read by the server with its clock standing still: settling runs the
+   * timers due now, also while messages still arrive, and a line could be said between two of them.
+   * On a call that closes meanwhile `sync` ends with the socket, and the count below tells what was
+   * lost.
+   */
   async #send(messages: number, send: () => void): Promise<string[]> {
     const before = this.#received();
     send();
+    if (messages > 1) await this.relay.sync();
     await this.#host.settle();
     if (this.#received() - before < messages) {
       throw new Error('The server did not get what the caller sent: the call was closing.');

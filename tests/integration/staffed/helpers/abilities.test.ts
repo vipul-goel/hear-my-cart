@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   APPLIED,
@@ -406,6 +406,53 @@ describe('[T14] calls that end', () => {
     await b.caller.hangUp();
     await expect(b.caller.press('3')).rejects.toThrow('The call is closed');
     expect(world.callers().every(({ over }) => over)).toBe(true);
+  });
+
+  it('[T14] several keys pressed at once on a call that is closing throw as one key does, whichever side closes it', async () => {
+    const { world, a, b } = await openTwoLanes();
+    a.caller.relay.hangUp();
+    await expect(a.caller.press('333')).rejects.toThrow('The server did not get');
+    await a.caller.hangUp();
+    await expect(a.caller.press('333')).rejects.toThrow('The call is closed');
+
+    // Pressed the moment the server has ended the call, before the caller's side can know of it.
+    const { destination } = world.capture;
+    const write = destination.write.bind(destination);
+    const outcomes: Promise<string>[] = [];
+    const spy = vi.spyOn(destination, 'write').mockImplementation((line) => {
+      write(line);
+      if (!line.includes('relay call ended')) return;
+      outcomes.push(b.caller.press('333').then(() => 'no error', String));
+    });
+    await b.caller.hangUp('status');
+    spy.mockRestore();
+    // Had the caller's side known of it, the error would be that the call is closed.
+    expect(await Promise.all(outcomes)).toEqual([
+      'Error: The server did not get what the caller sent: the call was closing.',
+    ]);
+    expect(world.callers().every(({ over }) => over)).toBe(true);
+  });
+});
+
+describe('[T06] several keys in one press', () => {
+  it('[T06] the server has read every key of a press before its clock runs on', async () => {
+    const { world, a } = await openTwoLanes();
+    const { caller } = a;
+    const keysReceived = (): number =>
+      world.capture
+        .records()
+        .filter(({ relayType, call }) => relayType === 'dtmf' && call === caller.handle).length;
+    const before = keysReceived();
+    const readAtEachRun: number[] = [];
+    const advance = world.scheduler.advanceByAsync.bind(world.scheduler);
+    const spy = vi.spyOn(world.scheduler, 'advanceByAsync').mockImplementation((ms) => {
+      readAtEachRun.push(keysReceived() - before);
+      return advance(ms);
+    });
+    expect(await caller.press('9898'), 'keys that do nothing on a staffed call').toEqual([]);
+    spy.mockRestore();
+    expect(readAtEachRun.length, 'the world was settled').toBeGreaterThan(0);
+    expect(new Set(readAtEachRun), 'keys read whenever the clock ran').toEqual(new Set([4]));
   });
 });
 
