@@ -121,6 +121,8 @@ function recorder(does: Partial<SoloDialog> = {}): Recorder {
         calls.push('stop');
         does.stop?.();
       },
+      // Not written down: these tests are not about the quiet after the review total.
+      reviewTotalSaid: (): void => undefined,
     },
     calls,
     fresh() {
@@ -140,6 +142,7 @@ function recorder(does: Partial<SoloDialog> = {}): Recorder {
 const SILENT: SoloDialog = Object.freeze({
   started: (): void => undefined,
   heard: (): void => undefined,
+  reviewTotalSaid: (): void => undefined,
   input: (): void => undefined,
   stop: (): void => undefined,
 });

@@ -58,6 +58,12 @@ import { CONNECTED, SOLO_STARTED, keypadMenuSpeech, noActionWords } from './word
 
 /** What these helpers use of a call under test. */
 export interface MenuCall extends KeyLinesCall {
+  /** Declares a line heard to the end, by default the one sent most recently. */
+  readonly tracker: {
+    finish(id?: UtteranceId): void;
+    /** Every line sent, oldest first. */
+    sent(): readonly { readonly id: UtteranceId }[];
+  };
   /** The call's input mode now. */
   inputMode(): InputMode;
   readonly fakes: KeyLinesCall['fakes'] & {
@@ -408,8 +414,24 @@ export async function outcomeCutAndKept(h: MenuCall): Promise<string> {
 }
 
 /**
- * The cashier declines the request sent, which is said as an outcome and heard to the end: no
- * request is open afterwards, so a new change can be drafted.
+ * What a solo demo says after the outcome of every request that closed, word for word
+ * (docs/FEATURES.md, F06, "Solo mode").
+ */
+export const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
+
+/** The lines that follow the outcome of a request that closed: one in a solo demo, else none. */
+export function afterClosed(mode: CallMode): readonly string[] {
+  return mode === 'solo' ? [ASK_ANOTHER] : [];
+}
+
+/** The `count` lines sent last are heard to the end, in the order they were sent. */
+export function lastLinesHeard(h: Pick<MenuCall, 'tracker'>, count: number): void {
+  for (const { id } of h.tracker.sent().slice(-count)) h.tracker.finish(id);
+}
+
+/**
+ * The cashier declines the request sent, which is said as an outcome and, with the line that follows
+ * it in a solo demo, heard to the end: no request is open afterwards, so a new change can be drafted.
  */
 export async function cashierDeclines(h: MenuCall): Promise<void> {
   const open = h.fakes.request.open();
@@ -418,10 +440,14 @@ export async function cashierDeclines(h: MenuCall): Promise<void> {
     status: 'DECLINED',
     decision: 'declined',
   });
+  const view = h.fakes.query.view();
+  if (!view.available) throw new Error('expected the bill to be readable');
+  const after = afterClosed(view.mode);
   expect(await saidWithin(h, 0), 'what is said as the cashier declines the request').toEqual([
     requestStatusAnswer(declined, h.fakes.query.view()),
+    ...after,
   ]);
-  h.tracker.finish();
+  lastLinesHeard(h, 1 + after.length);
   expect(h.fakes.request.open(), 'an open request').toBeNull();
 }
 

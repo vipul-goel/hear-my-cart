@@ -69,6 +69,8 @@ function listening(does: Partial<SoloDialog> = {}): StandIn {
         calls.push('stop');
         does.stop?.();
       },
+      // Not written down: the countdown of these tests starts as the review total is announced.
+      reviewTotalSaid: (): void => undefined,
     },
     calls,
     fresh() {

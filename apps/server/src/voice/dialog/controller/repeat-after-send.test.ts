@@ -35,11 +35,13 @@ import {
   MODES,
   REPEATS,
   TOTAL,
+  afterClosed,
   allHeardOut,
   breadAlert,
   cashierDeclines,
   isReadback,
   keyAndItsLine,
+  lastLinesHeard,
   menuKeys,
   noActionIn,
   outcomeCutAndKept,
@@ -313,10 +315,11 @@ const APPROVED_UNSAID: Standing = {
 
 const VERIFIED_SAID: Standing = {
   name: 'the request verified, which is said',
-  reach: async ({ h }) => {
+  reach: async ({ h, mode }) => {
     await verifiedUnsaid(h);
-    expect(await saidWithin(h, WRITE_HOLD_MS), 'the outcome').toEqual([COFFEE_GONE]);
-    h.tracker.finish();
+    const after = afterClosed(mode);
+    expect(await saidWithin(h, WRITE_HOLD_MS), 'the outcome').toEqual([COFFEE_GONE, ...after]);
+    lastLinesHeard(h, 1 + after.length);
   },
   status: COFFEE_GONE,
 };

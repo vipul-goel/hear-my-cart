@@ -26,7 +26,7 @@ import {
   type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
-import { withTotalNow } from '../../templates/outcomes/index.js';
+import { reviewTotalWords, withTotalNow } from '../../templates/outcomes/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
@@ -336,6 +336,9 @@ import {
  *   (`withoutStatusKeyView`), so that the consent or the end still reaches it. A fault of the key
  *   places that reaches the conversation there is logged (`conversationPlaceFailed`) and is no
  *   failed step (`keySentence`, `statusSession`).
+ *   The solo dialog's line after a resolved request names 8, and states no fact the caller must
+ *   hear: it has a check of the linked call as the kinds above have, and is said whole or, when the
+ *   check gives false or 8 would not give a review total as it is sent, not at all (`solo/`).
  * - Withdrawn if the call leaves the place it was queued for before it is sent (`withdraw`). The
  *   controller hands every dialog one view of the session (`watched-session.ts`; for a consent or
  *   the end of a confirmation, the draft dialog gets it wrapped by `places.statusView`), which
@@ -495,22 +498,23 @@ import {
  * stating nothing. Neither is a failed step.
  *
  * The end of the call. The call ends itself after the words that end it: the outcomes dialog's
- * words for the end of the lane and for a completed checkout (`endCall`), and the welcome menu's
- * goodbye. The end is asked through the view of the session (`watched-session.ts`, "The end of the
- * call"), which from then on drops every line that the speech queue would send after those words
- * while they wait, from the conversation and from every dialog that queues through the view: a
- * line as urgent as the least urgent of those words, or less. All of them end with an answer, so
- * an answer and an alert are dropped, while a safety line and an outcome are handed on, since the
- * queue sends them before a waiting answer: so is the status of a request that the lane's end
- * expired, which arrives after the announcement in the same step. The view's `repeat` repeats
- * nothing then: 7 and a repeat asked for in speech get the line that there is nothing to repeat, or
- * the request's status after its outcome, an answer, which is dropped, and 6 releases no kept
- * outcome that way (`replayKeptOutcomes`), since the queue releases them itself as it ends the
- * call. Each line the view drops leaves one log line of fixed words, with its priority
- * (`conversationLineDropped`). Once the queue has sent the end of the call, it drops every later
- * line itself, with no log line: a safety line or an outcome handed on then, and a copy it would
- * send again after a platform error, are not said and leave no trace. Inputs and messages are still
- * routed until the call is over; only what they would say after those words is dropped.
+ * words for the end of the lane and for a completed checkout, the solo dialog's closing words once
+ * the quiet after the review total is over (`endCall`), and the welcome menu's goodbye. The end is
+ * asked through the view of the session (`watched-session.ts`, "The end of the call"), which from
+ * then on drops every line that the speech queue would send after those words while they wait, from
+ * the conversation and from every dialog that queues through the view: a line as urgent as the
+ * least urgent of those words, or less. All of them end with an answer, so an answer and an alert
+ * are dropped, while a safety line and an outcome are handed on, since the queue sends them before
+ * a waiting answer: so is the status of a request that the lane's end expired, which arrives after
+ * the announcement in the same step. The view's `repeat` repeats nothing then: 7 and a repeat asked
+ * for in speech get the line that there is nothing to repeat, or the request's status after its
+ * outcome, an answer, which is dropped, and 6 releases no kept outcome that way
+ * (`replayKeptOutcomes`), since the queue releases them itself as it ends the call. Each line the
+ * view drops leaves one log line of fixed words, with its priority (`conversationLineDropped`).
+ * Once the queue has sent the end of the call, it drops every later line itself, with no log line:
+ * a safety line or an outcome handed on then, and a copy it would send again after a platform
+ * error, are not said and leave no trace. Inputs and messages are still routed until the call is
+ * over; only what they would say after those words is dropped.
  *
  * Modes. 1 at the welcome starts a solo demo through the session facade; once it has started the
  * call is in the linked context of a solo demo. 2 at the welcome hands the call to the pairing
@@ -540,8 +544,13 @@ import {
  * dialog's lines are, and can end the call (`sayWords`). A line it gives while it hears of a
  * request's outcome belongs to that outcome: 7 after it gives the request's status (see "The repeat
  * after a request's outcome"). It takes no key: 8 and 9 go to the session facade from here, once it
- * has been told of the input. It is stopped once, as the basket goes or the call ends, and is then
- * told nothing more.
+ * has been told of the input. It is also told each time the review total was just said with its
+ * repeat offer on a checkout marked ready, its total stated (`reviewTotalSaid`), and counts from
+ * there the quiet that ends the call. That is decided from the words rendered and the view they were
+ * worked out from, whatever asked for them, and told in the same step, once the time they take to
+ * say counts (`spokenBy`). Telling it changes nothing of the line, and a dialog that throws there is
+ * a failed step, as at its other steps. It is stopped once, as the basket goes or the call ends, and
+ * is then told nothing more.
  *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
@@ -608,7 +617,10 @@ const REQUEST_OUTCOMES: ReadonlySet<OutcomeAnnouncement['kind']> = new Set<
 /** The announcement of a checkout marked ready, for a review total that is said again. */
 const REVIEW_TOTAL: OutcomeAnnouncement = Object.freeze({ kind: 'basketReady' });
 
-/** A request's outcome as it was said: its words, and the view they were worked out from. */
+/**
+ * A line of the outcomes dialog or the solo dialog as it was said, such as a request's outcome: its
+ * words, and the view they were worked out from.
+ */
 interface SaidOutcome {
   readonly words: string;
   readonly view: BasketView;
@@ -992,6 +1004,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * by the estimate of `estimatedSpeakingMs`: the platform does not tell when speech ends.
    */
   let spokenBy = 0;
+  /**
+   * The line of the outcomes dialog or the solo dialog rendered last, until `tellSaid` takes it in
+   * the same step, for the review total (`reviewTotalSaid`). One that gave no words stays here until
+   * the next line is said, and matches no words.
+   */
+  let lastWorded: SaidOutcome | null = null;
 
   /* Logging: fixed words only. */
 
@@ -1461,6 +1479,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       solo.heard(announcement);
     });
     soloHearsOutcome = false;
+  };
+
+  /**
+   * `words` were just said. When they are the review total with its repeat offer, on a checkout
+   * marked ready and with the total stated, the solo dialog is told (`SoloDialog.reviewTotalSaid`).
+   * Decided from those words and the view they came from: nothing is read again.
+   */
+  const reviewTotalSaid = (worded: SaidOutcome | null, words: string): void => {
+    inSolo(() => {
+      if (worded === null || worded.words !== words) return;
+      const { view } = worded;
+      if (!view.available || view.state !== 'READY') return;
+      if (statedFrom(view, TOTAL).length === 0 || words !== reviewTotalWords(view, true)) return;
+      solo.reviewTotalSaid();
+    });
   };
 
   /** The solo dialog stops, once. From then on it is told nothing and says nothing. */
@@ -2572,7 +2605,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * they came from each time it is rendered, for a later repeat (`repeatLast`). An answer, such as
    * the review total, is no line of the keypad menu also when the menu is open as it is queued: it
    * counts as an answer from outside the menu (`WatchedSessions.markClosingLines`), which a repeat
-   * can say again once the menu has closed.
+   * can say again once the menu has closed. The words of each rendering are left, with their view,
+   * for `tellSaid` (`lastWorded`).
    */
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
     const namesKey = line.place === undefined ? null : keySentence(line.place);
@@ -2583,7 +2617,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         view = viewNow();
         return view;
       });
-      if (ofRequest) outcomesSince?.push({ words, view });
+      lastWorded = { words, view };
+      if (ofRequest) outcomesSince?.push(lastWorded);
       return words;
     };
     if (ofRequest) requestOutcomes.add(worded);
@@ -2722,17 +2757,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * A line just rendered to words, told to every listener that takes lines, in their order (see
-   * "The record of spoken facts"). It runs inside the rendering, straight after the line's own
-   * render function, and nothing here reads or changes the view unless a listener calls
-   * `SaidLine.view`. What the line states is asked once, for all of them; each gets an object of
-   * its own, whose view reads nothing more once its own `said` has returned or thrown, before the
-   * next listener is told. With no listener that takes lines, nothing is asked of the line. Nothing
-   * thrown here reaches the rendering (`watched-session.ts`).
+   * A line just rendered to words. The time it takes to say is counted (`spokenBy`), the solo dialog
+   * is told when it is the review total (`reviewTotalSaid`), and then the line is told to every
+   * listener that takes lines, in their order (see "The record of spoken facts"). It runs inside the
+   * rendering, straight after the line's own render function, and nothing here reads or changes the
+   * view unless a listener calls `SaidLine.view`. What the line states is asked once, for all of
+   * them; each gets an object of its own, whose view reads nothing more once its own `said` has
+   * returned or thrown, before the next listener is told. With no listener that takes lines, nothing
+   * is asked of the line. Nothing thrown here reaches the rendering (`watched-session.ts`).
    */
   const tellSaid = ({ priority, words, states }: RenderedLine): void => {
     const at = clock.now();
     spokenBy = Math.max(spokenBy, at) + estimatedSpeakingMs(words);
+    const worded = lastWorded;
+    lastWorded = null;
+    reviewTotalSaid(worded, words);
     if (over || listeners.every((listener) => listener.said === undefined)) return;
     let stated: readonly Question[] = [];
     try {

@@ -27,6 +27,7 @@ import {
   REMOVAL,
   REPEATS,
   TOTAL,
+  afterClosed,
   repeatAlertsOn,
   sendFromMenu,
 } from '../../../../src/voice/dialog/controller/menu-repeat-support.js';
@@ -1252,6 +1253,7 @@ describe('[T13] a repeat after a correction gives the last answer as the bill is
         await c.h.settle(LONG_MS);
         expect(heard()).toEqual([
           [COALESCE_MS, COFFEE_GONE_660],
+          ...afterClosed(mode).map((words) => [COALESCE_MS, words]),
           [1_000 + SETTLED_MS, COFFEE_AGAIN_900],
           [6_000, TOTAL_900],
         ]);

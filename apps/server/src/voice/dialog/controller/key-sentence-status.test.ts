@@ -315,11 +315,16 @@ it('[F05][F06] solo call with a request open: the request is received, then the 
   receive(c.h);
   const declined = decline(c.h);
   await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
+  // The line that follows a closed request in a solo demo is dropped as empty, and no other line of
+  // the call is: a readback was opened before it went out, and 8 gives no review total there.
+  statedEmpty.set(c.h, 1);
+  expect(droppedAsEmpty(c.h), 'lines dropped as empty before the lines are sent').toEqual([]);
   expect(await heard(c.h), 'the lines sent').toEqual([
     SOLO_RECEIVED_ALONE,
     statusOf(c.h, declined),
     readbackNow(c.h),
   ]);
+  expect(droppedAsEmpty(c.h), 'lines dropped as empty').toEqual(['outcome']);
   expect(c.h.callSession.gate.pending()?.subject.kind, 'what waits for a key').toBe('draft');
   await nineTakenBy(c.h, 'draft');
 });

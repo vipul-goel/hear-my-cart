@@ -79,8 +79,10 @@ import {
 import {
   MODES,
   REMOVAL,
+  afterClosed,
   catalogItem,
   failedSteps,
+  lastLinesHeard,
   sendFromMenu,
   workedOut,
   type Call,
@@ -460,10 +462,12 @@ describe('[F08] the record is told each line as it is rendered: its words, what 
       // The line is held while other lines about the same write may come, and told as it is sent.
       const sentAt = h.scheduler.now() + h.config.timing.coalesceMs;
       await h.settle(AFTER_MS);
+      const after = afterClosed(mode);
       expect(record.fresh()).toEqual([
         { ...line(h, 'outcome', COFFEE_GONE, [quantity, TOTAL], 2), at: sentAt },
+        ...after.map((words) => ({ ...line(h, 'outcome', words, [], 2), at: sentAt })),
       ]);
-      h.tracker.finish();
+      lastLinesHeard(h, 1 + after.length);
       for (const key of ['7', '6']) {
         await press(h, key);
         expect(record.fresh(), key).toEqual([line(h, 'answer', COFFEE_GONE, [quantity, TOTAL], 2)]);

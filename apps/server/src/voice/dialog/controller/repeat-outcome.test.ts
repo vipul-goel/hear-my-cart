@@ -40,6 +40,7 @@ import {
   REMOVAL,
   REPEATS,
   TOTAL,
+  afterClosed,
   allHeardOut,
   askAgainAtOnce,
   breadAlert,
@@ -47,6 +48,7 @@ import {
   failingMenu,
   firstLine,
   isReadback,
+  lastLinesHeard,
   outcomeCutAndKept,
   queueLosing,
   readyRefused,
@@ -242,10 +244,18 @@ function verifyOnTheWrite(h: ConversationHarness): void {
   });
 }
 
-/** Lines sent within `ms`, which must be `words`, heard to the end. */
-async function outcomeSaid(h: ConversationHarness, words: string, ms = 0): Promise<void> {
-  expect(await saidWithin(h, ms), 'the outcome').toEqual([words]);
-  h.tracker.finish();
+/**
+ * Lines sent within `ms`, which must be `words`, then `after`, heard to the end. `after` is given for
+ * a request that closed (`afterClosed`).
+ */
+async function outcomeSaid(
+  h: ConversationHarness,
+  words: string,
+  ms = 0,
+  after: readonly string[] = [],
+): Promise<void> {
+  expect(await saidWithin(h, ms), 'the outcome').toEqual([words, ...after]);
+  lastLinesHeard(h, 1 + after.length);
 }
 
 /** An outcome said last on a call whose last answer is the total. */
@@ -344,9 +354,9 @@ const OUTCOMES: readonly Outcome[] = [
   {
     name: 'requestStatus, the request verified',
     modes: MODES,
-    reach: async ({ h }) => {
+    reach: async ({ h, mode }) => {
       verifyOnTheWrite(h);
-      await outcomeSaid(h, COFFEE_GONE, WRITE_HOLD_MS);
+      await outcomeSaid(h, COFFEE_GONE, WRITE_HOLD_MS, afterClosed(mode));
     },
     status: () => COFFEE_GONE,
     offered: false,
@@ -361,9 +371,9 @@ const OUTCOMES: readonly Outcome[] = [
     name: 'requestStatus, the request reviewed with no change',
     modes: MODES,
     asked: riceDiscountReview,
-    reach: async ({ h }) => {
+    reach: async ({ h, mode }) => {
       h.fakes.requests.update(openNow(h).requestId, { status: 'REVIEWED_NO_CHANGE' });
-      await outcomeSaid(h, REVIEWED);
+      await outcomeSaid(h, REVIEWED, 0, afterClosed(mode));
     },
     status: () => REVIEWED,
     offered: false,
@@ -395,11 +405,11 @@ const OUTCOMES: readonly Outcome[] = [
   {
     name: 'requestStatus, the request withdrawn by the caller',
     modes: MODES,
-    reach: async ({ h }) => {
+    reach: async ({ h, mode }) => {
       await offerWithdrawal(h);
       await hearToTheEnd(h);
       h.press('1');
-      await outcomeSaid(h, WITHDRAWN);
+      await outcomeSaid(h, WITHDRAWN, 0, afterClosed(mode));
     },
     status: () => WITHDRAWN,
     offered: false,
@@ -555,7 +565,7 @@ async function coffeeScannedAgain(mode: CallMode): Promise<HarnessCall> {
   const c = await sentCall(mode);
   const { lineId } = openNow(c.h);
   verifyOnTheWrite(c.h);
-  await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS);
+  await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS, afterClosed(mode));
   await allHeardOut(c.h);
   expect(c.h.fakes.register.scan(COFFEE).lineId, 'the new line').not.toBe(lineId);
   expect(await saidWithin(c.h, AFTER_MS), 'what is said for the scan').toEqual([]);
