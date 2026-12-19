@@ -58,7 +58,8 @@ import {
  * request is said. In its place the caller hears one fixed line, word for word. That line is not a
  * reading: a 1 after it sends no card and gets the line again. Once the view is whole, 7 reads the
  * request in full, and one fresh 1 after that reading sends exactly one card. Each test pins the
- * whole list of what the caller heard while the view was not available.
+ * whole list of what the caller heard while the view was not available: when the source turned
+ * stale, it starts with the feed-loss notice, which the call says by itself; for a gap it has none.
  *
  * A readback counts as played only when the test says so through the call's scripted playback
  * tracker. After each test every call is hung up and checked: every draft was read back in full
@@ -69,6 +70,9 @@ import {
 /** The line said in place of a reading while the bill cannot be checked, word for word. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+
+/** Said by itself, once, as the register's source turns stale, word for word. */
+const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 
 /** The two reasons the call's view of the bill is not available. */
 const UNAVAILABLE_REASONS = ['stale', 'gap'] as const;
@@ -231,9 +235,13 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
       await armReadback(conversation, COFFEE);
 
       const mark = conversation.call.utterances().length;
+      const notice = reason === 'stale' ? [FEED_LOSS] : [];
       conversation.fake.register.setAvailability(reason);
       const forSeven = await spokenAfter(conversation, () => press(conversation, '7'));
-      expect(forSeven, 'what 7 says').toEqual([WITHHELD]);
+      expect(forSeven, 'the notice of a stale source, then what 7 says').toEqual([
+        ...notice,
+        WITHHELD,
+      ]);
       // The caller hears the line to the end: it is not a reading, so the next 1 is not fresh.
       finishSpeech(conversation);
       await wait(conversation, conversation.timing.consentGuardMs);
@@ -243,7 +251,7 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
       expect(
         heardSince(conversation, mark),
         'everything heard while the bill could not be checked',
-      ).toEqual([WITHHELD, WITHHELD]);
+      ).toEqual([...notice, WITHHELD, WITHHELD]);
 
       const reread = await spokenAfter(conversation, async () => {
         conversation.fake.register.setAvailability(null);
@@ -273,7 +281,10 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
     expect(heardSince(conversation, mark), 'what was sent before the view went stale').toEqual([]);
     conversation.fake.register.setAvailability('stale');
     await drain(conversation);
-    expect(heardSince(conversation, mark), 'the first reading').toEqual([WITHHELD]);
+    expect(heardSince(conversation, mark), 'the notice, then the first reading').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+    ]);
 
     const forOne = await spokenAfter(conversation, () => press(conversation, '1'));
     expectNoCard(conversation, 'a 1 after the line sends no card');
@@ -281,7 +292,7 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
     expect(
       heardSince(conversation, mark),
       'everything heard while the bill could not be checked',
-    ).toEqual([WITHHELD, WITHHELD]);
+    ).toEqual([FEED_LOSS, WITHHELD, WITHHELD]);
 
     const reread = await spokenAfter(conversation, async () => {
       conversation.fake.register.setAvailability(null);

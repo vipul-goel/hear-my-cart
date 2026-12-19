@@ -16,6 +16,7 @@ import {
   askQuantity,
   chooseCoffee,
   draftRemoval,
+  feedLossLine,
   hearToTheEnd,
   itemLineOf,
   lineOf,
@@ -43,6 +44,7 @@ import {
   REMOVAL_AFTER_SPEECH,
   REPEATS,
   TOTAL,
+  allHeardOut,
   askAgain,
   askAgainAtOnce,
   breadAlert,
@@ -143,6 +145,9 @@ import {
  *   request, and no key at all when it is the total. The readback of that new request came after the
  *   decline of the request before it, so the repeat says the earlier answer and not that request's
  *   status, with or without an alert said between the two.
+ * - The call says two lines by itself here, each checked where it comes: the feed-loss notice as the
+ *   source of the bill turns stale, and the correction of a total or a quantity that the bill makes
+ *   false while it may still be being said. A repeat says neither of them again.
  *
  * Every step gives the call one input and lets its timers run, and checks every line sent for it,
  * built from the exported words and templates; a test that gives inputs at once says so. Each test
@@ -374,6 +379,8 @@ interface Closing {
   readonly how: string;
   /** From the linked call: opens the menu and closes it, checking every line said. The last line. */
   close(c: HarnessCall): Promise<string>;
+  /** What the call says by itself after the repeat, and what that is, as the test names say it. */
+  readonly follows?: { readonly what: string; readonly lines: readonly string[] };
 }
 
 const CLOSINGS: readonly Closing[] = [
@@ -391,7 +398,9 @@ const CLOSINGS: readonly Closing[] = [
     close: async (c) => {
       await openMenu(c.h);
       c.h.fakes.register.setAvailability('stale');
-      expect(await saidWithin(c.h, 0), 'what is said as the bill becomes unreadable').toEqual([]);
+      expect(await saidWithin(c.h, 0), 'what is said as the bill becomes unreadable').toEqual([
+        feedLossLine(),
+      ]);
       expect(await pressKey(c.h, '1'), 'the line that the bill cannot be read').toEqual([
         BILL_UNAVAILABLE,
       ]);
@@ -440,17 +449,27 @@ const CLOSINGS: readonly Closing[] = [
       expect(c.h.fakes.request.open(), 'the request sent').toBeNull();
       return ended;
     },
+    // The change came while the call may still have been saying the total, and then the item line of
+    // the menu, "Instant coffee, two packets.", so the quantity and the total are corrected.
+    follows: {
+      what: 'the quantity and the total, corrected for that change,',
+      lines: [
+        'Instant coffee. Three packets are on the register. Your current total is one thousand three hundred eighty rupees.',
+      ],
+    },
   },
 ];
 
 for (const closing of CLOSINGS) {
   for (const repeat of REPEATS) {
-    it(`${repeat.ids} staffed call, the total said for 3 before the keypad menu, then ${closing.how}: ${repeat.by} says that last line again, not the total and not a line of the menu`, async () => {
+    const then =
+      closing.follows === undefined ? '' : `; ${closing.follows.what} follow by themselves`;
+    it(`${repeat.ids} staffed call, the total said for 3 before the keypad menu, then ${closing.how}: ${repeat.by} says that last line again, not the total and not a line of the menu${then}`, async () => {
       const c = await linkedCall('staffed');
       await TOTAL.give(c);
       const last = await closing.close(c);
       expect(await repeat.ask(c), 'what the repeat says').toEqual([last]);
-      expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+      expect(await saidWithin(c.h, AFTER_MS)).toEqual(closing.follows?.lines ?? []);
     });
   }
 }
@@ -553,11 +572,13 @@ for (const request of [NEW_QUANTITY, QUANTITY_AFTER_RANGE, REMOVAL_AFTER_SPEECH]
 for (const repeat of REPEATS) {
   const sent = `staffed call, ${TOTAL.name}, then ${REMOVAL.what}, ${SENT}`;
 
-  it(`${repeat.ids} ${sent}; rice then changes on the bill, which moves the total: ${repeat.by} says the status of that request again, not the total`, async () => {
+  it(`${repeat.ids} ${sent}; once all of it was heard out, rice changes on the bill, which moves the total: ${repeat.by} says the status of that request again, not the total`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     const before = totalNow(c.h);
     await sendFromMenu(c, REMOVAL);
+    // Heard out, the total is not corrected as rice changes, so the outcome stays said last.
+    await allHeardOut(c.h);
     c.h.fakes.register.setQuantity(RICE, 3);
     expect(await saidWithin(c.h, AFTER_MS), 'what is said as rice changes').toEqual([]);
     expect(totalNow(c.h), 'the total once rice changed').not.toBe(before);
@@ -565,14 +586,16 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} ${sent}; ${REFUSED}; rice then changes on the bill, which moves the total: ${repeat.by} says the total as it is now`, async () => {
+  it(`${repeat.ids} ${sent}; ${REFUSED}; rice then changes on the bill, which moves the total, so that the call corrects it: ${repeat.by} says the total as it is now`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     const before = totalNow(c.h);
     await sendFromMenu(c, REMOVAL);
     await readyRefused(c.h);
     c.h.fakes.register.setQuantity(RICE, 3);
-    expect(await saidWithin(c.h, AFTER_MS), 'what is said as rice changes').toEqual([]);
+    expect(await saidWithin(c.h, AFTER_MS), 'what is said as rice changes').toEqual([
+      totalNow(c.h),
+    ]);
     expect(totalNow(c.h), 'the total once rice changed').not.toBe(before);
     expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
@@ -757,13 +780,13 @@ it(`${BY_SPEECH.ids} staffed call, ${TOTAL.name}, then ${DECLINED}; ${RICE_UNREA
   expect(heard, 'what the repeat says').toEqual([totalNow(c.h)]);
 });
 
-it(`${BY_SPEECH.ids} staffed call with repeat alerts on, ${TOTAL.name}, then ${DECLINED}, then the alert for bread scanned again; ${RICE_UNREAD}: the repeat says the total again, which names no key, never the action line`, async () => {
+it(`${BY_SPEECH.ids} staffed call with repeat alerts on, ${TOTAL.name}, then ${DECLINED}, then the alert for bread scanned again and the total corrected for it; ${RICE_UNREAD}: the repeat says the total again, which names no key, never the action line`, async () => {
   const c = await callWithGateAccess();
   await repeatAlertsOn(c);
   await TOTAL.give(c);
   await sendFromMenu(c, REMOVAL);
   await cashierDeclines(c.h);
-  await breadAlert(c.h);
+  await breadAlert(c.h, { totalCorrected: true });
   await riceRemovalArmedUnread(c);
   const { heard, failed } = await unreportedRepeat(c);
   expect(failed, 'the steps that failed for the repeat').toContain('gate');
@@ -1183,7 +1206,9 @@ for (const repeat of REPEATS) {
     const facts = await draftRemoval(c.h);
     await hearToTheEnd(c.h);
     c.h.fakes.register.setAvailability('stale');
-    expect(await saidWithin(c.h, 0), 'what is said as the bill becomes unreadable').toEqual([]);
+    expect(await saidWithin(c.h, 0), 'what is said as the bill becomes unreadable').toEqual([
+      feedLossLine(),
+    ]);
     expect(await pressKey(c.h, '7'), 'what is said in place of the reading').toEqual([
       READBACK_WITHHELD,
     ]);

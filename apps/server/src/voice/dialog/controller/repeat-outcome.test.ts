@@ -40,6 +40,7 @@ import {
   REMOVAL,
   REPEATS,
   TOTAL,
+  allHeardOut,
   askAgainAtOnce,
   breadAlert,
   cashierDeclines,
@@ -83,6 +84,10 @@ import {
  * - An answer, the refusal of a change, an alert, a safety line, a refused Ready, a review total or
  *   an earlier review total withdrawn, said after the outcome, makes a repeat say the last answer,
  *   as on a call with no request. An alert that is queued and not yet said changes nothing.
+ * - When the bill makes false what the call may still be saying, the call corrects it by itself a
+ *   moment later, with a line like an alert. It is checked where it comes; a test in which it would
+ *   come between the line said last and the repeat has the caller hear everything out before the
+ *   bill changes (`allHeardOut`), and then nothing is corrected.
  * - While the request cannot be read, a repeat says the last answer too. When it can be read as the
  *   repeat comes and not as its line is sent, nothing is said. The call never says then that no
  *   request was sent.
@@ -253,6 +258,12 @@ interface Outcome {
   status(mode: CallMode): string;
   /** Whether 6 then offers to withdraw the request. */
   readonly offered: boolean;
+  /**
+   * The corrected total, which the call says by itself a moment after the outcome when the bill
+   * changed while the total may still have been being said, and the outcome did not tell the new one.
+   * Default: nothing.
+   */
+  readonly corrected?: readonly string[];
 }
 
 /** An outcome that a change of the request alone brings about. */
@@ -364,6 +375,7 @@ const OUTCOMES: readonly Outcome[] = [
     },
     status: () => STALE,
     offered: false,
+    corrected: ['Your current total is nine hundred rupees.'],
   },
   changed(
     'requestStatus, the request expired',
@@ -393,23 +405,29 @@ const OUTCOMES: readonly Outcome[] = [
 
 const [, RECEIVED] = OUTCOMES;
 
+/** As the test names say it: the correction that follows the outcome and the repeat, if any. */
+const correctedAfter = ({ corrected }: Outcome): string =>
+  corrected === undefined ? '' : ', and the corrected total follows by itself';
+
 /* ------------------------------------------------------------------------------------------ *
  * A repeat, and what it must not do
  * ------------------------------------------------------------------------------------------ */
 
 /**
- * The repeat says `words` and nothing more. It opens no confirmation and asks the facades nothing:
- * nothing is drafted, sent or withdrawn, and no step of a solo demo is taken.
+ * The repeat says `words` and nothing more; the call then says `follows` by itself, nothing unless
+ * the test says so. The repeat opens no confirmation and asks the facades nothing: nothing is
+ * drafted, sent or withdrawn, and no step of a solo demo is taken.
  */
 async function repeatSays(
   c: HarnessCall,
   repeat: RepeatAsked,
   words: readonly string[],
+  follows: readonly string[] = [],
 ): Promise<void> {
   const made = c.h.fakes.calls.length;
   const traced = c.h.trace.length;
   expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual(words);
-  expect(await saidWithin(c.h, AFTER_MS), `what is said after ${repeat.by}`).toEqual([]);
+  expect(await saidWithin(c.h, AFTER_MS), `what is said after ${repeat.by}`).toEqual(follows);
   expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
   expect(c.h.fakes.calls.slice(made), 'what the facades were asked').toEqual([]);
   expect(
@@ -441,12 +459,12 @@ describe(`${ID} a repeat after a request's outcome says the request's status`, (
   for (const outcome of OUTCOMES) {
     for (const mode of outcome.modes) {
       for (const repeat of REPEATS) {
-        it(`${ID} ${mode} call, ${outcome.name}, as the last thing said: ${repeat.by} says the status that 6 gives, word for word, with no offer to withdraw, and not the total, the last answer; a second one says it again`, async () => {
+        it(`${ID} ${mode} call, ${outcome.name}, as the last thing said: ${repeat.by} says the status that 6 gives, word for word, with no offer to withdraw, and not the total, the last answer${correctedAfter(outcome)}; a second one says it again`, async () => {
           const c = await sentCall(mode, outcome.asked);
           await outcome.reach(c);
           const status = outcome.status(mode);
           expect(statusNow(c.h), 'the status of the request').toBe(status);
-          await repeatSays(c, repeat, [status]);
+          await repeatSays(c, repeat, [status], outcome.corrected);
           await repeatSays(c, repeat, [status]);
 
           expect(await pressKey(c.h, '6'), 'what 6 says').toEqual(
@@ -508,10 +526,12 @@ for (const repeat of REPEATS) {
     await repeatSays(c, repeat, [APPROVED_WAITING]);
   });
 
-  it(`${ID} staffed call, a request verified, then rice changed on the bill: ${repeat.by} says the verified status with the total as it is now`, async () => {
+  it(`${ID} staffed call, a request verified, which is heard out, then rice changed on the bill: ${repeat.by} says the verified status with the total as it is now`, async () => {
     const c = await sentCall('staffed');
     verifyOnTheWrite(c.h);
     await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS);
+    // Heard out, its total is not corrected as rice changes, so the outcome stays said last.
+    await allHeardOut(c.h);
     c.h.fakes.register.setQuantity(RICE, 2);
     expect(await saidWithin(c.h, AFTER_MS), 'what is said for the rice').toEqual([]);
     const status = statusNow(c.h);
@@ -523,12 +543,17 @@ for (const repeat of REPEATS) {
   });
 }
 
-/** A call whose removal of instant coffee was verified and said, and the coffee then scanned again. */
+/**
+ * A call whose removal of instant coffee was verified and said, and the coffee then scanned again.
+ * The caller hears the outcome out before the scan, so what it told is not corrected, and it stays
+ * the line said last.
+ */
 async function coffeeScannedAgain(mode: CallMode): Promise<HarnessCall> {
   const c = await sentCall(mode);
   const { lineId } = openNow(c.h);
   verifyOnTheWrite(c.h);
   await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS);
+  await allHeardOut(c.h);
   expect(c.h.fakes.register.scan(COFFEE).lineId, 'the new line').not.toBe(lineId);
   expect(await saidWithin(c.h, AFTER_MS), 'what is said for the scan').toEqual([]);
   return c;
@@ -536,17 +561,20 @@ async function coffeeScannedAgain(mode: CallMode): Promise<HarnessCall> {
 
 for (const mode of MODES) {
   for (const repeat of REPEATS) {
-    it(`[T09]${ID} ${mode} call, a removal of instant coffee verified and said, then instant coffee scanned again: ${repeat.by} right after the outcome says that it was removed and added again, with its quantity and the total, and not that it is gone; scanned once more, a second one gives the quantity as it is then, and 6 says the same`, async () => {
+    it(`[T09]${ID} ${mode} call, a removal of instant coffee verified, which is heard out, then instant coffee scanned again: ${repeat.by} says that it was removed and added again, with its quantity and the total, and not that it is gone; scanned once more while that may still be being said, so that the call corrects it, a second one gives the quantity as it is then, and 6 says the same`, async () => {
       const c = await coffeeScannedAgain(mode);
       await repeatSays(c, repeat, [COFFEE_AGAIN]);
       c.h.fakes.register.scan(COFFEE);
-      expect(await saidWithin(c.h, AFTER_MS), 'what is said for the second scan').toEqual([]);
+      // The call may still have been saying the status as the scan made it false: it is corrected.
+      expect(await saidWithin(c.h, AFTER_MS), 'what is said for the second scan').toEqual([
+        COFFEE_AGAIN_TWO,
+      ]);
       await repeatSays(c, repeat, [COFFEE_AGAIN_TWO]);
       expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([COFFEE_AGAIN_TWO]);
     });
   }
 
-  it(`[T09][F07] ${mode} call, a removal of instant coffee verified and said, then instant coffee scanned again: 6 says that it was removed and added again, with its quantity and the total, offers nothing and sends nothing`, async () => {
+  it(`[T09][F07] ${mode} call, a removal of instant coffee verified, which is heard out, then instant coffee scanned again: 6 says that it was removed and added again, with its quantity and the total, offers nothing and sends nothing`, async () => {
     const c = await coffeeScannedAgain(mode);
     const made = c.h.fakes.calls.length;
     expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([COFFEE_AGAIN]);
@@ -691,9 +719,11 @@ const LINES_AFTER: readonly LineAfter[] = [
     again: (c) => totalNow(c.h),
   },
   {
-    name: 'a repeat alert for bread',
+    name: 'a repeat alert for bread, scanned once everything before was heard out',
     before: (c) => repeatAlertsOn(c),
     say: async (c) => {
+      // Heard out, the total said for 3 is not corrected for the scan, so the alert is said last.
+      await allHeardOut(c.h);
       await breadAlert(c.h);
     },
     again: (c) => totalNow(c.h),
@@ -788,7 +818,7 @@ for (const repeat of REPEATS) {
     await repeatSays(c, repeat, [totalNow(c.h)]);
   });
 
-  it(`${ID} staffed call with repeat alerts on, a request received, then bread scanned again, whose alert is queued and still held: ${repeat.by} says the status, as the outcome is still the last thing said; the alert follows, and a second one says the status again, the last answer now`, async () => {
+  it(`${ID} staffed call with repeat alerts on, a request received, then bread scanned again, whose alert is queued and still held: ${repeat.by} says the status, as the outcome is still the last thing said; the alert follows, then the total corrected for the scan, and a second one says the status again, the last answer now`, async () => {
     const c = await linkedCall('staffed');
     await repeatAlertsOn(c);
     await TOTAL.give(c);
@@ -802,12 +832,15 @@ for (const repeat of REPEATS) {
       'the lines queued for the scan',
     ).toEqual(['alert']);
     expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([ON_SCREEN]);
-    expect(await saidWithin(c.h, AFTER_MS), 'the alert').toEqual([onRegister(lineOf(c.h, BREAD))]);
+    expect(await saidWithin(c.h, AFTER_MS), 'the alert, then the corrected total').toEqual([
+      onRegister(lineOf(c.h, BREAD)),
+      totalNow(c.h),
+    ]);
     c.h.tracker.finish();
     await repeatSays(c, repeat, [ON_SCREEN]);
   });
 
-  it(`${ID} staffed call with repeat alerts on, a request received and ${repeat.by} for its status, then an alert for bread: a second one says the status again, the last answer now, worded as the request stands`, async () => {
+  it(`${ID} staffed call with repeat alerts on, a request received and ${repeat.by} for its status, then an alert for bread and the total corrected for the scan: a second one says the status again, the last answer now, worded as the request stands`, async () => {
     const c = await linkedCall('staffed');
     await repeatAlertsOn(c);
     await TOTAL.give(c);
@@ -815,7 +848,7 @@ for (const repeat of REPEATS) {
     await RECEIVED?.reach(c);
     await repeatSays(c, repeat, [ON_SCREEN]);
     c.h.tracker.finish();
-    await breadAlert(c.h);
+    await breadAlert(c.h, { totalCorrected: true });
     approveUnsaid(c.h);
     expect(await saidWithin(c.h, 0), 'what is said for the approval').toEqual([]);
     await repeatSays(c, repeat, [APPROVED_WAITING]);
@@ -958,13 +991,15 @@ for (const mode of MODES) {
 for (const outcome of OUTCOMES.filter(({ offered }) => !offered)) {
   for (const mode of outcome.modes) {
     for (const repeat of REPEATS) {
-      it(`${ID} ${mode} call, ${outcome.name}: ${repeat.by}, then 6 before the status is sent, get the status once, with no offer to withdraw; a second one says it again`, async () => {
+      it(`${ID} ${mode} call, ${outcome.name}: ${repeat.by}, then 6 before the status is sent, get the status once, with no offer to withdraw${correctedAfter(outcome)}; a second one says it again`, async () => {
         const c = await sentCall(mode, outcome.asked);
         await outcome.reach(c);
         await askAtOnce(c, repeat);
         c.h.press('6');
         expect(await saidWithin(c.h, 0), 'the lines sent').toEqual([outcome.status(mode)]);
-        expect(await saidWithin(c.h, AFTER_MS), 'what is said after it').toEqual([]);
+        expect(await saidWithin(c.h, AFTER_MS), 'what is said after it').toEqual(
+          outcome.corrected ?? [],
+        );
         expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
         await repeatSays(c, repeat, [outcome.status(mode)]);
       });

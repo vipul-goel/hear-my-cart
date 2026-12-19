@@ -563,6 +563,8 @@ describe('[T06] the draft dialog’s refusal of a new change while the removal i
 /** Said by the gate after the third interrupted readback. */
 const STOPPED_LINE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+/** Said by itself as the source of the bill turns stale. */
+const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 /** Said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
@@ -600,7 +602,10 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     await h.settle();
     h.press('7');
     await h.settle();
-    expect(h.fresh(), 'what 7 says once the bill cannot be checked').toEqual([WITHHELD]);
+    expect(
+      h.fresh(),
+      'the feed-loss notice, then what 7 says once the bill cannot be checked',
+    ).toEqual([FEED_LOSS, WITHHELD]);
     const withheld = h.callSession.gate.pending();
     if (withheld === null) throw new Error('No confirmation is pending.');
     expect(withheld.utteranceId, 'a reading in flight').toBeNull();

@@ -73,19 +73,20 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  * packets). The caller asks for the removal of the instant coffee, and a test resolver answers each
  * utterance as the test says, with no model. The bill cannot be checked once the fake register's
  * source is stale, or, where a test name says so, once its events have a gap; it can be checked
- * again once the source is fresh. The call says nothing for either by itself. Each input comes once
- * every line said for the one before it has been sent, except where a test makes a line wait: the
- * line for a held 1 and the line for a key that did not count wait out their coalescing window
- * before they are sent, and a line queued after one of them waits behind it, so the bill can change
- * between the moment a line is queued and the moment it is sent. Words heard in the keypad menu's
- * input mode are acted on in the context of a confirmation when the caller speaks just as keys
- * pressed in the menu open it: there the caller presses keys and speaks while the call is still
- * acting on a key before them, so the session takes those inputs in turn once that work is done,
- * hears the words in the input mode the call is in then, and hands the call each input after the
- * ones before it. Where a test name says the conversation cannot read the consent gate, every read
- * of the gate it is handed fails for that stretch, except while a line the conversation queued is
- * being sent. Every expected line is built here from words written out in full, never from the
- * call's own wording. No test looks at which module a line came from.
+ * again once the source is fresh. As the source turns stale, the call says the feed-loss notice by
+ * itself, once, before any other line that waits then; it says nothing by itself for a gap, or as the
+ * bill can be checked again. Each input comes once every line said for the one before it has been
+ * sent, except where a test makes a line wait: the line for a held 1 and the line for a key that did
+ * not count wait out their coalescing window before they are sent, and a line queued after one of
+ * them waits behind it, so the bill can change between the moment a line is queued and the moment it
+ * is sent. Words heard in the keypad menu's input mode are acted on in the context of a confirmation
+ * when the caller speaks just as keys pressed in the menu open it: there the caller presses keys and
+ * speaks while the call is still acting on a key before them, so the session takes those inputs in
+ * turn once that work is done, hears the words in the input mode the call is in then, and hands the
+ * call each input after the ones before it. Where a test name says the conversation cannot read the
+ * consent gate, every read of the gate it is handed fails for that stretch, except while a line the
+ * conversation queued is being sent. Every expected line is built here from words written out in
+ * full, never from the call's own wording. No test looks at which module a line came from.
  *
  * Not here: help by 0, since the consent gate takes every digit while a request waits for its key;
  * and the two lines that a request is already open (said in place of a question back, and the draft
@@ -111,6 +112,9 @@ const READBACK =
 /** Said in place of that readback while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+
+/** The feed-loss notice, which the call says by itself as the source of the bill turns stale. */
+const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 
 /** The status of the removal once it was sent. */
 const SENDING = 'Sending your request.';
@@ -618,12 +622,15 @@ async function keyAnswer(c: Call, key: DtmfKey): Promise<string[]> {
 }
 
 /**
- * The bill cannot be checked from now on: its source is stale, or its events have a gap. Nothing is
- * said for it.
+ * The bill cannot be checked from now on: its source is stale, or its events have a gap. The call
+ * says exactly the feed-loss notice for a stale source, and nothing for a gap. The notice is read
+ * here, so the lists of the tests hold only what comes after it.
  */
 async function billUnavailable(c: Call, reason: 'stale' | 'gap' = 'stale'): Promise<void> {
   c.h.fakes.register.setAvailability(reason);
-  expect(await saidWithin(c.h, 0), 'what is said as the bill can no longer be checked').toEqual([]);
+  expect(await saidWithin(c.h, 0), 'what is said as the bill can no longer be checked').toEqual(
+    reason === 'stale' ? [FEED_LOSS] : [],
+  );
 }
 
 /** The bill can be checked again from now on. Nothing is said for it. */
@@ -634,7 +641,8 @@ async function billAvailable(c: Call): Promise<void> {
 
 /**
  * The caller cuts into the reading, and the bill cannot be checked from then until the wait for the
- * replay ends: every line sent for the interruption.
+ * replay ends: every line sent for the interruption and, as the source turns stale, the feed-loss
+ * notice.
  */
 async function cutInAsTheBillIsLost(c: Call): Promise<string[]> {
   expect(c.h.fresh(), 'lines sent before the interruption').toEqual([]);
@@ -865,7 +873,7 @@ it(`[F05] a readback cut into three times, the bill no longer checkable from the
   const c = await draftBeingRead();
   expect(await cutIn(c.h), 'what the first interruption gets').toEqual([READBACK]);
   expect(await cutIn(c.h), 'what the second interruption gets').toEqual([READBACK]);
-  expect(await cutInAsTheBillIsLost(c)).toEqual([STOPPED_LINE.cannotCheck]);
+  expect(await cutInAsTheBillIsLost(c)).toEqual([FEED_LOSS, STOPPED_LINE.cannotCheck]);
   await nothingFollows(c, 'stopped');
 });
 
@@ -1017,7 +1025,10 @@ function unchanged(): void {
   // Nothing changes.
 }
 
-/** The bill can no longer be checked. Nothing is said for it. */
+/**
+ * The bill can no longer be checked. The feed-loss notice is queued for it, and sent before every
+ * line that waits then, also when the bill can be checked again by that time.
+ */
 function lost(c: Call): void {
   c.h.fakes.register.setAvailability('stale');
 }
@@ -1038,6 +1049,8 @@ interface MenuMoment {
   readonly afterKey: (c: Call) => void;
   /** Once every line is queued, before any is sent. */
   readonly beforeSent: (c: Call) => void;
+  /** What is said first, as the source turned stale meanwhile or not. */
+  readonly notice: readonly string[];
   /** What is said for the first reading of the removal. */
   readonly reading: string;
   readonly words: keyof Worded;
@@ -1049,6 +1062,7 @@ const MENU_MOMENTS: readonly MenuMoment[] = [
     says: 'with "7 to try again"',
     afterKey: lost,
     beforeSent: unchanged,
+    notice: [FEED_LOSS],
     reading: WITHHELD,
     words: 'cannotCheck',
   },
@@ -1057,6 +1071,7 @@ const MENU_MOMENTS: readonly MenuMoment[] = [
     says: 'word for word as always',
     afterKey: unchanged,
     beforeSent: unchanged,
+    notice: [],
     reading: READBACK,
     words: 'canCheck',
   },
@@ -1065,6 +1080,7 @@ const MENU_MOMENTS: readonly MenuMoment[] = [
     says: 'with "7 to try again"',
     afterKey: unchanged,
     beforeSent: lost,
+    notice: [FEED_LOSS],
     reading: WITHHELD,
     words: 'cannotCheck',
   },
@@ -1073,6 +1089,7 @@ const MENU_MOMENTS: readonly MenuMoment[] = [
     says: 'word for word as always',
     afterKey: lost,
     beforeSent: regained,
+    notice: [FEED_LOSS],
     reading: READBACK,
     words: 'canCheck',
   },
@@ -1084,6 +1101,7 @@ for (const moment of MENU_MOMENTS) {
     await speakAsTheMenuDrafts(c, moment.afterKey);
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
       moment.reading,
       MENU_KEYS_FOR_DRAFT[moment.words],
     ]);
@@ -1101,6 +1119,7 @@ for (const moment of OFFER_MENU_MOMENTS) {
     await speakAsSixOffers(c, moment.afterKey);
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
       MENU_LEFT,
       SENDING,
       OFFER,
@@ -1122,6 +1141,8 @@ interface Moment {
   readonly queued: (c: Call) => Promise<void>;
   /** Changes the bill while the line waits, without letting any time pass. */
   readonly beforeSent: (c: Call) => void;
+  /** What is said first, as the source turned stale while the line waited or before it did. */
+  readonly notice: readonly string[];
   readonly words: keyof Worded;
 }
 
@@ -1133,6 +1154,7 @@ const MOMENTS: readonly Moment[] = [
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability('stale');
     },
+    notice: [FEED_LOSS],
     words: 'cannotCheck',
   },
   {
@@ -1142,6 +1164,8 @@ const MOMENTS: readonly Moment[] = [
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability(null);
     },
+    // Said as the source turned stale, and read by `queued`.
+    notice: [],
     words: 'canCheck',
   },
 ];
@@ -1153,7 +1177,10 @@ for (const moment of MOMENTS) {
     expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
     expect(await pressKey(c.h, '1'), 'what is sent before the line').toEqual([]);
     moment.beforeSent(c);
-    expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([HELD_LINE[moment.words]]);
+    expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
+      HELD_LINE[moment.words],
+    ]);
     expect(statuses(c), 'the requests sent').toEqual([]);
     await nothingFollows(c, 'armed');
   });
@@ -1163,7 +1190,10 @@ for (const moment of MOMENTS) {
     await moment.queued(c);
     expect(await pressKey(c.h, '5'), 'what is sent before the line').toEqual([]);
     moment.beforeSent(c);
-    expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([STOPPED_KEY_LINE[moment.words]]);
+    expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
+      STOPPED_KEY_LINE[moment.words],
+    ]);
     expect(statuses(c), 'the requests sent').toEqual([]);
     await nothingFollows(c, 'stopped');
   });
@@ -1176,6 +1206,7 @@ for (const moment of MOMENTS) {
     expect(await speak(c, TIMED_OUT), 'what is sent before the lines').toEqual([]);
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
       HELD_LINE[moment.words],
       SORRY_LINE[moment.words],
     ]);
@@ -1190,6 +1221,7 @@ for (const moment of MOMENTS) {
     expect(await speak(c, HELP, 'What can I press?'), 'what is sent before the lines').toEqual([]);
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
+      ...moment.notice,
       HELD_LINE[moment.words],
       HELP_HEARD[moment.words],
     ]);
@@ -1233,9 +1265,10 @@ it('[T06][F05] a readback cut into three times, the bill no longer checkable fro
   const c = await draftBeingRead();
   expect(await cutIn(c.h), 'what the first interruption gets').toEqual([READBACK]);
   expect(await cutIn(c.h), 'what the second interruption gets').toEqual([READBACK]);
-  expect(await cutInAsTheBillIsLost(c), 'the line that stops the replays').toEqual([
-    STOPPED_LINE.cannotCheck,
-  ]);
+  expect(
+    await cutInAsTheBillIsLost(c),
+    'the feed-loss notice, then the line that stops the replays',
+  ).toEqual([FEED_LOSS, STOPPED_LINE.cannotCheck]);
   await sevenTriesAgain(c);
 });
 
@@ -1391,7 +1424,7 @@ it('[F05] an offer to withdraw cut into three times, the bill no longer checkabl
   await offerBeingRead(c);
   expect(await cutIn(c.h), 'what the first interruption gets').toEqual([OFFER]);
   expect(await cutIn(c.h), 'what the second interruption gets').toEqual([OFFER]);
-  expect(await cutInAsTheBillIsLost(c)).toEqual([STOPPED_LINE.canCheck]);
+  expect(await cutInAsTheBillIsLost(c)).toEqual([FEED_LOSS, STOPPED_LINE.canCheck]);
   await nothingFollows(c, 'stopped');
 });
 
@@ -1554,7 +1587,7 @@ it('[F05] while the bill cannot be checked, the first reading of a draft made ju
   await answerArrives();
   c.h.fakes.register.setAvailability('stale');
   await c.h.settle();
-  expect(c.h.fresh()).toEqual([WITHHELD]);
+  expect(c.h.fresh()).toEqual([FEED_LOSS, WITHHELD]);
   expect(pendingOf(c.h).subject.kind, 'the draft waits for its key').toBe('draft');
 });
 
@@ -1566,7 +1599,7 @@ it('[F05] while the bill cannot be checked, 7 once the readback was heard to the
 
 it('[F05] while the bill cannot be checked, the replay after the caller cut in is not read: the line is said in its place, word for word', async () => {
   const c = await draftBeingRead();
-  expect(await cutInAsTheBillIsLost(c)).toEqual([WITHHELD]);
+  expect(await cutInAsTheBillIsLost(c)).toEqual([FEED_LOSS, WITHHELD]);
 });
 
 it('[F05] a reading 7 asked for while the bill could not be checked, sent once it could, is the readback word for word', async () => {
@@ -1581,5 +1614,5 @@ it('[F05] a reading 7 asked for while the bill could be checked, sent once it co
   const c = await draftHeard();
   c.h.press('7');
   c.h.fakes.register.setAvailability('stale');
-  expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([WITHHELD]);
+  expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([FEED_LOSS, WITHHELD]);
 });

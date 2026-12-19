@@ -25,6 +25,13 @@ import type { ConversationHarness } from '../../../../src/voice/dialog/controlle
 /** Long enough for a turn's answer to be acted on and said: past every coalescing and quiet window. */
 export const TURN_MS = 5_000;
 
+/**
+ * The feed-loss notice, word for word. A staffed call says it by itself, once, as the register's
+ * source turns stale, before any line that waits then. It says nothing by itself for a gap.
+ */
+export const FEED_LOSS =
+  'There is a connection problem. I cannot give current bill details right now.';
+
 /** How the model answers one question, given what the call sent it. */
 export type ModelReply = (context: IntentContext) => FakeIntentStep;
 

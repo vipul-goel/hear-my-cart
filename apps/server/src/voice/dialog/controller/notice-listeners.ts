@@ -6,16 +6,15 @@ import type { FlowSayOptions, FlowSession, Utterance, UtteranceId } from '../../
  * The route from the notices of a call's query facade (`QueryFacade.onNotice`, `BasketNotice`) to
  * the parts of the call that may speak about them (docs/TRD.md, section 10; docs/EDGE_CASES.md,
  * EC-FRESH-01 and EC-FRESH-07). One listener is plugged in: the call's record of spoken facts
- * (`index.ts`, `conversationParts`; `session/facts/types.ts`). It says nothing yet, so no notice is
- * said through this route today: the feed-loss notice for a stale source and the correction of a
- * value that was stale as it was said are not built. The conversation (`conversation.ts`,
- * "Notices") subscribes once, as the call starts, and hands every notice to every listener it was
- * built with, in the order they were given, with the view of the call's session that it hands
- * every dialog (`watched-session.ts`): each notice in the order the query facade delivers it, from
- * the start of the call until it is over, in whatever context the call is. The query facade never
- * nests its deliveries: a notice raised while listeners run is delivered after the current one. The
- * route itself says nothing, and nothing is handed on before the call has started or once it is
- * over.
+ * (`index.ts`, `conversationParts`; `session/facts/types.ts`). It says the feed-loss notice when the
+ * register's source turns stale, and one correction of a value that was stale as it was said. The
+ * conversation (`conversation.ts`, "Notices") subscribes once, as the call starts, and hands every
+ * notice to every listener it was built with, in the order they were given, with the view of the
+ * call's session that it hands every dialog (`watched-session.ts`): each notice in the order the
+ * query facade delivers it, from the start of the call until it is over, in whatever context the
+ * call is. The query facade never nests its deliveries: a notice raised while listeners run is
+ * delivered after the current one. The route itself says nothing, and nothing is handed on before
+ * the call has started or once it is over.
  *
  * A listener may also take the lines the call says (`said`), and hear that the call is over
  * (`stop`): the record does both. They are part of the one list of listeners, so that whatever

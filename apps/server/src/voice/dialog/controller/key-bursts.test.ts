@@ -41,6 +41,7 @@ import {
   chooseCoffee,
   coalesceMs,
   draftRemoval,
+  feedLossLine,
   hearToTheEnd,
   itemLineOf,
   lineOf,
@@ -1302,7 +1303,9 @@ it('[F04] item list: with the bill unreadable, 1, then the hash key before anyth
   const { h } = await linkedCall('staffed');
   await openMenu(h);
   h.fakes.register.setAvailability('stale');
-  expect(await saidWithin(h, 0), 'what is said as the bill becomes unreadable').toEqual([]);
+  expect(await saidWithin(h, 0), 'what is said as the bill becomes unreadable').toEqual([
+    feedLossLine(),
+  ]);
   h.press('1#');
   expect(await heard(h)).toEqual([BILL_UNAVAILABLE, BILL_UNAVAILABLE]);
 });

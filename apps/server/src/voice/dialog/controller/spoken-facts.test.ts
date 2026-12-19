@@ -116,8 +116,10 @@ import { CONNECTED, SOLO_STARTED } from './words.js';
  * What a call tells its record of spoken facts, and what the record can do (docs/TRD.md, section
  * 10; docs/EDGE_CASES.md, EC-FRESH-01 and EC-FRESH-07; session/facts/types.ts is the contract).
  *
- * The record built today keeps and says nothing, so the records here are the tests' own: listeners
- * that write down what they are told, fail, or queue lines. Each line is checked whole: its
+ * What the call's own record says by itself is in `test/spec/dialog/conversation/freshness.test.ts`,
+ * and how it decides that in `session/facts/record.test.ts`. The records here are the tests' own,
+ * but for the last tests, which are about the one a call is built with: listeners that write down
+ * what they are told, fail, or queue lines. Each line is checked whole: its
  * priority, its exact words, the questions it states, the time on the call's clock as it was
  * rendered, and the revision of the view it was given, which is the one the words came from.
  *
@@ -134,6 +136,8 @@ const REPEATS: Question = { field: 'repeats' };
 
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
+const TOTAL_1240 = 'Your current total is one thousand two hundred forty rupees.';
+const TWO_LOAVES = 'Two loaves of bread are on the register.';
 const SENDING = 'Sending your request.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
@@ -2243,18 +2247,65 @@ describe('[F08] the record a call is built with', () => {
     expect(h.fakes.requests.sent()).toHaveLength(1);
   });
 
+  /**
+   * How many more times the view is read in the call with most keys, for the record alone: once for
+   * each of the 21 lines that state a fact of the bill, for what they stated; once for the welcome,
+   * which says whether the call is a solo demo; once for each of the four register events, to
+   * compare; and twice for the correction, for its words and for what they stated. The loss of the
+   * source and its return bring their view with them.
+   */
+  const EXTRA_READS: Readonly<Record<CallMode, number>> = { solo: 28, staffed: 28 };
+
   for (const mode of MODES) {
-    it(`[F08] ${mode} call with most keys: with the record built today the call says the same words, sends the same messages and asks its facades the same, in the same order, as with no listener at all`, async () => {
+    const adds =
+      mode === 'solo'
+        ? 'one correction to what it says, and no notice'
+        : 'one correction and one notice to what it says';
+    it(`[T13][F08] ${mode} call with most keys: the call’s own record adds ${adds}, each in its place; every other line, message and facade call is the same, in the same order, as with no listener at all, and what it asks for more is the view alone`, async () => {
       factory.deps.length = 0;
       const built = await watchedCall(mode);
       expect(factory.deps).toHaveLength(1);
       await mostKeys(built);
       const without = await watchedCall(mode, []);
       await mostKeys(without);
-      expect(built.h.said().length).toBeGreaterThan(25);
-      expect(built.h.said()).toEqual(without.h.said());
-      expect(built.h.types()).toEqual(without.h.types());
-      expect(built.calls).toEqual(without.calls);
+      const said = without.h.said();
+      expect(said.length).toBeGreaterThan(25);
+
+      // What the record adds, and before which line of the call without one. The bread is scanned as
+      // the total may still be playing by the call's estimate, for it was sent in one go with the
+      // long help before it: the total is corrected (EC-FRESH-07), after the alert that told how
+      // many loaves there are now. And the register's source is lost (EC-FRESH-01), which a solo
+      // demo has no words for, as its source is always live (EC-FRESH-12).
+      const added = [
+        { words: TOTAL_1240, at: said.indexOf(TWO_LOAVES) + 1 },
+        ...(mode === 'solo' ? [] : [{ words: FEED_LOSS, at: said.indexOf(STALE_TOTAL) }]),
+      ];
+      for (const line of [TWO_LOAVES, STALE_TOTAL]) {
+        expect(said.filter((words) => words === line)).toHaveLength(1);
+      }
+      const whole = said.flatMap((words, at) => [
+        ...added.filter((line) => line.at === at).map((line) => line.words),
+        words,
+      ]);
+      expect(whole).toHaveLength(said.length + added.length);
+      expect(built.h.said()).toEqual(whole);
+
+      // The messages: one text for each added line, in the same places, and nothing else.
+      let text = -1;
+      const messages = without.h.types().flatMap((type) => {
+        if (type !== 'text') return [type];
+        text += 1;
+        return [...added.filter(({ at }) => at === text).map(() => 'text'), type];
+      });
+      expect(messages).toHaveLength(without.h.types().length + added.length);
+      expect(built.h.types()).toEqual(messages);
+
+      // The facades: the record takes no step. It reads the view for what it compares and words.
+      const others = (calls: readonly string[]): string[] =>
+        calls.filter((call) => call !== 'query.view');
+      expect(others(built.calls)).toEqual(others(without.calls));
+      const reads = ({ calls }: typeof built): number => calls.length - others(calls).length;
+      expect(reads(built) - reads(without)).toBe(EXTRA_READS[mode]);
       expect(listenerFaults(built.h.capture)).toEqual([]);
     });
   }

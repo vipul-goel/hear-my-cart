@@ -1,0 +1,283 @@
+import type {
+  BasketFacts,
+  LineChangeFacts,
+  LineFacts,
+  Question,
+  SpokenItem,
+} from '../../../services/facade.js';
+import { lineIn, lineOnBill, statedFrom } from './stated.js';
+
+/*
+ * What the lines of a call have told of the bill, and which of it the bill no longer backs. Pure:
+ * the record (`record.ts`) keeps the statements and decides when to look.
+ *
+ * A line states questions (`stated.ts`). What its words tell is smaller than a question: the answer
+ * to `linePrice` tells a price, a quantity and a discount, and the answer to `repeats` one quantity
+ * for each item it names. So a statement is kept as the facts it told, each with a key of its own,
+ * and a fact counts only in the last statement that told it. That is how a fact is never said twice:
+ * once an outcome or an alert has told the new quantity, nothing is left to correct about the
+ * quantity an earlier answer told, whichever question that answer was to.
+ *
+ * Another answer does not always mean that what was said is false:
+ * - `total`: any other amount, and an item on a bill that was said to have none;
+ * - `quantity`: another quantity of the item, none once it is off the bill. An item taken off and
+ *   scanned again in the same quantity is told in other words, and what was said is still true;
+ * - `size`: never. It is the catalog's;
+ * - `unitPrice`: another price of the item while it is on the bill. An item that left the bill still
+ *   costs what was said;
+ * - `linePrice`: another price, quantity or discount of the item's line, and the item leaving the
+ *   bill, which takes away the quantity it was the price of;
+ * - `discount` of a line: another discount, and the item leaving the bill with the discount said.
+ *   That no discount is listed for an item that left is still true;
+ * - `repeats` and `discount` with no line: what was said of an item that was named, by the rules
+ *   above; and when none was named, an item that now has what none had. One more item beside those
+ *   named makes the answer shorter than the bill, not false, and it is a routine change, told by
+ *   the alerts the caller turned on (docs/FEATURES.md, F03);
+ * - `changes`: that nothing has changed, once something has. A change that was told did happen,
+ *   whatever came after it.
+ */
+
+/** One fact that words have told. */
+interface ToldFact {
+  /** What it is about. Two facts with one key are about the same thing. */
+  readonly key: string;
+  /**
+   * True while the bill still backs it. `toldSince` says whether a later line told the fact with a
+   * key; only a fact that names no item, or that an item's leaving the bill ends, asks.
+   */
+  readonly holds: (view: BasketFacts, toldSince: (key: string) => boolean) => boolean;
+}
+
+/** The answer to one question, as a line gave it. */
+export interface Statement {
+  readonly question: Question;
+  /** The revision of the bill the words came from. */
+  readonly revision: number;
+  readonly facts: readonly ToldFact[];
+  /** The call's clock when the line that gave it has been said, as far as can be estimated. */
+  readonly until: number;
+  /** True when the bill was found to say otherwise while the line may still have been playing. */
+  readonly owed: boolean;
+}
+
+type ItemField = 'quantity' | 'discount' | 'unitPrice' | 'linePrice';
+
+/** By item, not by line: an item scanned again has another line, and the same facts. */
+const keyOf = (field: ItemField, { sku, variant }: SpokenItem): string =>
+  `${field}:${sku}:${variant}`;
+
+const isItem =
+  ({ sku, variant }: SpokenItem) =>
+  ({ item, quantity }: LineFacts): boolean =>
+    quantity > 0 && item.sku === sku && item.variant === variant;
+
+/** The item's line on the bill; undefined when it is off the bill. */
+const lineOf = (view: BasketFacts, item: SpokenItem): LineFacts | undefined =>
+  view.lines.find(isItem(item));
+
+/** That the register shows this many of the item; none when it is off the bill. */
+const quantityFact = (item: SpokenItem, quantity: number): ToldFact => ({
+  key: keyOf('quantity', item),
+  holds: (view) => (lineOf(view, item)?.quantity ?? 0) === quantity,
+});
+
+/** The discount on the item's line. Once told that the item is off the bill, none is left to tell. */
+const discountFact = (item: SpokenItem, discountPaise: number): ToldFact => ({
+  key: keyOf('discount', item),
+  holds: (view, toldSince) => {
+    const line = lineOf(view, item);
+    if (line !== undefined) return line.discountPaise === discountPaise;
+    return discountPaise === 0 || toldSince(keyOf('quantity', item));
+  },
+});
+
+/** A price of the item's line, which its leaving the bill does not make false. */
+const priceFact = (
+  field: 'unitPrice' | 'linePrice',
+  item: SpokenItem,
+  priceOf: (line: LineFacts) => number,
+  price: number,
+): ToldFact => ({
+  key: keyOf(field, item),
+  holds: (view) => {
+    const line = lineOf(view, item);
+    return line === undefined || priceOf(line) === price;
+  },
+});
+
+const totalFact = ({ totalPaise, lines }: BasketFacts): ToldFact => ({
+  key: 'total',
+  // The words for an empty bill also say that it is empty.
+  holds: (view) =>
+    view.totalPaise === totalPaise && (view.lines.length === 0) === (lines.length === 0),
+});
+
+/** Of `repeats`: how many of each item with two or more, or that there is none. */
+function repeatFacts({ lines }: BasketFacts): readonly ToldFact[] {
+  const repeated = lines.filter(({ quantity }) => quantity > 1);
+  if (repeated.length > 0) {
+    return repeated.map(({ item, quantity }) => quantityFact(item, quantity));
+  }
+  // "Every item on the bill has a quantity of one.", or "No items are on the bill."
+  const most = lines.length === 0 ? 0 : 1;
+  return [
+    {
+      key: 'repeats',
+      holds: (view, toldSince) =>
+        view.lines.every(
+          ({ item, quantity }) => quantity <= most || toldSince(keyOf('quantity', item)),
+        ),
+    },
+  ];
+}
+
+/** Of `discount` with no line: each discount on the bill, or that none is listed. */
+function discountFacts({ lines }: BasketFacts): readonly ToldFact[] {
+  const discounted = lines.filter(({ discountPaise }) => discountPaise !== 0);
+  if (discounted.length > 0) {
+    return discounted.map(({ item, discountPaise }) => discountFact(item, discountPaise));
+  }
+  return [
+    {
+      key: 'discounts',
+      holds: (view, toldSince) =>
+        view.lines.every(
+          ({ item, discountPaise }) => discountPaise === 0 || toldSince(keyOf('discount', item)),
+        ),
+    },
+  ];
+}
+
+/** The key of what a register write changed, told by a line that says how it stands now. */
+const changedKey = ({ before, after }: LineChangeFacts): string | null => {
+  if ((before?.quantity ?? 0) !== after.quantity) return keyOf('quantity', after.item);
+  if ((before?.discountPaise ?? 0) !== after.discountPaise) return keyOf('discount', after.item);
+  return null;
+};
+
+/** Of `changes`: that nothing has changed. Changes that were told have happened, and stay true. */
+function changeFacts({ changes }: BasketFacts): readonly ToldFact[] {
+  if (changes.length > 0) return [];
+  return [
+    {
+      key: 'changes',
+      holds: (view, toldSince) =>
+        view.changes.every((change) => {
+          const key = changedKey(change);
+          return key !== null && toldSince(key);
+        }),
+    },
+  ];
+}
+
+/** Of a question about one line: what its answer tells of the item, from its line on the bill. */
+function itemFacts(view: BasketFacts, { field, lineId }: Question): readonly ToldFact[] {
+  const asked = lineId === undefined ? undefined : lineIn(view, lineId);
+  if (asked === undefined) return [];
+  const { item } = asked;
+  const line = lineOnBill(view, asked);
+  if (field === 'quantity') return [quantityFact(item, line?.quantity ?? 0)];
+  if (line === undefined) return [];
+  const { quantity, unitPricePaise, discountPaise, linePricePaise } = line;
+  switch (field) {
+    case 'unitPrice':
+      return [priceFact(field, item, (now) => now.unitPricePaise, unitPricePaise)];
+    case 'discount':
+      return [discountFact(item, discountPaise)];
+    case 'linePrice':
+      return [
+        priceFact(field, item, (now) => now.linePricePaise, linePricePaise),
+        quantityFact(item, quantity),
+        discountFact(item, discountPaise),
+      ];
+    default:
+      return [];
+  }
+}
+
+/** What the answer to this question tells, from the view it was given from. */
+function factsTold(view: BasketFacts, question: Question): readonly ToldFact[] {
+  switch (question.field) {
+    case 'total':
+      return [totalFact(view)];
+    case 'repeats':
+      return repeatFacts(view);
+    case 'changes':
+      return changeFacts(view);
+    case 'discount':
+      return question.lineId === undefined ? discountFacts(view) : itemFacts(view, question);
+    default:
+      return itemFacts(view, question);
+  }
+}
+
+/**
+ * The statements with this one after them. It takes the place of an earlier answer to the same
+ * question; one that tells nothing which could turn false is not kept.
+ */
+export function withStatement(
+  statements: readonly Statement[],
+  view: BasketFacts,
+  question: Question,
+  until: number,
+): readonly Statement[] {
+  const { field, lineId } = question;
+  const others = statements.filter(
+    ({ question: other }) => other.field !== field || other.lineId !== lineId,
+  );
+  const facts = factsTold(view, question);
+  if (facts.length === 0) return others;
+  return [...others, { question, revision: view.revision, facts, until, owed: false }];
+}
+
+/** The keys of the facts told by the statement at this place, and by none after it, that are false. */
+function falseKeys(statements: readonly Statement[], at: number, view: BasketFacts): string[] {
+  const statement = statements[at];
+  // At the revision the words came from, the bill is the one they were worded from.
+  if (statement === undefined || statement.revision >= view.revision) return [];
+  const since = statements.slice(at + 1).flatMap(({ facts }) => facts.map(({ key }) => key));
+  const toldSince = (key: string): boolean => since.includes(key);
+  return statement.facts
+    .filter(({ key, holds }) => !toldSince(key) && !holds(view, toldSince))
+    .map(({ key }) => key);
+}
+
+/**
+ * The statements, each owed a correction or not by this view: something it told is false, no later
+ * line has told that, and the answer to its question states something now. An answer that states
+ * nothing, as while the store's prices are incomplete, shows nothing about the earlier one.
+ */
+export function judged(statements: readonly Statement[], view: BasketFacts): readonly Statement[] {
+  return statements.map((statement, at) => ({
+    ...statement,
+    owed:
+      falseKeys(statements, at, view).length > 0 && statedFrom(view, statement.question).length > 0,
+  }));
+}
+
+/**
+ * The questions whose answers from this view correct every statement that is owed it, in the order
+ * they were said, with the total last, where every other line that gives one has it. A question
+ * whose false facts the answer to another gives as well is left out: the line price of an item tells
+ * its quantity too.
+ */
+export function questionsOwed(
+  statements: readonly Statement[],
+  view: BasketFacts,
+): readonly Question[] {
+  let owed = statements.flatMap(({ question, owed: isOwed }, at) =>
+    isOwed ? [{ question, wrong: falseKeys(statements, at, view) }] : [],
+  );
+  for (const one of owed) {
+    const rest = owed.filter((other) => other !== one);
+    const told = rest.map(({ question }) =>
+      statedFrom(view, question)
+        .flatMap((stated) => factsTold(view, stated))
+        .map(({ key }) => key),
+    );
+    if (told.some((keys) => one.wrong.every((key) => keys.includes(key)))) owed = rest;
+  }
+  const questions = owed.map(({ question }) => question);
+  const isTotal = ({ field }: Question): boolean => field === 'total';
+  return [...questions.filter((question) => !isTotal(question)), ...questions.filter(isTotal)];
+}

@@ -90,7 +90,8 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
  * and "Messages"). The call's record of spoken facts is the one part that hears the query facade's
- * notices through the conversation, and it is told of each line the call says; it says nothing yet
+ * notices through the conversation, and it is told of each line the call says; from these it says
+ * that the register's source turned stale, and corrects a value that was stale as it was said
  * (`conversation.ts`, "Notices" and "The record of spoken facts").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {

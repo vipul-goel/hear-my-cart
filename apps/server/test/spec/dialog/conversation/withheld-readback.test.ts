@@ -16,6 +16,7 @@ import {
   type ScriptedPlaybackTracker,
 } from '../../../../src/voice/session/index.js';
 import {
+  FEED_LOSS,
   TURN_MS,
   aboutItem,
   callsSince,
@@ -50,11 +51,12 @@ import {
  *
  * Each test pins the whole list of what the call said from the moment the view became unavailable
  * until it was whole again, so that nothing else, such as a quantity, a price or a discount, was said
- * meanwhile. Each call is the controller's test call over the sample basket (instant coffee two,
- * rice one, bread one, tea one), with the real call session, consent gate and resolver, and a
- * scripted model. A readback the call should read in full, and a line that ends a request, are
- * taken from a second call whose view of the bill stays whole; the call's fixed lines are written
- * out word for word.
+ * meanwhile. When the source turned stale, the list starts with the feed-loss notice, which the call
+ * says by itself, once; for a gap it has none. Each call is the controller's test call over the
+ * sample basket (instant coffee two, rice one, bread one, tea one), with the real call session,
+ * consent gate and resolver, and a scripted model. A readback the call should read in full, and a
+ * line that ends a request, are taken from a second call whose view of the bill stays whole; the
+ * call's fixed lines are written out word for word.
  */
 
 /** The line said in place of a reading while the bill cannot be checked, word for word. */
@@ -333,10 +335,14 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       const draft = h.fakes.draft.current()?.draft.draftId;
 
       const mark = h.said().length;
+      const notice = reason === 'stale' ? [FEED_LOSS] : [];
       h.fakes.register.setAvailability(reason);
       await h.settle();
       await pressAndWait(h, '7');
-      expect(saidSince(h, mark), 'what 7 says').toEqual([WITHHELD]);
+      expect(saidSince(h, mark), 'the notice of a stale source, then what 7 says').toEqual([
+        ...notice,
+        WITHHELD,
+      ]);
 
       await withheldLineHeardOut(h);
       expect(
@@ -349,6 +355,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       expect(h.callSession.gate.pending()?.id, 'the confirmation stays').toBe(confirmation);
       expect(h.fakes.draft.current()?.draft.draftId, 'the draft stays').toBe(draft);
       expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+        ...notice,
         WITHHELD,
         WITHHELD,
       ]);
@@ -370,16 +377,22 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     expect(saidSince(h, mark), 'what was sent before the view went stale').toEqual([]);
     h.fakes.register.setAvailability('stale');
     await h.settle(TURN_MS);
-    expect(saidSince(h, mark), 'the first reading').toEqual([WITHHELD]);
+    expect(saidSince(h, mark), 'the notice, then the first reading').toEqual([FEED_LOSS, WITHHELD]);
 
     const beforeKeys = h.fakes.calls.length;
     await pressAndWait(h, '1');
-    expect(saidSince(h, mark), 'what the 1 gets').toEqual([WITHHELD, WITHHELD]);
+    expect(saidSince(h, mark), 'with what the 1 gets').toEqual([FEED_LOSS, WITHHELD, WITHHELD]);
     await pressAndWait(h, '7');
-    expect(saidSince(h, mark), 'what 7 gets').toEqual([WITHHELD, WITHHELD, WITHHELD]);
+    expect(saidSince(h, mark), 'with what 7 gets').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+    ]);
     await pressAndWait(h, '4');
     expect(callsOf(h, beforeKeys, 'request.submit'), 'what the keys send').toEqual([]);
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       WITHHELD,
       WITHHELD,
       WITHHELD,
@@ -400,18 +413,24 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     const mark = h.said().length;
     h.fakes.register.setAvailability('stale');
     await h.settle(REPLAY_WAIT_MS);
-    expect(saidSince(h, mark), 'the replay').toEqual([WITHHELD]);
+    expect(saidSince(h, mark), 'the notice, then the replay').toEqual([FEED_LOSS, WITHHELD]);
 
     // Three utterances of the caller's while the request cannot be read back.
     model.answer(TOTAL, replyWith({ kind: 'query', field: 'total' }));
     h.speak(TOTAL);
     await h.settle(TURN_MS);
-    expect(saidSince(h, mark), 'after a question').toEqual([WITHHELD, CANNOT_CHECK, WITHHELD]);
+    expect(saidSince(h, mark), 'after a question').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+      CANNOT_CHECK,
+      WITHHELD,
+    ]);
     h.interrupt();
     await h.settle(REPLAY_WAIT_MS);
     h.interrupt();
     await h.settle(REPLAY_WAIT_MS);
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       WITHHELD,
       CANNOT_CHECK,
       WITHHELD,
@@ -437,12 +456,22 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     await h.settle();
     const beforeKeys = h.fakes.calls.length;
     await pressAndWait(h, '1');
-    expect(saidSince(h, mark), 'what the key gets').toEqual([NOT_CONFIRMED, WITHHELD]);
+    expect(saidSince(h, mark), 'the notice, then what the key gets').toEqual([
+      FEED_LOSS,
+      NOT_CONFIRMED,
+      WITHHELD,
+    ]);
     await pressAndWait(h, '7');
-    expect(saidSince(h, mark), 'what 7 gets').toEqual([NOT_CONFIRMED, WITHHELD, WITHHELD]);
+    expect(saidSince(h, mark), 'with what 7 gets').toEqual([
+      FEED_LOSS,
+      NOT_CONFIRMED,
+      WITHHELD,
+      WITHHELD,
+    ]);
     await pressAndWait(h, '1');
     expect(callsOf(h, beforeKeys, 'request.submit'), 'what the keys send').toEqual([]);
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       NOT_CONFIRMED,
       WITHHELD,
       WITHHELD,
@@ -471,11 +500,12 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       h.fakes.register.setAvailability('stale');
       await h.settle();
       await pressAndWait(h, '7');
-      expect(saidSince(h, mark), 'what 7 says').toEqual([WITHHELD]);
+      expect(saidSince(h, mark), 'the notice, then what 7 says').toEqual([FEED_LOSS, WITHHELD]);
       const beforeOne = h.fakes.calls.length;
       await pressAndWait(h, '1');
       expect(callsOf(h, beforeOne, 'request.submit'), 'what the 1 sends').toEqual([]);
       expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+        FEED_LOSS,
         WITHHELD,
         WITHHELD,
       ]);
@@ -507,6 +537,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     await h.settle();
     await pressAndWait(h, '7');
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       WITHHELD,
     ]);
 
@@ -525,7 +556,11 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     await pressAndWait(h, '7');
     const beforeTwo = h.fakes.calls.length;
     await pressAndWait(h, '2');
-    expect(saidSince(h, mark), 'what 7 and then 2 say').toEqual([WITHHELD, cancelled]);
+    expect(saidSince(h, mark), 'the notice, then what 7 and then 2 say').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+      cancelled,
+    ]);
     expect(h.callSession.gate.pending(), 'the confirmation').toBeNull();
     expect(h.fakes.draft.current(), 'the draft').toBeNull();
     expect(callsOf(h, beforeTwo, 'request.submit'), 'what 2 sends').toEqual([]);
@@ -533,6 +568,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     h.fakes.register.setAvailability(null);
     await h.settle(TURN_MS);
     expect(saidSince(h, mark), 'everything said from the stale view on').toEqual([
+      FEED_LOSS,
       WITHHELD,
       cancelled,
     ]);
@@ -553,6 +589,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     h.fakes.register.setQuantity('COF-I', 3);
     await h.settle(TURN_MS);
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       WITHHELD,
     ]);
 
@@ -577,7 +614,11 @@ describe('[T13] what is read as before while the call cannot check the bill, and
     h.fakes.register.setAvailability('stale');
     await h.settle();
     await pressAndWait(h, '6');
-    expect(saidSince(h, mark), 'the status and the offer').toEqual([SENDING, OFFER_WITHOUT_ITEM]);
+    expect(saidSince(h, mark), 'the notice, then the status and the offer').toEqual([
+      FEED_LOSS,
+      SENDING,
+      OFFER_WITHOUT_ITEM,
+    ]);
     await h.armReadback();
     expect(h.callSession.gate.pending()?.state, 'the offer was heard to the end').toBe('armed');
     h.press('7');
@@ -585,6 +626,7 @@ describe('[T13] what is read as before while the call cannot check the bill, and
     await h.armReadback();
     expect(h.callSession.gate.pending()?.state, 'the offer read again was heard').toBe('armed');
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
       SENDING,
       OFFER_WITHOUT_ITEM,
       OFFER_WITHOUT_ITEM,
@@ -612,12 +654,16 @@ describe('[T13] what is read as before while the call cannot check the bill, and
     expect(saidSince(h, mark), 'what was sent before the view went stale').toEqual([]);
     h.fakes.register.setAvailability('stale');
     await h.settle(TURN_MS);
-    expect(saidSince(h, mark), 'the status and the offer').toEqual(expected);
+    expect(saidSince(h, mark), 'the notice, then the status and the offer').toEqual([
+      FEED_LOSS,
+      ...expected,
+    ]);
     await h.armReadback();
     expect(h.callSession.gate.pending()?.state, 'the offer was heard to the end').toBe('armed');
-    expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual(
-      expected,
-    );
+    expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
+      FEED_LOSS,
+      ...expected,
+    ]);
 
     h.fakes.register.setAvailability(null);
     await h.settle();

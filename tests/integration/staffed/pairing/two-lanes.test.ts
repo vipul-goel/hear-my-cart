@@ -203,9 +203,10 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     expect(totalB[0]).not.toContain(wordsA);
     expect(heard(callA)).toEqual([]);
 
-    // Caller A asks for the total while lane B's cashier scans tea (EC-PAIR-21). A routine scan
-    // is silent with alerts off (EC-SPEECH-01), so lane B's call hears nothing of it either, and
-    // the bus delivers it to neither call.
+    // Caller A asks for the total while lane B's cashier scans tea (EC-PAIR-21), and the bus
+    // delivers it to neither call. Call B was told its total a moment ago and may still be hearing
+    // it, so the scan is no routine one that stays silent (EC-SPEECH-01): the total it made stale is
+    // corrected, once, for call B alone (EC-FRESH-07).
     callA.call.press('3');
     await scan(world, laneB, 'TEA');
     const { alertQuietMs, coalesceMs } = world.testApp.config.timing;
@@ -218,7 +219,10 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     expect(answerA).toHaveLength(1);
     expect(answerA[0]).toContain(wordsA);
     expect(answerA[0]).not.toContain(wordsB2);
-    expect(heard(callB)).toEqual([]);
+    const correctedB = heard(callB);
+    expect(correctedB).toEqual([`Your current total is ${wordsB2}.`]);
+    expect(correctedB[0]).not.toContain(wordsA);
+    expect(correctedB[0]).not.toContain(laneA.lane);
     expect(newDeliveries(callA)).toEqual([]);
     expect(newDeliveries(callB)).toEqual([]);
 

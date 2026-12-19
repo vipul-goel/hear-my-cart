@@ -444,9 +444,11 @@ import {
  * they are never taken for that step's lines (`handOut`). So a listener queues no line that names
  * a key (see "Lines that name keys"): nothing would withdraw it once the call has left the place
  * where the key does what it says. The route says nothing itself, and never throws into the
- * facade's delivery. The conversation is built with one listener, the call's record of spoken facts
- * (below), which says nothing yet (`conversationParts`). The draft dialog, the alerts dialog and
- * the resolver subscribe to the query facade themselves.
+ * facade's delivery. The conversation is built with one listener (`conversationParts`), the call's
+ * record of spoken facts (below), which queues the feed-loss notice when the register's source turns
+ * stale, and one correction of a value that was stale as it was said: at the priority of an alert,
+ * or of an answer while speech is paused. The draft dialog, the alerts dialog and the resolver
+ * subscribe to the query facade themselves.
  *
  * The record of spoken facts (`session/facts/types.ts`). A notice listener that has the methods is
  * also told of each line the call says, and that the call is over (`notice-listeners.ts`); the

@@ -21,6 +21,7 @@ import type { DtmfKey } from '../../twilio/types.js';
 import { quantityRangePrompt } from '../guided/index.js';
 import { keypad } from '../keypad/index.js';
 import type { CallMode, GuidedMenu, GuidedStep, KeypadContext, Resolution } from '../types.js';
+import { estimatedSpeakingMs } from '../welcome/index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -478,14 +479,31 @@ export async function repeatAlertsOn(c: {
 
 /**
  * With repeat alerts on, bread is scanned once more: the alert, said once its hold has passed and
- * heard to the end. Its words.
+ * heard to the end. Its words. With `totalCorrected`, the call told the total so shortly before that
+ * it may still be saying it as the scan makes it false, so the corrected total follows the alert.
  */
-export async function breadAlert(h: MenuCall): Promise<string> {
+export async function breadAlert(
+  h: MenuCall,
+  { totalCorrected = false }: { readonly totalCorrected?: boolean } = {},
+): Promise<string> {
   h.fakes.register.scan(BREAD);
   const words = onRegister(lineOf(h, BREAD));
-  expect(await saidWithin(h, AFTER_MS), 'the alert for bread').toEqual([words]);
+  expect(await saidWithin(h, AFTER_MS), 'the alert for bread').toEqual(
+    totalCorrected ? [words, totalNow(h)] : [words],
+  );
   h.tracker.finish();
   return words;
+}
+
+/**
+ * The caller hears everything said so far to the end, by the call's own estimate of how long its
+ * lines take: nothing is said meanwhile. A change of the bill after it is a routine one, which gets
+ * no words (docs/FEATURES.md, F03; docs/EDGE_CASES.md, EC-SPEECH-01), so the line said last stays
+ * the last.
+ */
+export async function allHeardOut(h: MenuCall & { said(): string[] }): Promise<void> {
+  const estimate = h.said().reduce((ms, words) => ms + estimatedSpeakingMs(words), 1);
+  expect(await saidWithin(h, estimate), 'what is said while the caller listens').toEqual([]);
 }
 
 /* ------------------------------------------------------------------------------------------ *

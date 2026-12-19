@@ -8,6 +8,7 @@ import {
 } from '../../../../src/voice/dialog/controller/test-support.js';
 import { queryAnswer } from '../../../../src/voice/templates/query/index.js';
 import {
+  FEED_LOSS,
   TURN_MS,
   aboutItem,
   callsSince,
@@ -27,8 +28,9 @@ import {
  * applies to a withdraw offer. The reason: the caller may be taking the request back.
  *
  * Here the call never works the words out. The view of the bill goes stale or comes back while the
- * model answers, and the call drops the words without a word of its own. Words dropped are not
- * worked out, so the wait stays until one of the things above ends it.
+ * model answers, and the call drops the words without a word about them; as the view goes stale it
+ * says the feed-loss notice. Words dropped are not worked out, so the wait stays until one of the
+ * things above ends it.
  *
  * Each call is a staffed call on the sample basket, with the real consent gate, the real resolver
  * and a scripted model.
@@ -110,8 +112,9 @@ async function withdrawOfferArmed(h: ConversationHarness): Promise<Request> {
 
 /**
  * The caller speaks while the confirmation waits for its key, and the view of the bill changes
- * while the model answers. The call drops the words and says nothing for them. Returns the turn of
- * those words.
+ * while the model answers. The call drops the words and says nothing for them: as the view goes
+ * stale, before the words or while they are worked out, it says the feed-loss notice for that, and
+ * nothing else. Returns the turn of those words.
  */
 async function wordsDropped(
   h: ConversationHarness,
@@ -125,7 +128,9 @@ async function wordsDropped(
     h.fakes.register.setAvailability('stale');
     await h.settle();
   }
-  h.fresh();
+  expect(h.fresh(), 'what the caller hears before the words').toEqual(
+    change === 'stale, then live' ? [FEED_LOSS] : [],
+  );
   const asked = model.contexts.length;
   h.speak(words);
   await h.settle(MODEL_MS / 2);
@@ -135,7 +140,10 @@ async function wordsDropped(
   ).toEqual([words]);
   h.fakes.register.setAvailability(change === 'stale, then live' ? null : 'stale');
   await h.settle(TURN_MS);
-  expect(h.fresh(), 'what the caller hears for the dropped words').toEqual([]);
+  expect(
+    h.fresh(),
+    'what the caller hears: the notice of a source gone stale, and nothing for the dropped words',
+  ).toEqual(change === 'live, then stale' ? [FEED_LOSS] : []);
   const spoken = h.turns.at(-1);
   if (spoken?.text !== words) throw new Error('The words did not reach the call flow.');
   return spoken.turn;

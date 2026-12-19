@@ -258,6 +258,11 @@ export function repromptLine(): string {
   return sessionPrompts.consentUncertain();
 }
 
+/** The feed-loss notice, which a staffed call says by itself as the source of the bill turns stale. */
+export function feedLossLine(): string {
+  return sessionPrompts.feedLoss();
+}
+
 /**
  * The removal of instant coffee is drafted, heard to the end and sent with 1: the call says the
  * request's status, which is heard to the end, so that no later interruption keeps it for a

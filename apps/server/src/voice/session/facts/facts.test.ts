@@ -11,6 +11,7 @@ import {
 import { isPaise } from '@hear-my-cart/domain/money';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { AppLogger } from '../../../logging/index.js';
 import {
   DRAFT_REFUSALS,
   type BasketFacts,
@@ -59,7 +60,8 @@ import {
 
 /*
  * What a line tells the call's record of spoken facts about its own words, held against the words
- * themselves, and the record built today, which does nothing.
+ * themselves, and that a record does nothing before it is told something, and nothing to the call
+ * when everything it is handed fails. What it says, and when, is in `record.test.ts`.
  *
  * The status of a request is worded by one function (`requestStatusAnswer`) and what it states is
  * worked out by another (`statedByStatus`), from the same request and view. So the expectations
@@ -1633,32 +1635,84 @@ describe('[F08] what the item line of the keypad menu states', () => {
  * ------------------------------------------------------------------------------------------ */
 
 describe('[F08] the record built today', () => {
-  it('[F08] does nothing: building it, a notice, a line and the end of the call use nothing they are handed, so it reads no bill, starts no timer, logs nothing and says nothing', () => {
+  /** An object every use of which is written down, and then throws when `fails` is given. */
+  const watched = <T extends object>(name: string, used: string[], fails?: string): T => {
+    const use = <R>(what: string, result: R): R => {
+      used.push(what);
+      if (fails !== undefined) throw new Error(fails);
+      return result;
+    };
+    return new Proxy({} as T, {
+      get: (_target, key) => use(`${name}.${String(key)}`, undefined),
+      has: (_target, key) => use(`${String(key)} in ${name}`, false),
+      ownKeys: () => use(`the keys of ${name}`, []),
+    });
+  };
+
+  it('[F08] does nothing before it is told something: building it uses nothing it is handed, so it reads no bill, starts no timer, logs nothing and says nothing, and neither does the end of a call that was told nothing', () => {
     const used: string[] = [];
-    /** An object every use of which is written down. */
-    const untouched = <T extends object>(name: string): T =>
-      new Proxy({} as T, {
-        get: (_target, key) => {
-          used.push(`${name}.${String(key)}`);
-          return undefined;
-        },
-        has: (_target, key) => {
-          used.push(`${String(key)} in ${name}`);
-          return false;
-        },
-        ownKeys: () => {
-          used.push(`the keys of ${name}`);
-          return [];
-        },
-      });
-    const record = createSpokenFacts(untouched<SpokenFactsDeps>('deps'));
+    const record = createSpokenFacts(watched<SpokenFactsDeps>('deps', used));
+    expect(used, 'building it').toEqual([]);
     expect(Object.keys(record).sort()).toEqual(['noticed', 'said', 'stop']);
     expect(Object.isFrozen(record)).toBe(true);
-    const notice = { kind: 'availability', view: UNAVAILABLE.stale } as const;
-    expect(record.noticed(notice, untouched<FactsSession>('session'))).toBeUndefined();
-    expect(record.said(untouched<SaidLine>('line'))).toBeUndefined();
     expect(record.stop()).toBeUndefined();
-    expect(used).toEqual([]);
+    expect(used, 'and the end of the call').toEqual([]);
+    // Nothing is told after the end; if it were, nothing would come of it.
+    const notice = { kind: 'availability', view: UNAVAILABLE.stale } as const;
+    expect(record.noticed(notice, watched<FactsSession>('session', used))).toBeUndefined();
+    expect(record.said(watched<SaidLine>('line', used))).toBeUndefined();
+    expect(used, 'and after it').toEqual([]);
+  });
+
+  it('[F08] gives nothing back and throws nothing when everything it is handed throws: a notice, a line and the end of the call are told, and what it logs is its fixed words alone', () => {
+    const logged: unknown[][] = [];
+    const used: string[] = [];
+    const fails = 'The total of ₹1,140 for instant coffee cannot be read.';
+    const deps: SpokenFactsDeps = {
+      ...watched<SpokenFactsDeps>('deps', []),
+      ...Object.fromEntries(
+        ['clock', 'scheduler', 'view', 'words', 'lineChangeKey', 'speakingMs'].map((name) => [
+          name,
+          watched(`deps.${name}`, used, fails),
+        ]),
+      ),
+      logger: { warn: (...line: unknown[]) => logged.push(line) } as unknown as AppLogger,
+    };
+    const session = watched<FactsSession>('session', used, fails);
+    const record = createSpokenFacts(deps);
+    for (const kind of ['stale', 'gap', 'notLinked'] as const) {
+      const notice = { kind: 'availability', view: UNAVAILABLE[kind] } as const;
+      expect(record.noticed(notice, session)).toBeUndefined();
+    }
+    expect(record.noticed({ kind: 'availability', view: sampleView() }, session)).toBeUndefined();
+    expect(record.said(watched<SaidLine>('line', used, fails))).toBeUndefined();
+    const answered: SaidLine = {
+      priority: 'answer',
+      words: 'Your current total is one thousand one hundred forty rupees.',
+      states: [{ field: 'total' }],
+      at: 0,
+      view: () => {
+        throw new Error(fails);
+      },
+    };
+    expect(record.said(answered)).toBeUndefined();
+    expect(record.stop()).toBeUndefined();
+    expect(used.length, 'what it was handed was used, and threw').toBeGreaterThan(0);
+    expect(logged.length).toBeGreaterThan(0);
+    for (const each of logged) {
+      expect(each).toEqual([{ event: 'spokenFactsFailed' }, 'the record of spoken facts failed']);
+    }
+  });
+
+  it('[F08] a log that throws as well never reaches the call either', () => {
+    const used: string[] = [];
+    const record = createSpokenFacts(watched<SpokenFactsDeps>('deps', used, 'deps'));
+    const session = watched<FactsSession>('session', used, 'session');
+    const notice = { kind: 'availability', view: UNAVAILABLE.stale } as const;
+    expect(record.noticed(notice, session)).toBeUndefined();
+    expect(record.said(watched<SaidLine>('line', used, 'line'))).toBeUndefined();
+    expect(record.stop()).toBeUndefined();
+    expect(used).toContain('deps.logger');
   });
 
   it('[F08] each call gets its own', () => {

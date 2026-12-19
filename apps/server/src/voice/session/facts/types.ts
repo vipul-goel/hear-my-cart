@@ -9,8 +9,13 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * The contract of a call's record of spoken facts: what the call has told the caller about the
  * bill, at which revision, so that it can correct a value that was stale as it was said, and say
  * once that the register's feed is lost (docs/TRD.md, section 10; docs/EDGE_CASES.md, EC-FRESH-07
- * and EC-FRESH-01). The record built today (`index.ts`) does neither: it is told everything below
- * and says nothing.
+ * and EC-FRESH-01). The record (`record.ts`) does both, from what it is told below, and says when
+ * it speaks and why then:
+ * - the feed-loss notice, once each time the register's source turns stale, at the `safety`
+ *   priority, in the place of one still waiting;
+ * - one correction for what the bill no longer backs of a line that may still have been playing as
+ *   the bill changed, at the `alert` priority, or `answer` while speech is paused. A change that
+ *   comes later is a routine one, and gets no words here.
  *
  * The conversation is built with one record per call and tells it three things:
  * - `noticed`: every notice of the call's query facade, from the start of the call until it is
@@ -37,17 +42,27 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * the fact, so the record cannot tell when it no longer holds:
  * - "Filter coffee is not on the bill.", said of a refused request (`dialog/resolve/spoken.ts`): no
  *   line of that item is on the bill to ask about;
- * - "Tea is no longer on the bill, so I cannot follow it." and "That item is not on the bill, so I
- *   cannot follow it." (`dialog/alerts`): worded from the bill as it was when the caller asked, not
- *   as the line is rendered;
- * - in the keypad menu, "That item is no longer on the bill." before the first item, and "There are
- *   no items on the bill." (`dialog/guided`): read from the bill at the key, in the same way;
+ * - of an item the caller asked to follow (`dialog/alerts`): "Tea is no longer on the bill, so I
+ *   cannot follow it." or, when it was scanned again, "Tea was removed and added again.", worded
+ *   from the bill as the line is rendered; and "That item is not on the bill, so I cannot follow
+ *   it.", worded from the bill as it was when the caller asked. When the bill cannot be read as the
+ *   line is rendered, none of them is said but that bill details are unavailable;
+ * - in the keypad menu (`dialog/guided`), before the first item, "That item is no longer on the
+ *   bill." or "That item was removed and added again.", chosen from the bill as the line is
+ *   rendered. When the bill cannot be read then, the first is not said, and the second is said if
+ *   the bill showed it at the key; and "There are no items on the bill.", read from the bill at the
+ *   key;
  * - that an item changed on the bill, said of a request that was not sent or was closed: the words
  *   do not say how it changed;
  * - the state of the basket, such as "Your basket is marked ready for checkout.": no question asks
  *   about it;
- * - in an answer, that the item is not on the bill when the view does not hold it, or only that it
- *   was removed and added again (`statedFrom` in `index.ts`).
+ * - in an answer, that the item is not on the bill when the view does not hold it
+ *   (`statedFrom` in `stated.ts`);
+ * - that an item was removed and added again, in an answer, an alert or the status of a request. It
+ *   stays true whatever the bill shows later. The quantity, size, price or discount said after it
+ *   is told under the line the words are about; when none can be said, nothing is told of the item.
+ *   The status of a request that was verified still tells the total then, where its words give it
+ *   (`statedFrom` and `statedByStatus` in `stated.ts`).
  *
  * What the moment of `said` does not prove. The line has its words and is about to be handed to the
  * socket. The socket may still refuse it, or the send may fail, and then the caller never hears
@@ -81,7 +96,7 @@ export interface SaidLine {
    * The questions about the bill whose answers these words give, as the line tells them
    * (`Utterance.states`); never worked out from the words. They may differ from what the caller
    * asked: the price of an item that is off the bill is answered with that alone, which states its
-   * quantity (`statedFrom` in `index.ts`). Empty when the view the words came from was not
+   * quantity (`statedFrom` in `stated.ts`). Empty when the view the words came from was not
    * available, when they state no such fact, as while the prices it needs are incomplete, and for a
    * line that states one and does not say which: an empty list alone does not show which of these
    * it is.
@@ -136,7 +151,10 @@ export interface SpokenFacts {
   noticed(notice: BasketNotice, session: FactsSession): void;
   /**
    * One line rendered to words (see the header). Called inside the speech queue's send, before the
-   * socket takes the line: it reads and notes. A line it queues here is sent after this one.
+   * socket takes the line: it reads and notes. It also withdraws the correction that waits in the
+   * queue when this line leaves nothing to correct, and otherwise may withdraw it and queue it
+   * again, behind what was queued since and at the priority for speech paused or not as it is then.
+   * A line it queues here is sent after this one.
    */
   said(line: SaidLine): void;
   /**
@@ -152,10 +170,11 @@ export interface SpokenFactsWords {
    * The answer to a question from a view, as the call gives it when the caller asks; from a view
    * that is not available, why no fact can be given. It never throws. The same facts give the same
    * words. So when a line stated a question, and its answer now states something too (`statedFrom`
-   * in `index.ts`) in other words, the earlier answer is no longer the one the bill gives. What was
+   * in `stated.ts`) in other words, the earlier answer is no longer the one the bill gives. What was
    * said can still be true then: the size or the unit price of an item that has since left the bill
    * or been scanned again, and the latest changes once there is a newer one. An answer that states
-   * nothing shows nothing about an earlier one.
+   * nothing shows nothing about an earlier one. So the record compares what each answer told, not
+   * the words (`told.ts`), and takes from here only the words of its corrections.
    */
   readonly answer: (view: BasketView, question: Question) => string;
   /** The feed-loss notice, in the words of the call session's own. */
@@ -178,9 +197,12 @@ export interface SpokenFactsDeps {
   readonly words: SpokenFactsWords;
   /**
    * The coalescing key of every line about one register write to one line of the bill. An alert
-   * about that write and the outcome of a request about it are queued under it, so a correction
-   * queued under it is not said as well as a more urgent line about the same write
-   * (docs/TRD.md, section 9.2).
+   * about that write and the outcome of a request about it are queued under it, and one of them is
+   * said (docs/TRD.md, section 9.2). The record does not use it: a correction under this key would
+   * take the place of an alert that tells more than it does, and would be dropped for an outcome
+   * that gives no total. Its correction is a line of its own, sent after those have had their turn,
+   * that leaves out what they told. Only an alert held back as speech is paused is said after it,
+   * once speech is on again (`record.ts`).
    */
   readonly lineChangeKey: (lineId: LineId, version: Version) => string;
   /**

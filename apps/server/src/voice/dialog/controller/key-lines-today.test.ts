@@ -32,6 +32,7 @@ import {
   coalesceMs,
   cutIn,
   draftRemoval,
+  feedLossLine,
   hearToTheEnd,
   itemLineOf,
   lineOf,
@@ -1102,7 +1103,9 @@ for (const subject of SUBJECTS) {
     it(`[T06][F05] ${what}, ${stage}: 7 while the bill cannot be checked`, async () => {
       const w = await waitingCall(subject, stage);
       w.c.h.fakes.register.setAvailability('stale');
-      expect(await saidWithin(w.c.h, 0), 'what is said as the bill becomes unreadable').toEqual([]);
+      expect(await saidWithin(w.c.h, 0), 'what is said as the bill becomes unreadable').toEqual([
+        feedLossLine(),
+      ]);
       // A readback states facts of the bill, so it is not read; the offer names only the item.
       const expected = subject === 'draft' ? READBACK_WITHHELD : w.reading();
       expect(await keyAnswer(w, '7')).toEqual([expected]);

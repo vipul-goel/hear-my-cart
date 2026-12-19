@@ -30,11 +30,13 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  *   conversation routes it there and nowhere else: the two about pairing to the pairing dialog,
  *   and every other one to the outcomes dialog, whose contract names exactly those
  *   (`OutcomeAnnouncement`), so that an announcement neither dialog takes does not compile there.
- * - A basket event is said on the call only by the speakers BASKET_EVENT_ROUTES gives it. Every
- *   speaker of a change to a line queues under that write's coalescing key,
- *   `lineChangeKey(lineId, version)`: an alert about it, the outcome of a request about it, and a
- *   correction of a value that it made stale while the value was being said. So the call says that
- *   change once, at the highest priority among them (docs/TRD.md, section 9.2).
+ * - A basket event is said on the call only by the speakers BASKET_EVENT_ROUTES gives it. An alert
+ *   about a change to a line and the outcome of a request about it are queued under that write's
+ *   coalescing key, `lineChangeKey(lineId, version)`, so the call says that change once, at the
+ *   higher priority of the two (docs/TRD.md, section 9.2). The correction of a value that the
+ *   change made stale while the value was being said is a line of its own, with no such key: it is
+ *   said after the line about the change, and leaves out what that line told
+ *   (voice/session/facts/record.ts).
  * - Every other listener says nothing for a delivery, or says only that something the call was
  *   doing has ended because of it: the draft dialog ends a confirmation that a delivery overtakes,
  *   with its own words about that confirmation, and says nothing when the lane or the link ends.
@@ -43,8 +45,9 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  *   new link before any dialog hears of it.
  * - The feed-loss notice of the call session (`SessionPrompts.feedLoss`) is said when the
  *   register's source turns stale (EC-FRESH-01 in docs/EDGE_CASES.md; docs/FEATURES.md, F08), as
- *   well as after platform errors in a row. As built, only the platform errors give it: the part
- *   that hears the stale source for it, the record of facts already said, says nothing yet.
+ *   well as after platform errors in a row. The session gives it for the errors, and the record of
+ *   facts already said for the stale source, once each time it turns stale. A later notice takes
+ *   the place of one still waiting to be said.
  */
 
 /** A part of the app that acts on a delivery of the bus, directly or through a call's facades. */
@@ -100,9 +103,8 @@ export type Listener =
   /**
    * The record of facts already said (voice/session/facts): hears every notice of the call's query
    * facade through the conversation (voice/dialog/controller/notice-listeners.ts), which also tells
-   * it of each line as it is said. It is there to correct a value that was stale when it was said,
-   * and to say that the register's source turned stale. As built, it does nothing with what it
-   * hears.
+   * it of each line as it is said. It corrects a value that was stale when it was said, and says
+   * that the register's source turned stale.
    */
   | 'spokenFacts';
 
@@ -124,14 +126,16 @@ export type EventSpeaker =
   /**
    * The record of facts already said: one correction of a value that was stale when it was said,
    * because the change came while it was being said (docs/TRD.md, section 10; EC-FRESH-07 in
-   * docs/EDGE_CASES.md). As built, the record hears the change and says nothing.
+   * docs/EDGE_CASES.md). It waits for the caller to be quiet, as an alert does, but no alert setting
+   * turns it off and speech being paused does not hold it. It gives nothing that an alert or an
+   * announcement about the same change has told.
    */
   | 'spokenFacts'
   /**
    * The feed-loss notice, in the words of the call session's own, when the register's source turns
-   * stale (EC-FRESH-01): for the record of facts already said to queue, in the place of any still
-   * waiting (`FlowSayOptions.replaces`). As built, the record says nothing, so only platform errors
-   * in a row give the notice, from the session itself.
+   * stale (EC-FRESH-01): the record of facts already said queues it, in the place of any still
+   * waiting (`FlowSayOptions.replaces`). Platform errors in a row give the same notice, from the
+   * session itself.
    */
   | 'feedLoss';
 

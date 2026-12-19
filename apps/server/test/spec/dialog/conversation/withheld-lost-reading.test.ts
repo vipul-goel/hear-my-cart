@@ -17,6 +17,7 @@ import {
   type UtteranceId,
 } from '../../../../src/voice/session/index.js';
 import {
+  FEED_LOSS,
   TURN_MS,
   aboutItem,
   callsSince,
@@ -186,8 +187,9 @@ interface WithheldCall {
 /**
  * A staffed call. The caller asks to make the coffee one; the draft is made and its readback
  * waits to be sent, and the call's view of the bill goes stale before it is: the line takes the
- * place of the first reading. The view goes stale from inside the call's draft step, just after
- * the draft was made, which is the only moment between the two.
+ * place of the first reading, after the feed-loss notice, which the call says as the source turns
+ * stale. The view goes stale from inside the call's draft step, just after the draft was made, which
+ * is the only moment between the two.
  */
 async function withheldCoffeeCall(
   options: Pick<ConversationHarnessOptions, 'track'> = {},
@@ -219,7 +221,7 @@ async function withheldCoffeeCall(
   const mark = h.said().length;
   h.speak(MAKE_COFFEE_ONE);
   await h.settle();
-  expect(saidSince(h, mark), 'the first reading').toEqual([WITHHELD]);
+  expect(saidSince(h, mark), 'the notice, then the first reading').toEqual([FEED_LOSS, WITHHELD]);
   expect(h.callSession.gate.pending(), 'the coffee draft waits for its key').toMatchObject({
     subject: { kind: 'draft' },
     state: 'reading',
@@ -343,13 +345,17 @@ describe('[T13] [T06] a reading lost behind the line for a dropped digit, while 
 
       const said = saidSince(h, mark);
       expectNothingInterrupted(h, mark, 'during the rounds');
-      // The first reading; then for each utterance its answer, after the line for the 5 that came
-      // before it, or after nothing; then the reading tried again after the last utterance.
-      const letters = said
-        .map((text) => (text === WITHHELD ? 'W' : text === CANNOT_CHECK ? 'C' : '?'))
-        .join('');
+      // The feed-loss notice, once; the first reading; then for each utterance its answer, after the
+      // line for the 5 that came before it, or after nothing; then the reading tried again after the
+      // last utterance.
+      const letterOf = new Map([
+        [FEED_LOSS, 'F'],
+        [WITHHELD, 'W'],
+        [CANNOT_CHECK, 'C'],
+      ]);
+      const letters = said.map((text) => letterOf.get(text) ?? '?').join('');
       expect(letters, `everything said, in order: ${JSON.stringify(said)}`).toMatch(
-        /^WC(?:W?C){4}W$/,
+        /^FWC(?:W?C){4}W$/,
       );
       expect(countNow(h), 'the count once the rounds are over').toBe(0);
       expect(h.callSession.gate.pending()?.utteranceId, 'a reading in flight').toBeNull();
@@ -395,7 +401,13 @@ describe('[T13] [T06] a reading lost in the turn that queued it, while the reque
         WITHHELD,
       ]);
     }
-    expect(saidSince(h, mark), 'everything said').toEqual([WITHHELD, WITHHELD, WITHHELD, WITHHELD]);
+    expect(saidSince(h, mark), 'everything said').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+      WITHHELD,
+    ]);
     expect(countNow(h), 'the count').toBe(0);
 
     await readInFullOnceBack(h, readback);
@@ -456,6 +468,7 @@ describe('[T13] [T06] a reading lost in the turn that queued it, while the reque
     await h.settle(waitMs);
     await h.settle(TURN_MS);
     expect(saidSince(h, mark), 'everything said').toEqual([
+      FEED_LOSS,
       WITHHELD,
       CANNOT_CHECK,
       CANNOT_CHECK,
