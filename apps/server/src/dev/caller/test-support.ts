@@ -1,13 +1,21 @@
 import { AI_PROVIDERS } from '@hear-my-cart/contracts';
-import { createSeededRandom } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 
+import {
+  TYPED_CALL_CLOSES,
+  frameOf,
+  readTerminalMessage,
+  type ServerMessage,
+  type TerminalMessage,
+  type TypedCallClose,
+} from '../typed-call/protocol.js';
+import type { Dial, DialEvents, DialFailure } from './connection.js';
 import { MOCK_CALL_LABEL, type TextSink } from './label.js';
 import { runTypedCaller } from './run.js';
 
 /*
  * Helpers of the typed caller's tests: typed input with no terminal, a sink that keeps what is
- * printed, and a run of the console loop on a fake clock.
+ * printed, a server in memory, and a run of the typed caller on a fake clock.
  */
 
 /** Where the fake clock starts: 2026-01-01, midnight UTC. */
@@ -107,46 +115,217 @@ export function typedInput(typed: readonly string[], peek: () => string = () => 
   };
 }
 
-/** One run of the typed caller, as it ended. */
-export interface TypedRun {
-  readonly code: number;
-  readonly out: TextCapture;
-  readonly err: TextCapture;
-  readonly input: TypedInput;
-  readonly scheduler: FakeScheduler;
+/** A keyboard: lines arrive when the test types them, and the input ends when it says so. */
+export interface Keyboard {
+  readonly lines: AsyncIterable<string>;
+  type(line: string): void;
+  end(): void;
 }
 
-type Outcome = { readonly code: number } | { readonly error: unknown };
+export function keyboard(): Keyboard {
+  const typed: string[] = [];
+  let ended = false;
+  let waiting: ((result: IteratorResult<string, undefined>) => void) | null = null;
+  const deliver = (): void => {
+    if (waiting === null) return;
+    const line = typed.shift();
+    if (line === undefined && !ended) return;
+    const resolve = waiting;
+    waiting = null;
+    resolve(line === undefined ? { done: true, value: undefined } : { done: false, value: line });
+  };
+  return {
+    lines: {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          new Promise<IteratorResult<string, undefined>>((resolve) => {
+            waiting = resolve;
+            deliver();
+          }),
+      }),
+    },
+    type(line: string): void {
+      typed.push(line);
+      deliver();
+    },
+    end(): void {
+      ended = true;
+      deliver();
+    },
+  };
+}
 
-/** Runs the typed caller over typed lines, on a fake clock, until it returns. */
-export async function runOnFakeClock(
-  env: Record<string, string>,
-  typed: readonly string[],
-): Promise<TypedRun> {
+/** One message of the terminal, and when it was sent. */
+export interface Received {
+  readonly at: number;
+  readonly message: TerminalMessage;
+}
+
+/** A server in memory: the test says what it sends, and reads what the terminal sent. */
+export interface ServerInMemory {
+  readonly dial: Dial;
+  /** The ports dialled. */
+  dialled(): readonly number[];
+  received(): readonly Received[];
+  /** The messages received, without their times. */
+  messages(): TerminalMessage[];
+  /** Sends a line of the agent under the next number, and gives the number. */
+  say(text: string): number;
+  send(message: ServerMessage): void;
+  /** Sends a frame as it stands; null is a frame that is not text. */
+  sendFrame(frame: string | null): void;
+  /** Closes the socket with one of the contract's codes, or with any code. */
+  close(why: TypedCallClose | number): void;
+  /** True once the terminal hung up. */
+  hungUp(): boolean;
+}
+
+export interface ServerInMemoryOptions {
+  readonly now: () => number;
+  /** Refuses the dial. */
+  readonly refuse?: DialFailure;
+  /** Called with each message of the terminal. */
+  readonly answer?: (message: TerminalMessage, server: ServerInMemory) => void;
+}
+
+export function serverInMemory(options: ServerInMemoryOptions): ServerInMemory {
+  const ports: number[] = [];
+  const received: Received[] = [];
+  let events: DialEvents | null = null;
+  let hungUp = false;
+  let spoken = 0;
+
+  const open = (): DialEvents => {
+    if (events === null) throw new Error('the typed caller is not connected');
+    return events;
+  };
+  const server: ServerInMemory = {
+    dial(port, dialEvents) {
+      ports.push(port);
+      if (options.refuse !== undefined) {
+        dialEvents.failed(options.refuse);
+        return;
+      }
+      events = dialEvents;
+      dialEvents.opened({
+        send(frame) {
+          if (events === null) return;
+          const message = readTerminalMessage(frame);
+          if (message === null) throw new Error('the terminal sent an unreadable frame');
+          received.push({ at: options.now(), message });
+          options.answer?.(message, server);
+        },
+        close() {
+          if (events !== null) {
+            events = null;
+            hungUp = true;
+            dialEvents.closed(1000);
+          }
+          return Promise.resolve();
+        },
+      });
+    },
+    dialled: () => ports,
+    received: () => received,
+    messages: () => received.map((entry) => entry.message),
+    say(text) {
+      spoken += 1;
+      server.send({ type: 'line', line: spoken, text });
+      return spoken;
+    },
+    send(message) {
+      open().frame(frameOf(message));
+    },
+    sendFrame(frame) {
+      open().frame(frame);
+    },
+    close(why) {
+      const told = open();
+      events = null;
+      told.closed(typeof why === 'number' ? why : TYPED_CALL_CLOSES[why].code);
+    },
+    hungUp: () => hungUp,
+  };
+  return server;
+}
+
+export interface CallerOptions extends Omit<ServerInMemoryOptions, 'now'> {
+  readonly env?: Record<string, string>;
+  readonly lines: AsyncIterable<string>;
+  readonly atKeyboard: boolean;
+  /** Where the call is printed; by default, a capture. */
+  readonly out?: TextCapture;
+}
+
+/** A typed caller that is running on a fake clock. */
+export interface RunningCaller {
+  readonly out: TextCapture;
+  readonly err: TextCapture;
+  readonly scheduler: FakeScheduler;
+  readonly server: ServerInMemory;
+  /** Ctrl-C, as often as it is called. Fails when the typed caller does not listen for it. */
+  readonly interrupt: () => void;
+  /** True while the typed caller listens for Ctrl-C. */
+  readonly listens: () => boolean;
+  /** The exit code, or null while it runs. */
+  readonly code: () => number | null;
+  /** Lets the call run until the typed caller returns, and gives its exit code. */
+  readonly finish: () => Promise<number>;
+}
+
+/** Starts the typed caller on a fake clock against a server in memory. */
+export async function startCaller(options: CallerOptions): Promise<RunningCaller> {
+  const { env = {}, lines, atKeyboard, out = textCapture(), refuse, answer } = options;
   const scheduler = createFakeScheduler(START_MS);
-  const out = textCapture();
   const err = textCapture();
-  const input = typedInput(typed, () => out.text());
-  const result: { outcome: Outcome | null } = { outcome: null };
+  const server = serverInMemory({ now: () => scheduler.now(), refuse, answer });
+  const result: { code: number | null; error: unknown } = { code: null, error: null };
+  let hangUp: (() => void) | null = null;
   void runTypedCaller({
     env,
-    lines: input.lines,
+    lines,
     out: out.sink,
     err: err.sink,
-    services: { clock: scheduler, scheduler, random: createSeededRandom(3) },
+    atKeyboard,
+    services: { clock: scheduler, scheduler },
+    onInterrupt: (listener) => {
+      hangUp = listener;
+      return () => {
+        hangUp = null;
+      };
+    },
+    dial: server.dial,
   }).then(
     (code) => {
-      result.outcome = { code };
+      result.code = code;
     },
     (error: unknown) => {
-      result.outcome = { error };
+      result.error = error;
     },
   );
-  for (let step = 0; step < 2_000 && result.outcome === null; step += 1) {
-    await scheduler.advanceByAsync(50);
-  }
-  const finished = result.outcome;
-  if (finished === null) throw new Error('the typed caller never returned');
-  if ('error' in finished) throw new Error('the typed caller failed', { cause: finished.error });
-  return { code: finished.code, out, err, input, scheduler };
+  const check = (): number | null => {
+    if (result.error !== null) throw new Error('the typed caller failed', { cause: result.error });
+    return result.code;
+  };
+  await scheduler.advanceByAsync(0);
+  return {
+    out,
+    err,
+    scheduler,
+    server,
+    interrupt(): void {
+      if (hangUp === null) throw new Error('the typed caller does not listen for an interrupt');
+      hangUp();
+    },
+    listens: () => hangUp !== null,
+    code: check,
+    async finish(): Promise<number> {
+      for (let step = 0; step < 2_000 && check() === null; step += 1) {
+        await scheduler.advanceByAsync(50);
+      }
+      const code = check();
+      if (code === null) throw new Error('the typed caller never returned');
+      return code;
+    },
+  };
 }

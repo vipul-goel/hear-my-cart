@@ -19,12 +19,12 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
  * composition root builds the call's facades (compose.ts, call.ts) before the voice plugin builds
  * the call flow, and until the call ends they hear its messages, and the events of the basket
  * generation its link names. With the voice flow `full` the conversation runs over them; the probe
- * flow uses none of them. Not joined are a call of an app without those services, a call whose
- * facades could not be built, and the typed development caller's call, which has facades of its own
- * and whose session facade delivers no message. The rows about a call hold for a joined call that
- * runs the conversation. What a call in a solo demo hears comes from the register of that demo,
- * which has a bus of its own (solo/register.ts), not from this bus. A part below that is not built
- * says so.
+ * flow uses none of them. A call typed at a terminal in development (dev/typed-call) is joined in
+ * the same way, by a wiring that the same code builds. Not joined are a call of an app without
+ * those services and a call whose facades could not be built. The rows about a call hold for a
+ * joined call that runs the conversation. What a call in a solo demo hears comes from the register
+ * of that demo, which has a bus of its own (solo/register.ts), not from this bus. A part below that
+ * is not built says so.
  *
  * Rules the wiring keeps:
  * - Each announcement has exactly one module that gives its words (ANNOUNCEMENT_SPEAKER), and the
@@ -73,8 +73,7 @@ export type Listener =
    * A call's basket source (`CallBasketSource`): gives the call's scope, the basket generation it
    * is linked to or its solo basket, changes it as a link goes live or ends, and passes on the
    * events of that generation to the call's facades. Each joined call has one, over its link as
-   * pairing records it (call.ts). The typed development caller has one of its own, over a demo
-   * basket, which hears nothing from the bus.
+   * pairing records it (call.ts).
    */
   | 'callSource'
   /**

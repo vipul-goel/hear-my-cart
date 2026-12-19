@@ -1,12 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { agentLine as agent, labelled, runOnFakeClock } from './test-support.js';
+import { closeAllTestApps, createTestApp } from '../../../../../tests/support/harness.js';
+import { runPiped } from './real-server/test-support.js';
+import { agentLine as agent, labelled } from './test-support.js';
 
 /*
  * Questions about discounts in a typed call through the full conversation: typed words, the local
- * intent provider's keyword rules, the resolver and the spoken answer. The demo basket has no
- * discount on it.
+ * intent provider's keyword rules, the resolver and the spoken answer, over the real server. The
+ * bill of the solo demo has no discount on it.
  */
+
+afterEach(closeAllTestApps);
 
 const BREAD = 'How much is the bread?';
 const BREAD_ANSWER = 'The line price of bread is one hundred rupees, for one loaf.';
@@ -17,10 +21,10 @@ const TOTAL_ANSWER = 'Your current total is one thousand one hundred forty rupee
 
 /** What is printed from the first typed question to the end of the input, in a solo demo. */
 async function ask(...questions: readonly string[]): Promise<string[]> {
-  const { code, out, err } = await runOnFakeClock({}, ['/1', ...questions]);
+  const { code, terminal } = await runPiped(await createTestApp(), ['/1', ...questions]);
   expect(code).toBe(0);
-  expect(err.text()).toBe('');
-  const lines = out.lines();
+  expect(terminal.err.text()).toBe('');
+  const lines = terminal.out.lines();
   const first = lines.indexOf(labelled(`You said: ${questions[0] ?? ''}`));
   const end = lines.indexOf(labelled('End of input.'));
   expect(first).toBeGreaterThan(0);

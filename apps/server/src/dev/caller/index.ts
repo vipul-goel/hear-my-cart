@@ -1,69 +1,88 @@
 import process from 'node:process';
-import { createInterface } from 'node:readline';
 
-import { createSystemServices } from '../../app.js';
 import { readProcessEnv } from '../../config/index.js';
 import { isEntryScript } from './entry.js';
 import { printLabelled } from './label.js';
 import { runTypedCaller } from './run.js';
+import { keyboardTerminal, plainTerminal } from './terminal.js';
+import { createTerminalClock, createTerminalScheduler } from './time.js';
 
 /*
- * The typed caller: a person types speech and keys, on their own machine, into the server's own
- * call session. With the default voice flow it runs the shopper's conversation, over a demo basket
- * that exists only in this process; with VOICE_FLOW=probe it runs the short test call. There is no
- * phone, no telephony account and no real speech, and every line it prints says so. It is for
- * local development only: it refuses production mode, and nothing in the server imports it.
+ * The typed caller's terminal: it stands in for the phone. A person types speech and keys, on
+ * their own machine, and reads what the agent says. The call runs in the local development server,
+ * which must already be running; this is only its client. There is no phone, no telephony account
+ * and no real speech, and every line it prints says so. It is for local development only: it
+ * refuses production mode, and nothing in the server imports it.
  *
- * `npm run dev:caller` runs this file. Imported, it only exports its parts: the console loop runs
- * only when this file is the script the process was started with.
+ * `npm run dev:caller` runs this file. Imported, it only exports its parts: a call starts only
+ * when this file is the script the process was started with.
  */
 
-export {
-  MOCK_CALL_HANDLE,
-  SETTLE_GRACE_MS,
-  SETTLE_POLL_MS,
-  SETTLE_QUIET_MS,
-  createTypedCall,
-} from './call.js';
-export type { TypedCall, TypedCallDeps } from './call.js';
+export { CLOSE_TIMEOUT_MS, HANDSHAKE_TIMEOUT_MS, dialTypedCall } from './connection.js';
+export type { Dial, DialEvents, DialFailure, TypedCallConnection } from './connection.js';
 export { isEntryScript } from './entry.js';
-export { createDemoFacades } from './facades.js';
-export type { DemoFacadesDeps } from './facades.js';
-export {
-  HANG_UP_COMMAND,
-  HELP_COMMAND,
-  INPUT_SCHEME,
-  KEY_MARKER,
-  TYPED_LANGUAGE,
-  readTypedLine,
-  relayMessagesFor,
-} from './input.js';
+export { HANG_UP_COMMAND, HELP_COMMAND, INPUT_SCHEME, KEY_MARKER, readTypedLine } from './input.js';
 export type { TypedLine } from './input.js';
 export { MOCK_CALL_LABEL, labelLines, printLabelled } from './label.js';
 export type { TextSink } from './label.js';
-export { createConsolePort } from './port.js';
-export type { ConsolePort, ConsolePortDeps } from './port.js';
-export { PRODUCTION_REFUSAL, bannerLines, runTypedCaller } from './run.js';
+export {
+  MIN_SENTENCE_MS,
+  MORE_MARK,
+  READING_MS_PER_WORD,
+  readingTimeMs,
+  splitSentences,
+} from './pace.js';
+export {
+  ANSWER_GRACE_MS,
+  MIN_QUIET_MS,
+  NOT_FINISHED_NOTE,
+  PRODUCTION_REFUSAL,
+  QUIET_MARGIN_MS,
+  QUIET_POLL_MS,
+  bannerLines,
+  dialFailureLine,
+  runTypedCaller,
+} from './run.js';
 export type { TypedCallerOptions, TypedCallerServices } from './run.js';
+export { PROMPT, keyboardTerminal, plainTerminal } from './terminal.js';
+export type { CallerTerminal } from './terminal.js';
+
+/**
+ * How long after the call an interrupt still does nothing, in milliseconds. `npm run` may pass a
+ * Ctrl-C on to this process, which also gets it from the terminal: one press can come twice, and
+ * the second must not end a process that is about to exit with its own code.
+ */
+const LATE_INTERRUPT_MS = 500;
+
+/** Ctrl-C hangs up while a call is on. Before it, and well after it, it ends the process. */
+function onInterrupt(hangUp: () => void): () => void {
+  process.on('SIGINT', hangUp);
+  return () => {
+    // Does not keep the process alive.
+    setTimeout(() => process.off('SIGINT', hangUp), LATE_INTERRUPT_MS).unref();
+  };
+}
 
 if (isEntryScript(process.argv[1], import.meta.url)) {
-  const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
+  const { stdin, stdout, stderr } = process;
+  // Without a screen to draw on there is no prompt, even when the lines come from a keyboard.
+  const terminal =
+    stdin.isTTY && stdout.isTTY ? keyboardTerminal(stdin, stdout) : plainTerminal(stdin, stdout);
   try {
     process.exitCode = await runTypedCaller({
       env: readProcessEnv(),
-      lines,
-      out: process.stdout,
-      err: process.stderr,
-      services: createSystemServices(),
+      lines: terminal.lines,
+      out: terminal.out,
+      err: stderr,
+      atKeyboard: Boolean(stdin.isTTY),
+      services: { clock: createTerminalClock(), scheduler: createTerminalScheduler() },
+      onInterrupt,
     });
   } catch {
-    printLabelled(process.stderr, 'The mocked call stopped on an unexpected error.');
+    terminal.close();
+    printLabelled(stderr, 'The mocked call stopped on an unexpected error.');
     process.exitCode = 1;
   } finally {
-    try {
-      lines.close();
-    } catch {
-      // Already closed when the input ended.
-    }
+    terminal.close();
   }
 }

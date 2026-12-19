@@ -1,4 +1,4 @@
-import type { DraftId, Request, RequestId } from '@hear-my-cart/contracts';
+import { LineIdSchema, type DraftId, type Request, type RequestId } from '@hear-my-cart/contracts';
 import { err, ok } from '@hear-my-cart/domain/kernel';
 import { describe, expect, it } from 'vitest';
 
@@ -19,7 +19,8 @@ import {
 /*
  * What the wiring of one call adds to the request facade: which draft it still discards when the
  * call ends, and that a muted call sends and withdraws nothing. The wiring is built directly over
- * the register's own services, so that a test can mute the call, or close it, and nothing else.
+ * the register's own services, so that a test can mute the call, or close it, and nothing else. One
+ * test is about the drafts of a connected call: a refused one takes nothing from the earlier one.
  */
 
 type SubmitAnswer = ReturnType<RequestService['submit']>;
@@ -132,6 +133,33 @@ describe('[F05] the draft a call leaves behind when it ends', () => {
     call.answerSubmits(ok({ requestId: 'request-1' as RequestId } as Request));
     expect(call.submit(first)).toMatchObject({ ok: true });
     expect(await call.end()).toEqual([discardOf(call, second.draft.draftId)]);
+  });
+});
+
+describe('[F05] the drafts of a linked call', () => {
+  it('[F05] a change refused for its quantity, for changing nothing or for a line not on the bill leaves the earlier draft current, and it can still be sent', async () => {
+    const world = createWiringWorld();
+    world.openLane(LANE_A);
+    const call = world.connect(CALL_A, 'a');
+    await world.pair(LANE_A, call);
+    await world.loadSample(LANE_A);
+    const { draft, request } = call.facades;
+    const coffee = world.line(LANE_A, COFFEE).lineId;
+    const earlier = world.draft(call, LANE_A, COFFEE, { kind: 'setQuantity', quantity: 1 });
+
+    const refusals = [
+      [coffee, { kind: 'setQuantity', quantity: 2 }, 'noChange'],
+      [coffee, { kind: 'setQuantity', quantity: 100 }, 'quantityOutOfRange'],
+      [LineIdSchema.parse('nosuchline'), { kind: 'remove' }, 'notOnBill'],
+    ] as const;
+    for (const [lineId, proposal, error] of refusals) {
+      expect(draft.create(lineId, proposal)).toEqual(err(error));
+      expect(draft.current()).toBe(earlier);
+    }
+
+    const { draftId, lineVersion } = earlier.draft;
+    const sent = request.submit(world.consent(CALL_A, { kind: 'draft', draftId }, lineVersion));
+    expect(sent).toMatchObject({ ok: true, value: { kind: 'setQuantity', proposedQuantity: 1 } });
   });
 });
 

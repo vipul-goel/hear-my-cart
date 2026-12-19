@@ -1,103 +1,325 @@
-import { createSeededRandom } from '@hear-my-cart/domain/kernel';
-import { createFakeScheduler } from '@hear-my-cart/domain/testing';
-import { describe, expect, it } from 'vitest';
+import { CallHandleSchema } from '@hear-my-cart/contracts';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { createLineCapture, createLogger } from '../../logging/index.js';
-import { loadCatalog } from '../../services/index.js';
-import { SOLO_STARTED } from '../../voice/dialog/controller/words.js';
-import { draftEndedText } from '../../voice/dialog/draft/spoken.js';
-import { sessionPrompts } from '../../voice/templates/index.js';
-import { queryAnswer, requestStatusAnswer } from '../../voice/templates/query/index.js';
-import { draftReadback } from '../../voice/templates/readback/index.js';
-import { welcome } from '../../voice/templates/welcome.js';
-import { createDemoFacades } from './facades.js';
+import {
+  closeAllTestApps,
+  createTestApp,
+  type TestApp,
+} from '../../../../../tests/support/harness.js';
+import { joinSeparatedDigits, type LineCapture } from '../../logging/index.js';
+import { servicesOfApp } from '../../wiring/test-support.js';
+import { act, laneWithSample, scopeOf, type World } from '../inject/test-support.js';
 import { MOCK_CALL_LABEL } from './label.js';
-import { START_MS, agentLine as agent, labelled, runOnFakeClock } from './test-support.js';
+import {
+  runPiped,
+  shownAs,
+  socketCount,
+  startTerminal,
+  type RunningTerminal,
+} from './real-server/test-support.js';
+import { keyboard, labelled } from './test-support.js';
 
 /*
- * A typed call through the full conversation (the default configuration: VOICE_FLOW=full, the
- * local intent provider and the fail-closed playback tracker), with typed lines and no terminal.
+ * Whole typed calls with the default settings: the terminal's own client dials the real server,
+ * which runs the full conversation over the register. What is printed is written out here sentence
+ * by sentence, so that a changed word, pause or order is seen.
  */
 
-/**
- * What the templates say over a demo basket of their own: the same sample, so the same facts. The
- * words name no identifier, so they are the words the typed call must say.
- */
-function demoWords() {
-  const scheduler = createFakeScheduler(START_MS);
-  const facades = createDemoFacades({
-    catalog: loadCatalog(),
-    clock: scheduler,
-    scheduler,
-    random: createSeededRandom(29),
-    logger: createLogger({ level: 'silent', destination: createLineCapture().destination }),
-  });
-  facades.session.startSolo();
-  const view = facades.query.view();
-  if (!view.available) throw new Error('the demo basket is not available');
-  const coffee = view.lines.find((line) => line.item.name === 'Instant coffee');
-  if (coffee === undefined) throw new Error('the demo basket has no instant coffee');
-  const made = facades.draft.create(coffee.lineId, { kind: 'setQuantity', quantity: 1 });
-  if (!made.ok) throw new Error(`the demo draft was refused: ${made.error}`);
-  const cancelled = draftEndedText('cancelled', coffee.item);
-  if (cancelled === null) throw new Error('a cancelled draft has no words');
-  return {
-    answer: queryAnswer(view, { field: 'quantity', lineId: coffee.lineId }),
-    readback: draftReadback(made.value),
-    cancelled,
-    noRequest: requestStatusAnswer(null, view),
-  };
+afterEach(closeAllTestApps);
+
+const ASK_COFFEES = 'how many instant coffees';
+const ASK_ONE_COFFEE = 'make the instant coffee one';
+
+const WELCOME = shownAs(
+  'Welcome to Hear My Cart.',
+  'I am an automated AI assistant, and this store is a simulation.',
+  'Please do not say personal or payment details on this call.',
+  'Press 1 for a solo demo, or 2 for a staffed checkout.',
+  'Press 0 to hear these choices again.',
+);
+const SOLO_STARTED = shownAs(
+  'This is a solo demo, and the cashier is simulated.',
+  'Ask about your bill, for example, how many coffees, or press 0 for help.',
+);
+const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.');
+const READBACK = shownAs(
+  'Instant coffee, 200 g packet.',
+  'Ask the cashier to change two packets to one?',
+  'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
+);
+const TOO_EARLY = shownAs(
+  'That key came before the message finished, so it did not count.',
+  'Nothing was sent.',
+);
+const CANCELLED = shownAs('Request cancelled.', 'Nothing was sent.');
+const NO_REQUEST = shownAs('You have not sent a request on this call.');
+const SENDING = shownAs('Sending your request.');
+const RECEIVED = shownAs(
+  'The simulated cashier received your request.',
+  'Press 9 to have them review it.',
+);
+const NOW_ONE_PACKET = shownAs(
+  'Your bill now shows one packet.',
+  'Your current total is nine hundred rupees.',
+);
+const ASK_ANOTHER = shownAs('Ask about another item, or press 8 for a review total.');
+
+const pressed = (keys: string): string => labelled(`You pressed: ${keys}`);
+const said = (words: string): string => labelled(`You said: ${words}`);
+const END_OF_INPUT = [labelled('End of input.'), labelled('You hung up.')];
+
+/** What holds of every run that is over. */
+function expectCleanEnd(terminal: RunningTerminal): void {
+  expect(terminal.code()).toBe(0);
+  for (const line of terminal.out.lines()) expect(line.startsWith(MOCK_CALL_LABEL)).toBe(true);
+  expect(terminal.out.text().endsWith('\n')).toBe(true);
+  expect(terminal.err.text()).toBe('');
+  expect(terminal.timers()).toBe(0);
 }
 
-describe('a typed call through the full conversation', () => {
-  it('[F10] the solo demo answers from the demo basket, reads a change back, and a 1 after the readback sends nothing', async () => {
-    const words = demoWords();
-    // The register's fact from the demo basket, and the change read back with the item and both
-    // quantities.
-    expect(words.answer).toBe('Instant coffee. Two packets are on the register.');
-    expect(words.readback).toContain('Instant coffee');
-    expect(words.readback).toContain('change two packets to one');
+function recordsOf(server: TestApp, message: string): Record<string, unknown>[] {
+  return server.capture.records().filter((record) => record['msg'] === message);
+}
 
-    const typed = [
-      '/1',
-      'how many instant coffees',
-      'make the instant coffee one',
-      '/1',
-      '/2',
-      '/6',
-    ];
-    const { code, out, err, input, scheduler } = await runOnFakeClock({}, typed);
-    expect(code).toBe(0);
-    expect(input.taken()).toBe(typed.length);
+/** A person at a keyboard, with a call on a server of its own that has said its welcome. */
+async function atKeyboard() {
+  const server = await createTestApp();
+  const typing = keyboard();
+  const terminal = await startTerminal(server, { lines: typing.lines, atKeyboard: true });
+  let taken = 0;
+  /** What was printed since this was last asked. */
+  const fresh = (): string[] => {
+    const all = terminal.spoken();
+    const since = all.slice(taken);
+    taken = all.length;
+    return since;
+  };
+  const heard = (): string[] => terminal.spoken().slice(taken);
+  /** Lets the call go on until the last of these lines is on the screen, and expects just them. */
+  const expectNext = async (...lines: readonly string[]): Promise<void> => {
+    await terminal.until(() => heard().length >= lines.length, `"${lines.at(-1) ?? ''}"`);
+    expect(fresh()).toEqual(lines);
+  };
+  /** Types a line and lets the server read it, with no time passing. */
+  const type = async (line: string): Promise<void> => {
+    typing.type(line);
+    await terminal.settle();
+  };
+  await expectNext(...WELCOME);
+  return { server, typing, terminal, type, fresh, expectNext };
+}
 
-    const lines = out.lines();
-    const greeting = lines.indexOf(agent(welcome()));
-    expect(greeting).toBeGreaterThan(0);
-    expect(lines.slice(greeting)).toEqual([
-      agent(welcome()),
-      labelled('You pressed: 1'),
-      agent(SOLO_STARTED),
-      labelled('You said: how many instant coffees'),
-      agent(words.answer),
-      labelled('You said: make the instant coffee one'),
-      agent(words.readback),
-      // With no report that the readback finished playing, the 1 sends nothing: the caller hears
-      // so, and the readback again.
-      labelled('You pressed: 1'),
-      agent(sessionPrompts.consentUncertain()),
-      agent(words.readback),
-      labelled('You pressed: 2'),
-      agent(words.cancelled),
-      // No request exists: the status key says none was sent.
-      labelled('You pressed: 6'),
-      agent(words.noRequest),
-      labelled('End of input.'),
-      labelled('You hung up.'),
+describe('[F10] a solo demo in a typed call', () => {
+  it('[F10] over lines from a pipe, a question is answered, the change is read back, a 1 after the readback sends it, and 9 has it reviewed, with the new total in words', async () => {
+    const typed = ['/1', ASK_COFFEES, ASK_ONE_COFFEE, '/1', '/9'];
+    const { terminal, input } = await runPiped(await createTestApp(), typed);
+    expect(terminal.spoken()).toEqual([
+      ...WELCOME,
+      pressed('1'),
+      ...SOLO_STARTED,
+      said(ASK_COFFEES),
+      ...TWO_COFFEES,
+      said(ASK_ONE_COFFEE),
+      ...READBACK,
+      pressed('1'),
+      ...SENDING,
+      ...RECEIVED,
+      pressed('9'),
+      ...NOW_ONE_PACKET,
+      ...ASK_ANOTHER,
+      ...END_OF_INPUT,
     ]);
-    expect(words.noRequest).toBe('You have not sent a request on this call.');
+    expect(input.taken()).toBe(typed.length);
+    expectCleanEnd(terminal);
+  });
 
-    for (const line of lines) expect(line.startsWith(MOCK_CALL_LABEL)).toBe(true);
-    expect(err.text()).toBe('');
-    expect(scheduler.pendingCount()).toBe(0);
+  it('[F10] 2 after a readback cancels the request, and 6 then says that none was sent', async () => {
+    const typed = ['/1', ASK_ONE_COFFEE, '/2', '/6'];
+    const { terminal } = await runPiped(await createTestApp(), typed);
+    expect(terminal.spoken()).toEqual([
+      ...WELCOME,
+      pressed('1'),
+      ...SOLO_STARTED,
+      said(ASK_ONE_COFFEE),
+      ...READBACK,
+      pressed('2'),
+      ...CANCELLED,
+      pressed('6'),
+      ...NO_REQUEST,
+      ...END_OF_INPUT,
+    ]);
+    expectCleanEnd(terminal);
+  });
+
+  it('[F10] [F05] at a keyboard, a 1 typed while the readback is still being shown goes out at once and sends no request, and a fresh 1 after its end sends it', async () => {
+    const { server, typing, terminal, type, expectNext } = await atKeyboard();
+    const keysRead = (): number =>
+      recordsOf(server, 'typed call message received').filter(
+        (record) => record['relayType'] === 'dtmf',
+      ).length;
+    await type('/1');
+    await expectNext(pressed('1'), ...SOLO_STARTED);
+    await type(ASK_ONE_COFFEE);
+    await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 2));
+
+    // The last sentence of the readback, with the keys in it, is not on the screen yet.
+    const [at, read] = [server.scheduler.now(), keysRead()];
+    await type('/1');
+    expect(keysRead()).toBe(read + 1);
+    expect(server.scheduler.now()).toBe(at);
+    expect(terminal.timers()).toBeGreaterThan(0);
+    await expectNext(
+      labelled('You pressed: 1 (the agent had not finished)'),
+      ...READBACK.slice(2),
+      ...TOO_EARLY,
+    );
+    // Nothing comes of that 1 later either.
+    await terminal.pass(5_000);
+    await expectNext();
+
+    await type('/1');
+    await expectNext(pressed('1'), ...SENDING, ...RECEIVED);
+    typing.end();
+    expect(await terminal.finish()).toBe(0);
+    await expectNext(...END_OF_INPUT);
+    expectCleanEnd(terminal);
+  });
+});
+
+/** A typed sentence with two words that no template has. */
+const SENTENCE = 'zebra marmalade how many instant coffees';
+
+/** A call that typed its way to a lane with the sample bill, and that the cashier accepted. */
+async function linkedAtKeyboard() {
+  const person = await atKeyboard();
+  const { server, type, expectNext } = person;
+  const services = servicesOfApp(server.app.fastify);
+  const world: World = { ...server, services };
+  const { label } = await laneWithSample(world, 'Lane A');
+  const { generation } = scopeOf(world, label);
+  const applied = { outcome: 'applied' };
+  expect(await act(world, label, { type: 'IssueCode', generation })).toEqual(applied);
+  const code = services.pairing.laneView(label)?.state.code ?? '';
+  expect(code).toMatch(/^\d{6}$/);
+
+  await type('/2');
+  await expectNext(
+    pressed('2'),
+    ...shownAs('Enter the six-digit code from the cashier.', 'Press star to start again.'),
+  );
+  await type(`/${code}`);
+  await expectNext(
+    pressed(code.split('').join(' ')),
+    ...shownAs(
+      'The code is for Lane A at Hear My Cart Demo Store.',
+      'Press 1 to connect, or 2 to cancel.',
+    ),
+  );
+  await type('/1');
+  await expectNext(pressed('1'), ...shownAs('Waiting for the cashier to accept.'));
+  const offerId = services.pairing.laneView(label)?.offer?.offerId;
+  if (offerId === undefined) throw new Error('expected a call to accept');
+  expect(await act(world, label, { type: 'AcceptPair', generation, offerId })).toEqual(applied);
+  await expectNext(...shownAs('Connected.', 'Ask about your bill or press 0 for help.'));
+
+  const call = CallHandleSchema.parse(recordsOf(server, 'typed call connected')[0]?.['call']);
+  const linked = (): boolean => services.pairing.laneView(label)?.state.status === 'linked';
+  expect(linked()).toBe(true);
+  expect(services.pairing.linkOf(call)).not.toBeNull();
+  return { ...person, services, call, code, linked };
+}
+
+describe('[F10] a staffed call typed at a terminal', () => {
+  it.each([
+    {
+      how: 'the end of the input',
+      end: (person: { typing: { end(): void } }) => {
+        person.typing.end();
+      },
+      printed: END_OF_INPUT,
+    },
+    {
+      how: '/hangup',
+      end: (person: { typing: { type(line: string): void } }) => {
+        person.typing.type('/hangup');
+      },
+      printed: [labelled('You hung up.')],
+    },
+  ])(
+    '[F10] $how hangs up: the terminal says so and exits 0, and on the server the lane is free, the call has ended once and no socket is open',
+    async ({ end, printed }) => {
+      const person = await linkedAtKeyboard();
+      const { server, terminal, services, call, linked, expectNext } = person;
+      expect(socketCount(server)).toBe(1);
+
+      end(person);
+      expect(await terminal.finish()).toBe(0);
+      await expectNext(...printed);
+      expectCleanEnd(terminal);
+      await terminal.until(() => socketCount(server) === 0, 'the server to let go of the socket');
+
+      expect(linked()).toBe(false);
+      expect(services.pairing.linkOf(call)).toBeNull();
+      expect(recordsOf(server, 'typed call ended')).toMatchObject([{ call, reason: 'hungUp' }]);
+      const teardowns = server.capture
+        .records()
+        .filter((record) => record['event'] === 'callTornDown');
+      expect(teardowns).toMatchObject([{ call, outcome: 'ended' }]);
+    },
+  );
+
+  it('[F10] [T15] no typed sentence and no typed code is in the server’s log of a whole call', async () => {
+    const { server, typing, terminal, type, code, expectNext } = await linkedAtKeyboard();
+    await type(SENTENCE);
+    await expectNext(said(SENTENCE), ...TWO_COFFEES);
+    await type(ASK_ONE_COFFEE);
+    await expectNext(said(ASK_ONE_COFFEE), ...READBACK);
+    await type('/2');
+    await expectNext(pressed('2'), ...CANCELLED);
+    typing.end();
+    expect(await terminal.finish()).toBe(0);
+    await terminal.until(() => socketCount(server) === 0, 'the server to let go of the socket');
+
+    /** What of the typed input is in the log. A code is found also with its digits apart. */
+    const typedIn = (captured: LineCapture): string[] => {
+      const log = captured.lines.join('').toLowerCase();
+      const words = [SENTENCE, 'zebra', 'marmalade', ASK_ONE_COFFEE, 'instant coffee'];
+      const digits = joinSeparatedDigits(captured.textWithoutOwnedNumbers());
+      return [
+        ...words.filter((typed) => log.includes(typed)),
+        ...(digits.includes(code) ? [code] : []),
+      ];
+    };
+    const { capture } = server;
+    expect(recordsOf(server, 'typed call message received').length).toBeGreaterThan(8);
+    expect(recordsOf(server, 'typed call ended')).toHaveLength(1);
+    expect(typedIn(capture)).toEqual([]);
+
+    // The check does find each of them, once a line of the log has it.
+    const write = (line: object): void => {
+      capture.destination.write(`${JSON.stringify(line)}\n`);
+    };
+    write({ msg: 'heard', text: ASK_ONE_COFFEE });
+    expect(typedIn(capture)).toEqual([ASK_ONE_COFFEE, 'instant coffee']);
+    write({ msg: 'keys', keys: code.split('') });
+    expect(typedIn(capture)).toEqual([ASK_ONE_COFFEE, 'instant coffee', code]);
+    write({ msg: SENTENCE });
+    expect(typedIn(capture)).toHaveLength(6);
+  });
+});
+
+describe('[F10] the handshake of a typed call', () => {
+  it('[F10] the terminal’s own client passes the server’s check of the handshake, which takes five headers and no other', async () => {
+    const server = await createTestApp();
+    const typing = keyboard();
+    const terminal = await startTerminal(server, { lines: typing.lines, atKeyboard: true });
+    // A refused handshake prints one sentence here, and the server logs why.
+    expect(terminal.err.lines()).toEqual([]);
+    expect(recordsOf(server, 'typed call handshake refused')).toEqual([]);
+    expect(recordsOf(server, 'typed call connected')).toHaveLength(1);
+    await terminal.until(() => terminal.spoken().length >= WELCOME.length, 'the welcome');
+    expect(terminal.spoken()).toEqual(WELCOME);
+    typing.end();
+    expect(await terminal.finish()).toBe(0);
   });
 });

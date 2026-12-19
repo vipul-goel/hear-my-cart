@@ -31,7 +31,7 @@ describe('the typed caller entry point', () => {
     try {
       const caller = await import('./index.js');
       expect(typeof caller.runTypedCaller).toBe('function');
-      expect(typeof caller.createTypedCall).toBe('function');
+      expect(typeof caller.dialTypedCall).toBe('function');
       expect(stdout).not.toHaveBeenCalled();
       expect(stderr).not.toHaveBeenCalled();
     } finally {
@@ -71,5 +71,28 @@ describe('the typed caller entry point', () => {
       }
     }
     expect(importers).toEqual([]);
+  });
+
+  it('[F10] the terminal brings nothing of the call with it: of the server it imports the configuration, the keypad keys and the contract of the typed call', () => {
+    const seen = new Set<string>();
+    const outside = new Set<string>();
+    const visit = (file: string): void => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const match of readFileSync(file, 'utf8').matchAll(SPECIFIER)) {
+        const specifier = match[1];
+        if (specifier === undefined || !specifier.startsWith('.')) continue;
+        const target = resolve(dirname(file), specifier).replace(/\.js$/, '.ts');
+        if (target.startsWith(here + sep)) visit(target);
+        else outside.add(relative(serverSource, target).split(sep).join('/'));
+      }
+    };
+    visit(indexPath);
+    expect(seen.size).toBeGreaterThan(6);
+    expect([...outside].sort()).toEqual([
+      'config/index.ts',
+      'dev/typed-call/protocol.ts',
+      'voice/twilio/types.ts',
+    ]);
   });
 });
