@@ -9,10 +9,11 @@ import type {
 import { createChangeListeners } from './shapes.js';
 
 /**
- * The tracker for tests: the test says when an utterance finished playing or was cut off. An
- * utterance is `not-finished` from the moment it is reported as sent, and also before, while it
- * can only be waiting in the queue. Every inbound message is ignored. Listeners are called
- * synchronously, inside `finish` and `interrupt`.
+ * The tracker for tests and for calls typed at a terminal in development (dev/typed-call): its
+ * owner says when an utterance finished playing or was cut off. An utterance is `not-finished` from
+ * the moment it is reported as sent, and also before, while it can only be waiting in the queue.
+ * Every inbound message is ignored. Listeners are called synchronously, inside `finish` and
+ * `interrupt`.
  */
 export const createScriptedPlaybackTracker: CreateScriptedPlaybackTracker =
   (): ScriptedPlaybackTracker => {

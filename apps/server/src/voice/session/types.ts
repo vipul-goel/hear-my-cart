@@ -173,7 +173,10 @@ export const PLAYBACK_ANSWERS = ['finished', 'not-finished', 'interrupted', 'unk
  */
 export type PlaybackAnswer = (typeof PLAYBACK_ANSWERS)[number];
 
-/** `scripted` exists for tests only and can never be configured. */
+/**
+ * `scripted` exists for tests and for calls typed at a terminal in development (dev/typed-call). It
+ * can never be configured, and a phone call never uses it.
+ */
 export type PlaybackTrackerVariant = ConfiguredTracker | 'scripted';
 
 /**
@@ -197,8 +200,8 @@ export interface PlaybackTracker {
 }
 
 /**
- * The tracker for tests: an utterance is `not-finished` from the moment it is sent until the
- * test says otherwise. It ignores every inbound message.
+ * The tracker for tests and typed calls: an utterance is `not-finished` from the moment it is sent
+ * until the tracker's owner says otherwise. It ignores every inbound message.
  */
 export interface ScriptedPlaybackTracker extends PlaybackTracker {
   readonly variant: 'scripted';

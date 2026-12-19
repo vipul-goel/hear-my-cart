@@ -10,7 +10,9 @@ import {
 import { registerServicesOf } from '@hear-my-cart/server/register';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type ProxyOptions, type ViteDevServer } from 'vite';
+import WebSocket from 'ws';
 
+import { TYPED_CALL_PATH } from '../../apps/server/src/dev/typed-call/protocol.js';
 import webConfig from '../../apps/web/vite.config.js';
 import { closeAllTestApps, createTestApp, type TestApp } from '../support/harness.js';
 
@@ -23,8 +25,10 @@ import { closeAllTestApps, createTestApp, type TestApp } from '../support/harnes
 const WEB_ROOT = fileURLToPath(new URL('../../apps/web/', import.meta.url));
 
 const devServers: ViteDevServer[] = [];
+const sockets: WebSocket[] = [];
 
 afterEach(async () => {
+  for (const socket of sockets.splice(0)) socket.terminate();
   try {
     await Promise.all(devServers.splice(0).map((devServer) => devServer.close()));
   } finally {
@@ -69,6 +73,7 @@ function proxyTo(origin: string): Record<string, string | ProxyOptions> {
 
 interface DevPage {
   readonly testApp: TestApp;
+  readonly devServer: ViteDevServer;
   /** The page's origin: the address the development server prints, without its last slash. */
   readonly origin: string;
 }
@@ -103,7 +108,7 @@ async function openDevPage(): Promise<DevPage> {
   await devServer.listen();
   const printed = devServer.resolvedUrls?.local[0];
   if (printed === undefined) throw new Error('The development server has no local address.');
-  return { testApp, origin: new URL(printed).origin };
+  return { testApp, devServer, origin: new URL(printed).origin };
 }
 
 /** Asks for a lane at the page's address, as a browser does for a page of `origin`. */
@@ -130,6 +135,17 @@ function recordsOf({ capture }: TestApp, message: string): Record<string, unknow
   return capture.records().filter((record) => record.msg === message);
 }
 
+/** Starts the WebSocket handshake the typed caller's terminal makes: no compression, no origin. */
+function startHandshake(origin: string): WebSocket {
+  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}${TYPED_CALL_PATH}`, {
+    perMessageDeflate: false,
+  });
+  // A handshake that is cut off at the end of a test is an error of the socket, and expected.
+  socket.on('error', () => undefined);
+  sockets.push(socket);
+  return socket;
+}
+
 describe('[T18] the register page at the address of the web development server', () => {
   it('[T18] opens a lane and gets its cookie', async () => {
     const page = await openDevPage();
@@ -154,5 +170,39 @@ describe('[T18] the register page at the address of the web development server',
       const statuses = recordsOf(page.testApp, 'request completed').map((line) => line.statusCode);
       expect(statuses).toEqual([403]);
     });
+  });
+
+  it('[T18] the socket of a typed call is not reached, by a plain request or by the handshake of the terminal', async () => {
+    const page = await openDevPage();
+    const { testApp, devServer } = page;
+    let connections = 0;
+    testApp.app.fastify.server.on('connection', () => {
+      connections += 1;
+    });
+
+    const plain = await fetch(`${page.origin}${TYPED_CALL_PATH}`);
+    await plain.arrayBuffer();
+    // The development server leaves the handshake without an answer, so the test waits until it has
+    // come in there. This listener runs after the proxy's, which has then forwarded it or not.
+    const cameIn = new Promise<string | undefined>((resolve) => {
+      devServer.httpServer?.once('upgrade', (request: { readonly url?: string }) => {
+        resolve(request.url);
+      });
+    });
+    const throughPage = startHandshake(page.origin);
+    expect(await cameIn).toBe(TYPED_CALL_PATH);
+
+    // A request that is forwarded, made last: its connection to the app is the first and only one.
+    const health = await fetch(`${page.origin}/healthz`);
+    expect(await health.text()).toBe('{"ok":true}');
+    expect(connections).toBe(1);
+    expect(throughPage.readyState).toBe(WebSocket.CONNECTING);
+
+    // The same handshake at the server's own address connects, so the log would have shown a call.
+    startHandshake(testApp.origin);
+    await vi.waitFor(() => {
+      expect(recordsOf(testApp, 'typed call connected')).toHaveLength(1);
+    });
+    expect(recordsOf(testApp, 'typed call handshake refused')).toEqual([]);
   });
 });

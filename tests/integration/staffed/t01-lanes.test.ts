@@ -40,8 +40,8 @@ const REAL_APP = { app: 'failClosed' } as const;
 
 /**
  * Every route of the server in local mode, as the server itself prints them (docs/TRD.md). The
- * routes under /api/dev are for tests and exist only outside production. The built page, which no
- * test server has, adds its static files.
+ * routes under /api/dev, which are for tests, and /dev/caller, the socket of a typed call, exist
+ * only outside production. The built page, which no test server has, adds its static files.
  */
 const ROUTES = [
   '├── /healthz (GET, HEAD)',
@@ -53,7 +53,8 @@ const ROUTES = [
   '├── /register/events (GET, HEAD)',
   '├── /voice/incoming (POST)',
   '├── /voice/status (POST)',
-  '└── /voice/relay (GET, HEAD)',
+  '├── /voice/relay (GET, HEAD)',
+  '└── /dev/caller (GET, HEAD)',
 ];
 
 /** The paths of those routes that name no lane, and where else a list of lanes might be. */
@@ -63,6 +64,7 @@ const PATHS = [
   '/voice/incoming',
   '/voice/status',
   '/voice/relay',
+  '/dev/caller',
   REGISTER_EVENTS_PATH,
   DEMO_LANES_PATH,
   `${DEMO_LANES_PATH}/`,
@@ -104,7 +106,7 @@ function lanesHeld(world: World): string[] {
 }
 
 describe('[T01] nothing lists the lanes', () => {
-  it('[T01] the routes of the running server are the written ones and no other, and only the health check and the two sockets answer a GET [EC-PAIR-25]', async () => {
+  it('[T01] the routes of the running server are the written ones and no other, and only the health check and the three sockets answer a GET [EC-PAIR-25]', async () => {
     const testApp = await createTestApp({ env: localVoiceEnv('full') });
     onTestFinished(() => testApp.close());
     const routes = testApp.app.fastify.printRoutes({ commonPrefix: false });
