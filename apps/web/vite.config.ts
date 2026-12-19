@@ -14,7 +14,9 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': serverOrigin,
+      // An object, not a plain string: for a string Vite sends the target's host in place of the
+      // page's, and the server then refuses to open a lane for the page.
+      '/api': { target: serverOrigin },
       '/healthz': serverOrigin,
       '/register': { target: serverOrigin, ws: true },
       '/voice': { target: serverOrigin, ws: true },
