@@ -13,6 +13,7 @@ import {
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
   laneReadback,
+  laneWithoutKeys,
   type ReadbackPlace,
 } from '../../templates/pairing/index.js';
 import type {
@@ -75,11 +76,16 @@ export type {
  * What is said. Every line is a template of `templates/pairing`, queued at once as an answer on the
  * session the method was handed. A line that names keys is queued for the place the step leads to,
  * where its keys act: the code entry (the digits and star) or the readback (1 and 2). The
- * conversation withdraws such a line if the call has left that place before it is sent. A step back
- * to the welcome queues no line: its words are its reason, which the welcome menu says before the
- * choices. Nothing about a basket is said here. The dialog never reads the query facade, and says
- * the store and the lane only in the readback. The link, and with it any word about the basket,
- * comes only from the cashier's accept after the shopper's 1.
+ * conversation withdraws such a line if the call has left that place before it is sent, but for the
+ * readback itself, so that no call is connected to a store and a lane it was not told: the readback
+ * stays through the wait and into the linked call, and is withdrawn only on a way back to the
+ * welcome. It is worded as the speech queue sends it: with its keys while the dialog stands at the
+ * readback, and as its first sentence alone once 1 was accepted. It is one line, queued once and
+ * before the line about the wait, so it is said first, and never again for the 1. A step back to the
+ * welcome queues no line: its words are its reason, which the welcome menu says before the choices.
+ * Nothing about a basket is said here. The dialog never reads the query facade, and says the store
+ * and the lane only in the readback. The link, and with it any word about the basket, comes only
+ * from the cashier's accept after the shopper's 1.
  *
  * No method throws: a facade or a speech queue that throws, and an answer of the wrong shape, are
  * caught, and reveal nothing. The dialog holds no timer, never calls the model, and logs fixed words
@@ -228,13 +234,15 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   /* Speech and the session facade. */
 
   /**
-   * Queues a line on the session the method was handed. A queue that throws says nothing, and so
-   * does a call that ended while the step was under way.
+   * Queues a line on the session the method was handed: fixed words, or words worked out as the
+   * line is sent. A queue that throws is logged and the step goes on; a call that ended while the
+   * step was under way gets no line.
    */
-  const say = (session: FlowSession, words: string): void => {
+  const say = (session: FlowSession, words: string | (() => string)): void => {
     if (phase === 'stopped') return;
+    const render = typeof words === 'string' ? (): string => words : words;
     try {
-      session.speech.say({ priority: 'answer', render: () => words });
+      session.speech.say({ priority: 'answer', render });
     } catch {
       failed('say');
     }
@@ -280,9 +288,10 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     return step;
   };
 
+  /** The readback names its keys only if the dialog still stands there as the line is sent. */
   const toReadback = (session: FlowSession, place: ReadbackPlace): PairingStep => {
     const step = move('readback', READBACK);
-    say(session, laneReadback(place));
+    say(session, () => (phase === 'readback' ? laneReadback(place) : laneWithoutKeys(place)));
     return step;
   };
 

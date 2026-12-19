@@ -270,7 +270,7 @@ import {
  * - Worded as it is sent: the lines above that the confirmation pending then words, the draft
  *   dialog's line for a held 1, and the lead of the keypad menu's item line, which the menu words
  *   as it is sent. In every line that names 7 for a draft, the words for 7 are worded as the line
- *   is sent, by the bill then (above), also in a line held for a place. So are seven kinds of line
+ *   is sent, by the bill then (above), also in a line held for a place. So are eight kinds of line
  *   that end with a sentence naming a key, each of them a fact the caller must hear: each is said
  *   with that sentence only while the call is still in the place the sentence was queued for, and
  *   otherwise without it, every other sentence said in order, word for word. The kinds, and the
@@ -281,6 +281,10 @@ import {
  *   - the solo start line, which carries the call's disclosure too: its last sentence, which names
  *     0 for help, while the call is in the linked call (`enterLinked`);
  *   - "Connected.": its last sentence, which names 0 for help, in the same place;
+ *   - the store and lane readback: its last sentence, which names 1 and 2, while the call is at the
+ *     readback. The pairing dialog words it, by where it stands as the line is sent (`pairing/`).
+ *     When 1 is accepted before it is sent, the caller still hears the store and the lane, first.
+ *     It is withdrawn only on a way back to the welcome (below);
  *   - the pause message: "Press star to resume.", while speech is paused and the call is outside
  *     the keypad menu (the pause dialog, told of each star through the key places);
  *   - the receipt of a request in a solo demo, said for 6, for the status asked for in speech, or
@@ -300,8 +304,9 @@ import {
  *   so is the end of an offer that the hash key stopped to open the menu, since the menu opens as
  *   that end is handled. A line of the outcomes dialog takes the place it gives: the linked call,
  *   as the solo start line does; the pause, as the pause message does; or `status`.
- *   For every kind but the welcome, whose choices follow the welcome menu as it is whenever the
- *   welcome is sent, the place is taken once the input that queued the line has been handled
+ *   For every kind but two, the welcome, whose choices follow the welcome menu as it is whenever
+ *   the welcome is sent, and the store and lane readback, whose keys follow the pairing dialog the
+ *   same way, the place is taken once the input that queued the line has been handled
  *   (`key-places.ts`): a key, a digit entry or the end of a partial code, a speech turn as it
  *   arrives and as its answer is acted on, a message, a notice, a consent, the end of a
  *   confirmation. So the moves of that input itself do not count, and an input on its own keeps
@@ -347,7 +352,11 @@ import {
  *     the call enters the keypad menu. Otherwise they stay, an offer to withdraw opened by 6
  *     included, and those the confirmation words are worded by it as they are sent;
  *   - the pairing dialog's lines: the context the step that queued them leads to, whether the step
- *     was taken for a key, a code, the end of a partial code, speech or a message (`pairingStep`).
+ *     was taken for a key, a code, the end of a partial code, speech or a message (`pairingStep`);
+ *   - but for the line of its step to the readback, which is the store and lane readback itself:
+ *     until the call is back at the welcome or in the code entry. It stays as the call goes on to
+ *     the wait, to the linked call and anywhere from there, so that no call is connected to a store
+ *     and a lane it was not told.
  *   The welcome menu withdraws its own choices and its line for speech once the call enters its
  *   linked call (`WelcomeMenu.stop`) or the staffed path (`WelcomeMenu.staffedPathEntered`, from
  *   `enterPairing`). The draft dialog drops its own lines about a key when their confirmation
@@ -393,7 +402,7 @@ import {
  * - Said as it was queued, wherever the call has moved by then: a copy that the speech queue sends
  *   again after a platform error, which the queue makes on its own, of a line of fixed words. The
  *   queue renders every copy again as it sends it, so a copy of a line worded as it is sent, the
- *   seven kinds above among them, is worded as the call stands when the copy is sent (above).
+ *   eight kinds above among them, is worded as the call stands when the copy is sent (above).
  * A withdrawn line was never sent: it is not the last answer that a repeat says again, nothing is
  * logged as sent for it, and a withdrawn prompt for a key with no action gives back the time of
  * the prompt before it. When each input comes after every line queued before it was sent, none of
@@ -765,10 +774,13 @@ function refusalWaiting(
  *   questions back, the refusal of an unsupported request, and the two lines that a request is
  *   already open (said in place of a question back, and the draft dialog's refusal of a change),
  *   with what the draft dialog queued for a change before it threw (`propose`). Withdrawn once the
- *   call enters the keypad menu.
+ *   call enters the keypad menu;
+ * - `connection`: the store and lane readback, which names its keys only if the call is still at the
+ *   readback as it is sent. Kept in the wait and from the link on; withdrawn once the call is back
+ *   at the welcome or in the code entry.
  * A line whose call to the speech queue threw is not placed: no id came back for it.
  */
-type Holds = 'context' | 'position' | 'menu';
+type Holds = 'context' | 'position' | 'menu' | 'connection';
 
 /** A line that names keys, queued and perhaps not sent yet, with what it holds for. */
 interface Placed {
@@ -1259,7 +1271,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * Moves to a context. The input changes only with the context, so no entry is cut short. Every
    * placed line that holds for the context left, or for a place of the keypad menu, is withdrawn,
    * and on entering the keypad menu so is every placed line that names keys the menu does not
-   * offer. The key places are told of the move (`places.entered`).
+   * offer. The store and lane readback is withdrawn only on entering the welcome or the code entry.
+   * The key places are told of the move (`places.entered`).
    */
   const enter = (target: FlowSession, next: KeypadContext): void => {
     if (next === context) return;
@@ -1274,6 +1287,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           return true;
         case 'menu':
           return intoMenu;
+        case 'connection':
+          return next === 'welcome' || next === 'pairingCode';
       }
     });
     applyInput(target, next);
@@ -1465,7 +1480,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * Runs one step of the pairing dialog and takes the call where it leads (`followPairing`). Each
    * line the dialog queued while it took the step holds for the context the step leads to: still
-   * waiting once the call leaves that context, it is withdrawn (see "Lines that name keys"). A step
+   * waiting once the call leaves that context, it is withdrawn (see "Lines that name keys"). The
+   * line of a step to the readback holds longer, through the wait and the link (`Holds`). A step
    * that throws, or that gives back anything but one of the step kinds, is a failed step: the call
    * stays where it was, or where following the step had taken it before it failed, and the lines
    * hold for that context.
@@ -1473,15 +1489,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const pairingStep = (target: FlowSession, work: () => PairingStep): void => {
     const asked = watched.watch(work);
     const lines = [...asked.queued.said, ...asked.queued.keyed];
+    let holds: Holds = 'context';
     if (asked.threw) failed('pairing');
     else {
       try {
+        if (asked.result.kind === 'readback') holds = 'connection';
         followPairing(target, asked.result);
       } catch {
         failed('pairing');
       }
     }
-    place(lines, 'context');
+    place(lines, holds);
   };
 
   /** 2 at the welcome: the pairing dialog takes the staffed path from here (see "Modes"). */

@@ -12,6 +12,7 @@ import {
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
   laneReadback,
+  laneWithoutKeys,
 } from './index.js';
 
 /*
@@ -60,6 +61,21 @@ describe('[F01] the words of the staffed path before the link', () => {
   it('[F01] the readback names the lane, then the store, with the spaces around each trimmed', () => {
     expect(laneReadback({ lane: ' Lane 3K ', store: '  Corner Store ' })).toBe(
       'The code is for Lane 3K at Corner Store. Press 1 to connect, or 2 to cancel.',
+    );
+  });
+
+  it('[F01] the readback without its keys is the first sentence of the readback, word for word, and names no key', () => {
+    for (const place of [
+      { lane: 'Lane A', store: 'Hear My Cart Demo Store' },
+      { lane: ' Lane K ', store: '  Corner Store ' },
+    ]) {
+      const words = laneWithoutKeys(place);
+      expect(laneReadback(place)).toBe(`${words} Press 1 to connect, or 2 to cancel.`);
+      expect(words).not.toMatch(KEY_WORDS);
+      expect(words).not.toMatch(BASKET_WORDS);
+    }
+    expect(laneWithoutKeys({ lane: 'Lane A', store: 'Hear My Cart Demo Store' })).toBe(
+      'The code is for Lane A at Hear My Cart Demo Store.',
     );
   });
 

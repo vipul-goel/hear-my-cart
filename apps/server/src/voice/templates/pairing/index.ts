@@ -6,7 +6,8 @@
  *
  * Rules the words keep:
  * - No line says anything about a basket: no item, quantity, price, amount or total. The store and
- *   the lane are said only in the readback, which the call hears after a correct code of its own.
+ *   the lane are said only in the readback, with its keys or without them, which the call hears
+ *   after a correct code of its own.
  * - A refused code gets the same words whatever made the code fail, so no line says whether a code
  *   exists, has expired or is held by another call.
  * - Keys are said as digits and "star". A line that names keys is for the place where they act:
@@ -52,11 +53,19 @@ export interface ReadbackPlace {
 }
 
 /**
+ * The readback without its keys, for a call that has confirmed before the readback was sent: "The
+ * code is for Lane A at Hear My Cart Demo Store."
+ */
+export function laneWithoutKeys(place: ReadbackPlace): string {
+  return `The code is for ${place.lane.trim()} at ${place.store.trim()}.`;
+}
+
+/**
  * After a correct code: the lane and the store the code is for, then the keys. "The code is for
  * Lane A at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel."
  */
 export function laneReadback(place: ReadbackPlace): string {
-  return `The code is for ${place.lane.trim()} at ${place.store.trim()}. ${READBACK_KEYS}`;
+  return `${laneWithoutKeys(place)} ${READBACK_KEYS}`;
 }
 
 /** After the shopper's 1, until the cashier accepts the call or the pairing ends. */

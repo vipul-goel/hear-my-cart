@@ -24,9 +24,12 @@ import type { DialogDeps, KeyAction } from '../types.js';
  *
  * What the conversation does with each step (`PairingStep`): see the step kinds. The lines the
  * dialog queued while it took a step hold for the context the step leads to: each one still
- * waiting is withdrawn once the call leaves that context. A step that throws, or that is not one
- * of the step kinds, is a failed step: the call stays where it is, and its lines hold for that
- * context.
+ * waiting is withdrawn once the call leaves that context. The lines of a step to the `readback` hold
+ * longer, since the caller must hear the store and the lane before the call is connected: they stay
+ * through the wait and into the linked call, and are withdrawn once the call is back at the welcome
+ * or in the code entry. So the dialog words such a line as it is sent, and names 1 and 2 in it only
+ * while the call is still at the readback. A step that throws, or that is not one of the step kinds,
+ * is a failed step: the call stays where it is, and its lines hold for that context.
  */
 
 /** An announcement queued for one call, as its session facade delivers it. */

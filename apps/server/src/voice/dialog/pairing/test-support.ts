@@ -128,11 +128,17 @@ export interface PairingRig {
   readonly misuse: readonly string[];
   /** While true, the session's speech queue throws, and queues nothing. */
   sayThrows: boolean;
+  /**
+   * While true, a line queued stays in the queue until the test looks (`heard`), and is rendered
+   * only then, as one not sent yet. While false, as at the start, each line is sent, and so
+   * rendered, as soon as the step that queued it has queued it.
+   */
+  queueHolds: boolean;
   /** The session facade's methods called since the last look, by name, oldest first. */
   calls(): string[];
   /**
-   * The lines queued since the last look, each rendered now. Each must be queued as an answer, with
-   * a render function and nothing else.
+   * The lines queued since the last look, in the words they were sent with; a line still held is
+   * sent now. Each must be queued as an answer, with a render function and nothing else.
    */
   heard(): string[];
 }
@@ -156,7 +162,8 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
   const misuse: string[] = [];
   const facadeCalls: string[] = [];
   const codes: string[] = [];
-  const said: Utterance[] = [];
+  /** Every line queued, with the words it was sent with; null while it is held. */
+  const said: { readonly utterance: Utterance; readonly words: string | null }[] = [];
   let heardUpTo = 0;
 
   const forbidden = (name: string) => (): never => {
@@ -249,7 +256,7 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     speech: Object.freeze({
       say(utterance: Utterance): UtteranceId {
         if (rig.sayThrows) throw new Error('The speech queue failed.');
-        said.push(utterance);
+        said.push({ utterance, words: rig.queueHolds ? null : utterance.render() });
         return `line${'x'.repeat(said.length)}` as UtteranceId;
       },
       repeat: forbidden('speech.repeat'),
@@ -283,17 +290,18 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     codes,
     misuse,
     sayThrows: false,
+    queueHolds: false,
     calls: () => facadeCalls.splice(0),
     heard() {
       const fresh = said.slice(heardUpTo);
       heardUpTo = said.length;
-      return fresh.map((utterance) => {
+      return fresh.map(({ utterance, words }) => {
         expect(Object.keys(utterance), 'what a line is queued with').toEqual([
           'priority',
           'render',
         ]);
         expect(utterance.priority, 'the priority of a line').toBe('answer');
-        return utterance.render();
+        return words ?? utterance.render();
       });
     },
   };

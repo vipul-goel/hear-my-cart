@@ -338,6 +338,68 @@ describe('[F01] 1 at the readback', () => {
   });
 });
 
+describe('[F01] the readback as the speech queue sends it', () => {
+  /** The readback once 1 was accepted: its first sentence alone. */
+  const WITHOUT_KEYS = 'The code is for Lane 7Q at Hear My Cart Demo Store.';
+
+  it('[F01] not sent yet as 1 is accepted: the lane and the store are said without the keys, then that the call waits; one line each', () => {
+    const rig = atCodeEntry();
+    rig.queueHolds = true;
+    rig.dialog.code(CODE, rig.session);
+    expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
+    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+    usedNothingElse(rig);
+  });
+
+  it('[F01] not sent yet as 1 and the cashier’s accept have come: the lane and the store are still said without the keys', () => {
+    const rig = atCodeEntry();
+    rig.queueHolds = true;
+    rig.dialog.code(CODE, rig.session);
+    rig.dialog.act(CONNECT, rig.session);
+    rig.fakes.pairing.accept();
+    expect(rig.dialog.heard(ACCEPTED, rig.session)).toEqual(LINKED_STEP);
+    // The conversation withdraws the line about the wait, which holds for the wait alone.
+    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+    usedNothingElse(rig);
+  });
+
+  it('[F01] sent before 1: said with its keys, and not again for the 1', () => {
+    const rig = atCodeEntry();
+    rig.dialog.code(CODE, rig.session);
+    expect(rig.heard()).toEqual([SAID_READBACK]);
+    expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
+    expect(rig.heard()).toEqual([WAITING_FOR_CASHIER]);
+  });
+
+  it('[F01] not sent yet, with speech or a key that does nothing in between: said with its keys, which still act', () => {
+    const rig = atCodeEntry();
+    rig.queueHolds = true;
+    rig.dialog.code(CODE, rig.session);
+    rig.dialog.speech(rig.session);
+    expect(rig.dialog.heard(ACCEPTED, rig.session)).toEqual(STAY);
+    expect(rig.heard()).toEqual([SAID_READBACK, SPEECH_AT_READBACK]);
+  });
+
+  it('[F01] a readback asked for by 2 at the welcome, on a call that still holds its reservation, loses its keys the same way', () => {
+    const rig = pairingRig();
+    rig.queueHolds = true;
+    rig.script.standing = () => ({ state: 'reserved', readback: READBACK });
+    rig.script.confirmLane = () => DONE;
+    expect(rig.dialog.start(rig.session)).toEqual(READBACK_STEP);
+    expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
+    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+  });
+
+  it('[F01] a queue that threw for the readback: the 1 is taken all the same, and the readback is not queued again', () => {
+    const rig = atCodeEntry();
+    rig.sayThrows = true;
+    expect(rig.dialog.code(CODE, rig.session)).toEqual(READBACK_STEP);
+    rig.sayThrows = false;
+    expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
+    expect(rig.heard()).toEqual([WAITING_FOR_CASHIER]);
+  });
+});
+
 describe('[F01] 2 at the readback', () => {
   it('[F01] rejects through the session facade and goes back to the welcome: not connected; nothing about the lane’s basket is said (EC-PAIR-12)', () => {
     const rig = atReadback();
