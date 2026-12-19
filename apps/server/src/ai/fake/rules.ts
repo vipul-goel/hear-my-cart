@@ -87,19 +87,32 @@ type Match =
   | { readonly kind: 'one'; readonly ref: IntentRef }
   | { readonly kind: 'several' };
 
+/** The words of a candidate's label that can name it. */
+function labelWords(candidate: IntentCandidate): string[] {
+  return words(candidate.label).filter(
+    (word) => word.length >= 3 && !IGNORED_LABEL_WORDS.has(word),
+  );
+}
+
+/**
+ * Whether a word said is a label word, as it is or with an "s" added: "coffees" for "coffee", but
+ * not "loaves" for "loaf".
+ */
+function saysLabelWord(word: string, labelWord: string): boolean {
+  return word === labelWord || word === `${labelWord}s`;
+}
+
 /**
  * The candidate sharing the most label words with the text: `one` when no other candidate shares
  * as many, `several` on a tie, `none` when the text has no label word.
  */
 function matchByLabel(text: string, candidates: readonly IntentCandidate[]): Match {
-  const said = new Set(words(text));
+  const said = words(text);
   let best: IntentCandidate[] = [];
   let bestScore = 0;
   for (const candidate of candidates) {
     const score = new Set(
-      words(candidate.label).filter(
-        (word) => word.length >= 3 && !IGNORED_LABEL_WORDS.has(word) && said.has(word),
-      ),
+      labelWords(candidate).filter((label) => said.some((word) => saysLabelWord(word, label))),
     ).size;
     if (score > bestScore) {
       best = [candidate];
@@ -182,6 +195,38 @@ function aboutItem(ref: IntentRef | undefined, make: (ref: IntentRef) => Intent)
   return ref === undefined ? { kind: 'clarify' } : make(ref);
 }
 
+const CHECK =
+  '^(?:(?:please|okay|ok),? )*(?:(?:(?:can|could) you (?:please )?)?(?:ask|tell) (?:them|the cashier) to )?(?:check|review)';
+const THANKS = '(?:,? (?:please|thanks|thank you))?[.!]*$';
+/** "Check the rice discount" or "ask them to check the discount on the rice", for some nouns. */
+const checkOf = (noun: string, before: string): RegExp =>
+  new RegExp(
+    `${CHECK} (?:(?:the |my )?([a-z][a-z ]*) (?:${noun})` +
+      `|the (?:${noun}) (?:${before}) (?:the |my )?([a-z][a-z ]*?))${THANKS}`,
+  );
+const CHECKS = [
+  { subject: 'discount', asked: checkOf('discount|offer', 'on|for|of') },
+  { subject: 'price', asked: checkOf('price|cost', 'for|of') },
+] as const;
+
+/**
+ * The review a statement asks for when every word at the place of the item is a label word of the
+ * bill, or `clarify` when those words fit several items; undefined for any other statement.
+ */
+function reviewIntent(context: IntentContext, ref: IntentRef | undefined): Intent | undefined {
+  const utterance = context.utterance.toLowerCase().trim();
+  const labels = context.candidates.flatMap(labelWords);
+  for (const { subject, asked } of CHECKS) {
+    const match = asked.exec(utterance);
+    const item = match?.[1] ?? match?.[2];
+    if (item === undefined) continue;
+    if (words(item).every((word) => labels.some((label) => saysLabelWord(word, label)))) {
+      return aboutItem(ref, (named) => ({ kind: 'reviewDraft', ref: named, subject }));
+    }
+  }
+  return undefined;
+}
+
 /**
  * The draft a statement asks for: a removal, a change by a count, or a new quantity; `clarify`
  * for a change with no count or no clear item; undefined when it asks for no change.
@@ -218,7 +263,7 @@ export function defaultFakeIntent(context: IntentContext): Intent {
   if (REPEAT.test(utterance)) return { kind: 'repeat' };
   // Only a statement prepares a change; a question falls through to the queries below.
   if (!isQuestion(utterance)) {
-    const draft = draftIntent(utterance, ref);
+    const draft = reviewIntent(context, ref) ?? draftIntent(utterance, ref);
     if (draft !== undefined) return draft;
   }
 

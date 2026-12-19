@@ -2,7 +2,9 @@ import type { IntentProposal } from '@hear-my-cart/contracts';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import basket from '../../../../../fixtures/basket.json' with { type: 'json' };
 import { createLineCapture, createLogger, type LineCapture } from '../../logging/index.js';
+import { checkEveryHarness, harness } from '../../voice/dialog/resolve/test-support.js';
 import type { IntentContext, RedactedText } from '../types.js';
 import { createFakeIntentProvider, type FakeIntentProvider } from './index.js';
 
@@ -600,6 +602,184 @@ describe('fake intent provider: which item a question about discounts is about',
       expect(await answerTo(afterTea(utterance))).toEqual(intent);
     },
   );
+});
+
+describe('fake intent provider: the words of the demo path', () => {
+  /** The bill of the demo: instant coffee, rice, bread and tea, labelled as the call labels them. */
+  const DEMO_BILL = basket.sampleLines.map(({ sku }) => {
+    const item = basket.catalog.find((candidate) => candidate.sku === sku);
+    if (item === undefined) throw new Error('expected a catalog item');
+    return `${item.name} ${item.size}`;
+  });
+  const BOTH_COFFEES = [...DEMO_BILL, 'Filter coffee 200 g'];
+  const COFFEE = 'r1';
+  const RICE = 'r2';
+  const TEA = 'r4';
+  const AFTER_TEA = ['How much is the tea?'];
+  const CLARIFY = { kind: 'clarify' };
+  const ALL_DISCOUNTS = { kind: 'query', field: 'discount' };
+  const quantityOf = (ref: string) => ({ kind: 'query', field: 'quantity', ref });
+  const linePriceOf = (ref: string) => ({ kind: 'query', field: 'linePrice', ref });
+  const review = (ref: string, subject: 'price' | 'discount') => ({
+    kind: 'reviewDraft',
+    ref,
+    subject,
+  });
+
+  const answerTo = async (
+    utterance: string,
+    labels: readonly string[] = DEMO_BILL,
+    earlier: readonly string[] = [],
+  ): Promise<unknown> => {
+    const asked: IntentContext = {
+      ...context(utterance, labels),
+      recentTurns: earlier.map((turn) => ({ speaker: 'caller', text: text(turn) })),
+    };
+    const proposal = await setup().fake.propose(asked, live());
+    return proposal.ok ? proposal.intent : proposal;
+  };
+
+  it('[F04] the demo bill is instant coffee, rice, bread and tea', () => {
+    expect(DEMO_BILL).toEqual(['Instant coffee 200 g', 'Rice 5 kg', 'Bread 400 g', 'Tea 250 g']);
+  });
+
+  it.each([
+    ['How many coffees?', quantityOf(COFFEE)],
+    ['How many teas are there?', quantityOf(TEA)],
+    ['how much are the coffees', linePriceOf(COFFEE)],
+    ['Remove the coffees.', { kind: 'removeDraft', ref: COFFEE }],
+    ['Is there a discount on the coffees?', { ...ALL_DISCOUNTS, ref: COFFEE }],
+  ])('[F04] a label word said in the plural names the item: "%s"', async (utterance, intent) => {
+    expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it('[F04] a plural that fits two items asks which one, and is never the item said earlier', async () => {
+    for (const utterance of [
+      'How many coffees?',
+      'How much are the coffees?',
+      'Remove the coffees.',
+    ]) {
+      expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA), utterance).toEqual(CLARIFY);
+    }
+    expect(await answerTo('How many filter coffees?', BOTH_COFFEES)).toEqual(quantityOf('r5'));
+  });
+
+  it('[F04] only an added "s" makes a plural: "loaves" does not name a loaf', async () => {
+    expect(await answerTo('How many loaves?', ['Loaf 400 g', 'Tea 250 g'])).toEqual(CLARIFY);
+  });
+
+  it('[F04] after "How many coffees?", "Ask them to make it one." is about the coffee', async () => {
+    expect(await answerTo('Ask them to make it one.', DEMO_BILL, ['How many coffees?'])).toEqual({
+      kind: 'quantityDraft',
+      ref: COFFEE,
+      absoluteQuantity: 1,
+    });
+  });
+
+  it.each([
+    ['Ask them to check the rice discount.', review(RICE, 'discount')],
+    ['Ask them to check the price of the tea.', review(TEA, 'price')],
+    ['Check my rice offer, please.', review(RICE, 'discount')],
+    ['Please check the discount on the rice.', review(RICE, 'discount')],
+    ['Okay, tell the cashier to review the tea cost.', review(TEA, 'price')],
+    ['Could you ask them to check the price of the coffees', review(COFFEE, 'price')],
+  ])('[F04] a statement that asks for a check is a review: "%s"', async (utterance, intent) => {
+    expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it.each([
+    ['did they check the rice discount?', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Did they check the rice discount', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Can they check the rice discount?', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Check the rice discount?', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Did they check the price of the tea?', linePriceOf(TEA)],
+  ])('[F04] a question about a check stays a question: "%s"', async (utterance, intent) => {
+    expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it.each([
+    ['Tell me the rice discount.', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['They checked the rice discount.', { ...ALL_DISCOUNTS, ref: RICE }],
+    ["Don't check the rice discount.", { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Check if the rice has a discount.', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['I want to check the rice discount.', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['I want the rice discount reviewed.', { ...ALL_DISCOUNTS, ref: RICE }],
+    ['Can I check the price of the tea', linePriceOf(TEA)],
+    ['Check the price on the tea.', linePriceOf(TEA)],
+    ['Remove the bread and check the rice discount.', CLARIFY],
+    ['Check the rice.', { kind: 'unsupported' }],
+  ])('[F04] any other statement about an item is no review: "%s"', async (utterance, intent) => {
+    expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it.each([
+    ['Check the discount for me.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Can you check the discount for me', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the offer for today.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the discount on both.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the discounts.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the   discount', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the total discount.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Check the discount on my bill.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Ask them to check the discount.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Ask them to check the chocolate discount.', ALL_DISCOUNTS, ALL_DISCOUNTS],
+    ['Ask them to check its discount.', ALL_DISCOUNTS, { ...ALL_DISCOUNTS, ref: TEA }],
+    ['Check the unit price.', CLARIFY, { kind: 'query', field: 'unitPrice', ref: TEA }],
+    ['Check the price of each.', CLARIFY, { kind: 'query', field: 'unitPrice', ref: TEA }],
+    ['Check the price for me.', CLARIFY, linePriceOf(TEA)],
+    ['Check the final price.', CLARIFY, linePriceOf(TEA)],
+    ['Ask them to check the price.', CLARIFY, linePriceOf(TEA)],
+  ])(
+    '[F04] a check that names no item of the bill is answered as a question, alone and after the tea: "%s"',
+    async (utterance, alone, afterTea) => {
+      expect(await answerTo(utterance)).toEqual(alone);
+      expect(await answerTo(utterance, DEMO_BILL, AFTER_TEA)).toEqual(afterTea);
+    },
+  );
+
+  it.each([
+    'Ask them to check the coffee discount.',
+    'Ask them to check the price of the coffees.',
+    'Ask them to check the discount on the coffee.',
+  ])('[F04] a check of an item that could be two asks which one: "%s"', async (utterance) => {
+    expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA)).toEqual(CLARIFY);
+  });
+});
+
+describe('fake intent provider: the words of the demo path through the resolver', () => {
+  checkEveryHarness();
+
+  it('[F04] "How many coffees?" is the question about the quantity of instant coffee', async () => {
+    const h = harness();
+    expect(await h.say('How many coffees?')).toEqual({
+      kind: 'query',
+      question: { field: 'quantity', lineId: h.lineOf('COF-I') },
+    });
+  });
+
+  it('[F04] then "Ask them to make it one." is a change of instant coffee to one', async () => {
+    const h = harness();
+    await h.say('How many coffees?');
+    expect(await h.say('Ask them to make it one.')).toEqual({
+      kind: 'change',
+      change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 1 } },
+    });
+  });
+
+  it.each([
+    ['Ask them to check the rice discount.', 'RIC', 'discountReview'],
+    ['Ask them to check the price of the tea.', 'TEA', 'priceReview'],
+    ['Check my rice offer, please.', 'RIC', 'discountReview'],
+    ['Please check the discount on the rice.', 'RIC', 'discountReview'],
+    ['Okay, tell the cashier to review the tea cost.', 'TEA', 'priceReview'],
+    ['Could you ask them to check the price of the coffees', 'COF-I', 'priceReview'],
+  ])('[F04] "%s" is a change with a review of that line', async (utterance, sku, kind) => {
+    const h = harness();
+    expect(await h.say(utterance)).toEqual({
+      kind: 'change',
+      change: { lineId: h.lineOf(sku), proposal: { kind } },
+    });
+  });
 });
 
 describe('fake intent provider: logging', () => {
