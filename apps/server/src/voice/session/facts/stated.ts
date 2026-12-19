@@ -96,7 +96,8 @@ function statedByAnswer(view: BasketFacts, question: Question): Question | null 
  * cannot be given state nothing. So, from a view that is not available, nothing; and otherwise:
  * - `total`: itself, also on an empty bill. Nothing while the store's prices or its discounts are
  *   incomplete. The same holds for the review total and for the notice that it no longer stands,
- *   whose total is this answer; the state of the basket said beside it answers no question.
+ *   whose total is this answer; the state of the basket said beside it answers no question. Said
+ *   without its total, as a request's outcome gives it next, that notice states nothing.
  * - `repeats`: itself, also when every quantity is one and when no item is on the bill.
  * - `changes`: itself, always. With no change yet, that is what a correction would correct. With
  *   discounts incomplete, the words leave out the amount of a discount that changed, and still say

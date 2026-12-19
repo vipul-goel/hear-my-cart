@@ -9,6 +9,7 @@ import {
   LANE_RESET,
   NO_REQUEST_SENT,
   ONE_COFFEE,
+  REVIEW_WITHDRAWN,
   TWO_PACKETS_SHOWN,
   askAndSend,
   billNowShows,
@@ -345,7 +346,7 @@ describe('[T11] what End does in the state it was pressed in', () => {
     expect(cashier.card()).toMatchObject({ requestId: card.requestId, status: 'VERIFIED' });
     await world.pass(world.config.timing.coalesceMs);
     await caller.hearEverythingOut();
-    expect(caller.heard()).toEqual([reviewWithdrawn(90_000), billNowShows('one packet', 90_000)]);
+    expect(caller.heard()).toEqual([REVIEW_WITHDRAWN, billNowShows('one packet', 90_000)]);
     expect(cashier.bill()).toMatchObject({ state: 'SCANNING', totalPaise: 90_000 });
     await expectNothingLater(shop);
     expectUntouched(bystander, a);

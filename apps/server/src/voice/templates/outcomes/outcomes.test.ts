@@ -10,6 +10,7 @@ import type { BasketView, SpokenItem } from '../../../services/facade.js';
 import {
   CHECKOUT_COMPLETED,
   RECEIPT_OUTSTANDING,
+  REVIEW_WITHDRAWN,
   closeBlockedWords,
   laneEndedWords,
   reviewTotalWords,
@@ -125,6 +126,12 @@ describe('[F06] the review total and its update', () => {
     );
     expect(reviewWithdrawnWords(NO_BILL)).toBe(
       'Your basket changed after it was marked ready, so the earlier review total no longer stands. The total is unavailable right now, because this call is not connected to a bill.',
+    );
+  });
+
+  it('[F06] the update said without its total, as the outcome after it gives the total, is its first sentence alone', () => {
+    expect(REVIEW_WITHDRAWN).toBe(
+      'Your basket changed after it was marked ready, so the earlier review total no longer stands.',
     );
   });
 });

@@ -289,9 +289,13 @@ export function reviewTotal(totalPaise: number): string {
   return `Your basket is marked ready for checkout. ${totalLine(totalPaise)} Press 7 to hear it again.`;
 }
 
-/** The new total after the bill changed while it was marked ready. */
+/** The bill changed while it was marked ready, and the outcome said next gives the new total. */
+export const REVIEW_WITHDRAWN =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
+
+/** The new total after the bill changed while it was marked ready, when no line after it gives it. */
 export function reviewWithdrawn(totalPaise: number): string {
-  return `Your basket changed after it was marked ready, so the earlier review total no longer stands. ${totalLine(totalPaise)}`;
+  return `${REVIEW_WITHDRAWN} ${totalLine(totalPaise)}`;
 }
 
 /** 7 for the review total once the basket is no longer marked ready. */

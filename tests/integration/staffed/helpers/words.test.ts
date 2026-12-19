@@ -33,6 +33,7 @@ import {
   READY_TOTAL_STALE,
   REQUEST_ALREADY_OPEN,
   REQUEST_CANCELLED,
+  REVIEW_WITHDRAWN,
   RICE_DISCOUNT,
   RICE_DISCOUNT_ALREADY,
   SPOKEN_AMOUNTS,
@@ -47,6 +48,7 @@ import {
   alreadyRemoved,
   askAndSend,
   askFor,
+  billNowShows,
   draftLineChanged,
   endBlocked,
   inWords,
@@ -282,6 +284,20 @@ describe('[T11] the sentences of Ready and End', () => {
     await caller.hearOut();
     expect(await cashier.end()).toEqual(APPLIED);
     expect(caller.heard()).toEqual([CHECKOUT_COMPLETED]);
+  });
+
+  it('[T11] a change approved after Ready: the outcome alone gives the new total', async () => {
+    const { world, a } = await openTwoLanes();
+    const { caller, cashier } = a;
+    expect(await cashier.ready()).toEqual(APPLIED);
+    expect(caller.heard()).toEqual([reviewTotal(114_000)]);
+    await caller.hearOut();
+    await askAndSend(world, a, ONE_COFFEE);
+    await caller.hearOut();
+    expect(await cashier.approve()).toEqual(APPLIED);
+    await world.pass(world.config.timing.coalesceMs);
+    await caller.hearEverythingOut();
+    expect(caller.heard()).toEqual([REVIEW_WITHDRAWN, billNowShows('one packet', 90_000)]);
   });
 
   it('[T11] Ready with no updates, and End with a request open', async () => {

@@ -815,6 +815,321 @@ describe('[T08][T12][F08] the uncertain line, copied after a platform error', ()
 });
 
 /* ------------------------------------------------------------------------------------------ *
+ * A request applied on a ready basket: the total, said once
+ * ------------------------------------------------------------------------------------------ */
+
+const WITHDRAWN_ALONE =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
+const WITHDRAWN_660 = `${WITHDRAWN_ALONE} ${TOTAL_660}`;
+const WITHDRAWN_STALE = `${WITHDRAWN_ALONE} The total is unavailable right now, because the register has stopped sending updates.`;
+const WITHDRAWN_NO_BILL = `${WITHDRAWN_ALONE} The total is unavailable right now, because this call is not connected to a bill.`;
+const COFFEE_REMOVED_BY_HAND = 'Instant coffee was already removed from your bill.';
+const COFFEE_GONE_760 =
+  'Instant coffee is no longer on your bill. Your current total is seven hundred sixty rupees.';
+const NO_LONGER_READY_660 =
+  'Your basket is no longer marked ready. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+const CONFIRMED = 'The register confirmed your request.';
+const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
+const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
+const PAUSED =
+  'Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Alerts cannot be changed while speech is paused. Press star to resume.';
+
+/** Long enough for every wait of the call, and for anything it might still say by itself. */
+const LONG_AFTER_MS = 60_000;
+
+/** What the register writes to the coffee of a request, and the request as that write meets it. */
+interface Write {
+  readonly write: (h: ConversationHarness) => void;
+  readonly met: (h: ConversationHarness, request: Request) => Partial<Request>;
+}
+
+/** The coffee removed, as the request asked, by the approved command. */
+const REMOVED: Write = {
+  write: (h) => h.fakes.register.setQuantity('COF-I', 0),
+  met: (h, request) => ({ origin: 'COMMAND', ...approval(h, request) }),
+};
+
+/** The coffee removed by hand, which meets the request. */
+const REMOVED_BY_HAND: Write = { write: REMOVED.write, met: () => ({ origin: 'MANUAL' }) };
+
+/** An offer of forty rupees applied to the coffee, by the approved command of a discount review. */
+const DISCOUNTED: Write = {
+  write: (h) => h.fakes.register.setDiscount('COF-I', 4_000),
+  met: (h, request) => ({
+    kind: 'discountReview',
+    proposedQuantity: null,
+    origin: 'COMMAND',
+    ...approval(h, request),
+  }),
+};
+
+/**
+ * The write that closes the request of a ready basket, all in one step and in the domain's order:
+ * the line and the basket change, that the earlier review total no longer stands, then the request
+ * verified. Nothing is sent until the call's timers run.
+ */
+function appliedOnReady(h: ConversationHarness, { write, met }: Write = REMOVED): void {
+  const request = sentRequest(h);
+  write(h);
+  h.fakes.register.setState('SCANNING');
+  announce(h, { kind: 'reviewWithdrawn' });
+  const view = h.fakes.query.view();
+  if (!view.available) throw new Error('expected the bill');
+  const line = [...view.lines, ...view.removed].find(({ lineId }) => lineId === request.lineId);
+  if (line === undefined) throw new Error('expected the line of the request');
+  h.fakes.requests.update(request.requestId, {
+    status: 'VERIFIED',
+    observed: {
+      revision: view.revision,
+      lineVersion: line.version,
+      quantity: line.quantity,
+      discountPaise: line.discountPaise,
+    },
+    ...met(h, request),
+  });
+}
+
+/**
+ * The same, with the first line sent, which leaves its total to the outcome still held. Every line
+ * before it has long been said, so the call has no earlier total to correct.
+ */
+async function firstLineSent(write: Write = REMOVED): Promise<ConversationHarness> {
+  const h = await readyCallWithRequest();
+  expect(await byItself(h), 'what is said before the write').toEqual([]);
+  appliedOnReady(h, write);
+  await h.settle();
+  expect(h.fresh(), 'the first line').toEqual([WITHDRAWN_ALONE]);
+  return h;
+}
+
+/** Lets the hold for the write run out, and gives what is said. */
+async function afterTheHold(h: ConversationHarness): Promise<string[]> {
+  await h.settle(h.config.timing.coalesceMs);
+  return h.fresh();
+}
+
+/** Everything the call says by itself from now on, with nothing more done. */
+async function byItself(h: ConversationHarness): Promise<string[]> {
+  await h.settle(LONG_AFTER_MS);
+  return h.fresh();
+}
+
+describe('[T11][F06] a request applied on a ready basket: the total is said once, at the end', () => {
+  it('[T11][F06] the request approved and applied: that the earlier review total no longer stands, without the total, then, after the hold for the write, the outcome with the total, and nothing more', async () => {
+    const h = await firstLineSent();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+  });
+
+  it('[T11][F06] the request met by hand: the first line has the total, as the outcome gives none', async () => {
+    const h = await readyCallWithRequest();
+    appliedOnReady(h, REMOVED_BY_HAND);
+    await h.settle();
+    expect(h.fresh()).toEqual([WITHDRAWN_660]);
+    expect(await afterTheHold(h)).toEqual([COFFEE_REMOVED_BY_HAND]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+  });
+
+  it('[T11][F06] the bill not available as the first line is sent: the line says why there is no total', async () => {
+    const h = await readyCallWithRequest();
+    appliedOnReady(h);
+    h.fakes.register.setAvailability('stale');
+    await h.settle();
+    expect(h.fresh()).toEqual([FEED_LOSS, WITHDRAWN_STALE]);
+    expect(await afterTheHold(h)).toEqual([CONFIRMED_NO_BILL]);
+  });
+
+  it('[T11][T14][F06] the lane ended in the same step: the first line says why there is no total, then the outcome with no bill, then the words to pair again and the end', async () => {
+    const h = await readyCallWithRequest();
+    appliedOnReady(h);
+    h.fakes.pairing.endLink('laneCancelled');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([WITHDRAWN_NO_BILL, CONFIRMED_NO_BILL, CANCELLED_ENDS]);
+    endedOnce(h);
+  });
+
+  it('[T13][F06] the total asked for with 3 and still being said as the request is applied: the two lines, the total in the outcome alone, and no correction of the earlier total', async () => {
+    const h = await readyCallWithRequest();
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), '3').toEqual([TOTAL_1140]);
+    appliedOnReady(h);
+    await h.settle();
+    expect(h.fresh()).toEqual([WITHDRAWN_ALONE]);
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    expect(await byItself(h), 'a correction').toEqual([]);
+  });
+});
+
+describe('[T11][F06] between the two lines of a request applied on a ready basket', () => {
+  it.each([
+    {
+      named: 'another item is scanned',
+      act: (h: ConversationHarness) => {
+        h.fakes.register.scan('BRD');
+      },
+      said: [COFFEE_GONE_760],
+    },
+    {
+      named: 'the item of the request is scanned again',
+      act: (h: ConversationHarness) => {
+        h.fakes.register.scan('COF-I');
+      },
+      said: [COFFEE_AGAIN],
+    },
+    {
+      named: 'the caller presses 6',
+      act: (h: ConversationHarness) => {
+        h.press('6');
+      },
+      said: [COFFEE_GONE, COFFEE_GONE],
+    },
+    {
+      named: 'the caller presses 7',
+      act: (h: ConversationHarness) => {
+        h.press('7');
+      },
+      said: [COFFEE_GONE, NO_LONGER_READY_660],
+    },
+    {
+      named: 'the caller pauses speech',
+      act: (h: ConversationHarness) => {
+        h.press('*');
+      },
+      said: [COFFEE_GONE, PAUSED],
+    },
+    {
+      named: 'the caller starts to speak',
+      act: (h: ConversationHarness) => {
+        h.speak('what is', false);
+      },
+      said: [COFFEE_GONE],
+    },
+  ])(
+    '[T11][F06] $named: the outcome still follows, with the total as it is then',
+    async ({ act, said }) => {
+      const h = await firstLineSent();
+      act(h);
+      expect(await afterTheHold(h)).toEqual(said);
+      heardAll(h);
+      expect(await byItself(h)).toEqual([]);
+    },
+  );
+
+  it('[T13][F06] the bill can no longer be read: the outcome has no total. Once the bill is back the total is not said by itself; 3 gives it', async () => {
+    const h = await firstLineSent();
+    h.fakes.register.setAvailability('stale');
+    expect(await afterTheHold(h)).toEqual([FEED_LOSS, CONFIRMED_NO_BILL]);
+    heardAll(h);
+    h.fakes.register.setAvailability(null);
+    expect(await byItself(h), 'once the bill is back').toEqual([]);
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), '3').toEqual([TOTAL_660]);
+  });
+
+  it('[T13][F06] the bill can no longer be read, and the earlier total was still being said as the request was applied: once the bill is back, the total is said by itself, as the correction of the earlier one', async () => {
+    const h = await readyCallWithRequest();
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), '3').toEqual([TOTAL_1140]);
+    appliedOnReady(h);
+    await h.settle();
+    expect(h.fresh(), 'the first line').toEqual([WITHDRAWN_ALONE]);
+    h.fakes.register.setAvailability('stale');
+    expect(await afterTheHold(h)).toEqual([FEED_LOSS, CONFIRMED_NO_BILL]);
+    heardAll(h);
+    h.fakes.register.setAvailability(null);
+    expect(await byItself(h), 'once the bill is back').toEqual([TOTAL_660]);
+  });
+
+  it('[T13][F06] the prices become incomplete: the outcome names the change alone, with no total. Once the prices are back the total is not said by itself; 3 gives it', async () => {
+    const h = await firstLineSent();
+    h.fakes.register.setCompleteness({ prices: false, discounts: true });
+    expect(await afterTheHold(h)).toEqual(['Instant coffee is no longer on your bill.']);
+    heardAll(h);
+    h.fakes.register.setCompleteness({ prices: true, discounts: true });
+    expect(await byItself(h), 'once the prices are back').toEqual([]);
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), '3').toEqual([TOTAL_660]);
+  });
+
+  it('[T11][F06] the discount that was applied is taken off again: the outcome is only that the register confirmed the request. The total is not said by itself; 3 gives it', async () => {
+    const h = await firstLineSent(DISCOUNTED);
+    h.fakes.register.setDiscount('COF-I', 0);
+    expect(await afterTheHold(h)).toEqual([CONFIRMED]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+    h.press('3');
+    await h.settle();
+    expect(h.fresh(), '3').toEqual([TOTAL_1140]);
+  });
+
+  it('[T11][T14][F06] the lane ends: the outcome with no bill, then the words to pair again and the end, with no total', async () => {
+    const h = await firstLineSent();
+    h.fakes.pairing.endLink('laneReset');
+    expect(await byItself(h)).toEqual([CONFIRMED_NO_BILL, RESET_ENDS]);
+    endedOnce(h);
+  });
+});
+
+describe('[T12][F08] the two lines of a request applied on a ready basket, cut into or copied', () => {
+  it('[T12][F08] the first line cut into before the outcome is sent: the outcome with the total, then at the next pause the first line again, now with the total', async () => {
+    const h = await firstLineSent();
+    h.interrupt();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([WITHDRAWN_660]);
+  });
+
+  it('[T12][F08] the first line heard and the outcome cut into: at the next pause the outcome again, with the total', async () => {
+    const h = await firstLineSent();
+    heardAll(h);
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    h.interrupt();
+    expect(await byItself(h)).toEqual([COFFEE_GONE]);
+  });
+
+  it('[T12][F08] both cut into: at the next pause both again, each with the total', async () => {
+    const h = await firstLineSent();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    h.interrupt();
+    expect(await byItself(h)).toEqual([WITHDRAWN_660, COFFEE_GONE]);
+  });
+
+  it('[T12][F08] the first line heard and the outcome cut into each time it is said: after three repeats it is let go, and the total is not said by itself any more; 6 gives it', async () => {
+    const h = await firstLineSent();
+    heardAll(h);
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    for (const time of ['first', 'second', 'third']) {
+      h.interrupt();
+      expect(await byItself(h), `the ${time} repeat`).toEqual([COFFEE_GONE]);
+    }
+    h.interrupt();
+    expect(await byItself(h), 'after the last repeat was cut into').toEqual([]);
+    h.press('6');
+    await h.settle();
+    expect(h.fresh(), '6').toEqual([COFFEE_GONE]);
+  });
+
+  it('[T12][F08] a platform error after the first line: the outcome with the total, then the copy of the first line, with the total', async () => {
+    const h = await firstLineSent();
+    platformError(h);
+    expect(await byItself(h)).toEqual([COFFEE_GONE, WITHDRAWN_660]);
+  });
+
+  it('[T12][F08] a platform error after the outcome: the outcome again, with the total', async () => {
+    const h = await firstLineSent();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    platformError(h);
+    expect(await byItself(h)).toEqual([COFFEE_GONE]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
  * What no line says
  * ------------------------------------------------------------------------------------------ */
 

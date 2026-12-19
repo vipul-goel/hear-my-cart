@@ -53,7 +53,8 @@ import type { CreateSpokenFacts, FactsSession, SaidLine } from './types.js';
  *   after one ends later than is thought, and a change in that last part is missed;
  * - the same for an answer said for no key and no words, as the review total after Ready is, while
  *   another line was playing, and for the answer after it, when that is to words that came before it.
- *   An edit after Ready has a line with the new total;
+ *   An edit after Ready has a line with the new total, or, for a request that is applied, an outcome
+ *   right after it, which gives the total if the bill still can as it is sent;
  * - that a line was cut, or never heard: what it told is watched to its estimated end, and a line
  *   that counts as said after it starts there, so a correction may follow a value that was not heard.
  */

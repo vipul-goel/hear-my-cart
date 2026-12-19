@@ -59,6 +59,9 @@ import {
  *   "Press 7 to hear it again.";
  * - every amount is read from the view as the line is sent, and none is said from a view that is
  *   not available;
+ * - that the earlier review total no longer stands is said without the total now only while the
+ *   status of a request, given after it and not rendered yet, would give that total from the same
+ *   view; it then states no total. In every other case it gives and states the total;
  * - no line says paid or payment, and no line holds a currency sign or a digit other than the key
  *   it names.
  */
@@ -104,6 +107,16 @@ const READY_PRICES_INCOMPLETE =
 const READY_DISCOUNTS_INCOMPLETE =
   'Your basket is marked ready for checkout. The total is unavailable, because the discount information is incomplete. Press 7 to hear it again.';
 const TOTAL_860 = 'Your current total is eight hundred sixty rupees.';
+const WITHDRAWN_ALONE =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
+const WITHDRAWN_900 =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is nine hundred rupees.';
+const WITHDRAWN_1140 =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand one hundred forty rupees.';
+const WITHDRAWN_PRICES_INCOMPLETE =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. The total is unavailable, because the price information is incomplete.';
+const WITHDRAWN_DISCOUNTS_INCOMPLETE =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands. The total is unavailable, because the discount information is incomplete.';
 const WITHDRAWN_960 =
   'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is nine hundred sixty rupees.';
 const WITHDRAWN_STALE =
@@ -1261,6 +1274,205 @@ describe('[T11][F06] Ready, End and the review total', () => {
     sameEverywhere(line, [GAP_VIEW], WITHDRAWN_GAP);
     sameEverywhere(line, [NO_BILL], WITHDRAWN_NO_BILL);
   });
+
+  /** A ready basket edited: the line that the earlier review total no longer stands, not yet sent. */
+  function withdrawnBy(b: Bench, edit: (b: Bench) => void): OutcomeLine {
+    b.fakes.register.setState('READY');
+    edit(b);
+    b.fakes.register.setState('SCANNING');
+    return only(b.dialog.heard({ kind: 'reviewWithdrawn' }));
+  }
+
+  /** The line for the status of a request. */
+  function statusLine(b: Bench, request: Request): OutcomeLine {
+    return only(b.dialog.heard({ kind: 'requestStatus', request }));
+  }
+
+  const TOTAL = { field: 'total' };
+
+  it.each([
+    {
+      named: 'coffee set to one',
+      sku: COFFEE,
+      kind: 'setQuantity',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      outcome: 'Your bill now shows one packet. Your current total is nine hundred rupees.',
+      alone: WITHDRAWN_900,
+    },
+    {
+      named: 'bread removed',
+      sku: BREAD,
+      kind: 'remove',
+      edit: (b: Bench) => b.fakes.register.setQuantity(BREAD, 0),
+      outcome: 'Bread is no longer on your bill. Your current total is one thousand forty rupees.',
+      alone:
+        'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand forty rupees.',
+    },
+    {
+      named: 'the rice offer applied',
+      sku: RICE,
+      kind: 'discountReview',
+      edit: (b: Bench) => b.fakes.register.setDiscount(RICE, 4_000),
+      outcome:
+        'Your bill now shows a discount of forty rupees on rice. Your current total is one thousand one hundred rupees.',
+      alone:
+        'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand one hundred rupees.',
+    },
+  ] as const)(
+    '[T11][F06] a request applied on a ready basket, $named: that the earlier review total no longer stands is said and states nothing of the total while the outcome, which gives it, is still to come; each line is queued as ever; said again before the outcome, the same; said again after it, with the total, which it then states',
+    ({ sku, kind, edit, outcome, alone }) => {
+      const b = bench();
+      const before = lineNow(b, sku);
+      const withdrawn = withdrawnBy(b, edit);
+      const observed = observedNow(b, before);
+      const status = statusLine(b, record(before, kind, 'VERIFIED', { observed }));
+      expect(shapeOf(withdrawn)).toEqual({ priority: 'outcome' });
+      expect(shapeOf(status)).toEqual({
+        priority: 'outcome',
+        coalesceKey: lineChangeKey(before.lineId, observed.lineVersion),
+        place: 'status',
+      });
+      expect(withdrawn.states?.(), 'before it is worded').toEqual([]);
+      for (const keyed of [true, false]) {
+        expect(render(withdrawn, billNow(b), keyed)).toBe(WITHDRAWN_ALONE);
+        expect(withdrawn.states?.(), 'said without the total').toEqual([]);
+      }
+      expect(render(status, billNow(b))).toBe(outcome);
+      expect(status.states?.()).toContainEqual(TOTAL);
+      expect(render(withdrawn, billNow(b)), 'said again after the outcome').toBe(alone);
+      expect(withdrawn.states?.(), 'said with the total').toEqual([TOTAL]);
+    },
+  );
+
+  it.each([
+    {
+      named: 'made by hand, whose words give no total',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (b: Bench, coffee: LineFacts) =>
+        record(coffee, 'setQuantity', 'VERIFIED', {
+          origin: 'MANUAL',
+          observed: observedNow(b, coffee),
+        }),
+      words: WITHDRAWN_900,
+    },
+    {
+      named: 'closed as the item changed some other way',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (b: Bench, coffee: LineFacts) =>
+        record(coffee, 'setQuantity', 'STALE', { observed: observedNow(b, coffee) }),
+      words: WITHDRAWN_900,
+    },
+    ...(['DECLINED', 'WITHDRAWN', 'EXPIRED', 'FAILED', 'UNCERTAIN'] as const).map((status) => ({
+      named: status,
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (_b: Bench, coffee: LineFacts) => record(coffee, 'setQuantity', status),
+      words: WITHDRAWN_900,
+    })),
+    {
+      named: 'reviewed with no change',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (b: Bench) => record(lineNow(b, RICE), 'discountReview', 'REVIEWED_NO_CHANGE'),
+      words: WITHDRAWN_900,
+    },
+    {
+      named: 'verified for a discount the bill does not show',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (b: Bench) => record(lineNow(b, RICE), 'discountReview', 'VERIFIED'),
+      words: WITHDRAWN_900,
+    },
+    {
+      named: 'verified for a line the bill does not hold',
+      edit: (b: Bench) => b.fakes.register.setQuantity(COFFEE, 1),
+      request: (_b: Bench, coffee: LineFacts) =>
+        record({ ...coffee, lineId: 'no-such-line' as LineFacts['lineId'] }, 'remove', 'VERIFIED'),
+      words: WITHDRAWN_900,
+    },
+  ])(
+    '[T11][F06] an edit after Ready with a request $named after it: that the earlier review total no longer stands is said with the total, which it states, and the request’s line gives none',
+    ({ edit, request, words }) => {
+      const b = bench();
+      const coffee = lineNow(b, COFFEE);
+      const withdrawn = withdrawnBy(b, edit);
+      const status = statusLine(b, request(b, coffee));
+      expect(render(withdrawn, billNow(b))).toBe(words);
+      expect(withdrawn.states?.()).toEqual([TOTAL]);
+      expect(render(status, billNow(b))).not.toContain('total');
+    },
+  );
+
+  it('[T11][F06] a request applied on a ready basket, and the total cannot be given as the first line is sent: the line says why, states nothing, and is not cut short; with the total back before the outcome is sent, it leaves the total to the outcome', () => {
+    const b = bench();
+    const coffee = lineNow(b, COFFEE);
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.setQuantity(COFFEE, 1));
+    statusLine(b, record(coffee, 'setQuantity', 'VERIFIED', { observed: observedNow(b, coffee) }));
+    for (const [view, words] of [
+      [STALE_VIEW, WITHDRAWN_STALE],
+      [GAP_VIEW, WITHDRAWN_GAP],
+      [NO_BILL, WITHDRAWN_NO_BILL],
+    ] as const) {
+      expect(render(withdrawn, view), describeView(view)).toBe(words);
+      expect(withdrawn.states?.(), describeView(view)).toEqual([]);
+    }
+    b.fakes.register.setCompleteness({ prices: false, discounts: true });
+    expect(render(withdrawn, billNow(b))).toBe(WITHDRAWN_PRICES_INCOMPLETE);
+    expect(withdrawn.states?.()).toEqual([]);
+    b.fakes.register.setCompleteness({ prices: true, discounts: false });
+    expect(render(withdrawn, billNow(b))).toBe(WITHDRAWN_DISCOUNTS_INCOMPLETE);
+    expect(withdrawn.states?.()).toEqual([]);
+    b.fakes.register.setCompleteness({ prices: true, discounts: true });
+    expect(render(withdrawn, billNow(b))).toBe(WITHDRAWN_ALONE);
+  });
+
+  it('[T11][F06] an outcome with the total given before the line that the earlier review total no longer stands is not one that follows it, sent or not: the line has the total', () => {
+    const b = bench();
+    const coffee = lineNow(b, COFFEE);
+    b.fakes.register.setQuantity(COFFEE, 1);
+    const status = statusLine(
+      b,
+      record(coffee, 'setQuantity', 'VERIFIED', { observed: observedNow(b, coffee) }),
+    );
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.scan(COFFEE));
+    expect(render(withdrawn, billNow(b)), 'not sent yet').toBe(WITHDRAWN_1140);
+    render(status, billNow(b));
+    expect(render(withdrawn, billNow(b)), 'sent').toBe(WITHDRAWN_1140);
+  });
+
+  it('[T11][F06] an outcome with the total whose place a later status of the same write has taken is never said: the line that the earlier review total no longer stands has the total unless the later one gives it', () => {
+    const b = bench();
+    const coffee = lineNow(b, COFFEE);
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.setQuantity(COFFEE, 1));
+    const observed = observedNow(b, coffee);
+    const applied = record(coffee, 'setQuantity', 'VERIFIED', { observed });
+    statusLine(b, applied);
+    expect(render(withdrawn, billNow(b)), 'the outcome to come').toBe(WITHDRAWN_ALONE);
+    statusLine(b, record(coffee, 'setQuantity', 'STALE', { id: 'outcome-request-2', observed }));
+    expect(render(withdrawn, billNow(b)), 'its place taken').toBe(WITHDRAWN_900);
+    statusLine(b, applied);
+    expect(render(withdrawn, billNow(b)), 'taken again by one with the total').toBe(
+      WITHDRAWN_ALONE,
+    );
+  });
+
+  it.each([
+    { ending: 'the lane has ended', by: { kind: 'laneEnded', reason: 'laneCancelled' } },
+    { ending: 'the checkout has completed', by: { kind: 'checkoutCompleted' } },
+  ] as const)(
+    '[T11][T14][F06] a request applied on a ready basket, and $ending before the first line is sent: its outcome is worded as for a call with no bill, so the first line gives the total or why there is none',
+    ({ by }) => {
+      const b = bench();
+      const coffee = lineNow(b, COFFEE);
+      const withdrawn = withdrawnBy(b, () => b.fakes.register.setQuantity(COFFEE, 1));
+      const status = statusLine(
+        b,
+        record(coffee, 'setQuantity', 'VERIFIED', { observed: observedNow(b, coffee) }),
+      );
+      b.controls.open = () => null;
+      b.dialog.heard(by);
+      expect(render(withdrawn, billNow(b))).toBe(WITHDRAWN_900);
+      expect(render(withdrawn, NO_BILL)).toBe(WITHDRAWN_NO_BILL);
+      expect(render(status, billNow(b))).toBe(CONFIRMED_NO_BILL);
+    },
+  );
 
   it('[T11][F06] End from READY: one answer line with no key and no place, the closing words, then the call ends', () => {
     const b = bench();

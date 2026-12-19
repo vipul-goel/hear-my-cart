@@ -11,6 +11,7 @@ import { statedByStatus, statedFrom } from '../../session/facts/index.js';
 import {
   CHECKOUT_COMPLETED,
   RECEIPT_OUTSTANDING,
+  REVIEW_WITHDRAWN,
   closeBlockedWords,
   laneEndedWords,
   reviewTotalWords,
@@ -59,7 +60,7 @@ export type {
  *   from the bill as it is then; its last sentence, "Press 7 to hear it again.", is for the `linked`
  *   place, and is not said once the lane or the checkout has ended, as 7 does nothing once the call
  *   ends. An edit after Ready: one `outcome` line, that the earlier review total no longer stands,
- *   with the total now.
+ *   with the total now, but for a total that the next line gives (below).
  * - End from READY: the closing words at the `answer` priority, then the call ends.
  * - The end of the lane: when the request open as the lane ends was approved and the register has
  *   not confirmed the change, first an `outcome` line that says so, naming its item; then the words
@@ -82,6 +83,22 @@ export type {
  * first sentence alone, which stays true, and never "Press 9 to have them review it.". Once the
  * lane has ended, no line about an open state is said. Once the lane or the checkout has ended, a
  * status is worded as for a call with no bill: no item, no amount and no offer of a new request.
+ *
+ * The total is said once when a request is applied on a ready basket. Two lines are then given in
+ * one step: that the earlier review total no longer stands, and the request's status, whose words
+ * end with the total. The first leaves its total out while the second is still to come and would
+ * give the total. Both are decided each time the first is rendered, from the view then:
+ * - still to come: the status was given after the first line and has not been rendered yet. The
+ *   queue sends the outcomes in their order, so such a status follows, after the hold for its write.
+ *   One rendered already does not count, so the first line, said again after it, has its total. Nor
+ *   does one whose place in the queue a later status under the same key has taken;
+ * - would give the total: its words from this view state it (`statedByStatus`). So the first line
+ *   keeps its total before a change made by hand, a request that came to nothing, a bill that is not
+ *   available or whose prices or discounts are incomplete, and once the lane or the checkout ended.
+ * Whenever this cannot be told, the first line has its total: the caller may hear it twice. What
+ * changes after the first line was sent cannot be taken back: the status is worded as it is sent,
+ * and gives no total when the bill can no longer give one, or no longer shows the discount that was
+ * applied. The first line states the total only when it said it.
  *
  * The announcement is read as the words are given, and so is the open request as the lane ends, so
  * a fault in either is thrown on; the lane is still taken as ended for every line sent after that.
@@ -115,11 +132,32 @@ const CLOSING: OutcomeWords = words(
   'end',
 );
 
+/** A request's status whose line was given and has not been rendered yet. */
+interface StatusToCome {
+  readonly request: Request;
+  readonly coalesceKey: string | undefined;
+  /** Where its line comes among the status lines given on this call, from 1. */
+  readonly order: number;
+}
+
+/** Whether the line for this status, worded from this view, gives the total. */
+function givesTotal(request: Request, view: BasketView): boolean {
+  try {
+    return statedByStatus(request, view).some(({ field }) => field === 'total');
+  } catch {
+    return false;
+  }
+}
+
 export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   /** The lane has ended: no line about a request's open state is said from now on. */
   let laneEnded = false;
   /** The lane or the checkout has ended: a request's status is worded as for a call with no bill. */
   let billEnded = false;
+  /** How many status lines have been given. */
+  let statusesGiven = 0;
+  /** The status lines given and not rendered yet. */
+  let statusesToCome: readonly StatusToCome[] = [];
 
   /**
    * The request a line about an open state is about, as the line is sent:
@@ -168,6 +206,16 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     const { requestId, lineId, status, observed } = request;
     if (status === 'APPROVED_PENDING') return NOTHING;
     const open = isOpenRequestStatus(status);
+    const coalesceKey = observed === null ? undefined : lineChangeKey(lineId, observed.lineVersion);
+    statusesGiven += 1;
+    const toCome: StatusToCome = { request, coalesceKey, order: statusesGiven };
+    // Under one key the queue keeps the later line alone.
+    statusesToCome = [
+      ...statusesToCome.filter(
+        (other) => coalesceKey === undefined || other.coalesceKey !== coalesceKey,
+      ),
+      toCome,
+    ];
     /** Whether the line has been rendered: the queue renders it each time it tries to send it. */
     let rendered = false;
     /** The view the status was last worded from. */
@@ -175,11 +223,12 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     return words([
       {
         priority: 'outcome',
-        ...(observed === null ? {} : { coalesceKey: lineChangeKey(lineId, observed.lineVersion) }),
+        ...(coalesceKey === undefined ? {} : { coalesceKey }),
         place: 'status',
         render: (keyed, view) => {
           const first = !rendered;
           rendered = true;
+          statusesToCome = statusesToCome.filter((other) => other !== toCome);
           if (open) {
             if (laneEnded) return '';
             // The first time, the line that a change is uncertain is said whatever came after it,
@@ -211,6 +260,31 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
       render: (keyed, view) => {
         shown = view();
         return worded(shown, keyed);
+      },
+      states: () => statedFrom(shown, TOTAL),
+    };
+  }
+
+  /**
+   * The line that the earlier review total no longer stands. Its total is left out while a status
+   * line given after it is still to come and would give the total from the view as this line is sent
+   * (see the header); it then states nothing.
+   */
+  function withdrawnLine(): OutcomeLine {
+    const givenBefore = statusesGiven;
+    /** The view the total was last said from; that of a call with no bill when it was left out. */
+    let shown = NO_BILL;
+    return {
+      priority: 'outcome',
+      render: (_keyed, view) => {
+        const now = view();
+        const follows =
+          !billEnded &&
+          statusesToCome.some(
+            ({ request, order }) => order > givenBefore && givesTotal(request, now),
+          );
+        shown = follows ? NO_BILL : now;
+        return follows ? REVIEW_WITHDRAWN : reviewWithdrawnWords(now);
       },
       states: () => statedFrom(shown, TOTAL),
     };
@@ -280,7 +354,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
             ),
           ]);
         case 'reviewWithdrawn':
-          return words([totalLine({ priority: 'outcome' }, (view) => reviewWithdrawnWords(view))]);
+          return words([withdrawnLine()]);
         case 'checkoutCompleted':
           billEnded = true;
           return CLOSING;

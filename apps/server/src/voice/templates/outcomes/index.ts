@@ -113,9 +113,16 @@ export function reviewTotalWords(view: BasketView, keyed: boolean): string {
   }
 }
 
+/**
+ * A ready basket was edited: the earlier review total no longer stands. Said alone only when the
+ * line of a request's outcome follows it and gives the total now.
+ */
+export const REVIEW_WITHDRAWN =
+  'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
+
 /** A ready basket was edited: the earlier review total no longer stands, then the total now. */
 export function reviewWithdrawnWords(view: BasketView): string {
-  return `Your basket changed after it was marked ready, so the earlier review total no longer stands. ${totalNow(view)}`;
+  return `${REVIEW_WITHDRAWN} ${totalNow(view)}`;
 }
 
 /** End from READY: the cashier has finished the review, and the call ends. It is never a payment. */

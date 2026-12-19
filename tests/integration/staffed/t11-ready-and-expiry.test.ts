@@ -9,6 +9,7 @@ import {
   LANE_CANCELLED,
   NO_BREAD,
   ONE_COFFEE,
+  RICE_DISCOUNT,
   TWO_PACKETS_SHOWN,
   askAndSend,
   billNowShows,
@@ -248,6 +249,69 @@ describe('[T11] an edit after Ready', () => {
     expect(caller.lines().filter((line) => line === REVIEW_1140)).toHaveLength(1);
     expectUntouched(bystander, a);
   });
+
+  it('[T11] coffee set to one by hand on a basket marked ready, with the request for one open: the line that the review total no longer stands gives the new total, as "Your bill already shows one." after it gives none [EC-READY-05, EC-RACE-01]', async () => {
+    const { world, a, bystander } = await openShop();
+    const { cashier, caller } = a;
+    expect(await cashier.ready()).toEqual(APPLIED);
+    expect(caller.heard()).toEqual([REVIEW_1140]);
+    await caller.hearOut();
+    const card = await send(world, a, ONE_COFFEE);
+    expect(cashier.bill().state).toBe('READY');
+
+    expect(await cashier.setQuantity(ITEMS.coffee, 1)).toEqual(APPLIED);
+    expect(cashier.bill()).toMatchObject({ state: 'SCANNING', totalPaise: 90_000 });
+    expect(cashier.card()).toMatchObject({
+      requestId: card.requestId,
+      status: 'VERIFIED',
+      origin: 'MANUAL',
+    });
+    await world.pass(world.config.timing.coalesceMs);
+    await caller.hearEverythingOut();
+    expect(caller.heard()).toEqual([
+      'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is nine hundred rupees.',
+      'Your bill already shows one.',
+    ]);
+    await expectSilence(world, a);
+    expectUntouched(bystander, a);
+  });
+
+  it.each([
+    {
+      named: 'a removal',
+      request: NO_BREAD,
+      total: 104_000,
+      outcome: 'Bread is no longer on your bill. Your current total is one thousand forty rupees.',
+    },
+    {
+      named: 'the rice offer',
+      request: RICE_DISCOUNT,
+      total: 110_000,
+      outcome:
+        'Your bill now shows a discount of forty rupees on rice. Your current total is one thousand one hundred rupees.',
+    },
+  ])(
+    '[T11] $named approved on a basket marked ready: the total is said once, at the end of the outcome, and not in the line that the review total no longer stands [EC-READY-14]',
+    async ({ request, total, outcome }) => {
+      const { world, a, bystander } = await openShop();
+      const { cashier, caller } = a;
+      expect(await cashier.ready()).toEqual(APPLIED);
+      expect(caller.heard()).toEqual([REVIEW_1140]);
+      await caller.hearOut();
+      const card = await send(world, a, request);
+
+      expect(await cashier.approve(card)).toEqual(APPLIED);
+      expect(cashier.bill()).toMatchObject({ state: 'SCANNING', totalPaise: total });
+      await world.pass(world.config.timing.coalesceMs);
+      await caller.hearEverythingOut();
+      expect(caller.heard()).toEqual([
+        'Your basket changed after it was marked ready, so the earlier review total no longer stands.',
+        outcome,
+      ]);
+      await expectSilence(world, a);
+      expectUntouched(bystander, a);
+    },
+  );
 });
 
 describe('[T11] End', () => {
@@ -293,7 +357,7 @@ describe('[T11] End', () => {
     await world.pass(world.config.timing.coalesceMs);
     await caller.hearEverythingOut();
     expect(caller.heard()).toEqual([
-      'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is nine hundred rupees.',
+      'Your basket changed after it was marked ready, so the earlier review total no longer stands.',
       'Your bill now shows one packet. Your current total is nine hundred rupees.',
     ]);
     await expectSilence(world, a);

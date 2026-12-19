@@ -75,7 +75,8 @@ export interface OutcomeLine {
   /**
    * What the words last rendered state of the bill (`Utterance.states`), from the view that
    * rendering read: for a request's status, the review total, and the notice that the review total
-   * no longer stands. None when they give no such fact. Left out on every other line.
+   * no longer stands. None when they give no such fact, as when that notice leaves its total to the
+   * request's status that follows it. Left out on every other line.
    */
   readonly states?: () => readonly Question[];
 }
