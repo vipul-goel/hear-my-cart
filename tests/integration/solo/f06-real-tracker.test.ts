@@ -47,11 +47,14 @@ describe('[F06][T06] a solo call with the fail-closed playback tracker', () => {
       PLAYBACK_UNCERTAIN,
       ONE_COFFEE.readback,
     ]);
-    // At the readback 9 is no key of the simulated cashier. What else is said of it there, while the
-    // call cannot tell that the readback finished, no document fixes.
+    // At the readback 9 is no key of the simulated cashier. The call cannot tell that the readback
+    // finished, so 9 gets the same words as the 1 above, as any key but 2 and star does, and the
+    // request is read again (docs/keypad.md, "After a request is read back"). Nothing follows in the
+    // quiet.
     const atReadback = await caller.press('9');
     await world.pass(world.config.timing.alertQuietMs);
     atReadback.push(...caller.heard());
+    expect(atReadback, '9 at the readback').toEqual([PLAYBACK_UNCERTAIN, ONE_COFFEE.readback]);
     for (const line of atReadback) expect(line).not.toMatch(/\bsimulated cashier\b|\bbill\b/i);
 
     expect(await caller.press('2')).toEqual([REQUEST_CANCELLED]);
