@@ -564,7 +564,7 @@ Decisions that cost money or need an account belong to the project owner.
 
 These could not be settled from documentation and are recorded on the first live call before the consent gate is trusted:
 
-1. The payload shapes of the speaker events and the tokens-played events.
+1. The payload shapes of the speaker events and the tokens-played events. The closing quiet of a solo demo takes an `info` message whose `name` is `clientSpeaking` as a sign that the caller is speaking, and does not read its value. Whether that message arrives in this form, and whether it comes as the caller begins to speak, is not known yet. Without it, speech cancels the quiet only once its words arrive or it interrupts the call's own speech.
 2. Whether any event reliably indicates that an utterance finished playing, and how an interrupted utterance is reported.
 3. Whether a keypress during playback produces an `interrupt` message, and whether such digits are delivered immediately or buffered.
 4. Whether a per-message non-interruptible setting also blocks keypad interruption (pause mode needs the keypad to keep working).
