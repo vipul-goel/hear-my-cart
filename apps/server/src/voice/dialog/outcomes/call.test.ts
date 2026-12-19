@@ -721,7 +721,10 @@ describe('[T12][F08] an outcome cut into and kept, then said again', () => {
   });
 
   it.each([
-    { ...BY_SEVEN, after: [READY_BLOCKED_COFFEE, MENU_LEFT] },
+    {
+      ...BY_SEVEN,
+      after: [READY_BLOCKED_COFFEE, 'Connected. Ask about your bill or press 0 for help.'],
+    },
     { ...AT_THE_PAUSE, after: [READY_BLOCKED_COFFEE] },
   ])(
     '[T11][T12][F06] staffed call with a request open: Ready refused while the keypad menu is open is said without "Press 6 for its status.", and the caller cuts into it, so it is kept; 0 leaves the menu; $by then says it again, with that sentence, as the call is back in the linked call',
@@ -740,7 +743,8 @@ describe('[T12][F08] an outcome cut into and kept, then said again', () => {
       expect(h.fresh(), '0 in the item list').toEqual([MENU_LEFT]);
 
       await ask(h);
-      // After the kept line, 7 also says the last answer: the line that the menu was left.
+      // After the kept line, 7 also says the last answer before the menu: it passes over the line
+      // that the menu was left.
       expect(h.fresh(), 'what is said').toEqual(after);
       await h.settle(5_000);
       expect(h.fresh(), 'what is said after it').toEqual([]);

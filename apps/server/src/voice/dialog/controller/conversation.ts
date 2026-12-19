@@ -345,7 +345,9 @@ import {
  *     context (above). 7 and a repeat asked for in speech do not say these lines again outside the
  *     menu, but after a call to the speech queue that throws, or a send that fails (below). The
  *     lines that close the menu name no key and are said, unless the step that queued them threw
- *     (`guidedStep`);
+ *     (`guidedStep`). One of them, "You have left the keypad menu.", said for 0 in the item list,
+ *     is passed over by 7 and a repeat asked for in speech as a line of the menu is; the others
+ *     are said again as any answer is;
  *   - the line that the review total waits, the recovery prompt, the line after two questions
  *     back, the refusal of an unsupported request, and the two lines that a request is already
  *     open (said in place of a question back, and the draft dialog's refusal of a change): until
@@ -366,13 +368,14 @@ import {
  *   answer queued before it may still be waiting to be sent (`WatchedSessions.answerWaiting`), gets
  *   no line of its own: the line said again, or "There is nothing to repeat yet.", is withdrawn at
  *   once (`repeatLast`). Handled once they have all been sent, outside the keypad menu, and not
- *   after a request's outcome, it does not say a line of the menu again: when the last answer sent
- *   is one, the line said again is taken back at once, and in its place the call says the last
- *   answer sent from outside the menu, worded as it is sent and held for the context as a line said
- *   again is, or "There is nothing to repeat yet." when it has sent none (`repeatLast`). That
- *   answer is the last one sent that is no line of a menu and was queued while no keypad menu was
- *   open, or closed one, or is an answer of the outcomes dialog, such as the review total announced
- *   while the menu is open (`watched-session.ts`): most often the last answer before the menu
+ *   after a request's outcome, it does not say a line of the menu again, nor the line that the menu
+ *   was left, which is marked as one (`guidedStep`): when the last answer sent is such a line, the
+ *   line said again is taken back at once, and in its place the call says the last answer sent from
+ *   outside the menu, worded as it is sent and held for the context as a line said again is, or
+ *   "There is nothing to repeat yet." when it has sent none (`repeatLast`). That answer is the last
+ *   one sent that is not marked as a line of a menu and was queued while no keypad menu was open, or
+ *   closed one, or is an answer of the outcomes dialog, such as the review total announced while
+ *   the menu is open (`watched-session.ts`): most often the last answer before the menu
  *   opened, which can be a line about how an earlier request ended, such as the line that it was
  *   cancelled when the hash key ended its readback to open the menu. A prompt for a key with no
  *   action, queued while the menu is open, is a line of the menu too (`noAction`), since the 0 it
@@ -1714,7 +1717,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * place before are withdrawn. A quantity entry that the menu answers with its prompt again, or its
    * range prompt, keeps its place (`entry`), so the lines before it are kept. The lines that close
    * the menu name no key and are not placed, and they count as answers from outside the menu, also
-   * when queued while it was open (`WatchedSessions.markClosingLines`). A step that throws is a
+   * when queued while it was open (`WatchedSessions.markClosingLines`), but for the line that the
+   * menu was left, said for 0 in the item list (`leave`), which is marked as a line of the menu, so
+   * that 7 and a repeat asked for in speech pass over it (`repeatLast`). A step that throws is a
    * failed step, and closes the menu: the lines it queued before it threw held for a place in the
    * menu, are lines of the menu whatever they are, and are withdrawn with the call in the linked
    * call. A line whose call to the speech queue threw is neither marked, placed nor withdrawn here,
@@ -1724,7 +1729,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * move of the menu that withdraws the lines placed before it is told to the key places too
    * (`places.menuMoved`), as `enter` tells them of each move to another context.
    */
-  const guidedStep = (target: FlowSession, step: () => GuidedStep, entry = false): void => {
+  const guidedStep = (
+    target: FlowSession,
+    step: () => GuidedStep,
+    by: 'key' | 'entry' | 'leave' = 'key',
+  ): void => {
     const taken = watched.watch(step);
     const queued = taken.queued.said;
     if (taken.threw) {
@@ -1739,14 +1748,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return;
     }
     const next = taken.result;
-    if (next.kind === 'menu') watched.markMenuLines(target, queued);
+    if (next.kind === 'menu' || by === 'leave') watched.markMenuLines(target, queued);
     else watched.markClosingLines(target, queued);
     follow(target, next);
     if (next.kind !== 'menu') return;
     // A step that asked the queue for no line did not move the menu: an action that does not fit
     // where the menu stands. One whose line came back with no id may have moved it.
     if (queued.length === 0 && taken.queued.lost === 0) return;
-    const samePlace = entry && next.context === 'guidedQuantity';
+    const samePlace = by === 'entry' && next.context === 'guidedQuantity';
     if (!samePlace) {
       withdraw(target, (line) => line.holds === 'position');
       places.menuMoved();
@@ -1948,8 +1957,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), the line
    *   said again holds for the context it was asked for in, whatever it repeats, and is withdrawn
    *   once the call leaves that context; "There is nothing to repeat yet." names no key and stays.
-   * - In that case, outside the keypad menu, a line of the menu is not said again: when the last
-   *   answer sent is one (`WatchedSessions.lastSentIsMenuLine`), the line said again is taken back
+   * - In that case, outside the keypad menu, a line of the menu is not said again, and neither is
+   *   the line that the menu was left, marked as one (`guidedStep`): when the last answer sent is
+   *   so marked (`WatchedSessions.lastSentIsMenuLine`), the line said again is taken back
    *   at once, and the last answer sent from outside the menu
    *   (`WatchedSessions.lastSentOutsideMenu`) is queued in its place, after the outcomes released,
    *   by its own render function: it is worded as it is sent, as a line said again is, the answer
@@ -2077,7 +2087,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       case 'back':
       case 'chooseAction': {
         const guidedAction: GuidedKeyAction = action;
-        guidedStep(target, () => guided.act(guidedAction, target));
+        // 0 in the item list leaves the menu; in the action menu it goes back to the list.
+        const leaves = action.kind === 'back' && context === 'guidedItems';
+        guidedStep(target, () => guided.act(guidedAction, target), leaves ? 'leave' : 'key');
         return;
       }
       case 'soloSignal':
@@ -2700,7 +2712,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           return;
         }
         if (context !== 'guidedQuantity' || entry.mode !== 'quantityDigits') return;
-        guidedStep(target, () => guided.quantity(entry, target), true);
+        guidedStep(target, () => guided.quantity(entry, target), 'entry');
       } catch {
         failed('digits');
       }

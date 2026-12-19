@@ -102,7 +102,8 @@ import {
  *
  * The last part covers the review total announced while the keypad menu is open: an answer from
  * outside the menu, said there without "Press 7 to hear it again.", which a repeat says whole once
- * the menu has closed without a line of its own.
+ * the menu has closed without a line of its own, or with the line that the menu was left, which a
+ * repeat passes over.
  *
  * Each call is on the sample basket (two packets of instant coffee; rice, bread and tea, one each),
  * with a test resolver for speech and no model. The request is the removal of instant coffee, or a
@@ -1234,12 +1235,13 @@ for (const repeat of REPEATS) {
     await repeatSays(c, repeat, [READY_1140]);
   });
 
-  it(`${ID} staffed call, Ready while the keypad menu is open, then 0, which closes it with the line that the menu was left: ${repeat.by} says that line again, not the review total`, async () => {
+  it(`${ID} staffed call, Ready while the keypad menu is open, then 0, which closes it with the line that the menu was left: ${repeat.by} passes over that line and says the review total again, whole, not the earlier total; a second one says it again`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await openMenu(c.h);
     await readyInTheMenu(c.h);
     expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
-    await repeatSays(c, repeat, [MENU_LEFT]);
+    await repeatSays(c, repeat, [READY_1140]);
+    await repeatSays(c, repeat, [READY_1140]);
   });
 }

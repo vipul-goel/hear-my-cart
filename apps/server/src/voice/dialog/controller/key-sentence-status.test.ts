@@ -36,6 +36,7 @@ import {
 import {
   BY_SEVEN,
   REPEATS,
+  firstLine,
   isReadback,
   keyAndItsLine,
   noActionIn,
@@ -394,7 +395,7 @@ it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: t
 for (const repeat of REPEATS) {
   const ids = repeat === BY_SEVEN ? '[T12][F04][F06]' : '[F04][F06]';
 
-  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said without "Press 9 to have them review it."; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, then the line that the menu was left`, async () => {
+  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said without "Press 9 to have them review it."; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, then the first line of the call, the last answer before the menu, and not the line that the menu was left`, async () => {
     const c = await requestOpenCall('solo');
     receive(c.h);
     c.h.press('#0');
@@ -404,7 +405,10 @@ for (const repeat of REPEATS) {
     ]);
     c.h.interrupt();
     expect(await heard(c.h), 'what is said for the cut').toEqual([]);
-    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([receiptWhole(c.h), MENU_LEFT]);
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([
+      receiptWhole(c.h),
+      firstLine(c.mode),
+    ]);
     await nineActs(c.h);
   });
 }

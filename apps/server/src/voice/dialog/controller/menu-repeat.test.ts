@@ -96,15 +96,17 @@ import {
  *   and gets the prompt again once 10 seconds have passed; in the quantity entry, after its prompt
  *   or after the range prompt, 7 is a digit of the entry; speech gets the menu's keys, also right
  *   after the prompt. None of them says an answer from before the menu.
- * - When the menu closed with a line that names no key of the menu as the last answer sent, a
- *   repeat says that line again: the line that the menu was left (0 in the item list), the line
- *   that the bill cannot be read, the pause message (star while the readback opened from the menu
- *   was being read), and how that readback ended: cancelled with 2, timed out, or its item changed
- *   on the bill. So it does when the prompt for a key with no action was the last answer sent
- *   before 0 left the menu (from the action menu, 0 and 0 at once, so that the item line is not
- *   said), or before the menu closed with a removal drafted in it whose readback was then
- *   cancelled with 2: the line that the menu was left, or that the request was cancelled, came
- *   after the prompt.
+ * - 0 in the item list says that the menu was left. A repeat passes over that line as over a line
+ *   of the menu, and says the last answer sent before the menu opened. So it does when the prompt
+ *   for a key with no action was the last line sent before 0 left the menu (from the action menu, 0
+ *   and 0 at once, so that the item line is not said). More of this is in menu-left-repeat.test.ts.
+ * - When the menu closed with another line that names no key of the menu as the last answer sent, a
+ *   repeat says that line again: the line that the bill cannot be read, the pause message (star
+ *   while the readback opened from the menu was being read), and how that readback ended: cancelled
+ *   with 2, timed out, or its item changed on the bill. So it does when the prompt for a key with no
+ *   action was the last answer sent before the menu closed with a removal drafted in it whose
+ *   readback was then cancelled with 2: the line that the request was cancelled came after the
+ *   prompt.
  * - When the request prepared in the menu was sent, by a fresh 1 once its readback was heard to the
  *   end, the call says the request's status, which is an outcome and not an answer. While that is
  *   the last thing said, a repeat says the request's status again, as it stands then: not the last
@@ -132,10 +134,9 @@ import {
  * - Which answer is from before the menu goes by the order the lines were queued. An answer queued
  *   before the hash key and sent counts, even when it was sent after the menu opened: keys pressed
  *   before the welcome is sent, and the line that a request was cancelled as the hash key ended its
- *   readback. No line queued while a menu was open counts, the lines of an earlier menu included,
- *   except the line that closed an earlier menu (that the menu was left), which counts for a later
- *   one. A step of the menu that fails closes it, and no line it queued is said. A second repeat
- *   says the same answer as the first.
+ *   readback. No line of a menu counts, the lines of an earlier menu included, and neither does the
+ *   line that an earlier menu was left. A step of the menu that fails closes it, and no line it
+ *   queued is said. A second repeat says the same answer as the first.
  * - An outcome the caller cut into and that was kept to be said again is said first, as ever; when it
  *   was the last thing said, the request's status in the same words does not follow it.
  * - A repeat asked for while an answer queued before it has not been sent gets no line of its own;
@@ -374,6 +375,19 @@ for (const at of NO_ACTION_PLACES) {
  * The menu closed with a line that names no key of the menu
  * ------------------------------------------------------------------------------------------ */
 
+for (const repeat of REPEATS) {
+  it(`${repeat.ids} staffed call, the total said for 3 before the keypad menu, then the menu left with 0 in the item list: ${repeat.by} says the total again, not the line that the menu was left and not a line of the menu`, async () => {
+    const c = await linkedCall('staffed');
+    await TOTAL.give(c);
+    await openMenu(c.h);
+    expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
+    expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+}
+
+/** A closing whose line a repeat says again: every one but 0 in the item list, above. */
 interface Closing {
   /** As the test names say it. */
   readonly how: string;
@@ -384,15 +398,6 @@ interface Closing {
 }
 
 const CLOSINGS: readonly Closing[] = [
-  {
-    how: 'the menu left with 0 in the item list',
-    close: async (c) => {
-      await openMenu(c.h);
-      expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
-      expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
-      return MENU_LEFT;
-    },
-  },
   {
     how: 'the menu closed by 1 in the item list once the bill cannot be read',
     close: async (c) => {
@@ -941,14 +946,14 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} ${leftFirst}; ${REFUSED}: ${repeat.by} says the line that the menu was left again, as the line that closed the earlier menu is the last answer before the later one, not the total and never a line of the menu`, async () => {
+  it(`${repeat.ids} ${leftFirst}; ${REFUSED}: ${repeat.by} says the total again, the last answer before the earlier menu, not the line that the menu was left and never a line of the menu`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await openMenu(c.h);
     expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
     await sendFromMenu(c, REMOVAL);
     await readyRefused(c.h);
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([MENU_LEFT]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 }
@@ -1104,25 +1109,25 @@ for (const prompted of PROMPTS_THEN_SENDS) {
 }
 
 for (const repeat of REPEATS) {
-  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open and is the last answer sent before 0 leaves the menu: ${repeat.by} says the line that the menu was left again, which 0 said after that prompt, not that prompt and not the total`, async () => {
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; the keypad menu opened with the hash key, and 7 in the item list, a key with no action there, whose prompt is sent while the menu is open and is the last line sent before 0 leaves the menu: ${repeat.by} says the total again, not the line that the menu was left, which 0 said after that prompt, and not that prompt`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await openMenu(c.h);
     await promptForSeven(c, 'guidedItems');
     expect(await pressKey(c.h, '0'), 'the line that the menu was left').toEqual([MENU_LEFT]);
     expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([MENU_LEFT]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open; then 0 and 0 at once, which go back to the item list and leave the menu before the item line is sent, so that prompt is the last answer sent before the menu closes: ${repeat.by} says the line that the menu was left again, which the second 0 said after that prompt, not that prompt and not the total`, async () => {
+  it(`${repeat.ids} staffed call, ${TOTAL.name}; in the action menu for instant coffee, 7, a key with no action there, whose prompt is sent while the menu is open; then 0 and 0 at once, which go back to the item list and leave the menu before the item line is sent, so that prompt is the last line sent before the menu closes: ${repeat.by} says the total again, not the line that the menu was left, which the second 0 said after that prompt, and not that prompt`, async () => {
     const c = await linkedCall('staffed');
     await TOTAL.give(c);
     await chooseCoffee(c.h);
     await promptForSeven(c, 'guidedAction');
     expect(await pressKeys(c.h, '00'), 'the line that the menu was left').toEqual([MENU_LEFT]);
     expect(c.h.inputMode(), 'the input mode once the menu is left').toBe('conversation');
-    expect(await repeat.ask(c), 'what the repeat says').toEqual([MENU_LEFT]);
+    expect(await repeat.ask(c), 'what the repeat says').toEqual([totalNow(c.h)]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 

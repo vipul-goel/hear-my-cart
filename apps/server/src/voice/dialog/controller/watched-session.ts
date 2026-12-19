@@ -90,19 +90,20 @@ import {
  * which the queue keeps but never sends, since the socket refuses only once it has closed, and it
  * does not open again.
  * - Lines of the keypad menu: the conversation marks them (`markMenuLines`) by their ids as soon as
- *   they are queued, before the queue can render them. A call to the queue that throws gives back
- *   no id, though the queue may have taken its line: that line is not marked, and the view does not
- *   take it for a line of the menu.
+ *   they are queued, before the queue can render them. It marks the line that the menu was left,
+ *   said for 0 in the item list, the same way, so that a repeat passes over that line too, though
+ *   it closes the menu. A call to the queue that throws gives back no id, though the queue may have
+ *   taken its line: that line is not marked, and the view does not take it for a line of the menu.
  * - From outside the menu: each answer is noted, as it is queued, as queued while a keypad menu was
- *   open or not, as the conversation says (`menuOpen`); the conversation marks as not the lines that
- *   close the menu, and the answers of the outcomes dialog, such as the review total, which are no
- *   lines of the menu (`markClosingLines`), by their ids too. The last answer sent from outside the
- *   menu is the last one whose rendering gave words that is not marked as a line of a menu and was
- *   not queued while a menu was open: an answer queued before a menu opened counts though it is
- *   sent after, and so does a line marked with `markClosingLines`. A line whose call threw is taken
- *   as it was noted when queued: a line of the menu queued while no menu was open, as the item line
- *   is when the hash key opens the menu, counts, and a line that closed a menu, or the review total,
- *   queued while a menu was open, does not.
+ *   open or not, as the conversation says (`menuOpen`); the conversation marks as not the other
+ *   lines that close the menu, and the answers of the outcomes dialog, such as the review total,
+ *   which are no lines of the menu (`markClosingLines`), by their ids too. The last answer sent from
+ *   outside the menu is the last one whose rendering gave words that is not marked as a line of a
+ *   menu and was not queued while a menu was open: an answer queued before a menu opened counts
+ *   though it is sent after, and so does a line marked with `markClosingLines`. A line whose call
+ *   threw is taken as it was noted when queued: a line of the menu queued while no menu was open, as
+ *   the item line is when the hash key opens the menu, counts, and a line that closed a menu, or the
+ *   review total, queued while a menu was open, does not.
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent, and with it what the line states (`states`), so
  * that the line said again states it too.
@@ -193,17 +194,18 @@ export interface WatchedSessions {
    */
   answerWaiting(view: FlowSession): boolean;
   /**
-   * Marks answers just queued with `say` through the view of a session as lines of the keypad menu
-   * (see the header). An id of an answer that the view does not count as waiting is passed by. An
-   * answer just queued with no coalescing key counts once its id has come back, as the queue
-   * renders lines only when its timer fires, never inside a call to it.
+   * Marks answers just queued with `say` through the view of a session as lines of the keypad menu,
+   * the line that the menu was left included (see the header). An id of an answer that the view
+   * does not count as waiting is passed by. An answer just queued with no coalescing key counts
+   * once its id has come back, as the queue renders lines only when its timer fires, never inside a
+   * call to it.
    */
   markMenuLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**
    * Marks answers just queued with `say` through the view of a session as lines that closed the
-   * keypad menu, or that are no lines of it, as the review total is: each counts as from outside
-   * the menu, also when it was queued while the menu was open (see the header). An id is passed by
-   * as `markMenuLines` passes it by.
+   * keypad menu, but for the line that the menu was left (`markMenuLines`), or that are no lines of
+   * it, as the review total is: each counts as from outside the menu, also when it was queued while
+   * the menu was open (see the header). An id is passed by as `markMenuLines` passes it by.
    */
   markClosingLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**
