@@ -16,8 +16,9 @@
  * - A quantity is stated as a fact ("Two packets are on the register"), never as a diagnosis of a
  *   duplicate or a mistake. A change is told from the lines before and after it; a difference
  *   between totals is never told as a saving.
- * - A request status reports a quantity or an amount only from an available view. No words in any
- *   state say paid or payment.
+ * - A request status reports a quantity or an amount only from an available view. A count that is
+ *   not the one a quantity request asked for is never told as its result. No words in any state say
+ *   paid or payment.
  * - Both templates are total: they return words for any view, question or request, and never
  *   throw.
  */
@@ -540,6 +541,11 @@ function deliveredWords(view: BasketView, reviewKey: boolean): string {
   return view.reason === 'stale' ? ON_SCREEN : DELIVERED;
 }
 
+/**
+ * Verified: what the bill shows of the change, with the current total when the cashier approved it.
+ * A line whose count is no longer the one a quantity request asked for is not told as what came of
+ * the request: that the register confirmed it is one sentence, and the line as it stands another.
+ */
 function verifiedWords(
   request: Request,
   view: BasketFacts | null,
@@ -554,6 +560,11 @@ function verifiedWords(
     case 'setQuantity':
     case 'remove': {
       if (again !== null) return manual ? again : joined(again, totalSentence(view));
+      if (request.kind === 'setQuantity' && line.quantity !== request.proposedQuantity) {
+        const now = lineNow(line, null);
+        if (now === null) return CONFIRMED;
+        return joined(CONFIRMED, now, manual ? null : totalSentence(view));
+      }
       if (line.quantity === 0) {
         return manual
           ? `${capitalized(name)} was already removed from your bill.`

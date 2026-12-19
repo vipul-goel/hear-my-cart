@@ -649,6 +649,53 @@ describe('[F08] what the status of a request states is what its words give', () 
     }
   });
 
+  it('[F08] word for word, a verified quantity request by the count asked for and the count now: the quantity whenever the words say how the line stands, the total where they give it, and nothing beside a confirmation alone', () => {
+    const quantity = questionOf('quantity');
+    const total = questionOf('total');
+    const confirmed = 'The register confirmed your request.';
+    const two = 'Two packets are on the register.';
+    const gone = 'Instant coffee is no longer on the bill.';
+    const sum = 'Your current total is nine hundred rupees.';
+    const asked = (proposedQuantity: number, origin: 'COMMAND' | 'MANUAL'): Request =>
+      request('VERIFIED', { proposedQuantity, expectedQuantity: 4, origin });
+    /** The bill with this many packets on the line of the request, or with the line off it. */
+    const shows = (count: number): BasketFacts => {
+      const coffee = line(SKU.coffee, { quantity: count });
+      const place = count === 0 ? { removed: [coffee] } : { lines: [coffee] };
+      return view({ ...place, totalPaise: 90_000 });
+    };
+    /** The count asked for, the bill, the words by command, then by hand; each without the total. */
+    const cases: readonly (readonly [number, number, string, string, readonly Question[]])[] = [
+      [1, 2, `${confirmed} ${two}`, `${confirmed} ${two}`, [quantity]],
+      [3, 2, `${confirmed} ${two}`, `${confirmed} ${two}`, [quantity]],
+      [1, 0, `${confirmed} ${gone}`, `${confirmed} ${gone}`, [quantity]],
+      [2, 2, 'Your bill now shows two packets.', 'Your bill already shows two.', [quantity]],
+      [
+        0,
+        0,
+        'Instant coffee is no longer on your bill.',
+        'Instant coffee was already removed from your bill.',
+        [quantity],
+      ],
+      [1, 100, confirmed, confirmed, []],
+      [1, 2.5, confirmed, confirmed, []],
+    ];
+    for (const [wanted, count, byCommand, byHand, stated] of cases) {
+      const bill = shows(count);
+      const summed = stated.length > 0;
+      const command = asked(wanted, 'COMMAND');
+      expect(requestStatusAnswer(command, bill)).toBe(summed ? `${byCommand} ${sum}` : byCommand);
+      expect(statedByStatus(command, bill), byCommand).toEqual(summed ? [...stated, total] : []);
+      for (const incomplete of [{ pricesComplete: false }, { discountsComplete: false }]) {
+        expect(requestStatusAnswer(command, { ...bill, ...incomplete })).toBe(byCommand);
+        expect(statedByStatus(command, { ...bill, ...incomplete }), byCommand).toEqual(stated);
+      }
+      const hand = asked(wanted, 'MANUAL');
+      expect(requestStatusAnswer(hand, bill)).toBe(byHand);
+      expect(statedByStatus(hand, bill), byHand).toEqual(stated);
+    }
+  });
+
   it('[F08] with the line on the bill, a fact is stated exactly when changing it alone in the view changes the words', () => {
     const coffee = line(SKU.coffee, { quantity: 2, discountPaise: DISCOUNT });
     /** The bill with the line of coffee changed and nothing else: the total stays as it was. */

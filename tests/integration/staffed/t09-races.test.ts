@@ -15,6 +15,7 @@ import {
   askAndSend,
   billNowShows,
   closedAsStale,
+  confirmedSince,
   expectNothingCrossed,
   expectOutcomeOnce,
   expectUntouched,
@@ -291,7 +292,7 @@ describe('[T09] the same coffee is scanned and the card approved', () => {
     expect(await a.cashier.scan(ITEMS.coffee)).toEqual(APPLIED);
     expect(world.scheduler.now()).toBe(instant);
     expect(a.cashier.card()).toMatchObject({ requestId: card.requestId, status: 'VERIFIED' });
-    await expectOutcomeOnce(world, a, billNowShows('two packets', TOTAL_A));
+    await expectOutcomeOnce(world, a, confirmedSince(TWO_PACKETS_SHOWN, TOTAL_A));
     expect(a.cashier.quantityOf(ITEMS.coffee)).toBe(2);
     expect(a.cashier.writes().length - writes, 'the change and the scan').toBe(2);
     expectUntouched(other, a);

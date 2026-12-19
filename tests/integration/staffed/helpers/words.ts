@@ -177,6 +177,15 @@ export function billNowShows(quantity: string, totalPaise: number): string {
   return `Your bill now shows ${quantity}. ${totalLine(totalPaise)}`;
 }
 
+/**
+ * "The register confirmed your request. Two packets are on the register. ...": the count has changed
+ * since the request was met. The total is given for an approved change, and not for one made by hand.
+ */
+export function confirmedSince(shown: string, totalPaise?: number): string {
+  const confirmed = `The register confirmed your request. ${shown}`;
+  return totalPaise === undefined ? confirmed : `${confirmed} ${totalLine(totalPaise)}`;
+}
+
 /** "Bread is no longer on your bill. ...": an approved removal. As built. */
 export function removedFromBill(itemAtStart: string, totalPaise: number): string {
   return `${itemAtStart} is no longer on your bill. ${totalLine(totalPaise)}`;

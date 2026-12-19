@@ -184,6 +184,92 @@ describe('request status: verified', () => {
   });
 });
 
+describe('request status: a verified quantity request, by the count asked for and the count now', () => {
+  const CONFIRMED = 'The register confirmed your request.';
+  const GONE = 'Instant coffee is no longer on the bill.';
+
+  /** The request for this many packets, verified. The line had four when it was confirmed. */
+  function asked(proposedQuantity: number, origin: 'COMMAND' | 'MANUAL'): Request {
+    return request('VERIFIED', { proposedQuantity, expectedQuantity: 4, origin });
+  }
+
+  /** The sample basket with this many packets of instant coffee. */
+  function shows(quantity: number): ReturnType<typeof view> {
+    return sampleWith(line(SKU.coffee, { quantity, version: 3 }));
+  }
+
+  /** A count asked for, another on the bill, the line as it stands, and the total. */
+  const OTHER_COUNTS = [
+    [1, 2, 'Two packets are on the register.', 'one thousand one hundred forty rupees'],
+    [2, 3, 'Three packets are on the register.', 'one thousand three hundred eighty rupees'],
+    [3, 2, 'Two packets are on the register.', 'one thousand one hundred forty rupees'],
+    [2, 1, 'One packet is on the register.', 'nine hundred rupees'],
+    [0, 1, 'One packet is on the register.', 'nine hundred rupees'],
+    [1, 0, GONE, 'six hundred sixty rupees'],
+  ] as const;
+
+  for (const [wanted, count, now, total] of OTHER_COUNTS) {
+    it(`[T10] asked for ${String(wanted)}, and the bill shows ${String(count)}: that the register confirmed the request, then the line as it stands, with the total only for an approved change`, () => {
+      expect(requestStatusAnswer(asked(wanted, 'COMMAND'), shows(count))).toBe(
+        `${CONFIRMED} ${now} Your current total is ${total}.`,
+      );
+      expect(requestStatusAnswer(asked(wanted, 'MANUAL'), shows(count))).toBe(
+        `${CONFIRMED} ${now}`,
+      );
+    });
+
+    it(`[T03] asked for ${String(wanted)}, and the bill shows ${String(count)}: no total while prices or discounts are incomplete, or when it is no amount`, () => {
+      for (const parts of [
+        { pricesComplete: false },
+        { discountsComplete: false },
+        { pricesComplete: false, discountsComplete: false },
+        { totalPaise: 0.5 },
+      ]) {
+        for (const origin of ['COMMAND', 'MANUAL'] as const) {
+          expect(requestStatusAnswer(asked(wanted, origin), { ...shows(count), ...parts })).toBe(
+            `${CONFIRMED} ${now}`,
+          );
+        }
+      }
+    });
+  }
+
+  it('[T10] a count that cannot be put into words: the confirmation alone, with no total', () => {
+    for (const count of [100, 2.5]) {
+      for (const origin of ['COMMAND', 'MANUAL'] as const) {
+        expect(requestStatusAnswer(asked(1, origin), shows(count))).toBe(CONFIRMED);
+      }
+    }
+  });
+
+  it('[T10] the count asked for is on the bill: it is told as what came of the request, also when none were asked for', () => {
+    const cases = [
+      [2, 'Your bill now shows two packets.', 'one thousand one hundred forty', 'two'],
+      [1, 'Your bill now shows one packet.', 'nine hundred', 'one'],
+    ] as const;
+    for (const [count, now, total, already] of cases) {
+      expect(requestStatusAnswer(asked(count, 'COMMAND'), shows(count))).toBe(
+        `${now} Your current total is ${total} rupees.`,
+      );
+      expect(requestStatusAnswer(asked(count, 'MANUAL'), shows(count))).toBe(
+        `Your bill already shows ${already}.`,
+      );
+    }
+    expect(requestStatusAnswer(asked(0, 'COMMAND'), shows(0))).toBe(
+      'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.',
+    );
+    expect(requestStatusAnswer(asked(0, 'MANUAL'), shows(0))).toBe(
+      'Instant coffee was already removed from your bill.',
+    );
+  });
+
+  it('[T10] a line the view does not hold: the confirmation alone', () => {
+    for (const origin of ['COMMAND', 'MANUAL'] as const) {
+      expect(requestStatusAnswer(asked(1, origin), view())).toBe(CONFIRMED);
+    }
+  });
+});
+
 describe('request status: closed without a change', () => {
   it('[F06] a discount review closed with no change is checked against the bill', () => {
     const review = request('REVIEWED_NO_CHANGE', { kind: 'discountReview', lineId: rice });
@@ -485,18 +571,27 @@ describe('request status: the item of the request removed and scanned again as a
       [line(SKU.coffee, { lineId: again, quantity: 0, version: 2 })],
     ].flatMap((lines) => billsWith(lines, { totalPaise: 66_000 }));
     const gone = 'Instant coffee is no longer on the bill.';
-    for (const kind of CHANGES) {
-      says(
-        request('VERIFIED', { kind }),
-        bills,
-        'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.',
-      );
-      says(
-        request('VERIFIED', { kind, origin: 'MANUAL' }),
-        bills,
-        'Instant coffee was already removed from your bill.',
-      );
-    }
+    says(
+      request('VERIFIED', { kind: 'remove' }),
+      bills,
+      'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.',
+    );
+    says(
+      request('VERIFIED', { kind: 'remove', origin: 'MANUAL' }),
+      bills,
+      'Instant coffee was already removed from your bill.',
+    );
+    // One packet was asked for, so that none is left is not what came of the request.
+    says(
+      request('VERIFIED', { kind: 'setQuantity' }),
+      bills,
+      `The register confirmed your request. ${gone} Your current total is six hundred sixty rupees.`,
+    );
+    says(
+      request('VERIFIED', { kind: 'setQuantity', origin: 'MANUAL' }),
+      bills,
+      `The register confirmed your request. ${gone}`,
+    );
     for (const kind of REQUEST_KINDS) {
       says(
         request('DECLINED', { kind }),
