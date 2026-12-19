@@ -15,6 +15,7 @@ import {
   DONE,
   ONE_COFFEE,
   ONE_COFFEE_PAISE,
+  RECEIPT_MS,
   RICE,
   SAMPLE_PAISE,
   TEA,
@@ -38,7 +39,7 @@ async function decide(
   proposal: Proposal,
 ): Promise<void> {
   demo.send(sku, proposal);
-  await world.settle();
+  await world.receive();
   expect(demo.open().status).toBe('DELIVERED');
   expect(demo.nine()).toEqual(DONE);
   await world.settle();
@@ -74,7 +75,7 @@ describe('[F06] 9 before a confirmed submission', () => {
       'after a withdrawal of a request that waited for it',
       async (demo, world) => {
         demo.send(COFFEE, ONE_COFFEE);
-        await world.settle();
+        await world.receive();
         expect(demo.open().status).toBe('DELIVERED');
         await withdraw(demo);
       },
@@ -97,7 +98,7 @@ describe('[F06] 9 before a confirmed submission', () => {
       const world = createSoloWorld();
       const demo = await world.open();
       await prepare(demo, world);
-      await world.settle();
+      await world.receive();
       const before = demo.seen();
 
       expect(demo.nine()).toEqual(refusedAs('nothingWaiting'));
@@ -108,7 +109,7 @@ describe('[F06] 9 before a confirmed submission', () => {
 
       // It is not kept for a later request either, which waits for a 9 of its own.
       demo.send(COFFEE, ONE_COFFEE);
-      await world.settle();
+      await world.receive();
       expect(demo.cards.length).toBeGreaterThan(before.cards.length);
       expect(demo.messages.length).toBeGreaterThan(before.messages.length);
       expect([demo.open().status, demo.total()]).toEqual(['DELIVERED', SAMPLE_PAISE]);
@@ -124,13 +125,13 @@ describe('[F06] a confirmed request that waits for 9', () => {
     const world = createSoloWorld();
     const demo = await world.open();
     demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     expect(demo.open()).toMatchObject({ status: 'DELIVERED', decision: null });
     expect(demo.told()).toEqual(['QUEUED', 'DELIVERED']);
     expect(demo.statuses()).toEqual(['QUEUED', 'DELIVERED']);
 
     const received = demo.seen();
-    for (const ms of [30_000, 30_000, 30_000, 29_999]) {
+    for (const ms of [30_000, 30_000, 30_000, 29_999 - RECEIPT_MS]) {
       await world.advance(ms);
       expect(demo.seen()).toEqual(received);
     }
@@ -261,10 +262,10 @@ describe('[F06] the shopper’s own cancel and withdrawal in a solo demo', () =>
       const world = createSoloWorld();
       const demo = await world.open();
       demo.send(COFFEE, ONE_COFFEE);
-      if (received) await world.settle();
+      if (received) await world.receive();
       expect(demo.statuses()).toEqual(until);
       await withdraw(demo);
-      await world.settle();
+      await world.receive();
       expect(demo.demo.request.open()).toBeNull();
       expect(demo.demo.request.latest()).toMatchObject({ status: 'WITHDRAWN', decision: null });
       expect(demo.statuses()).toEqual([...until, 'WITHDRAWN']);
@@ -294,7 +295,7 @@ describe('[F06] 8 in a solo demo', () => {
 
     demo.send(COFFEE, ONE_COFFEE);
     refusedWhileOpen();
-    await world.settle();
+    await world.receive();
     refusedWhileOpen();
     await world.settle();
     expect(demo.bill().state).toBe('SCANNING');
@@ -338,7 +339,7 @@ describe('[F06] 8 in a solo demo', () => {
     expect(demo.eight()).toEqual(DONE);
     await world.settle();
     demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     expect([demo.open().status, demo.bill().state]).toEqual(['DELIVERED', 'READY']);
     expect(demo.eight()).toEqual(refusedAs('requestOpen'));
 
@@ -366,7 +367,7 @@ describe('[F06] keys pressed twice in quick succession', () => {
       const world = createSoloWorld();
       const demo = await world.open();
       demo.send(sku, proposal);
-      await world.settle();
+      await world.receive();
       expect(demo.nine()).toEqual(DONE);
       demo.nine();
       await world.settle();
@@ -376,7 +377,7 @@ describe('[F06] keys pressed twice in quick succession', () => {
 
       // The second 9 is not kept for the next request, and the count sees a second write.
       demo.send(TEA, quantity(2));
-      await world.settle();
+      await world.receive();
       expect([demo.open().status, demo.writes()]).toEqual(['DELIVERED', 1]);
       expect(demo.nine()).toEqual(DONE);
       await world.settle();

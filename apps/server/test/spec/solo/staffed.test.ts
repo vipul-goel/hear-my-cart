@@ -81,7 +81,7 @@ describe('[T02] a simulated cashier beside a staffed lane', () => {
     expect(lane.seen()).toEqual(before);
 
     demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     expect(demo.nine()).toEqual(DONE);
     await world.settle();
     expect(demo.total()).toBe(ONE_COFFEE_PAISE);
@@ -107,7 +107,7 @@ describe('[T02] a simulated cashier beside a staffed lane', () => {
     await free.loadSample();
     const other = await world.open(CALL_B);
     for (const each of [demo, other]) each.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     const { authority } = demo.backstage;
     const { capability } = authority;
     const asLane = capability as unknown as CashierCapability;
@@ -214,7 +214,7 @@ describe('[T02] what the simulated cashier may not do on its own basket', () => 
         offerId = services.pairing.laneView(lane.lane)?.offer?.offerId ?? offerId;
       }
       demo.send(COFFEE, ONE_COFFEE);
-      await world.settle();
+      await world.receive();
 
       const { authority } = demo.backstage;
       const request = demo.open();

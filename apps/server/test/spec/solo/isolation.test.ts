@@ -15,6 +15,7 @@ import {
   DONE,
   ONE_COFFEE,
   ONE_COFFEE_PAISE,
+  RECEIPT_MS,
   SAMPLE_PAISE,
   TEA,
   consentOf,
@@ -79,7 +80,7 @@ describe('[T02] two solo demos at the same time', () => {
     await expectUntouched([second], world.settle, async () => {
       const before = first.seen();
       first.send(COFFEE, ONE_COFFEE);
-      await world.settle();
+      await world.receive();
       expect(first.nine()).toEqual(DONE);
       await world.settle();
       // The same means show the change where it was made.
@@ -92,7 +93,7 @@ describe('[T02] two solo demos at the same time', () => {
     await expectUntouched([first], world.settle, async () => {
       const before = second.seen();
       second.send(BREAD, { kind: 'remove' });
-      await world.settle();
+      await world.receive();
       expect(second.nine()).toEqual(DONE);
       await world.settle();
       expect(second.seen()).not.toEqual(before);
@@ -111,7 +112,7 @@ describe('[T02] two solo demos at the same time', () => {
     const third = await world.open(CALL_C);
     const demos = [first, second, third];
     for (const demo of demos) demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
 
     const all = demos.flatMap((demo) => {
       const { basket, lines, drafts, requests } = demo.identifiers();
@@ -128,7 +129,7 @@ describe('[T02] what one demo can do to another', () => {
   it('[T02] 9 and 8 on one demo do nothing on another that has a request waiting', async () => {
     const { world, first, second } = await twoDemos();
     second.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     expect(second.open().status).toBe('DELIVERED');
 
     await expectUntouched([second], world.settle, () => {
@@ -150,7 +151,7 @@ describe('[T02] what one demo can do to another', () => {
   it('[T02] 9 decides the request of its own demo only, when both have one waiting', async () => {
     const { world, first, second } = await twoDemos();
     for (const demo of [first, second]) demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
 
     await expectUntouched([second], world.settle, async () => {
       expect(first.nine()).toEqual(DONE);
@@ -189,7 +190,7 @@ describe('[T02] what one demo can do to another', () => {
     ] as const) {
       const before = demo.seen();
       expect(demo.confirm(facts).ok).toBe(true);
-      await world.settle();
+      await world.receive();
       expect(demo.open().status).toBe('DELIVERED');
       expect(demo.seen()).not.toEqual(before);
     }
@@ -198,7 +199,7 @@ describe('[T02] what one demo can do to another', () => {
   it('[T02] a consent or a request of one demo withdraws and decides nothing on another', async () => {
     const { world, first, second } = await twoDemos();
     for (const demo of [first, second]) demo.send(COFFEE, ONE_COFFEE);
-    await world.settle();
+    await world.receive();
     const [own, other] = [first.open(), second.open()];
     const both = [first, second];
 
@@ -258,7 +259,7 @@ describe('[T02] the end of one demo', () => {
     async (_, end) => {
       const { world, first, second } = await twoDemos();
       for (const demo of [first, second]) demo.send(COFFEE, ONE_COFFEE);
-      await world.settle();
+      await world.receive();
       await world.advance(60_000);
 
       await expectUntouched([second], world.settle, () => {
@@ -269,7 +270,7 @@ describe('[T02] the end of one demo', () => {
         first.nine();
         first.eight();
       });
-      await expectUntouched([second], world.settle, () => world.advance(59_999));
+      await expectUntouched([second], world.settle, () => world.advance(59_999 - RECEIPT_MS));
       expect(second.open().status).toBe('DELIVERED');
 
       // The same request expires where the demo goes on; where it ended, the call hears nothing.
@@ -284,7 +285,7 @@ describe('[T02] the end of one demo', () => {
       // And the other demo goes on.
       expect(second.total()).toBe(SAMPLE_PAISE);
       second.send(TEA, { kind: 'setQuantity', quantity: 2 });
-      await world.settle();
+      await world.receive();
       expect(second.nine()).toEqual(DONE);
       await world.settle();
       expect(second.total()).toBe(130_000);

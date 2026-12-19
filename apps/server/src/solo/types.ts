@@ -97,10 +97,12 @@ export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
 
 /**
  * The simulated cashier of one demo.
- * - It acknowledges each new card in its own inbox. That is all it does by itself.
- * - `advance` (9): it decides the request that waits for it. It approves a valid quantity or
- *   removal, and a discount review for which the card offers the store's discount; it closes any
- *   other review with no change; it never declines. `nothingWaiting` when no request waits.
+ * - It acknowledges each new card in its own inbox, half a second after the card came. That is all it
+ *   does by itself.
+ * - `advance` (9): it decides the request that waits for it, and acknowledges the card first when it
+ *   has not yet. It approves a valid quantity or removal, and a discount review for which the card
+ *   offers the store's discount; it closes any other review with no change; it never declines.
+ *   `nothingWaiting` when no request waits.
  * - `reviewTotal` (8): it marks the checkout ready; `requestOpen` while a request is open, and
  *   `alreadyReady` when it has marked it ready and nothing has changed since.
  * - Either is `basketClosed` once the checkout is closed. What it did reaches the call as the

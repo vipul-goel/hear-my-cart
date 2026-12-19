@@ -20,7 +20,7 @@ import { describe, expect, it } from 'vitest';
 import { callHandle, levelsOf, serviceDeps, testCatalog } from '../../services/bus/test-support.js';
 import { openSoloRegister } from '../register.js';
 import { SOLO_ACTION_TYPES, type SoloAction, type SoloCard } from '../types.js';
-import { createSimulatedCashier } from './index.js';
+import { createSimulatedCashier, RECEIPT_DELAY_MS as RECEIPT_MS } from './index.js';
 
 const COFFEE = 'COF-I';
 const RICE = 'RIC';
@@ -113,6 +113,8 @@ async function openDemo(
   });
 
   const settle = (): Promise<void> => bench.scheduler.advanceByAsync(0);
+  /** Lets the delay of a card that has just come pass. */
+  const receive = (): Promise<void> => bench.scheduler.advanceByAsync(RECEIPT_MS);
   return {
     bench,
     register,
@@ -125,6 +127,7 @@ async function openDemo(
     types: () => asked.map((action) => action.type),
     openRequest,
     settle,
+    receive,
     nine: () => cashier.signal('advance'),
     eight: () => cashier.signal('reviewTotal'),
     basket() {
@@ -147,7 +150,7 @@ async function openDemo(
     /** A request that its cashier has acknowledged: it waits for 9. */
     async sendAndReceive(sku: string, proposal: Proposal): Promise<Request> {
       const { requestId } = this.send(sku, proposal);
-      await settle();
+      await receive();
       const now = requests.request(scope, requestId);
       if (now?.status !== 'DELIVERED') throw new Error('expected an acknowledged request');
       return now;
@@ -194,15 +197,15 @@ async function unhandledDuring(work: () => Promise<void>): Promise<unknown[]> {
 }
 
 describe('[F06] the inbox of the simulated cashier', () => {
-  it('[F06] it acknowledges a new card once, at the card’s version, on the next turn after the delivery', async () => {
+  it('[F06] it acknowledges a new card once, at the card’s version, 500 ms after the delivery', async () => {
     const demo = await openDemo();
     const request = demo.send(COFFEE, ONE_COFFEE);
     await turns(50);
     expect(demo.asked).toEqual([]);
     expect(demo.statusOf(request)).toBe('QUEUED');
-    expect(demo.bench.scheduler.nextDeadline()).toBe(demo.bench.scheduler.now());
+    expect(demo.bench.scheduler.nextDeadline()).toBe(demo.bench.scheduler.now() + RECEIPT_MS);
 
-    await demo.settle();
+    await demo.receive();
     const { generation, requestId, version } = request;
     expect(demo.asked).toEqual([
       { type: 'CardRendered', generation, requestId, requestVersion: version },
@@ -250,7 +253,7 @@ describe('[F06] the inbox of the simulated cashier', () => {
       const request = demo.send(COFFEE, ONE_COFFEE);
       await end(demo, request);
       expect(demo.statusOf(request)).not.toBe('QUEUED');
-      await demo.settle();
+      await demo.receive();
       expect(demo.asked).toEqual([]);
     },
   );
@@ -260,7 +263,7 @@ describe('[F06] the inbox of the simulated cashier', () => {
     demo.send(COFFEE, ONE_COFFEE);
     await demo.withdraw();
     const second = demo.send(BREAD, { kind: 'remove' });
-    await demo.settle();
+    await demo.receive();
     expect(demo.asked).toMatchObject([{ type: 'CardRendered', requestId: second.requestId }]);
     expect(demo.statusOf(second)).toBe('DELIVERED');
   });
@@ -272,10 +275,10 @@ describe('[F06] the inbox of the simulated cashier', () => {
     demo.send(COFFEE, ONE_COFFEE);
     const [card] = demo.cards;
     if (card === undefined) throw new Error('expected a card');
-    await demo.settle();
+    await demo.receive();
     const showAgain = async (): Promise<void> => {
       demo.inbox.deliver(card);
-      await demo.settle();
+      await demo.receive();
       expect(demo.openRequest()?.status).toBe('QUEUED');
       expect(demo.types()).toEqual(['CardRendered']);
     };
@@ -299,6 +302,193 @@ describe('[F06] the inbox of the simulated cashier', () => {
     expect(demo.types()).toEqual(['CardRendered', 'CardRendered', 'ApplyRequest']);
     expect(demo.statusOf(request)).toBe('VERIFIED');
   });
+});
+
+describe('[F06] the delay before the receipt', () => {
+  /** The register's own timers for a request just sent: the notice of a late receipt, and the expiry. */
+  const OF_THE_REGISTER = 2;
+  /** A moment within the delay. */
+  const PART_MS = RECEIPT_MS / 2;
+  const pending = (demo: Demo): number => demo.bench.scheduler.pendingCount();
+  const pass = (demo: Demo, ms: number): Promise<void> => demo.bench.scheduler.advanceByAsync(ms);
+
+  /** A request sent this long ago, whose receipt is still due. */
+  async function waiting(ms: number): Promise<{ demo: Demo; request: Request }> {
+    const demo = await openDemo();
+    const request = demo.send(COFFEE, ONE_COFFEE);
+    await pass(demo, ms);
+    expect(demo.asked).toEqual([]);
+    expect(pending(demo)).toBe(OF_THE_REGISTER + 1);
+    return { demo, request };
+  }
+
+  it('[F06] a new card is not acknowledged 499 ms after its delivery, and is at 500 ms, at its version', async () => {
+    const { demo, request } = await waiting(499);
+    expect(demo.statusOf(request)).toBe('QUEUED');
+    expect(demo.heard()).toEqual(['QUEUED']);
+
+    await pass(demo, 1);
+    const { generation, requestId, version } = request;
+    expect(demo.asked).toEqual([
+      { type: 'CardRendered', generation, requestId, requestVersion: version },
+    ]);
+    expect(demo.statusOf(request)).toBe('DELIVERED');
+    expect(demo.heard()).toEqual(['QUEUED', 'DELIVERED']);
+  });
+
+  it('[F06] 9 within the delay acknowledges first and then decides, once, and leaves no timer: nothing is acknowledged when the delay is over', async () => {
+    const { demo, request } = await waiting(PART_MS);
+    expect(demo.nine()).toEqual(OK);
+    await demo.settle();
+    const expectDecidedOnce = (): void => {
+      expect(demo.types()).toEqual(['CardRendered', 'ApplyRequest']);
+      expect(demo.heard()).toEqual(['QUEUED', 'DELIVERED', 'VERIFIED']);
+      expect(demo.statusOf(request)).toBe('VERIFIED');
+      expect(pending(demo)).toBe(0);
+    };
+    expectDecidedOnce();
+    await pass(demo, 10_000);
+    expectDecidedOnce();
+  });
+
+  it('[F06] 9 within the delay, with the register slower than the rest of it: one acknowledgement, then the decision', async () => {
+    const { demo, request } = await waiting(PART_MS);
+    const register = holding();
+    demo.control.between = register.between;
+    expect(demo.nine()).toEqual(OK);
+    await pass(demo, 2 * RECEIPT_MS);
+    expect(demo.types()).toEqual(['CardRendered']);
+
+    demo.control.between = null;
+    register.letGo();
+    await demo.settle();
+    expect(demo.types()).toEqual(['CardRendered', 'ApplyRequest']);
+    expect(demo.statusOf(request)).toBe('VERIFIED');
+  });
+
+  it('[F06] 9 within the delay, its acknowledgement refused only after the delay is over: nothing is asked again by itself, and the next 9 acknowledges and then decides, once', async () => {
+    const { demo, request } = await waiting(PART_MS);
+    const register = holding();
+    demo.control.between = register.between;
+    expect(demo.nine()).toEqual(OK);
+    await pass(demo, RECEIPT_MS);
+    expect(demo.types()).toEqual(['CardRendered']);
+    // The delay is over: only the register's own timers are left.
+    expect(pending(demo)).toBe(OF_THE_REGISTER);
+
+    demo.control.between = null;
+    register.letGo(REFUSED);
+    await pass(demo, 2 * RECEIPT_MS);
+    expect(demo.types()).toEqual(['CardRendered']);
+    expect(demo.statusOf(request)).toBe('QUEUED');
+
+    expect(demo.nine()).toEqual(OK);
+    await pass(demo, 2 * RECEIPT_MS);
+    expect(demo.types()).toEqual(['CardRendered', 'CardRendered', 'ApplyRequest']);
+    expect(demo.heard()).toEqual(['QUEUED', 'DELIVERED', 'VERIFIED']);
+    expect(demo.statusOf(request)).toBe('VERIFIED');
+  });
+
+  it('[F06] a request withdrawn within the delay leaves no timer and gets no receipt', async () => {
+    const { demo, request } = await waiting(PART_MS);
+    await demo.withdraw();
+    expect(pending(demo)).toBe(0);
+    await pass(demo, 10_000);
+    expect(demo.asked).toEqual([]);
+    expect(demo.heard()).toEqual(['QUEUED', 'WITHDRAWN']);
+    expect(demo.statusOf(request)).toBe('WITHDRAWN');
+  });
+
+  it('[F06] a request that expires within the delay of a card shown once more leaves no timer and gets no receipt', async () => {
+    const demo = await openDemo();
+    demo.control.between = () => REFUSED;
+    const request = demo.send(COFFEE, ONE_COFFEE);
+    await pass(demo, EXPIRY_MS - PART_MS);
+    demo.control.between = null;
+    demo.asked.length = 0;
+    const [card] = demo.cards;
+    if (card === undefined) throw new Error('expected a card');
+    // Only the expiry is left of the register's own.
+    expect(pending(demo)).toBe(1);
+    demo.inbox.deliver(card);
+    expect(pending(demo)).toBe(2);
+
+    await pass(demo, PART_MS);
+    expect(demo.statusOf(request)).toBe('EXPIRED');
+    expect(pending(demo)).toBe(0);
+    await pass(demo, 10_000);
+    expect(demo.asked).toEqual([]);
+  });
+
+  it('[F06] a simulated cashier closed within the delay leaves no timer of its own and makes no receipt', async () => {
+    const { demo, request } = await waiting(PART_MS);
+    demo.cashier.close();
+    expect(pending(demo)).toBe(OF_THE_REGISTER);
+    await pass(demo, 2 * RECEIPT_MS);
+    expect(demo.asked).toEqual([]);
+    expect(demo.statusOf(request)).toBe('QUEUED');
+  });
+
+  const CALL_ENDS: readonly (readonly [string, (demo: Demo) => void])[] = [
+    [
+      'the request book hears of it',
+      ({ register }) => {
+        register.requests.callEnded(register.scope);
+      },
+    ],
+    [
+      'the demo is closed, its simulated cashier first',
+      ({ cashier, register }) => {
+        cashier.close();
+        register.close();
+      },
+    ],
+  ];
+  it.each(CALL_ENDS)(
+    '[F06] a call that ends within the delay leaves no timer and gets no receipt: %s',
+    async (_, end) => {
+      const { demo } = await waiting(PART_MS);
+      end(demo);
+      expect(pending(demo)).toBe(0);
+      await pass(demo, 10_000);
+      expect(demo.asked).toEqual([]);
+      expect(demo.heard()).not.toContain('DELIVERED');
+    },
+  );
+
+  it('[F06] a second request sent within the delay of one that was withdrawn is acknowledged once, a full delay after its own card', async () => {
+    const { demo } = await waiting(PART_MS);
+    await demo.withdraw();
+    const second = demo.send(BREAD, { kind: 'remove' });
+    expect(pending(demo)).toBe(OF_THE_REGISTER + 1);
+    await pass(demo, RECEIPT_MS - 1);
+    expect(demo.asked).toEqual([]);
+    expect(demo.statusOf(second)).toBe('QUEUED');
+
+    await pass(demo, 1);
+    expect(demo.statusOf(second)).toBe('DELIVERED');
+    await pass(demo, 2 * RECEIPT_MS);
+    expect(demo.asked).toMatchObject([{ type: 'CardRendered', requestId: second.requestId }]);
+  });
+
+  it.each(['new', 'update'] as const)(
+    '[F06] the card of the same request, changed and shown again within the delay (%s), is acknowledged once, a full delay after it was shown again',
+    async (delivery) => {
+      const { demo, request } = await waiting(PART_MS);
+      const [shown] = demo.cards;
+      if (shown === undefined) throw new Error('expected a card');
+      demo.inbox.deliver({ ...shown, delivery, card: { ...shown.card, itemName: 'Coffee' } });
+      expect(pending(demo)).toBe(OF_THE_REGISTER + 1);
+      await pass(demo, RECEIPT_MS - 1);
+      expect(demo.asked).toEqual([]);
+
+      await pass(demo, 1);
+      expect(demo.statusOf(request)).toBe('DELIVERED');
+      await pass(demo, 2 * RECEIPT_MS);
+      expect(demo.types()).toEqual(['CardRendered']);
+      expect(demo.heard()).toEqual(['QUEUED', 'DELIVERED']);
+    },
+  );
 });
 
 describe('[F06] 9 in a solo demo', () => {
@@ -350,7 +540,7 @@ describe('[F06] 9 in a solo demo', () => {
       for (const received of [true, false]) {
         const demo = await openDemo();
         const request = demo.send(sku, proposal);
-        if (received) await demo.settle();
+        if (received) await demo.receive();
         expect(demo.statusOf(request)).toBe(received ? 'DELIVERED' : 'QUEUED');
         expect(demo.nine()).toEqual(OK);
         await demo.settle();
@@ -418,7 +608,7 @@ describe('[F06] 9 in a solo demo', () => {
   it('[F06] a request whose card its inbox does not hold is not waiting for it', async () => {
     const demo = await openDemo(undefined, undefined, { holdsCards: false });
     const request = demo.send(COFFEE, ONE_COFFEE);
-    await demo.settle();
+    await demo.receive();
     const expectNothing = async (): Promise<void> => {
       expect(demo.nine()).toEqual(refusal('nothingWaiting'));
       await demo.settle();
@@ -430,11 +620,11 @@ describe('[F06] 9 in a solo demo', () => {
     if (shown === undefined) throw new Error('expected a card');
     const requestId = 'another-request' as Request['requestId'];
     demo.inbox.deliver({ ...shown, card: { ...shown.card, requestId } });
-    await demo.settle();
+    await demo.receive();
     await expectNothing();
     // An update is no new card to acknowledge, but with its own card there the request waits for 9.
     demo.inbox.deliver({ ...shown, delivery: 'update' });
-    await demo.settle();
+    await demo.receive();
     expect(demo.asked).toEqual([]);
     // From here on the register's cards come to the inbox, as the acknowledged one does.
     demo.register.onCard(demo.inbox.deliver);
@@ -470,7 +660,7 @@ describe('[F06] 9 in a solo demo', () => {
     const register = holding();
     demo.control.between = register.between;
     const request = demo.send(COFFEE, ONE_COFFEE);
-    await demo.settle();
+    await demo.receive();
     expect(demo.nine()).toEqual(OK);
     await demo.settle();
     expect(demo.types()).toEqual(['CardRendered']);
@@ -525,10 +715,10 @@ describe('[F06] 9 in a solo demo', () => {
     const register = holding();
     demo.control.between = register.between;
     demo.send(COFFEE, ONE_COFFEE);
-    await demo.settle();
+    await demo.receive();
     await demo.withdraw();
     const second = demo.send(BREAD, { kind: 'remove' });
-    await demo.settle();
+    await demo.receive();
     register.letGo(REFUSED);
     await demo.settle();
     expect(demo.nine()).toEqual(OK);
@@ -545,7 +735,7 @@ describe('[F06] 9 in a solo demo', () => {
     for (const received of [true, false]) {
       const demo = await openDemo();
       demo.send(COFFEE, ONE_COFFEE);
-      if (received) await demo.settle();
+      if (received) await demo.receive();
       expect([demo.nine(), demo.nine()]).toEqual([OK, OK]);
       await demo.settle();
       expect(demo.types()).toEqual(['CardRendered', 'ApplyRequest']);
@@ -700,7 +890,7 @@ describe('[F06] 9 and 8 in one turn', () => {
       for (const received of [true, false]) {
         const demo = await openDemo();
         const request = demo.send(COFFEE, ONE_COFFEE);
-        if (received) await demo.settle();
+        if (received) await demo.receive();
         expect(keys.map((key) => demo[key]())).toEqual(
           keys.map((key) => (key === 'nine' ? OK : refusal('requestOpen'))),
         );
@@ -803,7 +993,7 @@ describe('[F06] 8 in a solo demo', () => {
       // Waiting for no turn at all would already let one pass.
       if (count > 0) await turns(count);
       const request = demo.send(COFFEE, ONE_COFFEE);
-      await demo.settle();
+      await demo.receive();
 
       // Ready exactly when the register took it as such and said so.
       const { state } = demo.basket();
@@ -930,7 +1120,7 @@ describe('[F06] an action that fails', () => {
           action.type === type ? fail(action, take) : take();
         // 9 comes before the timer, which makes the acknowledgement that failed for 9 once more.
         expect(demo.nine()).toEqual(OK);
-        await demo.settle();
+        await demo.receive();
         const tries = demo.types().filter((asked) => asked === type).length;
         expect(tries).toBe(type === 'CardRendered' ? 2 : 1);
         expect(demo.bench.capture.records()).toHaveLength(tries);
@@ -951,7 +1141,7 @@ describe('[F06] an action that fails', () => {
       const { requestId, basketId } = demo.send(COFFEE, ONE_COFFEE);
       demo.control.between = failing(`no luck with ${requestId}`);
       // A timer that throws would be thrown from here.
-      demo.bench.scheduler.advanceBy(0);
+      demo.bench.scheduler.advanceBy(RECEIPT_MS);
       expect(demo.nine()).toEqual(OK);
       await turns(50);
       expect(demo.types()).toEqual(['CardRendered']);
@@ -979,7 +1169,7 @@ describe('[F06] an action that fails', () => {
       throw new Error(`no luck with ${request.requestId}`);
     };
     demo.control.open = unreadable;
-    demo.bench.scheduler.advanceBy(0);
+    demo.bench.scheduler.advanceBy(RECEIPT_MS);
     expectOneLine(demo, 'read', ['no luck', request.requestId]);
     expect([demo.nine(), demo.eight()]).toEqual([refusal('basketClosed'), refusal('basketClosed')]);
     expect(demo.bench.capture.records()).toHaveLength(3);
@@ -1029,7 +1219,7 @@ describe('[T02] the end of the simulated cashier', () => {
     demo.cashier.close();
     expect(scheduler.pendingCount()).toBe(ofTheRegister);
     expect(demo.inbox.ended).toBe(1);
-    await demo.settle();
+    await demo.receive();
     expect(demo.statusOf(request)).toBe('QUEUED');
     expect(demo.asked).toEqual([]);
   });
@@ -1044,7 +1234,7 @@ describe('[T02] the end of the simulated cashier', () => {
     demo.inbox.deliver(card);
     expect(demo.bench.scheduler.pendingCount()).toBe(pending);
     expect([demo.nine(), demo.eight()]).toEqual([refusal('basketClosed'), refusal('basketClosed')]);
-    await demo.settle();
+    await demo.receive();
     expect(demo.asked).toEqual([]);
     // The basket itself still stands: it is the cashier that is gone.
     expect(demo.basket().state).toBe('SCANNING');
@@ -1060,7 +1250,7 @@ describe('[T02] the end of the simulated cashier', () => {
       demo.cashier.close();
       const before = demo.asked.length;
       askedBefore.add(before);
-      await demo.settle();
+      await demo.receive();
       expect(demo.asked).toHaveLength(before);
       expect(demo.bench.capture.records()).toEqual([]);
     }

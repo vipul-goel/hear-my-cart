@@ -23,6 +23,7 @@ import {
 import { createFaultSwitch } from '../services/faults.js';
 import type { RegisterCoreDeps, RegisterServices } from '../services/ports.js';
 import { createRegisterServices } from '../services/register-services.js';
+import { RECEIPT_DELAY_MS } from '../solo/actor/index.js';
 import type * as SoloModule from '../solo/index.js';
 import { createSimulatedCashier, createSoloMode, type SoloModeDeps } from '../solo/index.js';
 import { createVoiceWiring, type VoiceWiring } from './compose.js';
@@ -1134,7 +1135,7 @@ describe('[F01] the end of a call that asked for a demo', () => {
     expect(call.facades.session.startSolo()).toEqual({ ok: true, value: null });
     await settle();
     sendOneCoffee(CALL_A, call.facades);
-    await settle();
+    await world.scheduler.advanceByAsync(RECEIPT_DELAY_MS);
     expect(call.facades.request.open()?.status).toBe('DELIVERED');
     expect(world.subscriptions()).toBeGreaterThan(0);
     expect(world.scheduler.pendingCount()).toBeGreaterThan(0);

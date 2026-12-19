@@ -21,15 +21,25 @@ import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from
  * - Its inbox is the card the register showed last. The card says what can be decided: the change,
  *   where the card offers it, otherwise the review closed with no change. A request whose card it
  *   does not hold is not waiting for it.
- * - By itself it only acknowledges a new card, on the scheduler's next turn after the delivery. The
- *   register takes one acknowledgement of a request, and always before the decision: one that has not
- *   been made when 9 is pressed is made then, and a request whose acknowledgement the register did
- *   not take is not decided.
+ * - By itself it only acknowledges a new card, `RECEIPT_DELAY_MS` after the delivery. Any card that
+ *   comes before that ends the wait. A full wait begins for a card that shows a QUEUED request, when
+ *   the card is new or is a change of the one whose wait it has just ended; for no other card.
+ * - The register takes one acknowledgement of a request, and always before the decision: one that has
+ *   not been made when 9 is pressed is made then, and a request whose acknowledgement the register
+ *   did not take is not decided.
  * - An answer tells what the register shows at the press. A press that repeats one whose action is
  *   still under way is answered ok and asks for nothing more.
  * - An action that fails is logged once, by its name alone, and the next press is judged afresh. A
  *   register that cannot be read is logged too, and answered as a closed checkout.
  */
+
+/**
+ * How long after its delivery a new card is acknowledged, in milliseconds. The call says "Sending
+ * your request." only while the request is QUEUED, so a receipt that came at once would take that
+ * line away: the caller is to hear that the request is on its way before hearing that it was
+ * received. Fixed, not configuration.
+ */
+export const RECEIPT_DELAY_MS = 500;
 
 type CardAction = Exclude<SoloAction['type'], 'Ready'>;
 
@@ -62,7 +72,7 @@ function decisionOn(card: RequestCard): SoloAction | null {
 export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
   const { authority, logger, scheduler } = deps;
   let inbox: RequestCard | null = null;
-  /** The next turn's look at a new card. */
+  /** The look at the card in the inbox once its delay is over; null while no card waits for one. */
   let timer: TimerHandle | null = null;
   let receipt: Receipt | null = null;
   /** The request whose decision is under way. */
@@ -164,10 +174,18 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
     return ok(null);
   };
 
+  const stopTimer = (): void => {
+    timer?.cancel();
+    timer = null;
+  };
+
   const unsubscribe = deps.onCard(({ delivery, card }) => {
     if (closed) return;
+    /** A new card, or a change of the one whose delay still runs. */
+    const due = delivery === 'new' || (timer !== null && inbox?.requestId === card.requestId);
+    stopTimer();
     inbox = card;
-    if (delivery === 'new' && card.status === 'QUEUED') timer ??= scheduler.schedule(0, receive);
+    if (due && card.status === 'QUEUED') timer = scheduler.schedule(RECEIPT_DELAY_MS, receive);
   });
 
   return Object.freeze({
@@ -184,7 +202,7 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
     close(): void {
       if (closed) return;
       closed = true;
-      timer?.cancel();
+      stopTimer();
       unsubscribe();
     },
   });

@@ -29,6 +29,7 @@ import type {
 } from '../../../src/services/facade.js';
 import type { CashierAction, LaneMessage } from '../../../src/services/ports.js';
 import { createRegisterServices } from '../../../src/services/register-services.js';
+import { RECEIPT_DELAY_MS } from '../../../src/solo/actor/index.js';
 import {
   createSimulatedCashier,
   createSoloMode,
@@ -50,6 +51,9 @@ export const SAMPLE_PAISE = 114_000;
 /** The total once the coffee is one packet. */
 export const ONE_COFFEE_PAISE = 90_000;
 export const ONE_COFFEE: Proposal = { kind: 'setQuantity', quantity: 1 };
+
+/** How long after a request is sent its simulated cashier acknowledges it. */
+export const RECEIPT_MS = RECEIPT_DELAY_MS;
 
 export const APPLIED: CommandResult = { outcome: 'applied' };
 export const NOT_ALLOWED: CommandResult = { outcome: 'rejected', reason: 'notAllowed' };
@@ -215,6 +219,8 @@ export function createSoloWorld() {
     },
   });
   const settle = (): Promise<void> => scheduler.advanceByAsync(0);
+  /** Lets the time pass after which the simulated cashier acknowledges a request just sent. */
+  const receive = (): Promise<void> => scheduler.advanceByAsync(RECEIPT_MS);
 
   /** Starts the demo of a call. Its bill cannot be read yet when this returns. */
   function start(call: CallHandle): WatchedDemo {
@@ -232,6 +238,7 @@ export function createSoloWorld() {
     deps,
     scheduler,
     settle,
+    receive,
     advance: (ms: number): Promise<void> => scheduler.advanceByAsync(ms),
     start,
     /** A demo whose sample is on the bill. */
