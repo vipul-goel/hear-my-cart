@@ -17,6 +17,7 @@ import {
   reviewTotalWords,
   reviewWithdrawnWords,
   unconfirmedAtLaneEndWords,
+  withTotalNow,
   type LaneEndReason,
 } from '../../templates/outcomes/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
@@ -95,10 +96,16 @@ export type {
  * - would give the total: its words from this view state it (`statedByStatus`). So the first line
  *   keeps its total before a change made by hand, a request that came to nothing, a bill that is not
  *   available or whose prices or discounts are incomplete, and once the lane or the checkout ended.
- * Whenever this cannot be told, the first line has its total: the caller may hear it twice. What
- * changes after the first line was sent cannot be taken back: the status is worded as it is sent,
- * and gives no total when the bill can no longer give one, or no longer shows the discount that was
- * applied. The first line states the total only when it said it.
+ * Whenever this cannot be told, the first line has its total: the caller may hear it twice.
+ *
+ * A first line sent without its total cannot be taken back, and the bill may change before the
+ * status is sent. So the status then owes the total: each time it is said and its own words do not
+ * state the total, it ends with the total now, or with why there is none unless its words already
+ * say that bill details are unavailable. Nothing is added once the lane or the checkout has ended.
+ * A later status that takes its place in the queue owes the total instead. When the first line is
+ * said again before the status has been rendered, and has its total this time, the status owes
+ * nothing; once it has been rendered, what it owes stays. Each line states the total only when it
+ * said it.
  *
  * The announcement is read as the words are given, and so is the open request as the lane ends, so
  * a fault in either is thrown on; the lane is still taken as ended for every line sent after that.
@@ -138,6 +145,8 @@ interface StatusToCome {
   readonly coalesceKey: string | undefined;
   /** Where its line comes among the status lines given on this call, from 1. */
   readonly order: number;
+  /** The lines about the review total that left their total to this one: while any, it owes it. */
+  readonly owedTo: Set<symbol>;
 }
 
 /** Whether the line for this status, worded from this view, gives the total. */
@@ -208,18 +217,23 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     const open = isOpenRequestStatus(status);
     const coalesceKey = observed === null ? undefined : lineChangeKey(lineId, observed.lineVersion);
     statusesGiven += 1;
-    const toCome: StatusToCome = { request, coalesceKey, order: statusesGiven };
-    // Under one key the queue keeps the later line alone.
-    statusesToCome = [
-      ...statusesToCome.filter(
-        (other) => coalesceKey === undefined || other.coalesceKey !== coalesceKey,
-      ),
-      toCome,
-    ];
+    // Under one key the queue keeps the later line alone, which then owes what the other owed.
+    const replaced = statusesToCome.filter(
+      (other) => coalesceKey !== undefined && other.coalesceKey === coalesceKey,
+    );
+    const toCome: StatusToCome = {
+      request,
+      coalesceKey,
+      order: statusesGiven,
+      owedTo: new Set(replaced.flatMap(({ owedTo }) => [...owedTo])),
+    };
+    statusesToCome = [...statusesToCome.filter((other) => !replaced.includes(other)), toCome];
     /** Whether the line has been rendered: the queue renders it each time it tries to send it. */
     let rendered = false;
     /** The view the status was last worded from. */
     let shown = NO_BILL;
+    /** Whether the total it owes was added to the words last rendered. */
+    let totalAdded = false;
     return words([
       {
         priority: 'outcome',
@@ -228,6 +242,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
         render: (keyed, view) => {
           const first = !rendered;
           rendered = true;
+          totalAdded = false;
           statusesToCome = statusesToCome.filter((other) => other !== toCome);
           if (open) {
             if (laneEnded) return '';
@@ -239,9 +254,14 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
             }
           }
           shown = billEnded ? NO_BILL : view();
-          return requestStatusAnswer(request, shown, keyed);
+          const outcome = requestStatusAnswer(request, shown, keyed);
+          totalAdded = !billEnded && toCome.owedTo.size > 0 && !givesTotal(request, shown);
+          return totalAdded ? withTotalNow(outcome, shown) : outcome;
         },
-        states: () => statedByStatus(request, shown),
+        states: () => {
+          const stated = statedByStatus(request, shown);
+          return totalAdded ? [...stated, ...statedFrom(shown, TOTAL)] : stated;
+        },
       },
     ]);
   }
@@ -268,23 +288,26 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   /**
    * The line that the earlier review total no longer stands. Its total is left out while a status
    * line given after it is still to come and would give the total from the view as this line is sent
-   * (see the header); it then states nothing.
+   * (see the header); that status then owes the total, and this line states nothing.
    */
   function withdrawnLine(): OutcomeLine {
     const givenBefore = statusesGiven;
+    const self = Symbol('withdrawnLine');
     /** The view the total was last said from; that of a call with no bill when it was left out. */
     let shown = NO_BILL;
     return {
       priority: 'outcome',
       render: (_keyed, view) => {
         const now = view();
-        const follows =
-          !billEnded &&
-          statusesToCome.some(
-            ({ request, order }) => order > givenBefore && givesTotal(request, now),
-          );
-        shown = follows ? NO_BILL : now;
-        return follows ? REVIEW_WITHDRAWN : reviewWithdrawnWords(now);
+        for (const { owedTo } of statusesToCome) owedTo.delete(self);
+        const follows = billEnded
+          ? undefined
+          : statusesToCome.find(
+              ({ request, order }) => order > givenBefore && givesTotal(request, now),
+            );
+        follows?.owedTo.add(self);
+        shown = follows === undefined ? now : NO_BILL;
+        return follows === undefined ? reviewWithdrawnWords(now) : REVIEW_WITHDRAWN;
       },
       states: () => statedFrom(shown, TOTAL),
     };

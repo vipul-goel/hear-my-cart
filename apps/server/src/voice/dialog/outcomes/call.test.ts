@@ -1049,10 +1049,12 @@ describe('[T11][F06] between the two lines of a request applied on a ready baske
     expect(await byItself(h), 'once the bill is back').toEqual([TOTAL_660]);
   });
 
-  it('[T13][F06] the prices become incomplete: the outcome names the change alone, with no total. Once the prices are back the total is not said by itself; 3 gives it', async () => {
+  it('[T13][F06] the prices become incomplete: the outcome names the change, then why there is no total. Once the prices are back the total is not said by itself; 3 gives it', async () => {
     const h = await firstLineSent();
     h.fakes.register.setCompleteness({ prices: false, discounts: true });
-    expect(await afterTheHold(h)).toEqual(['Instant coffee is no longer on your bill.']);
+    expect(await afterTheHold(h)).toEqual([
+      'Instant coffee is no longer on your bill. The total is unavailable, because the price information is incomplete.',
+    ]);
     heardAll(h);
     h.fakes.register.setCompleteness({ prices: true, discounts: true });
     expect(await byItself(h), 'once the prices are back').toEqual([]);
@@ -1061,10 +1063,10 @@ describe('[T11][F06] between the two lines of a request applied on a ready baske
     expect(h.fresh(), '3').toEqual([TOTAL_660]);
   });
 
-  it('[T11][F06] the discount that was applied is taken off again: the outcome is only that the register confirmed the request. The total is not said by itself; 3 gives it', async () => {
+  it('[T11][F06] the discount that was applied is taken off again: the outcome is that the register confirmed the request, then the total now. Nothing more is said by itself; 3 gives the total again', async () => {
     const h = await firstLineSent(DISCOUNTED);
     h.fakes.register.setDiscount('COF-I', 0);
-    expect(await afterTheHold(h)).toEqual([CONFIRMED]);
+    expect(await afterTheHold(h)).toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
     heardAll(h);
     expect(await byItself(h)).toEqual([]);
     h.press('3');
@@ -1132,6 +1134,294 @@ describe('[T12][F08] the two lines of a request applied on a ready basket, cut i
     expect(await byItself(h)).toEqual([COFFEE_GONE]);
   });
 });
+
+const SENDING = 'Sending your request.';
+const TOTAL_1240 = 'Your current total is one thousand two hundred forty rupees.';
+const COFFEE_OFFER = 'Your bill now shows a discount of forty rupees on instant coffee.';
+const PRICES_WHY = 'The total is unavailable, because the price information is incomplete.';
+const DISCOUNTS_WHY = 'The total is unavailable, because the discount information is incomplete.';
+
+/** The offer applied on a ready basket, the first line said, and the offer taken off again. */
+async function offerTakenOff(): Promise<ConversationHarness> {
+  const h = await firstLineSent(DISCOUNTED);
+  h.fakes.register.setDiscount('COF-I', 0);
+  return h;
+}
+
+describe('[T11][F06] the total left out of the first line, and the bill changes before the outcome', () => {
+  it('[T11][F06] the discount is taken off again: the outcome ends with the total now, and nothing more is said', async () => {
+    const h = await offerTakenOff();
+    expect(await afterTheHold(h)).toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+  });
+
+  it('[T11][F06] the discounted item is removed: the outcome ends with the total now, and nothing more is said', async () => {
+    const h = await firstLineSent(DISCOUNTED);
+    h.fakes.register.setQuantity('COF-I', 0);
+    expect(await afterTheHold(h)).toEqual([`${CONFIRMED} ${TOTAL_660}`]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+  });
+
+  it.each([
+    {
+      named: 'the prices become incomplete after a removal',
+      write: REMOVED,
+      complete: { prices: false, discounts: true },
+      said: `Instant coffee is no longer on your bill. ${PRICES_WHY}`,
+    },
+    {
+      named: 'the discounts become incomplete after a removal',
+      write: REMOVED,
+      complete: { prices: true, discounts: false },
+      said: `Instant coffee is no longer on your bill. ${DISCOUNTS_WHY}`,
+    },
+    {
+      named: 'the prices become incomplete after the offer was applied',
+      write: DISCOUNTED,
+      complete: { prices: false, discounts: true },
+      said: `${COFFEE_OFFER} ${PRICES_WHY}`,
+    },
+    {
+      named: 'the discounts become incomplete after the offer was applied',
+      write: DISCOUNTED,
+      complete: { prices: true, discounts: false },
+      said: `${CONFIRMED} ${DISCOUNTS_WHY}`,
+    },
+  ])(
+    '[T11][F06] $named: the outcome ends with why there is no total, once; it states no total, so none is said by itself once the information is complete again',
+    async ({ write, complete, said }) => {
+      const h = await firstLineSent(write);
+      h.fakes.register.setCompleteness(complete);
+      expect(await afterTheHold(h)).toEqual([said]);
+      h.fakes.register.setCompleteness({ prices: true, discounts: true });
+      expect(await byItself(h), 'once it is complete again').toEqual([]);
+    },
+  );
+
+  it.each([
+    { reason: 'stale', said: [FEED_LOSS, CONFIRMED_NO_BILL] },
+    // Updates that were missed have no notice of their own.
+    { reason: 'gap', said: [CONFIRMED_NO_BILL] },
+  ] as const)(
+    '[T11][T13][F06] the discount is taken off again and the bill can no longer be read ($reason): nothing is added to the outcome, which says that bill details are unavailable',
+    async ({ reason, said }) => {
+      const h = await offerTakenOff();
+      h.fakes.register.setAvailability(reason);
+      expect(await afterTheHold(h)).toEqual(said);
+      heardAll(h);
+      expect(await byItself(h)).toEqual([]);
+    },
+  );
+
+  it('[T11][T14][F06] the discount is taken off again and the lane ends: nothing is added to the outcome, then the words to pair again and the end, with no amount', async () => {
+    const h = await offerTakenOff();
+    h.fakes.pairing.endLink('laneReset');
+    expect(await byItself(h)).toEqual([CONFIRMED_NO_BILL, RESET_ENDS]);
+    endedOnce(h);
+  });
+
+  it('[T11][F06] the discount is taken off again, then Ready and End: nothing is added to the outcome, then the closing words and the end, with no amount', async () => {
+    const h = await offerTakenOff();
+    h.fakes.register.setState('READY');
+    h.fakes.register.setState('CLOSED');
+    announce(h, { kind: 'checkoutCompleted' });
+    expect(await byItself(h)).toEqual([CONFIRMED_NO_BILL, CLOSING]);
+    endedOnce(h);
+  });
+
+  it('[T11][F06] bread is scanned while an outcome whose own words give the total is still being said: that total is corrected by itself', async () => {
+    const h = await firstLineSent();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    h.fakes.register.scan('BRD');
+    expect(await byItself(h)).toEqual(['Your current total is seven hundred sixty rupees.']);
+  });
+
+  it('[T11][F06] the discount is taken off again, and bread is scanned while the outcome is still being said: its total is corrected by itself, as any total still being said', async () => {
+    const h = await offerTakenOff();
+    expect(await afterTheHold(h)).toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
+    h.fakes.register.scan('BRD');
+    expect(await byItself(h)).toEqual([TOTAL_1240]);
+  });
+
+  it('[T11][F06] a second request later on the same call, met by hand: its outcome is worded as ever, with nothing added', async () => {
+    const h = await firstLineSent();
+    expect(await afterTheHold(h)).toEqual([COFFEE_GONE]);
+    heardAll(h);
+    expect(await byItself(h)).toEqual([]);
+
+    await sendRemovalOfFirstItem(h);
+    heardAll(h);
+    h.fresh();
+    const second = h.fakes.requests.sent().at(-1);
+    if (second === undefined || second.requestId === sentRequest(h).requestId) {
+      throw new Error('expected a second request');
+    }
+    const removed = h.fakes.register.setQuantity('RIC', 0);
+    expect(removed.lineId, 'the line of the second request').toBe(second.lineId);
+    h.fakes.requests.update(second.requestId, {
+      status: 'VERIFIED',
+      origin: 'MANUAL',
+      observed: { revision: 1, lineVersion: removed.version, quantity: 0, discountPaise: 0 },
+    });
+    expect(await byItself(h)).toEqual(['Rice was already removed from your bill.']);
+  });
+});
+
+describe('[T12][F08] the outcome that gives the total left out of the first line, cut into', () => {
+  /** The offer applied and taken off again; the outcome said and cut into, the first line heard. */
+  async function outcomeCutInto(): Promise<ConversationHarness> {
+    const h = await offerTakenOff();
+    heardAll(h);
+    expect(await afterTheHold(h), 'the outcome').toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
+    h.interrupt();
+    return h;
+  }
+
+  it('[T12][F08] at the next pause the outcome again, with the total', async () => {
+    const h = await outcomeCutInto();
+    expect(await byItself(h)).toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
+  });
+
+  it('[T12][F08] the prices become incomplete before the next pause: the outcome again, with why there is no total', async () => {
+    const h = await outcomeCutInto();
+    h.fakes.register.setCompleteness({ prices: false, discounts: true });
+    expect(await byItself(h)).toEqual([`${CONFIRMED} ${PRICES_WHY}`]);
+  });
+
+  it('[T12][F08] the outcome said with its own total and cut into, then the discount taken off before the next pause: the outcome again, which ends with the total now', async () => {
+    const h = await firstLineSent(DISCOUNTED);
+    heardAll(h);
+    expect(await afterTheHold(h), 'the outcome').toEqual([
+      `${COFFEE_OFFER} Your current total is one thousand one hundred rupees.`,
+    ]);
+    h.interrupt();
+    h.fakes.register.setDiscount('COF-I', 0);
+    const said = await byItself(h);
+    expect(said[0], 'the outcome again').toBe(`${CONFIRMED} ${TOTAL_1140}`);
+    // The discount told before the cut may still be corrected after it; the total is said once.
+    expect(
+      said.filter((line) => line.includes('total')),
+      'lines that give the total',
+    ).toHaveLength(1);
+  });
+
+  it('[T12][F08] an outcome whose own words give the total cut into, then bread scanned before the next pause: the outcome again, with the total as it is then, said once', async () => {
+    const h = await firstLineSent();
+    heardAll(h);
+    expect(await afterTheHold(h), 'the outcome').toEqual([COFFEE_GONE]);
+    h.interrupt();
+    h.fakes.register.scan('BRD');
+    expect(await byItself(h)).toEqual([COFFEE_GONE_760]);
+  });
+
+  it('[T12][F08] the discount applied again before the next pause: the outcome again, whose own words give the total, said once', async () => {
+    const h = await outcomeCutInto();
+    h.fakes.register.setDiscount('COF-I', 4_000);
+    expect(await byItself(h)).toEqual([
+      `${COFFEE_OFFER} Your current total is one thousand one hundred rupees.`,
+    ]);
+  });
+});
+
+/** A repeat asked for in speech, before the quiet after the caller's words has run out. */
+const BY_SPEECH: SaidAgain = {
+  by: 'a spoken repeat',
+  ask: async (h) => {
+    h.intents.script('Say that again.', { kind: 'intent', intent: { kind: 'repeat' } });
+    h.speak('Say that again.');
+    await h.settle();
+  },
+};
+
+describe.each([BY_SEVEN, BY_SPEECH])(
+  '[T12][F03][F08] the outcome of a request applied on a ready basket, then $by',
+  ({ by, ask }) => {
+    /** The outcome, which must be these words, said and cut into, with the first line heard. */
+    async function cutInto(h: ConversationHarness, outcome: string): Promise<void> {
+      heardAll(h);
+      expect(await afterTheHold(h), 'the outcome').toEqual([outcome]);
+      h.interrupt();
+      await h.settle();
+      expect(h.fresh(), 'what is said for the cut').toEqual([]);
+    }
+
+    /** Asks for the repeat: these lines alone are said for it, and nothing after them. */
+    async function repeatSays(h: ConversationHarness, lines: readonly string[]): Promise<void> {
+      await ask(h);
+      expect(h.fresh(), `what ${by} says`).toEqual(lines);
+      expect(await byItself(h), 'what is said after it').toEqual([]);
+    }
+
+    it(`[T12][F03][F08] the outcome ended with the total left out of the first line and was cut into: ${by} says it once, whole, and not its own words again`, async () => {
+      const h = await offerTakenOff();
+      await cutInto(h, `${CONFIRMED} ${TOTAL_1140}`);
+      await repeatSays(h, [`${CONFIRMED} ${TOTAL_1140}`]);
+    });
+
+    it(`[T12][F03][F08] the same, with bread scanned after the cut: ${by} says the outcome once, with the total as it is then`, async () => {
+      const h = await offerTakenOff();
+      await cutInto(h, `${CONFIRMED} ${TOTAL_1140}`);
+      h.fakes.register.scan('BRD');
+      await repeatSays(h, [`${CONFIRMED} ${TOTAL_1240}`]);
+    });
+
+    it.each([
+      {
+        named: 'the coffee removed',
+        write: REMOVED,
+        own: 'Instant coffee is no longer on your bill.',
+      },
+      { named: 'the offer applied', write: DISCOUNTED, own: COFFEE_OFFER },
+    ])(
+      `[T12][F03][F08] $named, and the outcome ended with why there is no total, as the prices are incomplete, and was cut into: ${by} says it once, whole, and not its own words again`,
+      async ({ write, own }) => {
+        const h = await firstLineSent(write);
+        h.fakes.register.setCompleteness({ prices: false, discounts: true });
+        await cutInto(h, `${own} ${PRICES_WHY}`);
+        await repeatSays(h, [`${own} ${PRICES_WHY}`]);
+      },
+    );
+
+    it(`[T12][F03][F08] the request met by hand, so the first line had the total and the outcome has its own words alone, and was cut into: ${by} says it once`, async () => {
+      const h = await readyCallWithRequest();
+      expect(await byItself(h), 'what is said before the write').toEqual([]);
+      appliedOnReady(h, REMOVED_BY_HAND);
+      await h.settle();
+      expect(h.fresh(), 'the first line').toEqual([WITHDRAWN_660]);
+      await cutInto(h, COFFEE_REMOVED_BY_HAND);
+      await repeatSays(h, [COFFEE_REMOVED_BY_HAND]);
+    });
+
+    it(`[T12][F03][F08] the outcome's own words gave the total, and it was cut into: ${by} says it once`, async () => {
+      const h = await firstLineSent();
+      await cutInto(h, COFFEE_GONE);
+      await repeatSays(h, [COFFEE_GONE]);
+    });
+
+    it(`[T12][F03][F08] the outcome ended with the total left out of the first line and was heard to the end: ${by} says the status of the request, in one line`, async () => {
+      const h = await offerTakenOff();
+      heardAll(h);
+      expect(await afterTheHold(h), 'the outcome').toEqual([`${CONFIRMED} ${TOTAL_1140}`]);
+      heardAll(h);
+      expect(await byItself(h), 'what is said before the repeat').toEqual([]);
+      await ask(h);
+      // Whether the total follows the status here is not checked.
+      expect(h.fresh(), `what ${by} says`).toEqual([expect.stringMatching(`^${CONFIRMED}`)]);
+      expect(await byItself(h), 'what is said after it').toEqual([]);
+    });
+
+    it(`[T12][F03][F08] the outcome ended with the total left out of the first line and was cut into, then another request sent before the next pause: ${by} says the kept outcome once, then the status of the new request`, async () => {
+      const h = await offerTakenOff();
+      await cutInto(h, `${CONFIRMED} ${TOTAL_1140}`);
+      await sendRemovalOfFirstItem(h);
+      expect(h.fakes.requests.sent(), 'the requests sent').toHaveLength(2);
+      expect(h.fresh().at(-1), 'the last line said').toBe(SENDING);
+      await repeatSays(h, [`${CONFIRMED} ${TOTAL_1140}`, SENDING]);
+    });
+  },
+);
 
 /* ------------------------------------------------------------------------------------------ *
  * What no line says

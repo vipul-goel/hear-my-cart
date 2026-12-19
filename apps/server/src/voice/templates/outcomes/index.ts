@@ -20,7 +20,7 @@ import type { BlockedCloseAction } from '@hear-my-cart/contracts';
 
 import type { BasketView, SpokenItem } from '../../../services/facade.js';
 import type { OutcomeAnnouncement } from '../../dialog/outcomes/types.js';
-import { queryAnswer } from '../query/index.js';
+import { BILL_UNAVAILABLE, queryAnswer } from '../query/index.js';
 
 /** Why the lane ended, as its announcement says. */
 export type LaneEndReason = Extract<OutcomeAnnouncement, { readonly kind: 'laneEnded' }>['reason'];
@@ -115,7 +115,7 @@ export function reviewTotalWords(view: BasketView, keyed: boolean): string {
 
 /**
  * A ready basket was edited: the earlier review total no longer stands. Said alone only when the
- * line of a request's outcome follows it and gives the total now.
+ * line of a request's outcome follows it, which then owes the total (`withTotalNow`).
  */
 export const REVIEW_WITHDRAWN =
   'Your basket changed after it was marked ready, so the earlier review total no longer stands.';
@@ -123,6 +123,15 @@ export const REVIEW_WITHDRAWN =
 /** A ready basket was edited: the earlier review total no longer stands, then the total now. */
 export function reviewWithdrawnWords(view: BasketView): string {
   return `${REVIEW_WITHDRAWN} ${totalNow(view)}`;
+}
+
+/**
+ * A request's outcome that owes the total and whose own words do not give it: those words, then the
+ * total now or why it cannot be given. The words alone when they already say that bill details are
+ * unavailable.
+ */
+export function withTotalNow(outcome: string, view: BasketView): string {
+  return outcome.includes(BILL_UNAVAILABLE) ? outcome : `${outcome} ${totalNow(view)}`;
 }
 
 /** End from READY: the cashier has finished the review, and the call ends. It is never a payment. */

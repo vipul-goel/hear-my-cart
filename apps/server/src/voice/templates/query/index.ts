@@ -152,7 +152,8 @@ function sizeOf(item: SpokenItem): string {
 
 const PRICES_INCOMPLETE = 'the price information is incomplete';
 const DISCOUNTS_INCOMPLETE = 'the discount information is incomplete';
-const BILL_UNAVAILABLE = 'Current bill details are unavailable right now.';
+/** Ends the status of a verified request when the bill cannot be read. */
+export const BILL_UNAVAILABLE = 'Current bill details are unavailable right now.';
 const QUERY_FALLBACK = 'I cannot answer that right now.';
 const STATUS_FALLBACK = 'The status of your request is unavailable right now.';
 

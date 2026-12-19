@@ -62,6 +62,10 @@ import {
  * - that the earlier review total no longer stands is said without the total now only while the
  *   status of a request, given after it and not rendered yet, would give that total from the same
  *   view; it then states no total. In every other case it gives and states the total;
+ * - once that line was said without the total, the status that was to give it never leaves it out:
+ *   when its own words give no total, as the bill changed meanwhile, it ends with the total now, or
+ *   with why there is none. Nothing is added to words that say the bill cannot be read, nor once the
+ *   lane or the checkout has ended;
  * - no line says paid or payment, and no line holds a currency sign or a digit other than the key
  *   it names.
  */
@@ -1473,6 +1477,333 @@ describe('[T11][F06] Ready, End and the review total', () => {
       expect(render(status, billNow(b))).toBe(CONFIRMED_NO_BILL);
     },
   );
+
+  const CONFIRMED = 'The register confirmed your request.';
+  const ONE_PACKET = 'Your bill now shows one packet.';
+  const RICE_OFFER = 'Your bill now shows a discount of forty rupees on rice.';
+  const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
+  const PRICES_WHY = 'The total is unavailable, because the price information is incomplete.';
+  const DISCOUNTS_WHY = 'The total is unavailable, because the discount information is incomplete.';
+  const STALE_WHY =
+    'The total is unavailable right now, because the register has stopped sending updates.';
+  const RICE_STALE =
+    'Your request for rice was closed, because the item changed on the bill. You can make a new request.';
+
+  /** A request applied on a ready basket, once its first line was said without the total. */
+  interface LeftOut {
+    readonly withdrawn: OutcomeLine;
+    /** The outcome still to come, which was to give the total. */
+    readonly status: OutcomeLine;
+    /** The line of the request as it was before the change, and as the change left it. */
+    readonly before: LineFacts;
+    readonly observed: RequestObservedLine;
+  }
+
+  function totalLeftOut(b: Bench, sku: Sku, kind: RequestKind, edit: (b: Bench) => void): LeftOut {
+    const before = lineNow(b, sku);
+    const withdrawn = withdrawnBy(b, edit);
+    const observed = observedNow(b, before);
+    const status = statusLine(b, record(before, kind, 'VERIFIED', { observed }));
+    expect(render(withdrawn, billNow(b)), 'the first line').toBe(WITHDRAWN_ALONE);
+    expect(withdrawn.states?.(), 'what the first line states').toEqual([]);
+    return { withdrawn, status, before, observed };
+  }
+
+  const riceOfferApplied = (b: Bench): LeftOut =>
+    totalLeftOut(b, RICE, 'discountReview', () => b.fakes.register.setDiscount(RICE, 4_000));
+  const coffeeSetToOne = (b: Bench): LeftOut =>
+    totalLeftOut(b, COFFEE, 'setQuantity', () => b.fakes.register.setQuantity(COFFEE, 1));
+  const breadRemoved = (b: Bench): LeftOut =>
+    totalLeftOut(b, BREAD, 'remove', () => b.fakes.register.setQuantity(BREAD, 0));
+
+  /** Fails unless the line says exactly these words from this view, and states exactly this. */
+  function says(
+    line: OutcomeLine,
+    view: BasketView,
+    words: string,
+    states: readonly object[],
+  ): void {
+    for (const keyed of [true, false]) {
+      expect(render(line, view, keyed), `keyed ${String(keyed)}`).toBe(words);
+      expect(line.states?.(), 'what the words state').toEqual(states);
+    }
+  }
+
+  it.each([
+    {
+      named: 'the discount is taken off again',
+      then: (b: Bench) => {
+        b.fakes.register.setDiscount(RICE, 0);
+      },
+      total: TOTAL_1140,
+    },
+    {
+      named: 'the item is removed',
+      then: (b: Bench) => {
+        b.fakes.register.setQuantity(RICE, 0);
+      },
+      total: 'Your current total is seven hundred forty rupees.',
+    },
+    {
+      named: 'the item is removed and scanned again, without the discount',
+      then: (b: Bench) => {
+        b.fakes.register.setQuantity(RICE, 0);
+        b.fakes.register.scan(RICE);
+      },
+      total: TOTAL_1140,
+    },
+  ])(
+    '[T11][F06] the rice offer applied on a ready basket, the first line said without the total, then $named before the outcome is sent: the outcome, whose own words give no total, ends with the total now, and states it',
+    ({ then, total }) => {
+      const b = bench();
+      const { status } = riceOfferApplied(b);
+      then(b);
+      says(status, billNow(b), `${CONFIRMED} ${total}`, [TOTAL]);
+    },
+  );
+
+  it.each([
+    {
+      named: 'coffee set to one',
+      applied: coffeeSetToOne,
+      complete: { prices: false, discounts: true },
+      words: `${ONE_PACKET} ${PRICES_WHY}`,
+      stated: ['quantity'],
+    },
+    {
+      named: 'coffee set to one',
+      applied: coffeeSetToOne,
+      complete: { prices: true, discounts: false },
+      words: `${ONE_PACKET} ${DISCOUNTS_WHY}`,
+      stated: ['quantity'],
+    },
+    {
+      named: 'bread removed',
+      applied: breadRemoved,
+      complete: { prices: false, discounts: true },
+      words: `Bread is no longer on your bill. ${PRICES_WHY}`,
+      stated: ['quantity'],
+    },
+    {
+      named: 'the rice offer applied',
+      applied: riceOfferApplied,
+      complete: { prices: false, discounts: true },
+      words: `${RICE_OFFER} ${PRICES_WHY}`,
+      stated: ['discount'],
+    },
+    {
+      named: 'the rice offer applied',
+      applied: riceOfferApplied,
+      complete: { prices: true, discounts: false },
+      words: `${CONFIRMED} ${DISCOUNTS_WHY}`,
+      stated: [],
+    },
+  ])(
+    '[T11][F06] $named on a ready basket, the first line said without the total, then complete prices $complete.prices and complete discounts $complete.discounts before the outcome is sent: the outcome ends with why there is no total, said once, and does not state the total',
+    ({ applied, complete, words, stated }) => {
+      const b = bench();
+      const { status, before } = applied(b);
+      b.fakes.register.setCompleteness(complete);
+      const { lineId } = before;
+      says(
+        status,
+        billNow(b),
+        words,
+        stated.map((field) => ({ field, lineId })),
+      );
+    },
+  );
+
+  it.each([
+    { named: 'stale', view: STALE_VIEW },
+    { named: 'missing updates', view: GAP_VIEW },
+  ])(
+    '[T11][T13][F06] a request applied on a ready basket, the first line said without the total, and the bill is $named as the outcome is sent: the outcome already says that the bill cannot be read, so nothing is added, and it states nothing',
+    ({ view }) => {
+      for (const applied of [coffeeSetToOne, breadRemoved, riceOfferApplied]) {
+        says(applied(bench()).status, view, CONFIRMED_NO_BILL, []);
+      }
+    },
+  );
+
+  it.each([
+    { ending: 'the lane has ended', by: { kind: 'laneEnded', reason: 'laneReset' } },
+    { ending: 'the checkout has completed', by: { kind: 'checkoutCompleted' } },
+  ] as const)(
+    '[T11][T14][F06] the rice offer applied on a ready basket, the first line said without the total, the discount taken off again, and $ending before the outcome is sent: nothing is added to the outcome, which gives no amount, also from a bill that can still be read',
+    ({ by }) => {
+      const b = bench();
+      const { status } = riceOfferApplied(b);
+      b.fakes.register.setDiscount(RICE, 0);
+      b.controls.open = () => null;
+      b.dialog.heard(by);
+      for (const view of [billNow(b), STALE_VIEW, NO_BILL]) {
+        says(status, view, CONFIRMED_NO_BILL, []);
+      }
+      b.fakes.register.setCompleteness({ prices: false, discounts: true });
+      says(status, billNow(b), CONFIRMED_NO_BILL, []);
+    },
+  );
+
+  it('[T11][T12][F06] the first line said without the total, the discount taken off again, and the outcome said more than once: each time by the same rule from the bill as it is then: the total then; once its own words give the total, that total alone; why there is none; nothing added while the bill cannot be read', () => {
+    const b = bench();
+    const { status, before } = riceOfferApplied(b);
+    const { register } = b.fakes;
+    register.setDiscount(RICE, 0);
+    says(status, billNow(b), `${CONFIRMED} ${TOTAL_1140}`, [TOTAL]);
+    register.scan(BREAD);
+    says(
+      status,
+      billNow(b),
+      `${CONFIRMED} Your current total is one thousand two hundred forty rupees.`,
+      [TOTAL],
+    );
+    register.setDiscount(RICE, 4_000);
+    says(
+      status,
+      billNow(b),
+      `${RICE_OFFER} Your current total is one thousand two hundred rupees.`,
+      [{ field: 'discount', lineId: before.lineId }, TOTAL],
+    );
+    register.setDiscount(RICE, 0);
+    register.setCompleteness({ prices: false, discounts: true });
+    says(status, billNow(b), `${CONFIRMED} ${PRICES_WHY}`, []);
+    says(status, STALE_VIEW, CONFIRMED_NO_BILL, []);
+  });
+
+  it('[T11][T12][F06] the first line said without the total, the outcome said with it, then the discount taken off before the outcome is said again: it ends with the total now', () => {
+    const b = bench();
+    const { status } = riceOfferApplied(b);
+    expect(render(status, billNow(b))).toBe(
+      `${RICE_OFFER} Your current total is one thousand one hundred rupees.`,
+    );
+    b.fakes.register.setDiscount(RICE, 0);
+    says(status, billNow(b), `${CONFIRMED} ${TOTAL_1140}`, [TOTAL]);
+  });
+
+  it('[T11][F06] an edit after Ready by the cashier alone, its line said with the total, then the rice offer applied and taken off again before its outcome is sent: nothing is added to the outcome', () => {
+    const b = bench();
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.scan(BREAD));
+    says(
+      withdrawn,
+      billNow(b),
+      `${WITHDRAWN_ALONE} Your current total is one thousand two hundred forty rupees.`,
+      [TOTAL],
+    );
+    const rice = lineNow(b, RICE);
+    b.fakes.register.setDiscount(RICE, 4_000);
+    const observed = observedNow(b, rice);
+    const status = statusLine(b, record(rice, 'discountReview', 'VERIFIED', { observed }));
+    b.fakes.register.setDiscount(RICE, 0);
+    says(status, billNow(b), CONFIRMED, []);
+  });
+
+  it('[T11][F06] a change made by hand on a ready basket, the first line said with the total: nothing is added to the outcome, also once the prices are incomplete', () => {
+    const b = bench();
+    const coffee = lineNow(b, COFFEE);
+    const { lineId } = coffee;
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.setQuantity(COFFEE, 1));
+    const observed = observedNow(b, coffee);
+    const status = statusLine(
+      b,
+      record(coffee, 'setQuantity', 'VERIFIED', { origin: 'MANUAL', observed }),
+    );
+    says(withdrawn, billNow(b), WITHDRAWN_900, [TOTAL]);
+    const quantity = [{ field: 'quantity', lineId }];
+    says(status, billNow(b), 'Your bill already shows one.', quantity);
+    b.fakes.register.setCompleteness({ prices: false, discounts: true });
+    says(status, billNow(b), 'Your bill already shows one.', quantity);
+  });
+
+  it('[T11][F06] an outcome already sent as the first line is said, so that line has the total: said again once the discount was taken off, nothing is added to the outcome', () => {
+    const b = bench();
+    const rice = lineNow(b, RICE);
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.setDiscount(RICE, 4_000));
+    const observed = observedNow(b, rice);
+    const status = statusLine(b, record(rice, 'discountReview', 'VERIFIED', { observed }));
+    const total = 'Your current total is one thousand one hundred rupees.';
+    expect(render(status, billNow(b))).toBe(`${RICE_OFFER} ${total}`);
+    says(withdrawn, billNow(b), `${WITHDRAWN_ALONE} ${total}`, [TOTAL]);
+    b.fakes.register.setDiscount(RICE, 0);
+    says(status, billNow(b), CONFIRMED, []);
+  });
+
+  it('[T11][F06] the total left out of the first line and said by its outcome, then a second request applied and undone later on the same call: nothing is added to the second outcome', () => {
+    const b = bench();
+    const { status } = riceOfferApplied(b);
+    b.fakes.register.setDiscount(RICE, 0);
+    says(status, billNow(b), `${CONFIRMED} ${TOTAL_1140}`, [TOTAL]);
+
+    const rice = lineNow(b, RICE);
+    b.fakes.register.setDiscount(RICE, 4_000);
+    const observed = observedNow(b, rice);
+    const second = statusLine(
+      b,
+      record(rice, 'discountReview', 'VERIFIED', { id: 'outcome-request-2', observed }),
+    );
+    b.fakes.register.setDiscount(RICE, 0);
+    says(second, billNow(b), CONFIRMED, []);
+  });
+
+  it('[T11][F06] the first line said without the total, then the outcome still to come replaced by a later status of the same write, whose own words give no total: the later one ends with the total now, or with why there is none', () => {
+    const b = bench();
+    const { before, observed } = riceOfferApplied(b);
+    const later = statusLine(
+      b,
+      record(before, 'discountReview', 'STALE', { id: 'outcome-request-2', observed }),
+    );
+    expect(later.coalesceKey, 'the same write').toBe(
+      lineChangeKey(before.lineId, observed.lineVersion),
+    );
+    says(
+      later,
+      billNow(b),
+      `${RICE_STALE} Your current total is one thousand one hundred rupees.`,
+      [TOTAL],
+    );
+    b.fakes.register.setCompleteness({ prices: true, discounts: false });
+    says(later, billNow(b), `${RICE_STALE} ${DISCOUNTS_WHY}`, []);
+    // These words do not say that the bill cannot be read, so the line says why there is no total.
+    says(
+      later,
+      STALE_VIEW,
+      `Your request was closed, because the item changed on the bill. You can make a new request. ${STALE_WHY}`,
+      [],
+    );
+  });
+
+  it('[T11][F06] the first line said without the total, then the outcome still to come replaced by a later outcome of the same write: the later one gives the total once, and ends with the total also when the discount was taken off again', () => {
+    const b = bench();
+    const { before, observed } = riceOfferApplied(b);
+    const later = statusLine(
+      b,
+      record(before, 'discountReview', 'VERIFIED', { id: 'outcome-request-2', observed }),
+    );
+    expect(render(later, billNow(b))).toBe(
+      `${RICE_OFFER} Your current total is one thousand one hundred rupees.`,
+    );
+    b.fakes.register.setDiscount(RICE, 0);
+    says(later, billNow(b), `${CONFIRMED} ${TOTAL_1140}`, [TOTAL]);
+  });
+
+  it('[T11][F06] the outcome still to come replaced by a later status of the same write before the first line is said, so that line has the total: nothing is added to the later status', () => {
+    const b = bench();
+    const rice = lineNow(b, RICE);
+    const withdrawn = withdrawnBy(b, () => b.fakes.register.setDiscount(RICE, 4_000));
+    const observed = observedNow(b, rice);
+    statusLine(b, record(rice, 'discountReview', 'VERIFIED', { observed }));
+    const later = statusLine(
+      b,
+      record(rice, 'discountReview', 'STALE', { id: 'outcome-request-2', observed }),
+    );
+    says(
+      withdrawn,
+      billNow(b),
+      `${WITHDRAWN_ALONE} Your current total is one thousand one hundred rupees.`,
+      [TOTAL],
+    );
+    says(later, billNow(b), RICE_STALE, []);
+  });
 
   it('[T11][F06] End from READY: one answer line with no key and no place, the closing words, then the call ends', () => {
     const b = bench();

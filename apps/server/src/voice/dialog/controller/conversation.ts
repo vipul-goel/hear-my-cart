@@ -26,6 +26,7 @@ import {
   type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
+import { withTotalNow } from '../../templates/outcomes/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
@@ -148,9 +149,10 @@ import {
  *   be read as the line is worded, the line says nothing.
  * - The outcomes the queue kept are said first, as for 6. Then comes one answer, the status line of
  *   6, worded as it is sent, with no offer to withdraw. When a request's outcome said between the
- *   input and that line, one released by it or another, had the same words, the line says nothing,
- *   so that one repeat never says them twice; the receipt with and without its sentence about 9
- *   counts as the same. That is decided as the line is first worded, and not when it is said again.
+ *   input and that line, one released by it or another, had the same words, alone or followed by
+ *   the total it owed or why there is none (`withTotalNow`), the line says nothing, so that one
+ *   repeat never says them twice; the receipt with and without its sentence about 9 counts as the
+ *   same. That is decided as the line is first worded, and not when it is said again.
  * - The line holds for the context, as the last answer said again does (see "Lines that name
  *   keys"). Once said, it is the last answer, and a repeat says it again as any other.
  * - 6, and the status asked for in speech, take the line back if it has not been sent yet, once
@@ -578,6 +580,12 @@ const REQUEST_OUTCOMES: ReadonlySet<OutcomeAnnouncement['kind']> = new Set<
   OutcomeAnnouncement['kind']
 >(['requestStatus', 'receiptOutstanding', 'approvedWaiting']);
 
+/** A request's outcome as it was said: its words, and the view they were worked out from. */
+interface SaidOutcome {
+  readonly words: string;
+  readonly view: BasketView;
+}
+
 /** The view when it cannot be read: words from it state no fact about the bill. */
 export const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
 
@@ -929,12 +937,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** The render functions of the lines queued for a request's outcome (`REQUEST_OUTCOMES`). */
   const requestOutcomes = new WeakSet<() => string>();
   /**
-   * The words of each request's outcome said since the last 7, or spoken repeat, that queued the
-   * request's status (`statusAgain`): null before the first such line is queued, and once the
-   * latest one is first rendered. A line withdrawn or dropped before it is rendered leaves the
-   * words here, read by nothing, until the next such line starts afresh.
+   * Each request's outcome said since the last 7, or spoken repeat, that queued the request's
+   * status (`statusAgain`): null before the first such line is queued, and once the latest one is
+   * first rendered. A line withdrawn or dropped before it is rendered leaves them here, read by
+   * nothing, until the next such line starts afresh.
    */
-  let outcomesSince: string[] | null = null;
+  let outcomesSince: SaidOutcome[] | null = null;
   /**
    * The status line that the last 7, or spoken repeat, after a request's outcome queued, sent or
    * not (`statusAgain`), until 6 or the status asked for in speech takes it back (`requestStatus`).
@@ -1606,18 +1614,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    *
    * `said` is given for a repeat alone (`statusAgain`). That line renders to no words, and nothing
    * is said for it, whenever the latest request cannot be read, since the words for no request say
-   * that none was sent. `said` gives the words already said that the line does not say again; it is
-   * asked at the line's first rendering alone. When the status is in those words, the line renders
-   * to no words then too. The receipt counts as the same with and without its sentence about 9: a
-   * receipt queued while the keypad menu was open is said without it once a step that failed has
-   * closed the menu, while the line queued after that has it.
+   * that none was sent. `said` gives the outcomes already said that the line does not say again; it
+   * is asked at the line's first rendering alone. When one of them had the status's words, the line
+   * renders to no words then too. So it does when those words were followed by the total that the
+   * outcome owed, or why there was none, from the view that outcome was worded from
+   * (`withTotalNow`), as the bill may have changed since. Any other sentence after them makes other
+   * words: "The register confirmed your request." can begin the outcome of an earlier request. The
+   * receipt counts as the same with and without its sentence about 9: a receipt queued while the
+   * keypad menu was open is said without it once a step that failed has closed the menu, while the
+   * line queued after that has it.
    *
    * The line says what its words state of the bill (`statedByStatus`), from the request and the
    * view they were worked out from.
    */
   const sayStatus = (
     target: FlowSession,
-    said: (() => readonly string[]) | null = null,
+    said: (() => readonly SaidOutcome[]) | null = null,
   ): UtteranceId | null => {
     const namesKey = keySentence('status');
     let rendered = false;
@@ -1633,8 +1645,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           const already = rendered ? [] : said();
           rendered = true;
           if (request === null) return '';
-          const again = (key: boolean): boolean =>
-            already.includes(requestStatusAnswer(request, view, key));
+          const again = (key: boolean): boolean => {
+            const status = requestStatusAnswer(request, view, key);
+            return already.some(
+              (outcome) =>
+                outcome.words === status || outcome.words === withTotalNow(status, outcome.view),
+            );
+          };
           if (already.length > 0 && (again(true) || again(false))) return '';
         }
         return requestStatusAnswer(request, view, keyed);
@@ -1938,12 +1955,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * the status of the latest request as it is when the line is sent, in place of the last answer
    * (see "The repeat after a request's outcome"). The line makes no offer, opens no
    * confirmation and takes no step through a facade. When a request's outcome said between this
-   * input and the line had the same words, or the latest request cannot be read as the line is
-   * worded, the line says nothing (`sayStatus`). It holds for the context, as the last answer said
-   * again does, and is taken back by a 6 that comes before it is sent (`requestStatus`).
+   * input and the line had the same words, with or without the total it owed, or the latest request
+   * cannot be read as the line is worded, the line says nothing (`sayStatus`). It holds for the
+   * context, as the last answer said again does, and is taken back by a 6 that comes before it is
+   * sent (`requestStatus`).
    */
   const statusAgain = (target: FlowSession): void => {
-    const heard: string[] = [];
+    const heard: SaidOutcome[] = [];
     outcomesSince = heard;
     replayKeptOutcomes(target);
     const id = sayStatus(target, () => {
@@ -2451,18 +2469,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * coalescing key, worded as it is sent from the view read then. A line whose last sentence names
    * a key has its own check of the place it gives (`keySentence`), taken once the message has been
    * handled, and run each time the line is rendered: as it is sent, and as a kept outcome is said
-   * again. A line of a request's outcome (`ofRequest`) is kept as one, with its words each time it
-   * is rendered, for a later repeat (`repeatLast`). An answer, such as the review total, is no line
-   * of the keypad menu also when the menu is open as it is queued: it counts as an answer from
-   * outside the menu (`WatchedSessions.markClosingLines`), which a repeat can say again once the
-   * menu has closed.
+   * again. A line of a request's outcome (`ofRequest`) is kept as one, with its words and the view
+   * they came from each time it is rendered, for a later repeat (`repeatLast`). An answer, such as
+   * the review total, is no line of the keypad menu also when the menu is open as it is queued: it
+   * counts as an answer from outside the menu (`WatchedSessions.markClosingLines`), which a repeat
+   * can say again once the menu has closed.
    */
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
     const namesKey = line.place === undefined ? null : keySentence(line.place);
     const { render } = line;
     const worded = (): string => {
-      const words = render(namesKey === null ? true : namesKey(), viewNow);
-      if (ofRequest) outcomesSince?.push(words);
+      let view = NO_VIEW;
+      const words = render(namesKey === null ? true : namesKey(), () => {
+        view = viewNow();
+        return view;
+      });
+      if (ofRequest) outcomesSince?.push({ words, view });
       return words;
     };
     if (ofRequest) requestOutcomes.add(worded);
