@@ -1,5 +1,6 @@
 export {
   composeApp,
+  createAppVoiceWiring,
   createVoiceWiring,
   type ComposeApp,
   type VoiceWiring,

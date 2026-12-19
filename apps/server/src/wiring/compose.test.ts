@@ -7,12 +7,19 @@ import { REGISTER_SERVICES } from '../register/plugin.js';
 import { serviceDeps } from '../services/bus/test-support.js';
 import { createFaultSwitch } from '../services/faults.js';
 import { createRegisterServices } from '../services/register-services.js';
-import { composeApp, createVoiceWiring, type VoiceWiring } from './compose.js';
+import {
+  composeApp,
+  createAppVoiceWiring,
+  createVoiceWiring,
+  type VoiceWiring,
+} from './compose.js';
 import {
   CALL_A,
+  CALL_B,
   LANE_A,
   callSidOf,
   createTestCallStore,
+  linkThroughServices,
   type AcceptedCall,
   type CallStore,
 } from './test-support.js';
@@ -132,6 +139,36 @@ describe('[F10] the composition root', () => {
       logger: bench.deps.logger,
     });
     expect(wiring.facadesFor(CALL)).toBeUndefined();
+  });
+
+  it('[F10] two wirings of one app, each with its own store of calls, reach the same lanes, start their own solo demos, and end only their own calls', async () => {
+    const { context, bench } = benchContext();
+    const services = createRegisterServices({ ...bench.deps, faults: createFaultSwitch() });
+    /** A wiring of its own for one call, which has connected. */
+    const wired = (call: AcceptedCall) => {
+      const store = createTestCallStore();
+      const wiring = createAppVoiceWiring(context, () => services);
+      wiring.attach(store);
+      store.connected(call);
+      const session = wiring.facadesFor(call)?.session;
+      if (session === undefined) throw new Error('expected the facades of the call');
+      return { session, hangUp: () => store.end(call.callSid, 'socket') };
+    };
+    const solo = wired(CALL);
+    const staffed = wired({ handle: CALL_B, callSid: callSidOf('b') });
+    services.openLane(LANE_A);
+    await linkThroughServices(services, LANE_A, CALL_B);
+    expect(staffed.session.standing()).toEqual({ state: 'linked', lane: LANE_A });
+
+    expect(solo.session.startSolo()).toEqual({ ok: true, value: null });
+    expect(solo.session.standing()).toEqual({ state: 'solo' });
+    expect(solo.hangUp()).toBe('ended');
+    expect(staffed.session.standing()).toEqual({ state: 'linked', lane: LANE_A });
+    expect(services.pairing.linkOf(CALL_B)).toMatchObject({ lane: LANE_A });
+
+    expect(staffed.hangUp()).toBe('ended');
+    expect(services.pairing.linkOf(CALL_B)).toBeNull();
+    expect(bench.capture.records().filter((record) => Number(record['level']) >= 40)).toEqual([]);
   });
 });
 

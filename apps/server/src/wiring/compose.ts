@@ -164,6 +164,35 @@ function callerKeyOf(
   }
 }
 
+/**
+ * The voice wiring of an app's calls over the register's services, which `services` gives when the
+ * wiring is attached to a store of calls, with solo demos and simulated cashiers of its own.
+ *
+ * The composition root builds one for the app's phone calls. Calls of another kind in the same app
+ * get one of their own, so that their facades, their solo demos and their teardown come from the
+ * same code as those of a phone call. Two wirings have the register's services in common, and what
+ * their context holds, and nothing else.
+ */
+export function createAppVoiceWiring(
+  context: Pick<PluginContext, 'config' | 'logger' | 'clock' | 'scheduler' | 'random'>,
+  services: () => RegisterServices | null,
+): VoiceWiring {
+  const { config, logger, clock, scheduler, random } = context;
+  return createVoiceWiring({
+    services,
+    scheduler,
+    logger,
+    solo: createSoloMode({
+      config,
+      logger,
+      clock,
+      scheduler,
+      random,
+      createCashier: createSimulatedCashier,
+    }),
+  });
+}
+
 /** The register's services on the app's root, or null when the register plugin shared none. */
 function registerServicesOn(fastify: FastifyInstance): RegisterServices | null {
   return fastify.hasDecorator(REGISTER_SERVICES)
@@ -181,21 +210,8 @@ function registerServicesOn(fastify: FastifyInstance): RegisterServices | null {
  * no call its facades.
  */
 export const composeApp: ComposeApp = (fastify, context) => {
-  const { config, logger, clock, scheduler, random } = context;
   fastify.decorate(
     VOICE_WIRING,
-    createVoiceWiring({
-      services: () => registerServicesOn(fastify),
-      scheduler,
-      logger,
-      solo: createSoloMode({
-        config,
-        logger,
-        clock,
-        scheduler,
-        random,
-        createCashier: createSimulatedCashier,
-      }),
-    }),
+    createAppVoiceWiring(context, () => registerServicesOn(fastify)),
   );
 };
