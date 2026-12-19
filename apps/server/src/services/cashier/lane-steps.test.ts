@@ -94,21 +94,25 @@ describe('[T11] Ready and End with a request open', () => {
     expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
     const request = bench.send(LANE_A, COFFEE, { kind: 'setQuantity', quantity: 1 });
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(rejected('requestOpen'));
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'READY' })).toEqual(
+      rejected('requestOpen'),
+    );
     expect(bench.basket(LANE_A).state).toBe('READY');
     expect(bench.pairing.calls).toEqual([]);
 
     // The scan puts the basket back to SCANNING; End then cancels the lane, request and all.
     expect(await bench.actNow(LANE_A, { type: 'Scan', sku: 'COF-F' })).toEqual(APPLIED);
     expect(bench.basket(LANE_A).state).toBe('SCANNING');
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(bench.basket(LANE_A)).toMatchObject({ state: 'CLOSED' });
     expect(bench.request(LANE_A, request.requestId)).toMatchObject({
       status: 'EXPIRED',
       expiredReason: 'laneCancelled',
     });
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(rejected('basketClosed'));
-    expect(await bench.act(LANE_A, { type: 'End', generation: 2 })).toEqual(
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(
+      rejected('basketClosed'),
+    );
+    expect(await bench.act(LANE_A, { type: 'End', generation: 2, state: 'SCANNING' })).toEqual(
       rejected('staleGeneration'),
     );
   });
@@ -122,7 +126,7 @@ describe('[T11] Ready and End with a request open', () => {
     });
     if (!drafted.ok) throw new Error('expected a draft');
     expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'READY' })).toEqual(APPLIED);
 
     expect(bench.basket(LANE_A).state).toBe('CLOSED');
     expect(heardKinds(bench)).toEqual(['basketReady', 'checkoutCompleted']);
@@ -143,7 +147,7 @@ describe('[T01] End and Reset are one serial step', () => {
     const request = bench.send(LANE_A, COFFEE, { kind: 'setQuantity', quantity: 1 });
     const from = bench.timeline.length;
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
 
     const closed = positionOf(
       bench,
@@ -249,7 +253,9 @@ describe('[T01] End and Reset are one serial step', () => {
       const bench = createBench();
       await withSample(bench);
       if (state === 'READY') expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
-      if (state === 'CLOSED') expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+      if (state === 'CLOSED') {
+        expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
+      }
       const old = bench.scope(LANE_A);
       const before = bench.store.snapshot(old);
       if (before === null) throw new Error('expected a snapshot of the current generation');
@@ -285,7 +291,7 @@ describe('[T01] End and Reset are one serial step', () => {
   it('[T01] Reset of a closed basket starts the next generation and still tells pairing', async () => {
     const bench = createBench();
     await withSample(bench);
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     const heardBefore = bench.heard(CALL).length;
     expect(await bench.actNow(LANE_A, { type: 'Reset' })).toEqual(APPLIED);
 
@@ -301,7 +307,7 @@ describe('[T01] End and Reset are one serial step', () => {
     const bench = createBench();
     await withSample(bench);
     bench.pairing.answer('basketClosed', 'unknownLane');
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(bench.basket(LANE_A).state).toBe('CLOSED');
     expect(bench.pairing.calls).toHaveLength(1);
     expect(bench.problems()).toHaveLength(1);
@@ -336,7 +342,7 @@ describe('[F08] the request that is still settling when a lane ends', () => {
     const request = await approvedAndLost(bench);
     const seen = readDuringLaneEnded(bench);
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(seen).toEqual(['APPROVED_PENDING']);
     // An approved request stays open, to be reconciled.
     expect(bench.request(LANE_A, request.requestId).status).toBe('APPROVED_PENDING');
@@ -365,7 +371,7 @@ describe('[F08] the request that is still settling when a lane ends', () => {
     const request = bench.send(LANE_A, COFFEE, { kind: 'setQuantity', quantity: 1 });
     const seen = readDuringLaneEnded(bench);
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(seen).toEqual(['QUEUED']);
     expect(bench.request(LANE_A, request.requestId).status).toBe('EXPIRED');
   });
@@ -386,7 +392,7 @@ describe('[F08] the request that is still settling when a lane ends', () => {
       }
     });
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
 
     const refusal =
       'The request service refuses a hang-up while the register core performs a step: ' +

@@ -13,8 +13,8 @@ import './register-controls.css';
 
 /**
  * Ready, End and Reset, each acting on the basket's current generation. End's text says what it
- * does now. When the latest of them was refused, the reason is given in a polite status region;
- * focus never moves.
+ * does now, and its command names the same state. When the latest of them was refused, the reason is
+ * given in a polite status region; focus never moves.
  */
 export const ControlsPanel: Panel = ({ view, actions }) => {
   const { basket } = view;

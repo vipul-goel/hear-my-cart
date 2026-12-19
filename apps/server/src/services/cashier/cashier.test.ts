@@ -89,7 +89,7 @@ describe('[F07] cashier adapter', () => {
     // Work that waits in the queue when its lane closes is answered sessionExpired.
     bench.faults.setCommitFault(LANE_A, { kind: 'delay', delayMs: 30_000 });
     const slowWrite = answerOf(bench, LANE_A, { type: 'Scan', generation, sku: TEA });
-    const waiting = answerOf(bench, LANE_A, { type: 'End', generation });
+    const waiting = answerOf(bench, LANE_A, { type: 'End', generation, state: 'SCANNING' });
     await bench.settle();
     bench.store.closeLane(LANE_A);
     expect(await slowWrite).toEqual(rejected('sessionExpired'));
@@ -187,7 +187,7 @@ describe('[F07] cashier adapter', () => {
     expect(bench.faults.commitReads(LANE_A)).toBe(reads);
 
     // A closed basket takes no write.
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(await bench.actNow(LANE_A, { type: 'Scan', sku: TEA })).toEqual(
       rejected('basketClosed'),
     );
@@ -376,20 +376,37 @@ function teaScanSequence(bench: Bench, from: number): number {
 }
 
 describe('[T11] cashier actions take effect in the order they arrive', () => {
-  it('[T11] a scan and End sent together on a ready basket: the scan applies first, and End cancels the lane, never a completed checkout', async () => {
+  it('[T11] a scan and End sent together on a ready basket: the scan applies first, and End, which names READY, is refused and tells the shopper nothing; End pressed again on the scanning basket cancels the lane, never a completed checkout', async () => {
     const bench = createBench();
     bench.open(LANE_A);
     await bench.loadSample(LANE_A);
-    bench.linkCall(LANE_A, CALL);
+    const toCall = bench.linkCall(LANE_A, CALL);
     expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
     const from = bench.eventsOf(LANE_A).length;
     const heardFrom = bench.heard(CALL).length;
 
     const scan = bench.actNow(LANE_A, { type: 'Scan', sku: TEA });
-    const end = bench.actNow(LANE_A, { type: 'End' });
+    const end = bench.actNow(LANE_A, { type: 'End', state: 'READY' });
     expect(await scan).toEqual(APPLIED);
-    expect(await end).toEqual(APPLIED);
+    expect(await end).toEqual(rejected('staleVersion'));
 
+    // The scan alone took effect: every event is the scan's, the basket is open, the call linked.
+    expect(bench.heard(CALL).slice(heardFrom)).toEqual([{ kind: 'reviewWithdrawn' }]);
+    expect(
+      bench
+        .eventsOf(LANE_A)
+        .slice(from)
+        .map(({ kind }) => kind),
+    ).toEqual(['basketStateChanged', 'lineChanged']);
+    expect(stateChanges(bench, from).map(({ to }) => to)).toEqual(['SCANNING']);
+    expect(bench.basket(LANE_A)).toMatchObject({ state: 'SCANNING', totalPaise: 130_000 });
+    expect(bench.line(LANE_A, TEA).quantity).toBe(2);
+    expect(bench.pairing.calls).toEqual([]);
+    expect(toCall.filter(({ kind }) => kind === 'link')).toEqual([
+      { kind: 'link', link: { lane: LANE_A, ...bench.scope(LANE_A) } },
+    ]);
+
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(bench.heard(CALL).slice(heardFrom)).toEqual([
       { kind: 'reviewWithdrawn' },
       { kind: 'laneEnded', reason: 'laneCancelled' },
@@ -398,6 +415,29 @@ describe('[T11] cashier actions take effect in the order they arrive', () => {
     const changes = stateChanges(bench, from);
     expect(changes.map(({ to }) => to)).toEqual(['SCANNING', 'CLOSED']);
     const closed = changes[1]?.sequence ?? -1;
+    expect(teaScanSequence(bench, from)).toBeLessThan(closed);
+    const close = bench.eventsOf(LANE_A).find((event) => event.sequence === closed);
+    expect(close?.kind === 'basketStateChanged' && close.payload.reason).toBe('laneCancelled');
+    expect(bench.basket(LANE_A)).toMatchObject({ state: 'CLOSED', totalPaise: 130_000 });
+    expect(bench.line(LANE_A, TEA).quantity).toBe(2);
+  });
+
+  it('[T11] a scan and End sent together on a scanning basket: End names SCANNING, so both apply in that order and the lane is cancelled', async () => {
+    const bench = createBench();
+    bench.open(LANE_A);
+    await bench.loadSample(LANE_A);
+    bench.linkCall(LANE_A, CALL);
+    const from = bench.eventsOf(LANE_A).length;
+
+    const scan = bench.actNow(LANE_A, { type: 'Scan', sku: TEA });
+    const end = bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' });
+    expect(await scan).toEqual(APPLIED);
+    expect(await end).toEqual(APPLIED);
+
+    expect(bench.heard(CALL)).toEqual([{ kind: 'laneEnded', reason: 'laneCancelled' }]);
+    const changes = stateChanges(bench, from);
+    expect(changes.map(({ to }) => to)).toEqual(['CLOSED']);
+    const closed = changes[0]?.sequence ?? -1;
     expect(teaScanSequence(bench, from)).toBeLessThan(closed);
     const close = bench.eventsOf(LANE_A).find((event) => event.sequence === closed);
     expect(close?.kind === 'basketStateChanged' && close.payload.reason).toBe('laneCancelled');
@@ -484,7 +524,7 @@ describe('[T11] cashier actions take effect in the order they arrive', () => {
     });
     await bench.settle();
     bench.faults.clear(LANE_A);
-    void bench.actNow(LANE_A, { type: 'End' }).then((result) => {
+    void bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' }).then((result) => {
       ended = result;
     });
 
@@ -569,7 +609,7 @@ describe('[T11] cashier actions take effect in the order they arrive', () => {
     const heardFrom = bench.heard(CALL).length;
 
     const approval = bench.decide(LANE_A, 'ApplyRequest', request);
-    const end = bench.actNow(LANE_A, { type: 'End' });
+    const end = bench.actNow(LANE_A, { type: 'End', state: 'READY' });
     expect(await approval).toEqual(APPLIED);
     expect(await end).toEqual(rejected('requestOpen'));
     await bench.settle();

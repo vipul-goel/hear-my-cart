@@ -6,7 +6,8 @@ import { editableBasket, liveBasket } from '../basket/access.js';
 /*
  * Ready, End and Reset (docs/TRD.md 6.8). Ready and End act only on a basket that is not CLOSED;
  * Reset acts in any state and starts the next generation. End from READY completes the simulated
- * checkout; End from SCANNING cancels the lane and is never a completed checkout.
+ * checkout; End from SCANNING cancels the lane and is never a completed checkout. End names the state
+ * it was pressed in, and the register refuses it once the basket is in the other one.
  */
 
 export type CheckoutCommandType = 'Ready' | 'End' | 'Reset';
@@ -22,10 +23,14 @@ export function readyCommand(view: RegisterView): CheckoutDraft<'Ready'> | null 
   return basket === null ? null : { type: 'Ready', generation: basket.generation };
 }
 
-/** What End sends. Null while it is off: the lane is not live, or the basket is CLOSED. */
+/**
+ * What End sends: the state it names is the one its button's text is chosen from. Null while it is
+ * off: the lane is not live, or the basket is CLOSED.
+ */
 export function endCommand(view: RegisterView): CheckoutDraft<'End'> | null {
   const basket = editableBasket(view);
-  return basket === null ? null : { type: 'End', generation: basket.generation };
+  if (basket === null || basket.state === 'CLOSED') return null;
+  return { type: 'End', generation: basket.generation, state: basket.state };
 }
 
 /** What Reset sends. Null while it is off: the lane is not live. */

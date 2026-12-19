@@ -781,8 +781,13 @@ function expectLinkEnded(world: WiringWorld, call: ConnectedCall, from: number):
   expect(call.facades.draft.current()).toBeNull();
 }
 
-const step = (world: WiringWorld, type: 'Reset' | 'End' | 'Ready'): Promise<CommandResult> =>
-  world.actNow(LANE_A, { type });
+/** One press on lane A. End names the state the basket is in as it is pressed. */
+function step(world: WiringWorld, type: 'Reset' | 'End' | 'Ready'): Promise<CommandResult> {
+  if (type !== 'End') return world.actNow(LANE_A, { type });
+  const state = world.services.store.current(LANE_A)?.basket.state;
+  if (state === undefined || state === 'CLOSED') throw new Error('expected an open basket');
+  return world.actNow(LANE_A, { type, state });
+}
 
 describe('[T14] the lane ends while a call is linked: Reset, End from SCANNING, End from READY', () => {
   it.each([

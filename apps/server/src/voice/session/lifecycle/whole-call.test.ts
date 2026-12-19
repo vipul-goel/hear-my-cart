@@ -417,7 +417,8 @@ describe('[T14] the end of the lane on a whole call: the words to pair again, th
       const told = call.world.timeline.length;
       const from = call.sent().length;
 
-      expect(await call.world.actNow(LANE_A, { type })).toEqual(APPLIED);
+      const action = type === 'End' ? ({ type, state: 'SCANNING' } as const) : { type };
+      expect(await call.world.actNow(LANE_A, action)).toEqual(APPLIED);
 
       expect(toldSince(call, told)).toEqual([`laneEnded ${reason}`, 'link']);
       // The words wait in the speech queue until the cashier's step has returned.
@@ -512,7 +513,8 @@ describe('[T14] the end of the lane on a whole call: the words to pair again, th
       const told = call.world.timeline.length;
       const from = call.sent().length;
 
-      expect(await call.world.actNow(LANE_A, { type })).toEqual(APPLIED);
+      const action = type === 'End' ? ({ type, state: 'SCANNING' } as const) : { type };
+      expect(await call.world.actNow(LANE_A, action)).toEqual(APPLIED);
 
       expect(toldSince(call, told)).toEqual([
         `laneEnded ${reason}`,

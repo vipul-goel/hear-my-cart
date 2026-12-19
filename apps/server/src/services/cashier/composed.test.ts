@@ -293,7 +293,10 @@ async function approveBehindSlowWrite(
     requestId: request.requestId,
     requestVersion: request.version,
   });
-  const laneStep = world.actNow(LANE_A, { type: step });
+  const laneStep = world.actNow(
+    LANE_A,
+    step === 'End' ? { type: step, state: 'SCANNING' } : { type: step },
+  );
   const from = world.timeline.length;
   await world.advance(5_000);
   expect(await scan).toEqual(APPLIED);
@@ -413,7 +416,7 @@ describe('[F08] End and Reset through the composed services', () => {
     const seen = readDuringLaneEnded(world, at);
     const from = world.timeline.length;
 
-    expect(await world.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await world.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
 
     expect(seen).toEqual(['DELIVERED']);
     const closed = world.positionOf(from, closedEvent(at));
@@ -677,7 +680,7 @@ describe('[T01] two lanes through the composed services', () => {
     await world.advance(10_000);
     world.faults.clear(LANE_A);
     expect(world.status(atA, request.requestId)).toBe('UNCERTAIN');
-    expect(await world.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await world.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(await world.actNow(LANE_A, { type: 'Reset' })).toEqual(APPLIED);
     const nextA = world.scope(LANE_A);
     expect(await world.actNow(LANE_A, { type: 'IssueCode' })).toEqual(APPLIED);

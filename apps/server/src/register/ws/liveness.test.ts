@@ -248,7 +248,7 @@ describe('[F08] the idle session', () => {
       { type: 'Decline', ...card },
       { type: 'CloseReview', ...card },
       { type: 'Ready', generation: 1 },
-      { type: 'End', generation: 1 },
+      { type: 'End', generation: 1, state: 'SCANNING' },
       { type: 'Reset', generation: 1 },
       { type: 'LoadSample', generation: 2 },
       { type: 'ExtendSession' },

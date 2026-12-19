@@ -442,7 +442,7 @@ describe('[T08] while a lane is open, an earlier generation’s request reads it
     const ended = bench.scope(LANE_A);
     expect(await bench.actNow(LANE_A, { type: 'LoadSample' })).toEqual(APPLIED);
     expect(await bench.actNow(LANE_A, { type: 'Scan', sku: TEA })).toEqual(APPLIED);
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(bench.basket(LANE_A).state).toBe('CLOSED');
     // A write to the ended basket is refused, and recorded once like any other.
     expect(await bench.actNow(LANE_A, { type: 'Scan', sku: TEA })).toEqual(

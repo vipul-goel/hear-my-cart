@@ -20,14 +20,18 @@
  * - Heartbeat and CardRendered never wait in a queue, so a slow write holds up neither a
  *   heartbeat nor a receipt. One called while the core performs a step (by a bus listener) is
  *   taken just after that step returns, and answered then.
- * - Ready, and End on a READY basket, do not wait for an approved write. When the press names the
- *   current generation and its open request is APPROVED_PENDING or UNCERTAIN, the lane refuses it
- *   at once, outside the queue, and it has no effect later. Only a refusal is ever stored there: if
- *   the lane would allow the press, nothing is stored and it joins the queue. Such a press made
- *   while the core performs a step is judged just after that step, and joins the queue then if the
- *   step settled the request: the one exception to the order above, for it takes its place in the
- *   queue of the generation current then, behind anything sent before it was judged. Every other
- *   Ready or End joins the queue when `act` is called.
+ * - End names the basket state it was pressed in. In the step that would end the lane, an End that
+ *   names another state than the basket's is `staleVersion`, after the checks of the generation and
+ *   of a CLOSED basket and before that of an open request. It stores, publishes and announces
+ *   nothing, and has no effect later.
+ * - Ready, and an End that names READY on a READY basket, do not wait for an approved write. When
+ *   the press names the current generation and its open request is APPROVED_PENDING or UNCERTAIN,
+ *   the lane refuses it at once, outside the queue, and it has no effect later. Only a refusal is
+ *   ever stored there: if the lane would allow the press, nothing is stored and it joins the queue.
+ *   Such a press made while the core performs a step is judged just after that step, and joins the
+ *   queue then if the step settled the request: the one exception to the order above, for it takes
+ *   its place in the queue of the generation current then, behind anything sent before it was
+ *   judged. Every other Ready or End joins the queue when `act` is called.
  * - An open lane gets an executor and a command ledger of its own at its first register command,
  *   over the core's one serial queue and register port (./lane-commands.ts). The adapter alone
  *   hands commands to the executors, each to the executor of the lane it acts on, and the lane's
@@ -372,14 +376,14 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
   }
 
   /**
-   * True for Ready, and for End on a READY basket, when it names the current generation and that
-   * generation's open request is APPROVED_PENDING or UNCERTAIN.
+   * True for Ready, and for an End that names READY on a READY basket, when it names the current
+   * generation and that generation's open request is APPROVED_PENDING or UNCERTAIN.
    */
   function heldByApproval(lane: LaneEntry, action: CloseAction): boolean {
     const { scope, basket, book } = store.current(lane);
     return (
       action.generation === scope.generation &&
-      (action.type === 'Ready' || basket.state === 'READY') &&
+      (action.type === 'Ready' || (basket.state === 'READY' && action.state === 'READY')) &&
       checkCodeIssue(book).settlingRequest !== null
     );
   }
@@ -411,7 +415,19 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
     return laneResult(step);
   }
 
+  /** True when End names the current generation and a state its open basket is not in. */
+  function pressedInAnotherState(lane: LaneEntry, action: ActionOf<'End'>): boolean {
+    const { scope, basket } = store.current(lane);
+    return (
+      action.generation === scope.generation &&
+      basket.state !== 'CLOSED' &&
+      action.state !== basket.state
+    );
+  }
+
   function end(lane: LaneEntry, action: ActionOf<'End'>): CommandResult {
+    // Before the lane step, which would announce an open request or end the lane the other way.
+    if (pressedInAnotherState(lane, action)) return rejected('staleVersion');
     const latest = store.current(lane);
     const cancels = latest.basket.state === 'SCANNING';
     const step = laneStep(lane, closing(lane, action));

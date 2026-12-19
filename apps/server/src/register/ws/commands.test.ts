@@ -350,7 +350,7 @@ describe('[T09] commands reach the services as sent, with the session as their o
       { type: 'CloseReview', ...card, requestVersion: 99 },
       { type: 'ApplyRequest', ...card, requestVersion: 99 },
       { type: 'Ready', generation: 1 },
-      { type: 'End', generation: 1 },
+      { type: 'End', generation: 1, state: 'SCANNING' },
       { type: 'Reset', generation: 1 },
       { type: 'LoadSample', generation: 2 },
       { type: 'Heartbeat' },

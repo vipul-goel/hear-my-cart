@@ -2,7 +2,9 @@
  * Ready and End pressed while an approved register write is still running. The request is open, so
  * Ready is refused at the press, and so is End when the basket is ready: the shopper is told once,
  * the press does not wait for the write, and it has no effect later. End while scanning, Reset and
- * the cashier's own edits still wait their turn behind the write.
+ * the cashier's own edits still wait their turn behind the write. So does an End that names another
+ * state than the basket is in: it is judged by the state it finds in its turn, and if that is still
+ * another, it is refused for the state and the shopper hears nothing.
  */
 import type { CommandResult, LaneLabel, Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
@@ -49,10 +51,27 @@ interface Press {
   readonly answer: () => CommandResult | null;
 }
 
+/** The state End names when it is pressed now: the one the basket is in. */
+function stateNow(bench: Bench, lane: LaneLabel): 'SCANNING' | 'READY' {
+  const { state } = bench.basket(lane);
+  if (state === 'CLOSED') throw new Error('End is not pressed on a closed basket');
+  return state;
+}
+
 /** Sends an action for the lane's current generation and keeps its answer. */
 function press(bench: Bench, type: Close | 'Reset', lane: LaneLabel = LANE_A): Press {
   let answer: CommandResult | null = null;
-  void bench.actNow(lane, { type }).then((result) => {
+  const action = type === 'End' ? { type, state: stateNow(bench, lane) } : { type };
+  void bench.actNow(lane, action).then((result) => {
+    answer = result;
+  });
+  return { answer: () => answer };
+}
+
+/** Presses End with the state its button was drawn for, whatever state the basket is in. */
+function pressEnd(bench: Bench, state: 'SCANNING' | 'READY'): Press {
+  let answer: CommandResult | null = null;
+  void bench.actNow(LANE_A, { type: 'End', state }).then((result) => {
     answer = result;
   });
   return { answer: () => answer };
@@ -529,6 +548,197 @@ describe('[T11] a press sent from inside a step of the register', () => {
     ]);
     expect(blockedEvents(bench)).toEqual([]);
   });
+
+  /** Presses End once, from inside the delivery of this lane event, naming this state. */
+  function endDuring(bench: Bench, moment: string, state: 'SCANNING' | 'READY'): Sent[] {
+    const sent: Sent[] = [];
+    bench.bus.subscribeLane(LANE_A, (message) => {
+      const words = inWords({ source: 'lane', lane: LANE_A, message });
+      if (sent.length > 0 || !words.includes(moment)) return;
+      const before = bench.timeline.length;
+      const pressed = pressEnd(bench, state);
+      sent.push({ press: pressed, addedInside: bench.timeline.length - before });
+    });
+    return sent;
+  }
+
+  it('[T11] End sent while Ready is delivered, naming SCANNING as before it, is refused for the state and does not complete the checkout', async () => {
+    const bench = createBench();
+    await openLane(bench, 'SCANNING');
+    const sent = endDuring(bench, 'event basket READY', 'SCANNING');
+    const from = bench.timeline.length;
+
+    expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
+    await bench.settle();
+
+    expect(sent.map(({ addedInside }) => addedInside)).toEqual([0]);
+    expect(sent[0]?.press.answer()).toEqual(rejected('staleVersion'));
+    expect(story(bench, from)).toEqual(['event basket READY', 'heard basketReady']);
+    expect(bench.basket(LANE_A).state).toBe('READY');
+  });
+
+  it('[T11] End sent while an edit of a ready basket is delivered, naming READY as before it, is refused for the state and does not cancel the lane', async () => {
+    const bench = createBench();
+    await openLane(bench, 'READY');
+    const sent = endDuring(bench, 'event basket SCANNING', 'READY');
+    const from = bench.timeline.length;
+
+    expect(await bench.actNow(LANE_A, { type: 'Scan', sku: TEA })).toEqual(APPLIED);
+    await bench.settle();
+
+    expect(sent.map(({ addedInside }) => addedInside)).toEqual([0]);
+    expect(sent[0]?.press.answer()).toEqual(rejected('staleVersion'));
+    expect(story(bench, from)).toEqual([
+      'event basket SCANNING',
+      'event lineChanged',
+      'heard reviewWithdrawn',
+    ]);
+    expect(bench.basket(LANE_A).state).toBe('SCANNING');
+  });
+
+  it('[T11] End sent while the approved write lands on a ready basket, naming READY as before it, is refused for the state: the open request is not given as the reason, nor told', async () => {
+    const bench = createBench();
+    const request = await slowApproval(bench, 'READY');
+    await bench.advance(SLOW_MS - 1);
+    const sent = endDuring(bench, 'event basket SCANNING', 'READY');
+    const from = bench.timeline.length;
+
+    await bench.advance(1);
+
+    expect(sent.map(({ addedInside }) => addedInside)).toEqual([0]);
+    expect(sent[0]?.press.answer()).toEqual(rejected('staleVersion'));
+    // What the write alone does.
+    expect(story(bench, from)).toEqual([
+      'event basket SCANNING',
+      'event lineChanged',
+      'heard reviewWithdrawn',
+      'event request VERIFIED',
+      'heard request VERIFIED',
+    ]);
+    expect(statusOf(bench, request)).toBe('VERIFIED');
+    expect(bench.basket(LANE_A).state).toBe('SCANNING');
+  });
+});
+
+describe('[T11] End that names another state than the basket is in', () => {
+  it.each(APPROVED_STATUSES)(
+    '[T11] naming SCANNING on a ready basket with the request %s: it is not refused at the press, and once the write has put the basket back to scanning it cancels the lane, as its button said',
+    async (status) => {
+      const bench = createBench();
+      const request = await slowApproval(bench, 'READY');
+      const left = await reach(bench, request, status);
+      const basket = bench.basket(LANE_A);
+      const pressedAt = bench.timeline.length;
+
+      const end = pressEnd(bench, 'SCANNING');
+      await bench.settle();
+      expect(end.answer()).toBeNull();
+      expect(bench.timeline.slice(pressedAt)).toEqual([]);
+      await bench.advance(left - 1);
+      expect(end.answer()).toBeNull();
+      expect(bench.basket(LANE_A)).toEqual(basket);
+
+      const from = bench.timeline.length;
+      await bench.advance(1);
+      expect(end.answer()).toEqual(APPLIED);
+      expect(story(bench, from)).toEqual([
+        'event basket SCANNING',
+        'event lineChanged',
+        'heard reviewWithdrawn',
+        'event request VERIFIED',
+        'heard request VERIFIED',
+        'event basket CLOSED',
+        'heard laneEnded laneCancelled',
+        'pairing basketClosed',
+      ]);
+      expect(statusOf(bench, request)).toBe('VERIFIED');
+      expect(bench.line(LANE_A, COFFEE).quantity).toBe(1);
+      expect(blockedEvents(bench)).toEqual([]);
+      expect(told(bench, 'closeBlocked')).toEqual([]);
+      expect(told(bench, 'checkoutCompleted')).toEqual([]);
+    },
+  );
+
+  it.each(APPROVED_STATUSES)(
+    '[T11] naming READY on a scanning basket with the request %s: it waits for the approved write, and is then refused for the state, with nothing told and the lane not cancelled',
+    async (status) => {
+      const bench = createBench();
+      const request = await slowApproval(bench, 'SCANNING');
+      const left = await reach(bench, request, status);
+      const pressedAt = bench.timeline.length;
+
+      const end = pressEnd(bench, 'READY');
+      await bench.settle();
+      expect(end.answer()).toBeNull();
+      expect(bench.timeline.slice(pressedAt)).toEqual([]);
+      await bench.advance(left - 1);
+      expect(end.answer()).toBeNull();
+
+      const from = bench.timeline.length;
+      await bench.advance(1);
+      expect(end.answer()).toEqual(rejected('staleVersion'));
+      // What the write alone does.
+      const landed = ['event lineChanged', 'event request VERIFIED', 'heard request VERIFIED'];
+      expect(story(bench, from)).toEqual(landed);
+      await bench.advance(SLOW_MS);
+      expect(story(bench, from)).toEqual(landed);
+      expect(bench.basket(LANE_A).state).toBe('SCANNING');
+      expect(blockedEvents(bench)).toEqual([]);
+      expect(told(bench, 'closeBlocked')).toEqual([]);
+      expect(bench.pairing.calls).toEqual([]);
+    },
+  );
+
+  it.each([
+    { named: 'a delivered request', state: 'READY', other: 'SCANNING', status: 'DELIVERED' },
+    { named: 'a delivered request', state: 'SCANNING', other: 'READY', status: 'DELIVERED' },
+    { named: 'a lost approved write', state: 'READY', other: 'SCANNING', status: 'UNCERTAIN' },
+    { named: 'a lost approved write', state: 'SCANNING', other: 'READY', status: 'UNCERTAIN' },
+  ] as const)(
+    '[T11] with $named open, End that names $other on a $state basket is refused for the state and leaves everything as it was, the one announcement of a blocked close included',
+    async ({ state, other, status }) => {
+      const bench = createBench();
+      await openLane(bench, state);
+      const request = sendCoffee(bench);
+      if (status === 'DELIVERED') {
+        expect(await bench.decide(LANE_A, 'CardRendered', request)).toEqual(APPLIED);
+      } else {
+        // The write has ended with no result, so it holds nothing up and the request stays open.
+        await approveWith(bench, request, { kind: 'lost' });
+        await reach(bench, request, 'UNCERTAIN');
+      }
+      expect(statusOf(bench, request)).toBe(status);
+      const basket = bench.basket(LANE_A);
+      const open = bench.request(LANE_A, request.requestId);
+      const reads = bench.faults.commitReads(LANE_A);
+      const timers = bench.scheduler.pendingCount();
+      const from = bench.timeline.length;
+
+      const end = pressEnd(bench, other);
+      await bench.settle();
+      expect(end.answer()).toEqual(rejected('staleVersion'));
+      expect(bench.timeline.slice(from), 'published, told or sent to pairing').toEqual([]);
+      expect(bench.basket(LANE_A)).toEqual(basket);
+      expect(bench.request(LANE_A, request.requestId)).toEqual(open);
+      expect(bench.faults.commitReads(LANE_A)).toBe(reads);
+      expect(bench.scheduler.pendingCount()).toBe(timers);
+      expect(bench.problems()).toEqual([]);
+
+      // The first close that the request does block is announced, and only that one.
+      const close = state === 'READY' ? 'End' : 'Ready';
+      const action = state === 'READY' ? 'end' : 'ready';
+      const blocked = press(bench, close);
+      await bench.settle();
+      expect(blocked.answer()).toEqual(rejected('requestOpen'));
+      expect(story(bench, from)).toEqual([
+        `event closeBlocked ${action}`,
+        `heard closeBlocked ${action}`,
+      ]);
+      press(bench, close);
+      await bench.settle();
+      expect(told(bench, 'closeBlocked')).toHaveLength(1);
+    },
+  );
 });
 
 describe('[T11] a refused press is told once and has no effect later', () => {
@@ -652,7 +862,7 @@ describe('[T11] a refused press is told once and has no effect later', () => {
     expect(statusOf(bench, request)).toBe('VERIFIED');
 
     expect(await bench.actNow(LANE_A, { type: 'Ready' })).toEqual(APPLIED);
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'READY' })).toEqual(APPLIED);
     // One review before the approved change, one after it.
     expect(told(bench, 'basketReady')).toHaveLength(2);
     expect(told(bench, 'checkoutCompleted')).toHaveLength(1);
@@ -715,10 +925,44 @@ describe('[T08] an approved write that is refused, or whose confirmation is lost
     expect(told(bench, 'checkoutCompleted')).toEqual([]);
     expect(bench.basket(LANE_A).state).toBe('READY');
 
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'READY' })).toEqual(APPLIED);
     expect(told(bench, 'checkoutCompleted')).toHaveLength(1);
     expect(bench.basket(LANE_A).state).toBe('CLOSED');
   });
+
+  it.each(APPROVED_STATUSES)(
+    '[T11] End that names SCANNING on a ready basket with the request %s, when the write then ends refused: it waits, is refused for the state with nothing told, and a new End that names READY completes the checkout',
+    async (status) => {
+      const bench = createBench();
+      const request = await refusedApproval(bench);
+      const left = await reach(bench, request, status);
+      const basket = bench.basket(LANE_A);
+      const pressedAt = bench.timeline.length;
+
+      const end = pressEnd(bench, 'SCANNING');
+      await bench.settle();
+      expect(end.answer()).toBeNull();
+      expect(bench.timeline.slice(pressedAt)).toEqual([]);
+      await bench.advance(left - 1);
+      expect(end.answer()).toBeNull();
+
+      const from = bench.timeline.length;
+      await bench.advance(1);
+      expect(end.answer()).toEqual(rejected('staleVersion'));
+      expect(story(bench, from)).toEqual(['event request FAILED', 'heard request FAILED']);
+      await bench.advance(SLOW_MS);
+      expect(story(bench, from)).toEqual(['event request FAILED', 'heard request FAILED']);
+      expect(bench.basket(LANE_A)).toEqual(basket);
+      expect(basket.state).toBe('READY');
+      expect(blockedEvents(bench)).toEqual([]);
+      expect(bench.pairing.calls).toEqual([]);
+
+      expect(await bench.actNow(LANE_A, { type: 'End', state: 'READY' })).toEqual(APPLIED);
+      expect(told(bench, 'checkoutCompleted')).toHaveLength(1);
+      expect(told(bench, 'laneEnded')).toEqual([]);
+      expect(bench.basket(LANE_A).state).toBe('CLOSED');
+    },
+  );
 
   it('[T08] a write with no result: Ready is refused and told once over both statuses, and works once the cashier has made the change', async () => {
     const bench = createBench();
@@ -828,7 +1072,12 @@ describe('[T11] only the lane and the generation the press names', () => {
       const request = sendCoffee(bench);
       await approveWith(bench, request, { kind: 'delay', delayMs: SLOW_MS });
 
-      const stale = bench.act(LANE_A, { type: close, generation: old.generation });
+      const { generation } = old;
+      const stale = bench.act(
+        LANE_A,
+        // READY, as the new basket is: End is refused for its generation alone.
+        close === 'End' ? { type: close, generation, state: 'READY' } : { type: close, generation },
+      );
       await bench.advance(SLOW_MS);
       expect(await stale).toEqual(rejected('staleGeneration'));
       expect(blockedEvents(bench)).toEqual([]);
@@ -846,12 +1095,18 @@ describe('[T11] only the lane and the generation the press names', () => {
     '[T09] $close naming the generation a waiting Reset will start waits behind the approved write and the Reset, then is judged on the new basket',
     async ({ close, then }) => {
       const bench = createBench();
-      // Ready, so that only the generation it names keeps End from being refused at the press.
+      // Ready, so that an End of this generation that names READY would be refused at the press.
       const request = await slowApproval(bench, 'READY');
       const old = bench.scope(LANE_A);
       const reset = press(bench, 'Reset');
       let answer: CommandResult | null = null;
-      void bench.act(LANE_A, { type: close, generation: old.generation + 1 }).then((result) => {
+      const generation = old.generation + 1;
+      // End names the state the new basket starts in.
+      const action =
+        close === 'End'
+          ? ({ type: close, generation, state: 'SCANNING' } as const)
+          : { type: close, generation };
+      void bench.act(LANE_A, action).then((result) => {
         answer = result;
       });
 

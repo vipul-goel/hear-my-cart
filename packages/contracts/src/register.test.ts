@@ -105,7 +105,7 @@ const COMMANDS: Record<string, Record<string, unknown>> = {
     requestVersion: 1,
   },
   Ready: { type: 'Ready', actionId: ACTION, generation: 0 },
-  End: { type: 'End', actionId: ACTION, generation: 0 },
+  End: { type: 'End', actionId: ACTION, generation: 0, state: 'SCANNING' },
   Reset: { type: 'Reset', actionId: ACTION, generation: 0 },
   LoadSample: { type: 'LoadSample', actionId: ACTION, generation: 0 },
   ExtendSession: { type: 'ExtendSession', actionId: ACTION },
@@ -126,7 +126,7 @@ const EXPECTED_VERSIONS: Record<string, string[]> = {
   Decline: ['generation', 'requestId', 'requestVersion'],
   CloseReview: ['generation', 'requestId', 'requestVersion'],
   Ready: ['generation'],
-  End: ['generation'],
+  End: ['generation', 'state'],
   Reset: ['generation'],
   LoadSample: ['generation'],
   ExtendSession: [],
@@ -143,6 +143,7 @@ const BINDING_FIELDS: Record<string, unknown> = {
   absoluteQuantity: 1,
   offerId: 'offer1',
   sku: 'BRD',
+  state: 'SCANNING',
 };
 
 /** The exact keys of each command. Any added field fails. */
@@ -166,7 +167,7 @@ const COMMAND_KEYS: Record<string, string[]> = {
   Decline: ['type', 'actionId', 'generation', 'requestId', 'requestVersion'],
   CloseReview: ['type', 'actionId', 'generation', 'requestId', 'requestVersion'],
   Ready: ['type', 'actionId', 'generation'],
-  End: ['type', 'actionId', 'generation'],
+  End: ['type', 'actionId', 'generation', 'state'],
   Reset: ['type', 'actionId', 'generation'],
   LoadSample: ['type', 'actionId', 'generation'],
   ExtendSession: ['type', 'actionId'],
@@ -317,6 +318,18 @@ describe('cashier commands', () => {
     expect(set(-1)).toBe(false);
     expect(set(1.5)).toBe(false);
     expect(parsesCommand({ ...COMMANDS.SetQuantity, delta: -1 })).toBe(false);
+  });
+
+  it('[T11] End names the state it was pressed in, SCANNING or READY: one with no state, with CLOSED or with any other is rejected', () => {
+    const end = (state: unknown) => parsesCommand({ ...COMMANDS.End, state });
+    expect(end('SCANNING')).toBe(true);
+    expect(end('READY')).toBe(true);
+    for (const state of ['CLOSED', 'DONE', 'ready', '', null, undefined, 0, ['READY']]) {
+      expect(end(state), String(state)).toBe(false);
+    }
+    const missing: Record<string, unknown> = { ...COMMANDS.End };
+    delete missing.state;
+    expect(parsesCommand(missing)).toBe(false);
   });
 
   it('[F07] versions and generations are non-negative whole numbers', () => {

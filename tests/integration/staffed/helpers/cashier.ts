@@ -426,7 +426,11 @@ export class RegisterTab {
       ...bindingOf(card),
     }),
     ready: (): RegisterCommand => ({ type: 'Ready', generation: this.bill().generation }),
-    end: (): RegisterCommand => ({ type: 'End', generation: this.bill().generation }),
+    end: (): RegisterCommand => {
+      const { generation, state } = this.bill();
+      if (state === 'CLOSED') throw new Error(`${this.name} shows a closed bill: End is off.`);
+      return { type: 'End', generation, state };
+    },
     reset: (): RegisterCommand => ({ type: 'Reset', generation: this.bill().generation }),
     loadSample: (): RegisterCommand => ({
       type: 'LoadSample',

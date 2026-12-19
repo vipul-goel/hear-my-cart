@@ -810,7 +810,7 @@ test('[T01] after Reset, commands carrying the old generation are refused and ch
     },
     { type: 'IssueCode', generation: old },
     { type: 'Ready', generation: old },
-    { type: 'End', generation: old },
+    { type: 'End', generation: old, state: 'SCANNING' },
     { type: 'Reset', generation: old },
   ]);
   expect(notRefused(answers)).toEqual([]);

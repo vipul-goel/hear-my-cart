@@ -327,7 +327,7 @@ describe('[F05] drafts and requests through the request service', () => {
     expect(await bench.decide(LANE_A, 'Decline', first)).toEqual(APPLIED);
     expect(bench.requests.openRequest(at)).toBeNull();
     expect(bench.requests.request(at, first.requestId)?.status).toBe('DECLINED');
-    expect(await bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     expect(bench.requests.draft(at, rice, { kind: 'remove' })).toEqual({
       ok: false,
       error: 'basketClosed',

@@ -55,7 +55,7 @@ describe('ControlsPanel', () => {
   it("[F09] Ready, End and Reset send their commands on the basket's current generation", () => {
     const view = liveView();
     expect(readyCommand(view)).toEqual({ type: 'Ready', generation: GENERATION });
-    expect(endCommand(view)).toEqual({ type: 'End', generation: GENERATION });
+    expect(endCommand(view)).toEqual({ type: 'End', generation: GENERATION, state: 'SCANNING' });
     expect(resetCommand(view)).toEqual({ type: 'Reset', generation: GENERATION });
 
     const { actions, sent } = recorder();
@@ -64,7 +64,7 @@ describe('ControlsPanel', () => {
     controls.forEach(click);
     expect(sent).toEqual([
       { type: 'Ready', generation: GENERATION },
-      { type: 'End', generation: GENERATION },
+      { type: 'End', generation: GENERATION, state: 'SCANNING' },
       { type: 'Reset', generation: GENERATION },
     ]);
     for (const command of sent) expect(() => asSent(command)).not.toThrow();
@@ -75,8 +75,28 @@ describe('ControlsPanel', () => {
     const ready = liveView({ basket: sampleBasketIn('READY') });
     expect(controlsFor(ready).map((control) => control.name)).toEqual(READY_NAMES);
     expect(controlsFor(ready).every((control) => !control.disabled)).toBe(true);
-    expect(endCommand(ready)).toEqual({ type: 'End', generation: GENERATION });
+    expect(endCommand(ready)).toEqual({ type: 'End', generation: GENERATION, state: 'READY' });
   });
+
+  it.each([
+    { name: 'End: cancel the lane', state: 'SCANNING', sends: [{ state: 'SCANNING' }] },
+    { name: 'End: complete the simulated checkout', state: 'READY', sends: [{ state: 'READY' }] },
+    { name: 'End', state: 'CLOSED', sends: [] },
+  ] as const)(
+    '[T11] the button "$name" of a $state basket sends that state with End, and nothing when it is CLOSED',
+    ({ name, state, sends }) => {
+      const { actions, sent } = recorder();
+      const view = liveView({ basket: sampleBasketIn(state) });
+      const button = controlsIn(renderPanel(ControlsPanel, view, actions))[1];
+      if (button === undefined) throw new Error('no End button');
+      expect(button.name).toBe(name);
+      click(button);
+      expect(sent).toEqual(
+        sends.map((named) => ({ type: 'End', generation: GENERATION, ...named })),
+      );
+      for (const command of sent) expect(() => asSent(command)).not.toThrow();
+    },
+  );
 
   it('[F09] a closed basket turns Ready and End off and keeps Reset on', () => {
     const view = liveView({ basket: sampleBasketIn('CLOSED') });
@@ -137,7 +157,7 @@ describe('ControlsPanel', () => {
 
   it('[T16] gives the reason when the latest Ready, End or Reset was refused, in a status region', () => {
     const ready = { type: 'Ready', generation: GENERATION } as const;
-    const end = { type: 'End', generation: GENERATION } as const;
+    const end = { type: 'End', generation: GENERATION, state: 'READY' } as const;
     const reset = { type: 'Reset', generation: GENERATION } as const;
     const cases: [CommandDraft, CommandRejectReason, string][] = [
       [
@@ -151,6 +171,7 @@ describe('ControlsPanel', () => {
         'End was refused: a request is still open, so the basket cannot be marked ready or ended.',
       ],
       [end, 'basketClosed', 'End was refused: the basket is closed, and Reset starts a new one.'],
+      [end, 'staleVersion', 'End was refused: the basket changed before the register received it.'],
       [
         reset,
         'staleGeneration',

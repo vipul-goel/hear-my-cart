@@ -176,7 +176,7 @@ describe('[F05] draft refusals, in order', () => {
 
   it('[F05] a closed basket is refused before the line and the quantity are checked', async () => {
     const r = await rig();
-    expect(await r.bench.actNow(LANE_A, { type: 'End' })).toEqual(APPLIED);
+    expect(await r.bench.actNow(LANE_A, { type: 'End', state: 'SCANNING' })).toEqual(APPLIED);
     for (const proposal of [setQuantity(1), setQuantity(2), setQuantity(100)]) {
       expect(r.facade.create(r.lineOf(COFFEE), proposal)).toEqual({
         ok: false,

@@ -214,10 +214,15 @@ export const ReadyCommandSchema = z.strictObject({
   ...basketCommand,
 });
 
-/** Ends the lane: a completed simulated checkout from READY, a cancellation from SCANNING. */
+/**
+ * Ends the lane: a completed simulated checkout from READY, a cancellation from SCANNING. `state` is
+ * the basket state the cashier pressed End in. When the basket is in the other of the two as End
+ * takes its turn, End is rejected with `staleVersion` and changes nothing.
+ */
 export const EndCommandSchema = z.strictObject({
   type: z.literal('End'),
   ...basketCommand,
+  state: BasketStateSchema.exclude(['CLOSED']),
 });
 
 /** Cancels the lane's basket and starts a new generation on the same lane. */

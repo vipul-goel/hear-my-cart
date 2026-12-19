@@ -318,7 +318,7 @@ describe('[F08] End and Reset on the socket', () => {
       { type: 'LoadSample', generation: 1 },
       { type: 'Scan', generation: 1, sku: 'COF-F' },
       { type: 'Ready', generation: 1 },
-      { type: 'End', generation: 1 },
+      { type: 'End', generation: 1, state: 'READY' },
     ]) {
       expect(await client.run(command)).toEqual(APPLIED);
     }
@@ -351,7 +351,7 @@ describe('[F08] End and Reset on the socket', () => {
     const lane = await openLane(world);
     const client = await connectLane(world, lane);
     expect(await client.run({ type: 'Scan', generation: 1, sku: 'BRD' })).toEqual(APPLIED);
-    expect(await client.run({ type: 'End', generation: 1 })).toEqual(APPLIED);
+    expect(await client.run({ type: 'End', generation: 1, state: 'SCANNING' })).toEqual(APPLIED);
     await client.sync();
     expect(
       client.ofType('Delta').map((delta) => [delta.fromRevision, delta.revision, delta.state]),
@@ -384,7 +384,7 @@ describe('[F08] End and Reset on the socket', () => {
     });
     const ready = client.send({ type: 'Ready', generation: 1 });
     expect(await client.ack(ready)).toEqual(REQUEST_OPEN);
-    const end = client.send({ type: 'End', generation: 1 });
+    const end = client.send({ type: 'End', generation: 1, state: 'READY' });
     expect(await client.ack(end)).toEqual(REQUEST_OPEN);
     unsubscribe();
     expect(heard).toEqual(['closeBlocked', 'closeBlocked']);

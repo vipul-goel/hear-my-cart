@@ -454,6 +454,7 @@ describe('[T01] sessions with a linked call', () => {
     const ended = await act(bench, LANE_A, {
       type: 'End',
       generation: scopeOf(bench, LANE_A).generation,
+      state: 'SCANNING',
     });
     expect(ended.outcome).toBe('applied');
     bench.scheduler.advanceBy(28 * MINUTE - 1);

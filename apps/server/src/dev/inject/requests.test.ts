@@ -245,9 +245,9 @@ describe('[T07] requests the seam refuses', () => {
     expect(world.scheduler.pendingCount()).toBe(timers);
 
     // End closes the basket: the request service refuses a request on it.
-    expect(await act(world, lane.label, { type: 'End', generation: at.generation })).toEqual({
-      outcome: 'applied',
-    });
+    expect(
+      await act(world, lane.label, { type: 'End', generation: at.generation, state: 'SCANNING' }),
+    ).toEqual({ outcome: 'applied' });
     const closedBasket = await postRequest(world, lane.label, {
       sku: 'COF-I',
       proposal: { kind: 'remove' },
