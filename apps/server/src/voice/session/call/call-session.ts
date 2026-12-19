@@ -5,6 +5,7 @@ import {
   type DtmfKey,
   type ObservedShape,
   type RelayCallMessage,
+  type RelayInfo,
   type RelayPrompt,
 } from '../../twilio/types.js';
 import { logViewOf } from '../../twilio/messages/index.js';
@@ -61,6 +62,20 @@ function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
 }
 
+/** The name of the platform's event about the caller's speech. */
+const CALLER_SPEAKING_EVENT = 'clientSpeaking';
+
+/**
+ * Whether an `info` message is the platform's event about the caller's speech. Its own top-level
+ * `name` alone says so. No other field is read, so not whether the speech began or ended either.
+ * Whether the event comes in this form, and when, is not known until the first live call.
+ */
+function isCallerSpeakingEvent(message: RelayInfo): boolean {
+  const fields: unknown = message.fields;
+  if (typeof fields !== 'object' || fields === null) return false;
+  return Object.getOwnPropertyDescriptor(fields, 'name')?.value === CALLER_SPEAKING_EVENT;
+}
+
 type FlowStep =
   | 'started'
   | 'key'
@@ -70,6 +85,7 @@ type FlowStep =
   | 'consented'
   | 'confirmationEnded'
   | 'gateKey'
+  | 'callerActive'
   | 'ended';
 
 export const createCallSession: CreateCallSession = (deps) => {
@@ -142,9 +158,13 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
   });
 
+  /** Whether the key offered last completed the digit entry, so that the flow gets the entry. */
+  let entryCompleted = false;
+
   const digits = createInputModes({
     scheduler,
     completed: (entry: CollectedDigits) => {
+      entryCompleted = true;
       toFlow('digitsCollected', (target) => flow.digitsCollected(entry, target));
     },
     /*
@@ -281,6 +301,20 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   /**
+   * Tells a flow that asks for it that the caller is active, for an input that reaches it in no
+   * other way (`CallFlow.callerActive`). The bare fact alone: nothing of what was said or pressed is
+   * taken here, so none of it can be handed on. Called last for an input, when the gate, the turns
+   * and the queue have done their part; not told once the call is over, also when the call ended
+   * while this waited for its turn.
+   */
+  const reportCallerActive = (): void => {
+    if (typeof flow.callerActive !== 'function') return;
+    toFlow('callerActive', (target) => {
+      if (!closed) flow.callerActive?.(target);
+    });
+  };
+
+  /**
    * A key is new caller input: the live turn is invalidated first, whoever takes the key, so an
    * answer still being worked out for earlier speech can no longer act. Then the gate is asked;
    * a key it does not consume goes to a digit entry in progress, and otherwise to the flow.
@@ -293,19 +327,30 @@ export const createCallSession: CreateCallSession = (deps) => {
     } catch {
       // A key the gate failed on is treated as consumed: it never becomes a hotkey.
       log('error', { event: 'gateFailed' }, 'the consent gate failed on a key');
+      reportCallerActive();
       return;
     }
     if (result !== 'not-pending' && result !== 'released') {
       reportGateKey(result);
       return;
     }
-    if (digits.offer(key)) return;
+    entryCompleted = false;
+    if (digits.offer(key)) {
+      // A completed entry goes to the flow itself; any other key of the entry does not.
+      if (!entryCompleted) reportCallerActive();
+      return;
+    }
     toFlow('key', (target) => flow.key(key, target));
   };
 
   const handlePrompt = (prompt: RelayPrompt): void => {
-    // While speech interpretation is paused, a prompt is dropped and nothing else happens.
-    if (paused) return;
+    // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
+    // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is
+    // active.
+    if (paused) {
+      reportCallerActive();
+      return;
+    }
     // A partial prompt means the caller is still speaking. A final prompt ends the utterance:
     // unless the caller speaks again, an interrupted readback is read again after the quiet
     // window from now.
@@ -313,7 +358,10 @@ export const createCallSession: CreateCallSession = (deps) => {
     // The caller is speaking: alerts and replays wait for the quiet window after this.
     queue.callerSpoke(prompt.final);
     // Until the utterance is complete the call does not have the words: nothing is held.
-    if (!prompt.final) return;
+    if (!prompt.final) {
+      reportCallerActive();
+      return;
+    }
     const turn = turns.begin();
     // The flow has not worked out these words yet: a pending confirmation is held by this turn
     // until the flow says it has, so a 1 pressed meanwhile sends nothing.
@@ -327,6 +375,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     gate.interrupted('speaking');
     turns.invalidate('interruption');
     queue.callerInterrupted();
+    reportCallerActive();
   };
 
   const handleError = (message: RelayCallMessage): void => {
@@ -378,8 +427,14 @@ export const createCallSession: CreateCallSession = (deps) => {
       case 'error':
         handleError(message);
         return;
+      case 'info':
+        // Evidence for the playback tracker, which has had it by now. The platform's event about the
+        // caller's speech also tells the flow that the caller is active, and does nothing else.
+        // Whether it comes in this form, and when, is not known until the first live call.
+        if (isCallerSpeakingEvent(message)) reportCallerActive();
+        return;
       default:
-        // `info` and `observed` are evidence for the playback tracker only.
+        // `observed` is evidence for the playback tracker only.
         return;
     }
   };

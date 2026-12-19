@@ -755,6 +755,26 @@ export interface CallFlow {
    * consent.
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
+  /**
+   * Optional. The caller is active, in a way that reaches the flow through no other method. The bare
+   * fact is all the flow gets: not what was said or pressed, and not which of these it was:
+   * - a partial prompt, whether or not speech interpretation is paused;
+   * - a final prompt while speech interpretation is paused: its words are dropped;
+   * - an `interrupt` message, paused or not;
+   * - an `info` message whose own `name` is `clientSpeaking`, the platform's event about the
+   *   caller's speech, paused or not. Nothing else of it is read, so it counts whether it says that
+   *   speech began or that it ended. Whether the event comes in this form, and when, is not known
+   *   until the first live call;
+   * - a key that a digit entry took and that did not complete it: a digit, or the star that clears
+   *   the entry;
+   * - a key on which the consent gate failed, which goes nowhere else.
+   *
+   * Called once for each, after the session has done everything else it does for that input, so one
+   * utterance or one entry can give several calls. Not called for what the flow is given as `speech`,
+   * `key`, `digitsCollected` or `gateKey`, nor for a key the gate consumed when the flow has no
+   * `gateKey`, nor once the call is over. It is never consent, and it starts and invalidates no turn.
+   */
+  callerActive?(session: FlowSession): void;
   /** The call is over. Called once; nothing can be said any more. */
   ended(source: CallEndSource, session: FlowSession): void;
 }
@@ -762,21 +782,28 @@ export interface CallFlow {
 /**
  * One call: the relay socket's handler and everything the call flow works with.
  *
- * How inbound messages are routed:
+ * How inbound messages are routed. Where the caller is reported active, a flow that has a
+ * `callerActive` is told that bare fact, and nothing of what was said or pressed:
  * - `dtmf`: a key is new caller input, so the live turn is invalidated first, whoever takes the
  *   key. Then the key goes to the consent gate; unless the gate answers `not-pending` or
  *   `released` the key is consumed, and a flow that has a `gateKey` is told what the gate did
- *   with it. Otherwise to a digit entry in progress. Otherwise to the flow's `key`.
- * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped and
- *   nothing else happens. Otherwise any prompt is reported to the gate as an interruption, which
- *   matters only while a confirmation is `reading`: a partial prompt with the signal `speaking`,
- *   a final prompt with `utteranceEnded`. A partial prompt does nothing else: it holds nothing. A
- *   final prompt then starts a new turn, which invalidates the earlier one; the gate is told that
- *   the caller spoke in that turn (`heard`), which holds a pending confirmation; only then does
- *   the turn go to the flow's `speech`.
+ *   with it. Otherwise to a digit entry in progress; a key that does not complete the entry has the
+ *   caller reported active. Otherwise to the flow's `key`. A key on which the gate fails counts as
+ *   consumed, and the caller is reported active.
+ * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped: its
+ *   words go nowhere, the gate, the turns and the speech queue hear nothing of it, and the caller is
+ *   reported active. Otherwise any prompt is reported to the gate as an interruption, which matters
+ *   only while a confirmation is `reading`: a partial prompt with the signal `speaking`, a final
+ *   prompt with `utteranceEnded`. A partial prompt holds nothing and starts no turn; the caller is
+ *   reported active. A final prompt then starts a new turn, which invalidates the earlier one; the
+ *   gate is told that the caller spoke in that turn (`heard`), which holds a pending confirmation;
+ *   only then does the turn go to the flow's `speech`.
  * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
- *   not, and invalidates the live turn. It holds nothing.
- * - `info` and `observed`: evidence for the playback tracker only.
+ *   not, and invalidates the live turn. It holds nothing. The caller is reported active.
+ * - `info`: evidence for the playback tracker. For one whose own `name` is `clientSpeaking` the
+ *   caller is also reported active, paused or not, and nothing else is done. Whether the event comes
+ *   in this form, and when, is not known until the first live call.
+ * - `observed`: evidence for the playback tracker only.
  * - `error`: recorded without values; unsent speech is queued again; three in a row give the
  *   feed-loss notice.
  * Every inbound message is also shown to the playback tracker.
@@ -807,7 +834,7 @@ export interface CallSession extends RelayCallHandler {
   paused(): boolean;
   /**
    * Pauses or resumes speech interpretation. Pausing invalidates the live turn and ends a
-   * pending confirmation as `paused`. While paused, final prompts are dropped, alerts are not
+   * pending confirmation as `paused`. While paused, every prompt is dropped, alerts are not
    * spoken, and speech is sent as not interruptible by the caller's voice.
    */
   setPaused(paused: boolean): void;

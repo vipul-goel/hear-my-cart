@@ -457,6 +457,9 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     gateKey(result, pending, target) {
       inner.gateKey?.(result, pending, viewOf(target));
     },
+    callerActive(target) {
+      inner.callerActive?.(viewOf(target));
+    },
     ended(source, target) {
       inner.ended(source, viewOf(target));
     },

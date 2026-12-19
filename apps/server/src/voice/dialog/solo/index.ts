@@ -54,9 +54,12 @@ export interface SoloDialog {
    * or a turn of speech. It comes before any of these is acted on, 8 and 9 included. Also a key that
    * the consent gate took, once the gate has acted on it.
    *
-   * Not told, because it never reaches the conversation: a digit of an entry that is not complete;
-   * speech that has begun and is not over, since the platform sends a turn when it is complete; and
-   * speech while speech interpretation is paused.
+   * Told too is the bare fact that the caller is active, where the conversation is given nothing
+   * more (`CallFlow.callerActive`): a key that a digit entry took and that did not complete it;
+   * speech that has begun and is not over, when the platform reports it; speech while speech
+   * interpretation is paused, whose words are still dropped; and a key on which the consent gate
+   * failed. So one utterance or one entry can be told several times. Nothing here says which input
+   * it was.
    */
   input(): void;
   /**

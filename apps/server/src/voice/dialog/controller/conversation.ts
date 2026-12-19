@@ -532,12 +532,16 @@ import {
  *
  * The solo dialog (`solo/`). Once the call is in a solo demo, and only then, this dialog is told
  * that it started, of each announcement that the outcomes dialog words, but the lane's end, once
- * that dialog's lines are queued, and of each input of the caller. The words it gives are queued as
- * those lines are, and can end the call (`sayWords`). A line it gives while it hears of a request's
- * outcome belongs to that outcome: 7 after it gives the request's status (see "The repeat after a
- * request's outcome"). It takes no key: 8 and 9 go to the session facade from here, once it has
- * been told of the input. It is stopped once, as the basket goes or the call ends, and is then told
- * nothing more.
+ * that dialog's lines are queued, and of each input of the caller. That includes the bare fact that
+ * the caller is active (`callerActive`), which the session gives for an input that reaches the
+ * conversation in no other way, such as speech that has begun, speech while speech interpretation is
+ * paused, or a digit of an entry that is not complete: it is passed on to this dialog, and the
+ * conversation does nothing else with it. The words the dialog gives are queued as the outcomes
+ * dialog's lines are, and can end the call (`sayWords`). A line it gives while it hears of a
+ * request's outcome belongs to that outcome: 7 after it gives the request's status (see "The repeat
+ * after a request's outcome"). It takes no key: 8 and 9 go to the session facade from here, once it
+ * has been told of the input. It is stopped once, as the basket goes or the call ends, and is then
+ * told nothing more.
  *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
@@ -3000,6 +3004,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       places.during(() => {
         handling.gateKey(result, pending, session);
       });
+    },
+
+    /**
+     * The bare fact that the caller is active, for the solo dialog alone (see "The solo dialog"). It
+     * is no input that the conversation handles, so it is not run inside `places.during`.
+     */
+    callerActive(): void {
+      if (!over) callerActed();
     },
 
     ended(): void {

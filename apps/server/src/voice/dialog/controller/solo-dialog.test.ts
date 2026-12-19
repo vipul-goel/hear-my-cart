@@ -795,13 +795,18 @@ describe('[F06] what the caller does in a solo demo is told once', () => {
     expect(solo.fresh()).toEqual(['input', 'heard basketReady']);
   });
 
-  it('[F06] a quantity entry is told once it is complete; its digits and a star that clears them are not', async () => {
+  it('[F06] a quantity entry: each digit and a star that clears them are told once each, and so is the hash key that completes it, not twice', async () => {
     const { h, solo } = await recordedCall();
     h.press('#11');
     expect(solo.fresh(), 'the keys that lead to the entry').toEqual(['input', 'input', 'input']);
     expect(h.inputMode()).toBe('quantityDigits');
     h.press('12*1');
-    expect(solo.fresh(), 'an entry that is not complete').toEqual([]);
+    expect(solo.fresh(), 'an entry that is not complete').toEqual([
+      'input',
+      'input',
+      'input',
+      'input',
+    ]);
     h.press('#');
     expect(solo.fresh(), 'the entry complete').toEqual(['input']);
     expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
@@ -1200,8 +1205,8 @@ describe('[F06] a solo dialog that throws', () => {
     await h.settle();
     expect(h.fakes.requests.sent()).toMatchObject([{ status: 'QUEUED', proposedQuantity: 1 }]);
     expect(h.fresh().at(-1)).toBe(SENDING);
-    // 3, the three keys to the entry, the entry, and 1.
-    failedWithFixedWords(h, 6);
+    // 3, the three keys to the entry, its one digit, the entry, and 1.
+    failedWithFixedWords(h, 7);
   });
 
   it('[F06][T06] at a turn of speech while a readback waits for its key: the turn is worked out and reported to the gate, so the next 1 sends', async () => {
