@@ -259,7 +259,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 - A call gets three attempts. Sources are rate limited (calls by a keyed hash of the caller number held for a limited time; browsers by IP address). Neither key is logged.
 - States: issued on a lane, reserved by a call that entered it, confirmed by the shopper after hearing store and lane, accepted by the cashier, linked. Refusal, timeout or failure at any step reveals nothing about the basket and voids the code. A reserved code cannot be used by another call.
 - After the shopper confirms, the cashier has 30 seconds (configurable) to accept. After that the code is void and the caller hears that pairing did not complete.
-- The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. Digits typed as part of the code are never read as this choice.
+- The shopper's connect choice is an ordinary menu key and is not tied to playback. The cashier's acceptance is the second confirmation and nothing is disclosed before it, so an early keypress discloses nothing. If that choice is accepted before the store and lane line was sent, the line is still said, first and without the sentence that names 1 and 2. The line is withdrawn only when the call goes back to the welcome menu. Digits typed as part of the code are never read as this choice.
 - A partial code entry is cleared after 10 seconds without a digit. That is not an attempt. `#` in the code entry gets the short prompt for a key with no action (section 10), and the digits typed stay.
 - A code that is not accepted leaves the call in the code entry while it has attempts left. After the third such code the call goes back to the welcome menu. So does a caller over the rate limit, whose code is not checked and uses none of the three attempts. A 2 at the store and lane readback, a confirmation that is refused, a rejection by the cashier and no acceptance in time lead there too. The caller hears the reason, then the choices again, and the menu's usual timing applies.
 - After any void (expiry, rejection by either side, or no acceptance) the cashier is offered Issue new code. Codes are never reissued automatically, and none can be issued while the lane is linked to a call.
@@ -270,7 +270,8 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 ### 6.8 Lane states
 
 - `SCANNING` to `READY` on Ready, only when no request is open. A blocked Ready is announced to the shopper once for a given open request, with the reason.
-- Ready, and End on a `READY` basket, are refused at the moment they are pressed while an approved change is being written to the register or is not confirmed. A press refused this way has no effect later: the cashier presses again once the request has closed. The shopper still hears the reason once for a request. This does not apply to End from `SCANNING` or to Reset.
+- End names the basket state it was pressed in, `SCANNING` or `READY`. If the open basket is in the other state when End takes its turn, End is refused as a stale version: nothing changes on the register, the call says nothing about it, and the cashier sees the refusal. The next End names the state the page shows by then: `READY` to complete the simulated checkout, `SCANNING` to cancel the lane.
+- Ready, and an End that names `READY` on a `READY` basket, are refused at the moment they are pressed while an approved change is being written to the register or is not confirmed. A press refused this way has no effect later: the cashier presses again once the request has closed. The shopper still hears the reason once for a request. This does not apply to any other End or to Reset: these wait their turn, and End is judged by the state it finds then.
 - When Ready is pressed while the source is stale, the call gives no review total and says to press 7; once the bill can be read again, 7 gives the review total.
 - A request can still be sent on a `READY` basket. The basket stays `READY`, and End is refused while that request is open. The shopper's request never changes the basket state by itself; if the cashier applies a change, the next rule applies.
 - An edit in `READY` returns to `SCANNING`, withdraws the previous review total and is announced.
@@ -296,7 +297,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 
 Cashier commands (browser to server). Every command carries a client-generated `actionId` and the versions it expects:
 
-`Scan`, `SetQuantity`, `ApplyRiceOffer`, `IssueCode`, `AcceptPair`, `RejectPair`, `CardRendered`, `ApplyRequest`, `Discuss`, `Decline`, `CloseReview`, `Ready`, `End`, `Reset`, plus `LoadSample` (accepted only at revision 0 of a generation), `ExtendSession` (the "stay signed in" control) and `Heartbeat`.
+`Scan`, `SetQuantity`, `ApplyRiceOffer`, `IssueCode`, `AcceptPair`, `RejectPair`, `CardRendered`, `ApplyRequest`, `Discuss`, `Decline`, `CloseReview`, `Ready`, `End` (with the basket state it was pressed in, section 6.8), `Reset`, plus `LoadSample` (accepted only at revision 0 of a generation), `ExtendSession` (the "stay signed in" control) and `Heartbeat`.
 
 Server events (server to browser): `Snapshot`, `Delta`, `Card`, `CardUpdate`, `PairingOffer`, `PairingState`, `Ack` (per `actionId`, with the result), `SessionWarning`, `Error`.
 
