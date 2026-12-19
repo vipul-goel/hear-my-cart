@@ -34,7 +34,7 @@ What does not exist yet:
 - Sending a request from a phone call. With the default playback setting, `PLAYBACK_TRACKER=fail-closed`, the call never learns that a readback has finished. A press of 1 sends nothing: the call says that it could not confirm that the message finished playing, and reads the request again. The other setting, `event`, does not recognise any playback event yet, so it sends nothing either. Until this changes, request cards on the register page of a running server come only from the development-only route.
 - A simulated cashier in the typed caller. The solo demo starts there, but it sends no request, and 8 and 9 both say that nothing is waiting for the simulated cashier.
 
-Most documents in [`docs/`](docs/) are specifications of the intended product, and some of what they describe is not built. Two describe the build as it is: [Twilio setup](docs/twilio-setup.md), and [the first live-call record](docs/evidence/first-live-call.md), which stays empty until that call is made.
+Most documents in [`docs/`](docs/) are specifications of the intended product, and some of what they describe is not built. Four describe the build as it is: [Twilio setup](docs/twilio-setup.md), the [judge guide](docs/judge-guide.md) to the solo demo, the [keypad guide](docs/keypad.md), and [the first live-call record](docs/evidence/first-live-call.md), which stays empty until that call is made.
 
 ## Requirements
 
