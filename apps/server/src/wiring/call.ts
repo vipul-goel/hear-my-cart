@@ -1,11 +1,4 @@
-import type {
-  CallHandle,
-  DraftId,
-  Event,
-  LaneLabel,
-  Request,
-  RequestId,
-} from '@hear-my-cart/contracts';
+import type { CallHandle, DraftId, Event, LaneLabel } from '@hear-my-cart/contracts';
 import type { BasketScope, CallLink } from '@hear-my-cart/domain/effects';
 import type { Snapshot } from '@hear-my-cart/domain/events';
 import { err, ok, type Result, type Scheduler } from '@hear-my-cart/domain/kernel';
@@ -15,17 +8,13 @@ import type {
   CallBasketSource,
   CallMessage,
   CallStanding,
-  Consent,
   LaneReadback,
   PairingStepRefusal,
-  RequestFacade,
   SessionFacade,
   SoloSignalRefusal,
   SoloStartRefusal,
-  SubmitRefusal,
   Unsubscribe,
   VoiceFacades,
-  WithdrawRefusal,
 } from '../services/facade.js';
 import type {
   CallerKey,
@@ -34,6 +23,7 @@ import type {
   ServiceDeps,
 } from '../services/ports.js';
 import { createQueryFacade } from '../services/query/index.js';
+import { createRequestFacade } from '../services/request-facade/index.js';
 
 /*
  * The four facades of one connected call, over the register's own services and bound to that call
@@ -46,14 +36,12 @@ import { createQueryFacade } from '../services/query/index.js';
  *   and events only of the generation it is linked to now.
  * - The query and draft facades are the services' own (`services/query`, `services/draft`) over
  *   that source; drafts go to the request service.
- * - `open()` is the open request of the generation the call's link names, never the lane's current
- *   generation: while End or Reset tells the call that the lane ended, its link still names the old
- *   generation, so `open()` names that generation's open request, an approved one included.
- * - `latest()` is the request this call sent most recently, read again from the request service.
- * - `submit` and `withdraw` take only a consent that is a consumed confirmation of this call for
- *   that kind of subject, each consent once, whatever the outcome; anything else is `notConsented`
- *   and changes nothing. A call whose link does not name its lane's current generation gets
- *   `notLinked`. A withdrawal names only a request this call sent.
+ * - The request facade is the services' own too (`services/request-facade`), with the rules of
+ *   consent for `submit` and `withdraw`. A call whose link does not name its lane's current
+ *   generation gets `notLinked` from both.
+ * - Its `open()` is the open request of the generation the call's link names, never the lane's
+ *   current generation: while End or Reset tells the call that the lane ended, its link still names
+ *   the old generation, so `open()` names that generation's open request, an approved one included.
  * - The session facade takes the pairing steps for this call. Every code entry goes to pairing
  *   with the call's caller key, the keyed hash of the caller's number that the composition root
  *   made as the call connected, or with none when the call has no number, so that the call shares
@@ -166,10 +154,6 @@ function scopeOf(link: CallLink | null): BasketScope | null {
 
 function sameScope(a: BasketScope, b: BasketScope): boolean {
   return a.basketId === b.basketId && a.generation === b.generation;
-}
-
-function settled<T>(value: T): Promise<T> {
-  return Promise.resolve(value);
 }
 
 /**
@@ -361,99 +345,18 @@ function buildCall(deps: CallWiringDeps, subscriptions: Set<Unsubscribe>): CallW
   const query = createQueryFacade({ catalog, source });
   const draft = createDraftFacade({ catalog, source, query, requests: drafts, scheduler });
 
-  /* Requests */
-
-  /** The confirmations already used for a submit or a withdrawal. */
-  const used = new Set<string>();
-  /** Every request this call sent. */
-  const sent = new Set<RequestId>();
-  let lastSent: { readonly scope: BasketScope; readonly requestId: RequestId } | null = null;
-
-  /**
-   * The subject of a consent that is a consumed confirmation of this call for that kind of subject
-   * and was not used before, which uses it up; null for anything else, which changes nothing.
-   */
-  const takes = <K extends Consent['subject']['kind']>(
-    consent: Consent,
-    kind: K,
-  ): Extract<Consent['subject'], { readonly kind: K }> | null => {
-    try {
-      const { subject, id } = consent;
-      if (consent.call !== call || consent.state !== 'consumed') return null;
-      if (subject.kind !== kind || typeof id !== 'string' || used.has(id)) return null;
-      used.add(id);
-      return subject as Extract<Consent['subject'], { readonly kind: K }>;
-    } catch {
-      return null;
-    }
-  };
-
-  const request: RequestFacade = Object.freeze({
-    open(): Request | null {
-      try {
-        const scope = scopeNow();
-        return scope === null ? null : requests.openRequest(scope);
-      } catch {
-        return null;
-      }
+  const request = createRequestFacade({
+    call,
+    scope: scopeNow,
+    currentScope,
+    draft,
+    requests,
+    draftSent(draftId: DraftId): void {
+      // The book consumed the draft it sent: nothing of it is left to discard.
+      if (own?.draftId === draftId) own = null;
     },
-
-    latest(): Request | null {
-      try {
-        return lastSent === null ? null : requests.request(lastSent.scope, lastSent.requestId);
-      } catch {
-        return null;
-      }
-    },
-
-    submit(consent: Consent): Result<Request, SubmitRefusal> {
-      const subject = takes(consent, 'draft');
-      if (subject === null) return err('notConsented');
-      try {
-        const scope = currentScope();
-        if (scope === null) return err('notLinked');
-        // The consent holds for the draft as it was read back, at the line version it is bound to.
-        const held = draft.current();
-        if (
-          held !== null &&
-          held.draft.draftId === subject.draftId &&
-          held.draft.lineVersion !== consent.targetVersion
-        ) {
-          return err('targetChanged');
-        }
-        const submitted = within(() => requests.submit(scope, subject.draftId));
-        if (submitted.ok) {
-          sent.add(submitted.value.requestId);
-          lastSent = { scope, requestId: submitted.value.requestId };
-          // The book consumed the draft it sent: nothing of it is left to discard.
-          if (own?.draftId === subject.draftId) own = null;
-        }
-        return submitted;
-      } catch (error: unknown) {
-        report(error, 'A submit of a call failed; nothing was sent.');
-        return err('notAllowed');
-      }
-    },
-
-    withdraw(consent: Consent): Promise<Result<Request, WithdrawRefusal>> {
-      const subject = takes(consent, 'withdrawal');
-      if (subject === null) return settled(err('notConsented'));
-      try {
-        const scope = currentScope();
-        if (scope === null) return settled(err('notLinked'));
-        if (!sent.has(subject.requestId)) return settled(err('notFound'));
-        return requests.withdraw(scope, subject.requestId, consent.targetVersion).then(
-          (withdrawn): Result<Request, WithdrawRefusal> => withdrawn,
-          (error: unknown): Result<Request, WithdrawRefusal> => {
-            report(error, 'A withdrawal of a call failed.');
-            return err('notAllowed');
-          },
-        );
-      } catch (error: unknown) {
-        report(error, 'A withdrawal of a call failed.');
-        return settled(err('notAllowed'));
-      }
-    },
+    within,
+    report,
   });
 
   /* The call's session */
