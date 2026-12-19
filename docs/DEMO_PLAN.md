@@ -40,7 +40,7 @@ What the demo is meant to show:
 |---|---|---|---|---|---|
 | Solo (section 2) | Real | Real | Simulated | Simulated | Judges, and anyone with only a phone |
 | Staffed (section 3) | Real | Real | Simulated | A person | The full demonstration, and the video |
-| Local mock (section 4) | None. A typed caller stands in for the phone. | Mock provider | Simulated | A person | Development and fallback. Never a real call. |
+| Local mock (section 4) | None. A typed caller stands in for the phone, today for the conversation only. | Mock provider | Simulated. Today the typed caller does not connect to it. | A person, on the register page | Development and fallback. Never a real call. |
 
 ## 2. Solo path, phone only
 
@@ -188,14 +188,17 @@ Cross-lane isolation tests are defined in [TEST_PLAN.md](TEST_PLAN.md) (T01).
 
 ## 4. Local demo without a phone
 
-**This is not a real call.** There is no telephone line, no Twilio and no real speech. It exercises the same dialog logic, register projections and cashier console that a call would. Say so on screen and aloud whenever it is shown.
+**This is not a real call.** There is no telephone line, no Twilio and no real speech. It is meant to exercise the same dialog logic, register projections and cashier console that a call would. Today the typed caller runs the same dialog logic as a call, and the cashier console is the same page that a call would reach, but the two are not connected to each other. Say so on screen and aloud whenever it is shown.
 
 | Item | Detail |
 |---|---|
 | Start | `npm run dev:mock`. It starts with no secrets and uses mock providers. |
-| Typed caller | `npm run dev:caller`. A development-only keypad and text caller. Type what a caller would say, and press keys. |
-| Cashier | The same console as in section 3, opened in a browser. |
-| What to run | The solo path (section 2) and the staffed path (section 3), with typed text instead of speech. The checkpoints are the same: ₹1,140, ₹900, ₹860. |
+| Typed caller | `npm run dev:caller`. A development-only keypad and text caller. Type what a caller would say, and press keys. Today it has no lane: it accepts no pairing code, connects to no register and sends no request. |
+| Cashier | The same console as in section 3, opened in a browser. Today the typed caller cannot pair with it. A development-only route, `POST /api/dev/lanes/:lane/requests`, puts a request card on a lane in place of a caller's confirmed request. `:lane` is the lane label, URL-encoded. The JSON body for one instant coffee is `{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}`, and for the rice discount review `{"sku":"RIC","proposal":{"kind":"discountReview"}}`. |
+| What to run: conversation | With the typed caller, press 1 for the solo demo, ask about the instant coffee and ask for one. The change is read back. A 1 after the readback sends nothing, and 2 cancels. The bill stays at ₹1,140. |
+| What to run: cashier | On the console, load the sample, add a card for one instant coffee with the route and click **Change to 1**, then add a card for the rice discount review and apply the offer. The checkpoints are the same as in section 3: ₹1,140, ₹900, ₹860. Then click **Ready** and **End**. No caller hears any of it. |
+| What to run: both sides together | The browser tests, `npm run test:e2e -- tests/e2e/staffed`. A scripted caller pairs with the console in a browser, sends the requests and hears the outcomes, with the same checkpoints. They stop before Ready and End. |
+| Not possible locally today | A person typing the staffed path (section 3) against the console, and the solo path (section 2) past the first readback. The simulated cashier belongs to a later stage (section 5). |
 | Language model | A mock provider stands in. A typed phrase that the mock does not know shows its limits. It proves nothing about the real model. |
 | Not available in production | The typed caller and debug routes are development only. A production build refuses mock providers. |
 
@@ -217,7 +220,7 @@ Stages are in build order. A stage can be shown once it is done. Nothing at an e
 | Register and request logic | The arithmetic checkpoints (₹1,140, ₹900, ₹860, and ₹1,100 in the reverse order), the request lifecycle, stale and manual-edit handling, simulated write results. | Run the domain tests and show their named results. Show the checkpoint table. | No screen, no phone. Write results are simulated. |
 | Cashier console | Lane creation, scans, quantity and discount controls, pairing controls, the persistent request card with its actions, keyboard use, screen-reader announcements and render receipts. | Open the console. Create a lane, load the sample, scan, change a quantity, apply the rice offer. Use only the keyboard. Run the browser tests. | No caller. Any card shown comes from tests or development tooling, not a phone. |
 | Shopper conversation | Questions, clarification, watches and alerts, help, pause, the keypad, readback and fresh consent. No direct edit by voice. | Use the typed caller in mock mode. Ask the unscripted questions in section 2. Try an early key, a spoken "yes" and a cancel. | Requests are not yet connected end to end to the console. Live consent is not shown until the playback tracker is confirmed. |
-| Staffed flow | Pairing, the full request lifecycle with the console, committed outcomes, decline, withdraw, review, stale state and a second lane. | Run section 3 with the typed caller and the console. Run the manual-correction variant and the parallel lane. | Calls are typed, not spoken, unless a live call has been made. No solo mode yet. |
+| Staffed flow | Pairing, the full request lifecycle with the console, committed outcomes, decline, withdraw, review, stale state and a second lane. | Run the browser tests in `tests/e2e/staffed`: a scripted caller and the console pair, correct the coffee and apply the rice offer, and other tests run the manual correction and two lanes at once. Run the tests in `tests/integration/staffed` for decline, withdraw, review, stale state, Ready and End. Show the cashier's side by hand on the console, with cards from the development-only route (section 4). | The caller in these tests is scripted, not a person; today the typed caller cannot pair with a lane, so section 3 cannot be run by typing. Nothing is spoken unless a live call has been made. No solo mode yet. |
 | Solo mode | A phone-only judge path with the simulated cashier, both fixture orders, and refusal of key 9 on a staffed call. | Run section 2 in mock mode with the typed caller, in both orders. Show that 9 does nothing on a staffed call. | Needs the live number and model to count as the real demo. Mock results are not live results. |
 | Release candidate | The whole product on the deployed host: real number, real model, signed adapter, clean build, and the automated, accessibility and outage checks. | Run sections 2 and 3 on the hosted number. Run the rehearsal checklist in section 6. Show the clean-clone steps. | Human-observed results exist only after someone has done them and recorded them. Nothing about participant feedback, screen-reader checks or response times is real until then. |
 
@@ -347,7 +350,7 @@ Also do not:
 
 ## 11. Open points
 
-1. Exact wording is not fixed yet for the welcome, the pairing prompts, the solo connection message, the readbacks other than "Ask the cashier to change two packets to one?", the discount outcome, the review total, the repeat offer, the closing words, decline and the Ready block. This plan describes them. It does not quote them. Update it once the built wording is fixed.
+1. Exact wording is not fixed yet for the welcome, the pairing prompts (for the code, for the store and lane, and while the cashier has not accepted), the solo connection message, the readbacks other than "Ask the cashier to change two packets to one?", the discount outcome, the review total, the repeat offer, the closing words, decline and the Ready block. This plan describes them. It does not quote them. Update it once the built wording is fixed.
 2. A live request can be shown only after the playback tracker is confirmed on real calls. Until then it fails closed. Whether digits pressed during playback are buffered, and whether a key interruption is reported, are also unknown.
 3. Whether the telephony account can use ConversationRelay on a trial plan, and the maximum call duration, are unverified.
 4. The local console address and how to use the typed caller are not specified. Add them from the README.

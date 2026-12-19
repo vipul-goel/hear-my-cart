@@ -284,7 +284,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - If the watched line is removed, that is announced once and the watch ends. A re-added line is not watched.
 - Alerts are neutral and are spoken only for genuine changes the shopper opted into. Duplicate events produce no alert.
 - Alerts are switched on and off by speech only, so they cannot be changed while speech is paused.
-- Fast updates are coalesced: updates within 750 milliseconds (configurable) produce one announcement. One logical change produces one announcement, even when a watch and a request both match it.
+- Fast updates are coalesced: updates within 750 milliseconds (configurable) produce one announcement. One logical change produces one announcement, even when a watch and a request both match it. When the change also makes false a value the call is still saying, and the announcement does not give the new value itself, the call corrects that value in a line of its own. That line leaves out the answers that the announcement has already given; a corrected line price still names the quantity, and any discount, it is for.
 - A request outcome is announced even when alerts are off.
 - Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
 - In pause mode optional alerts are not spoken; request outcomes still are.
@@ -370,7 +370,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 - The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with the instruction to press 1 after the prompt.
 - The consent keypress is a fresh press of 1 after the readback has finished playing plus a guard window (default 300 ms). Rules are in [section 6.5](#65-confirmation-discipline).
-- After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
+- After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out. 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
 - A consent is single-use and bound to this call, this draft and the target version.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
@@ -416,12 +416,13 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - DELIVERED requires the register to acknowledge that it rendered that specific card on the active lane. A receipt proves rendering, never human attention.
 - If no receipt arrives within 5 seconds, the caller is told the screen acknowledgement is outstanding. On register reconnect the same card ID is sent again.
 - Check with shopper keeps the request open.
-- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it. The fresh 1 withdraws unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws.
+- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it. The fresh 1 withdraws unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out.
 - Approval sends one conditional register command. VERIFIED needs a committed, fresh snapshot that meets the request.
 - A review closed with no change is reported as reviewed, and the statement is checked against the bill.
 - Declined, withdrawn, reviewed and verified outcomes are spoken differently.
 - Ready is blocked while any submitted request is unresolved. The reason is announced to the shopper once for a given open request; further blocked attempts for the same request are not announced again.
 - A request can still be sent while the basket is READY. The basket stays READY, and End is blocked while that request is open, just as Ready is. The shopper's request never changes the basket state by itself.
+- Ready, and End on a READY basket, are refused at the moment they are pressed while an approved change is being written to the register or is not confirmed. A press refused this way has no effect later: the cashier presses again once the request has closed.
 - Editing a ready basket, including applying a requested change, returns it to scanning, withdraws the previous review total and announces the update.
 - A request that ends without a cashier decision becomes EXPIRED with the reason recorded (see [section 7.6](#76-state-rules)).
 - Nothing ever says paid or payment verified.
@@ -476,7 +477,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - The race and reconciliation rules are in [section 7.7](#77-races-and-reconciliation).
 - In staffed mode the cashier's register is the source of truth. It sends a heartbeat every 5 seconds. Source health turns stale after 15 seconds without one. Solo mode is always live.
 - Freshness depends on the heartbeat, not on time since the last scan. A quiet lane may still be live.
-- While the source is stale, or after a gap in register event sequence numbers, factual replies are withheld until a fresh snapshot arrives.
+- While the source is stale, or after a gap in register event sequence numbers, factual replies are withheld until a fresh snapshot arrives. 3, 4 and 5 say why the answer is unavailable; a spoken question about the bill hears only “I cannot check the bill right now.”, which the words for a request that waits for its key can follow.
 - A value already spoken that turns out stale is corrected.
 - An older response never overwrites a newer one.
 - Register writes are asynchronous: approval and commit are separate steps. Fault injection (delay, rejection, lost confirmation) exists only in tests and development.
@@ -521,7 +522,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A platform error message during a call is recorded without values. Speech that could not be sent is queued again. Three errors in a row produce the feed-loss notice.
 - Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
 - A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
-- The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, or the end of the lane's session. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
+- The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, the end of the lane's session, or the loss of the call's own connection to the server. The line for a lost connection is the same on unpaired and solo calls. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
 - A service restart ends every session. Callers who are still reachable are told to pair again. Nothing is presented as durable.
 - The shopper is told about an unresolved request before the session ends, while the call is still up. A session with an active caller does not expire through idleness, so this applies when the cashier ends, resets or cancels the lane.
 - Untrusted input (caller speech, product labels, tool-like text, modified prices from a browser) is rejected or rendered harmless. Text on the register is escaped.
@@ -680,7 +681,7 @@ Quantity entry rules:
 - The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
 - A consent is single-use and bound to this call, this draft and the target version.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or pre-entered keys are never consent.
-- A fresh 1 after a finished readback sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends.
+- A fresh 1 after a finished readback sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. Words that the call answers with a question back or with the recovery prompt count as not worked out, so the wait goes on after them: a 1 pressed then sends or withdraws nothing, the caller is told so, and the next fresh 1 acts. The wait ends without that 1 when 7 or a re-prompt reads the readback again, or when the call works out the words the caller says next.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
 - If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
@@ -702,7 +703,8 @@ Priority, highest first:
 Rules:
 
 - The call never talks over the customer. Optional alerts are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
-- Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match.
+- Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match. When the change also makes false a value the call is still saying, and the announcement does not give the new value itself, the call corrects that value in a line of its own. That line leaves out the answers that the announcement has already given; a corrected line price still names the quantity, and any discount, it is for.
+- That correction takes an optional alert's place in this order and waits like one, but no alert setting turns it off. While speech is paused it is said as a direct answer, so it comes before an interrupted outcome that waits to be said again. An optional alert about the same change that the pause holds back is said once speech is on again; a quantity or a discount that the correction has already given is then heard a second time.
 - Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, 7 and a spoken repeat say that request's status as it stands then, without the offer to withdraw it.
 - An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
 - Help and repeat work without the language model.
@@ -758,6 +760,8 @@ Rules:
 - An unresolved request shows a visible marker. Scanning continues.
 - Ready is blocked while any submitted request is unresolved. The shopper hears the reason once for a given open request; further blocked attempts for the same request are not announced again.
 - A request can still be sent while the basket is READY. The basket stays READY, and End is blocked while that request is open. If the cashier then applies a change, the basket returns to SCANNING, the review total is withdrawn and the update is announced. The shopper's request never changes the basket state by itself.
+- Ready, and End on a READY basket, are refused at the moment they are pressed while an approved change is being written to the register or is not confirmed. A press refused this way has no effect later: the cashier presses again once the request has closed. The shopper still hears the reason once for a request. This does not apply to End from SCANNING or to Reset.
+- When Ready is pressed while the register's source is stale, the call gives no review total: it says that the basket was marked ready and why the total is unavailable, and to press 7 to hear it again. Once the bill can be read again, 7 gives the review total.
 - End from READY completes the simulated checkout. In staffed mode it triggers closing words, then the call ends.
 - End from SCANNING, and Reset, cancel the whole synthetic lane. They explicitly invalidate requests and are never reported as a successful checkout. Reset starts a new generation on the same lane.
 
