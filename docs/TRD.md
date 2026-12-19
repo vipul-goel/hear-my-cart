@@ -110,9 +110,9 @@ apps/
         templates/  Deterministic speech; rupees and paise in words
       ai/           IntentProvider interface, fake provider, live provider, context builder
       solo/         Solo session factory and the simulated cashier
-      dev/          Development-only typed caller and fault injection (never registered in production)
+      dev/          Development-only typed caller, test routes and fault injection (never registered in production)
       metrics/      Latency measurements
-      wiring/       Composition root: connects each phone call to the register's services (the typed caller in dev/ builds its own demo facades)
+      wiring/       Composition root: connects each phone call, and each typed call of dev/, to the register's services
     test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
   web/
     src/            net (socket client), state (event reducer), components, a11y
@@ -390,7 +390,7 @@ The tracker answers one question: has this utterance finished playing?
 | Variant | Use | Behaviour |
 |---|---|---|
 | Fail-closed | Default on live calls until event shapes are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
-| Scripted | Tests | Completion and interruption are driven by the test. |
+| Scripted | Tests, and the development-only typed caller | In tests, completion and interruption are driven by the test. In a typed call, an utterance is complete only when the terminal reports that it has shown the line to its end. No setting selects this variant, and a phone call never gets it. |
 | Event-observing | Live calls, after the first live call confirms the event shapes | Derives completion from the platform's speaker and tokens-played events. Answers "unknown" whenever the evidence is incomplete. |
 
 Sending the final text token is never treated as proof that playback completed.
@@ -429,7 +429,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - While the bill cannot be read, because the source is stale or a gap is open, 3, 4 and 5 say why the answer is unavailable; a spoken question about the bill hears only "I cannot check the bill right now.", which the words for a request that waits for its key can follow.
 - A record of facts already spoken, by revision, lets the session correct a value that was stale when it was said (section 9.2). A value that may have been playing when the bill could no longer be read is compared once, when the bill can be read again.
 - Relative changes ("one fewer") arrive as a `relativeQuantityDraft` carrying only the count the caller said. The application computes the absolute target from the current quantity and checks it is between 0 and 99. With no count, the caller is asked "How many should remain?". The readback always states the absolute target.
-- The development-only typed caller drives the same dialog through a fake relay port, over demo facades of its own.
+- The development-only typed caller is a terminal that connects to the running local server. The server gives a typed call the same call session, dialog, consent gate, facades and teardown as a phone call, over the same register. Three things differ. The call comes over a development-only socket with no platform signature: the server checks that the handshake looks like the terminal's own, which is a guard for a development server and not a sign-in. It has no caller's number, so all typed calls share the one limit on code entries of callers whose number is withheld. And the terminal's report that a line has been shown takes the place of a playback signal (section 9.3), so a typed call proves nothing about consent on a live call.
 
 ## 11. Language model adapter
 

@@ -8,7 +8,7 @@ There is no public number to call yet, and no live call has been made. Everythin
 
 - **On a phone call**, the software lets a caller start the demo, ask about the bill, hear a change read back, and hear the review total.
 - **A phone call cannot send a request**, because the server cannot tell when its own speech has finished playing. A 1 after a readback sends nothing. The call says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." and reads it again.
-- **In automated tests only**, requests are sent and the bill changes. The tests use a stand-in that reports when speech has finished. Each step or point below that has run only there begins with "Tests only".
+- **Only in automated tests and in calls typed at a terminal** are requests sent and the bill changed. The tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. Each step or point below that has run only in these ways begins with "Tests only". You can type the solo demo yourself on your own computer: [section 4 of the demo plan](DEMO_PLAN.md#4-local-demo-without-a-phone) gives the steps. That is not a phone call.
 
 So on a phone call today, do steps 1 to 4 of the first list below. Then press 2 to cancel, and hear "Request cancelled. Nothing was sent." Then press 8. The review total is still ₹1,140.
 

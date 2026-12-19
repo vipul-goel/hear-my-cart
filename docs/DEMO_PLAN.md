@@ -40,7 +40,7 @@ What the demo is meant to show:
 |---|---|---|---|---|---|
 | Solo (section 2) | Real | Real | Simulated | Simulated | Judges, and anyone with only a phone |
 | Staffed (section 3) | Real | Real | Simulated | A person | The full demonstration, and the video |
-| Local mock (section 4) | None. A typed caller stands in for the phone, today for the conversation only. | Mock provider | Simulated. Today the typed caller does not connect to it. | A person, on the register page | Development and fallback. Never a real call. |
+| Local mock (section 4) | None. A typed caller stands in for the phone. | Mock provider | Simulated | A person on the register page, or the simulated cashier in a solo demo | Development and fallback. Never a real call. |
 
 ## 2. Solo path, phone only
 
@@ -190,19 +190,80 @@ Cross-lane isolation tests are defined in [TEST_PLAN.md](TEST_PLAN.md) (T01).
 
 ## 4. Local demo without a phone
 
-**This is not a real call.** There is no telephone line, no Twilio and no real speech. It is meant to exercise the same dialog logic, register projections and cashier console that a call would. Today the typed caller runs the same dialog logic as a call, and the cashier console is the same page that a call would reach, but the two are not connected to each other. Say so on screen and aloud whenever it is shown.
+**This is not a real call.** There is no telephone line, no Twilio and no real speech. Say so on screen and aloud whenever it is shown. A typed call runs on the local server, in the same call session as a phone call, with the same dialog logic, register and cashier console.
+
+**It proves nothing about a live call.** Above all, it does not show that a phone call can send a request today. In a typed call the terminal tells the server when it has shown a line to its end, and only after that does a 1 send a request. A phone call has no such signal yet.
 
 | Item | Detail |
 |---|---|
-| Start | `npm run dev:mock`. It starts with no secrets and uses mock providers. The console is the web page, at the address that Vite prints. The [README's Quickstart](../README.md#quickstart) covers this and how to use the typed caller. |
-| Typed caller | `npm run dev:caller`. A development-only keypad and text caller. Type what a caller would say, and press keys. Today it has no lane: it accepts no pairing code, connects to no register and sends no request. |
-| Cashier | The same console as in section 3, opened in a browser. Today the typed caller cannot pair with it. A development-only route, `POST /api/dev/lanes/:lane/requests`, puts a request card on a lane in place of a caller's confirmed request. `:lane` is the lane label, URL-encoded. The JSON body for one instant coffee is `{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}`, and for the rice discount review `{"sku":"RIC","proposal":{"kind":"discountReview"}}`. |
-| What to run: conversation | With the typed caller, press 1 for the solo demo, ask about the instant coffee and ask for one. The change is read back. A 1 after the readback sends nothing, and 2 cancels. The bill stays at ₹1,140. |
-| What to run: cashier | On the console, load the sample, add a card for one instant coffee with the route and click **Change to 1**, then add a card for the rice discount review and apply the offer. The checkpoints are the same as in section 3: ₹1,140, ₹900, ₹860. Then click **Ready** and **End**. No caller hears any of it. |
-| What to run: both sides together | The browser tests, `npm run test:e2e -- tests/e2e/staffed`. A scripted caller pairs with the console in a browser, sends the requests and hears the outcomes, with the same checkpoints. They stop before Ready and End. |
-| Not possible locally today | A person typing the staffed path (section 3) against the console, and typing the solo path (section 2) past the first readback: the typed caller sends no request and has no simulated cashier. Before that readback, the mock provider does not take every sentence of section 2 as the live model is meant to: it answers "How many instant coffees?", but to "How many coffees?" it asks which item is meant, and it takes "Ask them to check the rice discount." as a question about the discount on the rice, answers that, and prepares no review. The rice discount review can be asked for from the keypad menu. The whole solo path runs in automated tests, `npm test -- tests/integration/solo`. |
+| Server and console | `npm run dev:mock`. It starts with no secrets and uses mock providers. The console is the web page at the address that Vite prints: http://localhost:5173, or another port if that one is in use. |
+| Typed caller | `npm run dev:caller`, in a second terminal while the server runs. A development-only keypad and text caller. A sentence on its own line is speech, and a line that starts with `/` presses keys. The [README's Quickstart](../README.md#quickstart) has the details. |
+| Cashier | The same console as in section 3, opened in a browser. In a solo demo the cashier is simulated. |
 | Language model | A mock provider stands in. A typed phrase that the mock does not know shows its limits. It proves nothing about the real model. |
 | Not available in production | The typed caller and debug routes are development only. A production build refuses mock providers. |
+
+In both runs below, type a 1 that sends a request only after the whole readback is on the screen. `(more)` at the end of a sentence means that more of the line is to come. A 1 typed too early sends nothing, and the call says so. Type `/1` again once the readback has ended.
+
+### Staffed run by typing
+
+Keep the register page visible: the call says that a card is on the cashier's screen only after the page has shown it.
+
+| Step | On the register page | In the second terminal | What follows | Total |
+|---|---|---|---|---|
+| 1 | | | In the first terminal, run `npm run dev:mock`. | |
+| 2 | Open the address that Vite prints, normally http://localhost:5173. Click **Load sample**. | | The page shows a lane label and the four sample lines. | ₹1,140 |
+| 3 | Click **Issue code**. | | The page shows six digits. They are valid for 90 seconds. | ₹1,140 |
+| 4 | | `npm run dev:caller` | The welcome. | ₹1,140 |
+| 5 | | `/2` | "Enter the six-digit code from the cashier. Press star to start again." | ₹1,140 |
+| 6 | | `/` and the six digits, without spaces or with them | The call says the lane and the store, then "Press 1 to connect, or 2 to cancel." | ₹1,140 |
+| 7 | | `/1` | "Waiting for the cashier to accept." | ₹1,140 |
+| 8 | Click **Accept caller** within 30 seconds. | | "Connected. Ask about your bill or press 0 for help." | ₹1,140 |
+| 9 | | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
+| 10 | | `Ask them to make it one.` | The readback: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again." | ₹1,140 |
+| 11 | | `/1` after the readback | "Sending your request." A card appears on the page. Then: "Your request is on the cashier's screen." | ₹1,140 |
+| 12 | Click **Change to 1** on the card. | | "Your bill now shows one packet. Your current total is nine hundred rupees." | ₹900 |
+| 13 | | `Ask them to check the rice discount.` | The readback: "Rice, 5 kg bag. Ask the cashier for a discount review of this item?" and the same keys. | ₹900 |
+| 14 | | `/1` after the readback | A second card appears on the page, and the call says the same lines as in step 11. | ₹900 |
+| 15 | Click **Apply ₹40.00 Rice discount** on the card. | | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." | ₹860 |
+| 16 | Click **Ready for review**. | | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." | ₹860 |
+| 17 | Click **End: complete the simulated checkout**. | | "The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye." The call ends and the command exits. | ₹860 |
+
+**Limit on codes.** All typed calls of a server together can enter five codes in 10 minutes (the default), and a correct code counts too. After that the call says "Too many codes have been tried. Please try again later." Wait, or stop the server and start it again, which ends every lane.
+
+### Solo run by typing
+
+With `npm run dev:mock` running, run `npm run dev:caller` in a second terminal. No browser is needed. The solo demo has a sample bill of its own, apart from every lane.
+
+| Step | Type | What the call says | Total |
+|---|---|---|---|
+| 1 | `/1` after the welcome | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help." | ₹1,140 |
+| 2 | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
+| 3 | `Ask them to make it one.` | The same coffee readback as in the staffed run. | ₹1,140 |
+| 4 | `/1` after the readback | "Sending your request." Then: "The simulated cashier received your request. Press 9 to have them review it." | ₹1,140 |
+| 5 | `/9` | "Your bill now shows one packet. Your current total is nine hundred rupees." Then: "Ask about another item, or press 8 for a review total." | ₹900 |
+| 6 | `Ask them to check the rice discount.` | The same rice readback as in the staffed run. | ₹900 |
+| 7 | `/1` after the readback | The same two lines as in step 4. | ₹900 |
+| 8 | `/9` | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." Then the same line about 8 as in step 5. | ₹860 |
+| 9 | `/8` | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." | ₹860 |
+| 10 | Nothing | About 10 seconds of quiet after the terminal has shown the review total to its end, the call says "The solo demo is finished, so this call will end now. Thank you, and goodbye." and ends. | ₹860 |
+
+For the reverse order, type the rice request first, then `/1` and `/9` (₹1,100), then the two coffee sentences, `/1` and `/9` (₹860).
+
+### What the mock provider does not take
+
+The mock provider follows keyword rules, so it does not take every sentence that the live model is meant to take.
+
+- "And the whole line?", "Why are there two coffees?", "What changed?" and "What size is the rice?" get "I can't help with that. Press 0 for help." For the latest changes, press 4.
+- "Turn on alerts." and "Watch the rice." get the same answer. Only speech turns on alerts or follows an item, and no key does, so neither can be shown with the mock provider.
+- "Ask them to make it one." needs an item to refer to. As the first sentence of a call it gets "Which item do you mean?"
+- "How much is the bread?" gets the line price. "What is the unit price of the bread?" gets the unit price.
+
+### Other ways to run it
+
+- **A card without a caller.** A development-only route, `POST /api/dev/lanes/:lane/requests`, puts a request card on a lane in place of a caller's confirmed request. `:lane` is the lane label, URL-encoded. The JSON body for one instant coffee is `{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}`, and for the rice discount review `{"sku":"RIC","proposal":{"kind":"discountReview"}}`. The cashier's clicks and the totals are the same as in the staffed run. With no call on the lane, nobody hears the outcome.
+- **The browser tests**, `npm run test:e2e -- tests/e2e/staffed`. A scripted caller pairs with the console in a browser, sends the requests and hears the outcomes, with the same checkpoints. They stop before Ready and End.
+- **The typed caller in tests**, `npm test -- tests/integration/typed-caller`. The terminal's own program runs against the whole server, with a cashier on the real register socket, for the staffed and the solo path.
+- **The solo path in tests**, `npm test -- tests/integration/solo`. A scripted caller goes through section 2.
 
 Rules for showing it:
 
@@ -221,9 +282,9 @@ Stages are in build order. A stage can be shown once it is done. Nothing at an e
 | Voice and model adapters | The signed Twilio webhook and WebSocket paths, the model adapter behind configuration, and a mock caller that drives the real path with typed speech and keys. | Run `npm test -- tests/integration/voice`: its tests use the mock caller, and some show a request with a wrong signature rejected. Once a number and host exist, make a first live call. Check greeting, two-way speech, one model reply, interruption and a harmless keypad readback. | No basket or register. The playback tracker fails closed until live event shapes are observed, so no request can be confirmed on a live call yet. |
 | Register and request logic | The arithmetic checkpoints (₹1,140, ₹900, ₹860, and ₹1,100 in the reverse order), the request lifecycle, stale and manual-edit handling, simulated write results. | Run the domain tests and show their named results. Show the checkpoint table. | No screen, no phone. Write results are simulated. |
 | Cashier console | Lane creation, scans, quantity and discount controls, pairing controls, the persistent request card with its actions, keyboard use, screen-reader announcements and render receipts. | Open the console. Create a lane, load the sample, scan, change a quantity, apply the rice offer. Use only the keyboard. Run the browser tests. | No caller. Any card shown comes from tests or development tooling, not a phone. |
-| Shopper conversation | Questions, clarification, watches and alerts, help, pause, the keypad, readback and fresh consent. No direct edit by voice. | Use the typed caller in mock mode. From section 2's unscripted list, the mock provider understands "How much is the bread?", "What is the total?", "Are there any discounts?", "Remove the bread." and "Make the coffee two." It does not understand "And the whole line?", "Why are there two coffees?" or "What changed?". It answers "Ask them to check the price of the tea." with the price and prepares no review. Try an early key, a spoken "yes" and a cancel. The typed caller cannot show watches, alerts or a sent request: the mock provider does not understand a request for a watch or an alert, and a 1 after a readback sends nothing. For those, run `npm test -- tests/integration/voice/conversation`, which uses simulated calls. | Requests are not yet connected end to end to the console. Live consent is not shown until the playback tracker is confirmed. |
-| Staffed flow | Pairing, the full request lifecycle with the console, committed outcomes, decline, withdraw, review, stale state and a second lane. | Run the browser tests in `tests/e2e/staffed`: a scripted caller and the console pair, correct the coffee and apply the rice offer, and other tests run the manual correction and two lanes at once. Run the tests in `tests/integration/staffed` for decline, withdraw, review, stale state, Ready and End. Show the cashier's side by hand on the console, with cards from the development-only route (section 4). | The caller in these tests is scripted, not a person; today the typed caller cannot pair with a lane, so section 3 cannot be run by typing. Nothing is spoken unless a live call has been made. |
-| Solo mode | A phone-only judge path with the simulated cashier, both fixture orders, and refusal of key 9 on a staffed call. | Run `npm test -- tests/integration/solo`: a scripted caller goes through section 2 in both orders, with the same totals. The tests in `tests/integration/staffed` show that 8 and 9 do nothing on a staffed call. With the typed caller, show only the part before a request is sent (section 4): a 1 after a readback sends nothing there. | The caller in these tests is scripted, and a stand-in tells the server when a readback has finished. The default playback tracker fails closed, and the event-observing one recognises no playback event yet. With either, a phone call sends no request today, so the steps of section 2 can be followed on one only up to the first readback, in either order. While that readback waits, 8 does not give the review total. Press 2 to cancel the request, then 8: the review total is still ₹1,140. Needs the live number and model to count as the real demo. Mock results are not live results. |
+| Shopper conversation | Questions, clarification, watches and alerts, help, pause, the keypad, readback and fresh consent. No direct edit by voice. | Use the typed caller in mock mode. From section 2's unscripted list, the mock provider understands "How much is the bread?", "What is the total?", "Are there any discounts?", "Remove the bread.", "Make the coffee two." and "Ask them to check the price of the tea." It does not understand "And the whole line?", "Why are there two coffees?" or "What changed?". Try an early 1, a typed "yes" and a cancel at a readback: none of them sends anything. Then a fresh 1 after a readback sends the request (section 4). With the mock provider the typed caller cannot show watches or alerts, because the mock does not understand a request for one. For those, run `npm test -- tests/integration/voice/conversation`, which uses simulated calls. | No real speech and no live model. A typed call shows consent only with the terminal's own report that a line has been shown. Live consent is not shown until the playback tracker is confirmed. |
+| Staffed flow | Pairing, the full request lifecycle with the console, committed outcomes, decline, withdraw, review, stale state and a second lane. | By hand: the staffed run in section 4, typed in a terminal against the console. Then try **Decline** on a card, or 6 and then 1 in the call to withdraw a request. In tests: run the browser tests in `tests/e2e/staffed`: a scripted caller and the console pair, correct the coffee and apply the rice offer, and other tests run the manual correction and two lanes at once. Run the tests in `tests/integration/staffed` for decline, withdraw, review, stale state, Ready and End. | The caller types, or is scripted in the tests; neither is a phone call, and a phone call cannot send a request yet. Nothing is spoken unless a live call has been made. |
+| Solo mode | A phone-only judge path with the simulated cashier, both fixture orders, and refusal of key 9 on a staffed call. | By hand: the solo run in section 4, typed in a terminal, in both orders. In tests: run `npm test -- tests/integration/solo`: a scripted caller goes through section 2 in both orders, with the same totals. The tests in `tests/integration/staffed` show that 8 and 9 do nothing on a staffed call. | The caller types, or is scripted in the tests. In a typed call the terminal tells the server when a readback has been shown, and in the tests a stand-in tells it that the readback has finished. A phone call has neither. The default playback tracker fails closed, and the event-observing one recognises no playback event yet. With either, a phone call sends no request today, so the steps of section 2 can be followed on one only up to the first readback, in either order. While that readback waits, 8 does not give the review total. Press 2 to cancel the request, then 8: the review total is still ₹1,140. Needs the live number and model to count as the real demo. Mock results are not live results. |
 | Release candidate | The whole product on the deployed host: real number, real model, signed adapter, clean build, and the automated, accessibility and outage checks. | Run sections 2 and 3 on the hosted number. Run the rehearsal checklist in section 6. Show the clean-clone steps. | Human-observed results exist only after someone has done them and recorded them. Nothing about participant feedback, screen-reader checks or response times is real until then. |
 
 ## 6. Rehearsal checklist

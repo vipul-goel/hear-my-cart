@@ -37,16 +37,16 @@ All tests are unrun until a dated evidence record or a recorded test run says ot
 | Fake scheduler | Real time. Every timer in domain and service code comes from the injected scheduler. Tests advance it explicitly. | Unit, specification, integration, browser | Proves timer logic, not wall-clock latency on a real network |
 | Scriptable fake intent provider | The language model. Returns scripted intents, invalid output, invented IDs, or never answers (timeout). Records every call it receives. | Specification, integration, browser (`tests/e2e/staffed/`) | Proves that validation contains any model output. Says nothing about how the live model interprets real speech. |
 | Mock relay caller | A Twilio caller. Drives the real `POST /voice/incoming`, TwiML and signed `WSS /voice/relay` path with typed speech and keypresses, and sends `setup`, `prompt`, `dtmf`, `interrupt`, `info` and `error` messages. | Integration, browser (`tests/e2e/staffed/`) | Payload shapes of speaker and tokens-played events, digit buffering, keypress interruption and the signed URL form are assumptions until the first live call (section 9). No real audio or speech recognition. |
-| Scripted playback tracker | The playback tracker. The test states exactly when a readback finishes playing. | Specification, integration, browser (`tests/e2e/staffed/`) | Proves the consent gate given a correct finish signal. Does not prove that live events give that signal. |
+| Scripted playback tracker | The playback tracker. The test states exactly when a readback finishes playing. In a typed call the terminal does, when it has shown the line to its end. | Specification, integration, browser (`tests/e2e/staffed/`) | Proves the consent gate given a correct finish signal. Does not prove that live events give that signal. |
 | Fault-injecting cashier adapter | The normal asynchronous cashier adapter. Injects delay, rejection and lost confirmation of a register write. | Specification, integration, browser | Exists only in tests and development. Cannot be used on the deployed release, so live calls never exercise these faults. |
-| Development-only typed caller (`npm run dev:caller`) | A phone. A person types speech and keys to the server's own call session, run in a process of its own. Today it connects to no register. | Manual local checks | Not evidence for any live clause. Never present in production. |
+| Development-only typed caller (`npm run dev:caller`) | A phone. A person types speech and keys in a terminal, and the running local server runs the call in the same call session as a phone call, over the server's register, the one that the register page shows. The call can pair with a lane and send requests. | Manual local checks, integration (`tests/integration/typed-caller/`) | Not evidence for any live clause, above all not that a phone call can send a request. Never present in production. |
 
 Playback tracker variants:
 
 | Variant | When | Effect |
 |---|---|---|
 | Fail-closed | Default until the first live-call checks pass | No readback is ever treated as finished, so the consent gate never arms and no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work on a staffed call, and a solo call can still converse. |
-| Scripted | Tests only | Finish signal set by the test |
+| Scripted | Tests and the development-only typed caller; never a phone call | Finish signal set by the test, or in a typed call by the terminal once it has shown the line |
 | Event-observing | After the first live-call checks pass | Finish signal derived from the confirmed live event sequence |
 
 ## 4. Conventions

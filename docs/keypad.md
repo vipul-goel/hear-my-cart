@@ -8,7 +8,7 @@ A call is one of two kinds. In a solo demo the bill is a sample and the cashier 
 
 No live phone call has been made. Everything on this page has been run only with simulated calls.
 
-A phone call cannot send a request. The server cannot tell when its own speech has finished playing, so it never takes a 1 as an answer to a message it read. The keys that follow a sent request, such as 9 to have it reviewed, have therefore done their work only in automated tests. Those tests use a stand-in that reports when speech has finished. The sections below say where this matters.
+A phone call cannot send a request. The server cannot tell when its own speech has finished playing, so it never takes a 1 as an answer to a message it read. The keys that follow a sent request, such as 9 to have it reviewed, have therefore done their work only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
 
 ## Keys with no use
 
@@ -154,7 +154,7 @@ Saying "yes" never sends a request. If you speak over the message, the call read
 
 <!-- keypad: withdrawalConfirmation -->
 
-6 makes this offer while a request is open and not approved. As a phone call cannot send a request today, this part has been reached only in automated tests. For example: "Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again."
+6 makes this offer while a request is open and not approved. As a phone call cannot send a request today, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again."
 
 The same rules hold as after a readback. Once the message has finished:
 
