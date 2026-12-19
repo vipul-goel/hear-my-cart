@@ -107,6 +107,11 @@ export interface ConversationHarnessOptions {
    * throw, and the session is not asked. Default: every call reaches the session.
    */
   readonly endThrows?: () => boolean;
+  /**
+   * Asked each time a line goes to the socket: true makes the send throw, and the line is lost.
+   * Default: every line is sent.
+   */
+  readonly sendThrows?: () => boolean;
 }
 
 interface FakePort extends RelaySocketPort {
@@ -181,7 +186,7 @@ export function configFor(env: Record<string, string> = {}): AppConfig {
   return loaded.config;
 }
 
-function fakePort(): FakePort {
+function fakePort(sendThrows: () => boolean): FakePort {
   const sent: OutboundRelayMessage[] = [];
   let open = true;
   return {
@@ -191,6 +196,7 @@ function fakePort(): FakePort {
     },
     send(message: OutboundRelayMessage): boolean {
       if (!open) return false;
+      if (message.type === 'text' && sendThrows()) throw new Error('The socket failed.');
       sent.push(message);
       return true;
     },
@@ -460,12 +466,13 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     callerActive(target) {
       inner.callerActive?.(viewOf(target));
     },
+    lineSent: () => inner.lineSent?.() ?? (() => undefined),
     ended(source, target) {
       inner.ended(source, viewOf(target));
     },
   };
 
-  const port = fakePort();
+  const port = fakePort(options.sendThrows ?? (() => false));
   const tracker = createScriptedPlaybackTracker();
   const callSession = createCallSession({
     // Built at run time: a well-formed identifier, never a real one.

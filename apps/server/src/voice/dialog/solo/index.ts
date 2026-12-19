@@ -43,7 +43,14 @@ import { ASK_ANOTHER, SOLO_FINISHED } from './words.js';
  *
  * The closing quiet. Each time the review total was said with its repeat offer on a checkout marked
  * ready, a countdown starts, in place of one still running: `SOLO_END_QUIET_MS` from the time by
- * which the lines said so far have been spoken. When it runs out, that time is looked at again, and
+ * which the lines said so far have been spoken. That time is an estimate, and where the call's
+ * playback tracker reports a line as finished it counts from the report (`SoloCall.spokenBy`). A
+ * countdown that is running is then set to it again, which most often brings the end nearer, and
+ * never nearer than a whole quiet from the report. A report does nothing else: it starts no
+ * countdown, also none that the caller cancelled, and does not end the call. No phone call has such
+ * reports today; there the estimate stands.
+ *
+ * When the countdown runs out, the time by which the lines have been spoken is looked at again, and
  * if more was said meanwhile the countdown goes on until the quiet after that is over too. Then the
  * closing words are said and the call ends, but only if nothing is left open: the call is not over,
  * no confirmation waits for its key, no request is open, and the bill can be read and is still
@@ -64,8 +71,12 @@ export interface SoloCall {
   readonly session: FlowSession;
   /**
    * The clock time by which the lines said to the caller so far have been spoken. It is an estimate
-   * from their words: the platform does not tell when speech ends. A line counts once it is sent,
-   * and one that the caller cuts off counts whole. The readback of a draft is not counted.
+   * from their words. Where the call's playback tracker reports a line as finished, that line and
+   * those before it are over, and the estimate of the lines after it counts from the report; no
+   * phone call has such reports today. A line counts once it is sent, and one that the caller cuts
+   * off counts whole. The readback of a draft is not counted, and as it is reported it can only move
+   * this time on, unless it is the first utterance sent after a line whose send failed: it then
+   * stands for that line, which was never heard, and all before it is over.
    */
   readonly spokenBy: () => number;
   /**
@@ -101,6 +112,13 @@ export interface SoloDialog {
    * says nothing: it notes that the review total was said, and sets its timer.
    */
   reviewTotalSaid(): void;
+  /**
+   * Optional. The call's playback tracker reported an utterance as finished, and `SoloCall.spokenBy`
+   * counts from that report by now. It sets a countdown that is running to that time again, and does
+   * nothing when none is: it is no input of the caller, says nothing and ends nothing. Never told on
+   * a phone call today. A dialog without it looks at the time once its countdown runs out.
+   */
+  lineFinished?(): void;
   /**
    * The caller did something: a key, also one that does nothing; a digit entry, once it is complete;
    * or a turn of speech. It comes before any of these is acted on, 8 and 9 included. Also a key that
@@ -244,6 +262,13 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
       cancelCountdown();
       if (call === null) return;
       countdown = scheduler.schedule(Math.max(quietMs, quietLeft(call)), ranOut);
+    },
+
+    lineFinished(): void {
+      if (call === null || countdown === null) return;
+      const left = Math.max(quietMs, quietLeft(call));
+      cancelCountdown();
+      countdown = scheduler.schedule(left, ranOut);
     },
 
     input: cancelCountdown,

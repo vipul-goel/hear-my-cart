@@ -552,6 +552,22 @@ import {
  * a failed step, as at its other steps. It is stopped once, as the basket goes or the call ends, and
  * is then told nothing more.
  *
+ * When the lines said have been spoken (`spokenBy`). It is an estimate from their words, one line
+ * after the other, until the call's playback tracker reports one of them as finished
+ * (`CallFlow.lineSent`): that line and every line said before it are then over, and the lines said
+ * after it count, by their estimates, from that moment. Each line's place is its own, also among
+ * lines sent in one step, as it is kept as the line is sent. An utterance that is none of these
+ * lines, such as a readback or a notice of the session itself, is not counted, and as it finishes it
+ * can only move the time on: the lines said after it count from then, and nothing before it is
+ * taken as over for it. There is one exception: whatever is sent first after a line whose send
+ * failed stands for that line, also a readback or a notice, and its report takes all before it as
+ * over. That is safe: the lost line was never heard, and a whole quiet still follows the report. A
+ * report of a line older than one already finished changes nothing, and a line that was cut off
+ * counts whole until a later one has finished. After each other report the solo dialog is told that
+ * the time may have changed (`lineFinished`), and the conversation does nothing else with it.
+ * Neither of the trackers that a phone call can have reports a line as finished today, so on a phone
+ * call the estimate stands; a call typed at a terminal has reports.
+ *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
  */
@@ -1000,10 +1016,24 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** True while the solo dialog hears of a request's outcome (see "The solo dialog"). */
   let soloHearsOutcome = false;
   /**
-   * The clock time by which every line said so far through the view of the session has been spoken,
-   * by the estimate of `estimatedSpeakingMs`: the platform does not tell when speech ends.
+   * The clock time by which every line said so far through the view of the session has been spoken:
+   * by the estimate of `estimatedSpeakingMs`, counted from the last line reported as finished where
+   * one was (see "When the lines said have been spoken").
    */
   let spokenBy = 0;
+  /**
+   * How long the lines said so far take to say, all together, by the same estimate. A line's place
+   * among them is this time as the line was sent, so what has been added since is the lines after it.
+   */
+  let saidMs = 0;
+  /** `saidMs` as the latest line reported as finished was sent. */
+  let finishedMs = 0;
+  /**
+   * True from a line being said until the next utterance is sent (`lineSent`), which is that line,
+   * or, when its send failed, whatever is sent after it, also a readback or a notice of the session:
+   * the exception in "When the lines said have been spoken".
+   */
+  let saidUnsent = false;
   /**
    * The line of the outcomes dialog or the solo dialog rendered last, until `tellSaid` takes it in
    * the same step, for the review total (`reviewTotalSaid`). One that gave no words stays here until
@@ -2768,7 +2798,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const tellSaid = ({ priority, words, states }: RenderedLine): void => {
     const at = clock.now();
-    spokenBy = Math.max(spokenBy, at) + estimatedSpeakingMs(words);
+    const takes = estimatedSpeakingMs(words);
+    spokenBy = Math.max(spokenBy, at) + takes;
+    saidMs += takes;
+    saidUnsent = true;
     const worded = lastWorded;
     lastWorded = null;
     reviewTotalSaid(worded, words);
@@ -2791,6 +2824,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         telling = false;
       }
     }
+  };
+
+  /**
+   * An utterance was reported as finished (see "When the lines said have been spoken"): the one sent
+   * when the lines said took `upTo` (`saidMs`), which was one of them when `counted`.
+   */
+  const lineFinished = (upTo: number, counted: boolean): void => {
+    if (over || upTo < finishedMs) return;
+    const by = clock.now() + saidMs - upTo;
+    if (counted) finishedMs = upTo;
+    spokenBy = counted ? by : Math.max(spokenBy, by);
+    inSolo(() => {
+      solo.lineFinished?.();
+    });
   };
 
   /**
@@ -3051,6 +3098,19 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
      */
     callerActive(): void {
       if (!over) callerActed();
+    },
+
+    /**
+     * An utterance was sent: its place among the lines said is kept for the report that it has
+     * finished (`lineFinished`). Neither is an input, so neither is run inside `places.during`.
+     */
+    lineSent(): () => void {
+      const upTo = saidMs;
+      const counted = saidUnsent;
+      saidUnsent = false;
+      return () => {
+        lineFinished(upTo, counted);
+      };
     },
 
     ended(): void {

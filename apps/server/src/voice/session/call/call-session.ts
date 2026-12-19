@@ -30,6 +30,9 @@ import type {
   GateKeyResult,
   InputModes,
   InterruptionSignal,
+  PlaybackAnswer,
+  PlaybackTracker,
+  SentUtterance,
   SpeechTurn,
   Turn,
   Utterance,
@@ -50,6 +53,12 @@ import { createSerialRunner } from './serial.js';
  * tracker hears of an inbound message only from the socket and of a send only from the speech
  * queue.
  *
+ * One answer of the tracker reaches a flow that asks for it (`CallFlow.lineSent`): that an
+ * utterance has finished. The flow is told it once, after the queue and the gate have heard the
+ * change from the tracker themselves, and it is a report only: it does nothing to the gate, the
+ * turns, the queue or the log. Neither of the trackers that a phone call can have gives that answer
+ * today.
+ *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
  * fixed words: never a key, a transcript, spoken text, a relay message's values or a call SID.
@@ -57,6 +66,13 @@ import { createSerialRunner } from './serial.js';
 
 /** Platform errors in a row that give the feed-loss notice. */
 export const ERRORS_FOR_FEED_LOSS = 3;
+
+/**
+ * How many of the utterances sent last the session can tell the flow of as finished
+ * (`CallFlow.lineSent`). The ones before them are let go, so that a call whose tracker never answers
+ * `finished` keeps no more than these.
+ */
+export const SENDS_AWAITED = 32;
 
 function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
@@ -86,6 +102,8 @@ type FlowStep =
   | 'confirmationEnded'
   | 'gateKey'
   | 'callerActive'
+  | 'lineSent'
+  | 'lineFinished'
   | 'ended';
 
 export const createCallSession: CreateCallSession = (deps) => {
@@ -135,12 +153,71 @@ export const createCallSession: CreateCallSession = (deps) => {
     });
   };
 
+  /** What to call once each utterance has finished (`CallFlow.lineSent`), the oldest send first. */
+  const awaited = new Map<UtteranceId, () => void>();
+
+  /** Asks the flow what to call once this utterance, which the socket has just taken, has finished. */
+  const awaitFinish = (id: UtteranceId): void => {
+    try {
+      const finished = flow.lineSent?.();
+      if (finished === undefined) return;
+      awaited.set(id, finished);
+      for (const oldest of awaited.keys()) {
+        if (awaited.size <= SENDS_AWAITED) break;
+        awaited.delete(oldest);
+      }
+    } catch {
+      log('error', { event: 'flowFailed', flowStep: 'lineSent' }, 'the call flow failed');
+    }
+  };
+
+  /**
+   * The tracker's answer for an utterance may have changed. `finished` is told to the flow once, in
+   * its turn, and not once the call is over, also when the call ended while this waited for it. After
+   * `interrupted` the utterance is never told. An answer that cannot be read changes nothing: the
+   * tracker is no part of the session, and the flow goes on as if nothing had been reported.
+   */
+  const playbackChanged = (id: UtteranceId): void => {
+    const finished = awaited.get(id);
+    if (finished === undefined) return;
+    let answer: PlaybackAnswer;
+    try {
+      answer = tracker.answer(id);
+    } catch {
+      return;
+    }
+    if (answer !== 'finished' && answer !== 'interrupted') return;
+    awaited.delete(id);
+    if (answer === 'interrupted') return;
+    toFlow('lineFinished', () => {
+      if (!closed) finished();
+    });
+  };
+
+  /**
+   * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
+   * each send is noted here first, since the tracker may answer for it at once.
+   */
+  const queueTracker: PlaybackTracker = Object.freeze({
+    variant: tracker.variant,
+    utteranceSent(utterance: SentUtterance): void {
+      awaitFinish(utterance.id);
+      tracker.utteranceSent(utterance);
+    },
+    observe(message: RelayCallMessage): void {
+      tracker.observe(message);
+    },
+    answer: (id: UtteranceId): PlaybackAnswer => tracker.answer(id),
+    onChange: (listener: (id: UtteranceId) => void): (() => void) => tracker.onChange(listener),
+    observedShapes: (): readonly ObservedShape[] => tracker.observedShapes(),
+  });
+
   const queue = createSpeechQueue({
     port: deps.port,
     outbound: deps.messages.outbound,
     clock,
     scheduler,
-    tracker,
+    tracker: queueTracker,
     logger: deps.logger,
     coalesceMs: deps.timing.coalesceMs,
     quietMs: deps.timing.alertQuietMs,
@@ -226,6 +303,14 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
   );
 
+  // Last of the three that listen to the tracker: the queue and the gate hear of a change first.
+  let stopPlayback: () => void = () => undefined;
+  try {
+    stopPlayback = tracker.onChange(playbackChanged);
+  } catch {
+    // A tracker that takes no listener reports nothing. The queue has logged it for itself.
+  }
+
   const speech: FlowSpeechQueue = Object.freeze({
     /**
      * Queues a line of the flow. The queue's own options are made here, field by field: the key of
@@ -264,7 +349,8 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   /**
    * What the flow sees of the playback tracker: the shapes it recorded. The tracker itself stays
-   * with the session, so a flow can neither feed it evidence nor read its answers.
+   * with the session, so a flow can neither feed it evidence nor read its answers. That an utterance
+   * has finished is told to the flow (`playbackChanged`), and no other answer is.
    */
   const playbackView: FlowPlaybackView = Object.freeze({
     observedShapes: (): readonly ObservedShape[] => tracker.observedShapes(),
@@ -530,6 +616,12 @@ export const createCallSession: CreateCallSession = (deps) => {
       digits.close();
       queue.close();
       stopGate('over');
+      awaited.clear();
+      try {
+        stopPlayback();
+      } catch {
+        // The tracker is going away with the call.
+      }
       const reason = (CALL_END_SOURCES as readonly string[]).includes(source) ? source : 'unknown';
       log('info', { event: 'callSessionEnded', reason }, 'the call session ended');
       toFlow('ended', (target) => flow.ended(source, target));

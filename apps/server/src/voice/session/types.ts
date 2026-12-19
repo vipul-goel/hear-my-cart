@@ -583,7 +583,8 @@ export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard'>;
 /**
  * What a call flow sees of the playback tracker, inside its view of the session: the shapes it
  * recorded. The tracker hears of an inbound message only from the call's socket, and of a sent
- * utterance only from the speech queue once the socket accepted it.
+ * utterance only from the speech queue once the socket accepted it. The flow cannot ask it for an
+ * answer: that an utterance has finished is told to a flow that takes it (`CallFlow.lineSent`).
  */
 export type FlowPlaybackView = Pick<PlaybackTracker, 'observedShapes'>;
 
@@ -778,6 +779,25 @@ export interface CallFlow {
    * `gateKey`, nor once the call is over. It is never consent, and it starts and invalidates no turn.
    */
   callerActive?(session: FlowSession): void;
+  /**
+   * Optional. The socket has just taken an utterance in full, whoever queued it: the flow, the
+   * consent gate or the session itself. The flow is not told which, nor the words. What it gives
+   * back is called if the playback tracker's answer for that utterance becomes `finished`, so that
+   * the flow can count from there. Neither of the trackers that a phone call can have gives that
+   * answer today, so on a phone call it is never called.
+   *
+   * `lineSent` itself is asked as a line's `render` is, from inside the speech queue and in the same
+   * step as the rendering, so it only notes where the flow stands: it says nothing and takes no
+   * step. What it gave back is called as the methods here are, one at a time and in order, at most
+   * once for an utterance, and never once the call is over. It is not called for any other answer:
+   * not for `interrupted`, and not for an utterance that was answered `interrupted` before. Nor is
+   * it when many more utterances have been sent since, as the session keeps only the latest.
+   *
+   * This is a report of playback and nothing else. It is never consent and no input of the caller:
+   * the gate takes its own answers from the tracker, and nothing here opens, arms or consumes a
+   * confirmation.
+   */
+  lineSent?(): () => void;
   /** The call is over. Called once; nothing can be said any more. */
   ended(source: CallEndSource, session: FlowSession): void;
 }
@@ -820,7 +840,8 @@ export interface CallSession extends RelayCallHandler {
   /**
    * What the flow sees of the playback tracker: the event shapes it recorded, and nothing else.
    * The tracker hears of inbound messages only through `onMessage`, which the flow's view of the
-   * session (`FlowSession`) does not have, and of sends only from the speech queue.
+   * session (`FlowSession`) does not have, and of sends only from the speech queue. The one answer
+   * that reaches a flow is `finished`, and it is told, not asked for (`CallFlow.lineSent`).
    */
   readonly playback: FlowPlaybackView;
   /**

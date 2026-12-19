@@ -408,4 +408,93 @@ describe('[F06] the countdown of the closing quiet', () => {
       expect(a.given).toHaveLength(1);
     },
   );
+
+  describe('[F06][F10] a line reported as finished', () => {
+    /** Reports a line; the lines said have then been spoken in `left` ms. */
+    const reported = (a: Alone, left = 0): void => {
+      a.world.spokenBy = a.scheduler.now() + left;
+      a.dialog.lineFinished?.();
+    };
+
+    it.each([0, 3_000])(
+      '[F06][F10] brings a running countdown forward, with %s ms of lines after it still to be spoken: the end comes a quiet after them, once',
+      async (left) => {
+        const a = await counting();
+        await a.scheduler.advanceByAsync(1_000);
+        reported(a, left);
+        expect(a.timers(), 'one countdown').toBe(1);
+        expect(a.given).toEqual([]);
+        expect(a.events()).toEqual([]);
+        await a.scheduler.advanceByAsync(left + QUIET - 1);
+        expect(a.given).toEqual([]);
+        await a.scheduler.advanceByAsync(1);
+        expect(a.given).toHaveLength(1);
+        expect(a.given[0]?.then).toBe('end');
+        expect(a.events()).toEqual(['soloQuietOver']);
+        await a.scheduler.advanceByAsync(HOUR);
+        expect(a.given).toHaveLength(1);
+      },
+    );
+
+    it('[F06][F10] in the last millisecond, again and again: a whole quiet from the last report, also where the time it counts from is long past', async () => {
+      const a = await counting();
+      await a.scheduler.advanceByAsync(5_000 + QUIET - 1);
+      for (const left of [0, -60_000]) {
+        reported(a, left);
+        await a.scheduler.advanceByAsync(QUIET - 1);
+        expect(a.given).toEqual([]);
+        expect(a.timers()).toBe(1);
+      }
+      await a.scheduler.advanceByAsync(1);
+      expect(a.given).toHaveLength(1);
+    });
+
+    it('[F06][F10] starts no countdown: not before a review total, not after the caller cancelled one, not after one was dropped, and not after the end or stop', async () => {
+      const before = await alone();
+      reported(before);
+      expect(before.timers(), 'before a review total').toBe(0);
+
+      const cancelled = await counting();
+      cancelled.dialog.input();
+      reported(cancelled);
+      expect(cancelled.timers(), 'cancelled').toBe(0);
+
+      const dropped = await counting();
+      dropped.world.open = () => dropped.request;
+      await dropped.scheduler.advanceByAsync(5_000 + QUIET);
+      dropped.world.open = () => null;
+      reported(dropped);
+      expect(dropped.timers(), 'dropped').toBe(0);
+
+      const stopped = await counting();
+      stopped.dialog.stop();
+      reported(stopped);
+      expect(stopped.timers(), 'stopped').toBe(0);
+
+      for (const a of [before, cancelled, dropped, stopped]) {
+        await a.scheduler.advanceByAsync(HOUR);
+        expect(a.given).toEqual([]);
+        expect(a.events()).toEqual([]);
+      }
+
+      const over = await counting();
+      await over.scheduler.advanceByAsync(5_000 + QUIET);
+      reported(over);
+      expect(over.timers(), 'after the end').toBe(0);
+      expect(over.given).toHaveLength(1);
+    });
+
+    it.each(DROPPED)(
+      '[F06][F10] and the countdown it brought forward ends no call while $name',
+      async ({ change, fault = false }) => {
+        const a = await counting();
+        reported(a);
+        change(a);
+        await a.scheduler.advanceByAsync(HOUR);
+        expect(a.given).toEqual([]);
+        expect(a.timers()).toBe(0);
+        expect(a.events()).toEqual(fault ? ['soloQuietFailed'] : []);
+      },
+    );
+  });
 });
