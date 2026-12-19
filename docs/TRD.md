@@ -479,6 +479,7 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 ## 13. Solo mode
 
 - Each solo call gets a fresh fixture basket (114000 paise) with no lane and no browser. Nothing on the web side can address it.
+- Each solo demo has a register of its own: an event bus, a basket store, a request service and a cashier adapter, built by the same code as the staffed register's and shared neither with it nor with any other solo demo.
 - The simulated cashier is a backend actor with a capability scoped to solo mode and to one basket. It acknowledges delivery into its own inbox, and acts only after the caller presses 9 following a confirmed submission. It uses the normal approval and commit path and cannot bypass authorisation.
 - Policy: approve valid quantity and removal requests; for a rice discount review apply the fixture offer if it is eligible and not already present; close any other review with no change. It never declines.
 - Key 8 marks the synthetic checkout ready only when no request is open. Keys 8 and 9 are ignored in staffed mode, and no simulated actor exists for a staffed call.
