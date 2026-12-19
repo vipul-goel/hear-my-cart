@@ -9,6 +9,7 @@ import { createOutcomesDialog } from '../outcomes/index.js';
 import { createPairingDialog } from '../pairing/index.js';
 import { createPauseDialog } from '../pause/index.js';
 import { createResolver } from '../resolve/index.js';
+import { createSoloDialog } from '../solo/index.js';
 import {
   lineChangeKey,
   type CreateConversation,
@@ -89,10 +90,11 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
  * call has one. The call's key places (`key-places.ts`) are built here too, and shared by the
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
- * and "Messages"). The call's record of spoken facts is the one part that hears the query facade's
- * notices through the conversation, and it is told of each line the call says; from these it says
- * that the register's source turned stale, and corrects a value that was stale as it was said
- * (`conversation.ts`, "Notices" and "The record of spoken facts").
+ * and "Messages"). The solo dialog is told of nothing unless the call enters a solo demo. The
+ * call's record of spoken facts is the one part that hears the query facade's notices through the
+ * conversation, and it is told of each line the call says; from these it says that the register's
+ * source turned stale, and corrects a value that was stale as it was said (`conversation.ts`,
+ * "Notices" and "The record of spoken facts").
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
@@ -107,6 +109,7 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     keyPlaces,
     pairing: createPairingDialog(deps),
     outcomes: createOutcomesDialog(deps),
+    solo: createSoloDialog(deps),
     noticeListeners: listenersFor(deps),
   });
 }

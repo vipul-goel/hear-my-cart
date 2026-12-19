@@ -1,3 +1,4 @@
+import type { CallHandle } from '@hear-my-cart/contracts';
 import type { Scheduler } from '@hear-my-cart/domain/kernel';
 import type { FastifyInstance } from 'fastify';
 
@@ -6,10 +7,16 @@ import type { PluginContext } from '../plugins.js';
 import { REGISTER_SERVICES } from '../register/plugin.js';
 import type { VoiceFacades } from '../services/facade.js';
 import type { CallerKey, PairingService, RegisterServices } from '../services/ports.js';
+import { createSimulatedCashier, createSoloMode, type SoloMode } from '../solo/index.js';
 import { VOICE_WIRING, type VoiceWiring } from '../voice/plugin.js';
-import { createCallLifecycle, type CallLifecycle } from '../voice/session/lifecycle/index.js';
+import {
+  createCallLifecycle,
+  type CallEndSteps,
+  type CallLifecycle,
+} from '../voice/session/lifecycle/index.js';
 import type { AcceptedCall, PendingCallStore } from '../voice/twilio/types.js';
 import { createWiredCalls, type WiredCalls } from './calls.js';
+import { createSoloCalls, type SoloCalls } from './solo-calls.js';
 
 export type { VoiceWiring } from '../voice/plugin.js';
 
@@ -29,6 +36,11 @@ export interface VoiceWiringDeps {
   /** The app's scheduler: the facades keep their time on it, and a put-off teardown waits on it. */
   readonly scheduler: Scheduler;
   readonly logger: AppLogger;
+  /**
+   * The app's solo demos. They are given no part of the register's services. Left out, no call can
+   * start one.
+   */
+  readonly solo?: SoloMode;
 }
 
 /**
@@ -45,6 +57,10 @@ export interface VoiceWiringDeps {
  *   the call ends; undefined while the wiring has no services. It throws for a programming
  *   mistake, a call asked for twice, and passes on whatever stopped a call's facades being built:
  *   that call then has no facades, nothing stays subscribed for it, and its end tears nothing down.
+ * - With solo demos, those facades go to the call through its place among the solo calls
+ *   (`createSoloCalls`), where 1 at the welcome can take it over to a demo of its own, and the end
+ *   of a call ends its demo with the call's own facades (`endingWith`). The demos themselves are
+ *   given the call's handle and nothing else of it.
  * - The caller's number of a call, when it has one, is turned into the pairing service's key once,
  *   as its facades are built (`callerKeyOf`). The facades keep the key for as long as they live
  *   and hand it to pairing with every code entry; nothing here keeps or logs the number.
@@ -53,6 +69,7 @@ export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
   const { scheduler, logger } = deps;
   let ready: {
     readonly calls: WiredCalls;
+    readonly solo: SoloCalls | null;
     readonly lifecycle: CallLifecycle;
     readonly pairing: Pick<PairingService, 'callerKey'>;
   } | null = null;
@@ -66,8 +83,10 @@ export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
         const services = deps.services();
         if (services === null) return;
         const calls = createWiredCalls({ services, scheduler, logger });
-        const lifecycle = createCallLifecycle({ steps: calls, scheduler, logger });
-        if (lifecycle.attach(store)) ready = { calls, lifecycle, pairing: services.pairing };
+        const solo = deps.solo === undefined ? null : createSoloCalls({ solo: deps.solo, logger });
+        const steps = solo === null ? calls : endingWith(calls, solo);
+        const lifecycle = createCallLifecycle({ steps, scheduler, logger });
+        if (lifecycle.attach(store)) ready = { calls, solo, lifecycle, pairing: services.pairing };
       } catch (error: unknown) {
         ready = null;
         try {
@@ -80,9 +99,36 @@ export function createVoiceWiring(deps: VoiceWiringDeps): VoiceWiring {
 
     facadesFor(call: AcceptedCall): VoiceFacades | undefined {
       if (ready === null) return undefined;
-      const facades = ready.calls.connect(call.handle, callerKeyOf(call, ready.pairing, logger));
-      ready.lifecycle.track(call.handle);
-      return facades;
+      const { calls, solo, lifecycle, pairing } = ready;
+      const facades = calls.connect(call.handle, callerKeyOf(call, pairing, logger));
+      lifecycle.track(call.handle);
+      return solo === null ? facades : solo.facadesFor(call.handle, facades);
+    },
+  });
+}
+
+/**
+ * The steps of a call's end, with its solo demo: the demo is muted and closed with the call's own
+ * facades, also when a step of theirs throws, and an end waits while either is busy. A demo has no
+ * request in the register's services and no pairing, so the two steps between stay as they are.
+ */
+function endingWith(steps: CallEndSteps, solo: SoloCalls): CallEndSteps {
+  return Object.freeze({
+    ...steps,
+    busy: () => steps.busy() || solo.busy(),
+    mute(call: CallHandle): void {
+      try {
+        solo.mute(call);
+      } finally {
+        steps.mute(call);
+      }
+    },
+    close(call: CallHandle): void {
+      try {
+        solo.close(call);
+      } finally {
+        steps.close(call);
+      }
     },
   });
 }
@@ -135,12 +181,21 @@ function registerServicesOn(fastify: FastifyInstance): RegisterServices | null {
  * no call its facades.
  */
 export const composeApp: ComposeApp = (fastify, context) => {
+  const { config, logger, clock, scheduler, random } = context;
   fastify.decorate(
     VOICE_WIRING,
     createVoiceWiring({
       services: () => registerServicesOn(fastify),
-      scheduler: context.scheduler,
-      logger: context.logger,
+      scheduler,
+      logger,
+      solo: createSoloMode({
+        config,
+        logger,
+        clock,
+        scheduler,
+        random,
+        createCashier: createSimulatedCashier,
+      }),
     }),
   );
 };

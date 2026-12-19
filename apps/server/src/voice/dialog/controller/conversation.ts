@@ -35,10 +35,16 @@ import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import { NOTHING_TO_REPEAT, helpWords } from '../help/words.js';
 import { contextInputs, keypad } from '../keypad/index.js';
 import { createOutcomesDialog } from '../outcomes/index.js';
-import type { OutcomeAnnouncement, OutcomeLine, OutcomesDialog } from '../outcomes/types.js';
+import type {
+  OutcomeAnnouncement,
+  OutcomeLine,
+  OutcomesDialog,
+  OutcomeWords,
+} from '../outcomes/types.js';
 import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
 import { statedByRefusal } from '../resolve/index.js';
+import { createSoloDialog, type SoloDialog } from '../solo/index.js';
 import {
   recoveryText,
   refusalText,
@@ -65,7 +71,7 @@ import {
   type Resolver,
   type WelcomeStep,
 } from '../types.js';
-import type { WelcomeAction, WelcomeMenu } from '../welcome/index.js';
+import { estimatedSpeakingMs, type WelcomeAction, type WelcomeMenu } from '../welcome/index.js';
 import {
   createKeyPlaces,
   withoutStatusKeyView,
@@ -115,7 +121,8 @@ import {
  *   withdraw it, which the consent gate reads. When the kept outcome is about the latest request,
  *   the caller hears it, then the status of the same request.
  * - 8 and 9 in a solo demo: the solo signals, passed to the session facade from here and from
- *   nowhere else. What the simulated cashier then does is announced; a refusal is said here.
+ *   nowhere else. What the simulated cashier then does is announced; a refusal is said here. 8 on a
+ *   checkout that is already marked ready says the review total again, as it was announced.
  * - The keys of the two confirmation contexts (send, cancel, repeat the readback, withdraw, keep the
  *   request) belong to the consent gate. One that reaches the call flow anyway does nothing: a
  *   request is sent or withdrawn only from the draft dialog's `consented`.
@@ -523,6 +530,15 @@ import {
  * told instead (`enterPairing`): it withdraws its lines that name 0, 1 and 2 still waiting, and
  * neither says the choices again nor says goodbye while the call is on the path.
  *
+ * The solo dialog (`solo/`). Once the call is in a solo demo, and only then, this dialog is told
+ * that it started, of each announcement that the outcomes dialog words, but the lane's end, once
+ * that dialog's lines are queued, and of each input of the caller. The words it gives are queued as
+ * those lines are, and can end the call (`sayWords`). A line it gives while it hears of a request's
+ * outcome belongs to that outcome: 7 after it gives the request's status (see "The repeat after a
+ * request's outcome"). It takes no key: 8 and 9 go to the session facade from here, once it has
+ * been told of the input. It is stopped once, as the basket goes or the call ends, and is then told
+ * nothing more.
+ *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
  */
@@ -549,6 +565,11 @@ export interface ConversationParts {
    * conversation builds its own.
    */
   readonly outcomes?: OutcomesDialog;
+  /**
+   * What a call says and does only in a solo demo (see "Modes"). Without it the conversation builds
+   * its own.
+   */
+  readonly solo?: SoloDialog;
   /**
    * The parts of the call that hear the query facade's notices with the call's session
    * (`notice-listeners.ts`), each notice handed to them in this order (see "Notices"); those that
@@ -579,6 +600,9 @@ const UNAPPROVED: ReadonlySet<RequestStatus> = new Set<RequestStatus>([
 const REQUEST_OUTCOMES: ReadonlySet<OutcomeAnnouncement['kind']> = new Set<
   OutcomeAnnouncement['kind']
 >(['requestStatus', 'receiptOutstanding', 'approvedWaiting']);
+
+/** The announcement of a checkout marked ready, for a review total that is said again. */
+const REVIEW_TOTAL: OutcomeAnnouncement = Object.freeze({ kind: 'basketReady' });
 
 /** A request's outcome as it was said: its words, and the view they were worked out from. */
 interface SaidOutcome {
@@ -849,6 +873,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
   const pairing = parts.pairing ?? createPairingDialog(deps);
   const outcomes = parts.outcomes ?? createOutcomesDialog(deps);
+  const solo = parts.solo ?? createSoloDialog(deps);
   /** The notice listeners, as the conversation was built with them (see "Notices"). */
   const listeners: readonly NoticeListener[] = Object.freeze([...(parts.noticeListeners ?? [])]);
   const inputs = contextInputs(deps.config.timing);
@@ -954,6 +979,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * (`saidOutcomeLast`). Null before the first draft.
    */
   let saidBeforeReadback: number | null = null;
+  /** True from the start of the call's solo demo until its basket goes or the call ends. */
+  let soloOn = false;
+  /** True while the solo dialog hears of a request's outcome (see "The solo dialog"). */
+  let soloHearsOutcome = false;
+  /**
+   * The clock time by which every line said so far through the view of the session has been spoken,
+   * by the estimate of `estimatedSpeakingMs`: the platform does not tell when speech ends.
+   */
+  let spokenBy = 0;
 
   /* Logging: fixed words only. */
 
@@ -1386,8 +1420,60 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     });
   };
 
-  /** The basket is gone: alerts stop following it and nothing remembered about it is kept. */
+  /** A step of the solo dialog, taken only while the call is in a solo demo. */
+  const inSolo = (work: () => void): void => {
+    if (soloOn) guard('solo', work);
+  };
+
+  /** The caller pressed a key or said something, for the solo dialog (`SoloDialog.input`). */
+  const callerActed = (): void => {
+    inSolo(() => {
+      solo.input();
+    });
+  };
+
+  /** The solo dialog is told that the call entered its demo (`SoloDialog.started`). */
+  const startSoloDialog = (target: FlowSession): void => {
+    soloOn = true;
+    inSolo(() => {
+      solo.started({
+        session: target,
+        spokenBy: () => spokenBy,
+        say: (words) => {
+          inSolo(() => {
+            places.during(() => {
+              sayWords(target, words, soloHearsOutcome);
+            });
+          });
+        },
+      });
+    });
+  };
+
+  /** The solo dialog hears of an announcement whose own lines are queued (`SoloDialog.heard`). */
+  const soloHeard = (announcement: OutcomeAnnouncement): void => {
+    soloHearsOutcome = REQUEST_OUTCOMES.has(announcement.kind);
+    inSolo(() => {
+      solo.heard(announcement);
+    });
+    soloHearsOutcome = false;
+  };
+
+  /** The solo dialog stops, once. From then on it is told nothing and says nothing. */
+  const stopSoloDialog = (): void => {
+    if (!soloOn) return;
+    soloOn = false;
+    guard('solo', () => {
+      solo.stop();
+    });
+  };
+
+  /**
+   * The basket is gone: alerts stop following it, nothing remembered about it is kept, and the solo
+   * dialog stops.
+   */
   const basketEnded = (): void => {
+    stopSoloDialog();
     guard('alerts', () => {
       alerts.stop();
     });
@@ -1412,6 +1498,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const namesKeys = keySentence('linked');
     say(target, () => linkedLine(next, namesKeys()));
     log({ event: 'conversationLinked', mode: next }, 'the conversation reached its basket');
+    if (next === 'solo') startSoloDialog(target);
   };
 
   /* The welcome. */
@@ -1694,6 +1781,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     // What the simulated cashier does next is announced, and said from the announcement.
     if (refusal === null) return;
     log({ event: 'soloSignalRefused', reason: refusal }, 'the simulated cashier did nothing');
+    if (refusal === 'alreadyReady') {
+      // Nothing is announced for it, so the review total is said again here.
+      guard('soloSignal', () => {
+        outcomeHeard(target, REVIEW_TOTAL);
+        soloHeard(REVIEW_TOTAL);
+      });
+      return;
+    }
     const words = soloRefusalText(refusal);
     if (words === null) return;
     const id = say(target, () => words);
@@ -2511,9 +2606,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * when the words say so. A fault while the dialog gives its words is thrown on, to `heard`.
    */
   const outcomeHeard = (target: FlowSession, announcement: OutcomeAnnouncement): void => {
-    const words = outcomes.heard(announcement);
+    sayWords(target, outcomes.heard(announcement), REQUEST_OUTCOMES.has(announcement.kind));
+  };
+
+  /** The words of the outcomes dialog or the solo dialog: the lines, then the end if they say so. */
+  const sayWords = (target: FlowSession, words: OutcomeWords, ofRequest: boolean): void => {
     const closing: SpeechPriority[] = [];
-    const ofRequest = REQUEST_OUTCOMES.has(announcement.kind);
     for (const line of words.lines) {
       sayOutcome(target, line, ofRequest);
       closing.push(line.priority);
@@ -2547,6 +2645,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       }
       if (announcement.kind !== 'laneEnded') {
         outcomeHeard(target, announcement);
+        soloHeard(announcement);
         return;
       }
       // The end of the lane: its words, then the basket is gone, also when the words fail. A call
@@ -2628,6 +2727,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * thrown here reaches the rendering (`watched-session.ts`).
    */
   const tellSaid = ({ priority, words, states }: RenderedLine): void => {
+    const at = clock.now();
+    spokenBy = Math.max(spokenBy, at) + estimatedSpeakingMs(words);
     if (over || listeners.every((listener) => listener.said === undefined)) return;
     let stated: readonly Question[] = [];
     try {
@@ -2635,7 +2736,6 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     } catch {
       listenerFailed('states');
     }
-    const at = clock.now();
     for (const listener of listeners) {
       if (listener.said === undefined) continue;
       let telling = true;
@@ -2722,6 +2822,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     key(key: DtmfKey, session: FlowSession): void {
       if (over) return;
+      callerActed();
       try {
         const target = watched.viewOf(session);
         forgetSent(target);
@@ -2737,6 +2838,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     digitsCollected(entry: CollectedDigits, session: FlowSession): void {
       if (over) return;
+      callerActed();
       try {
         const target = watched.viewOf(session);
         forgetSent(target);
@@ -2769,6 +2871,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     speech(turn: SpeechTurn, session: FlowSession): void {
       const target = watched.viewOf(session);
+      if (!over) callerActed();
       // The turn's arrival: every failure logged from here to the end of this method counts for it,
       // the draft dialog's own included.
       const before = stepFailures();
@@ -2832,6 +2935,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
     gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
       if (over) return;
+      callerActed();
       const target = watched.viewOf(session);
       const { queued } = watched.watch(() => {
         guard('gateKey', () => {
@@ -2910,6 +3014,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       guard('pairing', () => {
         pairing.stop();
       });
+      stopSoloDialog();
       guard('alerts', () => {
         alerts.stop();
       });

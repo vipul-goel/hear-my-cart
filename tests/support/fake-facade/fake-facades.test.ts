@@ -281,6 +281,41 @@ describe('[F10] the fake facades for dialog tests', () => {
     const ready = facades.query.view();
     expect(ready.available && ready.state).toBe('READY');
   });
+
+  it('[F10] 8 again on a ready checkout is refused as already ready, and changes and announces nothing; an open request is refused first, and a closed checkout before both', () => {
+    const facades = createFakeFacades({ clock: manualClock(), start: 'solo' });
+    const { session, query, draft, request } = facades;
+    const heard: (CallMessage | BasketNotice)[] = [];
+    session.onMessage((message) => heard.push(message));
+    query.onNotice((notice) => heard.push(notice));
+    expect(session.soloSignal('reviewTotal').ok).toBe(true);
+    expect(heard).toContainEqual({ kind: 'announcement', announcement: { kind: 'basketReady' } });
+
+    const refused = (error: string): void => {
+      const view = query.view();
+      const open = request.open();
+      heard.length = 0;
+      expect(session.soloSignal('reviewTotal')).toEqual({ ok: false, error });
+      expect(heard, `told for ${error}`).toEqual([]);
+      expect(query.view(), `the bill after ${error}`).toEqual(view);
+      expect(request.open(), `the request after ${error}`).toEqual(open);
+    };
+    refused('alreadyReady');
+    refused('alreadyReady');
+
+    const made = draft.create(lineIdOf(facades, 'COF-I'), { kind: 'remove' });
+    if (!made.ok) throw new Error('expected a draft');
+    const { draftId, lineVersion } = made.value.draft;
+    const sent = request.submit(consentFor(facades, { kind: 'draft', draftId }, lineVersion));
+    expect(sent.ok, 'the request sent').toBe(true);
+    const ready = query.view();
+    expect(ready.available && ready.state).toBe('READY');
+    refused('requestOpen');
+
+    facades.register.setState('CLOSED');
+    expect(request.open(), 'the request is still open').not.toBeNull();
+    refused('basketClosed');
+  });
 });
 
 describe('[F01] the pairing steps of the fake session facade', () => {

@@ -822,6 +822,7 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
           if (signal === 'advance')
             return openRequest() === null ? err('nothingWaiting') : ok(null);
           if (openRequest() !== null) return err('requestOpen');
+          if (state === 'READY') return err('alreadyReady');
           return ok(null);
         })();
         calls.push({ method: 'session.soloSignal', signal, result });

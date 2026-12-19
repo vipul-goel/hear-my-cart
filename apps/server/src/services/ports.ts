@@ -7,8 +7,9 @@
  * factory's dependencies. Every service is synchronous except where a method returns a promise.
  *
  * Who may call what:
- * - Only the cashier adapter writes to a register, and only the register socket (for a lane's
- *   authenticated session) and, later, the solo actor call it. Voice code never reaches it.
+ * - Only the cashier adapter writes to a register. Only the register socket calls the app's, for a
+ *   lane's authenticated session, and only the solo module calls the one of a demo's own register.
+ *   Voice code never reaches either.
  * - The register socket reads the store, the request service and the pairing service, subscribes
  *   to the bus, and authenticates through the session store. It derives a capability only from an
  *   authenticated session, never from anything a browser sent.
@@ -77,8 +78,9 @@ export type Unsubscribe = () => void;
  */
 
 /**
- * What a cashier may act on: one lane's register. The server builds it only from an
- * authenticated session; no command carries a lane, a role or a price.
+ * What a cashier may act on: one lane's register. For a staffed lane the server builds it only from
+ * an authenticated session; no command carries a lane, a role or a price. A solo demo builds one
+ * inside the solo module, for its own register, which no staffed lane is in.
  */
 export interface CashierCapability {
   readonly kind: 'lane';

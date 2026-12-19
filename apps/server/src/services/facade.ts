@@ -370,6 +370,7 @@ export const SOLO_SIGNAL_REFUSALS = [
   'notSolo',
   'nothingWaiting',
   'requestOpen',
+  'alreadyReady',
   'basketClosed',
 ] as const;
 /**
@@ -377,12 +378,20 @@ export const SOLO_SIGNAL_REFUSALS = [
  * - `notSolo`: the call is not a solo demo. Keys 8 and 9 never reach the facade on a staffed call.
  * - `nothingWaiting`: 9, and nothing is waiting for the simulated cashier.
  * - `requestOpen`: 8 while a request is open.
+ * - `alreadyReady`: 8 again on a checkout that is marked ready. Nothing is announced for it, so the
+ *   call says the review total again itself. 8 looks at a closed checkout first, then at an open
+ *   request, then at this.
  * - `basketClosed`: the demo's checkout is closed.
  */
 export type SoloSignalRefusal = (typeof SOLO_SIGNAL_REFUSALS)[number];
 
-/** Why no solo demo was started: the call already holds a pairing, a link or a solo basket. */
-export type SoloStartRefusal = 'callBusy';
+export const SOLO_START_REFUSALS = ['callBusy', 'unavailable'] as const;
+/**
+ * Why no solo demo was started. The call stays as it was.
+ * - `callBusy`: the call already holds a pairing, a link or a solo basket.
+ * - `unavailable`: no demo could be built for the call.
+ */
+export type SoloStartRefusal = (typeof SOLO_START_REFUSALS)[number];
 
 /** Pairing steps, starting a solo demo, the solo 8 and 9 signals, and the call's messages. */
 export interface SessionFacade {
@@ -425,6 +434,51 @@ export interface VoiceFacades {
 
 /** Builds the facades of one call: the composition root's part. */
 export type CreateVoiceFacades = (call: CallHandle) => VoiceFacades;
+
+/* ------------------------------------------------------------------------------------------ *
+ * Solo demos, between the composition root and the solo module
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The solo demo of one call: what the call's facades give once it has started. It holds nothing of
+ * a staffed call. The composition root hands its facades to the call (`wiring/solo-calls.ts`), says
+ * that the call stands as `solo`, and refuses every pairing step. Voice code never has one.
+ */
+export interface SoloDemo extends Pick<VoiceFacades, 'query' | 'draft' | 'request'> {
+  /** 9 or 8, for the simulated cashier. */
+  signal(signal: SoloSignal): Result<null, Exclude<SoloSignalRefusal, 'notSolo'>>;
+  /** Every announcement of the demo's register, in order, as a message for the call. */
+  onMessage(listener: (message: CallMessage) => void): Unsubscribe;
+  /** True while a delivery to the call, or a step taken for it, is under way. */
+  busy(): boolean;
+  /**
+   * The call ended: nothing more reaches its listeners, and no facade takes a new step. A second
+   * call does nothing.
+   */
+  mute(): void;
+  /**
+   * The demo is over: its basket, its requests, its timers and its cashier are gone, and what was
+   * under way has no effect. A second call does nothing.
+   */
+  close(): void;
+}
+
+/** The solo demos of the app: each one is built for one call and shares nothing with another. */
+export interface SoloMode {
+  /**
+   * Builds the demo of a call: a register of its own, the facades over it and its simulated cashier.
+   * A demo that cannot be built is `unavailable`, and then nothing of it is left: no basket, timer or
+   * subscription, also when this throws.
+   *
+   * The sample is put on the bill as every register write is, and the demo's facades follow the bill
+   * only once it is there. So no fact can be given yet when this returns (`notLinked`). The write
+   * waits for no timer: before the call's next message it has settled, and the listeners have been
+   * told that the bill can be read, as they are when a link goes live. A demo starts with the sample,
+   * so the sample is none of its latest changes. A register that refuses the sample has no demo to
+   * show: the demo closes itself, and the bill stays `notLinked`.
+   */
+  start(call: CallHandle): Result<SoloDemo, 'unavailable'>;
+}
 
 /**
  * The basket one call may hear about, as the composition root gives it to that call's query and

@@ -241,6 +241,7 @@ export function tracedParts(parts: ConversationParts, trace: string[]): Conversa
     keyPlaces: parts.keyPlaces,
     pairing: parts.pairing,
     outcomes: parts.outcomes,
+    solo: parts.solo,
     noticeListeners: parts.noticeListeners,
   };
 }

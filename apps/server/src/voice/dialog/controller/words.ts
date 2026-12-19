@@ -65,6 +65,9 @@ export function soloRefusalText(reason: SoloSignalRefusal): string | null {
       return REVIEW_TOTAL_WAITS;
     case 'basketClosed':
       return DEMO_CHECKOUT_CLOSED;
+    case 'alreadyReady':
+      // The review total is said again, in the words it was announced with.
+      return null;
     case 'notSolo':
       // 8 and 9 reach the simulated cashier only from a solo demo's key table.
       return null;

@@ -1,0 +1,131 @@
+/**
+ * The solo demo: one caller alone, with a sample basket of their own and a simulated cashier
+ * (docs/FEATURES.md, section 3.2 and F06; docs/TRD.md, section 13).
+ *
+ * How it is kept apart from every staffed basket
+ * - Each demo has a register of its own: a store, a request service and a cashier adapter built for
+ *   that one call, by the same code as a lane's, with one solo basket that has no lane. Nothing in
+ *   this module takes the app's register services or a facade of a staffed call, so no staffed
+ *   basket is within its reach, and no register socket, page or pairing code can name a demo's
+ *   basket.
+ * - The simulated cashier acts through the cashier adapter of that register, with a capability for
+ *   that one basket (`SoloCapability`, `authority.ts`). The capability is no `CashierCapability`:
+ *   the adapter that staffed lanes use does not take it.
+ * - Voice code never imports this module. It starts a demo and passes on the keys 8 and 9 through
+ *   the session facade (`SessionFacade.startSolo` and `soloSignal`), which the composition root
+ *   answers from the call's demo.
+ */
+import type { CommandResult, Request } from '@hear-my-cart/contracts';
+import type { BasketScope } from '@hear-my-cart/domain/effects';
+import type { Snapshot } from '@hear-my-cart/domain/events';
+import type { Result } from '@hear-my-cart/domain/kernel';
+
+import type { SoloMode, SoloSignal, SoloSignalRefusal, Unsubscribe } from '../services/facade.js';
+import type { CashierAction, LaneMessage, ServiceDeps } from '../services/ports.js';
+
+export type { SoloDemo, SoloMode } from '../services/facade.js';
+
+/* ------------------------------------------------------------------------------------------ *
+ * The simulated cashier's authority
+ * ------------------------------------------------------------------------------------------ */
+
+export const SOLO_ACTION_TYPES = ['CardRendered', 'ApplyRequest', 'CloseReview', 'Ready'] as const;
+/**
+ * All that the simulated cashier may ask of its register.
+ * - `CardRendered`: the card reached its own inbox.
+ * - `ApplyRequest`: it approves the exact change bound to the card; for a discount review, the
+ *   store's offer, when the card offers it.
+ * - `CloseReview`: "Reviewed, no change."
+ * - `Ready`: the synthetic checkout is marked ready.
+ * It never declines, scans, edits a line, ends, resets or pairs.
+ */
+export type SoloAction = Extract<
+  CashierAction,
+  { readonly type: (typeof SOLO_ACTION_TYPES)[number] }
+>;
+
+declare const soloDemo: unique symbol;
+/**
+ * The right to act on the one basket of one solo demo. `SoloAuthority.act` takes only the very
+ * object that was issued with it: a copy, another demo's capability or anything built by hand is
+ * refused. It names no lane, so it is no `CashierCapability`.
+ */
+export interface SoloCapability {
+  readonly kind: 'solo';
+  /** The one basket it is for. */
+  readonly scope: BasketScope;
+  /** Only `grantSoloAuthority` makes one. */
+  readonly [soloDemo]: true;
+}
+
+/** A demo's capability, and the one way to use it. */
+export interface SoloAuthority {
+  readonly capability: SoloCapability;
+  /**
+   * Performs one action on the demo's basket, through the cashier adapter of the demo's own
+   * register, with every check a cashier's action gets there. Refused as `notAllowed`, with
+   * nothing handed to the adapter: a capability that is not this demo's, an action that is not a
+   * `SoloAction`, and a register whose basket now is not the solo basket the capability names.
+   */
+  act(capability: SoloCapability, action: SoloAction): Promise<CommandResult>;
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * The simulated cashier
+ * ------------------------------------------------------------------------------------------ */
+
+/** A message of the demo's register that shows a request card, new or changed. */
+export type SoloCard = Extract<LaneMessage, { readonly kind: 'card' }>;
+
+export interface SimulatedCashierDeps {
+  readonly authority: SoloAuthority;
+  /**
+   * Its inbox: every card the demo's register would show, in order. A card comes inside a step of
+   * the register, so the simulated cashier answers it later, on the scheduler.
+   */
+  readonly onCard: (listener: (card: SoloCard) => void) => Unsubscribe;
+  /** The demo's basket as its register shows it now; null once the demo is over. */
+  readonly basket: () => Snapshot | null;
+  /** The request of the demo that is open now, or null. */
+  readonly openRequest: () => Request | null;
+  readonly scheduler: ServiceDeps['scheduler'];
+  readonly logger: ServiceDeps['logger'];
+}
+
+/** Why the simulated cashier did nothing for a signal. */
+export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
+
+/**
+ * The simulated cashier of one demo.
+ * - It acknowledges each new card in its own inbox. That is all it does by itself.
+ * - `advance` (9): it decides the request that waits for it. It approves a valid quantity or
+ *   removal, and a discount review for which the card offers the store's discount; it closes any
+ *   other review with no change; it never declines. `nothingWaiting` when no request waits.
+ * - `reviewTotal` (8): it marks the checkout ready; `requestOpen` while a request is open, and
+ *   `alreadyReady` when it has marked it ready and nothing has changed since.
+ * - Either is `basketClosed` once the checkout is closed. What it did reaches the call as the
+ *   register's own announcements.
+ */
+export interface SimulatedCashier {
+  signal(signal: SoloSignal): Result<null, SimulatedCashierRefusal>;
+  /** The call is over: it acts on nothing more. A second call does nothing. */
+  close(): void;
+}
+
+export type CreateSimulatedCashier = (deps: SimulatedCashierDeps) => SimulatedCashier;
+
+/* ------------------------------------------------------------------------------------------ *
+ * Solo demos, for the composition root
+ * ------------------------------------------------------------------------------------------ */
+
+export interface SoloModeDeps extends ServiceDeps {
+  /** Builds the simulated cashier of a demo, once its basket exists. */
+  readonly createCashier: CreateSimulatedCashier;
+}
+
+/**
+ * Builds the solo demos of the app (`SoloMode`). Each demo has a register of its own (`register.ts`),
+ * the query, draft and request facades of the services over it, with the app's own rules of consent,
+ * and a simulated cashier.
+ */
+export type CreateSoloMode = (deps: SoloModeDeps) => SoloMode;
