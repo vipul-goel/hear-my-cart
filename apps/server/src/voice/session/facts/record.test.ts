@@ -16,6 +16,7 @@ import {
   SKU,
   UNAVAILABLE,
   change,
+  item,
   line,
   lineIdOf,
   sampleLines,
@@ -739,6 +740,61 @@ describe('[T13] only what the bill makes false is corrected', () => {
     ]);
   });
 
+  it('[T13] an answer whose whole words are in another answer of the same correction is not said beside it: a bill that is now empty is said to be empty once, with its total', () => {
+    const b = linked({ bill: view({ lines: [line(SKU.coffee, { quantity: 2 })] }) });
+    expect(b.tell({ field: 'repeats' })).toBe('Instant coffee. Two packets are on the register.');
+    expect(b.tell(TOTAL)).toBe('Your current total is four hundred eighty rupees.');
+    b.change({ lines: [], removed: [gone(SKU.coffee)] });
+    b.wait(60_000);
+    expect(
+      b.queued.map(({ utterance }) => utterance.states?.()),
+      'the correction still states both answers',
+    ).toEqual([[{ field: 'repeats' }, TOTAL]]);
+    expect(b.words()).toEqual(['No items are on the bill. Your current total is zero rupees.']);
+  });
+
+  it('[T13] an answer whose words only end a sentence about another item is said beside it: coffee and filter coffee, two packets each', () => {
+    // Spoken names with a capital inside, so that the words of one answer do end the other's.
+    const named = (sku: string, spokenName: string, quantity: number): LineFacts =>
+      line(sku, { quantity, version: quantity, item: item(sku, { spokenName }) });
+    const both = (coffee: number, filterCoffee: number): LineFacts[] => [
+      named(SKU.coffee, 'Coffee', coffee),
+      named(SKU.filterCoffee, 'Filter Coffee', filterCoffee),
+    ];
+    const b = linked({ bill: view({ lines: both(1, 1) }) });
+    expect(b.tell(COFFEE_QUANTITY)).toBe('Coffee. One packet is on the register.');
+    expect(b.tell({ field: 'quantity', lineId: lineIdOf(SKU.filterCoffee) })).toBe(
+      'Filter Coffee. One packet is on the register.',
+    );
+    b.change({ lines: both(2, 1) });
+    b.change({ lines: both(2, 2) });
+    b.wait(60_000);
+    expect(b.words()).toEqual([
+      'Coffee. Two packets are on the register. Filter Coffee. Two packets are on the register.',
+    ]);
+  });
+
+  it('[T13] two answers of one correction that share a sentence, with neither whole in the other, are both said in full, in the order they were told', () => {
+    const b = linked({
+      bill: view({ lines: sampleWith(line(SKU.rice, { discountPaise: 4_000 })) }),
+    });
+    expect(b.tell({ field: 'quantity', lineId: RICE })).toBe('Rice. One bag is on the register.');
+    expect(b.tell({ field: 'discount', lineId: RICE })).toBe(
+      'Rice has a discount of forty rupees.',
+    );
+    // Rice is taken off, and scanned again twice: a new line, without the offer.
+    const removed = [gone(SKU.rice)];
+    b.change({ lines: without(SKU.rice), removed });
+    for (const quantity of [1, 2]) {
+      const again = line(SKU.rice, { quantity, lineId: lineIdOf(SKU.rice, 2), version: quantity });
+      b.change({ lines: [...without(SKU.rice), again], removed });
+    }
+    b.wait(60_000);
+    expect(b.words()).toEqual([
+      'Rice was removed and added again. Two bags are on the register. Rice was removed and added again. No item discount is listed for rice.',
+    ]);
+  });
+
   it('[T13] what an outcome, an alert or an answer has told since is left out, and with nothing left there is no correction', () => {
     const later: readonly (readonly [SpeechPriority, readonly Question[], string[]])[] = [
       ['alert', [COFFEE_QUANTITY], [TOTAL_900]],
@@ -893,6 +949,36 @@ describe('[T13] a correction while speech is paused', () => {
     b.release();
     b.wait(60_000);
     expect(b.fresh(), 'not a second time once speech is on again').toEqual([]);
+  });
+
+  it('[T13] said again by 7 once its item has left the bill, a correction of two answers about that item says so once, not once for each', () => {
+    const b = linked();
+    expect(b.tell({ field: 'quantity', lineId: RICE })).toBe('Rice. One bag is on the register.');
+    expect(b.tell({ field: 'discount', lineId: RICE })).toBe(
+      'No item discount is listed for rice.',
+    );
+    // As an answer, which it is while speech is paused, the correction is what 7 says again.
+    b.paused = true;
+    b.change({ lines: sampleWith(line(SKU.rice, { quantity: 2, version: 2 })) });
+    b.wait(100);
+    const offered = line(SKU.rice, { quantity: 2, discountPaise: 4_000, version: 3 });
+    b.change({ lines: sampleWith(offered) });
+    b.wait(60_000);
+    expect(b.words()).toEqual([
+      'Rice. Two bags are on the register. Rice has a discount of forty rupees.',
+    ]);
+
+    const removed = line(SKU.rice, { quantity: 0, version: 4 });
+    b.change({ lines: without(SKU.rice), removed: [removed] });
+    b.wait(60_000);
+    expect(b.queued, 'the removal came after the words, so it has no correction').toHaveLength(1);
+    const again = b.queued.map(({ utterance }) => utterance.render());
+    expect(again).toEqual(['Rice is no longer on the bill.']);
+    const both = b.queued.flatMap(({ utterance }) => utterance.states?.() ?? []);
+    expect(both, 'two questions were answered, in the same words').toEqual([
+      { field: 'quantity', lineId: RICE },
+      { field: 'quantity', lineId: RICE },
+    ]);
   });
 });
 

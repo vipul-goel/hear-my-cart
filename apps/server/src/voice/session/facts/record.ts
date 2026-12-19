@@ -103,6 +103,19 @@ interface Pending {
   readonly line: { readonly id: UtteranceId; readonly priority: Utterance['priority'] } | null;
 }
 
+/**
+ * The answers in their order, each said once, without one that another holds whole: the total of an
+ * empty bill also says that it is empty. An answer is held only from the start of a sentence to the
+ * end of one, so "Coffee. Two packets …" is not found in "Filter Coffee. Two packets …". The end is
+ * sure only because every answer ends with a full stop (`templates/query`).
+ */
+const saidOnce = (answers: readonly string[]): readonly string[] => {
+  const different = [...new Set(answers)];
+  const holds = (other: string, answer: string): boolean =>
+    other !== answer && `. ${other} `.includes(`. ${answer} `);
+  return different.filter((answer) => !different.some((other) => holds(other, answer)));
+};
+
 export const createSpokenFacts: CreateSpokenFacts = (deps) => {
   let session: FactsSession | null = null;
   let stopped = false;
@@ -188,7 +201,7 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
         statements = statements.filter(({ owed }) => !owed);
       }
       const answers = questions.map((question) => deps.words.answer(view, question));
-      const words = [...new Set(answers)].join(' ');
+      const words = saidOnce(answers).join(' ');
       stated = statedFrom(view, ...questions);
       correcting = first && words.length > 0;
       return words;
