@@ -121,6 +121,8 @@ Two roles: the cashier uses the console in a browser, the caller uses a phone. O
 
 **Prerequisites:** a browser, an ordinary phone, the demo number and a quiet room. Keep the console and the phone's speaker apart, so the caller does not hear the chime.
 
+Keep the register page visible during a call: no other tab in front of it, and its window neither minimised nor covered by another window. A browser may slow a hidden page so much that the call says that there is a connection problem.
+
 ### Main run
 
 | Step | Cashier does | Caller does | Expected speech and screen | Basket state and total |
@@ -316,6 +318,7 @@ Run this before any recording or live demo. Tick an item only when you have seen
 
 **Staffed path**
 
+- [ ] The register page stays visible for the whole call: no other tab in front of it, and its window neither minimised nor covered by another window.
 - [ ] Pairing: correct code, wrong code, expired code, and a shopper rejection.
 - [ ] Main run, steps 1 to 15. The caller never hears "on the cashier's screen" before the card is shown.
 - [ ] The card appears without taking keyboard focus. The chime is optional. The page works without sound.

@@ -59,7 +59,7 @@ Every feature in this document is P0 unless it is listed in [section 9](#9-optio
 | Cashier | A real person in staffed mode. A backend simulated cashier in solo mode. |
 | Checkout | Simulated. The call ends before payment. Nothing is paid. |
 
-This table says what each part is on a phone call. No live phone call has been made yet, and no phone call can send a request to a cashier yet ([section 6.5](#65-confirmation-discipline)). Requests are sent only in tests and by the typed caller of [section 3.3](#33-local-development).
+This table says what each part is on a phone call. No live phone call has been made yet, and no phone call can send a request to a cashier yet ([section 6.5](#65-confirmation-discipline)). Requests are sent only in tests and, in local mode, by the typed caller of [section 3.3](#33-local-development) and by a development route that puts a request card on a lane ([DEMO_PLAN.md](DEMO_PLAN.md#other-ways-to-run-it)).
 
 The price rules apply to this demo only. They are not a general model of real retail pricing.
 
@@ -523,7 +523,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired. If a command may already have been committed, it is reconciled on the same cashier session without new disclosures to the shopper. It is never applied to a new generation.
 - Call-end handling is the same whichever call-end signal arrives first, and runs once.
 - If the relay socket drops while the phone call is still up, the normal call-end handling runs. When the platform's callback after the relay session reports that the session failed while the call is still in progress, the call hears, in the platform's own voice, “This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.” Then the call ends. This depends on the callback reaching a running server. It is the same for any dropped socket, on unpaired and solo calls too. When a solo call's connection drops, its demo and its bill end with the call.
-- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. A line that was queued again after an error is not queued a second time. A readback is also read again after an error, once at most: only the new reading can be confirmed, so if both are heard, a 1 after the first sends nothing. Three errors in a row produce the feed-loss notice. A key pressed between two errors starts the count again.
+- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. A line that was queued again after an error is not queued a second time. A readback is also read again after an error: only the new reading can be confirmed, so if both are heard, a 1 after the first sends nothing. A reading that was itself read again for an error is not read again for another. Three errors in a row produce the feed-loss notice. A key pressed between two errors starts the count again.
 - Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
 - A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
 - The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, the end of the lane's session, or the loss of the call's own connection to the server. The line for a lost connection is the same on unpaired and solo calls. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
@@ -788,7 +788,7 @@ Rules:
 - A new card triggers one optional chime, a visual indicator and an accessible live announcement. A chime failure does not affect delivery.
 - The register never steals keyboard focus and never hides a card in a disappearing toast.
 - After a reconnect the register receives the current state and every open card again. For a request that closed while the page was disconnected, the page says so in words that stay: “The request for Instant coffee, 200 g closed while the register was disconnected. This page was not told how. Check the basket.”
-- A refused command is shown in words that stay until the next command of its kind. Reset also takes away the refusal of a scan, a quantity, a removal or a discount; that of a card command stays.
+- A refused command is shown in words. A refusal that is on the page goes when the next command of its kind is sent. When Reset brings a new basket, the refusals of scans, quantities, removals and discounts that are on the page go with the old basket, and that of a card command stays. A scan or a card command that is refused only after the new basket arrived is still shown. A late refusal of a quantity, a removal or a discount of the old basket is not shown, because it names a line that is gone.
 
 ### 7.2 Request cards
 

@@ -141,7 +141,7 @@ State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE
 - **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
 - **Limit on codes.** After three wrong codes a call goes back to the welcome. A caller can enter five codes in 10 minutes by default, and a correct one counts too. All typed calls of one server share those five.
 - **Memory only.** One process holds everything. A restart or deploy ends every call and lane.
-- **Quiet register.** If the page sends no signal for 15 seconds, the call says that there is a connection problem and gives no amounts until the signal is back.
+- **Quiet register.** If the page sends no signal for 15 seconds, the call says that there is a connection problem and gives no bill details until the signal is back. A browser may delay the signal of a hidden page that long, for example a page with another tab in front or in a minimised window, so keep the register page visible during a call. This has not been tried in a browser with this page.
 - **Shared limit on new lanes.** An address may open 10 new lanes in 10 minutes. Behind a host's proxy all visitors share that limit while `TRUSTED_PROXY_COUNT` is 0. The right value for the host is not known and has to be measured first.
 - **Response time.** No call has been measured.
 - **Alerts** can be changed only by speech, so not while speech is paused.
@@ -177,7 +177,7 @@ No test contacts Twilio or a language model. GitHub Actions runs lint, the type 
 | `node scripts/latency-summary.mjs <log file>` | Sample size, median and slowest of the response times in a server log |
 | `node scripts/model-compare.mjs --provider fake` | Checks the comparison script itself: each of the 97 sentences in `fixtures/utterances.json` gets a scripted, correct answer. It says nothing about any model, the mock included. `--help` explains a run against a live model, which costs money. |
 
-A scan prints the file, the line and the kind of what it finds, never the value. The scans of the source and the built page do not see a phone number written as 10 or 11 plain digits, except in the Indian mobile form, nor one that starts with 00. The log scan reports such digits, as digits that could be a code. No workflow runs the scans.
+A scan prints the file, the line and the kind of what it finds, never the value. The scans of the source and the built page see a phone number only in these forms: a plus sign with 8 to 15 digits; a `tel:` link; ten digits grouped 3-3-4; and the Indian mobile form (ten digits that begin with 6, 7, 8 or 9, written together or as 5-5, alone or after 0 or 91). Even then, a number joined to a letter, a digit or an underscore can be missed. A number written another way is not seen, for example 10 or 11 plain digits outside the Indian mobile form, or plain digits with 00 in front. The log scan reports such plain digits, as digits that could be a code. It also reports the port in the start line of the page's development server (Vite, started by `npm run dev:mock`), as digits that could be a code. No workflow runs the scans.
 
 ## Configuration
 

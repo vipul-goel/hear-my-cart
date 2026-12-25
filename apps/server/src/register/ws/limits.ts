@@ -1,7 +1,7 @@
 /*
- * The limits on the register socket (docs/TRD.md section 14). They stop a client that floods the
- * server. Each is far above what a cashier with a scanner and a few tabs reaches, and none of them
- * ends a session or loses the result of an action that ran.
+ * The limits on the register socket (docs/TRD.md sections 7.2 and 14). They stop a client that
+ * floods the server. Each is far above what a cashier with a scanner and a few tabs reaches, and
+ * none of them ends a session or loses the result of an action that ran.
  */
 import type { Clock } from '@hear-my-cart/domain/kernel';
 

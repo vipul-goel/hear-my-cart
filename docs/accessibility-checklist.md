@@ -31,7 +31,7 @@ Passing them is not a statement of conformance.
 
 ### Behaviour to know before you start
 
-These were seen in the automated browser. Note in your record how each one affects the run.
+This list describes how the page is built; the browser tests do not check all of it. Note in your record how each one affects the run.
 
 - When a code is issued, the page does not announce it, and the code is in no status region. Move to the Pairing section to read it.
 - Changes in the Pairing section's own status line, such as "A call is linked to this lane." or a code becoming void, are not in a status region. A waiting caller is announced.
