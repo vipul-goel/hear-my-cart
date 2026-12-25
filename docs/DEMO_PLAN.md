@@ -121,7 +121,7 @@ Two roles: the cashier uses the console in a browser, the caller uses a phone. O
 
 **Prerequisites:** a browser, an ordinary phone, the demo number and a quiet room. Keep the console and the phone's speaker apart, so the caller does not hear the chime.
 
-Keep the register page visible during a call: no other tab in front of it, and its window neither minimised nor covered by another window. A browser may slow a hidden page so much that the call says that there is a connection problem.
+Keep the register page visible during a call: no other tab in front of it, and its window neither minimised nor covered by another window. A browser may slow a hidden page so much that the call says that there is a connection problem. The call says that a card is on the cashier's screen only after the page has shown it.
 
 ### Main run
 
@@ -181,7 +181,7 @@ Use a new lane and **Start empty**. Scan instant coffee once (₹240). The calle
 
 ### Second lane in parallel
 
-Needs a second caller and a second private browser session, for example a separate profile or private window.
+Needs a second caller and a second private browser session, for example a separate profile or private window. Place the two windows so that neither covers the other.
 
 | Step | Do | Expected |
 |---|---|---|
@@ -339,7 +339,7 @@ Run this before any recording or live demo. Tick an item only when you have seen
 - [ ] The audio from the phone is audible. Captions match what is said.
 - [ ] Pairing codes, secret keys, tokens, personal numbers and notifications cannot be seen or heard.
 - [ ] Every edit is labelled. No result is cut, reordered or re-recorded to look better.
-- [ ] Run the whole script once with the screen off for the caller.
+- [ ] Run the whole script once with the caller not looking at a screen; the register page stays visible.
 - [ ] Time the final cut. It is under three minutes.
 
 ## 7. Fallbacks

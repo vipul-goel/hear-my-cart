@@ -788,7 +788,7 @@ Rules:
 - A new card triggers one optional chime, a visual indicator and an accessible live announcement. A chime failure does not affect delivery.
 - The register never steals keyboard focus and never hides a card in a disappearing toast.
 - After a reconnect the register receives the current state and every open card again. For a request that closed while the page was disconnected, the page says so in words that stay: “The request for Instant coffee, 200 g closed while the register was disconnected. This page was not told how. Check the basket.”
-- A refused command is shown in words. A refusal that is on the page goes when the next command of its kind is sent. When Reset brings a new basket, the refusals of scans, quantities, removals and discounts that are on the page go with the old basket, and that of a card command stays. A scan or a card command that is refused only after the new basket arrived is still shown. A late refusal of a quantity, a removal or a discount of the old basket is not shown, because it names a line that is gone.
+- A refused scan, quantity, removal, discount or card command is shown in words when the register's answer reaches the page; an answer still due when the connection is lost does not come after the reconnect. A refusal that is on the page goes when the next command of its kind is sent. When Reset brings a new basket, the refusals of scans, quantities, removals and discounts that are on the page go with the old basket, and that of a card command stays. A scan or a card command that is refused only after the new basket arrived is still shown. But a late refusal of a quantity, a removal or a discount of the old basket is not shown, because it names a line that is gone.
 
 ### 7.2 Request cards
 
