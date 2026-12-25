@@ -166,6 +166,7 @@ function fixture(options: FixtureOptions = {}): Fixture {
     interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
     end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
     stop: (stage: 'ending' | 'over') => raw.stop(stage),
+    refused: (id: UtteranceId) => raw.refused(id),
   });
 
   const fx: Fixture = {
@@ -2592,6 +2593,7 @@ function speechFixture(options: SpeechFixtureOptions = {}): SpeechFixture {
     interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
     end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
     stop: (stage: 'ending' | 'over') => raw.stop(stage),
+    refused: (id: UtteranceId) => raw.refused(id),
   });
 
   const sendNext = (): boolean => {

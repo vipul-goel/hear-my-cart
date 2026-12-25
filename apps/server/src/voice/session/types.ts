@@ -458,7 +458,9 @@ export interface ConsentEffects {
  * readbacks stays as it was, and it can arm only once a later reading with words has finished
  * and the guard window has passed. In that reading's place, as the same utterance, the gate says
  * the words the request gives for this (`readbackWithheld`): a line it never arms on, said once
- * for each reading it replaces.
+ * for each reading it replaces. When the platform refuses it, it is said once more, but not when
+ * that reading was itself read for a platform error, and not while the wait after the caller's
+ * speech runs: when that wait ends, the reading is tried again as ever.
  *
  * From then on the confirmation is marked: no reading of it has been said since. The mark lasts
  * until a reading of the confirmation renders with words, the first time it is rendered, while the
@@ -834,8 +836,9 @@ export interface CallFlow {
  *   caller is also reported active, paused or not, and nothing else is done. Whether the event comes
  *   in this form, and when, is not known until the first live call.
  * - `observed`: evidence for the playback tracker only.
- * - `error`: recorded without values; unsent speech is queued again; three in a row give the
- *   feed-loss notice.
+ * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
+ *   readback again itself when that was the text sent last; three in a row give the feed-loss
+ *   notice.
  * Every inbound message is also shown to the playback tracker.
  */
 export interface CallSession extends RelayCallHandler {

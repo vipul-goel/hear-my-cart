@@ -56,9 +56,10 @@ import {
  * renders it, the confirmation has no readback in flight from then on: it stays `reading`, its
  * guard window stops, its count of interrupted readbacks stays and no wait starts. The words the
  * request gives for this case are rendered in that reading's place, so they go out as the same
- * utterance: once for each such reading, never armed on, since no readback is in flight, and never
- * left waiting once a later reading starts or the confirmation ends. Only the first rendering of
- * the reading the confirmation waits on at that moment has this effect.
+ * utterance: once for each such reading, and once more if the platform refuses them (below), never
+ * armed on, since no readback is in flight, and never left waiting once a later reading starts or
+ * the confirmation ends. Only the first rendering of the reading the confirmation waits on at that
+ * moment has this effect.
  *
  * From then on the confirmation is marked: no reading of it has been said since. Queuing a reading
  * does not end the mark, whether the end of a wait, a 7 or a re-prompt queues it, since nothing of
@@ -78,6 +79,24 @@ import {
  *
  * A key 2 cancels the pending confirmation in every state, before it armed too: nothing is sent,
  * nothing is said and nothing is read again.
+ *
+ * The speech queue queues other speech again after a platform error, but never the gate's. When the
+ * platform reports an error and the text sent last was the gate's, the call session tells the gate
+ * which utterance it was (`refused`). If it is the readback in flight, and the tracker knows it
+ * neither as finished nor as cut off, the readback is read again at once, as a new utterance. The
+ * refused reading can then never arm the confirmation, whatever the tracker says of it later; the
+ * new one can, once it has finished and its own guard window has passed. If the platform did play
+ * the first of the two, the caller hears the readback twice, and a 1 after the first sends nothing.
+ * It is no interruption: the count of interrupted readbacks, a hold, a mark, the target version and
+ * the expiry stay as they are. A reading that was itself read for an error is not read again for
+ * another: it stays the readback in flight, so the tracker, a key and the caller's speech act on it
+ * as on any other. An error changes nothing while the confirmation is armed or waits for a replay,
+ * while a reading queued since has not been sent yet, or while nothing is pending.
+ *
+ * The stopped line and the words said in place of a reading are said again in the same way, once,
+ * as a new utterance on which nothing arms, since no readback is in flight. When the caller has
+ * spoken since and a wait runs, nothing is said for the error before that wait ends: then the
+ * stopped line is said again, or the reading that had no words is tried again as ever.
  *
  * When the caller has said something, the call session tells the gate with the turn it began for
  * those words (`heard`), before the call flow sees them. The pending confirmation is then held by
@@ -113,6 +132,23 @@ export interface CallConsentGate extends ConsentGate {
    * nothing follows the end of the call. A call that is over never goes back to ending.
    */
   stop(stage: 'ending' | 'over'): void;
+  /**
+   * The platform reported an error, and this utterance of the gate was the last text sent
+   * (`CallSpeechQueue.platformError`). The readback in flight is read again at once, as a new
+   * utterance, and the refused one can never arm the gate. The stopped line, or the words said in
+   * place of a reading, are said again at once when no wait runs. When one runs, as the caller has
+   * spoken since, nothing is said before it ends: then the stopped line is said again, or the
+   * reading that had no words is tried again, with those words in its place only if it has none
+   * again. What was itself said for an error is not said again for another, the words in place of a
+   * reading read for one included.
+   *
+   * It does nothing, and never throws, for an ID it does not know or that is no longer its concern:
+   * with nothing pending, for an armed confirmation or one whose time is up, for a reading lost to
+   * the caller's speech or followed by a later one, and for an utterance the tracker knows as
+   * finished or as cut off. It never arms, ends or consents anything, and changes no count, hold,
+   * mark or expiry.
+   */
+  refused(id: UtteranceId): void;
 }
 
 /**
@@ -126,6 +162,13 @@ const EXTERNAL_END_REASONS: readonly ExternalEndReason[] = CONFIRMATION_END_REAS
 
 const STOP_STAGES: readonly string[] = ['ending', 'over'];
 
+/** A line of the gate that is no reading: nothing ever arms on it. */
+interface Line {
+  /** The utterance it was queued as. */
+  readonly id: UtteranceId;
+  readonly render: () => string;
+}
+
 interface Pending {
   readonly id: ConfirmationId;
   readonly request: ConfirmationRequest;
@@ -135,6 +178,8 @@ interface Pending {
   state: 'reading' | 'armed';
   /** The readback in flight, or that armed the confirmation; null between replays. */
   utteranceId: UtteranceId | null;
+  /** Whether the latest reading was read for a platform error: it is not read again for one. */
+  readForError: boolean;
   interruptions: number;
   /**
    * The mark: true from the moment the reading this confirmation waited on rendered to no words
@@ -150,8 +195,19 @@ interface Pending {
   expiryTimer: TimerHandle | null;
   /** Everything said for this confirmation, so what is still unsent can be dropped at its end. */
   readonly spoken: UtteranceId[];
-  /** Whether the stopped line was said since the last readback. */
-  stoppedLineSaid: boolean;
+  /**
+   * The stopped line since the last readback: not said; said; or refused by the platform while a
+   * wait was running, so that it is said again when that wait ends. It is `refused` as well when the
+   * words said in place of a reading were what was refused in a wait, though the stopped line was
+   * not said: that changes nothing, since the confirmation is then marked, so the end of the wait
+   * tries the reading again, and every reading queued sets this back to `unsaid`.
+   */
+  stoppedLine: 'unsaid' | 'said' | 'refused';
+  /**
+   * The stopped line, or the words said in place of a reading, while a platform error can have it
+   * said again: not once it was refused, and not once a later reading is queued.
+   */
+  line: Line | null;
   /**
    * The hold of the caller's words the call is still working out: the value `heard` was given,
    * whatever it is. Null when the confirmation is not held.
@@ -165,6 +221,8 @@ interface Reading {
   id: UtteranceId | null;
   /** Whether it has been rendered since its utterance was known. */
   rendered: boolean;
+  /** Whether it is read for a platform error: then nothing said as it is said again for one. */
+  readonly forError: boolean;
 }
 
 type Ending =
@@ -299,6 +357,12 @@ export function createGate(
     }
   };
 
+  /** Whether the tracker knows that an utterance finished playing or was cut off. */
+  const isSettled = (id: UtteranceId): boolean => {
+    const answer = answerOf(id);
+    return answer === 'finished' || answer === 'interrupted';
+  };
+
   const dropUnsent = (id: UtteranceId): void => {
     try {
       deps.speech.cancel(id);
@@ -351,14 +415,16 @@ export function createGate(
    * - with words, it ends the mark: a reading of this confirmation is being said;
    * - with no words, if it is the reading the confirmation waits on now, it is no reading: no
    *   readback is in flight from then on, the count of interrupted readbacks stays, no wait
-   *   starts, the confirmation is marked, and the words for that case are given in its place.
+   *   starts, the confirmation is marked, and the words for that case are given in its place. A
+   *   platform error can have those said again, unless this reading was itself read for one.
    * Any other rendering, a second one or one inside `say`, gives the readback's words as they are
    * and changes nothing; so does a first rendering with no words of a reading the confirmation no
    * longer waits on.
    */
   const renderReading = (p: Pending, reading: Reading): string => {
-    const first = reading.id !== null && !reading.rendered;
-    if (reading.id !== null) reading.rendered = true;
+    const { id } = reading;
+    const first = id !== null && !reading.rendered;
+    if (id !== null) reading.rendered = true;
     const words = p.request.readback();
     // Rendering may have called back into the gate: only a confirmation still pending changes.
     if (!first || pending !== p) return words;
@@ -366,16 +432,22 @@ export function createGate(
       p.withheld = false;
       return words;
     }
-    if (p.state !== 'reading' || p.utteranceId !== reading.id) return words;
+    if (p.state !== 'reading' || p.utteranceId !== id) return words;
     stopGuard(p);
     p.utteranceId = null;
     p.withheld = true;
+    p.line = reading.forError ? null : { id, render: () => withheldWords(p) };
     return withheldWords(p);
   };
 
-  /** Queues one reading of the readback; its words are decided when the queue renders it. */
-  const sayReading = (p: Pending): UtteranceId => {
-    const reading: Reading = { id: null, rendered: false };
+  /**
+   * Queues one reading of the readback; its words are decided when the queue renders it. A line
+   * said before it is not said again for a platform error from then on.
+   */
+  const sayReading = (p: Pending, forError: boolean): UtteranceId => {
+    const reading: Reading = { id: null, rendered: false, forError };
+    p.readForError = forError;
+    p.line = null;
     const id = say(p, () => renderReading(p, reading));
     reading.id = id;
     return id;
@@ -385,13 +457,14 @@ export function createGate(
    * Reads the readback (again) at once; the confirmation arms only after this one finishes. Lines
    * of this confirmation still waiting to be sent are dropped first, so they never pile up. A mark
    * stays: the reading queued here ends it only once it renders with words (`renderReading`).
+   * `forError` says that it is read because the platform refused the one before it.
    */
-  const sayReadback = (p: Pending): void => {
+  const sayReadback = (p: Pending, forError = false): void => {
     stopGuard(p);
     p.utteranceId = null;
     dropAllUnsent(p);
-    p.stoppedLineSaid = false;
-    p.utteranceId = sayReading(p);
+    p.stoppedLine = 'unsaid';
+    p.utteranceId = sayReading(p, forError);
   };
 
   /**
@@ -448,9 +521,9 @@ export function createGate(
    * Starts, or starts again, the wait for the replay after an interruption. The signal given now
    * alone sets how long it is: the caller may still be speaking, or has just finished. When it
    * ends, the readback is read again, or, at the limit of interrupted readbacks, the stopped line
-   * is said once; while the confirmation is marked it is read again at that limit too, since no
-   * reading of it has been said since one rendered to no words, and so none was interrupted. It
-   * never arms anything.
+   * is said once, and once more if the platform refused it while a wait was running; while the
+   * confirmation is marked it is read again at that limit too, since no reading of it has been said
+   * since one rendered to no words, and so none was interrupted. It never arms anything.
    */
   const restartWait = (p: Pending, signal: InterruptionSignal): void => {
     stopWait(p);
@@ -461,9 +534,12 @@ export function createGate(
         if (pending !== p || p.state !== 'reading' || p.utteranceId !== null) return;
         if (p.withheld || p.interruptions < MAX_INTERRUPTED_READBACKS) {
           sayReadback(p);
-        } else if (!p.stoppedLineSaid) {
-          p.stoppedLineSaid = true;
-          say(p, () => deps.prompts.readbackStopped());
+        } else if (p.stoppedLine !== 'said') {
+          const wasRefused = p.stoppedLine === 'refused';
+          const render = (): string => deps.prompts.readbackStopped();
+          p.stoppedLine = 'said';
+          const id = say(p, render);
+          p.line = wasRefused ? null : { id, render };
         }
       });
     });
@@ -513,8 +589,8 @@ export function createGate(
     p.utteranceId = null;
     dropAllUnsent(p);
     say(p, () => deps.prompts.consentUncertain());
-    p.utteranceId = sayReading(p);
-    p.stoppedLineSaid = false;
+    p.utteranceId = sayReading(p, false);
+    p.stoppedLine = 'unsaid';
   };
 
   /** A 7: the readback is read again at once, so a hold ends. */
@@ -523,6 +599,30 @@ export function createGate(
     stopWait(p);
     p.state = 'reading';
     sayReadback(p);
+  };
+
+  /**
+   * The platform reported an error, and this utterance was the last text sent. With a readback in
+   * flight only that readback is of concern: it is read again, unless it was itself read for an
+   * error. With none in flight only the line said since is (`Pending.line`). What the tracker knows
+   * as finished or as cut off was not refused, and is left as it is. The hold, the count of
+   * interrupted readbacks and the expiry are not touched.
+   */
+  const refused = (id: UtteranceId): void => {
+    const p = pending;
+    if (p === null || p.state !== 'reading' || now() >= p.expiresAt) return;
+    if (p.utteranceId !== null) {
+      if (p.utteranceId !== id || p.readForError || isSettled(id)) return;
+      sayReadback(p, true);
+      return;
+    }
+    const { line } = p;
+    if (line === null || line.id !== id || isSettled(id)) return;
+    p.line = null;
+    // While a wait runs the caller may still be speaking: nothing is said before it ends. It then
+    // says the stopped line again, or tries the reading that had no words again.
+    if (p.waitTimer === null) say(p, line.render);
+    else p.stoppedLine = 'refused';
   };
 
   /** A 2: the confirmation ends as cancelled, in any state. Nothing is sent or said. */
@@ -591,6 +691,7 @@ export function createGate(
         expiresAt: request.expiresAt,
         state: 'reading',
         utteranceId: null,
+        readForError: false,
         interruptions: 0,
         withheld: false,
         armAt: null,
@@ -598,7 +699,8 @@ export function createGate(
         waitTimer: null,
         expiryTimer: null,
         spoken: [],
-        stoppedLineSaid: false,
+        stoppedLine: 'unsaid',
+        line: null,
         // A new confirmation starts with no hold.
         hold: null,
       };
@@ -720,6 +822,8 @@ export function createGate(
       const p = pending;
       if (p !== null) close(p, { kind: 'ended', reason: 'callEnded' });
     },
+
+    refused,
   });
 }
 

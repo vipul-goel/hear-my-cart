@@ -477,10 +477,23 @@ export const createCallSession: CreateCallSession = (deps) => {
     reportCallerActive();
   };
 
+  /**
+   * The platform reported an error. The queue queues the text it sent last again, unless that was the
+   * consent gate's: then the gate is told which utterance it was, and decides itself whether the
+   * readback is read again. The third error in a row gives the feed-loss notice, whatever the queue
+   * and the gate did.
+   */
   const handleError = (message: RelayCallMessage): void => {
     errorsInRow += 1;
     log('warn', { event: 'relayError', ...logViewOf(message) }, 'the platform reported an error');
-    queue.platformError();
+    const gateSpeech = queue.platformError();
+    if (gateSpeech !== null) {
+      try {
+        gate.refused(gateSpeech);
+      } catch {
+        log('error', { event: 'gateFailed' }, 'the consent gate failed on a platform error');
+      }
+    }
     if (errorsInRow === ERRORS_FOR_FEED_LOSS) {
       log('warn', { event: 'feedLossNotice' }, 'platform errors in a row: feed-loss notice queued');
       // A copy of an earlier notice still waiting after an error gives way to this one.

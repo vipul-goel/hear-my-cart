@@ -86,7 +86,8 @@ export interface FinalPrompt {
 export interface SayOptions {
   /**
    * Speech of the consent gate: readbacks and the gate's own lines. `repeat` never says it
-   * again and it is never queued again after a platform error; the gate does its own replays.
+   * again and the queue never queues it again after a platform error: `platformError` names it
+   * instead, and the gate, which does its own replays, decides whether it is said again.
    */
   readonly gate?: boolean;
   /**
@@ -125,9 +126,13 @@ export interface CallSpeechQueue extends SpeechQueue {
   setPaused(paused: boolean): void;
   /**
    * The platform refused something. The utterance sent most recently is queued again, once, unless
-   * it is the gate's or the tracker knows it finished or was cut off.
+   * it is the gate's or the tracker knows it finished or was cut off. When it is the gate's,
+   * nothing is queued and its ID is returned, whatever the tracker says of it and however often
+   * this is asked, so that the gate can be told (`CallConsentGate.refused`). Null in every other
+   * case: nothing was sent yet, the speech is not the gate's, or the end of the call was sent or
+   * the call is over.
    */
-  platformError(): void;
+  platformError(): UtteranceId | null;
   /** Sends a control message at once, ahead of speech still waiting. False when nothing was sent. */
   sendControl(message: OutboundRelayMessage): boolean;
   /**
@@ -579,12 +584,14 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       requestFlush(clock.now());
     },
 
-    platformError(): void {
-      if (closed || endSent) return;
+    platformError(): UtteranceId | null {
+      if (closed || endSent) return null;
       const record = history.at(-1);
-      if (record === undefined || record.gate || record.copy || record.requeued) return;
+      if (record === undefined) return null;
+      if (record.gate) return record.id;
+      if (record.copy || record.requeued) return null;
       const answer = answerOf(record.id);
-      if (answer === 'finished' || answer === 'interrupted') return;
+      if (answer === 'finished' || answer === 'interrupted') return null;
       record.requeued = true;
       const entry = enqueue(record.priority, record.render, {
         replaceKey: record.replaceKey,
@@ -597,6 +604,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
         'speech was queued again after a platform error',
       );
       requestFlush(entry.readyAt);
+      return null;
     },
 
     sendControl(message: OutboundRelayMessage): boolean {
