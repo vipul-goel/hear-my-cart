@@ -366,9 +366,9 @@ After all checks pass and are recorded, the event-observing tracker may be enabl
 
 ## 10. Evidence
 
-Human-observed results are recorded in `docs/evidence/`, one record per run, each made by copying an empty template. Templates cover: the first live-call checks, the human parts of T01, T02, T05, T06, T12, T13, T14, T15 and T16, the T17 live run, the T18 access check, latency measurement and participant sessions. Today only the one for the first live-call checks exists: [evidence/first-live-call.md](evidence/first-live-call.md). The steps of the manual accessibility check (T16) are in [accessibility-checklist.md](accessibility-checklist.md).
+Human-observed results are recorded in `docs/evidence/`, one record per run, each made by copying an empty template. Templates cover: the first live-call checks, the human parts of T01, T02, T05, T06, T12, T13, T14, T15 and T16, the T17 live run, the T18 access check, latency measurement and participant sessions. The empty templates are listed in [evidence/README.md](evidence/README.md): one for each of T01 to T18 and one for participant sessions, with the one for the first live-call checks in [evidence/first-live-call.md](evidence/first-live-call.md) and the latency sheet in [evidence/latency.md](evidence/latency.md). The steps of the manual accessibility check (T16) are in [accessibility-checklist.md](accessibility-checklist.md).
 
-Records for a T item are named `docs/evidence/T<nn>-<slug>.md`. Latency measurement is recorded in `docs/evidence/latency.md`, which does not exist yet, and the first live-call checks in `docs/evidence/first-live-call.md`.
+Records for a T item are named `docs/evidence/T<nn>-<slug>.md`. Latency measurement is recorded in `docs/evidence/latency.md`, which is empty until calls are measured, and the first live-call checks in `docs/evidence/first-live-call.md`.
 
 Each record contains:
 
