@@ -1196,7 +1196,12 @@ test('[T16] EC-A11Y-04: each card status is told in words that differ from state
 }) => {
   const reg = await openRegister();
   const lane = await reg.startLane('sample');
-  await reg.page.addStyleTag({ content: 'html { filter: grayscale(100%); }' });
+  // A constructed style sheet: the page's content security policy refuses a style element.
+  await reg.page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('html { filter: grayscale(100%); }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
   expect(
     await reg.page.evaluate(() => getComputedStyle(document.documentElement).filter),
   ).toContain('grayscale');

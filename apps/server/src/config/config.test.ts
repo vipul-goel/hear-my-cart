@@ -101,6 +101,16 @@ describe('[F10] local start with no secrets', () => {
     });
   });
 
+  it('[T15] no proxy is trusted unless the environment says how many there are', () => {
+    expect(expectLoaded({}).trustedProxyCount).toBe(0);
+    expect(expectLoaded(productionSource()).trustedProxyCount).toBe(0);
+    const behindOne = { ...productionSource(), TRUSTED_PROXY_COUNT: '1' };
+    expect(expectLoaded(behindOne).trustedProxyCount).toBe(1);
+    expect(expectRefused({ ...productionSource(), TRUSTED_PROXY_COUNT: '11' })).toEqual([
+      { key: 'TRUSTED_PROXY_COUNT', message: 'must be at most 10' },
+    ]);
+  });
+
   it('[F10] local mode generates a session secret of at least 32 characters per start', () => {
     const first = expectLoaded({});
     const second = expectLoaded({});

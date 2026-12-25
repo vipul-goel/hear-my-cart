@@ -29,6 +29,12 @@ import {
   installRequestHandling,
   locateWebRoot,
 } from './http/index.js';
+import {
+  clientErrorHandlerWith,
+  responseClassWith,
+  securityHeadersFor,
+  type SecurityHeaders,
+} from './http/security/index.js';
 import { createLogger, type AppLogger, type CreateLoggerOptions } from './logging/index.js';
 import { selectPlugins, type PluginContext, type PluginName } from './plugins.js';
 import { composeApp } from './wiring/compose.js';
@@ -356,15 +362,18 @@ export async function registerWebSocketServer(fastify: FastifyInstance): Promise
 
 /**
  * The app's handler for errors the framework raises before routing (createFrameworkErrorHandler).
- * The WebSocket plugin hands such a request on before it reaches any route, so none of its hooks
- * runs for it; for an upgrade request the connection is therefore destroyed here once the answer
- * is written. Node marks a request it hands to the `upgrade` listener with `upgrade: true`.
+ * No hook runs for such a request, so the security headers are added here. The WebSocket plugin
+ * hands an upgrade request on before it reaches any route, so none of its hooks runs either; for
+ * an upgrade request the connection is therefore destroyed here once the answer is written. Node
+ * marks a request it hands to the `upgrade` listener with `upgrade: true`.
  */
 function frameworkErrorHandlerFor(
   clock: Clock,
+  headers: SecurityHeaders,
 ): (error: FastifyError, request: FastifyRequest, reply: FastifyReply) => void {
   const answer = createFrameworkErrorHandler(clock);
   return (error, request, reply) => {
+    reply.headers(headers);
     if (Reflect.get(request.raw, 'upgrade') === true) {
       const { socket } = request.raw;
       reply.raw.once('finish', () => {
@@ -373,6 +382,19 @@ function frameworkErrorHandlerFor(
     }
     answer(error, request, reply);
   };
+}
+
+/**
+ * Which peers of a request are trusted to have written its X-Forwarded-For entry: the `count`
+ * nearest ones, the connection itself first. For a request that came through all of them,
+ * `request.ip` is then the address the farthest one saw, and whatever a client wrote in front of
+ * it is not read. The peers are counted and not recognised: a client that reaches the server's
+ * port without the proxies is taken for one, and the address it writes itself is `request.ip`. So
+ * with a count above 0 the port must be reachable through the proxies alone. The framework is
+ * given a function because it reads a plain number as trusting nobody.
+ */
+function trustNearestProxies(count: number): false | ((address: string, hop: number) => boolean) {
+  return count === 0 ? false : (_address, hop) => hop < count;
 }
 
 /**
@@ -390,6 +412,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   }
 
   const loggerInstance: FastifyBaseLogger = logger;
+  const headers = securityHeadersFor(config);
   let requestCount = 0;
   const fastify: FastifyInstance = Fastify({
     loggerInstance,
@@ -398,7 +421,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     logController: new LogController({ disableRequestLogging: true }),
     // Errors raised before routing (a malformed URL) would otherwise be answered with a body that
     // echoes the URL, and without a request line; an upgrade request's connection would stay open.
-    frameworkErrors: frameworkErrorHandlerFor(clock),
+    frameworkErrors: frameworkErrorHandlerFor(clock, headers),
+    // The answers no hook of the security plugin reaches carry its headers too (http/security).
+    http: { ServerResponse: responseClassWith(headers) },
+    clientErrorHandler: clientErrorHandlerWith(headers),
+    // Decides `request.ip`, which the lane limit counts by. It also makes the framework read
+    // `request.host` and `request.protocol` from forwarded headers, so a check never uses those:
+    // the origin rule reads the Host header itself, the signature check the public URL.
+    trustProxy: trustNearestProxies(config.trustedProxyCount),
     genReqId: () => {
       requestCount += 1;
       return requestIdFor(requestCount);
@@ -408,8 +438,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     scheduler.cancelAll();
     done();
   });
-  // Everything every route shares is installed on the root instance, before the plugin list:
-  // plugins are encapsulated, so nothing a plugin installs reaches its siblings.
+  // What every route shares is installed on the root instance, before the plugin list: a plugin is
+  // encapsulated, so what it installs does not reach its siblings. The one exception is the
+  // security plugin, first of the list: it runs in the root scope, so its hook reaches them all.
   installRequestHandling(fastify, clock);
 
   const context: PluginContext = Object.freeze({

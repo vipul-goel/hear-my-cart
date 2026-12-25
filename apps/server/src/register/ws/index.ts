@@ -12,6 +12,14 @@ export {
   type RegisterSocketClose,
 } from './sockets.js';
 export { REMEMBERED_RESULTS_PER_SESSION } from './actions.js';
+export {
+  MAX_COMMANDS_PER_WINDOW,
+  MAX_MESSAGES_PER_WINDOW,
+  MAX_SOCKETS_PER_SESSION,
+  MAX_UNSENT_BYTES,
+  SOCKET_LIMIT_LINES,
+  SOCKET_WINDOW_MS,
+} from './limits.js';
 
 /** The line written for a socket error; the app's registration then terminates the socket. */
 export const SOCKET_ERROR_LINE = 'register socket error';

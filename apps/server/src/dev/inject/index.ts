@@ -23,6 +23,7 @@ import {
   TEST_SEAM_RECEIPT_FAULT_PATH,
   TEST_SEAM_REQUESTS_PATH,
 } from './routes.js';
+import { comesFromThisComputer } from './source.js';
 
 export {
   TEST_SEAM_COMMIT_FAULT_PATH,
@@ -39,6 +40,8 @@ export const TEST_SEAM_BODY_LIMIT = 4 * 1024;
 
 /** The body of a request the seam cannot read. It echoes nothing of the request. */
 const BAD_REQUEST_BODY = Object.freeze({ error: 'Bad Request' });
+/** The body of a refusal by the seam's own check. It does not say which part of it failed. */
+const FORBIDDEN_BODY = Object.freeze({ error: 'Forbidden' });
 
 function badRequest(reply: FastifyReply): FastifyReply {
   return reply.code(400).send(BAD_REQUEST_BODY);
@@ -47,6 +50,11 @@ function badRequest(reply: FastifyReply): FastifyReply {
 /** A lane that is not open gets the reply of a path no route takes. */
 function notFound(reply: FastifyReply): FastifyReply {
   return reply.code(404).send(NOT_FOUND_BODY);
+}
+
+/** A request that does not come from this computer, whatever lane it names. */
+function forbidden(reply: FastifyReply): FastifyReply {
+  return reply.code(403).header('cache-control', 'no-store').send(FORBIDDEN_BODY);
 }
 
 /** The request service's refusal, and nothing of the request. */
@@ -178,6 +186,8 @@ function addFaultRoutes(
  * integration tests, and a developer by hand, create a confirmed request on a lane and set the
  * lane's commit and receipt faults (docs/TEST_PLAN.md, section 3).
  *
+ * - Every route is for programs on this computer. A request from another one, or one that a proxy
+ *   or tunnel passed on, is 403 before anything of it is read (./source.ts).
  * - Every route names an open lane by its label. A lane that is not open is 404, like a path no
  *   route takes; a label no lane can have, or a body the route does not take, is 400; a body over
  *   TEST_SEAM_BODY_LIMIT is 413. No reply echoes the request.
@@ -200,6 +210,11 @@ export const registerTestSeam: DevRoutePlugin = (fastify, options) => {
   if (faults === null) {
     return Promise.reject(new Error('The test seam needs the fault switch, and there is none.'));
   }
+  // The dev plugin gives the seam a scope of its own, so this reaches the seam's routes alone.
+  fastify.addHook('onRequest', (request, reply, done) => {
+    if (comesFromThisComputer(request.raw)) done();
+    else void forbidden(reply);
+  });
   addRequestRoute(fastify, services);
   addFaultRoutes(fastify, services, faults);
   return Promise.resolve();

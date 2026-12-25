@@ -32,6 +32,14 @@
  *   the generation's serial queue in the order it arrived; versions are passed on unchanged.
  * - A failure of the cashier adapter is answered `unknown` and logged with one fixed line. A throw
  *   while serving a socket ends that socket alone, with close code 1011 and one fixed line.
+ * - Limits (./limits.ts). A command over its socket's limit runs nothing, restarts no idle period
+ *   and is answered `rejected` with reason `rateLimited`; a repeat of an earlier action ID runs
+ *   nothing either, so it is answered as always and is no command to that limit. These refusals are
+ *   remembered apart from the results of the actions that ran, so a flood pushes none of those out.
+ *   The other limits, on the messages a socket sends, on the sockets of a session and on what waits
+ *   to be sent, cut a socket off: its connection is dropped without a close code, which a browser
+ *   takes as a lost connection. It reconnects with backoff, the session and its lane stand, and
+ *   the result of every action the socket ran is still there under its action ID.
  * - No log line names a cookie, a session, a lane, an origin, an action ID, a command or a code.
  */
 import {
@@ -72,6 +80,15 @@ import {
   registerCatalogOf,
   textOf,
 } from './frames.js';
+import {
+  MAX_COMMANDS_PER_WINDOW,
+  MAX_MESSAGES_PER_WINDOW,
+  MAX_SOCKETS_PER_SESSION,
+  MAX_UNSENT_BYTES,
+  SOCKET_LIMIT_LINES,
+  createWindowLimiter,
+  type WindowLimiter,
+} from './limits.js';
 
 /** A close the register socket makes for its own reasons: a code and fixed words that name no value. */
 export interface RegisterSocketClose {
@@ -104,6 +121,7 @@ const SESSION_GONE: CommandResult = Object.freeze({
   outcome: 'rejected',
   reason: 'sessionExpired',
 });
+const TOO_MANY: CommandResult = Object.freeze({ outcome: 'rejected', reason: 'rateLimited' });
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -125,11 +143,25 @@ interface SentBasket {
   readonly state: BasketState;
 }
 
+/** What a session remembers of its commands, across its sockets and reconnects. */
+interface SessionActions {
+  /** The results of the actions that ran. */
+  readonly ran: ActionLedger;
+  /** The commands refused over a socket's limit, so that a repeat of one is refused again. */
+  readonly refused: ActionLedger;
+}
+
 /** One served socket. */
 interface Connection {
   readonly socket: WebSocket;
   readonly session: CashierSession;
-  readonly ledger: ActionLedger;
+  readonly actions: SessionActions;
+  readonly messages: WindowLimiter;
+  readonly commands: WindowLimiter;
+  /** True once a command of this socket was refused over the limit: that is logged once. */
+  overLimit: boolean;
+  /** When the socket was last heard from, as a place in the order of all frames and connects. */
+  heard: number;
   sent: SentBasket;
   /** False once the server has started to close the socket or the socket has closed. */
   open: boolean;
@@ -183,15 +215,17 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
   const { bus, cashier, pairing, requests, store } = services;
   const catalog = registerCatalogOf(services.catalog);
   /** Each session's action results, kept while the session object is reachable. */
-  const ledgers = new WeakMap<CashierSession, ActionLedger>();
+  const remembered = new WeakMap<CashierSession, SessionActions>();
   const connections = new Set<Connection>();
+  /** Counts the frames and connects of all sockets, for `Connection.heard`. */
+  let heardCount = 0;
 
-  function ledgerOf(session: CashierSession): ActionLedger {
-    const known = ledgers.get(session);
+  function actionsOf(session: CashierSession): SessionActions {
+    const known = remembered.get(session);
     if (known !== undefined) return known;
-    const ledger = createActionLedger();
-    ledgers.set(session, ledger);
-    return ledger;
+    const actions = { ran: createActionLedger(), refused: createActionLedger() };
+    remembered.set(session, actions);
+    return actions;
   }
 
   /*
@@ -200,6 +234,10 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
 
   function send(connection: Connection, event: ServerEvent): void {
     if (!connection.open || connection.socket.readyState !== WebSocket.OPEN) return;
+    if (connection.socket.bufferedAmount > MAX_UNSENT_BYTES) {
+      cutOff(connection, SOCKET_LIMIT_LINES.unsent);
+      return;
+    }
     connection.socket.send(JSON.stringify(event), ignoreSendError);
   }
 
@@ -216,6 +254,28 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
     if (!connection.open) return;
     forget(connection);
     closeSocket(connection.socket, close);
+  }
+
+  /**
+   * Ends a connection that met a limit: this socket only, with one fixed line. It is dropped at
+   * once, with no close handshake to wait for: what is over a limit must not stay for its answer.
+   */
+  function cutOff(connection: Connection, line: string): void {
+    if (!connection.open) return;
+    logger.warn(line);
+    forget(connection);
+    connection.socket.terminate();
+  }
+
+  /** Makes room for one more socket of a session: cuts off those heard from longest ago. */
+  function makeRoom(session: CashierSession): void {
+    const own = [...connections]
+      .filter((connection) => connection.session === session)
+      .sort((a, b) => a.heard - b.heard);
+    const over = own.length - (MAX_SOCKETS_PER_SESSION - 1);
+    for (const connection of own.slice(0, Math.max(0, over))) {
+      cutOff(connection, SOCKET_LIMIT_LINES.sockets);
+    }
   }
 
   /** Ends a connection whose serving threw: this socket only, with one fixed line. */
@@ -368,18 +428,37 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
     }
   }
 
+  /** The result a command is answered with: its action ID's first one, or that of running it now. */
+  function resultOf(connection: Connection, command: CashierCommand): Promise<CommandResult> {
+    const { actionId, ...action } = command;
+    const { ran, refused } = connection.actions;
+    const first = ran.known(actionId) ?? refused.known(actionId);
+    if (first !== null) return first;
+    if (connection.commands.take()) {
+      return ran.resultOf(actionId, () => run(connection.session, action));
+    }
+    if (!connection.overLimit) {
+      connection.overLimit = true;
+      logger.warn(SOCKET_LIMIT_LINES.commands);
+    }
+    return refused.resultOf(actionId, () => Promise.resolve(TOO_MANY));
+  }
+
   function onFrame(connection: Connection, data: RawData, isBinary: boolean): void {
     if (!connection.open) return;
+    connection.heard = heardCount += 1;
     try {
+      if (!connection.messages.take()) {
+        cutOff(connection, SOCKET_LIMIT_LINES.messages);
+        return;
+      }
       const command = isBinary ? null : parseCommand(textOf(data));
       if (command === null) {
         send(connection, INVALID_MESSAGE);
         return;
       }
-      const { actionId, ...action } = command;
-      const result = connection.ledger.resultOf(actionId, () => run(connection.session, action));
-      void result.then((settled) => {
-        answer(connection, actionId, settled);
+      void resultOf(connection, command).then((settled) => {
+        answer(connection, command.actionId, settled);
       });
     } catch {
       fail(connection);
@@ -392,10 +471,15 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
 
   /** Starts serving a socket for a session: its frames and its close reach the connection. */
   function track(socket: WebSocket, session: CashierSession, basket: Basket): Connection {
+    makeRoom(session);
     const connection: Connection = {
       socket,
       session,
-      ledger: ledgerOf(session),
+      actions: actionsOf(session),
+      messages: createWindowLimiter(clock, MAX_MESSAGES_PER_WINDOW),
+      commands: createWindowLimiter(clock, MAX_COMMANDS_PER_WINDOW),
+      overLimit: false,
+      heard: (heardCount += 1),
       sent: sentOf(basket),
       open: true,
       unsubscribe: null,
@@ -423,6 +507,8 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
     for (const card of requests.openCards(lane)) send(connection, cardEventOf('new', card));
     const warning = sessions.warning(session);
     if (warning !== null) send(connection, { type: 'SessionWarning', expiresAt: warning });
+    // A connection that was cut off on the way takes no more messages.
+    if (!connection.open) return;
     connection.unsubscribe = bus.subscribeLane(lane, (message) => {
       onLaneMessage(connection, message);
     });

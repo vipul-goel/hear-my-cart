@@ -28,6 +28,8 @@ export interface ActionLedger {
    * promise must never reject. For an ID it holds, in flight or settled, `run` is not called.
    */
   resultOf(actionId: ActionId, run: () => Promise<CommandResult>): Promise<CommandResult>;
+  /** The first result of an action ID it holds, in flight or settled, or null. Runs nothing. */
+  known(actionId: ActionId): Promise<CommandResult> | null;
   /** How many results it holds, in flight and settled. */
   size(): number;
 }
@@ -63,6 +65,7 @@ export function createActionLedger(limit: number = REMEMBERED_RESULTS_PER_SESSIO
       });
       return entry.result;
     },
+    known: (actionId: ActionId) => entries.get(actionId)?.result ?? null,
     size: () => entries.size,
   });
 }

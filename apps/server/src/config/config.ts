@@ -85,6 +85,13 @@ export interface AppConfig {
   readonly voiceFlow: VoiceFlow;
   readonly timing: TimingConfig;
   readonly rateLimit: RateLimitConfig;
+  /**
+   * How many proxies in front of the server are trusted to have added the address they saw to
+   * X-Forwarded-For. 0: the address of a request is that of its connection. Above 0 the nearest
+   * peer is trusted whatever its address is, so the server's port must be reachable through the
+   * proxies alone: a client that reaches it directly chooses its address with a header of its own.
+   */
+  readonly trustedProxyCount: number;
 }
 
 export type LoadConfigResult =
@@ -186,6 +193,7 @@ function toAppConfig(env: Env, options: LoadConfigOptions): AppConfig {
       pairAttemptsPerWindow: env.PAIR_ATTEMPTS_PER_WINDOW,
       lanesPerIpPerWindow: env.LANES_PER_IP_PER_WINDOW,
     },
+    trustedProxyCount: env.TRUSTED_PROXY_COUNT,
   };
   return deepFreeze(config);
 }

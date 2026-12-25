@@ -46,6 +46,7 @@ const DEFAULTS = {
   RATE_WINDOW_MS: 600000,
   PAIR_ATTEMPTS_PER_WINDOW: 5,
   LANES_PER_IP_PER_WINDOW: 10,
+  TRUSTED_PROXY_COUNT: 0,
 };
 
 const NUMERIC_KEYS = Object.entries(DEFAULTS)
@@ -148,6 +149,21 @@ describe('environment: keys and local defaults', () => {
     expect(parsed.ok && parsed.env.PORT === 8080 && parsed.env.MODEL_TIMEOUT_MS === 2500).toBe(
       true,
     );
+  });
+
+  it('[T15] the number of trusted proxies is 0 to 10, and none is trusted unless it is set', () => {
+    for (const mode of [{}, production()]) {
+      const unset = parseEnv(mode);
+      expect(unset.ok && unset.env.TRUSTED_PROXY_COUNT).toBe(0);
+      for (const count of [0, 1, 10]) {
+        const set = parseEnv({ ...mode, TRUSTED_PROXY_COUNT: String(count) });
+        expect(set.ok && set.env.TRUSTED_PROXY_COUNT).toBe(count);
+      }
+      for (const bad of ['11', '-1', '1.5', 'true', 'loopback', '::1']) {
+        const refused = parseEnv({ ...mode, TRUSTED_PROXY_COUNT: bad });
+        expect(issueKeys(refused), bad).toEqual(['TRUSTED_PROXY_COUNT']);
+      }
+    }
   });
 
   it('[F10] the heartbeat is shorter than the stale threshold, and the warning shorter than idle expiry', () => {

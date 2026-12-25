@@ -35,6 +35,7 @@ export const ENV_KEYS = [
   'RATE_WINDOW_MS',
   'PAIR_ATTEMPTS_PER_WINDOW',
   'LANES_PER_IP_PER_WINDOW',
+  'TRUSTED_PROXY_COUNT',
 ] as const;
 export type EnvKey = (typeof ENV_KEYS)[number];
 
@@ -155,6 +156,8 @@ export const EnvSchema = z
     RATE_WINDOW_MS: wholeNumber(1000, 86_400_000, 600_000),
     PAIR_ATTEMPTS_PER_WINDOW: wholeNumber(1, 1000, 5),
     LANES_PER_IP_PER_WINDOW: wholeNumber(1, 1000, 10),
+    /** How many proxies in front of the server add the address they saw to X-Forwarded-For. */
+    TRUSTED_PROXY_COUNT: wholeNumber(0, 10, 0),
   })
   .superRefine((env, ctx) => {
     const add = (key: EnvKey, message: string) =>

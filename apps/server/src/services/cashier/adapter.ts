@@ -4,7 +4,8 @@
  * answers, are listed on `CashierAdapter` in ../ports.ts; these notes say how it keeps them.
  *
  * - Every action first finds the open lane the capability names; a lane that is not open is
- *   `sessionExpired`. `act` never throws: a failure is a rejected promise.
+ *   `sessionExpired`, and so is a capability of any kind but a lane's. `act` never throws: a
+ *   failure is a rejected promise.
  * - Actions take effect in the order `act` is called. Every action but Heartbeat, CardRendered and
  *   a Ready or End refused at once (below) is a task of a basket generation's serial queue, the
  *   queue the register writes use, so no action overtakes one that came before it:
@@ -502,7 +503,10 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
   const adapter: CashierAdapter = {
     act(capability: CashierCapability, action: CashierAction): Promise<CommandResult> {
       try {
-        const lane = store.laneOf(capability.lane);
+        // The type allows one kind; the value is checked too, so that no other right that carries
+        // a lane's name, such as a solo demo's, is taken for the lane's.
+        const kind: string = capability.kind;
+        const lane = kind === 'lane' ? store.laneOf(capability.lane) : null;
         if (lane === null) return Promise.resolve(SESSION_EXPIRED);
         return dispatch(lane, action);
       } catch (error: unknown) {
