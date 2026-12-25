@@ -345,6 +345,37 @@ describe('[T15] the history scan finds what was published once', () => {
       'quincy',
     );
   });
+
+  it('[T15] the home folder of the made-up user demo is no finding, and one of a person still is', async () => {
+    const repository = await makeRepository();
+    const [always, common] = ['Us' + 'ers', 'ho' + 'me'];
+    const filesOf = (name: string): Files => ({
+      [`${always}/${name}/a.txt`]: `cd /${always}/${name}/work\n`,
+      [`${common}/${name}/b.txt`]: `cd /${common}/${name}/work\n`,
+    });
+    await repository.commit(filesOf('demo'));
+    const nobody = await audit(repository.root);
+    expect(summaryOf(nobody), nobody.stdout).toMatchObject({ found: 0 });
+    expect(nobody.code).toBe(0);
+
+    const before = await repository.head();
+    // The second name only begins with the made-up one.
+    for (const person of ['quincy', 'demolina']) {
+      await repository.git(['reset', '-q', '--hard', before]);
+      const commit = await repository.commit(filesOf(person));
+      const kind = 'home folder of a person';
+      expectFindings(
+        await audit(repository.root),
+        [
+          `${commit}:${always}/[withheld]/a.txt: ${kind} in the name`,
+          `${commit}:${common}/[withheld]/b.txt: ${kind} in the name`,
+          `${commit}:${always}/[withheld]/a.txt:1: ${kind}`,
+          `${commit}:${common}/[withheld]/b.txt:1: ${kind}`,
+        ],
+        person,
+      );
+    }
+  });
 });
 
 describe('[T15] the personal details the history scan looks for', () => {

@@ -174,10 +174,14 @@ No test contacts Twilio or a language model. GitHub Actions runs lint, the type 
 | `node scripts/scan-source.mjs` | Looks for secrets and phone numbers in the files git tracks |
 | `node scripts/scan-bundle.mjs` | The same for the built page; run `npm run build` first |
 | `node scripts/scan-logs.mjs <file or folder>` | The same for saved logs, and for pairing codes |
+| `node scripts/audit-history.mjs` | Looks for secrets and phone numbers in the git history: the commits, files, messages and author data reachable from `HEAD`, the remote branches and the tags. It also looks for email addresses, home folders, tunnel hosts, signed links and log files, and checks the text of `LICENSE`. It knows only what was fetched, so run it in a full clone right after `git fetch --tags`. It refuses a shallow clone. |
 | `node scripts/latency-summary.mjs <log file>` | Sample size, median and slowest of the response times in a server log |
 | `node scripts/model-compare.mjs --provider fake` | Checks the comparison script itself: each of the 97 sentences in `fixtures/utterances.json` gets a scripted, correct answer. It says nothing about any model, the mock included. `--help` explains a run against a live model, which costs money. |
+| `node scripts/clean-clone.mjs` | Clones this repository, as committed, into a temporary folder. There it runs `npm ci`, lint, the type check, the tests, the build and the link check, then starts local mode and checks that the server and the page answer. It downloads every npm package again and takes as long as all these steps together. `--e2e` adds the browser tests, with the browser already installed. It removes the folder at the end, unless `--keep` is given. |
+| `node scripts/third-party-notices.mjs` | Writes `docs/third-party-notices.md` from the lockfile and the installed packages; run `npm ci` first. `--check` writes nothing and says whether the file is up to date. |
+| `node scripts/probe-health.mjs --url <origin>` | Asks a running server once for `/healthz`, with a time limit that `--timeout <seconds>` sets. It passes only for status 200 with exactly `{"ok":true}`. A pass does not prove that calls work. |
 
-A scan prints the file, the line and the kind of what it finds, never the value. The scans of the source and the built page see a phone number only in these forms: a plus sign with 8 to 15 digits; a `tel:` link; ten digits grouped 3-3-4; and the Indian mobile form (ten digits that begin with 6, 7, 8 or 9, written together or as 5-5, alone or after 0 or 91). Even in these forms a number can be missed, for example when a letter, a digit, an underscore, a hyphen or a full stop stands directly beside it. A number written another way is not seen, for example 10 or 11 plain digits outside the Indian mobile form, or plain digits with 00 in front. The log scan reports such plain digits, as digits that could be a code. It also reports the port in the start line of the page's development server (Vite, started by `npm run dev:mock`), as digits that could be a code. No workflow runs the scans.
+A scan prints the file, the line and the kind of what it finds, never the value. The history scan also names the commit, and for a finding outside a file it names the part of the commit or tag, such as its message. The scans of the source, the built page and the history see a phone number only in these forms: a plus sign with 8 to 15 digits; a `tel:` link; ten digits grouped 3-3-4; and the Indian mobile form (ten digits that begin with 6, 7, 8 or 9, written together or as 5-5, alone or after 0 or 91). Even in these forms a number can be missed, for example when a letter, a digit, an underscore, a hyphen or a full stop stands directly beside it. A number written another way is not seen, for example 10 or 11 plain digits outside the Indian mobile form, or plain digits with 00 in front. The log scan reports such plain digits, as digits that could be a code. It also reports the port in the start line of the page's development server (Vite, started by `npm run dev:mock`), as digits that could be a code. No workflow runs the scans on this repository, the clean clone or the health probe. The link check is a step of the workflow, and `npm test` includes the `--check` of the third-party notices.
 
 ## Configuration
 
@@ -189,7 +193,7 @@ A scan prints the file, the line and the kind of what it finds, never the value.
 - `packages/contracts`: shared schemas and types. `packages/domain`: the rules of the basket, requests, pairing and lanes.
 - `fixtures`: the demo basket, sample relay messages and scripted sentences.
 - `tests`: test support, integration tests and browser tests. Unit tests are beside the code.
-- `scripts`: the checks and scans above.
+- `scripts`: the scripts above, and `scan-shared.mjs`, which the scans share.
 - `docs`: the documents below.
 
 ## Documents
@@ -200,6 +204,8 @@ A scan prints the file, the line and the kind of what it finds, never the value.
 - [Demo plan](docs/DEMO_PLAN.md): how to show it
 - [Judge guide](docs/judge-guide.md) and [keypad guide](docs/keypad.md)
 - [Twilio setup and first live call](docs/twilio-setup.md), with [the record of that call](docs/evidence/first-live-call.md), which is still empty
+- [Deploying a release](docs/deploy.md): the steps for any host, how to check each, and how to roll back
+- [Evidence](docs/evidence/README.md): empty templates and sheets for the records of checks, and how to make a record
 - [Accessibility checklist](docs/accessibility-checklist.md): the manual checks, none performed yet
 
 ## Licence

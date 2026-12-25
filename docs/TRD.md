@@ -123,8 +123,8 @@ tests/
   support/          Test harness, mock relay caller
   integration/      voice, staffed, solo, typed-caller, security, faults, docs
   e2e/              register, staffed, a11y (Playwright)
-scripts/            scan-source, scan-bundle, scan-logs (secrets and phone numbers), check-links, latency-summary, model-compare
-docs/               These documents, the setup, keypad and judge guides, the accessibility checklist; evidence/ (a record to fill in)
+scripts/            scan-source, scan-bundle, scan-logs (secrets and phone numbers), audit-history (the same in the git history, and personal details), scan-shared (what the scans share), check-links, clean-clone, third-party-notices, probe-health, latency-summary, model-compare
+docs/               These documents, the setup, deployment, keypad and judge guides, the accessibility checklist, the third-party notices; evidence/ (its guide, two records to fill in, templates/)
 ```
 
 ### 4.2 Dependency rules

@@ -54,7 +54,7 @@ const EXAMPLE_DOMAIN = /(?:^|\.)(?:example(?:\.(?:com|net|org))?|test|invalid|lo
 const NO_REPLY = /^(?:[^@]+@(?:[\w-]+\.)*noreply\.[\w.-]+|no-?reply@[\w.-]+)$/i;
 
 /** A home folder of one of these names belongs to a service or to nobody. */
-const NOBODY = /^(?:node|runner|shared|ubuntu|user|username|you)$/i;
+const NOBODY = /^(?:demo|node|runner|shared|ubuntu|user|username|you)$/i;
 
 // Written in parts, so that this file does not hold what it looks for.
 const HOME_FOLDERS = ['Us' + 'ers', 'ho' + 'me'];
