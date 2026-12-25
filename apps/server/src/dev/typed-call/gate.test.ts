@@ -72,8 +72,8 @@ async function expectItStillCan(asked: Asked): Promise<void> {
   expect(terminal.lines().map(({ text }) => text)).toContain(WORDS.sending);
 }
 
-describe('[T15] a 1 sends nothing on a typed call', () => {
-  it('[T15] when the readback was never reported as shown, however long ago it was sent', async () => {
+describe('[T06] a 1 sends nothing on a typed call', () => {
+  it('[T06] when the readback was never reported as shown, however long ago it was sent', async () => {
     const asked = await askedForOne();
     await pass(asked.world, 20_000, asked.terminal);
     await pressOne(asked);
@@ -87,7 +87,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     ['the line before the readback', (readback: number) => readback - 1],
     ['the first line of the call', () => 1],
     ['the largest number there is', () => Number.MAX_SAFE_INTEGER],
-  ])('[T15] when the report was for %s', async (_, numberFor) => {
+  ])('[T06] when the report was for %s', async (_, numberFor) => {
     const asked = await askedForOne();
     asked.terminal.shown(numberFor(asked.readback));
     await pass(asked.world, 2_000, asked.terminal);
@@ -96,7 +96,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     await expectItStillCan(asked);
   });
 
-  it('[T15] when an earlier line was reported, and reported again', async () => {
+  it('[T06] when an earlier line was reported, and reported again', async () => {
     const asked = await askedForOne();
     const { world, terminal, readback } = asked;
     for (let count = 0; count < 3; count += 1) terminal.shown(readback - 1);
@@ -106,7 +106,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     await expectItStillCan(asked);
   });
 
-  it('[T15] when the line after the readback was shown, and the readback was not', async () => {
+  it('[T06] when the line after the readback was shown, and the readback was not', async () => {
     const asked = await askedForOne();
     const { world, terminal, readback } = asked;
     // The early key has the call say a line of its own after the readback.
@@ -120,7 +120,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     await expectItStillCan(asked);
   });
 
-  it('[T15] when it comes inside the guard window, right after the report or at its last moment', async () => {
+  it('[T06] when it comes inside the guard window, right after the report or at its last moment', async () => {
     const asked = await askedForOne();
     const { world, terminal, lane, readback } = asked;
     terminal.shown(readback);
@@ -137,7 +137,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     newRequestOn(lane);
   });
 
-  it('[T15] when the readback was read again with 7, and only its first reading was reported', async () => {
+  it('[T06] when the readback was read again with 7, and only its first reading was reported', async () => {
     const asked = await askedForOne();
     const { world, terminal, readback } = asked;
     terminal.shown(readback);
@@ -153,7 +153,7 @@ describe('[T15] a 1 sends nothing on a typed call', () => {
     await expectItStillCan({ ...asked, readback: again });
   });
 
-  it('[T15] when it is spoken, and not pressed', async () => {
+  it('[T06] when it is spoken, and not pressed', async () => {
     const asked = await askedForOne();
     const { world, terminal, lane, readback } = asked;
     terminal.shown(readback);

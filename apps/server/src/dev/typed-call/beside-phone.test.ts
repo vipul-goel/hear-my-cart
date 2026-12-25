@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  HandshakeRefusedError,
   createMockRelayCaller,
   type MockRelayCaller,
   type RelayCall,
@@ -47,6 +48,18 @@ afterEach(async () => {
   await closeAll();
 });
 
+/** A phone caller of this app, with the call identifier given or the caller's default one. */
+function phoneCaller(world: LiveWorld, callSid?: string): MockRelayCaller {
+  const caller = createMockRelayCaller({
+    target: `http://127.0.0.1:${String(world.port)}`,
+    publicBaseUrl: PUBLIC_BASE_URL,
+    ...VALUES,
+    ...(callSid === undefined ? {} : { callSid }),
+  });
+  callers.add(caller);
+  return caller;
+}
+
 /** The real app with the default settings, and only what a phone call needs to be signed. */
 async function startBoth() {
   const loaded = loadConfig(
@@ -63,12 +76,7 @@ async function startBoth() {
   expect(loaded.config.timing.consentGuardMs).toBe(GUARD_MS);
   const world = await startListening(loaded.config);
 
-  const caller = createMockRelayCaller({
-    target: `http://127.0.0.1:${String(world.port)}`,
-    publicBaseUrl: PUBLIC_BASE_URL,
-    ...VALUES,
-  });
-  callers.add(caller);
+  const caller = phoneCaller(world);
   await caller.dial();
   const phone = await caller.connect();
   const typed = await dial(world);
@@ -164,5 +172,28 @@ describe('[T06] a phone call beside a typed call', () => {
     expect(heard()).toEqual([]);
     expect(phone.utterances()).not.toContain(WORDS.sending);
     expect(phone.utterances()).not.toContain(WORDS.received);
+  });
+});
+
+describe('[T15] the phone line of an app with a typed call up', () => {
+  it('[T15] a relay handshake with no signature is refused with 403, the same handshake signed is taken, and the typed call goes on', async () => {
+    const { world, typed } = await startBoth();
+    await settle(world, typed);
+    expect(typed.fresh()).toEqual([WORDS.welcome]);
+
+    // Another call, set up as it should be, so that only the signature is missing.
+    const caller = phoneCaller(world, 'CA' + 'b'.repeat(32));
+    await caller.dial();
+    const refused = caller.connect({ signature: { kind: 'omit' } });
+    await expect(refused).rejects.toBeInstanceOf(HandshakeRefusedError);
+    await expect(refused).rejects.toMatchObject({ status: 403 });
+    const second = await caller.connect();
+    await passForBoth(world, second, typed);
+    expect(second.utterances()).toEqual([WORDS.welcome]);
+
+    expect(typed.isOpen()).toBe(true);
+    typed.press('1');
+    await pass(world, READBACK_MS, typed);
+    expect(typed.fresh()).toEqual([WORDS.soloStarted]);
   });
 });

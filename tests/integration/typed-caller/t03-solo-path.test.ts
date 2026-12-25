@@ -95,32 +95,6 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
     },
   );
 
-  it('[T03] [F06] [F10] a person who types each line two seconds after the last one was shown sees the closing words about 10 seconds after the review total was', async () => {
-    const shop = await openShop();
-    const person = await shop.dial();
-    await person.seesNothingFor(2_000);
-    await person.presses('1', SOLO_STARTED);
-    for (const { words, readback, outcome } of ORDERS[1].requests) {
-      if (words === MAKE_IT_ONE) {
-        await person.seesNothingFor(2_000);
-        await person.says(HOW_MANY, TWO_COFFEES);
-      }
-      await person.seesNothingFor(2_000);
-      await person.says(words, readback);
-      await person.seesNothingFor(2_000);
-      await person.presses('1', SENDING, RECEIVED);
-      await person.seesNothingFor(2_000);
-      await person.presses('9', outcome, ASK_ANOTHER);
-    }
-    await person.seesNothingFor(2_000);
-    await person.presses('8', reviewTotal(86_000));
-    const shownAt = shop.now();
-    await person.sees(...agent(SOLO_FINISHED), AGENT_ENDED);
-    await person.isOver();
-    // Twice the documented time, which leaves room for "about" and for the closing words.
-    expect(shop.now() - shownAt).toBeLessThanOrEqual(2 * QUIET_MS);
-  });
-
   it.each(ORDERS)(
     '[T03] [F06] [F10] $order, over lines from a pipe, with 3 at each checkpoint: the totals are $totals rupees, a request that waits changes none of them, and no card is on any lane',
     async ({ requests }) => {
@@ -161,4 +135,38 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
       expectNothingSent(shop);
     },
   );
+});
+
+describe('[T02] [F06] the quiet end of the solo path, typed at a terminal', () => {
+  it('[T02] [F06] [F10] for a person who types each line two seconds after the last one was shown, the rice first, the closing words come 10 seconds after the review total was shown, to the millisecond', async () => {
+    const shop = await openShop();
+    const person = await shop.dial();
+    await person.seesNothingFor(2_000);
+    await person.presses('1', SOLO_STARTED);
+    for (const { words, readback, outcome } of ORDERS[1].requests) {
+      if (words === MAKE_IT_ONE) {
+        await person.seesNothingFor(2_000);
+        await person.says(HOW_MANY, TWO_COFFEES);
+      }
+      await person.seesNothingFor(2_000);
+      await person.says(words, readback);
+      await person.seesNothingFor(2_000);
+      await person.presses('1', SENDING, RECEIVED);
+      await person.seesNothingFor(2_000);
+      await person.presses('9', outcome, ASK_ANOTHER);
+    }
+    await person.seesNothingFor(2_000);
+    await person.presses('8', reviewTotal(86_000));
+    const shownAt = shop.now();
+    await person.seesNothingFor(QUIET_MS - 1);
+    // The terminal has a timer from the moment a line comes until it is shown, and else none.
+    expect(person.terminal.timers(), 'no line has come one millisecond before').toBe(0);
+    expect(person.terminal.code()).toBeNull();
+    await shop.pass(1);
+    expect(person.terminal.timers(), 'a line has come after 10 seconds').toBe(1);
+    await person.sees(...agent(SOLO_FINISHED), AGENT_ENDED);
+    await person.isOver();
+    // The closing words have been shown by then too, and the call is over.
+    expect(shop.now() - shownAt).toBeLessThanOrEqual(2 * QUIET_MS);
+  });
 });

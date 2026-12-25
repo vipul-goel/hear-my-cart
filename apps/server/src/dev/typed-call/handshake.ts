@@ -70,11 +70,13 @@ const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})$/i;
  *   one whose `Host` has another port.
  *
  * What it does not see: whoever can send exactly the terminal's handshake is taken for the
- * terminal. A raw TCP forward that someone sets up themselves, used with a client that forges the
- * `Host` header, adds nothing to the request and looks like the terminal. So does a proxy that is
- * set to rewrite `Host` and adds nothing. Every program on this computer can make the handshake
- * too. The check is a guard for a development server and no sign-in, and the route it guards does
- * not exist in production.
+ * terminal. A raw TCP forward that someone sets up themselves adds nothing to the request, and one
+ * that is aimed at a loopback address of this computer comes from one too. When it listens on
+ * another machine at the same port number, as an SSH local forward can, the terminal run there
+ * reaches the route unchanged, because its `Host` is already right; at another port number the
+ * client must forge `Host`. A proxy that is set to rewrite `Host` and adds nothing looks like the
+ * terminal too. Every program on this computer can make the handshake as well. The check is a guard
+ * for a development server and no sign-in, and the route it guards does not exist in production.
  *
  * A server on port 80 takes no typed call, because a client leaves that port out of `Host`.
  */
