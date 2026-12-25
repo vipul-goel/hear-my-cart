@@ -57,7 +57,7 @@ export const RESET_TEXT: Readonly<Record<BasketState, string>> = {
 };
 
 /** Why the register refused a command, in words. */
-const REASON_WORDS: Readonly<Record<CommandRejectReason, string>> = {
+export const REASON_WORDS: Readonly<Record<CommandRejectReason, string>> = {
   requestOpen: 'a request is still open, so the basket cannot be marked ready or ended',
   basketClosed: 'the basket is closed, and Reset starts a new one',
   staleGeneration: 'this basket was already replaced by a new one',

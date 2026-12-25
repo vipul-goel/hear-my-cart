@@ -17,9 +17,11 @@
  *   service. Basket events of the generation the socket last sent a snapshot for become `Delta`s
  *   from the revision it last sent, with the total and state as of each revision; an event at or
  *   below that revision is skipped. The `basketStarted` of a later generation (Reset) becomes that
- *   generation's `Snapshot`; its `PairingState` follows as a pairing message. Cards, pairing
- *   screens and warnings pass on as they are; other events send nothing. `laneClosed` sends an
- *   `Error` with reason `sessionExpired`, then closes the socket with `sessionEnded`.
+ *   generation's `Snapshot`; its `PairingState` follows as a pairing message. A change of the
+ *   source's health, and not a heartbeat that changes nothing, becomes a `Snapshot` of the
+ *   generation the socket is at; the revision its next `Delta` starts from stays as it was. Cards,
+ *   pairing screens and warnings pass on as they are; other events send nothing. `laneClosed`
+ *   sends an `Error` with reason `sessionExpired`, then closes the socket with `sessionEnded`.
  * - A text frame must hold a command that passes the protocol's strict schema; anything else gets
  *   an `Error` with reason `invalidMessage` and changes nothing. Every command that parses gets
  *   exactly one `Ack` on the socket that sent it. Action IDs are de-duplicated per session, across
@@ -289,14 +291,18 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
    * The basket
    */
 
-  function sendSnapshot(connection: Connection, basket: Basket): void {
-    send(connection, {
+  function snapshotFrame(basket: Basket): ServerEvent {
+    return {
       type: 'Snapshot',
       basket,
       catalog: [...catalog],
       heartbeatMs: config.timing.heartbeatMs,
       serverTime: clock.now(),
-    });
+    };
+  }
+
+  function sendSnapshot(connection: Connection, basket: Basket): void {
+    send(connection, snapshotFrame(basket));
     connection.sent = sentOf(basket);
   }
 
@@ -336,6 +342,17 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
     sendSnapshot(connection, snapshot.basket);
   }
 
+  /**
+   * The source's health changed: a snapshot of the generation the socket is at. The browser takes
+   * only the health from it, so `sent` stays, and every later delta starts where the last one ended.
+   */
+  function sendSourceHealth(connection: Connection, event: Event): void {
+    if (event.generation !== connection.sent.generation) return;
+    const snapshot = store.snapshot({ basketId: event.basketId, generation: event.generation });
+    if (snapshot === null) throw new Error('The store does not hold the generation of the source.');
+    send(connection, snapshotFrame(snapshot.basket));
+  }
+
   function onEvent(connection: Connection, event: Event): void {
     const { totalPaise, state } = connection.sent;
     switch (event.kind) {
@@ -352,11 +369,13 @@ export function createRegisterSockets(deps: RegisterSocketsDeps): RegisterSocket
         sendDelta(connection, event, [], totalPaise, event.payload.to);
         return;
       case 'sourceHealthChanged':
+        sendSourceHealth(connection, event);
+        return;
       case 'requestChanged':
       case 'pairingChanged':
       case 'closeBlocked':
-        // Source health reaches the browser in a snapshot; cards and screens come as their own
-        // messages; a refused Ready or End is answered by its Ack alone.
+        // Cards and screens come as their own messages; a refused Ready or End is answered by its
+        // Ack alone.
         return;
     }
   }

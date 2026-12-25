@@ -36,10 +36,7 @@ These were seen in the automated browser. Note in your record how each one affec
 - When a code is issued, the page does not announce it, and the code is in no status region. Move to the Pairing section to read it.
 - Changes in the Pairing section's own status line, such as "A call is linked to this lane." or a code becoming void, are not in a status region. A waiting caller is announced.
 - A button that disappears when pressed (**Issue code**, **Issue new code**, **Accept caller**, **Reject caller**, **Start empty**, **Load sample**, **Stay signed in**) leaves focus on the page, not on a control. In the automated browser the next Tab goes on from the same place.
-- A request card that closes while the register's connection is lost is not on the page when the connection returns, and nothing announces how it ended.
-- After a connection was lost for more than about 15 seconds, the Total section can keep saying "Register feed: Stale" although the connection is back.
-- If the register refuses a scan, a quantity change, a removal, a discount or a card action, the page shows no message of its own. A refused Ready, End, Reset or pairing button does get one.
-- A line's quantity field keeps the number it first showed when the line's quantity changes afterwards, for example by a scan. Read the quantity next to it, not the field.
+- The page announces a caller who waits to be accepted, but not that a caller has entered the code. Listen for whether the pairing steps can be followed, and note any that you missed.
 
 ## 2. Setup for the register checks
 

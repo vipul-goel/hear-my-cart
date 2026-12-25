@@ -645,6 +645,55 @@ describe('[F09] client lifecycle', () => {
   });
 });
 
+describe('[F09] a lost and returned connection, and the feed health', () => {
+  it('[F09] a request that closed meanwhile is told at the Ack of the first heartbeat, not at the snapshot', () => {
+    const { browser, client, socket } = live();
+    const gone = cardOf('req-gone', 2, { status: 'DELIVERED' });
+    const kept = cardOf('req-kept', 2, { status: 'DELIVERED' });
+    socket.deliver(cardEvent(gone));
+    socket.deliver(cardEvent(kept));
+    socket.finishClose(ABNORMAL);
+    browser.clock.advance(1_000);
+    const next = browser.socket(1);
+    next.accept();
+    next.deliver(snapshotOf(SAMPLE));
+    next.deliver(cardEvent(kept));
+    expect(client.getView().closedWhileDisconnected).toEqual([]);
+
+    const [beat] = next.commandsOf('Heartbeat');
+    expect(beat, 'the page sent a heartbeat at once').toBeDefined();
+    next.deliver(ackOf(String(beat!.actionId)));
+    expect(client.getView().closedWhileDisconnected).toEqual([gone]);
+  });
+
+  it('[F09] a snapshot that only tells the feed health sends no heartbeat and leaves the interval as it was', () => {
+    const { browser, client, socket } = live(snapshotOf(SAMPLE, { heartbeatMs: 5_000 }));
+    browser.clock.advance(2_000);
+    const delays = browser.clock.pendingDelays();
+    expect(delays).toEqual([3_000]);
+
+    for (const sourceHealth of ['stale', 'live'] as const) {
+      socket.deliver(
+        snapshotOf(basketOf({ revision: 3, lines: [coffee2, rice1], sourceHealth }), {
+          heartbeatMs: 1_000,
+        }),
+      );
+      expect(client.getView().basket?.sourceHealth, 'the health was taken').toBe(sourceHealth);
+      expect(socket.commandsOf('Heartbeat')).toHaveLength(1);
+      expect(browser.clock.pendingDelays()).toEqual(delays);
+    }
+    browser.clock.advance(3_000);
+    expect(socket.commandsOf('Heartbeat')).toHaveLength(2);
+    browser.clock.advance(5_000);
+    expect(socket.commandsOf('Heartbeat')).toHaveLength(3);
+    expect(socket.closedByClient).toBe(false);
+
+    // The next reconnect is made as soon as after any first loss.
+    socket.finishClose(ABNORMAL);
+    expect(onlyDelay(browser)).toBe(1_000);
+  });
+});
+
 describe('[F09] inbound messages', () => {
   it('[F09] a message that does not parse changes nothing', () => {
     const { client, socket } = live();

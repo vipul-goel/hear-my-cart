@@ -54,10 +54,10 @@ import type { CallMessage, LaneMessage } from '../services/ports.js';
 /** A part of the app that acts on a delivery of the bus, directly or through a call's facades. */
 export type Listener =
   /**
-   * The register socket of a lane (register/ws): sends the lane's basket changes, request cards,
-   * pairing screens and session warnings on to the register, and when the lane closes, tells the
-   * register its session ended and closes. It drops the lane's other events, which reach the
-   * register in other ways.
+   * The register socket of a lane (register/ws): sends the lane's basket changes, changes of the
+   * health of their source, request cards, pairing screens and session warnings on to the register,
+   * and when the lane closes, tells the register its session ended and closes. It drops the lane's
+   * other events, which reach the register in other ways.
    */
   | 'registerSocket'
   /**
@@ -168,7 +168,10 @@ const route = (
  */
 const EVERY_EVENT = list('basketStore', 'callSource', 'queryFacade');
 
-/** Who acts on a change of the basket itself: those above, and the register socket of its lane. */
+/**
+ * Who acts on a change of the basket itself, or of the health of its source: those above, and the
+ * register socket of its lane.
+ */
 const BASKET_CHANGE = list('registerSocket', ...EVERY_EVENT);
 
 const NOBODY = list();
@@ -179,8 +182,8 @@ const ANNOUNCED = speakers('announcement');
 
 /**
  * Every message a lane's subscribers hear, and who acts on it. The register socket acts on each
- * kind, but on an event only when it changes the basket itself; the session store acts on a closed
- * lane and on the lane's `pairingChanged` events.
+ * kind, but on an event only when it is a change of the basket itself, or of the health of its
+ * source; the session store acts on a closed lane and on the lane's `pairingChanged` events.
  */
 export const LANE_MESSAGE_LISTENERS: Readonly<Record<LaneMessage['kind'], readonly Listener[]>> =
   Object.freeze({
@@ -201,7 +204,7 @@ export const BASKET_EVENT_ROUTES: Readonly<Record<EventKind, BasketEventRoute>> 
     speakers('alertsDialog', 'announcement', 'spokenFacts'),
   ),
   basketStateChanged: route(BASKET_CHANGE, NOBODY, ANNOUNCED),
-  sourceHealthChanged: route(EVERY_EVENT, NOBODY, speakers('feedLoss')),
+  sourceHealthChanged: route(BASKET_CHANGE, NOBODY, speakers('feedLoss')),
   requestChanged: route(list(...EVERY_EVENT, 'draftFacade'), NOBODY, ANNOUNCED),
   pairingChanged: route(list(...EVERY_EVENT, 'sessionStore'), NOBODY, ANNOUNCED),
   closeBlocked: route(EVERY_EVENT, NOBODY, ANNOUNCED),

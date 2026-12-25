@@ -2,9 +2,11 @@ import type {
   ActionId,
   Basket,
   CashierCommand,
+  CommandRejectReason,
   CommandResult,
   EpochMs,
   LaneLabel,
+  Line,
   RegisterCatalogItem,
   RequestCard,
   ServerErrorReason,
@@ -63,6 +65,28 @@ export interface SentCommand {
   readonly result: CommandResult | null;
 }
 
+/**
+ * The commands whose refusal is said in the section that sends them: a scan, a quantity above zero,
+ * a removal (a quantity of zero), a discount, and a command on a request card.
+ */
+export type RefusalKind = 'scan' | 'quantity' | 'removal' | 'discount' | 'card';
+
+/** A command the register refused, with what it named as the screen showed it when it was sent. */
+export interface CommandRefusal {
+  readonly actionId: ActionId;
+  readonly command: CommandDraft;
+  readonly reason: CommandRejectReason;
+  /** The place of the command among those sent: a later one has a higher number. */
+  readonly order: number;
+  /** The basket line the command named, or null when it named none. */
+  readonly line: Line | null;
+  /** The request card the command named, or null when it named none. */
+  readonly card: RequestCard | null;
+}
+
+/** The refusal that stands for each kind of command, if any. */
+export type RefusalsView = Readonly<Partial<Record<RefusalKind, CommandRefusal>>>;
+
 /** The most commands `RegisterView.recent` holds; older ones drop off first. */
 export const MAX_RECENT_COMMANDS = 20;
 
@@ -86,6 +110,12 @@ export interface RegisterView {
    * of the earlier generation stay.
    */
   readonly cards: readonly RequestCard[];
+  /**
+   * Requests that closed while the register was disconnected, each as its card last was: open when
+   * the connection was lost, and not among the open cards the server sent on the next one. How they
+   * closed is not known. A new basket generation or the end of the session clears them.
+   */
+  readonly closedWhileDisconnected: readonly RequestCard[];
   /** When the idle session expires unless the cashier stays signed in; null with no warning. */
   readonly sessionExpiresAt: EpochMs | null;
   /**
@@ -98,6 +128,13 @@ export interface RegisterView {
    * `CardRendered` and the client's own `Heartbeat` are not listed.
    */
   readonly recent: readonly SentCommand[];
+  /**
+   * The refused scan, quantity, removal, discount and card command: of each kind the one answered
+   * last, whichever was sent first. Sending the next command of the kind takes it away, and so does
+   * the acceptance of one sent after it, but not of one sent before it. The end of the session takes
+   * all of them away.
+   */
+  readonly refusals: RefusalsView;
   /** The reason of the last `Error` the server sent on this connection, or null. */
   readonly serverError: ServerErrorReason | null;
 }
@@ -137,8 +174,10 @@ export const INITIAL_VIEW: RegisterView = Object.freeze({
   pairing: null,
   pairingOffer: null,
   cards: Object.freeze([]),
+  closedWhileDisconnected: Object.freeze([]),
   sessionExpiresAt: null,
   serverClockOffsetMs: 0,
   recent: Object.freeze([]),
+  refusals: Object.freeze({}),
   serverError: null,
 });

@@ -71,11 +71,17 @@ describe('[T13] heartbeats keep the lane’s register source live', () => {
     expect(world.services.store.current(lane.lane)?.sourceHealth).toBe('live');
     expect(await shownHealth(world, lane.cookie)).toBe('live');
 
-    // Source health reaches a socket in a snapshot only: the open socket got no other frame.
+    // Source health reaches a socket in a snapshot only: one for each change, of the same
+    // generation and revision, and none for a heartbeat that changed nothing.
+    expect(await client.run({ type: 'Heartbeat' })).toEqual(APPLIED);
     await client.sync();
     expect(
       client.frames.filter((frame) => frame.type !== 'Ack').map((frame) => frame.type),
-    ).toEqual(['Snapshot', 'PairingState']);
+    ).toEqual(['Snapshot', 'PairingState', 'Snapshot', 'Snapshot']);
+    const snapshots = client.ofType('Snapshot').map(({ basket }) => basket);
+    expect(snapshots.map((basket) => basket.sourceHealth)).toEqual(['live', 'stale', 'live']);
+    expect(new Set(snapshots.map((basket) => basket.generation)).size).toBe(1);
+    expect(new Set(snapshots.map((basket) => basket.revision)).size).toBe(1);
   });
 });
 

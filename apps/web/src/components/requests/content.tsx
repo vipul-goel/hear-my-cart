@@ -6,6 +6,7 @@ import { formatRupees } from '../total/money.js';
 import {
   cardControls,
   cardLabel,
+  closedWhileDisconnectedText,
   isNewRequest,
   isOpen,
   openCards,
@@ -83,8 +84,9 @@ function RequestCardItem({ card, phase, actions }: RequestCardItemProps) {
 
 /**
  * The request panel without its effects: the unresolved marker at the top while any request is
- * open, then one persistent card per request in the order each first arrived, then the chime
- * setting. It holds no state of its own and moves no focus.
+ * open, then the requests that closed while the register was disconnected, then one persistent card
+ * per request in the order each first arrived, then the chime setting. It holds no state of its own
+ * and moves no focus.
  */
 export function RequestPanelContent({
   view,
@@ -92,7 +94,7 @@ export function RequestPanelContent({
   chimeOn,
   onChimeChange,
 }: RequestPanelContentProps) {
-  const { cards, phase } = view;
+  const { cards, closedWhileDisconnected, phase } = view;
   const open = openCards(cards);
   return (
     <>
@@ -107,8 +109,13 @@ export function RequestPanelContent({
           <p>Scanning can continue.</p>
         </div>
       )}
+      {closedWhileDisconnected.map((card) => (
+        <p key={card.requestId} className="request-closed">
+          {closedWhileDisconnectedText(card)}
+        </p>
+      ))}
       {cards.length === 0 ? (
-        <p>{NO_REQUESTS_TEXT}</p>
+        closedWhileDisconnected.length === 0 && <p>{NO_REQUESTS_TEXT}</p>
       ) : (
         <>
           {phase !== 'live' && <p className="register-note">{NOT_LIVE_NOTE}</p>}

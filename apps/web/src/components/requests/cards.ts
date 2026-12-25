@@ -101,6 +101,14 @@ export function statusText(card: RequestCard): string {
   return STATUS_WORDS[card.status];
 }
 
+/**
+ * Shown and announced for a request that closed while the register was disconnected. The page does
+ * not know how it closed, so it says no more than that.
+ */
+export function closedWhileDisconnectedText(card: RequestCard): string {
+  return `The request for ${cardLabel(card)} closed while the register was disconnected. This page was not told how. Check the basket.`;
+}
+
 /** Whether the request is unresolved: QUEUED, DELIVERED, DISCUSS, APPROVED_PENDING or UNCERTAIN. */
 export function isOpen(card: RequestCard): boolean {
   return isOpenRequestStatus(card.status);

@@ -148,6 +148,54 @@ const commandOf = (card: RequestCard, type: string) => ({
   requestVersion: card.requestVersion,
 });
 
+describe('requests that closed while the register was disconnected', () => {
+  const NOTICE = (item: string) =>
+    `The request for ${item} closed while the register was disconnected. This page was not told how. Check the basket.`;
+  const coffee = requestCardOf({ requestId: 'req-coffee', status: 'DELIVERED' });
+  const bread = requestCardOf({ requestId: 'req-bread', kind: 'remove', status: 'DELIVERED' });
+
+  /** The text of each notice, in order. */
+  const notices = (view: RegisterView) =>
+    elementsIn(treeOf(view))
+      .filter((element) => element.props.className === 'request-closed')
+      .map(renderedText);
+
+  it('[F09] says for which item, and nothing about how it closed, with no control and no card', () => {
+    const view = liveView({ cards: [], closedWhileDisconnected: [coffee] });
+    expect(notices(view)).toEqual([NOTICE('Instant coffee, 200 g')]);
+    expect(cardItems(view)).toEqual([]);
+    const text = textOf(markup(contentPanel(), view));
+    expect(text).not.toContain(NO_REQUESTS_TEXT);
+    for (const words of Object.values(STATUS_WORDS)) expect(text).not.toContain(words);
+    expect(controlsIn(treeOf(view)).map((control) => control.name)).toEqual([CHIME_LABEL]);
+    // With nothing closed and no card, the panel says there are no requests.
+    expect(textOf(markup(contentPanel(), liveView()))).toContain(NO_REQUESTS_TEXT);
+  });
+
+  it('[F09] says each of two, beside the cards that are still there, and stays while the lane is not live', () => {
+    const rice = requestCardOf({
+      requestId: 'req-rice',
+      kind: 'discountReview',
+      status: 'DELIVERED',
+    });
+    for (const phase of ['live', 'reconnecting'] as const) {
+      const view = liveView({ phase, cards: [rice], closedWhileDisconnected: [coffee, bread] });
+      expect(notices(view), phase).toEqual([
+        NOTICE('Instant coffee, 200 g'),
+        NOTICE('Bread, 400 g'),
+      ]);
+      expect(cardItems(view).map(headingOf), phase).toEqual(['Rice, 5 kg']);
+    }
+  });
+
+  it('[T16] is plain text in the page, not a toast or a second live region', () => {
+    const html = markup(RequestPanel, liveView({ closedWhileDisconnected: [coffee] }));
+    expect(html).toContain(`<p class="request-closed">${NOTICE('Instant coffee, 200 g')}</p>`);
+    expect(html).not.toContain('role=');
+    expect(html).not.toContain('aria-live');
+  });
+});
+
 describe('RequestPanel', () => {
   it('[T07][F06] shows a quantity card with item and size, unit price, both quantities and status, and Change to 1, Check with shopper and Decline', () => {
     const card = requestCardOf({ status: 'DELIVERED', requestVersion: 4 });

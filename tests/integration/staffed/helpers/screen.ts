@@ -29,6 +29,19 @@ export class RegisterScreen {
   receive(frame: ServerEvent): void {
     switch (frame.type) {
       case 'Snapshot':
+        // A later snapshot of the generation held tells the source's health and nothing else, at
+        // the revision held or above; one of an earlier generation tells nothing.
+        if (
+          !this.#fresh &&
+          this.basket !== null &&
+          frame.basket.generation <= this.basket.generation
+        ) {
+          const { generation, revision, sourceHealth } = frame.basket;
+          if (generation === this.basket.generation && revision >= this.basket.revision) {
+            this.basket = { ...this.basket, sourceHealth };
+          }
+          return;
+        }
         if (this.#fresh) {
           this.cards.clear();
           this.sessionExpiresAt = null;

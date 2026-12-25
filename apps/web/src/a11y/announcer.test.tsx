@@ -1,4 +1,4 @@
-import type { RequestCard } from '@hear-my-cart/contracts';
+import { ActionIdSchema, type RequestCard } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { PHASES_NOT_LIVE, liveView, markup } from '../components/basket/test-support.js';
@@ -215,6 +215,54 @@ describe('the live region', () => {
     expect(panels.match(/role="status"[^>]*>[^<]+</g)).toBeNull();
     expect(panels).not.toContain('aria-live');
     expect(panels).not.toContain('A caller is waiting');
+  });
+
+  it('[T16] says once that a request closed while the register was disconnected, with no word of how', () => {
+    const announcements = createAnnouncements();
+    const held = coffee({ status: 'DELIVERED' });
+    say(announcements, liveView({ cards: [held] }));
+    expect(say(announcements, liveView({ cards: [], closedWhileDisconnected: [] }))).toBeNull();
+
+    const closed = liveView({ cards: [], closedWhileDisconnected: [held] });
+    expect(say(announcements, closed)).toBe(
+      'The request for Instant coffee, 200 g closed while the register was disconnected. This page was not told how. Check the basket.',
+    );
+    // Not again: on a new view, a new list or a lost connection.
+    expect(say(announcements, closed)).toBeNull();
+    expect(say(announcements, { ...closed, closedWhileDisconnected: [held] })).toBeNull();
+    expect(say(announcements, { ...closed, phase: 'reconnecting' })).toBeNull();
+  });
+
+  it('[T16] says two requests that closed at once in one text', () => {
+    const view = liveView({ closedWhileDisconnected: [coffee(), rice()] });
+    expect(say(createAnnouncements(), view)).toBe(
+      'The request for Instant coffee, 200 g closed while the register was disconnected. This page was not told how. Check the basket. The request for Rice, 5 kg closed while the register was disconnected. This page was not told how. Check the basket.',
+    );
+  });
+
+  it('[T16] says nothing in the live region of a refused command', () => {
+    const announcements = createAnnouncements();
+    const cards = [coffee({ status: 'DELIVERED' })];
+    say(announcements, liveView({ cards }));
+    const refusals = {
+      card: {
+        actionId: ActionIdSchema.parse('act-1'),
+        command: {
+          type: 'Decline',
+          generation: cards[0]!.generation,
+          requestId: cards[0]!.requestId,
+          requestVersion: 1,
+        },
+        reason: 'staleVersion',
+        order: 1,
+        line: null,
+        card: cards[0]!,
+      },
+    } as const;
+    expect(say(announcements, liveView({ cards, refusals }))).toBeNull();
+    // The same announcer does speak when the card changes.
+    const next = [coffee({ status: 'DECLINED', requestVersion: 2 })];
+    expect(say(announcements, liveView({ cards: next, refusals }))).not.toBeNull();
   });
 
   it('[T16] never says the pairing code', () => {

@@ -49,17 +49,22 @@ import type { RequestKind, RequestStatus } from './records.js';
  *   `invalidMessage`, and no `Ack`.
  * - On connect the server sends a `Snapshot`, then the lane's `PairingState`, a `PairingOffer`
  *   while one stands, a `Card` for every open card of the lane, and a `SessionWarning` while one
- *   stands. When Reset starts a new generation it sends that generation's `Snapshot`, then its
- *   `PairingState`. A session may have more than one socket open, one per tab: each receives
- *   every event of the lane.
- * - While its socket is open the browser sends a `Heartbeat` every `heartbeatMs` of the last
- *   snapshot, the first as soon as that snapshot arrives. It sends `CardRendered` each time it has
- *   painted a `Card` or `CardUpdate` whose status is QUEUED.
+ *   stands. All of these come before the first `Ack` of the socket, so a request whose card the
+ *   browser held as open, and that was not sent by then, has closed. When Reset starts a new
+ *   generation it sends that generation's `Snapshot`, then its `PairingState`. When the health of
+ *   the register source changes, and only then, it sends a `Snapshot` of the current generation and
+ *   revision. A session may have more than one socket open, one per tab: each receives every event
+ *   of the lane.
+ * - While its socket is open the browser sends a `Heartbeat` as soon as the first `Snapshot` of the
+ *   connection or of a new generation arrives, and then every `heartbeatMs` of that snapshot. It
+ *   sends `CardRendered` each time it has painted a `Card` or `CardUpdate` whose status is QUEUED.
  * - The first `Snapshot` after a connect replaces everything the browser holds about the lane,
  *   cards, pairing and warning included; the events that follow it bring them back as they stand.
  *   A later `Snapshot`, of the generation Reset started, replaces the basket and catalog, clears
  *   the pairing state and offer, and removes no card: an approved request of an earlier generation
- *   is still reconciled after Reset, and its card still receives updates.
+ *   is still reconciled after Reset, and its card still receives updates. From a later `Snapshot` of
+ *   the generation it holds, at the revision it holds or above, the browser takes the source health
+ *   and nothing else. One of an earlier generation or a lower revision changes nothing.
  * - The browser keeps one card per request ID. A `Card` or `CardUpdate` replaces the card it holds
  *   for that ID unless the one it holds has a higher `requestVersion`; either may name a card the
  *   browser does not hold, for example after a reload.
@@ -327,7 +332,8 @@ export const MAX_HEARTBEAT_MS = 600_000;
 
 /**
  * The full basket, with what the register needs to show and keep it. Replaces the browser's
- * basket and catalog, for example after a reconnect or Reset.
+ * basket and catalog after a connect or Reset. Sent also when the source's health changes: the
+ * browser then takes only `sourceHealth` from it.
  */
 export const ServerSnapshotSchema = z
   .strictObject({

@@ -1,5 +1,6 @@
 import {
   BasketSchema,
+  isOpenRequestStatus,
   type ActionId,
   type Basket,
   type CommandResult,
@@ -9,6 +10,14 @@ import {
   type ServerEvent,
 } from '@hear-my-cart/contracts';
 
+import {
+  NO_AWAITED,
+  awaitedCommand,
+  refusalKindOf,
+  refusalsAfter,
+  withoutRefusal,
+  type AwaitedCommand,
+} from './refusals.js';
 import {
   INITIAL_VIEW,
   MAX_RECENT_COMMANDS,
@@ -26,6 +35,12 @@ import {
  * top of the revision held, and a repeated or older one changes nothing; a card is never replaced by
  * an older version of itself. Nothing is optimistic: the basket, the cards and the pairing change
  * only from server events. An input that changes nothing returns the same state object.
+ *
+ * A request can close while the browser is disconnected: its card is then not among the open cards
+ * of the next connection. The browser may say so only once it knows that every open card was sent
+ * again. The server sends them all, right after the Snapshot, before it reads any command of that
+ * socket, and it answers a command on the socket that sent it. So the first Ack of a connection
+ * shows it: the one of the heartbeat the client sends as soon as the Snapshot arrives, if no other.
  */
 
 /** Where the current socket stands. */
@@ -45,6 +60,15 @@ export interface RegisterState {
   readonly resync: boolean;
   /** The phase a lane request returns to if it fails. */
   readonly laneRequestFrom: 'noLane' | 'ended';
+  /**
+   * Cards that were open when a connection was lost and that the server has not sent since. The
+   * first Ack of a connection shows that their requests closed.
+   */
+  readonly notSentAgain: readonly RequestCard[];
+  /** The commands of this connection that can be refused in their section and have no Ack yet. */
+  readonly awaited: readonly AwaitedCommand[];
+  /** How many such commands were sent, for `CommandRefusal.order`. */
+  readonly sentCount: number;
 }
 
 export type RegisterInput =
@@ -84,6 +108,9 @@ export const INITIAL_REGISTER_STATE: RegisterState = Object.freeze({
   connection: 'none',
   resync: false,
   laneRequestFrom: 'noLane',
+  notSentAgain: NO_CARDS,
+  awaited: NO_AWAITED,
+  sentCount: 0,
 });
 
 export function reduceRegister(state: RegisterState, input: RegisterInput): RegisterState {
@@ -91,7 +118,8 @@ export function reduceRegister(state: RegisterState, input: RegisterInput): Regi
     case 'connecting':
       return update(
         state,
-        { connection: 'awaitingSnapshot', resync: false },
+        // A command of an earlier socket is not answered on this one.
+        { connection: 'awaitingSnapshot', resync: false, awaited: NO_AWAITED },
         // A new connection clears the last connection's error.
         { phase: unsyncedPhase(state.view), serverError: null },
       );
@@ -136,6 +164,8 @@ function closed(state: RegisterState, sessionEnded: boolean): RegisterState {
     ...state,
     connection: 'none',
     resync: false,
+    notSentAgain: NO_CARDS,
+    awaited: NO_AWAITED,
     view: hadSession ? ENDED_VIEW : INITIAL_VIEW,
   };
 }
@@ -149,7 +179,16 @@ function laneRequested(state: RegisterState): RegisterState {
 function sent(state: RegisterState, actionId: ActionId, command: CommandDraft): RegisterState {
   if (state.connection !== 'synced' || UNLISTED_COMMANDS.has(command.type)) return state;
   const entry: SentCommand = { actionId, command, result: null };
-  return update(state, {}, { recent: [...state.view.recent, entry].slice(-MAX_RECENT_COMMANDS) });
+  const recent = [...state.view.recent, entry].slice(-MAX_RECENT_COMMANDS);
+  const kind = refusalKindOf(command);
+  if (kind === null) return update(state, {}, { recent });
+  const order = state.sentCount + 1;
+  const awaited = awaitedCommand(state.view, kind, { order, actionId, command });
+  return update(
+    state,
+    { awaited: [...state.awaited, awaited], sentCount: order },
+    { recent, refusals: withoutRefusal(state.view.refusals, kind) },
+  );
 }
 
 function receive(state: RegisterState, event: ServerEvent, receivedAt: number): RegisterState {
@@ -173,7 +212,7 @@ function receiveSynced(
 ): RegisterState {
   switch (event.type) {
     case 'Snapshot':
-      return resetSnapshot(state, event, receivedAt);
+      return laterSnapshot(state, event, receivedAt);
     case 'Delta':
       return delta(state, event);
     case 'Card':
@@ -184,7 +223,7 @@ function receiveSynced(
     case 'PairingOffer':
       return pairingOffer(state, event);
     case 'Ack':
-      return ack(state, event.actionId, event.result);
+      return ack(openCardsSent(state), event.actionId, event.result);
     case 'SessionWarning':
       // Null withdraws the warning (EC-PAIR-28).
       return update(state, {}, { sessionExpiresAt: event.expiresAt });
@@ -193,18 +232,32 @@ function receiveSynced(
   }
 }
 
-/** The first Snapshot after a connect replaces everything, cards included (docs/TRD.md 12). */
+/**
+ * The first Snapshot after a connect replaces everything, cards included (docs/TRD.md 12). The
+ * cards that were open are remembered until the server sends them again or shows that it will not.
+ * When the session is now another one, for example after another tab opened a new lane, nothing that
+ * was said of the earlier lane stays.
+ */
 function firstSnapshot(
   state: RegisterState,
   snapshot: EventOf<'Snapshot'>,
   receivedAt: number,
 ): RegisterState {
   const { basket, catalog, serverTime } = snapshot;
+  const { view } = state;
+  const sameLane = basket.lane === view.lane;
+  const sameBasket = sameLane && basket.id === view.basket?.id;
+  const wereOpen = view.cards.filter((held) => isOpenRequestStatus(held.status));
   return update(
     state,
-    { connection: 'synced' },
+    {
+      connection: 'synced',
+      notSentAgain: sameLane ? [...state.notSentAgain, ...wereOpen] : NO_CARDS,
+    },
     {
       phase: 'live',
+      closedWhileDisconnected: sameBasket ? view.closedWhileDisconnected : NO_CARDS,
+      refusals: sameLane ? view.refusals : INITIAL_VIEW.refusals,
       laneError: null,
       lane: basket.lane ?? state.view.lane,
       basket,
@@ -219,19 +272,20 @@ function firstSnapshot(
 }
 
 /**
- * A later Snapshot on the same connection comes from Reset: it replaces the basket and catalog and
- * clears the pairing, and every card stays, so that an approved request of the earlier generation
- * still shows its outcome. Reset always starts a later generation, so a Snapshot of the generation
- * held or an earlier one changes nothing: an older state never replaces a newer one.
+ * A later Snapshot on the same connection. One of a later generation comes from Reset: it replaces
+ * the basket and catalog and clears the pairing, and every card stays, so that an approved request
+ * of the earlier generation still shows its outcome. One of the generation held comes from a change
+ * of the source's health, and only that is taken from it. One of an earlier generation changes
+ * nothing: an older state never replaces a newer one.
  */
-function resetSnapshot(
+function laterSnapshot(
   state: RegisterState,
   snapshot: EventOf<'Snapshot'>,
   receivedAt: number,
 ): RegisterState {
   const held = state.view.basket;
   const { basket, catalog, serverTime } = snapshot;
-  if (held !== null && basket.generation <= held.generation) return state;
+  if (held !== null && basket.generation <= held.generation) return sourceHealth(state, basket);
   return update(
     state,
     {},
@@ -241,9 +295,29 @@ function resetSnapshot(
       catalog,
       pairing: null,
       pairingOffer: null,
+      closedWhileDisconnected: NO_CARDS,
       serverClockOffsetMs: serverTime - receivedAt,
     },
   );
+}
+
+/**
+ * The source's health as a Snapshot of the basket held gives it; the lines, revision, total and
+ * state stay as they are held. A Snapshot of another generation, or of a lower revision than the one
+ * held, changes nothing.
+ */
+function sourceHealth(state: RegisterState, shown: Basket): RegisterState {
+  const held = state.view.basket;
+  if (
+    held === null ||
+    shown.id !== held.id ||
+    shown.generation !== held.generation ||
+    shown.revision < held.revision ||
+    shown.sourceHealth === held.sourceHealth
+  ) {
+    return state;
+  }
+  return update(state, {}, { basket: { ...held, sourceHealth: shown.sourceHealth } });
 }
 
 /**
@@ -292,12 +366,41 @@ function applyDelta(basket: Basket, change: EventOf<'Delta'>): Basket | null {
  * never replaces a newer one. Either may name a card not held, for example after a reload.
  */
 function card(state: RegisterState, next: RequestCard): RegisterState {
-  const cards = state.view.cards;
+  const { cards, closedWhileDisconnected } = state.view;
   const index = cards.findIndex((held) => held.requestId === next.requestId);
-  if (index === -1) return update(state, {}, { cards: [...cards, next] });
+  if (index === -1) {
+    return update(
+      state,
+      // Its card says how the request stands, so nothing else has to.
+      { notSentAgain: withoutCard(state.notSentAgain, next) },
+      {
+        cards: [...cards, next],
+        closedWhileDisconnected: withoutCard(closedWhileDisconnected, next),
+      },
+    );
+  }
   const held = cards[index];
   if (held !== undefined && held.requestVersion > next.requestVersion) return state;
   return update(state, {}, { cards: cards.map((each, at) => (at === index ? next : each)) });
+}
+
+/** The cards without the one of this request: the same array when it is not among them. */
+function withoutCard(cards: readonly RequestCard[], { requestId }: RequestCard) {
+  return cards.some((each) => each.requestId === requestId)
+    ? cards.filter((each) => each.requestId !== requestId)
+    : cards;
+}
+
+/** Every open card was sent on this connection: the requests still missing closed meanwhile. */
+function openCardsSent(state: RegisterState): RegisterState {
+  if (state.notSentAgain.length === 0) return state;
+  return update(
+    state,
+    { notSentAgain: NO_CARDS },
+    {
+      closedWhileDisconnected: [...state.view.closedWhileDisconnected, ...state.notSentAgain],
+    },
+  );
 }
 
 /**
@@ -324,16 +427,23 @@ function pairingOffer(state: RegisterState, event: EventOf<'PairingOffer'>): Reg
   return update(state, {}, { pairingOffer: { generation, offerId, expiresAt } });
 }
 
-/** Sets the result of the matching command in `recent`. A repeated Ack changes nothing. */
+/**
+ * Sets the result of the matching command in `recent`, and its refusal or the end of an earlier
+ * one. A repeated Ack changes nothing.
+ */
 function ack(state: RegisterState, actionId: ActionId, result: CommandResult): RegisterState {
-  const recent = state.view.recent;
-  const index = recent.findIndex((entry) => entry.actionId === actionId);
-  const sentCommand = recent[index];
-  if (sentCommand === undefined || sentCommand.result !== null) return state;
+  const { recent, refusals } = state.view;
+  const listed = recent.some((entry) => entry.actionId === actionId && entry.result === null);
+  const answered = state.awaited.find((entry) => entry.actionId === actionId);
   return update(
     state,
-    {},
-    { recent: recent.map((entry, at) => (at === index ? { ...entry, result } : entry)) },
+    answered === undefined ? {} : { awaited: state.awaited.filter((entry) => entry !== answered) },
+    {
+      recent: listed
+        ? recent.map((entry) => (entry.actionId === actionId ? { ...entry, result } : entry))
+        : recent,
+      refusals: answered === undefined ? refusals : refusalsAfter(refusals, answered, result),
+    },
   );
 }
 

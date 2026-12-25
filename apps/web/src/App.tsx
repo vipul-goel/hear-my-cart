@@ -1,14 +1,15 @@
 import { Announcer } from './a11y/index.js';
 import { AppShell } from './components/AppShell.js';
-import { BasketPanel } from './components/basket/index.js';
+import { LiveBasketPanel } from './components/basket/live.js';
 import { CatalogPanel } from './components/catalog/index.js';
 import { ControlsPanel } from './components/controls/index.js';
 import { DiscountPanel } from './components/discounts/index.js';
 import { LanePanel } from './components/lane/index.js';
 import { PairingPanel } from './components/pairing/index.js';
+import { RefusalStatus } from './components/refusals/index.js';
 import { RequestPanel } from './components/requests/index.js';
 import { TotalPanel } from './components/total/index.js';
-import { useRegister, type Panel, type PanelProps } from './state/index.js';
+import { useRegister, type Panel, type PanelProps, type RefusalKind } from './state/index.js';
 
 export interface RegisterSection {
   /** Names the section's element IDs: `panel-<id>` and `panel-<id>-title`. */
@@ -16,6 +17,11 @@ export interface RegisterSection {
   /** The section's heading. */
   readonly title: string;
   readonly Panel: Panel;
+  /**
+   * The commands of the section whose refusal is said after its panel, each in a status region of
+   * its own. The pairing and checkout panels say theirs themselves.
+   */
+  readonly refusals?: readonly RefusalKind[];
 }
 
 /**
@@ -26,22 +32,23 @@ export interface RegisterSection {
 export const REGISTER_SECTIONS: readonly RegisterSection[] = Object.freeze([
   { id: 'lane', title: 'Lane', Panel: LanePanel },
   { id: 'pairing', title: 'Pairing', Panel: PairingPanel },
-  { id: 'catalog', title: 'Catalog', Panel: CatalogPanel },
-  { id: 'basket', title: 'Basket', Panel: BasketPanel },
-  { id: 'discounts', title: 'Discounts', Panel: DiscountPanel },
+  { id: 'catalog', title: 'Catalog', Panel: CatalogPanel, refusals: ['scan'] },
+  { id: 'basket', title: 'Basket', Panel: LiveBasketPanel, refusals: ['quantity', 'removal'] },
+  { id: 'discounts', title: 'Discounts', Panel: DiscountPanel, refusals: ['discount'] },
   { id: 'total', title: 'Total', Panel: TotalPanel },
-  { id: 'requests', title: 'Requests', Panel: RequestPanel },
+  { id: 'requests', title: 'Requests', Panel: RequestPanel, refusals: ['card'] },
   { id: 'checkout', title: 'Checkout', Panel: ControlsPanel },
 ]);
 
 /**
  * The register screen: each panel in its own section under a level-two heading, in the order of
- * `REGISTER_SECTIONS`, then the live region. Every panel receives the same view and actions.
+ * `REGISTER_SECTIONS`, with the section's refused commands after it, then the live region. Every
+ * panel receives the same view and actions.
  */
 export function RegisterScreen({ view, actions }: PanelProps) {
   return (
     <>
-      {REGISTER_SECTIONS.map(({ id, title, Panel }) => (
+      {REGISTER_SECTIONS.map(({ id, title, Panel, refusals = [] }) => (
         <section
           key={id}
           id={`panel-${id}`}
@@ -50,6 +57,9 @@ export function RegisterScreen({ view, actions }: PanelProps) {
         >
           <h2 id={`panel-${id}-title`}>{title}</h2>
           <Panel view={view} actions={actions} />
+          {refusals.map((kind) => (
+            <RefusalStatus key={kind} view={view} kind={kind} />
+          ))}
         </section>
       ))}
       <Announcer view={view} actions={actions} />

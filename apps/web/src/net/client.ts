@@ -5,7 +5,12 @@ import {
   type ServerEvent,
 } from '@hear-my-cart/contracts';
 
-import { INITIAL_REGISTER_STATE, reduceRegister, type RegisterInput } from '../state/reducer.js';
+import {
+  INITIAL_REGISTER_STATE,
+  reduceRegister,
+  type RegisterInput,
+  type RegisterState,
+} from '../state/reducer.js';
 import type { CommandDraft, LaneStart, RegisterActions, RegisterView } from '../state/view.js';
 import { createActionIdSource } from './action-ids.js';
 import { reconnectDelayMs } from './backoff.js';
@@ -45,9 +50,10 @@ type SnapshotEvent = Extract<ServerEvent, { type: 'Snapshot' }>;
  * The socket follows the register protocol's rules (docs/TRD.md 7.2 and 12). After a close with
  * `REGISTER_CLOSE_CODES.sessionEnded` the client never reconnects. After any other close, and when
  * the reducer finds a gap in the updates, it reconnects after 1 s, then twice as long each time up
- * to 30 s, until a snapshot arrives. It sends a heartbeat as soon as each snapshot arrives and every
- * `heartbeatMs` after it while the socket is open. It sends commands only while live, each with a new
- * action ID, and never sends one again after a reconnect.
+ * to 30 s, until a snapshot arrives. It sends a heartbeat as soon as the first snapshot of a
+ * connection or of a new generation arrives, and every `heartbeatMs` after it while the socket is
+ * open; a snapshot that only tells the source's health leaves that as it is. It sends commands only
+ * while live, each with a new action ID, and never sends one again after a reconnect.
  */
 export function createRegisterClient(deps: RegisterClientDependencies): RegisterClient {
   let state = INITIAL_REGISTER_STATE;
@@ -132,9 +138,18 @@ export function createRegisterClient(deps: RegisterClientDependencies): Register
       // Updates were missed: leave this socket and reconnect for a snapshot.
       leaveSocket();
       scheduleReconnect();
-    } else if (event.type === 'Snapshot' && state !== before) {
+    } else if (event.type === 'Snapshot' && startsBasket(before)) {
       snapshotApplied(event);
     }
+  }
+
+  /** Whether the last event gave a basket to start from: the connection's first, or a new generation's. */
+  function startsBasket(before: RegisterState): boolean {
+    if (state === before) return false;
+    return (
+      before.connection !== 'synced' ||
+      before.view.basket?.generation !== state.view.basket?.generation
+    );
   }
 
   function snapshotApplied(snapshot: SnapshotEvent): void {

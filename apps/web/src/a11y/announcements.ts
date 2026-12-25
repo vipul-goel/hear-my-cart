@@ -6,14 +6,22 @@ import type {
 } from '@hear-my-cart/contracts';
 
 import { pendingCallerAnnouncement } from '../components/pairing/pairing.js';
-import { cardLabel, isNewRequest, requestText, statusText } from '../components/requests/cards.js';
+import {
+  cardLabel,
+  closedWhileDisconnectedText,
+  isNewRequest,
+  requestText,
+  statusText,
+} from '../components/requests/cards.js';
 import type { PairingOfferView } from '../state/view.js';
 
 /*
  * What the register's live region says (docs/TRD.md section 12, docs/FEATURES.md F09): a card
  * that arrives, with its item and size, what was asked and its status; each change of a card's
- * status; and a pending caller, once. A card that comes back unchanged after a reconnect is not
- * announced again. The pairing code is never read here: nothing below has it.
+ * status; a request that closed while the register was disconnected, once; and a pending caller,
+ * once. A card that comes back unchanged after a reconnect is not announced again. A refused command
+ * is said in the status region of its section, not here. The pairing code is never read here:
+ * nothing below has it.
  */
 
 /** Added to a text the same as the last one, so that the region still changes. */
@@ -37,6 +45,7 @@ export function cardChangeAnnouncement(card: RequestCard, controlsWereOn: boolea
 /** What the announcements are worked out from. */
 export interface AnnouncementInput {
   readonly cards: readonly RequestCard[];
+  readonly closedWhileDisconnected: readonly RequestCard[];
   readonly pairingOffer: PairingOfferView | null;
   readonly serverClockOffsetMs: number;
 }
@@ -63,14 +72,21 @@ export function createAnnouncements(): Announcements {
   const heard = new Map<RequestId, Heard>();
   /** The pending callers already announced. */
   const offers = new Set<PairingOfferId>();
+  /** The requests already announced as closed while the register was disconnected. */
+  const closed = new Set<RequestId>();
   let last: string | null = null;
   return {
-    next({ cards, pairingOffer, serverClockOffsetMs }) {
+    next({ cards, closedWhileDisconnected, pairingOffer, serverClockOffsetMs }) {
       const messages: string[] = [];
       // The Pairing section comes before the Requests section on the screen.
       if (pairingOffer !== null && !offers.has(pairingOffer.offerId)) {
         offers.add(pairingOffer.offerId);
         messages.push(pendingCallerAnnouncement(pairingOffer, serverClockOffsetMs));
+      }
+      for (const card of closedWhileDisconnected) {
+        if (closed.has(card.requestId)) continue;
+        closed.add(card.requestId);
+        messages.push(closedWhileDisconnectedText(card));
       }
       for (const card of cards) {
         const before = heard.get(card.requestId);

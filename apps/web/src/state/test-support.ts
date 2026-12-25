@@ -1,4 +1,5 @@
 import {
+  ActionIdSchema,
   BasketSchema,
   LaneLabelSchema,
   LineSchema,
@@ -15,7 +16,16 @@ import {
   type RequestStatus,
   type ServerErrorReason,
   type ServerEvent,
+  type SourceHealth,
 } from '@hear-my-cart/contracts';
+
+import {
+  INITIAL_REGISTER_STATE,
+  reduceRegister,
+  type RegisterInput,
+  type RegisterState,
+} from './reducer.js';
+import type { CommandDraft } from './view.js';
 
 /*
  * Server events for the register's tests. Each is parsed with the protocol's own schemas, so every
@@ -94,6 +104,8 @@ export interface BasketFields {
   readonly revision?: number;
   readonly state?: BasketState;
   readonly lines?: readonly Line[];
+  readonly lane?: string;
+  readonly sourceHealth?: SourceHealth;
 }
 
 /** A staffed basket on `LANE`, with its total worked out. Generation 0, revision 0 by default. */
@@ -103,12 +115,12 @@ export function basketOf(fields: BasketFields = {}): Basket {
     id: fields.id ?? 'basket-a',
     generation: fields.generation ?? 0,
     mode: 'staffed',
-    lane: LANE,
+    lane: fields.lane ?? LANE,
     revision: fields.revision ?? 0,
     state: fields.state ?? 'SCANNING',
     lines,
     totalPaise: totalOf(lines),
-    sourceHealth: 'live',
+    sourceHealth: fields.sourceHealth ?? 'live',
   });
 }
 
@@ -232,4 +244,30 @@ export function sessionWarningOf(expiresAt: number | null): EventOf<'SessionWarn
 
 export function errorOf(reason: ServerErrorReason): EventOf<'Error'> {
   return parseEvent('Error', { reason });
+}
+
+/* The reducer's inputs, as the register client makes them. */
+
+export const CONNECTING: RegisterInput = { type: 'connecting' };
+export const LOST: RegisterInput = { type: 'closed', sessionEnded: false };
+export const SESSION_ENDED: RegisterInput = { type: 'closed', sessionEnded: true };
+
+/** A server event arriving. */
+export function received(event: ServerEvent, receivedAt = T0): RegisterInput {
+  return { type: 'event', event, receivedAt };
+}
+
+/** The client sending a command with this action ID. */
+export function sending(actionId: string, command: CommandDraft): RegisterInput {
+  return { type: 'sent', actionId: ActionIdSchema.parse(actionId), command };
+}
+
+/** The state after these inputs, one after another. */
+export function after(state: RegisterState, ...inputs: readonly RegisterInput[]): RegisterState {
+  return inputs.reduce(reduceRegister, state);
+}
+
+/** Connected and live on `basket`: a connect, then its first snapshot. */
+export function liveOnBasket(basket: Basket): RegisterState {
+  return after(INITIAL_REGISTER_STATE, CONNECTING, received(snapshotOf(basket)));
 }
