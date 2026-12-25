@@ -1,6 +1,6 @@
 # Technical requirements
 
-> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Nothing here claims an implemented feature or a completed test.
+> Status: this document describes the system as it is built. No live phone call has been made yet, so nothing here about a real call has been observed; section 20 lists what is open.
 
 Hear My Cart lets a blind or low-vision shopper phone a number at a staffed checkout, hear what the simulated register shows, ask for a correction, and hear whether the bill actually changed. This document is the technical design. Behaviour is specified in [FEATURES.md](FEATURES.md), verification in [TEST_PLAN.md](TEST_PLAN.md), awkward cases in [EDGE_CASES.md](EDGE_CASES.md) and demonstration in [DEMO_PLAN.md](DEMO_PLAN.md).
 
@@ -49,7 +49,7 @@ One always-on Node.js process serves the built React app, the HTTP endpoints and
 
 ## 3. Technology stack
 
-Versions were checked against the npm registry and the Node.js release schedule on 6 December 2026. Exact versions are locked by `package-lock.json`.
+The main versions were checked against the npm registry and the Node.js release schedule on 6 December 2026. Exact versions are locked by `package-lock.json`.
 
 | Area | Choice | Version line | Why |
 |---|---|---|---|
@@ -57,7 +57,8 @@ Versions were checked against the npm registry and the Node.js release schedule 
 | Package manager | npm workspaces | npm 11 | One lockfile, no extra tooling. |
 | Language | TypeScript, `strict` | 6.0.3 | Newest line supported by typed lint rules (typescript-eslint supports versions below 6.1). |
 | Server | Fastify | 5.12 | Schema-first HTTP server with first-party WebSocket support. |
-| Server plugins | @fastify/websocket 11.3, @fastify/static 10.1, @fastify/cookie 11.1, @fastify/formbody 9.0, @fastify/rate-limit 11.3 | all target Fastify 5 | @fastify/static 11.0 was released on 26 November 2026; the 10.1 line is used until it has settled. |
+| Server plugins | @fastify/websocket 11.3, @fastify/static 10.1, @fastify/cookie 11.1, @fastify/formbody 9.0, @fastify/rate-limit 11.3 | all target Fastify 5 | @fastify/static 11.0 was released on 26 November 2026; the 10.1 line is used until it has settled. @fastify/cookie and @fastify/rate-limit are installed but not used: the session cookie and the two limits are the server's own code. |
+| WebSocket library | ws | 8.23 | Used directly for the sockets that @fastify/websocket opens. |
 | Telephony SDK | twilio | 6.4 | Used for webhook signature validation and TwiML generation. |
 | Language model SDK | @anthropic-ai/sdk | 1.17 | Structured output helper for Zod schemas. The 1.x line began on 21 October 2026; 0.137 is the fallback if a defect appears. |
 | Validation | Zod | 4.6 | One schema source for contracts, configuration and model output. |
@@ -65,8 +66,9 @@ Versions were checked against the npm registry and the Node.js release schedule 
 | Web | React 19.3, react-dom 19.3, Vite 8.4, @vitejs/plugin-react 6.3 | | Plain CSS and semantic HTML; no UI framework, which keeps focus behaviour under direct control. |
 | Unit and integration tests | Vitest | 5.1 | Runs on Vite 8. |
 | Browser tests | @playwright/test 1.65, @axe-core/playwright 4.14 | | Keyboard, focus and accessibility assertions in a real browser. |
-| Lint and format | ESLint 9.39, typescript-eslint 8.74, eslint-plugin-jsx-a11y 6.10, eslint-plugin-react-hooks, Prettier 3.10 | | ESLint 9 rather than 10, because eslint-plugin-jsx-a11y 6.10 does not accept ESLint 10 yet (checked 6 December 2026). |
+| Lint and format | ESLint 9.39, @eslint/js 9.39, typescript-eslint 8.74, eslint-plugin-jsx-a11y 6.10, eslint-plugin-react-hooks 7.1, globals 17.15, Prettier 3.10 | | ESLint 9 rather than 10, because eslint-plugin-jsx-a11y 6.10 does not accept ESLint 10 yet (checked 6 December 2026). |
 | Development tools | tsx 4.23, concurrently 10.1 | | |
+| Type definitions | @types/node 24.19, @types/react 19.3, @types/react-dom 19.3, @types/ws 8.18 | | Types for packages that ship none. |
 | CI | GitHub Actions: actions/checkout v7, actions/setup-node v7, actions/upload-artifact v7 | | Read-only workflow permissions. |
 
 Rules: no dependency is added without a recorded reason; packages that install git hooks are not used; nothing calls the network during tests.
@@ -116,13 +118,13 @@ apps/
     test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
   web/
     src/            net (socket client), state (event reducer), components, a11y
-fixtures/           basket.json; relay/ (synthetic and, later, sanitised observed event sequences)
+fixtures/           basket.json; utterances.json (model comparison); relay/ (synthetic event sequences, none observed on a live call)
 tests/
   support/          Test harness, mock relay caller
-  integration/      voice, staffed, solo, security, faults
+  integration/      voice, staffed, solo, typed-caller, security, faults, docs
   e2e/              register, staffed, a11y (Playwright)
-scripts/            Secret scan, bundle scan, clean-clone check, latency summary
-docs/               These documents; evidence/ templates
+scripts/            scan-source, scan-bundle, scan-logs (secrets and phone numbers), check-links, latency-summary, model-compare
+docs/               These documents, the setup, keypad and judge guides, the accessibility checklist; evidence/ (a record to fill in)
 ```
 
 ### 4.2 Dependency rules
@@ -234,7 +236,7 @@ Deadlines. These are fixed by the specification and are not configuration. Confi
 | Draft expiry | 45 s | The draft is discarded. A fresh readback is needed. |
 | Receipt notice | 5 s after `QUEUED` | The shopper hears that the screen acknowledgement is outstanding. The same card ID is sent again on reconnect. |
 | Pre-approval expiry | 120 s after `QUEUED` | The request expires and all its controls are disabled. Not reset by Check with shopper. |
-| Approved notice | 2 s after approval without a result | "Approved. I'm waiting for the register." |
+| Approved notice | 2 s after approval without a result | "Approved. I’m waiting for the register." |
 | Uncertain | 10 s after approval without a verified commit | The request becomes `UNCERTAIN` and reconciliation starts from a fresh snapshot and the command result. |
 | Pairing code validity | 90 s | The code is void. |
 
@@ -307,6 +309,13 @@ Rules:
 - A repeated `actionId` returns the first result.
 - The server rechecks the line and the authorisation inside the write operation, not only when the command arrives.
 - After a reconnect the server sends the current snapshot and every open card again with the same card ID.
+- The server sends every open card before any `Ack` on a connection. The page relies on that order: it takes the first `Ack` of a connection as proof that every open card has been sent again, and only then names the requests that closed while it was disconnected (section 12).
+- A `Snapshot` is also sent when the health of the source changes. From a snapshot of the basket it already holds, the page takes the health and nothing else. A heartbeat that changes nothing sends nothing.
+- Four limits protect the register socket. None of them ends a session or loses the result of an action that ran, and the browser connects again by itself:
+  - 20 sockets per session. One more cuts off the socket heard from longest ago, so more than 20 open tabs of one lane keep cutting each other off.
+  - 600 commands per socket in any 10 seconds. A command over it is not run and is answered as rejected.
+  - 1200 messages of any kind per socket in 10 seconds. Over it, the socket is cut off.
+  - 1 MiB of data that the browser has not taken yet. Over it, the socket is cut off when something new is to be sent.
 - `CardRendered` proves that the browser rendered the card, never that a person saw it.
 - For price reviews there is no custom price editor. A discount review without a fixture offer can only be closed with no change.
 
@@ -321,7 +330,6 @@ Rules:
         url="wss://PUBLIC_HOST/voice/relay"
         language="en-US"
         ttsProvider="ElevenLabs"
-        voice="CONFIGURED_VOICE_ID"
         transcriptionProvider="Deepgram"
         speechModel="nova-3-general"
         dtmfDetection="true"
@@ -335,16 +343,17 @@ Rules:
 </Response>
 ```
 
-- Speech providers are set explicitly because platform defaults depend on account age.
+- Speech providers are set explicitly because platform defaults depend on account age. No voice is set. The vendor's reference says that a default voice of the provider is then used; nobody has heard it on a call.
+- The hints are `instant coffee, rice, bread, tea, filter coffee`.
 - `reportInputDuringAgentSpeech` defaults to `none`. It is set to `any` so that keypresses and speech during agent speech reach the server, where early keys are detected: an early key sends nothing, and an early 2 cancels a pending confirmation.
 - No `welcomeGreeting` is used. The server sends the welcome as ordinary speech so that it is tracked like every other message.
 - `<Parameter>` values arrive in the `customParameters` of the `setup` message. The one-use relay token is checked there.
-- Speech settings are configured in one place.
+- Speech settings are in one place in the code. No environment setting changes them.
 
 ### 8.2 Signature validation
 
 - Webhooks: the `X-Twilio-Signature` header is validated with the Twilio SDK and the account auth token against the externally visible URL, built from `PUBLIC_BASE_URL`, never from the `Host` header. The account SID in the request must match the configured account.
-- WebSocket handshake: the same header is validated before the connection is accepted. The documentation does not state which URL form is signed, so the validator accepts only an explicit, configured list of candidate forms of the relay URL, and the form that validates is confirmed on the first live call.
+- WebSocket handshake: the same header is validated before the connection is accepted. The documentation does not state which URL form is signed, so the validator accepts only an explicit, configured list of candidate forms of the relay URL, and the first live call has to show which form validates. That call has not been made.
 - Invalid signatures are rejected in every mode. Validation is never disabled to work around a proxy mismatch. The mock caller used in tests signs its requests with a test token.
 
 ### 8.3 Relay socket rules
@@ -379,7 +388,7 @@ Priorities, highest first: safety or feed-loss notice; confirmed request outcome
 - Repeat re-renders the last answer from the latest state, so amounts are fresh. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said "Nothing was sent." when a request was sent after that answer. 7 and a spoken repeat pass over the keypad menu's lines, "You have left the keypad menu." among them, and say the last answer that is not one of them; a line that closes the menu for another reason, such as that the bill cannot be read, is repeated.
 - An outcome that was interrupted is kept and replayed at the next pause in the conversation, before any optional alert, and on keys 6 and 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
 - When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key, or not say it, where that key would no longer do what the sentence says. The first time the welcome and the solo start line are said, the welcome's first three sentences, and the sentence that the cashier is simulated, are never left out for this reason.
-- A platform `error` message is recorded without values and unsent speech is queued again. Three errors in a row produce the feed-loss notice.
+- A platform `error` message is recorded without values and unsent speech is queued again. A line that was queued again after an error is not queued a second time. Three errors in a row produce the feed-loss notice; a key pressed between two errors starts the count again. The consent gate's own speech is handled in section 9.4.
 - Help and repeat work without the language model.
 - All speech is short, complete text produced after server validation. Model text is never streamed to the caller.
 
@@ -391,7 +400,7 @@ The tracker answers one question: has this utterance finished playing?
 |---|---|---|
 | Fail-closed | Default on live calls until event shapes are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
 | Scripted | Tests, and the development-only typed caller | In tests, completion and interruption are driven by the test. In a typed call, an utterance is complete only when the terminal reports that it has shown the line to its end. No setting selects this variant, and a phone call never gets it. |
-| Event-observing | Live calls, after the first live call confirms the event shapes | Derives completion from the platform's speaker and tokens-played events. Answers "unknown" whenever the evidence is incomplete. |
+| Event-observing | Selected by `PLAYBACK_TRACKER=event` | Recognises no event yet, because no event shape has been observed on a live call. It records the shapes it sees, by type and field names only, and always answers "unknown". So it sends no request either. |
 
 Sending the final text token is never treated as proof that playback completed.
 
@@ -405,6 +414,8 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - While factual replies are withheld, because the source is stale or a gap is open, no readback of a draft is spoken: the call says a fixed line in its place, on which the gate never arms, the draft stays, and 7 reads the request back once a fresh snapshot has arrived. Meanwhile, a line that names 7 for that draft says "7 to try again" in place of its words for hearing the request again; the call chooses these words each time it sends the line, from the view as it then reads it and from what it can tell of the draft.
 - When armed: 1 sends once, except while the call is still working out a caller utterance heard in full since the readback began, when 1 sends nothing. The first 1 pressed in that wait, armed or not, ends it, so the next fresh 1 sends. Apart from that 1, the wait ends only when the call has worked out the words, when 7 or a re-prompt reads the readback again, or when the confirmation ends; a replay after an interruption does not end it. Words that the call answers with a question back or with the recovery prompt count as not worked out, so the next 1 does not count: it sends or withdraws nothing, the caller is told so, and the next fresh 1 acts. 2 cancels, 7 repeats the readback and re-arms after it finishes. Other digits send nothing.
 - Speech that interrupts a readback cancels the confirmation, and the readback is replayed before the gate can arm again. The draft itself stays, unless the speech is a new request, which replaces it. After three interrupted readbacks of one draft the call stops replaying, says nothing was sent, and offers 7, 2 or the keypad menu.
+- An interrupted readback is read again after the quiet window (`ALERT_QUIET_MS`, 1.5 seconds by default) once the caller's words are complete. While their end is not reported, the gate waits at most 5 seconds after the last sign of speech, or the quiet window if that is longer. The 5 seconds are a constant chosen without a live call. A key pressed at the end of the wait, within the coalescing window (`COALESCE_MS`, 0.75 seconds by default), can delay the reading by up to that window.
+- When a platform `error` arrives and the readback in flight was the last thing sent, it is read again as a new utterance, once at most. Only the new reading can arm the gate. If the platform did play the first, the caller hears it twice, and a 1 after the first sends nothing. The refused reading is not counted as an interruption, and the draft's expiry does not move.
 - A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not read as hotkeys.
 - The same gate guards withdrawal. Pairing does not use it (section 6.7), so with the fail-closed tracker a live call can still pair, ask questions and hear alerts. Only sending and withdrawing a request are blocked.
@@ -414,7 +425,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 ### 9.5 Pause mode
 
 - New speech is discarded in the application and pending drafts are cancelled.
-- Messages are sent as not interruptible by speech. Requested updates and keypad controls keep working.
+- While speech is paused, a `config` message asks the platform to let only keys interrupt messages. Requested updates and keypad controls keep working.
 - The caller is told that the microphone may still send audio to providers.
 
 ## 10. Dialog and services
@@ -464,15 +475,25 @@ type Intent =
 
 ### 11.4 Model choice
 
-The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model. Candidates on the provider's current list: `claude-haiku-5-5` (fastest tier, recommended starting point), `claude-sonnet-5-5` and `claude-opus-5-5` (highest quality of the three). The choice is made from a small comparison on scripted utterances that measures intent accuracy and response time, and the deployed model ID is recorded. See section 19.
+The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model that reads the intent correctly. `claude-opus-5-5` was chosen on 22 December 2026 after one comparison run of the 97 scripted utterances in `fixtures/utterances.json` (`scripts/model-compare.mjs`):
+
+| Model | Correct intents | Median response | 95th percentile | Slowest |
+|---|---:|---:|---:|---:|
+| `claude-haiku-5-5` | 88 of 97 | 957 ms | 1800 ms | one timeout, at 3011 ms |
+| `claude-sonnet-5-5` | 97 of 97 | 1382 ms | 1877 ms | 2217 ms |
+| `claude-opus-5-5` | 97 of 97 | 1106 ms | 1560 ms | 1925 ms |
+
+This was one run of typed text, not speech from a phone call. It measures the model alone, not the time a caller waits.
 
 ## 12. Cashier register (web)
 
 - Screen: lane label, pairing state, catalog and scan buttons, itemised basket, discount control, running total, a persistent request panel, and Ready, End and Reset controls. A visible "simulated register, synthetic data" label is always shown. A caller transcript is never rendered.
 - A request card shows the item and size, unit price, existing and requested quantities, status and actions. Card types and actions are specified in [FEATURES.md](FEATURES.md).
-- State is a reducer over server events that checks revisions and ignores duplicates. After a reconnect the snapshot replaces local state.
+- State is a reducer over server events that checks revisions and ignores duplicates. After a reconnect the snapshot replaces the basket, catalog, cards and pairing. The page keeps the refusals it shows and quantities typed but not sent, and says which open requests closed while it was disconnected: "The request for Tea, 250 g closed while the register was disconnected. This page was not told how. Check the basket." After a Reset, of the refusals about scans, lines, discounts and cards, only that of a card command stays.
+- A refused command is shown in words in its own section and announced once. It goes when the next command of its kind is sent.
+- The page shows the source as Live or Stale. In a background tab whose timers the browser slows down, heartbeats can come late, and the line may change between the two.
 - `CardRendered` is sent after the card is painted. A chime is optional; its failure never affects delivery.
-- Accessibility: semantic HTML and native controls; every action reachable by keyboard in a logical order; a polite live region announces new cards and status changes; a new card never moves keyboard focus and is never shown in a disappearing toast; meaning is never carried by colour or sound alone; visible focus and sufficient contrast.
+- Accessibility: semantic HTML and native controls; every action reachable by keyboard in a logical order; a polite live region announces new cards, status changes and requests that closed while the page was disconnected; a new card never moves keyboard focus and is never shown in a disappearing toast; meaning is never carried by colour or sound alone; visible focus and sufficient contrast.
 - Controls for an expired or stale request are disabled. An unresolved marker stays visible while scanning continues.
 - All text from the server and the catalog is rendered escaped.
 
@@ -498,9 +519,23 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 | Sessions | Each visitor gets only their own sandbox. Idle sessions expire after 30 minutes with a warning 2 minutes before. A session with an active caller is extended automatically: the idle timer does not run while a call is linked. The warning offers a control to stay signed in. The shopper is told about an unresolved request before the session ends (End, Reset or cancellation by the cashier), when the call is still up. Orphaned lane data is removed promptly. |
 | Data minimisation | No customer data beyond what telephony requires. No application-level recording, persistent transcripts or payment fields. Provider processing and retention may still occur, and the call says to avoid personal or payment details. |
 | Untrusted text | Caller text and catalog text are untrusted: escaped when rendered, and passed to the model only as data. The model has no tools. |
-| Production surface | No debug routes, development tools, arbitrary dialling or shell or model tools in production. The probe flow runs only when `VOICE_FLOW` is `probe` and follows every production rule. Security headers and a content security policy on the web app. |
-| Secrets | Read from the environment only. `.env.example` holds placeholder names only. Real `.env` files are never committed. Production refuses to start with mock providers, missing secrets or a non-HTTPS public URL. |
+| Production surface | No debug routes, development tools, arbitrary dialling or shell or model tools in production. The probe flow runs only when `VOICE_FLOW` is `probe` and follows every production rule. |
+| Development routes | Registered in local mode only. The routes that put a request or a fault on a lane, and the typed caller's socket, refuse (403) a request from an address that is not loopback, one with a forwarding header, and one whose `Host` is not loopback. A forward that adds no header and carries a loopback `Host` is not told apart from this computer. This is a guard for a development server, not a sign-in. |
+| Secrets | Read from the environment only. `.env.example` holds placeholder names only; today it also gives harmless defaults, and holds no secret and no real account value. Real `.env` files are never committed. Production refuses to start with mock providers, missing secrets or a non-HTTPS public URL. |
 | Logs | Headers, cookies, signatures, query strings, pairing-code digits, keypad digits and phone numbers are redacted. No raw model payloads. |
+
+Every HTTP answer carries the same security headers. The 101 answer that opens a WebSocket does not.
+
+- `Content-Security-Policy`: `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. When `PUBLIC_BASE_URL` is set, `connect-src` also names the WebSocket address of that origin: `wss:` for an https URL, `ws:` for an http one.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`.
+- `Permissions-Policy` turns off the accelerometer, camera, display capture, geolocation, gyroscope, magnetometer, microphone, MIDI, payment and USB.
+- `Strict-Transport-Security: max-age=31536000`, in production only.
+
+Limits of these controls:
+
+- Some older browsers do not read `'self'` as covering WebSockets. Without a public URL, as in local mode, such a browser may refuse the register socket.
+- An upgrade request to something that is not a WebSocket is refused. A client that asks for the page with `Upgrade: h2c` gets 404.
+- The scans of source and bundle do not see a phone number written as 10 or 11 plain digits, except in the Indian mobile form, nor one that starts with 00. The log scan reports such digits, as digits that could be a code. All three are run by hand; no workflow runs them.
 
 ## 15. Configuration
 
@@ -524,6 +559,16 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 | `SESSION_IDLE_MS`, `SESSION_WARN_MS` | Idle expiry and warning lead time | 1800000, 120000 |
 | `SOLO_END_QUIET_MS` | Quiet time before a solo call ends after the review total | 10000 |
 | `RATE_WINDOW_MS`, `PAIR_ATTEMPTS_PER_WINDOW`, `LANES_PER_IP_PER_WINDOW` | Rate-limit window and limits | 600000, 5, 10 |
+| `TRUSTED_PROXY_COUNT` | How many proxies in front of the server each add the address they saw to `X-Forwarded-For`, 0 to 10. It decides which address the limit on new lanes counts | 0 |
+
+`PLAYBACK_TRACKER`: with either value no phone call can send or withdraw a request yet (section 9.3).
+
+`TRUSTED_PROXY_COUNT`:
+
+- At 0 the header is ignored and the address of the connection counts. Behind a host's proxy that is one address for everyone, so all visitors share one limit of 10 new lanes in 10 minutes.
+- It must equal the real number of proxies. A larger number lets a visitor choose the address that is counted.
+- Above 0, the server's port must be reachable only through those proxies.
+- The right number for the chosen host is not stated on its public pages. It has to be measured on the deployed copy before it is set. Until then it is 0.
 
 The request deadlines of section 6.5 (45, 5, 2, 10 and 120 seconds, and the 90-second code validity) are fixed by the specification. They are constants, not configuration.
 
@@ -533,30 +578,34 @@ Local mock mode (`npm run dev:mock`) starts with no secrets. Scripts: `dev:mock`
 
 - Structured logs with a per-call internal handle. No call SID, phone number or code digit appears in logs.
 - Two latency measurements are taken in the server: from a final caller prompt to the first outbound text of the reply, and from a verified register change to the outbound correction text. Phone-audio latency is observed separately by a person (see [TEST_PLAN.md](TEST_PLAN.md)).
-- Metrics are aggregate log lines and a summary script. There is no metrics HTTP route in production.
+- Each one is a log line with the message `latency` and the fields `measure` (`reply` or `correction`) and `durationMs`. It holds no call identifier, text or key. `scripts/latency-summary.mjs` reads such lines and prints the sample size, the median and the slowest. There is no metrics HTTP route.
+- `reply` counts prompts outside pause, fixed answers included, so it is not the model's response time. A prompt that gets no answer of its own gives no time. `correction` includes the coalescing window (`COALESCE_MS`, 750 ms by default). Typed calls are not measured.
+- Log lines are JSON, one object per line. The level is a number (30 is info, 40 warn, 50 error).
 
 ## 17. Deployment
 
 - One container built from a pinned `node:24` slim image: `npm ci`, `npm run build`, `npm start`. The fixture is bundled into the build.
 - Host requirements: always on (no sleep on idle), exactly one instance, HTTPS and long-lived secure WebSockets, a stable public URL, secrets held in the host's secret store, a health check on `/healthz`.
-- Deploys are triggered manually or from a dedicated `release` branch, never automatically from `main`.
+- State: the host is Railway. A copy of `main` was deployed by hand on 22 December 2026 with `VOICE_FLOW=probe`, which sends no request to a cashier, and answered `/healthz` then. It has not been checked since. No call has been made to it.
+- Deploys are triggered manually or from a dedicated `release` branch, never automatically from `main`. The deploy of 22 December 2026 was made by hand, with the host's automatic deploys turned off. There is no `release` branch yet.
+- The host documents that it keeps logs for 7 days on its Hobby plan and 30 days on Pro, so the log of a measured call has to be saved within that time. It reads single-line JSON and shows `msg` as the message. It matches log levels by name, and this server writes a number, so its level colours and filters may not work. That has not been tried, nor has `latency-summary.mjs` on a log exported from the host.
 - The container sets no call-flow or tracker value. A release deployment runs with `VOICE_FLOW` unset or `full`, and with `PLAYBACK_TRACKER=event` only after the first-live-call observations are recorded. The value `probe` is set on the host only for the first live-call checks and removed afterwards. A start-up log line states both values.
 - A deploy or restart ends every call and session in progress. When a running server answers a callback that reports the failed relay session of a call still in progress, the caller hears the line of section 8.4, which says to call again and ask for a new code. If no server answers it, that line is not said. New sessions start clean.
 - A passing health check does not prove that calls work. A test call is the only proof.
 
 ## 18. Performance targets
 
-Engineering targets, not claims: a median under 2 seconds from the caller's final question to the first spoken response, and under 2 seconds from a verified register change to the correction audio when the caller is quiet. Measurement is defined in [TEST_PLAN.md](TEST_PLAN.md): at least 10 calls, reporting sample size, median and slowest, with server-emission latency kept separate from observed phone-audio latency.
+Engineering targets, not claims: a median under 2 seconds from the caller's final question to the first spoken response, and under 2 seconds from a verified register change to the correction audio when the caller is quiet. Measurement is defined in [TEST_PLAN.md](TEST_PLAN.md): at least 10 calls, reporting sample size, median and slowest, with server-emission latency kept separate from observed phone-audio latency. No call has been measured yet, so there is no result against either target.
 
-## 19. Open decisions
+## 19. Decisions
 
 Decisions that cost money or need an account belong to the project owner.
 
-| Decision | Recommendation | Why | Owner decision |
+| Decision | Choice or recommendation | Why | Owner decision |
 |---|---|---|---|
-| Host | Railway (Hobby plan, about $5 per month including usage credit) | Its documentation states that WebSocket connections are exempt from duration and inactivity limits; services do not sleep unless serverless mode is enabled; a stable subdomain is provided. Render ($7 per month for an always-on instance) is the alternative. Fly.io is cheaper, but its WebSocket timeouts were not confirmed. | Yes |
-| Language model | Start with `claude-haiku-5-5`; compare with `claude-sonnet-5-5` and `claude-opus-5-5` on scripted utterances before the first live call | A phone conversation needs low latency. List prices per million input and output tokens, as of 3 November 2026: $0.10 and $0.50, $2 and $10, $4 and $20. | Yes |
-| Speech language and voice | `en-US` recognition, a clear English ElevenLabs voice | Solo callers are most likely to be judges; Indian English recognition and voice (`en-IN`) are available by configuration and are compared by ear on the first live call. | No |
+| Host | Railway (Hobby plan, about $5 per month including usage credit) | Its documentation states that WebSocket connections are exempt from duration and inactivity limits; services do not sleep unless serverless mode is enabled; a stable subdomain is provided. Render ($7 per month for an always-on instance) is the alternative. Fly.io is cheaper, but its WebSocket timeouts were not confirmed. | Decided |
+| Language model | `claude-opus-5-5` | All 97 scripted intents correct, and faster than `claude-sonnet-5-5` in the comparison of section 11.4. List prices per million input and output tokens, as of 3 November 2026: `claude-haiku-5-5` $0.10 and $0.50, `claude-sonnet-5-5` $2 and $10, `claude-opus-5-5` $4 and $20. | Decided on 22 December 2026 |
+| Speech language and voice | `en-US` recognition; no voice is set, which leaves it to the speech provider's default | Solo callers are most likely to be judges. Another language or voice is a change of code, and none has been compared by ear. | Decided for the voice |
 | Phone number | A US local number | Simple pricing: $1.15 per month and $0.0085 per minute inbound. Calls from India are international calls for the caller. | Yes |
 | Licence | MIT | Already in the repository. | Decided |
 
@@ -572,6 +621,8 @@ These could not be settled from documentation and are recorded on the first live
 6. Whether trial accounts can use ConversationRelay, and the maximum call duration.
 7. Recognition quality for the catalog words with the chosen language setting.
 
+8. What the platform does with a text it refuses: whether it sends an `error` message, and when.
+
 Until items 1 to 3 are observed and the event-observing tracker passes the consent-gate tests against recorded sequences, live calls run with the fail-closed tracker and cannot send requests.
 
 ## 21. Sources
@@ -583,7 +634,8 @@ Checked on 6 December 2026 unless a date is given.
 - Twilio webhook security <https://www.twilio.com/docs/usage/webhooks/webhooks-security>
 - Twilio US voice pricing <https://www.twilio.com/en-us/voice/pricing/us>; India voice guidelines <https://www.twilio.com/en-us/guidelines/in/voice>
 - Node.js release schedule <https://github.com/nodejs/release#release-schedule>
-- npm registry, for every package version in section 3
-- Railway <https://railway.com/pricing> and <https://docs.railway.com/networking/public-networking/specs-and-limits>; Render <https://render.com/pricing> and <https://render.com/docs/websocket>; Fly.io <https://docs.fly.io/about/pricing>
+- npm registry, for the main package versions in section 3
+- Railway <https://railway.com/pricing>, <https://docs.railway.com/networking/public-networking/specs-and-limits> and, for logs, <https://docs.railway.com/guides/structured-logging-production> (the last two checked on 25 December 2026); Render <https://render.com/pricing> and <https://render.com/docs/websocket>; Fly.io <https://docs.fly.io/about/pricing>
+- `connect-src` and WebSockets <https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src> (checked on 25 December 2026)
 - Playwright continuous integration guide <https://playwright.dev/docs/ci>
 - Anthropic API reference for structured outputs, models and prices <https://platform.claude.com/docs> (reference dated 3 November 2026; model IDs and prices are rechecked when the key is set up)

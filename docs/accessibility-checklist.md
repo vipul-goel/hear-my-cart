@@ -17,7 +17,7 @@ The browser tests in [`tests/e2e/register/a11y.spec.ts`](../tests/e2e/register/a
 
 - the axe rules tagged for WCAG levels A and AA, up to version 2.2, on the lane states and on each type of request card in the states it can reach;
 - that the register's actions work from the keyboard, and where focus is when a control is switched off or removed;
-- what the page puts in its status regions when a card arrives or changes, when a caller is waiting, and when the lane's connection or session changes;
+- what the page puts in its status regions when a card arrives or changes, when a caller is waiting, when a command is refused, when a request closed during a disconnection, and when the lane's connection or session changes;
 - layout at 320 CSS pixels wide, with text at twice its size, with wider text spacing, with forced colours and with reduced motion; target size; headings and named regions.
 
 They cannot show:
@@ -56,7 +56,7 @@ These were seen in the automated browser. Note in your record how each one affec
    sleep 20; curl -X POST -H 'Content-Type: application/json' -d '{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}' 'http://127.0.0.1:3000/api/dev/lanes/Lane%201234/requests'
    ```
 
-6. In Safari, Tab moves to buttons only when "Press Tab to highlight each item on a webpage" is switched on in Safari's advanced settings. Also switch on keyboard navigation in the Mac's keyboard settings. The names of these settings may differ between versions.
+6. In Safari, Tab moves to buttons only when "Press Tab to highlight each item on a webpage" is switched on, under Safari > Settings > Advanced. Also switch on keyboard navigation in the Mac's keyboard settings. The names of these settings may differ between versions.
 
 Record for each run: date, build (commit), computer, browser and version, screen reader, and the observer's role or initials.
 
@@ -95,7 +95,7 @@ Do not touch the mouse or trackpad from step K1 on. **Tab** moves forward, **Shi
 
 ## 4. The register with a screen reader
 
-Do the whole of this part twice on macOS: once with VoiceOver and Safari, once with VoiceOver and Chrome. Command+F5 turns VoiceOver on and off. The VoiceOver keys (VO) are Control+Option. VO with the arrow keys reads item by item, VO+U opens the lists of headings and controls, and VO+Command+H jumps to the next heading.
+Do the whole of this part twice on macOS: once with VoiceOver and Safari, once with VoiceOver and Chrome. The VoiceOver keys (VO) are Control and Option pressed together, or Caps Lock. VO+A reads from where you are to the end of the page, and VO+Q turns single-key navigation on or off. For turning VoiceOver on, moving item by item, listing headings and reading a table, use the commands in VoiceOver's own help on that Mac, and note in the record which ones you used.
 
 For every step that expects an announcement, record the words heard, whether VoiceOver said it at once or only when you moved to it, and where focus was before and after.
 

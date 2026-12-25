@@ -1,6 +1,6 @@
 # Hear My Cart feature specification
 
-> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Nothing here claims an implemented feature or a completed test.
+> Status: this document describes the system as it is built. No live phone call has been made yet, so what it says about a phone call has been tested with scripted and typed callers only. The acceptance criteria are conditions to meet, not test results.
 
 This document states what Hear My Cart does for the people who use it. Related documents:
 
@@ -59,6 +59,8 @@ Every feature in this document is P0 unless it is listed in [section 9](#9-optio
 | Cashier | A real person in staffed mode. A backend simulated cashier in solo mode. |
 | Checkout | Simulated. The call ends before payment. Nothing is paid. |
 
+This table says what each part is on a phone call. No live phone call has been made yet, and no phone call can send a request to a cashier yet ([section 6.5](#65-confirmation-discipline)). Requests are sent only in tests and by the typed caller of [section 3.3](#33-local-development).
+
 The price rules apply to this demo only. They are not a general model of real retail pricing.
 
 ## 2. Actors and authority
@@ -83,6 +85,8 @@ Consequences of this table:
 
 ### 3.1 Staffed checkout with a real call
 
+On a phone call today, this journey stops at step 10: the readback is heard, and step 11 sends nothing ([section 6.5](#65-confirmation-discipline)). The typed caller can follow all of it.
+
 1. The cashier opens the demo register. It allocates one private lane for that browser.
 2. The cashier creates a synthetic basket and chooses Start empty or Load sample.
 3. The cashier offers to read the published demo phone number and a one-time pairing code aloud. The code is shown only on this cashier's register. The shopper can save the number for future use.
@@ -103,7 +107,7 @@ Consequences of this table:
 
 ### 3.2 Solo judge, phone only
 
-There is no sign-in, pairing, second player or website.
+There is no sign-in, pairing, second player or website. On a phone call today, this journey stops at the readback of step 4, as in section 3.1. The typed caller can follow all of it.
 
 1. The judge calls and presses 1 at the welcome.
 2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
@@ -514,12 +518,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Background speech and ambient cashier speech never count as consent.
 - An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
 - Earlier model turns are discarded on interruption, pause, new input or reset.
-- On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt and keypad options. The whole correction can be finished by keypad.
+- On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt and keypad options. The whole correction can be finished by keypad. An answer of the model that arrives after that prompt is dropped.
 - On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared, and a request that is QUEUED, DELIVERED or DISCUSS becomes EXPIRED with the reason recorded and its card disabled. A draft is also cleared when the cashier completes the checkout (End from READY).
 - A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired. If a command may already have been committed, it is reconciled on the same cashier session without new disclosures to the shopper. It is never applied to a new generation.
 - Call-end handling is the same whichever call-end signal arrives first, and runs once.
-- If the relay socket drops while the phone call is still up, the normal call-end handling runs. When the platform's callback after the relay session reports that the session failed while the call is still in progress, the call hears, in the platform's own voice, “This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.” Then the call ends. This depends on the callback reaching a running server. It is the same for any dropped socket, on unpaired and solo calls too.
-- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. Three errors in a row produce the feed-loss notice.
+- If the relay socket drops while the phone call is still up, the normal call-end handling runs. When the platform's callback after the relay session reports that the session failed while the call is still in progress, the call hears, in the platform's own voice, “This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.” Then the call ends. This depends on the callback reaching a running server. It is the same for any dropped socket, on unpaired and solo calls too. When a solo call's connection drops, its demo and its bill end with the call.
+- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. A line that was queued again after an error is not queued a second time. A readback is also read again after an error, once at most: only the new reading can be confirmed, so if both are heard, a 1 after the first sends nothing. Three errors in a row produce the feed-loss notice. A key pressed between two errors starts the count again.
 - Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
 - A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
 - The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, the end of the lane's session, or the loss of the call's own connection to the server. The line for a lost connection is the same on unpaired and solo calls. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
@@ -553,12 +557,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Behaviour**
 
-- Every register action is reachable by keyboard and works with a screen reader.
+- Every register action must be reachable by keyboard and work with a screen reader. Automated accessibility checks run in a browser; no check with a screen reader has been made yet ([accessibility-checklist.md](accessibility-checklist.md)).
 - New cards are announced through an accessible live announcement, a visual indicator and one optional chime, without moving keyboard focus.
 - No meaning depends on colour or the chime alone.
 - Cards persist until resolved; they are never disappearing toasts.
 - The shopper needs no screen at any point.
-- The solo path runs on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path.
+- The solo path must run on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path. This has not been shown: no live call has been made, and no phone call can send a request yet ([section 6.5](#65-confirmation-discipline)).
 
 **Acceptance criteria**
 
@@ -578,12 +582,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Behaviour**
 
 - A clean clone installs, builds and runs local mock mode with no secrets.
-- A `.env.example` lists placeholder key names only.
+- A `.env.example` lists placeholder key names only. Today it also gives the default of every setting that has one, such as waiting times. It holds no secret and no real account value: settings without a default, the secrets among them, are empty there.
 - Production refuses mock providers or missing secrets and exposes no debug routes.
-- Another person can run the documented mock mode and test the hosted live mode without a private login or help from the developer.
+- Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: no phone call can send a request, no number is published, and the one hosted copy was deployed on 22 December 2026 with only the probe flow of the first live-call checks.
 - The documentation describes actual built behaviour, the keypad map and recovery paths.
-- Latency is reported separately from features, with sample size, median and slowest call. Targets are engineering targets, not claims. Measurement is in [TEST_PLAN.md](TEST_PLAN.md).
-- Test evidence is published with sensitive data removed.
+- Latency is reported separately from features, with sample size, median and slowest call. Targets are engineering targets, not claims. Measurement is in [TEST_PLAN.md](TEST_PLAN.md). No call has been measured yet.
+- Test evidence is published with sensitive data removed. The one record in the repository, [first-live-call.md](evidence/first-live-call.md), is not filled in yet.
 
 **Acceptance criteria**
 
@@ -714,11 +718,53 @@ Rules:
 ### 6.7 Pause mode
 
 - `*` pauses or resumes speech interpretation.
-- In pause mode the application discards new speech, and messages are not interruptible by speech where the platform allows. This is confirmed on the first live call.
+- In pause mode the application discards new speech, and the call asks the platform to let only keys, not speech, interrupt its messages. Whether the platform does so has not been observed on a live call yet.
 - Request outcomes and keypad controls keep working. Optional alerts are not spoken.
 - Entering pause cancels any unsent draft.
 - The pause message explains that the microphone may still send audio to the speech providers.
 - Alerts are switched by speech only, so they cannot be changed while speech is paused. The pause message says so.
+
+### 6.8 Fixed lines
+
+The words the call says at these moments, as built. Item names, counts and amounts are examples: they come from the catalog and the current register state. A line about a closed request leaves out the item, the count and “You can make a new request.” once the lane or the checkout has ended, and the item and the count while the bill cannot be read. A sentence that names a key is left out where that key would no longer do what it says. The lines for each request state are in [section 7.4](#74-request-states), and what each key says is in [keypad.md](keypad.md).
+
+| Moment | Words |
+|---|---|
+| Welcome | “Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.” |
+| Speech at the welcome | “Please choose with the keypad.”, then the choices |
+| Two unanswered repeats of the welcome | “No choice was made, so this call will end now. Goodbye.” |
+| Start of a solo demo, with the sample question | “This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.” |
+| Code entry | “Enter the six-digit code from the cashier. Press star to start again.” |
+| Speech during pairing | At the code: “Please use the keypad to enter the code.” At the readback: “Please use the keypad. Press 1 to connect, or 2 to cancel.” While the cashier has not answered: “Waiting for the cashier to accept.” |
+| Store and lane readback | “The code is for Lane 4821 at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.” Without the second sentence when 1 came first ([F01](#f01-pairing-and-isolated-baskets)). |
+| Third wrong code | “That code was not accepted. Pairing is not available on this call.”, then the choices of the welcome |
+| Key with no action | “That key does nothing here.”, said alone where 0 does nothing. Elsewhere what 0 does follows: “Press 0 for help.”, “Press 0 to hear the choices again.”, “Press 0 to leave the keypad menu.” or “Press 0 to go back to the item list.” |
+| End of a readback | “After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.” |
+| End of a withdraw offer | “After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.” |
+| Three interrupted readbacks | “The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.” For a request, while factual replies are withheld: “Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.” An offer to withdraw that was interrupted three times gets the first line word for word; there 2 keeps the request. |
+| Request already open | “A request is already open. Press 6 for its status.” |
+| Item not on the bill | “Filter coffee is not on the bill.” |
+| Two tasks in one utterance | “Please ask for one thing at a time.” |
+| Unsupported request | “I can't help with that. Press 0 for help.” |
+| Quantity out of range | “A quantity must be from zero to ninety-nine. Nothing was sent.” |
+| No change | “Nothing was sent. The bill shows two packets of instant coffee.” |
+| No receipt after 5 seconds | “The register has not yet confirmed that your request is on the cashier’s screen.” |
+| Declined | “The cashier declined your request for instant coffee. Two packets are on the register.” |
+| Withdrawn | “You withdrew your request for instant coffee. Two packets are on the register.” |
+| STALE | “Your request for instant coffee was closed, because the item changed on the bill. You can make a new request.” |
+| EXPIRED | “Your request for instant coffee expired before the cashier acted on it. You can make a new request.” When the lane ends: “Your request was cancelled, because the checkout was reset.” or “Your request was cancelled, because the checkout was cancelled.” When the call itself ends, nothing is announced. |
+| FAILED | “The register could not make the change, because the checkout is closed.”; “The register could not make the change to instant coffee, because the quantity was out of range.”; “The offer could not be applied to rice.”; “The register rejected the change to instant coffee.” While the call is paired and the checkout is open: “You can make a new request.” |
+| Ready refused, a request is open | “Your basket cannot be marked ready yet, because your request for rice is still open. Press 6 for its status.” |
+| End refused, or Ready on a basket already ready | “The checkout cannot be finished yet, because your request for rice is still open. Press 6 for its status.” |
+| Solo, 9 with nothing waiting | “Nothing is waiting for the simulated cashier.” |
+| Feed loss | “There is a connection problem. I cannot give current bill details right now.” |
+| Watched line removed | “Instant coffee is no longer on the bill. I have stopped following it.” |
+| Pause | “Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Alerts cannot be changed while speech is paused. Press star to resume.” |
+| End from READY | “The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye.” |
+| End of a solo demo | “The solo demo is finished, so this call will end now. Thank you, and goodbye.” |
+| End from SCANNING | “The cashier cancelled this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.” |
+| Reset | “The cashier reset this checkout, so this call will end now. To carry on, call again and ask the cashier for a new code.” |
+| End of the lane's session | “The checkout session has ended, so this call will end now. To carry on, call again and ask the cashier for a new code.” |
 
 ## 7. Cashier screen and request lifecycle
 
@@ -741,16 +787,17 @@ Rules:
 - A new card shows the item and size, unit price, existing and requested quantities, status and actions.
 - A new card triggers one optional chime, a visual indicator and an accessible live announcement. A chime failure does not affect delivery.
 - The register never steals keyboard focus and never hides a card in a disappearing toast.
-- After a reconnect the register receives the current state and every open card again.
+- After a reconnect the register receives the current state and every open card again. For a request that closed while the page was disconnected, the page says so in words that stay: “The request for Instant coffee, 200 g closed while the register was disconnected. This page was not told how. Check the basket.”
+- A refused command is shown in words that stay until the next command of its kind. Reset also takes away the refusal of a scan, a quantity, a removal or a discount; that of a card command stays.
 
 ### 7.2 Request cards
 
 | Card | Primary action | Alternatives |
 |---|---|---|
 | Instant coffee, 200 g, 2 → 1 | Change to 1 | Check with shopper, Decline |
-| Remove bread, one loaf → 0 | Remove bread | Check with shopper, Decline |
+| Remove bread, one loaf → 0 | Remove Bread | Check with shopper, Decline |
 | Review price | Review against demo catalog and select Reviewed, no change | Check with shopper, Decline |
-| Check rice discount | After review, Apply ₹40 rice discount if available | Reviewed, no change, Check with shopper, Decline |
+| Check rice discount | After review, Apply ₹40.00 Rice discount if available | Reviewed, no change, Check with shopper, Decline |
 
 ### 7.3 Cashier action rules
 
@@ -860,7 +907,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 - The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void, the caller hears “Pairing did not complete. Ask the cashier for a new code to try again.”, and the call goes back to the welcome.
 - A pending reservation cannot be reused by another call.
 - After any void (expiry, rejection by either side, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.
-- Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number, made at the start of the call; callers whose number is withheld share one limit. Browsers are keyed by IP address. Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes, where every code checked counts, a correct one included; 10 new lanes per IP address in 10 minutes. The hashed caller key is held for as long as the call lasts, and for 10 minutes after the caller's last counted attempt.
+- Attempts are rate-limited per source. Calls are keyed by a keyed hash of the caller number, made at the start of the call; callers whose number is withheld share one limit. Browsers are keyed by IP address; behind a host's proxy they share one limit until the number of proxies is set ([TRD.md](TRD.md), section 15). Neither is logged. Defaults (configurable): 5 pairing attempts per caller in 10 minutes, where every code checked counts, a correct one included; 10 new lanes per IP address in 10 minutes. The hashed caller key is held for as long as the call lasts, and for 10 minutes after the caller's last counted attempt.
 - A code spoken aloud in a queue is not suitable as the only proof of identity in a real deployment.
 
 ### Sessions and lanes
@@ -900,12 +947,12 @@ The request deadlines and the pairing code validity are fixed by this specificat
 
 ## 9. Optional features (P1)
 
-These are outside the P0 release scope and are built only if time permits.
+These are outside the P0 release scope. None of the first three is built.
 
 - A slower speech preference.
 - Extended item browsing.
 - Basket-level discounts with no item allocation.
-- An optional architecture diagram.
+- An optional architecture diagram. [TRD.md](TRD.md), section 2, has one.
 
 ## 10. Exclusions
 
@@ -931,7 +978,8 @@ Not part of Hear My Cart:
 ## 11. Open points
 
 1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. These are observed on the first live call. Until then no request can be sent or withdrawn on a live call.
-2. Pause mode on live calls. Whether messages can be made non-interruptible by speech while paused is confirmed on the first live call.
+2. Pause mode on live calls. Whether the platform keeps speech from interrupting messages while speech is paused has not been observed on a live call yet.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
-4. Unfixed wording. The exact words are not yet fixed for: the welcome, the press-1 instruction at the end of a readback, the outstanding-acknowledgement notice, the pause explanation, the Ready-blocked reason, the STALE, EXPIRED and FAILED explanations, the pairing-unavailable message, the no-change message, the solo sample question and the closing words. The same applies to the prompt for a key with no action, the welcome goodbye, the request-already-open message, the not-on-the-bill message, the one-thing-at-a-time prompt, the nothing-was-sent message after three interrupted readbacks, and the solo nothing-is-waiting message.
-5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. A keypad toggle for alerts is a possible later addition.
+4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. No caller on a live phone call has heard them yet.
+5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. There is no key for alerts.
+6. Reading a request back again. An interrupted readback is read again 1.5 seconds after the caller's words are complete, or 5 seconds after the last sign of speech if their end is not reported. The 5 seconds were chosen without a live call.

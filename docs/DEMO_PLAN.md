@@ -1,6 +1,6 @@
 # Hear My Cart demo plan
 
-> Status: specification. This document describes intended behaviour and is updated to match the built system before release. Sections 4 and 5 say what runs today, and the speech of the call quoted in section 2 is what the solo demo says now. Nothing else here claims an implemented feature or a completed test.
+> Status: the software in this runbook is built, and the speech it quotes is what the call says. Today only section 4, the local demo without a phone, can be shown from start to end. No live phone call has been made yet, and no phone call can send a request to a cashier yet, so sections 2 and 3 cannot be completed on a phone ([section 5](#5-what-can-be-shown-after-each-stage-of-the-build)).
 
 This is a runbook. Use it to demonstrate Hear My Cart alone or with a second person, and to check that the demonstration shows what it should.
 
@@ -36,6 +36,8 @@ What the demo is meant to show:
 
 ### Three ways to run it
 
+"Real" says what each part is in a run on a phone. The first two ways need a phone number, a host and a playback signal that the server recognises. One hosted copy was deployed by hand on 22 December 2026 and answered its health check then; it has not been checked since. It was set to the probe flow of the first live-call checks, which sends nothing to a cashier, and no call has been made to it.
+
 | Mode | Call | Model | Register | Cashier | Use |
 |---|---|---|---|---|---|
 | Solo (section 2) | Real | Real | Simulated | Simulated | Judges, and anyone with only a phone |
@@ -44,7 +46,7 @@ What the demo is meant to show:
 
 ## 2. Solo path, phone only
 
-**Prerequisite:** an ordinary phone. No sign-in, no website, no second person. Dial the demo number published with the project. Your carrier may charge for the call.
+**Prerequisite:** an ordinary phone. No sign-in, no website, no second person. Dial the demo number published with the project; none is published yet. Your carrier may charge for the call.
 
 Each call starts a fresh basket at ₹1,140. Calls do not affect each other.
 
@@ -64,12 +66,12 @@ What a phone call can and cannot do today is in [section 5](#5-what-can-be-shown
 
 | Step | The caller does | Expected speech | Basket state and total |
 |---|---|---|---|
-| 1 | Dial. Listen to the welcome. | The welcome says this is an AI, says this is a store simulation, asks you not to give personal or payment details, and offers 1 for a solo demo or 2 for a staffed checkout. No items are named. | Nothing disclosed yet. |
+| 1 | Dial. Listen to the welcome. | "Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again." No items are named. | Nothing disclosed yet. |
 | 2 | Press 1. | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help." | Instant coffee ×2, rice ×1, bread ×1, tea ×1. **₹1,140** |
 | 3 | Say: "How many coffees?" | A short answer from the register: "Instant coffee. Two packets are on the register." The register is never described as having a mistake. | Unchanged. **₹1,140** |
 | 4 | Say: "Ask them to make it one." | A readback of the exact item, the current quantity and the new quantity: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again." | Unchanged. Coffee still ×2. **₹1,140** |
 | 5 | Wait for the readback to finish. Press **1**. | "Sending your request." Then: "The simulated cashier received your request. Press 9 to have them review it." This is the acknowledgement. The bill has not changed. | Coffee still ×2. **₹1,140** |
-| 6 | Press **9**. | The simulated cashier approves. If the register takes more than 2 seconds: "Approved. I'm waiting for the register." Then, once the register shows the change: "Your bill now shows one packet. Your current total is nine hundred rupees." Then: "Ask about another item, or press 8 for a review total." | Coffee ×1. **₹900** |
+| 6 | Press **9**. | The simulated cashier approves. If the register takes more than 2 seconds: "Approved. I’m waiting for the register." Then, once the register shows the change: "Your bill now shows one packet. Your current total is nine hundred rupees." Then: "Ask about another item, or press 8 for a review total." | Coffee ×1. **₹900** |
 | 7 | Say that you want the rice discount reviewed, for example "Ask them to check the rice discount." | A readback of the exact review type: "Rice, 5 kg bag. Ask the cashier for a discount review of this item? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again." | Unchanged. **₹900** |
 | 8 | Wait for the readback to finish. Press **1**. | "Sending your request." Then: "The simulated cashier received your request. Press 9 to have them review it." | Unchanged. **₹900** |
 | 9 | Press **9**. | The simulated cashier applies the ₹40 rice offer. Once the register shows it: "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." Then: "Ask about another item, or press 8 for a review total." | Rice line has a ₹40 discount. **₹860** |
@@ -126,18 +128,18 @@ Two roles: the cashier uses the console in a browser, the caller uses a phone. O
 | 1 | Open the register. Create a lane. Choose **Load sample**. | | The console shows a lane label and the four sample lines. Load sample is offered only on a fresh basket. | Instant coffee ×2, rice ×1, bread ×1, tea ×1. **₹1,140** |
 | 2 | Issue a code. Read the phone number and the six-digit code to the caller. | | The code appears only on this console. It is valid for 90 seconds. | **₹1,140** |
 | 3 | | Dial. | The welcome, as in solo step 1. Nothing about the basket is said. | **₹1,140** |
-| 4 | | Press **2**. | A prompt for the six-digit code. Wording is not fixed. | Not disclosed. |
-| 5 | | Enter the six digits. | The code is submitted on the sixth digit. `*` clears the entry. The store and lane are read back, with 1 to connect and 2 to reject. | Not disclosed. |
-| 6 | | Press **1**. | The caller waits for the cashier. The console shows a pending caller on the matching lane. | Not disclosed. |
-| 7 | Accept the pending caller. | | "Connected. Ask about your bill or press 0 for help." The console shows the lane as paired. | **₹1,140** |
-| 8 | | Say: "How many coffees?" | Two packets of instant coffee. | **₹1,140** |
-| 9 | | Say: "Ask them to make it one." | A readback: "Ask the cashier to change two packets to one?" It ends by telling the caller to press 1. | Coffee ×2. **₹1,140** |
-| 10 | | Wait for the readback to finish. Press **1**. | Caller hears "Sending your request." The console shows a request card without taking keyboard focus: instant coffee, 200 g, unit price, 2 changing to 1, status, and the actions Change to 1, Check with shopper and Decline. There is an optional chime and an accessible live announcement. When the console reports the card as rendered, the caller hears: "Your request is on the cashier's screen." | Coffee still ×2. **₹1,140** |
-| 11 | Click **Change to 1**. | Listen. | If the register takes more than 2 seconds the caller hears "Approved. I'm waiting for the register." Once the register shows the change: "Your bill now shows one packet. Your current total is nine hundred rupees." | Coffee ×1. **₹900** |
-| 12 | | Ask for the rice discount review. Wait for the readback. Press **1**. | "Sending your request." A card appears: check rice discount, with Apply ₹40 rice discount, Reviewed, no change, Check with shopper and Decline. | **₹900** |
-| 13 | Review the card. Click **Apply ₹40 rice discount**. | Listen. | The caller hears the rice discount is on the register and the new total, ₹860. The card closes as verified. | Rice discount ₹40. **₹860** |
-| 14 | Click **Ready**. | Listen. | Ready is blocked while any request is open. With none open, the caller hears the review total, ₹860, with an offer to repeat. Nothing says paid. | **₹860** |
-| 15 | Click **End**. | Listen. | Closing words, then the call ends. End from Ready completes the simulated checkout. | **₹860** |
+| 4 | | Press **2**. | "Enter the six-digit code from the cashier. Press star to start again." | Not disclosed. |
+| 5 | | Enter the six digits. | The code is submitted on the sixth digit. `*` clears the entry. The call says the lane and the store: "The code is for Lane 4821 at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel." The number is the one in the lane label that the console shows. | Not disclosed. |
+| 6 | | Press **1**. | "Waiting for the cashier to accept." The console shows a pending caller on the matching lane. | Not disclosed. |
+| 7 | Click **Accept caller**. | | "Connected. Ask about your bill or press 0 for help." The console shows the lane as paired. | **₹1,140** |
+| 8 | | Say: "How many coffees?" | "Instant coffee. Two packets are on the register." | **₹1,140** |
+| 9 | | Say: "Ask them to make it one." | "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again." | Coffee ×2. **₹1,140** |
+| 10 | | Wait for the readback to finish. Press **1**. | Caller hears "Sending your request." The console shows a request card without taking keyboard focus: instant coffee, 200 g, unit price, 2 changing to 1, status, and the actions Change to 1, Check with shopper and Decline. There is an optional chime and an accessible live announcement. When the console reports the card as rendered, the caller hears: "Your request is on the cashier’s screen." | Coffee still ×2. **₹1,140** |
+| 11 | Click **Change to 1**. | Listen. | If the register takes more than 2 seconds the caller hears "Approved. I’m waiting for the register." Once the register shows the change: "Your bill now shows one packet. Your current total is nine hundred rupees." | Coffee ×1. **₹900** |
+| 12 | | Ask for the rice discount review. Wait for the readback. Press **1**. | "Sending your request." A card appears: check rice discount, with Apply ₹40.00 Rice discount, Reviewed, no change, Check with shopper and Decline. | **₹900** |
+| 13 | Review the card. Click **Apply ₹40.00 Rice discount**. | Listen. | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." The card closes as verified. | Rice discount ₹40. **₹860** |
+| 14 | Click **Ready for review**. | Listen. | Ready is blocked while any request is open. With none open: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." Nothing says paid. | **₹860** |
+| 15 | Click **End: complete the simulated checkout**. | Listen. | "The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye." Then the call ends. | **₹860** |
 
 Reverse order works in staffed mode too. Request the rice review first (₹1,140 to ₹1,100), then the coffee change (₹1,100 to ₹860).
 
@@ -155,11 +157,11 @@ Shows that the register, not the card, decides what is true. Run steps 1 to 10 f
 | Cashier does | Caller hears | Notes |
 |---|---|---|
 | Check with shopper | "The cashier would like to check the item with you." | The request stays open. The 120-second pre-approval clock is not reset. |
-| Decline | That the request was declined. Wording is not fixed. | Quantity is reported only if it is fresh. |
-| Ready while a request is open | The reason, once. Wording is not fixed. | The basket stays in scanning. |
+| Decline | "The cashier declined your request for instant coffee. Two packets are on the register." | Quantity is reported only if it is fresh. |
+| Ready while a request is open | "Your basket cannot be marked ready yet, because your request for rice is still open. Press 6 for its status." | Said once for a request. The basket stays in scanning. |
 | The caller sends a request while the basket is Ready | The normal request speech. | The basket stays Ready. End is blocked while the request is open. If the cashier applies a change, the basket returns to scanning and the review total is withdrawn. |
-| Edit the basket after Ready | That the previous review total is withdrawn and the basket has been updated. | The basket returns to scanning. |
-| Do nothing for 120 seconds | That the request expired. A fresh request can be made. | Expired cards cannot be used. |
+| Edit the basket after Ready | "Your basket changed after it was marked ready, so the earlier review total no longer stands.", then the current total. When the edit is an approved request, the total comes at the end of that request's outcome instead. | The basket returns to scanning. A 7 after the edit, when no request's outcome followed, says "Your basket is no longer marked ready.", then the current total. |
+| Do nothing for 120 seconds | "Your request for instant coffee expired before the cashier acted on it. You can make a new request." | Expired cards cannot be used. |
 
 ### Alerts variant (optional)
 
@@ -170,7 +172,7 @@ Use a new lane and **Start empty**. Scan instant coffee once (₹240). The calle
 | Try | Expected |
 |---|---|
 | A wrong code | Pairing does not complete. Nothing about any basket is said. |
-| Three wrong codes | The call says that pairing is not available on this call and returns to the welcome menu. |
+| Three wrong codes | "That code was not accepted. Pairing is not available on this call.", then the choices of the welcome. |
 | Wait over 90 seconds | The code is void. The console shows an "Issue new code" button. Codes are not reissued automatically. The button is shown after any void code: expiry, a rejection by either side, or an acceptance that never came. It is not offered while the lane is linked to a call. |
 | Confirm with 1, then do not accept for 30 seconds | The code is void and the caller hears that pairing did not complete. The console shows "Issue new code". |
 | Press 2 at the pairing confirmation | The link is not made. Nothing is disclosed. |
@@ -220,7 +222,7 @@ Keep the register page visible: the call says that a card is on the cashier's sc
 | 8 | Click **Accept caller** within 30 seconds. | | "Connected. Ask about your bill or press 0 for help." | ₹1,140 |
 | 9 | | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
 | 10 | | `Ask them to make it one.` | The readback: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again." | ₹1,140 |
-| 11 | | `/1` after the readback | "Sending your request." A card appears on the page. Then: "Your request is on the cashier's screen." | ₹1,140 |
+| 11 | | `/1` after the readback | "Sending your request." A card appears on the page. Then: "Your request is on the cashier’s screen." | ₹1,140 |
 | 12 | Click **Change to 1** on the card. | | "Your bill now shows one packet. Your current total is nine hundred rupees." | ₹900 |
 | 13 | | `Ask them to check the rice discount.` | The readback: "Rice, 5 kg bag. Ask the cashier for a discount review of this item?" and the same keys. | ₹900 |
 | 14 | | `/1` after the readback | A second card appears on the page, and the call says the same lines as in step 11. | ₹900 |
@@ -260,7 +262,7 @@ The mock provider follows keyword rules, so it does not take every sentence that
 
 ### Other ways to run it
 
-- **A card without a caller.** A development-only route, `POST /api/dev/lanes/:lane/requests`, puts a request card on a lane in place of a caller's confirmed request. `:lane` is the lane label, URL-encoded. The JSON body for one instant coffee is `{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}`, and for the rice discount review `{"sku":"RIC","proposal":{"kind":"discountReview"}}`. The cashier's clicks and the totals are the same as in the staffed run. With no call on the lane, nobody hears the outcome.
+- **A card without a caller.** A development-only route, `POST /api/dev/lanes/:lane/requests`, puts a request card on a lane in place of a caller's confirmed request. `:lane` is the lane label, URL-encoded. The JSON body for one instant coffee is `{"sku":"COF-I","proposal":{"kind":"setQuantity","quantity":1}}`, and for the rice discount review `{"sku":"RIC","proposal":{"kind":"discountReview"}}`. The cashier's clicks and the totals are the same as in the staffed run. With no call on the lane, nobody hears the outcome. The route refuses (403) a request from another address, one with a forwarding header, and one whose `Host` is not a loopback name. It cannot tell a forward that adds no header and keeps a loopback `Host`, so do not expose the development server. The route does not exist in production.
 - **The browser tests**, `npm run test:e2e -- tests/e2e/staffed`. A scripted caller pairs with the console in a browser, sends the requests and hears the outcomes, with the same checkpoints. They stop before Ready and End.
 - **The typed caller in tests**, `npm test -- tests/integration/typed-caller`. The terminal's own program runs against the whole server, with a cashier on the real register socket, for the staffed and the solo path.
 - **The solo path in tests**, `npm test -- tests/integration/solo`. A scripted caller goes through section 2.
@@ -279,13 +281,13 @@ Stages are in build order. A stage can be shown once it is done. Nothing at an e
 | Stage | What can be demonstrated | How to show it | What is not yet real |
 |---|---|---|---|
 | Workspace | The project starts in mock mode with no secrets. The sample fixture loads. Logs are redacted. | `npm run dev:mock`. Open the health endpoint. Run lint, type check and the test command. | No call, register, console or model. |
-| Voice and model adapters | The signed Twilio webhook and WebSocket paths, the model adapter behind configuration, and a mock caller that drives the real path with typed speech and keys. | Run `npm test -- tests/integration/voice`: its tests use the mock caller, and some show a request with a wrong signature rejected. Once a number and host exist, make a first live call. Check greeting, two-way speech, one model reply, interruption and a harmless keypad readback. | No basket or register. The playback tracker fails closed until live event shapes are observed, so no request can be confirmed on a live call yet. |
+| Voice and model adapters | The signed Twilio webhook and WebSocket paths, the model adapter behind configuration, and a mock caller that drives the real path with typed speech and keys. | Run `npm test -- tests/integration/voice`: its tests use the mock caller, and some show a request with a wrong signature rejected. With a number and a host, the probe flow is for a first live call: greeting, two-way speech, one model reply, interruption and a harmless keypad readback. | No basket or register. No live call has been made. The playback tracker fails closed until live event shapes are observed, so no request can be confirmed on a live call yet. |
 | Register and request logic | The arithmetic checkpoints (₹1,140, ₹900, ₹860, and ₹1,100 in the reverse order), the request lifecycle, stale and manual-edit handling, simulated write results. | Run the domain tests and show their named results. Show the checkpoint table. | No screen, no phone. Write results are simulated. |
 | Cashier console | Lane creation, scans, quantity and discount controls, pairing controls, the persistent request card with its actions, keyboard use, screen-reader announcements and render receipts. | Open the console. Create a lane, load the sample, scan, change a quantity, apply the rice offer. Use only the keyboard. Run the browser tests. | No caller. Any card shown comes from tests or development tooling, not a phone. |
 | Shopper conversation | Questions, clarification, watches and alerts, help, pause, the keypad, readback and fresh consent. No direct edit by voice. | Use the typed caller in mock mode. From section 2's unscripted list, the mock provider understands "How much is the bread?", "What is the total?", "Are there any discounts?", "Remove the bread.", "Make the coffee two." and "Ask them to check the price of the tea." It does not understand "And the whole line?", "Why are there two coffees?" or "What changed?". Try an early 1, a typed "yes" and a cancel at a readback: none of them sends anything. Then a fresh 1 after a readback sends the request (section 4). With the mock provider the typed caller cannot show watches or alerts, because the mock does not understand a request for one. For those, run `npm test -- tests/integration/voice/conversation`, which uses simulated calls. | No real speech and no live model. A typed call shows consent only with the terminal's own report that a line has been shown. Live consent is not shown until the playback tracker is confirmed. |
 | Staffed flow | Pairing, the full request lifecycle with the console, committed outcomes, decline, withdraw, review, stale state and a second lane. | By hand: the staffed run in section 4, typed in a terminal against the console. Then try **Decline** on a card, or 6 and then 1 in the call to withdraw a request. In tests: run the browser tests in `tests/e2e/staffed`: a scripted caller and the console pair, correct the coffee and apply the rice offer, and other tests run the manual correction and two lanes at once. Run the tests in `tests/integration/staffed` for decline, withdraw, review, stale state, Ready and End. | The caller types, or is scripted in the tests; neither is a phone call, and a phone call cannot send a request yet. Nothing is spoken unless a live call has been made. |
 | Solo mode | A phone-only judge path with the simulated cashier, both fixture orders, and refusal of key 9 on a staffed call. | By hand: the solo run in section 4, typed in a terminal, in both orders. In tests: run `npm test -- tests/integration/solo`: a scripted caller goes through section 2 in both orders, with the same totals. The tests in `tests/integration/staffed` show that 8 and 9 do nothing on a staffed call. | The caller types, or is scripted in the tests. In a typed call the terminal tells the server when a readback has been shown, and in the tests a stand-in tells it that the readback has finished. A phone call has neither. The default playback tracker fails closed, and the event-observing one recognises no playback event yet. With either, a phone call sends no request today, so the steps of section 2 can be followed on one only up to the first readback, in either order. While that readback waits, 8 does not give the review total. Press 2 to cancel the request, then 8: the review total is still ₹1,140. Needs the live number and model to count as the real demo. Mock results are not live results. |
-| Release candidate | The whole product on the deployed host: real number, real model, signed adapter, clean build, and the automated, accessibility and outage checks. | Run sections 2 and 3 on the hosted number. Run the rehearsal checklist in section 6. Show the clean-clone steps. | Human-observed results exist only after someone has done them and recorded them. Nothing about participant feedback, screen-reader checks or response times is real until then. |
+| Release candidate | The whole product on the deployed host: real number, real model, signed adapter, clean build, and the automated, accessibility and outage checks. | Run sections 2 and 3 on the hosted number. Run the rehearsal checklist in section 6. Show the clean-clone steps. | This stage has not been reached. A copy deployed by hand on 22 December 2026, with the probe flow, answered its health endpoint then and has not been checked since; no call has been made to it. Human-observed results exist only after someone has done them and recorded them. Nothing about participant feedback, screen-reader checks or response times is real until then. |
 
 ## 6. Rehearsal checklist
 
@@ -350,7 +352,7 @@ A result is never faked. Do not type a total, edit the register to match a spoke
 | Cashier console disconnect | The console reconnects, and the server sends the current state and any open cards again, with the same card ID. After about 15 seconds with no heartbeat the register source shows as stale, and the caller is not given a current total until it resynchronises. A card not seen within 5 seconds is reported to the caller as awaiting acknowledgement. A request not approved within 120 seconds expires. | Reload the console page. Check that the card is there once. If the request expired, make a fresh one. If the lane was reset, issue a new code on it, call again and pair. If the service restarted, create a new lane first. Say what happened. |
 | Consent keypress does not register | The press is discarded. No card is sent. The readback expires after 45 seconds. | Wait for the readback to end. Press 1 once. If nothing happens, press 7 to hear the readback again, then press 1. Do not send the request any other way. If it still fails, say so and move to the local demo, labelled as not a call. |
 
-Other unresolved states are spoken honestly. After approval, "Approved. I'm waiting for the register." means the register has not changed yet. After 10 seconds without a verified change, the caller hears "I can't confirm the change yet. Please check with the cashier." Do not click the card again. A possibly applied change is never retried blindly. Check the register total and wait for the result.
+Other unresolved states are spoken honestly. After approval, "Approved. I’m waiting for the register." means the register has not changed yet. After 10 seconds without a verified change, the caller hears "I can’t confirm the change yet. Please check with the cashier." Do not click the card again. A possibly applied change is never retried blindly. Check the register total and wait for the result.
 
 ## 8. Judging criteria evidence map
 
@@ -413,7 +415,7 @@ Also do not:
 
 ## 11. Open points
 
-1. Exact wording is not fixed yet for the welcome, the pairing prompts (for the code, for the store and lane, and while the cashier has not accepted) and decline, nor, in the staffed path, for the Ready block, the readbacks other than "Ask the cashier to change two packets to one?", the discount outcome, the review total, the repeat offer and the closing words. This plan describes them. It does not quote them. Update it once the built wording is fixed. The speech of the call quoted in section 2 is what the solo demo says now. The welcome is described there, not quoted.
+1. The spoken words are built, and this plan quotes them. [FEATURES.md](FEATURES.md#68-fixed-lines) lists the fixed lines. No caller on a live phone call has heard them yet.
 2. A live request can be shown only after the playback tracker is confirmed on real calls. Until then it fails closed. Whether digits pressed during playback are buffered, and whether a key interruption is reported, are also unknown.
 3. Whether the telephony account can use ConversationRelay on a trial plan, and the maximum call duration, are unverified.
 4. How the phone audio is captured for the video, and which captioning tool is used.
