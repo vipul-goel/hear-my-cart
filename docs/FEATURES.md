@@ -211,7 +211,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Each basket has one active call at most. Many baskets can run at once, each isolated from the others.
 - Relay tokens, pairing reservations, cards and action versions belong to one basket generation. After Reset none of them works.
 - Solo mode creates a fresh sample basket for each call. The simulated cashier exists only in solo mode and only for that basket.
-- Keys 8 and 9 are ignored silently in staffed mode. No prompt is spoken for them.
+- On a staffed call 8 and 9 are ignored silently, except where digits are typed. At the welcome they get the fixed prompt, like any other key with no action.
 
 **Acceptance criteria**
 
@@ -292,7 +292,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A request outcome is announced even when alerts are off.
 - Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
 - In pause mode optional alerts are not spoken; request outcomes still are.
-- `*` pauses or resumes speech interpretation. Pause rules are in [section 6.7](#67-pause-mode).
+- Once a call is connected to a bill, staffed or solo, `*` pauses or resumes speech interpretation, except in the keypad menu. Pause rules are in [section 6.7](#67-pause-mode).
 - 7 repeats the last answer with amounts refreshed from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer. 7 and a spoken repeat pass over the keypad menu's lines, “You have left the keypad menu.” among them, and say the last answer that is not one of them; a line that closes the menu for another reason, such as that the bill cannot be read, is repeated.
 - Help (0) and repeat (7) work without the language model.
 
@@ -342,7 +342,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Discount review | Cashier reviews whether an item discount applies | Exact item and review type |
 
 - A request to set a quantity it already has (for example two to two) is a no-op: no draft and no card.
-- The P0 price review has no custom price editor. It ends with “Reviewed, no change”, a decline, or a discussion.
+- The P0 price review has no custom price editor. It ends with Reviewed, no change, a decline, or a discussion.
 - The keypad path (`#`) is described in [section 6.4](#64-guided-request-keypad).
 
 **Acceptance criteria**
@@ -374,11 +374,11 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 - The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with the instruction to press 1 after the prompt.
 - The consent keypress is a fresh press of 1 after the readback has finished playing plus a guard window (default 300 ms). Rules are in [section 6.5](#65-confirmation-discipline).
-- After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out. 2 cancels, 7 repeats. While a confirmation is pending, other digits do nothing and are not treated as hotkeys.
+- After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out. 2 cancels, 7 repeats. While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
 - Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
 - A consent is single-use and bound to this call, this draft and the target version.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
+- A draft ends by consent, by 2, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
 - On consent the request becomes QUEUED and the caller hears “Sending your request.”
 - The card goes only to the register of the paired lane and generation. Card delivery uses the authenticated register channel; a browser cannot claim another role, lane or price.
 - Only one request can be open per basket. While a request is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
@@ -406,7 +406,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 18. Speech that interrupts a readback and is not a new request leaves the draft in place and the readback is replayed.
 19. Speech that interrupts a readback with a new request replaces the draft, and the new request is read back.
 20. After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
-21. While a confirmation is pending, a digit other than 1, 2 or 7 (for example 3 for the total) does nothing and triggers no hotkey.
+21. While a confirmation is pending, a digit other than 1, 2 or 7 (for example 3 for the total) does nothing to the request and triggers no hotkey.
 
 **Verified by:** T06, T07, T15.
 
@@ -434,11 +434,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Solo mode**
 
 - After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request. Press 9 to have them review it.”
+- While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request.” and then offer to withdraw it, without “Press 9 to have them review it.”. When the caller ends that offer with 2, the call says “Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.” The last sentence is said only while the request is still delivered and only where 9 reaches the simulated cashier when the line is sent, so not in the keypad menu. While the offer waits, 9 still does not reach the simulated cashier. An offer that ends in another way gets no sentence about 9. The first receipt after a send still names 9, and so do 7 and a spoken repeat when they say that status without the offer.
 - Only after a confirmed submission does 9 trigger the simulated cashier. With nothing waiting, 9 says that nothing is waiting for the simulated cashier.
 - It approves valid quantity and removal requests.
-- In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends “Reviewed, no change.”
+- In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends as reviewed with no change, and the caller hears that in a sentence about the item.
 - It never declines. In solo mode a decline is the shopper's own cancel or withdrawal.
-- After a resolved request the call says “Ask about another item, or press 8 for a review total.”
+- After a resolved request the call says “Ask about another item, or press 8 for a review total.”, unless 8 would not do that at that moment.
 - Key 8 marks the synthetic checkout ready only when no request is open.
 - After the review total and a repeat offer, the call ends after about 10 seconds of quiet. Any speech or keypress during that quiet cancels the countdown and returns to the conversation.
 
@@ -582,7 +583,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Behaviour**
 
 - A clean clone installs, builds and runs local mock mode with no secrets.
-- A `.env.example` lists placeholder key names only. Today it also gives the default of every setting that has one, such as waiting times. It holds no secret and no real account value: settings without a default, the secrets among them, are empty there.
+- The example settings file holds no secret and no real account value. It lists every setting, with a default where there is one. The file is `.env.example`.
 - Production refuses mock providers or missing secrets and exposes no debug routes.
 - Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: no phone call can send a request, no number is published, and the one hosted copy was deployed on 22 December 2026 with only the probe flow of the first live-call checks.
 - The documentation describes actual built behaviour, the keypad map and recovery paths.
@@ -644,17 +645,17 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Readback complete | 1 | Send, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends |
 | Readback complete | 2 | Cancel |
 | Readback complete | 7 | Repeat the readback |
-| Confirmation pending | any other digit | Does nothing; not treated as a hotkey |
+| Confirmation pending | any other digit | Does nothing to the request; not treated as a hotkey. The call may say that it did not count |
 | Open request | 6 | Status, then an explicit offer to withdraw while still unapproved |
 | Withdraw offer complete | 1 (fresh) | Withdraw, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws |
 | Withdraw offer complete | 2 | Keep the request |
 | Solo only | 9 | Advance the simulated cashier if it is waiting; otherwise say that nothing is waiting for it |
 | Solo only | 8 | Request the review total when no request is open |
-| Staffed | 8, 9 | Ignored silently; no prompt |
+| Staffed | 8, 9 | On a staffed call 8 and 9 are ignored silently, except where digits are typed. At the welcome they get the fixed prompt, like any other key with no action |
 
 The normal-call 1 never sends or withdraws a request.
 
-A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The one exception is 8 and 9 in staffed mode, which are ignored silently.
+A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The exceptions are 8 and 9 on a staffed call, which are ignored silently; star while a quantity is typed, which clears the digits without a word; and digits other than 1, 2 and 7 while a request waits, which do not get this prompt.
 
 ### 6.3 Input modes
 
@@ -689,10 +690,11 @@ Quantity entry rules:
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
 - If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
+- In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there. That proves nothing about a phone call.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
-- While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not treated as hotkeys.
+- A draft ends by consent, by 2, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
+- While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
 - Withdrawal uses the same gate: the fresh 1 counts only after the withdraw offer has finished plus the guard window.
 
 ### 6.6 Announcement queue
@@ -717,7 +719,7 @@ Rules:
 
 ### 6.7 Pause mode
 
-- `*` pauses or resumes speech interpretation.
+- Once a call is connected to a bill, staffed or solo, `*` pauses or resumes speech interpretation, except in the keypad menu.
 - In pause mode the application discards new speech, and the call asks the platform to let only keys, not speech, interrupt its messages. Whether the platform does so has not been observed on a live call yet.
 - Request outcomes and keypad controls keep working. Optional alerts are not spoken.
 - Entering pause cancels any unsent draft.
@@ -741,6 +743,7 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | Key with no action | “That key does nothing here.”, said alone where 0 does nothing. Elsewhere what 0 does follows: “Press 0 for help.”, “Press 0 to hear the choices again.”, “Press 0 to leave the keypad menu.” or “Press 0 to go back to the item list.” |
 | End of a readback | “After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.” |
 | End of a withdraw offer | “After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.” |
+| 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” In a solo demo, while the request is still delivered and 9 reaches the simulated cashier: “Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.” |
 | Three interrupted readbacks | “The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.” For a request, while factual replies are withheld: “Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.” An offer to withdraw that was interrupted three times gets the first line word for word; there 2 keeps the request. |
 | Request already open | “A request is already open. Press 6 for its status.” |
 | Item not on the bill | “Filter coffee is not on the bill.” |
@@ -821,7 +824,7 @@ A status is a claim with evidence.
 |---|---|---|
 | DRAFT | Item resolved, parameters validated, unsent. Next: cancel (2 or pause), expire, be replaced by a new request, clarify or confirm. | “Ask the cashier to change two packets to one?” |
 | QUEUED | A fresh 1 accepted once. The card is emitted. Next: wait for receipt. | “Sending your request.” |
-| DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request. Press 9 to have them review it.” |
+| DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request. Press 9 to have them review it.” For 6, and for the status asked for in speech, the solo demo says the first of these two sentences alone, then offers to withdraw ([F06](#f06-request-outcomes)). |
 | DISCUSS | The cashier selects Check with shopper. The request stays open. | “The cashier would like to check the item with you.” |
 | APPROVED_PENDING | The cashier authorises an exact operation. One conditional register command is sent. | After 2 seconds without a result: “Approved. I’m waiting for the register.” |
 | VERIFIED | A committed, fresh snapshot meets the request. The request closes. | “Your bill now shows one packet. Your current total is nine hundred rupees.” (amounts from the snapshot). If the register already matched: “Your bill already shows one.” If the line of a quantity request shows a count other than the one asked for by the time this is said: “The register confirmed your request.”, then the line as it is now, for example “Two packets are on the register.” or “Instant coffee is no longer on the bill.” If the count cannot be said, the first sentence is said alone, with no total, unless the total was left to this message when the basket stopped being READY ([section 7.3](#73-cashier-action-rules)). If the item was removed and added again, the call says that instead: “Instant coffee was removed and added again. Two packets are on the register.” After a changed count, or an item added again, the total follows only if the cashier approved the change. |

@@ -202,7 +202,7 @@ A draft is not a request. It becomes one only when the consent gate accepts a ke
 | From | Event | To |
 |---|---|---|
 | Draft | consent keypress accepted | `QUEUED` (card emitted) |
-| Draft | 45 seconds without consent; 2; opening the keypad menu; pause; replacement by a new request; a change to its target line; the call ending, the lane being reset or cancelled, or the cashier completing the checkout | discarded. Speech alone never discards a draft (section 9.4) |
+| Draft | 45 seconds without consent; 2; opening the keypad menu once three interrupted readings have stopped the replays; pause; replacement by a new request; a change to its target line; the call ending, the lane being reset or cancelled, or the cashier completing the checkout | discarded. Speech alone never discards a draft (section 9.4) |
 | `QUEUED` | the paired browser reports that it rendered this card on the active lane, or the simulated inbox accepts it | `DELIVERED` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier chooses Check with shopper | `DISCUSS` |
 | `QUEUED`, `DELIVERED`, `DISCUSS` | cashier authorises the exact operation | `APPROVED_PENDING` (one conditional command is sent) |
@@ -416,8 +416,8 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - Speech that interrupts a readback cancels the confirmation, and the readback is replayed before the gate can arm again. The draft itself stays, unless the speech is a new request, which replaces it. After three interrupted readbacks of one draft the call stops replaying, says nothing was sent, and offers 7, 2 or the keypad menu.
 - An interrupted readback is read again after the quiet window (`ALERT_QUIET_MS`, 1.5 seconds by default) once the caller's words are complete. While their end is not reported, the gate waits at most 5 seconds after the last sign of speech, or the quiet window if that is longer. The 5 seconds are a constant chosen without a live call. A key pressed at the end of the wait, within the coalescing window (`COALESCE_MS`, 0.75 seconds by default), can delay the reading by up to that window.
 - When a platform `error` arrives and the readback in flight was the last thing sent, it is read again as a new utterance. Only the new reading can arm the gate. If the platform did play the first, the caller hears it twice, and a 1 after the first sends nothing. The refused reading is not counted as an interruption, and the draft's expiry does not move. A reading that was itself read again for an error is not read again for another.
-- A draft ends by consent, by 2, by opening the keypad menu, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
-- While a confirmation is pending, digits other than 1, 2 and 7 do nothing and are not read as hotkeys.
+- A draft ends by consent, by 2, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
+- While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
 - The same gate guards withdrawal. Pairing does not use it (section 6.7), so with the fail-closed tracker a live call can still pair, ask questions and hear alerts. Only sending and withdrawing a request are blocked.
 - Spoken "yes", partial transcripts and ambient speech never confirm anything. No terminal action is reachable by voice.
 - If completion is uncertain the gate stays closed and the caller is re-prompted.
@@ -431,7 +431,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 ## 10. Dialog and services
 
 - Keypad maps per context are data tables. The same tables drive the tests, and the keypad documentation is checked against them. The maps are specified in [FEATURES.md](FEATURES.md).
-- A key with no action in the current context gets one short fixed prompt pointing to what 0 does there, where 0 does anything, at most once in 10 seconds. Keys 8 and 9 in staffed mode are the exception: they are ignored silently.
+- A key with no action in the current context gets one short fixed prompt pointing to what 0 does there, where 0 does anything, at most once in 10 seconds. The exceptions are 8 and 9 on a staffed call, which are ignored silently except where digits are typed (at the welcome they get this prompt, like any other key with no action); star while a quantity is typed, which clears the digits without a word; and digits other than 1, 2 and 7 while a request waits, which do not get this prompt.
 - Exact keys, totals, request status, alert events and all confirmations bypass the language model.
 - Voice code reaches the rest of the system only through four facades: query (read-only facts with freshness guards), draft (create, read back, expire, cancel), request (submit through the gate, status, withdraw through the gate) and session (pairing steps, starting a solo demo, the solo 8 and 9 signals). None of them can write to the register.
 - While a request is open, a new change request is not drafted: the caller is told a request is already open and that 6 gives its status. A request for an item that is not on the bill is not drafted either. Two tasks in one utterance get a prompt to do one thing at a time.
@@ -521,7 +521,7 @@ This was one run of typed text, not speech from a phone call. It measures the mo
 | Untrusted text | Caller text and catalog text are untrusted: escaped when rendered, and passed to the model only as data. The model has no tools. |
 | Production surface | No debug routes, development tools, arbitrary dialling or shell or model tools in production. The probe flow runs only when `VOICE_FLOW` is `probe` and follows every production rule. |
 | Development routes | Registered in local mode only. The routes that put a request or a fault on a lane, and the typed caller's socket, refuse (403) a request from an address that is not loopback, one with a forwarding header, and one whose `Host` is not loopback. A forward that adds no header and carries a loopback `Host` is not told apart from this computer. This is a guard for a development server, not a sign-in. |
-| Secrets | Read from the environment only. `.env.example` holds placeholder names only; today it also gives harmless defaults, and holds no secret and no real account value. Real `.env` files are never committed. Production refuses to start with mock providers, missing secrets or a non-HTTPS public URL. |
+| Secrets | Read from the environment only. The example settings file holds no secret and no real account value. It lists every setting, with a default where there is one. The file is `.env.example`. Real `.env` files are never committed. Production refuses to start with mock providers, missing secrets or a non-HTTPS public URL. |
 | Logs | Headers, cookies, signatures, query strings, pairing-code digits, keypad digits and phone numbers are redacted. No raw model payloads. |
 
 Every HTTP answer carries the same security headers. The 101 answer that opens a WebSocket does not.
