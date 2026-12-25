@@ -79,6 +79,8 @@ export interface OutcomeLine {
    * request's status that follows it. Left out on every other line.
    */
   readonly states?: () => readonly Question[];
+  /** On the status of a verified request: when it was settled so (`Utterance.verifiedAt`). */
+  readonly verifiedAt?: number;
 }
 
 /** The words for one announcement. */

@@ -11,6 +11,7 @@ import {
   type AppLogger,
   type LineCapture,
 } from '@hear-my-cart/server/logging';
+import { createMetricsRecorder } from '@hear-my-cart/server/metrics';
 import { selectPlugins, type PluginContext } from '@hear-my-cart/server/plugins';
 import { registerServicesOf } from '@hear-my-cart/server/register';
 import type { RegisterServices } from '@hear-my-cart/server/services';
@@ -60,10 +61,10 @@ import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
  *
  * Everything else is the production wiring of the voice plugin, part for part: one call store,
  * one signature validator built from the configuration, the signed webhooks, the signed relay
- * socket, the relay message codec, one call session per connected call and the configured call
- * flow, with the root request handling and the root WebSocket registration of the real app and the
- * redacting logger writing into a line capture. Time comes only from a fake scheduler. It listens
- * on loopback only.
+ * socket, the relay message codec, the app's one metrics recorder, one call session per connected
+ * call and the configured call flow, with the root request handling and the root WebSocket
+ * registration of the real app and the redacting logger writing into a line capture. Time comes
+ * only from a fake scheduler. It listens on loopback only.
  *
  * With the `register` option the app is the whole server, for tests in which a cashier's register
  * and a call meet. The production plugins are then registered on it from the server's own plugin
@@ -246,6 +247,7 @@ export async function createScriptedVoiceApp(
     logger,
     timeoutMs: config.timing.modelTimeoutMs,
   });
+  const metrics = createMetricsRecorder({ logger });
   // As the voice plugin does with the composition root's wiring: built once, handed the store of
   // calls once, before any call.
   const wiring =
@@ -290,6 +292,7 @@ export async function createScriptedVoiceApp(
         intents,
         ...(facades === undefined ? {} : { facades }),
       }),
+      metrics,
     });
     session.start();
     return session;

@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { createMockRelayCaller } from '../../../../../tests/support/mock-relay-caller/index.js';
 import { loadConfig } from '../../config/index.js';
+import type * as MetricsModule from '../../metrics/index.js';
+import { NO_METRICS } from '../../metrics/index.js';
 import type * as FlowModule from '../../voice/dialog/probe/index.js';
 import type { CallFlowChoiceDeps } from '../../voice/dialog/types.js';
 import type * as SessionModule from '../../voice/session/index.js';
@@ -18,6 +20,13 @@ import { closeAll, dial, settle, startListening } from './test-support.js';
 const given = vi.hoisted(() => ({
   sessions: [] as CallSessionDeps[],
   flows: [] as CallFlowChoiceDeps[],
+  /** The recorder the app makes, told apart from the one that records nothing. */
+  recorder: { latency: () => undefined },
+}));
+
+vi.mock('../../metrics/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof MetricsModule>()),
+  createMetricsRecorder: () => given.recorder,
 }));
 
 vi.mock('../../voice/session/index.js', async (importOriginal) => {
@@ -57,7 +66,7 @@ afterEach(async () => {
 
 const namesOf = (deps: object): string[] => Object.keys(deps).sort();
 
-it('[F10] a phone call and a typed call in one app are put together from the same parts, but for the tracker', async () => {
+it('[F10] a phone call and a typed call in one app are put together from the same parts, but for the tracker and the recorder of latencies', async () => {
   const loaded = loadConfig(
     {
       PUBLIC_BASE_URL,
@@ -113,8 +122,12 @@ it('[F10] a phone call and a typed call in one app are put together from the sam
   expect(typedFlow.call).toBe(typed.call.handle);
   expect(typed.call.handle).not.toBe(phone.call.handle);
 
-  // The one difference in kind.
+  // The tracker differs in kind.
   expect(config.playbackTracker).toBe('fail-closed');
   expect(phone.tracker.variant).toBe(config.playbackTracker);
   expect(typed.tracker.variant).toBe('scripted');
+
+  // The app's recorder takes the latencies of the phone call alone.
+  expect(phone.metrics).toBe(given.recorder);
+  expect(typed.metrics).toBe(NO_METRICS);
 });

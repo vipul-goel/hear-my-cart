@@ -1186,7 +1186,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * Queues a line, and gives its id. A queue that throws is a failed step, and gives null; a queue
    * that gives back anything but a string gives null too, with no failed step. `states` says what
-   * the words state (`Utterance.states`), for a line that says so.
+   * the words state (`Utterance.states`), for a line that says so; `verifiedAt` goes on as it is.
    */
   const say = (
     target: FlowSession,
@@ -1194,6 +1194,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     states?: Utterance['states'],
     priority: SpeechPriority = 'answer',
     coalesceKey?: string,
+    verifiedAt?: number,
   ): UtteranceId | null => {
     try {
       const id = target.speech.say({
@@ -1201,6 +1202,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         render,
         ...(coalesceKey === undefined ? {} : { coalesceKey }),
         ...(states === undefined ? {} : { states }),
+        ...(verifiedAt === undefined ? {} : { verifiedAt }),
       });
       return typeof id === 'string' ? id : null;
     } catch {
@@ -2652,7 +2654,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return words;
     };
     if (ofRequest) requestOutcomes.add(worded);
-    const id = say(target, worded, line.states, line.priority, line.coalesceKey);
+    const { states, priority, coalesceKey, verifiedAt } = line;
+    const id = say(target, worded, states, priority, coalesceKey, verifiedAt);
     if (id !== null && line.priority === 'answer') watched.markClosingLines(target, [id]);
   };
 

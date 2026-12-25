@@ -13,6 +13,7 @@ import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
 import type { IntentProvider } from '../../ai/types.js';
 import type { AppConfig, TimingConfig } from '../../config/index.js';
 import type { AppLogger } from '../../logging/index.js';
+import type { MetricsRecorder } from '../../metrics/types.js';
 import type { Question } from '../../services/facade.js';
 import type {
   AcceptedCall,
@@ -88,6 +89,12 @@ export interface Utterance {
    * itself. The speech queue never asks it.
    */
   readonly states?: () => readonly Question[];
+  /**
+   * On the line that tells of a verified request: the clock time at which the request was settled as
+   * verified. The speech queue takes the `correction` latency from it once the socket has taken the
+   * line (`metrics/types.ts`). It changes nothing about when or whether the line is said.
+   */
+  readonly verifiedAt?: number;
 }
 
 /** An utterance whose last text token has been handed to the socket. */
@@ -888,6 +895,8 @@ export interface CallSessionDeps {
   readonly timing: Pick<TimingConfig, 'consentGuardMs' | 'alertQuietMs' | 'coalesceMs'>;
   readonly tracker: PlaybackTracker;
   readonly flow: CallFlow;
+  /** Takes the call's two latencies. Left out, none is recorded. */
+  readonly metrics?: MetricsRecorder;
 }
 
 /** Builds the session of one call. Nothing is said until `start`. */

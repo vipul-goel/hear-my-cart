@@ -4,6 +4,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { AppConfig } from './config/index.js';
 import { devPlugin } from './dev/index.js';
 import { httpPlugin } from './http/index.js';
+import { securityPlugin } from './http/security/index.js';
 import type { AppLogger } from './logging/index.js';
 import { registerPlugin } from './register/index.js';
 import { voicePlugin } from './voice/plugin.js';
@@ -25,7 +26,7 @@ export type PluginContext = {
 
 export type AppPlugin = FastifyPluginAsync<PluginContext>;
 
-export type PluginName = 'http' | 'register' | 'voice' | 'dev';
+export type PluginName = 'security' | 'http' | 'register' | 'voice' | 'dev';
 
 export interface PluginEntry {
   readonly name: PluginName;
@@ -34,8 +35,12 @@ export interface PluginEntry {
   readonly inProduction: boolean;
 }
 
-/** Every plugin, one line each, in registration order. */
+/**
+ * Every plugin, one line each, in registration order. `security` comes first: it runs in the root
+ * scope, so a hook it adds reaches the routes of the plugins after it.
+ */
 export const PLUGINS: readonly PluginEntry[] = Object.freeze([
+  { name: 'security', plugin: securityPlugin, inProduction: true },
   { name: 'http', plugin: httpPlugin, inProduction: true },
   { name: 'register', plugin: registerPlugin, inProduction: true },
   { name: 'voice', plugin: voicePlugin, inProduction: true },

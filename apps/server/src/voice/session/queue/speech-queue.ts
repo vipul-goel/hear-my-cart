@@ -1,6 +1,7 @@
 import type { Clock, Scheduler, TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type { AppLogger } from '../../../logging/index.js';
+import type { LatencyMeasure, MetricsRecorder } from '../../../metrics/types.js';
 import type {
   OutboundBuilders,
   OutboundRelayMessage,
@@ -37,6 +38,12 @@ import {
  * last token. Rendering happens at send time, so amounts come from the latest state. Each
  * utterance the socket accepts gives one `speechSent` line with its id, its priority and whether
  * it is the gate's, and never its text.
+ *
+ * The queue takes the two latencies of docs/TRD.md, section 16, as the socket takes a text: `reply`
+ * for the first one queued in answer to a final prompt (`inAnswerTo`), and `correction` for a line
+ * that says when its change was verified (`Utterance.verifiedAt`). The recorder is given the measure
+ * and the time alone. A line said again, for an interruption, an error or a repeat, is not measured
+ * from its first saying.
  */
 
 /** How many times one outcome is said again after interruptions before it is let go. */
@@ -64,6 +71,16 @@ export interface SpeechQueueDeps {
   readonly coalesceMs: number;
   /** The quiet window after caller speech, in milliseconds. */
   readonly quietMs: number;
+  /** Takes the latencies; one that throws is passed by. Left out, none is recorded. */
+  readonly metrics?: MetricsRecorder;
+}
+
+/** A final caller prompt, for the `reply` latency. */
+export interface FinalPrompt {
+  /** The clock time at which it reached the session. */
+  readonly at: number;
+  /** Set by the queue once the socket has taken the first text in answer to it. */
+  answered: boolean;
 }
 
 export interface SayOptions {
@@ -92,6 +109,12 @@ export interface CallSpeechQueue extends SpeechQueue {
    * interrupted by a later interruption.
    */
   callerSpoke(final: boolean): void;
+  /**
+   * Runs `work`, the flow's handling of a final prompt. An answer or an outcome queued meanwhile,
+   * the gate's included, counts as said in answer to it; an alert or a safety notice does not. For
+   * the `reply` latency alone: it changes nothing about what is said.
+   */
+  inAnswerTo(prompt: FinalPrompt | null, work: () => void): void;
   /**
    * The platform reported that the caller interrupted agent speech. Every outcome sent since the
    * caller's last final prompt that is not known to have finished is kept and said again at the
@@ -129,6 +152,10 @@ interface Entry {
   readonly copy: boolean;
   /** For an outcome: how many times it has already been said again after interruptions. */
   readonly replays: number;
+  /** The final prompt it was queued in answer to, if any. */
+  readonly prompt: FinalPrompt | null;
+  /** `Utterance.verifiedAt`, for the first saying of the line. */
+  readonly verifiedAt: number | undefined;
 }
 
 interface SentRecord {
@@ -187,6 +214,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   let endSent = false;
   let closed = false;
   let lastCallerSpeechAt: number | null = null;
+  /** The final prompt being answered now (`inAnswerTo`). */
+  let answering: FinalPrompt | null = null;
 
   let flushTimer: TimerHandle | null = null;
   let flushAt = Number.POSITIVE_INFINITY;
@@ -205,6 +234,14 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     } catch {
       log('warn', { event: 'playbackTrackerFailed' }, 'the playback tracker failed to answer');
       return 'unknown';
+    }
+  };
+
+  const measure = (what: LatencyMeasure, elapsedMs: number): void => {
+    try {
+      deps.metrics?.latency(what, elapsedMs);
+    } catch {
+      // A failing measurement never stops the call.
     }
   };
 
@@ -232,6 +269,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       readonly gate?: boolean;
       readonly copy?: boolean;
       readonly replays?: number;
+      readonly verifiedAt?: number;
     } = {},
   ): Entry => {
     const now = clock.now();
@@ -246,6 +284,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       gate: extra.gate === true,
       copy: extra.copy === true,
       replays: extra.replays ?? 0,
+      prompt: priority === 'answer' || priority === 'outcome' ? answering : null,
+      verifiedAt: extra.verifiedAt,
     };
     nextSeq += 1;
     insert(entry);
@@ -354,6 +394,12 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     } catch {
       log('warn', { event: 'playbackTrackerFailed' }, 'the playback tracker failed to take a send');
     }
+    const { prompt, verifiedAt } = entry;
+    if (prompt !== null && !prompt.answered) {
+      prompt.answered = true;
+      measure('reply', sentAt - prompt.at);
+    }
+    if (verifiedAt !== undefined) measure('correction', sentAt - verifiedAt);
     return 'sent';
   };
 
@@ -464,6 +510,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
         coalesceKey,
         replaceKey,
         gate: options.gate === true,
+        verifiedAt: utterance.verifiedAt,
       });
       requestFlush(entry.readyAt);
       return entry.id;
@@ -500,6 +547,16 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       lastCallerSpeechAt = now;
       if (final) outcomesThisTurn = new Set();
       requestFlush(now + deps.quietMs);
+    },
+
+    inAnswerTo(prompt: FinalPrompt | null, work: () => void): void {
+      const before = answering;
+      answering = prompt;
+      try {
+        work();
+      } finally {
+        answering = before;
+      }
     },
 
     callerInterrupted(): void {

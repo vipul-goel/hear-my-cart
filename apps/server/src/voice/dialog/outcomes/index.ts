@@ -216,6 +216,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     if (status === 'APPROVED_PENDING') return NOTHING;
     const open = isOpenRequestStatus(status);
     const coalesceKey = observed === null ? undefined : lineChangeKey(lineId, observed.lineVersion);
+    const verifiedAt = status === 'VERIFIED' ? request.timestamps.closedAt : null;
     statusesGiven += 1;
     // Under one key the queue keeps the later line alone, which then owes what the other owed.
     const replaced = statusesToCome.filter(
@@ -238,6 +239,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
       {
         priority: 'outcome',
         ...(coalesceKey === undefined ? {} : { coalesceKey }),
+        ...(verifiedAt === null ? {} : { verifiedAt }),
         place: 'status',
         render: (keyed, view) => {
           const first = !rendered;

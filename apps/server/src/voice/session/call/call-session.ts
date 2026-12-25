@@ -10,7 +10,7 @@ import {
 } from '../../twilio/types.js';
 import { logViewOf } from '../../twilio/messages/index.js';
 import { createGate } from '../gate/index.js';
-import { createSpeechQueue } from '../queue/index.js';
+import { createSpeechQueue, type FinalPrompt } from '../queue/index.js';
 import { createInputModes, createTurnSerialiser } from '../turns/index.js';
 import type {
   CallSession,
@@ -221,13 +221,20 @@ export const createCallSession: CreateCallSession = (deps) => {
     logger: deps.logger,
     coalesceMs: deps.timing.coalesceMs,
     quietMs: deps.timing.alertQuietMs,
+    metrics: deps.metrics,
   });
+
+  /**
+   * The latest final prompt, for the `reply` latency: the one the current turn was begun for. What
+   * the flow queues while it is handed that prompt, or in an action of the turn, answers it.
+   */
+  let lastPrompt: FinalPrompt | null = null;
 
   const turns = createTurnSerialiser({
     run: (action) => {
       runner.enter(() => {
         try {
-          action();
+          queue.inAnswerTo(lastPrompt, action);
         } catch {
           log('error', { event: 'turnActionFailed' }, 'a turn action failed');
         }
@@ -448,12 +455,18 @@ export const createCallSession: CreateCallSession = (deps) => {
       reportCallerActive();
       return;
     }
+    const answered: FinalPrompt = { at: clock.now(), answered: false };
+    lastPrompt = answered;
     const turn = turns.begin();
     // The flow has not worked out these words yet: a pending confirmation is held by this turn
     // until the flow says it has, so a 1 pressed meanwhile sends nothing.
     gate.heard(turn);
     const spoken: SpeechTurn = Object.freeze({ turn, text: prompt.text, mode: digits.mode() });
-    toFlow('speech', (target) => flow.speech(spoken, target));
+    toFlow('speech', (target) => {
+      queue.inAnswerTo(answered, () => {
+        flow.speech(spoken, target);
+      });
+    });
   };
 
   const handleInterrupt = (): void => {

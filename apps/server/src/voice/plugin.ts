@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { createIntentProvider } from '../ai/index.js';
 import type { AppLogger } from '../logging/index.js';
+import { createMetricsRecorder } from '../metrics/index.js';
 import type { AppPlugin } from '../plugins.js';
 import type { VoiceFacades } from '../services/facade.js';
 import { createCallFlow } from './dialog/probe/index.js';
@@ -45,6 +46,7 @@ function voiceWiringOf(fastify: FastifyInstance): VoiceWiring | null {
  * - one signature validator, built from the configured public origin, account and signing
  *   secret, used by both;
  * - one intent provider for the app;
+ * - one metrics recorder, over the app's own logger, that every session gives its latencies to;
  * - the composition root's wiring, when the app's root has it (`VoiceWiring`): it is handed the
  *   store of calls once, before any call, and is asked for the facades of each call that connects.
  *   A call gets none when the wiring gives none, or when building them throws, which is logged;
@@ -66,6 +68,7 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
   });
   const signatures = createSignatureValidator(config);
   const intents = createIntentProvider({ config, clock, scheduler, logger });
+  const metrics = createMetricsRecorder({ logger });
   const wiring = voiceWiringOf(fastify);
   wiring?.attach(calls);
 
@@ -101,6 +104,7 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
         intents,
         ...(facades === undefined ? {} : { facades }),
       }),
+      metrics,
     });
     session.start();
     return session;

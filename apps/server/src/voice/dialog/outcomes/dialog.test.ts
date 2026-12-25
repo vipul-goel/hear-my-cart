@@ -705,6 +705,38 @@ describe('[T08][T09][T10][F06] the outcome of a settled request', () => {
     sameEverywhere(line, NOT_AVAILABLE, CONFIRMED_NO_BILL);
   });
 
+  it('[F10] the line of a VERIFIED request, by the command or by hand, carries the time it was settled; the line of any other status carries none', () => {
+    const b = bench();
+    const coffee = lineNow(b, COFFEE);
+    const settledAt = AT + 5_000;
+    const lineOf = (status: RequestStatus, settled: Settled = {}): OutcomeLine => {
+      // Only a review can be closed with no change.
+      const kind = status === 'REVIEWED_NO_CHANGE' ? 'priceReview' : 'setQuantity';
+      const request = record(coffee, kind, status, settled);
+      const { closedAt, ...times } = request.timestamps;
+      const timestamps = { ...times, closedAt: closedAt === null ? null : settledAt };
+      const announced = { kind: 'requestStatus', request: { ...request, timestamps } } as const;
+      return only(bench().dialog.heard(announced));
+    };
+    for (const origin of ['COMMAND', 'MANUAL'] as const) {
+      expect(lineOf('VERIFIED', { origin }).verifiedAt, origin).toBe(settledAt);
+    }
+    for (const status of [
+      'QUEUED',
+      'DELIVERED',
+      'DISCUSS',
+      'UNCERTAIN',
+      'DECLINED',
+      'REVIEWED_NO_CHANGE',
+      'WITHDRAWN',
+      'EXPIRED',
+      'STALE',
+      'FAILED',
+    ] as const) {
+      expect(lineOf(status), status).not.toHaveProperty('verifiedAt');
+    }
+  });
+
   it('[T10][F06] VERIFIED for a removal and a discount review, by the command and by hand, and for a price review: each worded from the bill as it is', () => {
     const removal = bench();
     const bread = lineNow(removal, BREAD);

@@ -73,7 +73,7 @@ describe('[F10] register plugin', () => {
   it('[T15] in production there is no fault switch and no development plugin', async () => {
     const app = await start(productionSource());
     expect(registerServicesOf(app.fastify).faults).toBeNull();
-    expect(app.plugins).toEqual(['http', 'register', 'voice']);
+    expect(app.plugins).toEqual(['security', 'http', 'register', 'voice']);
   });
 
   it('[F10] two apps share no register services and no fault switch', async () => {

@@ -464,14 +464,14 @@ describe('[F10] the app factory', () => {
 describe('[T15] production apps', () => {
   it('[T15] a production app registers no dev plugin and still answers the health check', async () => {
     const { app } = await start({ config: configFrom(productionSource()) });
-    expect(app.plugins).toEqual(['http', 'register', 'voice']);
+    expect(app.plugins).toEqual(['security', 'http', 'register', 'voice']);
     const response = await app.fastify.inject({ method: 'GET', url: '/healthz' });
     expect(response.body).toBe('{"ok":true}');
   });
 
   it('[F10] a local app registers every plugin, dev last', async () => {
     const { app } = await start();
-    expect(app.plugins).toEqual(['http', 'register', 'voice', 'dev']);
+    expect(app.plugins).toEqual(['security', 'http', 'register', 'voice', 'dev']);
   });
 });
 
