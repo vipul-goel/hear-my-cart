@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -347,6 +348,48 @@ describe('the typed caller as a process', () => {
     expect(out.text()).not.toContain('\u001b');
     await expect.poll(() => server.closes).toEqual([1000]);
     expect(server.received).toEqual([]);
+  }, 20_000);
+
+  it('[F10] Ctrl-C that keeps coming until the process is gone still exits 0', async () => {
+    const server = await smallServer((_socket, say) => {
+      say({ type: 'line', line: 1, text: `One moment. ${'more '.repeat(60)}words.` });
+    });
+    const { child, err, exit, spoken } = runProcess(server.port);
+    await expect.poll(() => spoken().length, { timeout: 15_000, interval: 5 }).toBe(1);
+    let gone = false;
+    void exit.then(() => {
+      gone = true;
+    });
+    // The first one hangs up. Some of the others arrive while the process takes itself down.
+    while (!gone) {
+      child.kill('SIGINT');
+      await nextTurn();
+    }
+    expect(await exit).toEqual([0, null]);
+    expect(spoken()).toEqual([agent('One moment. (more)'), labelled('You hung up.')]);
+    expect(err.text()).toBe('');
+    await expect.poll(() => server.closes).toEqual([1000]);
+  }, 20_000);
+
+  it('[F10] prints everything when its output is read only after the call has ended', async () => {
+    // Far more than a pipe holds.
+    const count = 5_000;
+    const server = await smallServer((socket, say) => {
+      for (let nth = 1; nth <= count; nth += 1) {
+        say({ type: 'setting', name: 'pace', value: String(nth) });
+      }
+      say({ type: 'end' });
+      socket.close(TYPED_CALL_CLOSES.ended.code, TYPED_CALL_CLOSES.ended.reason);
+    });
+    const { child, exit, spoken } = runProcess(server.port);
+    child.stdout?.pause();
+    await expect.poll(() => server.closes.length, { timeout: 15_000 }).toBe(1);
+    child.stdout?.resume();
+    expect(await exit).toEqual([0, null]);
+    const printed = spoken();
+    expect(printed).toHaveLength(count + 1);
+    expect(printed.at(-2)).toBe(labelled(`(Setting: pace is now ${String(count)}.)`));
+    expect(printed.at(-1)).toBe(labelled('The agent ended the call.'));
   }, 20_000);
 
   it('[F10] says in one sentence that it stopped when its input cannot be read, hangs up and exits 1', async () => {

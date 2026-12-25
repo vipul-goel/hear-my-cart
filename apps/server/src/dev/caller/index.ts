@@ -85,4 +85,10 @@ if (isEntryScript(process.argv[1], import.meta.url)) {
   } finally {
     terminal.close();
   }
+  // Runs once nothing is left to do, so everything printed has been written. While a process ends
+  // by itself, SIGINT gets its default action back before the process is gone, and a second Ctrl-C
+  // would kill it. An explicit exit leaves no such gap.
+  process.once('beforeExit', () => {
+    process.exit();
+  });
 }
