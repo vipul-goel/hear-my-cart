@@ -18,7 +18,7 @@ export function RefusalStatus({ view, kind }: RefusalStatusProps) {
   return (
     <p role="status" className="register-status">
       {refusal !== undefined && (
-        <span key={refusal.actionId}>{commandRefusalText(view.catalog, refusal)}</span>
+        <span key={refusal.actionId}>{commandRefusalText(view.catalog, refusal, view.basket)}</span>
       )}
     </p>
   );

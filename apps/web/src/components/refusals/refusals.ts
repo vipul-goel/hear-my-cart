@@ -1,4 +1,4 @@
-import type { CommandRejectReason, RegisterCatalogItem } from '@hear-my-cart/contracts';
+import type { Basket, CommandRejectReason, RegisterCatalogItem } from '@hear-my-cart/contracts';
 
 import { refusalKindOf } from '../../state/refusals.js';
 import type { CommandRefusal, RefusalKind } from '../../state/view.js';
@@ -9,7 +9,7 @@ import { cardControls, controlName } from '../requests/cards.js';
 /*
  * A refused scan, quantity, removal, discount or card command in words: the command, named as its
  * button is, and the register's reason, in the words the checkout section uses where they are true of
- * the command, and in its own where they are not.
+ * the command, and in its own where they are not. One reason is said as another: see `saidReason`.
  */
 
 type ReasonWords = Readonly<Record<CommandRejectReason, string>>;
@@ -65,12 +65,30 @@ function commandWords(catalog: readonly RegisterCatalogItem[], refusal: CommandR
   }
 }
 
-/** A refusal in words, for example "Scan Tea, 250 g was refused: the session has expired." */
+/**
+ * The reason whose words are said: the register's own, but for one case. A scan that waited behind a
+ * Reset is refused because the basket it named is closed, and the page already holds the new one.
+ * The words for a closed basket would then be read as being about the new basket.
+ */
+function saidReason(
+  { command, reason }: CommandRefusal,
+  basket: Basket | null,
+): CommandRejectReason {
+  const ofEarlierBasket =
+    command.type === 'Scan' && basket !== null && command.generation < basket.generation;
+  return ofEarlierBasket && reason === 'basketClosed' ? 'staleGeneration' : reason;
+}
+
+/**
+ * A refusal in words, for example "Scan Tea, 250 g was refused: the session has expired." `basket`
+ * is the one the page holds.
+ */
 export function commandRefusalText(
   catalog: readonly RegisterCatalogItem[],
   refusal: CommandRefusal,
+  basket: Basket | null,
 ): string {
   const kind = refusalKindOf(refusal.command);
   const reasons = kind === null ? LINE_REASON_WORDS : REASON_WORDS_OF[kind];
-  return `${commandWords(catalog, refusal)} was refused: ${reasons[refusal.reason]}.`;
+  return `${commandWords(catalog, refusal)} was refused: ${reasons[saidReason(refusal, basket)]}.`;
 }

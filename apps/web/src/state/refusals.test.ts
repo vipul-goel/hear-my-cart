@@ -1,4 +1,5 @@
 import {
+  CommandRejectReasonSchema,
   RequestCardSchema,
   RequestIdSchema,
   type CommandRejectReason,
@@ -155,7 +156,7 @@ const twoSent = (kind: RefusalKind): RegisterState =>
 /** The sentence of the refusal that stands for a kind, or nothing. */
 const shown = (state: RegisterState, kind: RefusalKind): string => {
   const refusal = state.view.refusals[kind];
-  return refusal === undefined ? '' : commandRefusalText(CATALOG, refusal);
+  return refusal === undefined ? '' : commandRefusalText(CATALOG, refusal, state.view.basket);
 };
 
 /** Sends the command of a kind and answers it. */
@@ -563,5 +564,76 @@ describe('[F09] refused commands and a new basket', () => {
     // The control: the first of them is a snapshot the page takes something from.
     const stale = after(held, received(snapshotOf(others['the health changed'])));
     expect(stale.view.basket?.sourceHealth).toBe('stale');
+  });
+});
+
+/*
+ * A scan that waited behind a Reset is refused because the basket it named is closed. By then the
+ * page shows the new basket, which is open, so the words say that the old one was replaced. The
+ * register's own answer is what the page keeps.
+ */
+describe('[F09] a scan refused because its basket is closed', () => {
+  const CLOSED = refused('basketClosed');
+  const CLOSED_WORDS = 'was refused: the basket is closed, and Reset starts a new one.';
+  const late = (kind: RefusalKind, result: CommandResult): RegisterState =>
+    after(page(), sending('act-old', COMMANDS[kind]), RESET, received(ackOf('act-old', result)));
+
+  it('[F09] once a new basket has arrived, it is said as replaced, once, and the reason the register gave is kept', () => {
+    const state = late('scan', CLOSED);
+    expect(state.view.basket).toMatchObject({ generation: 1, state: 'SCANNING' });
+    expect(shown(state, 'scan')).toBe(OLD_SCAN_SENTENCE);
+    expect(state.view.refusals.scan).toMatchObject({ actionId: 'act-old', reason: 'basketClosed' });
+    expect(state.view.recent).toEqual([
+      { actionId: 'act-old', command: COMMANDS.scan, result: CLOSED },
+    ]);
+    // The answer repeated changes nothing, so nothing is said again.
+    expect(after(state, received(ackOf('act-old', CLOSED)))).toBe(state);
+    // The same two new baskets on.
+    const again = received(snapshotOf(basketOf({ ...NEXT, id: 'basket-c', generation: 2 })));
+    const waiting = after(page(), sending('act-old', COMMANDS.scan), RESET, again);
+    expect(shown(after(waiting, received(ackOf('act-old', CLOSED))), 'scan')).toBe(
+      OLD_SCAN_SENTENCE,
+    );
+  });
+
+  it('[F09] on the basket it named, it is said as closed, before a Reset and for a scan of the new basket after one', () => {
+    const own = answered(page(), 'scan', 'act-1', CLOSED);
+    expect(shown(own, 'scan')).toBe(`Scan ${TEA_NAMED} ${CLOSED_WORDS}`);
+    const next = after(
+      page(),
+      RESET,
+      sending('act-new', NEW_SCAN),
+      received(ackOf('act-new', CLOSED)),
+    );
+    expect(shown(next, 'scan')).toBe(`Scan ${COFFEE_NAMED} ${CLOSED_WORDS}`);
+  });
+
+  it('[F09] a late scan refused for any other reason keeps the words of that reason', () => {
+    expect(shown(late('scan', refused('outOfRange')), 'scan')).toBe(
+      `Scan ${TEA_NAMED} was refused: a quantity would be outside 0 to 99.`,
+    );
+    expect(shown(late('scan', refused('rateLimited')), 'scan')).toBe(
+      `Scan ${TEA_NAMED} was refused: too many actions came in a short time; wait a moment and try again.`,
+    );
+    const others = CommandRejectReasonSchema.options.filter((reason) => reason !== 'basketClosed');
+    for (const reason of others) {
+      const onItsBasket = answered(page(), 'scan', 'act-old', refused(reason));
+      expect(shown(late('scan', refused(reason)), 'scan'), reason).toBe(shown(onItsBasket, 'scan'));
+    }
+  });
+
+  it('[F09] a card command refused after a new basket arrived keeps the words of its reason, a closed basket among them', () => {
+    const words = {
+      basketClosed: 'the basket is closed, and Reset starts a new one',
+      staleGeneration: 'this basket was already replaced by a new one',
+      staleVersion: 'the request or its line changed before the register received it',
+      outOfRange: 'a quantity would be outside 0 to 99',
+    } as const;
+    for (const [reason, said] of Object.entries(words)) {
+      const state = late('card', refused(reason as keyof typeof words));
+      expect(shown(state, 'card'), reason).toBe(
+        `Decline the request for ${COFFEE_NAMED} was refused: ${said}.`,
+      );
+    }
   });
 });

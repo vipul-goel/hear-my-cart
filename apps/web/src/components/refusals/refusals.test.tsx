@@ -21,6 +21,7 @@ import {
   liveOnBasket,
   received,
   sending,
+  snapshotOf,
 } from '../../state/test-support.js';
 import { INITIAL_VIEW, type CommandDraft, type RefusalKind } from '../../state/view.js';
 import type { RegisterView } from '../../state/view.js';
@@ -211,6 +212,21 @@ describe('[F09] refused commands in words', () => {
       'Set quantity of Instant coffee, 200 g to 2 was refused: the line already has that quantity.',
     );
     expect(sentence).not.toMatch(/applied|already done/);
+  });
+
+  it('[F09] tells of a scan refused because its basket closed as replaced once the new basket is on the screen, and as closed before', () => {
+    const closed = received(ackOf('act-1', { outcome: 'rejected', reason: 'basketClosed' }));
+    const sent = after(
+      liveOnBasket(basketOf({ lines: [coffee2] })),
+      sending('act-1', CASES.scan.command),
+    );
+    const newBasket = received(snapshotOf(basketOf({ id: 'basket-b', generation: 1 })));
+    expect(textOf(region(after(sent, newBasket, closed).view, 'scan'))).toBe(
+      'Scan Tea, 250 g was refused: this basket was already replaced by a new one.',
+    );
+    expect(textOf(region(after(sent, closed).view, 'scan'))).toBe(
+      'Scan Tea, 250 g was refused: the basket is closed, and Reset starts a new one.',
+    );
   });
 
   it('[T16] empties the region as soon as the next command of its kind is sent, and not for another kind', () => {
