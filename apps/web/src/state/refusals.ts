@@ -18,9 +18,11 @@ import type {
  * and replaces the one that stands, whichever command was sent first. An acceptance takes away the
  * refusal of a command sent before the accepted one, and not that of one sent later.
  *
- * A new basket generation takes away the refusals of the commands on the basket itself, answered or
- * not: they name a basket that is gone. A card command's refusal stays, because Reset leaves the
- * cards on the screen.
+ * A new basket generation takes away the refusals that stand for the commands on the basket itself:
+ * they belong to a basket that is gone. A card command's refusal stays, because Reset leaves the
+ * cards on the screen. Of the commands that still wait for their answer then, a quantity, a removal
+ * and a discount show no refusal any more: they name a line of the basket that is gone. A scan and a
+ * card command still do: a scan names an item of the catalog, which the cashier can scan again.
  */
 
 /** A command that has no answer yet. */
@@ -30,6 +32,9 @@ export const NO_AWAITED: readonly AwaitedCommand[] = Object.freeze([]);
 
 /** The kinds of command that act on the basket itself, and not on a request card. */
 const BASKET_KINDS: readonly RefusalKind[] = ['scan', 'quantity', 'removal', 'discount'];
+
+/** The kinds of command that name a line of the basket. */
+const LINE_KINDS: readonly RefusalKind[] = ['quantity', 'removal', 'discount'];
 
 /** Which refusal a command can get, or null when its refusal is said elsewhere or not at all. */
 export function refusalKindOf(command: CommandDraft): RefusalKind | null {
@@ -81,9 +86,12 @@ export function refusalsOnNewBasket(refusals: RefusalsView): RefusalsView {
   return BASKET_KINDS.reduce(withoutRefusal, refusals);
 }
 
-/** The commands whose answer can still be shown as a refusal once a new basket generation began. */
+/**
+ * The commands whose answer can still be shown as a refusal once a new basket generation began: the
+ * scans and the card commands.
+ */
 export function awaitedOnNewBasket(awaited: readonly AwaitedCommand[]): readonly AwaitedCommand[] {
-  return awaited.filter(({ kind }) => !BASKET_KINDS.includes(kind));
+  return awaited.filter(({ kind }) => !LINE_KINDS.includes(kind));
 }
 
 /**

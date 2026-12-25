@@ -1,4 +1,9 @@
-import { REGISTER_EVENTS_PATH } from '@hear-my-cart/contracts';
+import {
+  CashierCommandSchema,
+  REGISTER_EVENTS_PATH,
+  ServerEventSchema,
+  type CashierCommand,
+} from '@hear-my-cart/contracts';
 import type { Locator, WebSocketRoute } from '@playwright/test';
 
 import {
@@ -320,6 +325,81 @@ test('[T16] Reset takes away the refusal of a scan for the old basket and leaves
   await expect(refused('Requests')).toHaveText([cardSentence]);
   await expect(reset).toBeFocused();
   await expectAccessible(reg, 'a card refusal left on a new basket');
+});
+
+test('[T16] a scan that Reset overtakes, so that the register refuses it after the new basket arrived, is said once in the Catalog section, focus stays on Reset, the page scans nothing again, and axe finds no violation', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openRegister();
+  // The way to the server holds the scan back until the page was given the basket Reset started.
+  // Nothing in it is changed: the register gets it after the Reset and refuses it by itself.
+  const scans: CashierCommand[] = [];
+  let held: CashierCommand | null = null;
+  await reg.page.routeWebSocket(
+    (url) => url.pathname === REGISTER_EVENTS_PATH,
+    (socket) => {
+      const register = socket.connectToServer();
+      socket.onMessage((message) => {
+        const command = CashierCommandSchema.parse(JSON.parse(String(message)));
+        if (command.type === 'Scan') {
+          scans.push(command);
+          if (scans.length === 1) {
+            held = command;
+            return;
+          }
+        }
+        register.send(message);
+      });
+      register.onMessage((message) => {
+        socket.send(message);
+        const event = ServerEventSchema.parse(JSON.parse(String(message)));
+        if (held === null || event.type !== 'Snapshot') return;
+        if (!('generation' in held) || event.basket.generation <= held.generation) return;
+        register.send(JSON.stringify(held));
+        held = null;
+      });
+    },
+  );
+  const lane = await reg.startLane('sample');
+  const status = reg.section('Catalog').getByRole('status');
+  await expect(status).toHaveText('');
+  const written = await textsWritten(status);
+  const announced = await textsWritten(reg.announcer());
+  const since = reg.frames.mark();
+
+  await pressWithKeyboard(reg, reg.scanButton(ITEMS.tea));
+  await expect.poll(() => scans.length, 'the page sent the scan').toBe(1);
+  const reset = reg.checkoutButton('Reset');
+  await pressWithKeyboard(reg, reset);
+
+  // The register read the Reset first and then the scan, which it refused.
+  const scan = await reg.frames.waitForCommand('Scan', undefined, { since });
+  expect(await reg.frames.ackOf(scan.actionId, { since })).toEqual({
+    outcome: 'rejected',
+    reason: 'staleGeneration',
+  });
+  const reached = reg.frames.commands(since).map(({ type }) => type);
+  expect(reached.filter((type) => type === 'Reset' || type === 'Scan')).toEqual(['Reset', 'Scan']);
+  const empty = reg.section('Basket').getByText('The basket is empty.');
+  await expect(empty).toBeVisible();
+
+  const sentence = `Scan ${ITEMS.tea.label} was refused: this basket was already replaced by a new one.`;
+  await expect(status).toHaveText(sentence);
+  await expect(reset).toBeFocused();
+  await expectAccessible(reg, 'a scan of the old basket refused on the new one');
+
+  // Another answer of the register later, it still stands, said once there and not by the card
+  // announcer.
+  await reg.sync();
+  await expect(status).toHaveText(sentence);
+  expect(await written.jsonValue(), 'written once').toEqual([sentence]);
+  const elsewhere = (await announced.jsonValue()).filter((text) => text.includes('refused'));
+  expect(elsewhere, 'the card announcer says nothing of it').toEqual([]);
+  await expect(reset).toBeFocused();
+  expect(scans, 'the page sent no other scan').toHaveLength(1);
+  await expect(empty).toBeVisible();
+  expect(server.basket(lane).lines, 'the new basket has no line').toEqual([]);
 });
 
 /** A second tab of the same session: another place the lane's lines are changed from. */

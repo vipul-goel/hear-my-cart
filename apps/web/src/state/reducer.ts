@@ -69,7 +69,7 @@ export interface RegisterState {
   readonly notSentAgain: readonly RequestCard[];
   /**
    * The commands of this connection that can be refused in their section and have no Ack yet. After
-   * a Reset, of those sent before it, only the card commands.
+   * a Reset, of those sent before it, only the scans and the card commands.
    */
   readonly awaited: readonly AwaitedCommand[];
   /** How many such commands were sent, for `CommandRefusal.order`. */
@@ -282,10 +282,12 @@ function firstSnapshot(
 /**
  * A later Snapshot on the same connection. One of a later generation comes from Reset: it replaces
  * the basket and catalog and clears the pairing, and every card stays, so that an approved request
- * of the earlier generation still shows its outcome. The refusals that name the earlier basket go,
- * and later answers to its commands bring none; those of card commands stay with the cards. One of
- * the generation held comes from a change of the source's health, and only that is taken from it.
- * One of an earlier generation changes nothing: an older state never replaces a newer one.
+ * of the earlier generation still shows its outcome. The refusals that stand for scans, lines and
+ * discounts go with the earlier basket; those of card commands stay with the cards. A later answer to
+ * a quantity, a removal or a discount of the earlier basket brings no refusal, and one to a scan or a
+ * card command still does. One of the generation held comes from a change of the source's health, and
+ * only that is taken from it. One of an earlier generation changes nothing: an older state never
+ * replaces a newer one.
  */
 function laterSnapshot(
   state: RegisterState,

@@ -34,8 +34,9 @@ import type { CommandDraft, RefusalKind } from './view.js';
  * A refused scan, quantity, removal, discount or card command is shown in its section when its
  * answer comes, and replaces the one of its kind that stands, whichever command was sent first. It
  * stays until the next command of the same kind is sent or the session ends, and the acceptance of a
- * command sent before it does not take it away. A new basket generation takes it away too, and with
- * it the late answers to commands of the old basket, but not those of card commands: the cards stay.
+ * command sent before it does not take it away. A new basket generation takes it away too, but for a
+ * card command: the cards stay. Of the commands of the old basket answered after that, a quantity, a
+ * removal and a discount show no refusal, and a scan and a card command still do.
  */
 
 const coffee2 = lineOf(COFFEE, 'line-coffee', 2, 2);
@@ -168,8 +169,8 @@ const answered = (
 
 const standing = (state: RegisterState) => Object.keys(state.view.refusals).sort();
 
-/** The kinds that act on the basket itself: every kind but the card commands. */
-const BASKET_KINDS = KINDS.filter((kind) => kind !== 'card');
+/** The kinds that name a line of the basket: every kind but the scan and the card commands. */
+const LINE_KINDS = KINDS.filter((kind) => kind !== 'scan' && kind !== 'card');
 
 /** The basket Reset starts, once the sample is loaded again. */
 const NEXT = { id: 'basket-b', generation: 1, revision: 1, lines: [coffee2, rice1] } as const;
@@ -180,6 +181,13 @@ const onNext = (kind: RefusalKind): CommandDraft => {
   const command = COMMANDS[kind];
   return 'generation' in command ? { ...command, generation: NEXT.generation } : command;
 };
+
+/** The register refuses the scan sent as act-old, because its basket was replaced. */
+const OLD_SCAN_REFUSED = received(ackOf('act-old', refused('staleGeneration')));
+const OLD_SCAN_SENTENCE = `Scan ${TEA_NAMED} was refused: this basket was already replaced by a new one.`;
+
+/** A scan of another item for the basket Reset started. */
+const NEW_SCAN: CommandDraft = { type: 'Scan', generation: NEXT.generation, sku: COFFEE.sku };
 
 /** Every kind refused on the page, each by its own command. */
 const allRefused = (): RegisterState =>
@@ -346,8 +354,9 @@ describe('[F09] refused commands and a new basket', () => {
     expect(standing(after(stood, LOST, CONNECTING, RESET)), 'after a reconnect').toEqual(['card']);
   });
 
-  it('[F09] a late answer to a command of the old basket shows no refusal and changes none of the new basket', () => {
-    for (const kind of BASKET_KINDS) {
+  it('[F09] a late answer to a quantity, a removal or a discount of the old basket shows no refusal and changes none of the new basket', () => {
+    expect(LINE_KINDS).toEqual(['quantity', 'removal', 'discount']);
+    for (const kind of LINE_KINDS) {
       const old = after(page(), sending('act-old', COMMANDS[kind]), RESET);
       const next = after(old, sending('act-new', onNext(kind)));
       const newRefused = received(ackOf('act-new', refused('notAllowed')));
@@ -367,6 +376,107 @@ describe('[F09] refused commands and a new basket', () => {
           });
         }
       }
+    }
+  });
+
+  it('[F09] a scan of the old basket refused after the new one arrived is shown in words, once', () => {
+    const waiting = after(page(), sending('act-old', COMMANDS.scan), RESET);
+    expect(standing(waiting)).toEqual([]);
+    const late = after(waiting, OLD_SCAN_REFUSED);
+    expect(standing(late)).toEqual(['scan']);
+    expect(late.view.refusals.scan).toMatchObject({
+      actionId: 'act-old',
+      command: COMMANDS.scan,
+      reason: 'staleGeneration',
+    });
+    expect(shown(late, 'scan')).toBe(OLD_SCAN_SENTENCE);
+    // The answer repeated changes nothing, so nothing is said again.
+    expect(after(late, OLD_SCAN_REFUSED)).toBe(late);
+    // An old scan accepted, or with an outcome that is not known, is no refusal.
+    for (const result of [APPLIED, UNKNOWN]) {
+      const answeredLate = after(waiting, received(ackOf('act-old', result)));
+      expect(standing(answeredLate), result.outcome).toEqual([]);
+    }
+    // Once shown, it goes as any refusal of a scan does: with a new basket and with the next scan.
+    const again = received(snapshotOf(basketOf({ ...NEXT, id: 'basket-c', generation: 2 })));
+    expect(standing(after(late, again))).toEqual([]);
+    expect(standing(after(late, sending('act-new', NEW_SCAN)))).toEqual([]);
+    // Two new baskets on, the answer still comes for a scan that waits.
+    expect(shown(after(waiting, again, OLD_SCAN_REFUSED), 'scan')).toBe(OLD_SCAN_SENTENCE);
+  });
+
+  it('[F09] of two scans of the old basket, the refusal that stood goes with it and the one that comes later is shown', () => {
+    const stood = after(twoSent('scan'), received(ackOf('act-2', refused())));
+    expect(stood.view.refusals.scan).toMatchObject({ actionId: 'act-2' });
+    const next = after(stood, RESET);
+    expect(standing(next)).toEqual([]);
+    const late = after(next, received(ackOf('act-1', refused('staleGeneration'))));
+    expect(late.view.refusals.scan).toMatchObject({ actionId: 'act-1' });
+    expect(shown(late, 'scan')).toBe(OLD_SCAN_SENTENCE);
+  });
+
+  it('[F09] a scan of the old basket and one of the new basket: each refusal is shown when it comes, and only the later scan accepted takes the earlier refusal away', () => {
+    const both = after(
+      page(),
+      sending('act-old', COMMANDS.scan),
+      RESET,
+      sending('act-new', NEW_SCAN),
+    );
+    const old = (result: CommandResult) => received(ackOf('act-old', result));
+    const next = (result: CommandResult) => received(ackOf('act-new', result));
+    const OLD = refused('staleGeneration');
+    const NEW = refused('notAllowed');
+    const expectShown = (
+      state: RegisterState,
+      actionId: string,
+      sentence: string,
+      when: string,
+    ) => {
+      expect(standing(state), when).toEqual(['scan']);
+      expect(state.view.refusals.scan, when).toMatchObject({ actionId });
+      expect(shown(state, 'scan'), when).toBe(sentence);
+    };
+    const NEW_SENTENCE = `Scan ${COFFEE_NAMED} was refused: the register does not allow it now.`;
+
+    // Both refused, in either order.
+    expectShown(after(both, old(OLD)), 'act-old', OLD_SCAN_SENTENCE, 'the old one alone');
+    expectShown(after(both, old(OLD), next(NEW)), 'act-new', NEW_SENTENCE, 'old, then new');
+    expectShown(after(both, next(NEW)), 'act-new', NEW_SENTENCE, 'the new one alone');
+    expectShown(after(both, next(NEW), old(OLD)), 'act-old', OLD_SCAN_SENTENCE, 'new, then old');
+
+    // The new one accepted: it takes away the refusal that stands, and not one still to come.
+    expect(standing(after(both, old(OLD), next(APPLIED)))).toEqual([]);
+    expect(standing(after(both, next(APPLIED)))).toEqual([]);
+    expectShown(
+      after(both, next(APPLIED), old(OLD)),
+      'act-old',
+      OLD_SCAN_SENTENCE,
+      'refused after the new one was accepted',
+    );
+
+    // The new one unknown: it changes no refusal.
+    expectShown(after(both, old(OLD), next(UNKNOWN)), 'act-old', OLD_SCAN_SENTENCE, 'new unknown');
+
+    // The old one accepted or unknown: the refusal of the new one is shown and stays.
+    for (const result of [APPLIED, UNKNOWN]) {
+      const when = `the old one ${result.outcome}`;
+      expectShown(after(both, old(result), next(NEW)), 'act-new', NEW_SENTENCE, `${when}, first`);
+      expectShown(after(both, next(NEW), old(result)), 'act-new', NEW_SENTENCE, `${when}, last`);
+    }
+  });
+
+  it('[F09] a scan that waited when the connection was lost brings no refusal after the reconnect, with a new basket or without', () => {
+    const sent = after(page(), sending('act-old', COMMANDS.scan));
+    // The control: with the connection kept, the same answer is a refusal.
+    expect(standing(after(sent, OLD_SCAN_REFUSED))).toEqual(['scan']);
+    const returns = {
+      'the same basket': after(sent, LOST, CONNECTING, received(snapshotOf(SAMPLE))),
+      'a new basket': after(sent, LOST, CONNECTING, RESET),
+      'a new basket before the loss': after(sent, RESET, LOST, CONNECTING, RESET),
+    };
+    for (const [name, state] of Object.entries(returns)) {
+      expect(standing(state), name).toEqual([]);
+      expect(standing(after(state, OLD_SCAN_REFUSED)), name).toEqual([]);
     }
   });
 
