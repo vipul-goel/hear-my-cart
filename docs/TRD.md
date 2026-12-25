@@ -57,7 +57,7 @@ The main versions were checked against the npm registry and the Node.js release 
 | Package manager | npm workspaces | npm 11 | One lockfile, no extra tooling. |
 | Language | TypeScript, `strict` | 6.0.3 | Newest line supported by typed lint rules (typescript-eslint supports versions below 6.1). |
 | Server | Fastify | 5.12 | Schema-first HTTP server with first-party WebSocket support. |
-| Server plugins | @fastify/websocket 11.3, @fastify/static 10.1, @fastify/cookie 11.1, @fastify/formbody 9.0, @fastify/rate-limit 11.3 | all target Fastify 5 | @fastify/static 11.0 was released on 26 November 2026; the 10.1 line is used until it has settled. @fastify/cookie and @fastify/rate-limit are installed but not used: the session cookie and the two limits are the server's own code. |
+| Server plugins | @fastify/websocket 11.3, @fastify/static 10.1, @fastify/formbody 9.0 | all target Fastify 5 | @fastify/static 11.0 was released on 26 November 2026; the 10.1 line is used until it has settled. The session cookie and the two limits are the server's own code. |
 | WebSocket library | ws | 8.23 | Used directly for the sockets that @fastify/websocket opens. |
 | Telephony SDK | twilio | 6.4 | Used for webhook signature validation and TwiML generation. |
 | Language model SDK | @anthropic-ai/sdk | 1.17 | Structured output helper for Zod schemas. The 1.x line began on 21 October 2026; 0.137 is the fallback if a defect appears. |

@@ -26,9 +26,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "~1.17.0",
-    "@fastify/cookie": "~11.1.0",
     "@fastify/formbody": "~9.0.0",
-    "@fastify/rate-limit": "~11.3.0",
     "@fastify/static": "~10.1.0",
     "@fastify/websocket": "~11.3.0",
     "@hear-my-cart/contracts": "*",
