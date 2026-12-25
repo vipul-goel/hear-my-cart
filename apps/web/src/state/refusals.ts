@@ -17,12 +17,19 @@ import type {
  * more than one of a kind are on their way together, each refusal is shown when its answer arrives
  * and replaces the one that stands, whichever command was sent first. An acceptance takes away the
  * refusal of a command sent before the accepted one, and not that of one sent later.
+ *
+ * A new basket generation takes away the refusals of the commands on the basket itself, answered or
+ * not: they name a basket that is gone. A card command's refusal stays, because Reset leaves the
+ * cards on the screen.
  */
 
 /** A command that has no answer yet. */
 export type AwaitedCommand = Omit<CommandRefusal, 'reason'> & { readonly kind: RefusalKind };
 
 export const NO_AWAITED: readonly AwaitedCommand[] = Object.freeze([]);
+
+/** The kinds of command that act on the basket itself, and not on a request card. */
+const BASKET_KINDS: readonly RefusalKind[] = ['scan', 'quantity', 'removal', 'discount'];
 
 /** Which refusal a command can get, or null when its refusal is said elsewhere or not at all. */
 export function refusalKindOf(command: CommandDraft): RefusalKind | null {
@@ -67,6 +74,16 @@ export function withoutRefusal(refusals: RefusalsView, kind: RefusalKind): Refus
   const rest: { -readonly [K in keyof RefusalsView]: RefusalsView[K] } = { ...refusals };
   delete rest[kind];
   return rest;
+}
+
+/** The refusals that stay when a new basket generation begins: the same object when all do. */
+export function refusalsOnNewBasket(refusals: RefusalsView): RefusalsView {
+  return BASKET_KINDS.reduce(withoutRefusal, refusals);
+}
+
+/** The commands whose answer can still be shown as a refusal once a new basket generation began. */
+export function awaitedOnNewBasket(awaited: readonly AwaitedCommand[]): readonly AwaitedCommand[] {
+  return awaited.filter(({ kind }) => !BASKET_KINDS.includes(kind));
 }
 
 /**

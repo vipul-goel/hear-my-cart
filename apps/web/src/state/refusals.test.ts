@@ -34,7 +34,8 @@ import type { CommandDraft, RefusalKind } from './view.js';
  * A refused scan, quantity, removal, discount or card command is shown in its section when its
  * answer comes, and replaces the one of its kind that stands, whichever command was sent first. It
  * stays until the next command of the same kind is sent or the session ends, and the acceptance of a
- * command sent before it does not take it away.
+ * command sent before it does not take it away. A new basket generation takes it away too, and with
+ * it the late answers to commands of the old basket, but not those of card commands: the cards stay.
  */
 
 const coffee2 = lineOf(COFFEE, 'line-coffee', 2, 2);
@@ -166,6 +167,23 @@ const answered = (
   after(state, sending(actionId, COMMANDS[kind]), received(ackOf(actionId, result)));
 
 const standing = (state: RegisterState) => Object.keys(state.view.refusals).sort();
+
+/** The kinds that act on the basket itself: every kind but the card commands. */
+const BASKET_KINDS = KINDS.filter((kind) => kind !== 'card');
+
+/** The basket Reset starts, once the sample is loaded again. */
+const NEXT = { id: 'basket-b', generation: 1, revision: 1, lines: [coffee2, rice1] } as const;
+const RESET = received(snapshotOf(basketOf(NEXT)));
+
+/** The command of a kind for the basket Reset started. */
+const onNext = (kind: RefusalKind): CommandDraft => {
+  const command = COMMANDS[kind];
+  return 'generation' in command ? { ...command, generation: NEXT.generation } : command;
+};
+
+/** Every kind refused on the page, each by its own command. */
+const allRefused = (): RegisterState =>
+  KINDS.reduce((state, kind) => answered(state, kind, `act-${kind}`, refused()), page());
 
 describe('[F09] refused commands', () => {
   it('[F09] keeps each of the five kinds apart, with the command, the reason and what it named', () => {
@@ -317,5 +335,123 @@ describe('[F09] refused commands', () => {
     expect(standing(reconnected)).toEqual([...KINDS].sort());
     const otherLane = basketOf({ id: 'basket-other', lane: 'Lane 2K' });
     expect(standing(after(state, LOST, CONNECTING, received(snapshotOf(otherLane))))).toEqual([]);
+  });
+});
+
+describe('[F09] refused commands and a new basket', () => {
+  it('[F09] a new basket generation takes away every refusal but the card command, on an open connection and after a reconnect', () => {
+    const stood = allRefused();
+    expect(standing(stood)).toEqual([...KINDS].sort());
+    expect(standing(after(stood, RESET)), 'on an open connection').toEqual(['card']);
+    expect(standing(after(stood, LOST, CONNECTING, RESET)), 'after a reconnect').toEqual(['card']);
+  });
+
+  it('[F09] a late answer to a command of the old basket shows no refusal and changes none of the new basket', () => {
+    for (const kind of BASKET_KINDS) {
+      const old = after(page(), sending('act-old', COMMANDS[kind]), RESET);
+      const next = after(old, sending('act-new', onNext(kind)));
+      const newRefused = received(ackOf('act-new', refused('notAllowed')));
+      expect(standing(after(old, received(ackOf('act-old', refused())))), kind).toEqual([]);
+      for (const result of [refused(), APPLIED, UNKNOWN]) {
+        const oldAnswered = received(ackOf('act-old', result));
+        const when = `${kind}, the old one ${result.outcome}`;
+        // The old command is answered before the new one, and after it.
+        for (const state of [
+          after(next, oldAnswered, newRefused),
+          after(next, newRefused, oldAnswered),
+        ]) {
+          expect(standing(state), when).toEqual([kind]);
+          expect(state.view.refusals[kind], when).toMatchObject({
+            actionId: 'act-new',
+            reason: 'notAllowed',
+          });
+        }
+      }
+    }
+  });
+
+  it('[F09] the refusal of a card command stays on a new basket, and its late answer is still shown', () => {
+    const stood = answered(page(), 'card', 'act-1', refused());
+    const kept = after(stood, RESET);
+    expect(kept.view.cards).toEqual([CARD]);
+    expect(kept.view.refusals.card).toBe(stood.view.refusals.card);
+    expect(shown(kept, 'card')).toContain(COFFEE_NAMED);
+
+    const late = after(
+      page(),
+      sending('act-1', COMMANDS.card),
+      RESET,
+      received(ackOf('act-1', refused('staleGeneration'))),
+    );
+    expect(late.view.refusals.card).toMatchObject({
+      actionId: 'act-1',
+      reason: 'staleGeneration',
+      card: CARD,
+    });
+    expect(shown(late, 'card')).toContain(COFFEE_NAMED);
+  });
+
+  it('[F09] a new basket leaves the list of sent commands and their results as they are, late answers included', () => {
+    const answeredAll = after(
+      allRefused(),
+      sending('act-issue', { type: 'IssueCode', generation: 0 }),
+      received(ackOf('act-issue', refused('callLinked'))),
+      sending('act-ready', { type: 'Ready', generation: 0 }),
+      received(ackOf('act-ready', refused('requestOpen'))),
+    );
+    const { recent } = answeredAll.view;
+    expect(recent).toHaveLength(KINDS.length + 2);
+    expect(after(answeredAll, RESET).view.recent).toEqual(recent);
+    expect(after(answeredAll, LOST, CONNECTING, RESET).view.recent).toEqual(recent);
+
+    const drafts: readonly CommandDraft[] = [
+      ...KINDS.map((kind) => COMMANDS[kind]),
+      { type: 'IssueCode', generation: 0 },
+      { type: 'End', generation: 0, state: 'SCANNING' },
+    ];
+    for (const command of drafts) {
+      const late = after(
+        page(),
+        sending('act-1', command),
+        RESET,
+        received(ackOf('act-1', refused('staleGeneration'))),
+      );
+      expect(late.view.recent, command.type).toEqual([
+        { actionId: 'act-1', command, result: refused('staleGeneration') },
+      ]);
+    }
+  });
+
+  it('[F09] a snapshot of the same or an earlier generation changes no refusal and hides no answer', () => {
+    const held = after(
+      page(),
+      RESET,
+      ...KINDS.flatMap((kind) => [
+        sending(`act-${kind}`, onNext(kind)),
+        received(ackOf(`act-${kind}`, refused())),
+      ]),
+    );
+    expect(standing(held)).toEqual([...KINDS].sort());
+    const others = {
+      'the health changed': basketOf({ ...NEXT, sourceHealth: 'stale' }),
+      'an earlier generation': SAMPLE,
+    };
+    for (const [name, basket] of Object.entries(others)) {
+      const snapshot = received(snapshotOf(basket));
+      expect(after(held, snapshot).view.refusals, name).toBe(held.view.refusals);
+      for (const kind of KINDS) {
+        const late = after(
+          page(),
+          RESET,
+          sending('act-1', onNext(kind)),
+          snapshot,
+          received(ackOf('act-1', refused())),
+        );
+        expect(standing(late), `${name}, ${kind}`).toEqual([kind]);
+      }
+    }
+    // The control: the first of them is a snapshot the page takes something from.
+    const stale = after(held, received(snapshotOf(others['the health changed'])));
+    expect(stale.view.basket?.sourceHealth).toBe('stale');
   });
 });

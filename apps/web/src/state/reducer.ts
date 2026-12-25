@@ -13,8 +13,10 @@ import {
 import {
   NO_AWAITED,
   awaitedCommand,
+  awaitedOnNewBasket,
   refusalKindOf,
   refusalsAfter,
+  refusalsOnNewBasket,
   withoutRefusal,
   type AwaitedCommand,
 } from './refusals.js';
@@ -65,7 +67,10 @@ export interface RegisterState {
    * first Ack of a connection shows that their requests closed.
    */
   readonly notSentAgain: readonly RequestCard[];
-  /** The commands of this connection that can be refused in their section and have no Ack yet. */
+  /**
+   * The commands of this connection that can be refused in their section and have no Ack yet. After
+   * a Reset, of those sent before it, only the card commands.
+   */
   readonly awaited: readonly AwaitedCommand[];
   /** How many such commands were sent, for `CommandRefusal.order`. */
   readonly sentCount: number;
@@ -236,7 +241,8 @@ function receiveSynced(
  * The first Snapshot after a connect replaces everything, cards included (docs/TRD.md 12). The
  * cards that were open are remembered until the server sends them again or shows that it will not.
  * When the session is now another one, for example after another tab opened a new lane, nothing that
- * was said of the earlier lane stays.
+ * was said of the earlier lane stays. When Reset happened meanwhile, the refusals that name the
+ * earlier basket go, as they do on an open connection.
  */
 function firstSnapshot(
   state: RegisterState,
@@ -247,7 +253,9 @@ function firstSnapshot(
   const { view } = state;
   const sameLane = basket.lane === view.lane;
   const sameBasket = sameLane && basket.id === view.basket?.id;
+  const newGeneration = view.basket !== null && basket.generation > view.basket.generation;
   const wereOpen = view.cards.filter((held) => isOpenRequestStatus(held.status));
+  const kept = newGeneration ? refusalsOnNewBasket(view.refusals) : view.refusals;
   return update(
     state,
     {
@@ -257,7 +265,7 @@ function firstSnapshot(
     {
       phase: 'live',
       closedWhileDisconnected: sameBasket ? view.closedWhileDisconnected : NO_CARDS,
-      refusals: sameLane ? view.refusals : INITIAL_VIEW.refusals,
+      refusals: sameLane ? kept : INITIAL_VIEW.refusals,
       laneError: null,
       lane: basket.lane ?? state.view.lane,
       basket,
@@ -274,9 +282,10 @@ function firstSnapshot(
 /**
  * A later Snapshot on the same connection. One of a later generation comes from Reset: it replaces
  * the basket and catalog and clears the pairing, and every card stays, so that an approved request
- * of the earlier generation still shows its outcome. One of the generation held comes from a change
- * of the source's health, and only that is taken from it. One of an earlier generation changes
- * nothing: an older state never replaces a newer one.
+ * of the earlier generation still shows its outcome. The refusals that name the earlier basket go,
+ * and later answers to its commands bring none; those of card commands stay with the cards. One of
+ * the generation held comes from a change of the source's health, and only that is taken from it.
+ * One of an earlier generation changes nothing: an older state never replaces a newer one.
  */
 function laterSnapshot(
   state: RegisterState,
@@ -288,7 +297,7 @@ function laterSnapshot(
   if (held !== null && basket.generation <= held.generation) return sourceHealth(state, basket);
   return update(
     state,
-    {},
+    { awaited: awaitedOnNewBasket(state.awaited) },
     {
       lane: basket.lane ?? state.view.lane,
       basket,
@@ -296,6 +305,7 @@ function laterSnapshot(
       pairing: null,
       pairingOffer: null,
       closedWhileDisconnected: NO_CARDS,
+      refusals: refusalsOnNewBasket(state.view.refusals),
       serverClockOffsetMs: serverTime - receivedAt,
     },
   );

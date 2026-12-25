@@ -131,8 +131,8 @@ export interface RegisterView {
   /**
    * The refused scan, quantity, removal, discount and card command: of each kind the one answered
    * last, whichever was sent first. Sending the next command of the kind takes it away, and so does
-   * the acceptance of one sent after it, but not of one sent before it. The end of the session takes
-   * all of them away.
+   * the acceptance of one sent after it, but not of one sent before it. A new basket generation takes
+   * away all but the card command's, and the end of the session takes away all of them.
    */
   readonly refusals: RefusalsView;
   /** The reason of the last `Error` the server sent on this connection, or null. */

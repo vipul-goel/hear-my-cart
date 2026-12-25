@@ -21,7 +21,8 @@ import {
 /*
  * What the register says and keeps when the connection, the feed or another command changes things
  * under the cashier (docs/TEST_PLAN.md T16, docs/FEATURES.md sections 7.1 and 7.3): a request that
- * closed while disconnected, the feed line, a refused command, and the quantity field.
+ * closed while disconnected, the feed line, a refused command, before and after Reset, and the
+ * quantity field.
  */
 
 test.describe.configure({ mode: 'parallel' });
@@ -275,6 +276,50 @@ test('[T16] each refused command is said once in a status region of its section,
   await expect(refused('Basket')).toHaveCount(2);
   await expect(refused('Discounts')).toHaveCount(1);
   await expect(refused('Requests')).toHaveCount(1);
+});
+
+test('[T16] Reset takes away the refusal of a scan for the old basket and leaves that of a card command, focus stays on Reset, and axe finds no violation', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openRegister();
+  const wire = await between(reg);
+  const lane = await reg.startLane('sample');
+  const { card } = await newCard(reg, server, lane, ITEMS.coffee, {
+    kind: 'setQuantity',
+    quantity: 1,
+  });
+  // Both reach the server bound to something it does not hold, so they are refused.
+  wire.rewrite = (command) => {
+    if (command.type === 'Scan') return { ...command, generation: 999 };
+    if (command.type === 'Discuss') {
+      return { ...command, requestVersion: Number(command.requestVersion) + 50 };
+    }
+    return command;
+  };
+  const refused = (section: 'Catalog' | 'Requests') =>
+    reg
+      .section(section)
+      .getByRole('status')
+      .filter({ hasText: / was refused: / });
+  const cardSentence = `Check with shopper about ${ITEMS.coffee.label} was refused: the request or its line changed before the register received it.`;
+
+  await pressWithKeyboard(reg, reg.scanButton(ITEMS.tea));
+  await expect(refused('Catalog')).toHaveText([
+    `Scan ${ITEMS.tea.label} was refused: this basket was already replaced by a new one.`,
+  ]);
+  await pressWithKeyboard(reg, reg.cardButton(card, 'Check with shopper'));
+  await expect(refused('Requests')).toHaveText([cardSentence]);
+
+  const reset = reg.checkoutButton('Reset');
+  await pressWithKeyboard(reg, reset);
+  await expect(reg.section('Basket').getByText('The basket is empty.')).toBeVisible();
+
+  await expect(refused('Catalog'), 'the refusal of the old basket is gone').toHaveCount(0);
+  await expect(card).toHaveCount(1);
+  await expect(refused('Requests')).toHaveText([cardSentence]);
+  await expect(reset).toBeFocused();
+  await expectAccessible(reg, 'a card refusal left on a new basket');
 });
 
 /** A second tab of the same session: another place the lane's lines are changed from. */
