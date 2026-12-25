@@ -503,7 +503,7 @@ This was one run of typed text, not speech from a phone call. It measures the mo
 - Each solo demo has a register of its own: an event bus, a basket store, a request service and a cashier adapter, built by the same code as the staffed register's and shared neither with it nor with any other solo demo.
 - The simulated cashier is a backend actor with a capability scoped to solo mode and to one basket. It acknowledges delivery into its own inbox, and acts only after the caller presses 9 following a confirmed submission. It uses the normal approval and commit path and cannot bypass authorisation.
 - Policy: approve valid quantity and removal requests; for a rice discount review apply the fixture offer if it is eligible and not already present; close any other review with no change. It never declines.
-- Key 8 marks the synthetic checkout ready only when no request is open. Keys 8 and 9 are ignored in staffed mode, and no simulated actor exists for a staffed call.
+- Key 8 marks the synthetic checkout ready only when no request is open. On a staffed call 8 and 9 have no action, except where digits are typed (see [section 10](#10-dialog-and-services)), and no simulated actor exists for a staffed call.
 - Keys 8 and 9 reach the simulated cashier as signals through the session facade. Voice code never imports the solo module.
 - After the review total and a repeat offer the call ends after about 10 seconds of quiet. Any speech or keypress cancels the countdown.
 - The call says explicitly that the cashier is simulated.

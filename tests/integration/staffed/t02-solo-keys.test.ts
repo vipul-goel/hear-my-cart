@@ -15,15 +15,24 @@ import {
   CODE_PROMPT,
   CONNECTED,
   ITEMS,
+  NOTHING_HERE,
   NUMBER_A,
   NUMBER_B,
   ONE_COFFEE,
+  ON_SCREEN,
+  PLAYBACK_UNCERTAIN,
+  REQUEST_CANCELLED,
   REVIEW_WITHDRAWN,
+  SENDING,
+  TOO_EARLY,
   TOTAL_A,
   WAITING_FOR_CASHIER,
   askAndSend,
+  askFor,
   billNowShows,
   laneReadback,
+  menuActions,
+  menuOpened,
   reviewTotal,
   totalLine,
   type Cashier,
@@ -33,14 +42,23 @@ import {
 
 /*
  * 8 and 9 on a staffed call (docs/TEST_PLAN.md, T02; docs/FEATURES.md, sections 6.2 and 6.3;
- * docs/EDGE_CASES.md, EC-SOLO-19 and EC-PAUSE-22): both are ignored silently, whatever stage the
- * call is at. The shop is one in which a caller can also start a solo demo, so a simulated cashier
- * could exist here: every one that is built is counted.
+ * docs/EDGE_CASES.md, EC-SOLO-19 and EC-PAUSE-22): neither ever has an action of its own. The tests
+ * show where they are silent, where they are digits of a code, and where the call says something:
+ * at the welcome, and while a request is read back. The shop is one in which a caller can also
+ * start a solo demo, so a simulated cashier could exist here: every one that is built is counted.
  */
 
 const { coffee } = ITEMS;
 /** A partial code is cleared this long after its last digit (docs/FEATURES.md, section 7.5). */
 const PARTIAL_CODE_MS = 10_000;
+/** The prompt for a key with no action is said at most once in this time (section 6.2). */
+const PROMPT_ONCE_MS = 10_000;
+/** That prompt at the welcome, where 0 says the choices again (section 6.8). */
+const NOTHING_AT_WELCOME = 'That key does nothing here. Press 0 to hear the choices again.';
+/** The readback of a removal of the instant coffee, asked for in the keypad menu. */
+const NO_COFFEE_READBACK =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? ' +
+  'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
 
 /** All that the keys could change: what each side was sent, and what the register holds. */
 function stateOf({ services }: World, cashier: Cashier, caller: Party['caller']): unknown {
@@ -203,4 +221,91 @@ describe('[T02] 8 and 9 on a staffed call', () => {
     const solo = await startDemo({ world }, NUMBER_B);
     expect(await solo.press('9')).toEqual([NOTHING_WAITING]);
   });
+
+  it.each([
+    { key: '8', other: '9' },
+    { key: '9', other: '8' },
+  ])(
+    '[T02] at the welcome: $key gets the fixed prompt, once in 10 seconds however often $key or $other is pressed, and again after that; no demo starts, no simulated cashier exists, and 2 still leads to the code',
+    async ({ key, other }) => {
+      const shop = await openShop();
+      const { world } = shop;
+      const caller = await world.dial(NUMBER_A);
+
+      expect(await caller.press(key)).toEqual([NOTHING_AT_WELCOME]);
+      expect(await caller.press(key), 'the same key at once').toEqual([]);
+      await world.pass(PROMPT_ONCE_MS / 2);
+      expect(await caller.press(other), 'the other key in the same 10 seconds').toEqual([]);
+      await world.pass(PROMPT_ONCE_MS / 2 - 1);
+      expect(await caller.press(key), 'just before the 10 seconds are over').toEqual([]);
+      await world.pass(1);
+      expect(caller.heard(), 'nothing is said late').toEqual([]);
+      expect(await caller.press(key), 'once the 10 seconds are over').toEqual([NOTHING_AT_WELCOME]);
+
+      expectNoSimulatedCashier(shop);
+      expect(caller.ended()).toBe(false);
+      expect(await caller.press('2'), 'the choice is still open').toEqual([CODE_PROMPT]);
+      expectNoSimulatedCashier(shop);
+    },
+  );
+
+  it.each(['8', '9'])(
+    '[T02][T06] linked, while a readback is being read: %s sends nothing, and once the readback has been read the call says that the key did not count; the request still waits, a fresh 1 sends it once, and no simulated cashier exists',
+    async (key) => {
+      const shop = await openShop();
+      const { world } = shop;
+      const party = await linkedParty(world);
+      const { cashier, caller } = party;
+      const expectNothingSent = (): void => {
+        expect(cashier.framesOf('Card'), 'cards sent to the register').toEqual([]);
+        expect(world.services.requests.openCards(cashier.lane), 'requests').toEqual([]);
+      };
+
+      await askFor(world, party, ONE_COFFEE);
+      expect(await caller.press(key), 'at the key').toEqual([]);
+      expect(caller.playing(), 'the readback goes on').toEqual([ONE_COFFEE.readback]);
+      expectNothingSent();
+      await caller.hearReadbackOut();
+      expect(caller.heard(), 'after the readback').toEqual([TOO_EARLY]);
+      await caller.hearOut();
+      await world.pass(5_000);
+      expect(caller.heard(), 'nothing more by itself').toEqual([]);
+      expectNothingSent();
+      expectNoSimulatedCashier(shop);
+
+      expect(await caller.press('1'), 'the fresh 1').toEqual([SENDING, ON_SCREEN]);
+      const card = cashier.card();
+      expect(card).toMatchObject({
+        status: 'DELIVERED',
+        existingQuantity: 2,
+        requestedQuantity: 1,
+      });
+      await caller.hearOut();
+      expect(await caller.press('1'), 'a second 1').toEqual([NOTHING_HERE]);
+      const sent = cashier.framesOf('Card').map((frame) => frame.card.requestId);
+      expect(sent, 'one card').toEqual([card.requestId]);
+      expect(world.services.requests.openCards(cashier.lane)).toEqual([card]);
+      expect(cashier.quantityOf(coffee), 'the register is as before').toBe(2);
+      expectNoSimulatedCashier(shop);
+    },
+  );
+
+  it.each(['8', '9'])(
+    '[T02][T06] on the app the server runs, which never learns that a readback finished: %s while a request is being read back sends nothing, and the call says so at once and reads the request again',
+    async (key) => {
+      const world = await openRealShop();
+      const { cashier, caller } = await linkedParty(world);
+      expect(await caller.press('#')).toEqual([menuOpened('Instant coffee, two packets')]);
+      await caller.hearOut();
+      expect(await caller.press('1')).toEqual([menuActions('instant coffee')]);
+      await caller.hearOut();
+      expect(await caller.press('2')).toEqual([NO_COFFEE_READBACK]);
+
+      expect(await caller.press(key)).toEqual([PLAYBACK_UNCERTAIN, NO_COFFEE_READBACK]);
+      expect(cashier.framesOf('Card'), 'cards sent to the register').toEqual([]);
+      expect(world.services.requests.openCards(cashier.lane), 'requests').toEqual([]);
+      expect(await caller.press('2'), 'the request was still waiting').toEqual([REQUEST_CANCELLED]);
+      expect(cashier.quantityOf(coffee), 'the register is as before').toBe(2);
+    },
+  );
 });

@@ -80,7 +80,7 @@ The first command builds the register page into `apps/web/dist`. The second star
 
 - **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and offers 1 for a solo demo and 2 for a staffed checkout.
 - **Pairing.** The caller types the six-digit code that the cashier reads out, hears the lane and the store, and presses 1. The cashier then accepts. Until then the call says nothing about the bill.
-- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
+- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
 - **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back, and only a fresh press of 1 after that sends it. A spoken "yes" never does. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call nothing is sent yet; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
 - **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
@@ -204,4 +204,4 @@ A scan prints the file, the line and the kind of what it finds, never the value.
 
 ## Licence
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE). The third-party packages and their licences are listed in [third-party notices](docs/third-party-notices.md).

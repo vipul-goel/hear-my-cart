@@ -113,7 +113,7 @@ These show that the call is not a fixed script. They change nothing unless state
 
 If you confirm a removal or another change, your totals leave the checkpoint path for that call. Hang up and call again for a fresh basket.
 
-**Keypad only.** If speech is not working, use the keypad: 3 total, 4 last changes, 5 discounts, 6 request status, 7 repeat, 0 help, `*` pause or resume speech interpretation, `#` guided request menu. In the guided menu, 1 chooses an item, 2 moves to the next, 0 goes back. Then 1 sets a quantity, 2 removes, 3 reviews a price and 4 reviews a discount. Enter a new quantity followed by `#`. Every change still gets a readback and needs a fresh 1. Key meanings are in [FEATURES.md](FEATURES.md).
+**Keypad only.** If speech is not working, use the keypad: 3 total, 4 last changes, 5 discounts, 6 request status, 7 repeat, 0 help, `*` pause or resume speech interpretation (but not in the keypad menu, which `#` opens), `#` guided request menu. In the guided menu, 1 chooses an item, 2 moves to the next, 0 goes back. Then 1 sets a quantity, 2 removes, 3 reviews a price and 4 reviews a discount. Enter a new quantity followed by `#`. Every change still gets a readback and needs a fresh 1. Key meanings are in [FEATURES.md](FEATURES.md).
 
 ## 3. Staffed path
 
