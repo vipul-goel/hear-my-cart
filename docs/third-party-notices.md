@@ -1,0 +1,498 @@
+# Third-party notices
+
+This list is generated from `package-lock.json` by `node scripts/third-party-notices.mjs`; do not edit it by hand. It names each npm package and version the lockfile holds, with the licence stated there. The text of a licence is not repeated here: it comes with the package, where the package ships one, in its folder below `node_modules` after `npm ci`. The list is a help for readers, not legal advice, and it does not claim to be complete in a legal sense.
+
+## Used when the server or the page runs
+
+The copyright lines are taken from the licence file of the installed package, or from its readme when it has no such file. Email addresses are left out, and the hash in a link to a commit is shortened. A package that npm installs only on some systems, or only as an option, is listed without one, so that this file is the same wherever it is generated.
+
+- `@anthropic-ai/sdk` 1.17.0, Apache-2.0, https://www.npmjs.com/package/@anthropic-ai/sdk - Copyright 2023 Anthropic, PBC.
+- `@babel/runtime` 7.29.17, MIT, https://www.npmjs.com/package/@babel/runtime - Copyright (c) 2014-present Sebastian McKenzie and other contributors
+- `@esbuild/aix-ppc64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/aix-ppc64
+- `@esbuild/android-arm` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/android-arm
+- `@esbuild/android-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/android-arm64
+- `@esbuild/android-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/android-x64
+- `@esbuild/darwin-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/darwin-arm64
+- `@esbuild/darwin-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/darwin-x64
+- `@esbuild/freebsd-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/freebsd-arm64
+- `@esbuild/freebsd-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/freebsd-x64
+- `@esbuild/linux-arm` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-arm
+- `@esbuild/linux-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-arm64
+- `@esbuild/linux-ia32` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-ia32
+- `@esbuild/linux-loong64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-loong64
+- `@esbuild/linux-mips64el` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-mips64el
+- `@esbuild/linux-ppc64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-ppc64
+- `@esbuild/linux-riscv64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-riscv64
+- `@esbuild/linux-s390x` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-s390x
+- `@esbuild/linux-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/linux-x64
+- `@esbuild/netbsd-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/netbsd-arm64
+- `@esbuild/netbsd-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/netbsd-x64
+- `@esbuild/openbsd-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/openbsd-arm64
+- `@esbuild/openbsd-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/openbsd-x64
+- `@esbuild/openharmony-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/openharmony-arm64
+- `@esbuild/sunos-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/sunos-x64
+- `@esbuild/win32-arm64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/win32-arm64
+- `@esbuild/win32-ia32` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/win32-ia32
+- `@esbuild/win32-x64` 0.28.2, MIT, https://www.npmjs.com/package/@esbuild/win32-x64
+- `@fastify/accept-negotiator` 2.1.3, MIT, https://www.npmjs.com/package/@fastify/accept-negotiator - Copyright (c) 2022-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/ajv-compiler` 4.0.9, MIT, https://www.npmjs.com/package/@fastify/ajv-compiler - Copyright (c) 2022-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/deepmerge` 3.2.4, MIT, https://www.npmjs.com/package/@fastify/deepmerge - Copyright (c) 2022-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/error` 4.3.0, MIT, https://www.npmjs.com/package/@fastify/error - Copyright (c) 2020-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/fast-json-stringify-compiler` 5.2.0, MIT, https://www.npmjs.com/package/@fastify/fast-json-stringify-compiler - Copyright (c) 2022-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/formbody` 9.0.2, MIT, https://www.npmjs.com/package/@fastify/formbody - Copyright (c) 2018-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/forwarded` 3.1.2, MIT, https://www.npmjs.com/package/@fastify/forwarded - Copyright (c) 2014-2017 Douglas Christopher Wilson; Copyright (c) 2021-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/merge-json-schemas` 0.2.2, MIT, https://www.npmjs.com/package/@fastify/merge-json-schemas - Copyright (c) 2024-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/proxy-addr` 5.1.3, MIT, https://www.npmjs.com/package/@fastify/proxy-addr - Copyright (c) 2014-2016 Douglas Christopher Wilson; Copyright (c) 2021-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/send` 4.2.1, MIT, https://www.npmjs.com/package/@fastify/send - Copyright (c) 2012 TJ Holowaychuk; Copyright (c) 2014-2022 Douglas Christopher Wilson; Copyright (c) 2023-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/static` 10.1.12, MIT, https://www.npmjs.com/package/@fastify/static - Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fastify/websocket` 11.3.8, MIT, https://www.npmjs.com/package/@fastify/websocket - Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@isaacs/nonrecursive-glob-match` 1.1.0, BlueOak-1.0.0, https://www.npmjs.com/package/@isaacs/nonrecursive-glob-match - No copyright line found in its licence file.
+- `@lukeed/ms` 2.0.2, MIT, https://www.npmjs.com/package/@lukeed/ms - Copyright (c) Luke Edwards (lukeed.com)
+- `@opentelemetry/api` 1.10.0, Apache-2.0, https://www.npmjs.com/package/@opentelemetry/api - No copyright line found in its licence file.
+- `@pinojs/redact` 0.4.0, MIT, https://www.npmjs.com/package/@pinojs/redact - Copyright (c) 2025 pinojs contributors
+- `@stablelib/base64` 1.0.1, MIT, https://www.npmjs.com/package/@stablelib/base64 - Copyright (C) 2016 Dmitry Chestnykh
+- `abstract-logging` 2.0.1, MIT, https://www.npmjs.com/package/abstract-logging - It has no licence file, and no copyright line was found in its readme.
+- `agent-base` 6.0.2, MIT, https://www.npmjs.com/package/agent-base - Copyright (c) 2013 Nathan Rajlich
+- `ajv` 8.20.0, MIT, https://www.npmjs.com/package/ajv - Copyright (c) 2015-2021 Evgeny Poberezkin
+- `ajv-formats` 3.0.1, MIT, https://www.npmjs.com/package/ajv-formats - Copyright (c) 2020 Evgeny Poberezkin
+- `asynckit` 0.4.0, MIT, https://www.npmjs.com/package/asynckit - Copyright (c) 2016 Alex Indigo
+- `atomic-sleep` 1.0.0, MIT, https://www.npmjs.com/package/atomic-sleep - Copyright (c) 2020 David Mark Clements
+- `avvio` 9.3.1, MIT, https://www.npmjs.com/package/avvio - Copyright (c) 2016-2020 Matteo Collina; Copyright (c) 2020-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `axios` 1.22.0, MIT, https://www.npmjs.com/package/axios - Copyright (c) 2014-present Matt Zabriskie & Collaborators
+- `balanced-match` 4.0.4, MIT, https://www.npmjs.com/package/balanced-match - Original code Copyright Julian Gruber; Port to TypeScript Copyright Isaac Z. Schlueter
+- `brace-expansion` 5.1.2, MIT, https://www.npmjs.com/package/brace-expansion - Copyright Julian Gruber; TypeScript port Copyright Isaac Z. Schlueter
+- `buffer-equal-constant-time` 1.0.1, BSD-3-Clause, https://www.npmjs.com/package/buffer-equal-constant-time - Copyright (c) 2013, GoInstant Inc., a salesforce.com company
+- `call-bind-apply-helpers` 1.0.2, MIT, https://www.npmjs.com/package/call-bind-apply-helpers - Copyright (c) 2024 Jordan Harband
+- `call-bound` 1.0.4, MIT, https://www.npmjs.com/package/call-bound - Copyright (c) 2024 Jordan Harband
+- `combined-stream` 1.0.8, MIT, https://www.npmjs.com/package/combined-stream - Copyright (c) 2011 Debuggable Limited
+- `content-disposition` 3.1.0, MIT, https://www.npmjs.com/package/content-disposition - Copyright (c) 2014-2017 Douglas Christopher Wilson
+- `cookie` 2.0.2, MIT, https://www.npmjs.com/package/cookie - Copyright (c) 2012-2014 Roman Shtylman; Copyright (c) 2015 Douglas Christopher Wilson
+- `dayjs` 1.11.23, MIT, https://www.npmjs.com/package/dayjs - Copyright (c) 2018-present, iamkun
+- `debug` 4.4.3, MIT, https://www.npmjs.com/package/debug - Copyright (c) 2014-2017 TJ Holowaychuk; Copyright (c) 2018-2021 Josh Junon
+- `delayed-stream` 1.0.0, MIT, https://www.npmjs.com/package/delayed-stream - Copyright (c) 2011 Debuggable Limited
+- `depd` 2.0.0, MIT, https://www.npmjs.com/package/depd - Copyright (c) 2014-2018 Douglas Christopher Wilson
+- `dequal` 2.0.3, MIT, https://www.npmjs.com/package/dequal - Copyright (c) Luke Edwards (lukeed.com)
+- `dunder-proto` 1.0.1, MIT, https://www.npmjs.com/package/dunder-proto - Copyright (c) 2024 ECMAScript Shims
+- `duplexify` 4.1.3, MIT, https://www.npmjs.com/package/duplexify - Copyright (c) 2014 Mathias Buus
+- `ecdsa-sig-formatter` 1.0.11, Apache-2.0, https://www.npmjs.com/package/ecdsa-sig-formatter - Copyright 2015 D2L Corporation
+- `end-of-stream` 1.4.5, MIT, https://www.npmjs.com/package/end-of-stream - Copyright (c) 2014 Mathias Buus
+- `es-define-property` 1.0.1, MIT, https://www.npmjs.com/package/es-define-property - Copyright (c) 2024 Jordan Harband
+- `es-errors` 1.3.0, MIT, https://www.npmjs.com/package/es-errors - Copyright (c) 2024 Jordan Harband
+- `es-object-atoms` 1.1.2, MIT, https://www.npmjs.com/package/es-object-atoms - Copyright (c) 2024 Jordan Harband
+- `es-set-tostringtag` 2.1.0, MIT, https://www.npmjs.com/package/es-set-tostringtag - Copyright (c) 2022 ECMAScript Shims
+- `esbuild` 0.28.2, MIT, https://www.npmjs.com/package/esbuild - Copyright (c) 2020 Evan Wallace
+- `escape-html` 1.0.3, MIT, https://www.npmjs.com/package/escape-html - Copyright (c) 2012-2013 TJ Holowaychuk; Copyright (c) 2015 Andreas Lubbe; Copyright (c) 2015 Tiancheng "Timothy" Gu
+- `fast-decode-uri-component` 1.0.1, MIT, https://www.npmjs.com/package/fast-decode-uri-component - Copyright (c) 2018 Tomas Della Vedova; Copyright (c) 2017 Justin Ridgewell; Copyright (c) 2008-2009 Bjoern Hoehrmann
+- `fast-deep-equal` 3.1.3, MIT, https://www.npmjs.com/package/fast-deep-equal - Copyright (c) 2017 Evgeny Poberezkin
+- `fast-json-stringify` 7.4.1, MIT, https://www.npmjs.com/package/fast-json-stringify - Copyright (c) 2016-present Matteo Collina; Copyright (c) 2016-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `fast-querystring` 1.1.2, MIT, https://www.npmjs.com/package/fast-querystring - Copyright (c) 2022 Yagiz Nizipli
+- `fast-sha256` 1.3.0, Unlicense, https://www.npmjs.com/package/fast-sha256 - No copyright line found in its licence file.
+- `fast-uri` 3.1.9, BSD-3-Clause, https://www.npmjs.com/package/fast-uri - Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bb; Copyright (c) 2021-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `fast-uri` 4.2.4, BSD-3-Clause, https://www.npmjs.com/package/fast-uri - Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bb; Copyright (c) 2021-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `fastify` 5.12.8, MIT, https://www.npmjs.com/package/fastify - Copyright (c) 2016-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `fastify-plugin` 6.0.1, MIT, https://www.npmjs.com/package/fastify-plugin - Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `fastq` 1.20.3, ISC, https://www.npmjs.com/package/fastq - Copyright (c) 2015-2020, Matteo Collina
+- `find-my-way` 9.10.2, MIT, https://www.npmjs.com/package/find-my-way - Copyright (c) 2017-2019 Tomas Della Vedova
+- `follow-redirects` 1.16.3, MIT, https://www.npmjs.com/package/follow-redirects - Copyright 2014–present Olivier Lalonde, James Talmage, Ruben Verborgh
+- `form-data` 4.0.6, MIT, https://www.npmjs.com/package/form-data - Copyright (c) 2012 Felix Geisendörfer and contributors
+- `fsevents` 2.3.3, MIT, https://www.npmjs.com/package/fsevents
+- `function-bind` 1.1.2, MIT, https://www.npmjs.com/package/function-bind - Copyright (c) 2013 Raynos.
+- `get-intrinsic` 1.3.0, MIT, https://www.npmjs.com/package/get-intrinsic - Copyright (c) 2020 Jordan Harband
+- `get-proto` 1.0.1, MIT, https://www.npmjs.com/package/get-proto - Copyright (c) 2025 Jordan Harband
+- `glob` 14.0.7, BlueOak-1.0.0, https://www.npmjs.com/package/glob - No copyright line found in its licence file.
+- `gopd` 1.2.0, MIT, https://www.npmjs.com/package/gopd - Copyright (c) 2022 Jordan Harband
+- `has-symbols` 1.1.0, MIT, https://www.npmjs.com/package/has-symbols - Copyright (c) 2016 Jordan Harband
+- `has-tostringtag` 1.0.2, MIT, https://www.npmjs.com/package/has-tostringtag - Copyright (c) 2021 Inspect JS
+- `hasown` 2.0.4, MIT, https://www.npmjs.com/package/hasown - Copyright (c) Jordan Harband and contributors
+- `http-errors` 2.0.1, MIT, https://www.npmjs.com/package/http-errors - Copyright (c) 2014 Jonathan Ong; Copyright (c) 2016 Douglas Christopher Wilson
+- `https-proxy-agent` 5.0.1, MIT, https://www.npmjs.com/package/https-proxy-agent - Copyright (c) 2013 Nathan Rajlich
+- `inherits` 2.0.4, ISC, https://www.npmjs.com/package/inherits - Copyright (c) Isaac Z. Schlueter
+- `ipaddr.js` 2.5.0, MIT, https://www.npmjs.com/package/ipaddr.js - Copyright (C) 2011-2017 whitequark
+- `json-schema-ref-resolver` 3.0.1, MIT, https://www.npmjs.com/package/json-schema-ref-resolver - Copyright (c) 2023-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `json-schema-to-ts` 3.1.1, MIT, https://www.npmjs.com/package/json-schema-to-ts - Copyright (c) 2020 Thomas Aribart
+- `json-schema-traverse` 1.0.0, MIT, https://www.npmjs.com/package/json-schema-traverse - Copyright (c) 2017 Evgeny Poberezkin
+- `jsonwebtoken` 9.0.3, MIT, https://www.npmjs.com/package/jsonwebtoken - Copyright (c) 2015 Auth0, Inc. (http://auth0.com)
+- `jwa` 2.0.1, MIT, https://www.npmjs.com/package/jwa - Copyright (c) 2013 Brian J. Brennan
+- `jws` 4.0.1, MIT, https://www.npmjs.com/package/jws - Copyright (c) 2013 Brian J. Brennan
+- `light-my-request` 6.8.1, BSD-3-Clause, https://www.npmjs.com/package/light-my-request - Copyright (c) 2012-2014, Walmart; Copyright (c) 2012-2017, Project contributors; Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `lodash.includes` 4.3.0, MIT, https://www.npmjs.com/package/lodash.includes - Copyright jQuery Foundation and other contributors \<https://jquery.org/\>; Based on Underscore.js, copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.isboolean` 3.0.3, MIT, https://www.npmjs.com/package/lodash.isboolean - Copyright 2012-2016 The Dojo Foundation \<http://dojofoundation.org/\>; Based on Underscore.js, copyright 2009-2016 Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.isinteger` 4.0.4, MIT, https://www.npmjs.com/package/lodash.isinteger - Copyright jQuery Foundation and other contributors \<https://jquery.org/\>; Based on Underscore.js, copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.isnumber` 3.0.3, MIT, https://www.npmjs.com/package/lodash.isnumber - Copyright 2012-2016 The Dojo Foundation \<http://dojofoundation.org/\>; Based on Underscore.js, copyright 2009-2016 Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.isplainobject` 4.0.6, MIT, https://www.npmjs.com/package/lodash.isplainobject - Copyright jQuery Foundation and other contributors \<https://jquery.org/\>; Based on Underscore.js, copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.isstring` 4.0.1, MIT, https://www.npmjs.com/package/lodash.isstring - Copyright 2012-2016 The Dojo Foundation \<http://dojofoundation.org/\>; Based on Underscore.js, copyright 2009-2016 Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lodash.once` 4.1.1, MIT, https://www.npmjs.com/package/lodash.once - Copyright jQuery Foundation and other contributors \<https://jquery.org/\>; Based on Underscore.js, copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors \<http://underscorejs.org/\>
+- `lru-cache` 11.5.4, BlueOak-1.0.0, https://www.npmjs.com/package/lru-cache - No copyright line found in its licence file.
+- `math-intrinsics` 1.1.0, MIT, https://www.npmjs.com/package/math-intrinsics - Copyright (c) 2024 ECMAScript Shims
+- `mime` 3.0.0, MIT, https://www.npmjs.com/package/mime - Copyright (c) 2010 Benjamin Thomas, Robert Kieffer
+- `mime-db` 1.52.0, MIT, https://www.npmjs.com/package/mime-db - Copyright (c) 2014 Jonathan Ong; Copyright (c) 2015-2022 Douglas Christopher Wilson
+- `mime-types` 2.1.35, MIT, https://www.npmjs.com/package/mime-types - Copyright (c) 2014 Jonathan Ong; Copyright (c) 2015 Douglas Christopher Wilson
+- `minimatch` 11.0.10, BlueOak-1.0.0, https://www.npmjs.com/package/minimatch - No copyright line found in its licence file.
+- `minipass` 7.1.3, BlueOak-1.0.0, https://www.npmjs.com/package/minipass - No copyright line found in its licence file.
+- `ms` 2.1.3, MIT, https://www.npmjs.com/package/ms - Copyright (c) 2020 Vercel, Inc.
+- `object-inspect` 1.14.0, MIT, https://www.npmjs.com/package/object-inspect - Copyright (c) 2013 James Halliday
+- `on-exit-leak-free` 2.1.2, MIT, https://www.npmjs.com/package/on-exit-leak-free - Copyright (c) 2021 Matteo Collina
+- `once` 1.4.0, ISC, https://www.npmjs.com/package/once - Copyright (c) Isaac Z. Schlueter and Contributors
+- `path-scurry` 3.0.3, BlueOak-1.0.0, https://www.npmjs.com/package/path-scurry - No copyright line found in its licence file.
+- `pino` 10.4.0, MIT, https://www.npmjs.com/package/pino - Copyright (c) 2016-present Matteo Collina, David Mark Clements and the Pino contributors listed at \<https://github.com/pinojs/pino#the-team\> and in the README file.
+- `pino-abstract-transport` 3.0.0, MIT, https://www.npmjs.com/package/pino-abstract-transport - Copyright (c) 2021 pino
+- `pino-std-serializers` 7.1.0, MIT, https://www.npmjs.com/package/pino-std-serializers - Copyright Mateo Collina, David Mark Clements, James Sumners
+- `process-warning` 5.1.1, MIT, https://www.npmjs.com/package/process-warning - Copyright (c) 2020-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `qs` 6.17.1, BSD-3-Clause, https://www.npmjs.com/package/qs - Copyright (c) 2014, Nathan LaFreniere and other \[contributors\](https://github.com/ljharb/qs/graphs/contributors)
+- `quick-format-unescaped` 4.0.4, MIT, https://www.npmjs.com/package/quick-format-unescaped - Copyright (c) 2016-2019 David Mark Clements
+- `react` 19.3.1, MIT, https://www.npmjs.com/package/react - Copyright (c) Meta Platforms, Inc. and affiliates.
+- `react-dom` 19.3.1, MIT, https://www.npmjs.com/package/react-dom - Copyright (c) Meta Platforms, Inc. and affiliates.
+- `readable-stream` 3.6.2, MIT, https://www.npmjs.com/package/readable-stream - Copyright Node.js contributors. All rights reserved.; Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+- `real-require` 1.0.0, MIT, https://www.npmjs.com/package/real-require - Copyright (c) 2021 Paolo Insogna and the real-require contributors
+- `require-from-string` 2.0.2, MIT, https://www.npmjs.com/package/require-from-string - Copyright (c) Vsevolod Strukchinsky (github.com/floatdrop)
+- `ret` 0.5.1, MIT, https://www.npmjs.com/package/ret - Copyright (C) 2011 by fent
+- `reusify` 1.1.0, MIT, https://www.npmjs.com/package/reusify - Copyright (c) 2015-2024 Matteo Collina
+- `rfdc` 1.4.1, MIT, https://www.npmjs.com/package/rfdc - Copyright 2019 "David Mark Clements"
+- `safe-buffer` 5.2.1, MIT, https://www.npmjs.com/package/safe-buffer - Copyright (c) Feross Aboukhadijeh
+- `safe-regex2` 5.1.2, MIT, https://www.npmjs.com/package/safe-regex2 - Copyright (c) 2019-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `safe-stable-stringify` 2.5.0, MIT, https://www.npmjs.com/package/safe-stable-stringify - Copyright (c) Ruben Bridgewater
+- `scheduler` 0.28.0, MIT, https://www.npmjs.com/package/scheduler - Copyright (c) Meta Platforms, Inc. and affiliates.
+- `secure-json-parse` 4.1.1, BSD-3-Clause, https://www.npmjs.com/package/secure-json-parse - Copyright (c) 2019, Sideway Inc, and project contributors; Copyright (c) 2019-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `semver` 7.8.6, ISC, https://www.npmjs.com/package/semver - Copyright (c) Isaac Z. Schlueter and Contributors
+- `set-cookie-parser` 3.2.3, MIT, https://www.npmjs.com/package/set-cookie-parser - Copyright (c) 2015 Nathan Friedly (http://nfriedly.com/)
+- `setprototypeof` 1.2.0, ISC, https://www.npmjs.com/package/setprototypeof - Copyright (c) 2015, Wes Todd
+- `side-channel` 1.1.1, MIT, https://www.npmjs.com/package/side-channel - Copyright (c) 2019 Jordan Harband
+- `side-channel-list` 1.0.1, MIT, https://www.npmjs.com/package/side-channel-list - Copyright (c) 2024 Jordan Harband
+- `side-channel-map` 1.0.1, MIT, https://www.npmjs.com/package/side-channel-map - Copyright (c) 2024 Jordan Harband
+- `side-channel-weakmap` 1.0.2, MIT, https://www.npmjs.com/package/side-channel-weakmap - Copyright (c) 2019 Jordan Harband
+- `sonic-boom` 4.2.1, MIT, https://www.npmjs.com/package/sonic-boom - Copyright (c) 2017 Matteo Collina
+- `split2` 4.2.0, ISC, https://www.npmjs.com/package/split2 - Copyright (c) 2014-2018, Matteo Collina
+- `standardwebhooks` 1.3.0, MIT, https://www.npmjs.com/package/standardwebhooks - It has no licence file, and no copyright line was found in its readme.
+- `statuses` 2.0.2, MIT, https://www.npmjs.com/package/statuses - Copyright (c) 2014 Jonathan Ong; Copyright (c) 2016 Douglas Christopher Wilson
+- `stream-shift` 1.0.3, MIT, https://www.npmjs.com/package/stream-shift - Copyright (c) 2016 Mathias Buus
+- `string_decoder` 1.4.0, MIT, https://www.npmjs.com/package/string_decoder - Copyright Node.js contributors. All rights reserved.; Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+- `thread-stream` 4.2.1, MIT, https://www.npmjs.com/package/thread-stream - Copyright (c) 2021 Matteo Collina
+- `toad-cache` 3.7.4, MIT, https://www.npmjs.com/package/toad-cache - Copyright (c) 2023 Igor Savin
+- `toidentifier` 1.0.1, MIT, https://www.npmjs.com/package/toidentifier - Copyright (c) 2016 Douglas Christopher Wilson
+- `ts-algebra` 2.0.0, MIT, https://www.npmjs.com/package/ts-algebra - Copyright (c) 2020 Thomas Aribart
+- `tsx` 4.23.15, MIT, https://www.npmjs.com/package/tsx - Copyright (c) Hiroki Osame
+- `twilio` 6.4.0, MIT, https://www.npmjs.com/package/twilio - Copyright (C) 2023, Twilio, Inc. \<https://www.twilio.com/help/contact\>
+- `util-deprecate` 1.0.2, MIT, https://www.npmjs.com/package/util-deprecate - Copyright (c) 2014 Nathan Rajlich
+- `wrappy` 1.0.2, ISC, https://www.npmjs.com/package/wrappy - Copyright (c) Isaac Z. Schlueter and Contributors
+- `ws` 8.23.1, MIT, https://www.npmjs.com/package/ws - Copyright (c) 2011 Einar Otto Stangvik; Copyright (c) 2013 Arnout Kazemier and contributors; Copyright (c) 2016 Luigi Pinca and contributors
+- `xmlbuilder` 13.0.2, MIT, https://www.npmjs.com/package/xmlbuilder - Copyright (c) 2013 Ozgur Ozcitak
+- `zod` 4.6.7, MIT, https://www.npmjs.com/package/zod - Copyright (c) 2025 Colin McDonnell
+
+## Used only to develop, build and test
+
+- `@axe-core/playwright` 4.14.1, MPL-2.0, https://www.npmjs.com/package/@axe-core/playwright
+- `@babel/code-frame` 7.29.17, MIT, https://www.npmjs.com/package/@babel/code-frame
+- `@babel/compat-data` 7.29.17, MIT, https://www.npmjs.com/package/@babel/compat-data
+- `@babel/core` 7.29.17, MIT, https://www.npmjs.com/package/@babel/core
+- `@babel/generator` 7.29.17, MIT, https://www.npmjs.com/package/@babel/generator
+- `@babel/helper-compilation-targets` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-compilation-targets
+- `@babel/helper-globals` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-globals
+- `@babel/helper-module-imports` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-module-imports
+- `@babel/helper-module-transforms` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-module-transforms
+- `@babel/helper-string-parser` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-string-parser
+- `@babel/helper-validator-identifier` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-validator-identifier
+- `@babel/helper-validator-option` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helper-validator-option
+- `@babel/helpers` 7.29.17, MIT, https://www.npmjs.com/package/@babel/helpers
+- `@babel/parser` 7.29.17, MIT, https://www.npmjs.com/package/@babel/parser
+- `@babel/template` 7.29.17, MIT, https://www.npmjs.com/package/@babel/template
+- `@babel/traverse` 7.29.17, MIT, https://www.npmjs.com/package/@babel/traverse
+- `@babel/types` 7.29.17, MIT, https://www.npmjs.com/package/@babel/types
+- `@eslint-community/eslint-utils` 4.10.1, MIT, https://www.npmjs.com/package/@eslint-community/eslint-utils
+- `@eslint-community/regexpp` 4.12.4, MIT, https://www.npmjs.com/package/@eslint-community/regexpp
+- `@eslint/config-array` 0.21.2, Apache-2.0, https://www.npmjs.com/package/@eslint/config-array
+- `@eslint/config-helpers` 0.4.2, Apache-2.0, https://www.npmjs.com/package/@eslint/config-helpers
+- `@eslint/core` 0.17.0, Apache-2.0, https://www.npmjs.com/package/@eslint/core
+- `@eslint/eslintrc` 3.3.7, MIT, https://www.npmjs.com/package/@eslint/eslintrc
+- `@eslint/js` 9.39.5, MIT, https://www.npmjs.com/package/@eslint/js
+- `@eslint/object-schema` 2.1.7, Apache-2.0, https://www.npmjs.com/package/@eslint/object-schema
+- `@eslint/plugin-kit` 0.4.1, Apache-2.0, https://www.npmjs.com/package/@eslint/plugin-kit
+- `@humanfs/core` 0.19.2, Apache-2.0, https://www.npmjs.com/package/@humanfs/core
+- `@humanfs/node` 0.16.8, Apache-2.0, https://www.npmjs.com/package/@humanfs/node
+- `@humanfs/types` 0.15.0, Apache-2.0, https://www.npmjs.com/package/@humanfs/types
+- `@humanwhocodes/module-importer` 1.0.1, Apache-2.0, https://www.npmjs.com/package/@humanwhocodes/module-importer
+- `@humanwhocodes/retry` 0.4.3, Apache-2.0, https://www.npmjs.com/package/@humanwhocodes/retry
+- `@jridgewell/gen-mapping` 0.3.13, MIT, https://www.npmjs.com/package/@jridgewell/gen-mapping
+- `@jridgewell/remapping` 2.3.5, MIT, https://www.npmjs.com/package/@jridgewell/remapping
+- `@jridgewell/resolve-uri` 3.1.3, MIT, https://www.npmjs.com/package/@jridgewell/resolve-uri
+- `@jridgewell/sourcemap-codec` 1.6.0, MIT, https://www.npmjs.com/package/@jridgewell/sourcemap-codec
+- `@jridgewell/trace-mapping` 0.3.31, MIT, https://www.npmjs.com/package/@jridgewell/trace-mapping
+- `@oxc-project/types` 0.160.0, MIT, https://www.npmjs.com/package/@oxc-project/types
+- `@playwright/test` 1.65.2, Apache-2.0, https://www.npmjs.com/package/@playwright/test
+- `@rolldown/binding-android-arm-eabi` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-android-arm-eabi
+- `@rolldown/binding-android-arm64` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-android-arm64
+- `@rolldown/binding-darwin-arm64` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-darwin-arm64
+- `@rolldown/binding-darwin-x64` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-darwin-x64
+- `@rolldown/binding-freebsd-x64` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-freebsd-x64
+- `@rolldown/binding-linux-arm-gnueabihf` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-arm-gnueabihf
+- `@rolldown/binding-linux-arm64-gnu` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-arm64-gnu
+- `@rolldown/binding-linux-arm64-musl` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-arm64-musl
+- `@rolldown/binding-linux-ppc64-gnu` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-ppc64-gnu
+- `@rolldown/binding-linux-s390x-gnu` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-s390x-gnu
+- `@rolldown/binding-linux-x64-gnu` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-x64-gnu
+- `@rolldown/binding-linux-x64-musl` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-linux-x64-musl
+- `@rolldown/binding-openharmony-arm64` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-openharmony-arm64
+- `@rolldown/binding-wasm32-wasi` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-wasm32-wasi
+- `@rolldown/binding-win32-arm64-msvc` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-win32-arm64-msvc
+- `@rolldown/binding-win32-x64-msvc` 1.3.4, MIT, https://www.npmjs.com/package/@rolldown/binding-win32-x64-msvc
+- `@rolldown/pluginutils` 1.1.1, MIT, https://www.npmjs.com/package/@rolldown/pluginutils
+- `@types/chai` 5.2.3, MIT, https://www.npmjs.com/package/@types/chai
+- `@types/deep-eql` 4.0.2, MIT, https://www.npmjs.com/package/@types/deep-eql
+- `@types/estree` 1.0.11, MIT, https://www.npmjs.com/package/@types/estree
+- `@types/json-schema` 7.0.15, MIT, https://www.npmjs.com/package/@types/json-schema
+- `@types/node` 24.19.4, MIT, https://www.npmjs.com/package/@types/node
+- `@types/react` 19.3.3, MIT, https://www.npmjs.com/package/@types/react
+- `@types/react-dom` 19.3.0, MIT, https://www.npmjs.com/package/@types/react-dom
+- `@types/ws` 8.18.2, MIT, https://www.npmjs.com/package/@types/ws
+- `@typescript-eslint/eslint-plugin` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/eslint-plugin
+- `@typescript-eslint/parser` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/parser
+- `@typescript-eslint/project-service` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/project-service
+- `@typescript-eslint/scope-manager` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/scope-manager
+- `@typescript-eslint/tsconfig-utils` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/tsconfig-utils
+- `@typescript-eslint/type-utils` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/type-utils
+- `@typescript-eslint/types` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/types
+- `@typescript-eslint/typescript-estree` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/typescript-estree
+- `@typescript-eslint/utils` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/utils
+- `@typescript-eslint/visitor-keys` 8.74.0, MIT, https://www.npmjs.com/package/@typescript-eslint/visitor-keys
+- `@vitejs/plugin-react` 6.3.1, MIT, https://www.npmjs.com/package/@vitejs/plugin-react
+- `@vitest/mocker` 5.1.2, MIT, https://www.npmjs.com/package/@vitest/mocker
+- `@vitest/spy` 5.1.2, MIT, https://www.npmjs.com/package/@vitest/spy
+- `acorn` 8.19.0, MIT, https://www.npmjs.com/package/acorn
+- `acorn-jsx` 5.3.2, MIT, https://www.npmjs.com/package/acorn-jsx
+- `ajv` 6.15.0, MIT, https://www.npmjs.com/package/ajv
+- `ansi-regex` 6.6.0, MIT, https://www.npmjs.com/package/ansi-regex
+- `ansi-styles` 4.3.0, MIT, https://www.npmjs.com/package/ansi-styles
+- `ansi-styles` 6.2.3, MIT, https://www.npmjs.com/package/ansi-styles
+- `argparse` 2.0.1, Python-2.0, https://www.npmjs.com/package/argparse
+- `aria-query` 5.3.2, Apache-2.0, https://www.npmjs.com/package/aria-query
+- `array-buffer-byte-length` 1.0.2, MIT, https://www.npmjs.com/package/array-buffer-byte-length
+- `array-includes` 3.2.0, MIT, https://www.npmjs.com/package/array-includes
+- `array.prototype.flat` 1.3.3, MIT, https://www.npmjs.com/package/array.prototype.flat
+- `array.prototype.flatmap` 1.3.3, MIT, https://www.npmjs.com/package/array.prototype.flatmap
+- `arraybuffer.prototype.slice` 1.0.4, MIT, https://www.npmjs.com/package/arraybuffer.prototype.slice
+- `assertion-error` 2.0.1, MIT, https://www.npmjs.com/package/assertion-error
+- `ast-types-flow` 0.0.8, MIT, https://www.npmjs.com/package/ast-types-flow
+- `async-function` 1.0.0, MIT, https://www.npmjs.com/package/async-function
+- `available-typed-arrays` 1.0.7, MIT, https://www.npmjs.com/package/available-typed-arrays
+- `axe-core` 4.14.1, MPL-2.0, https://www.npmjs.com/package/axe-core
+- `axobject-query` 4.1.0, Apache-2.0, https://www.npmjs.com/package/axobject-query
+- `balanced-match` 1.0.2, MIT, https://www.npmjs.com/package/balanced-match
+- `baseline-browser-mapping` 2.11.42, Apache-2.0, https://www.npmjs.com/package/baseline-browser-mapping
+- `brace-expansion` 1.1.22, MIT, https://www.npmjs.com/package/brace-expansion
+- `browserslist` 4.29.6, MIT, https://www.npmjs.com/package/browserslist
+- `call-bind` 1.0.9, MIT, https://www.npmjs.com/package/call-bind
+- `callsites` 3.1.0, MIT, https://www.npmjs.com/package/callsites
+- `caniuse-lite` 1.0.30001830, CC-BY-4.0, https://www.npmjs.com/package/caniuse-lite
+- `chai` 6.3.0, MIT, https://www.npmjs.com/package/chai
+- `chalk` 4.1.2, MIT, https://www.npmjs.com/package/chalk
+- `chalk` 6.0.1, MIT, https://www.npmjs.com/package/chalk
+- `cliui` 9.0.1, ISC, https://www.npmjs.com/package/cliui
+- `color-convert` 2.0.1, MIT, https://www.npmjs.com/package/color-convert
+- `color-name` 1.1.4, MIT, https://www.npmjs.com/package/color-name
+- `concat-map` 0.0.1, MIT, https://www.npmjs.com/package/concat-map
+- `concurrently` 10.1.0, MIT, https://www.npmjs.com/package/concurrently
+- `convert-source-map` 2.0.0, MIT, https://www.npmjs.com/package/convert-source-map
+- `cross-spawn` 7.1.2, MIT, https://www.npmjs.com/package/cross-spawn
+- `csstype` 3.2.4, MIT, https://www.npmjs.com/package/csstype
+- `damerau-levenshtein` 1.0.8, BSD-2-Clause, https://www.npmjs.com/package/damerau-levenshtein
+- `data-view-buffer` 1.0.2, MIT, https://www.npmjs.com/package/data-view-buffer
+- `data-view-byte-length` 1.0.2, MIT, https://www.npmjs.com/package/data-view-byte-length
+- `data-view-byte-offset` 1.0.1, MIT, https://www.npmjs.com/package/data-view-byte-offset
+- `deep-is` 0.1.4, MIT, https://www.npmjs.com/package/deep-is
+- `define-data-property` 1.1.4, MIT, https://www.npmjs.com/package/define-data-property
+- `define-properties` 1.2.1, MIT, https://www.npmjs.com/package/define-properties
+- `detect-libc` 2.1.2, Apache-2.0, https://www.npmjs.com/package/detect-libc
+- `electron-to-chromium` 1.5.501, ISC, https://www.npmjs.com/package/electron-to-chromium
+- `emoji-regex` 10.6.0, MIT, https://www.npmjs.com/package/emoji-regex
+- `emoji-regex` 9.2.2, MIT, https://www.npmjs.com/package/emoji-regex
+- `es-abstract` 1.24.2, MIT, https://www.npmjs.com/package/es-abstract
+- `es-abstract-get` 1.0.0, MIT, https://www.npmjs.com/package/es-abstract-get
+- `es-module-lexer` 2.3.2, MIT, https://www.npmjs.com/package/es-module-lexer
+- `es-shim-unscopables` 1.1.0, MIT, https://www.npmjs.com/package/es-shim-unscopables
+- `es-to-primitive` 1.3.4, MIT, https://www.npmjs.com/package/es-to-primitive
+- `escalade` 3.2.0, MIT, https://www.npmjs.com/package/escalade
+- `escape-string-regexp` 4.0.0, MIT, https://www.npmjs.com/package/escape-string-regexp
+- `eslint` 9.39.5, MIT, https://www.npmjs.com/package/eslint
+- `eslint-plugin-jsx-a11y` 6.10.2, MIT, https://www.npmjs.com/package/eslint-plugin-jsx-a11y
+- `eslint-plugin-react-hooks` 7.1.1, MIT, https://www.npmjs.com/package/eslint-plugin-react-hooks
+- `eslint-scope` 8.4.0, BSD-2-Clause, https://www.npmjs.com/package/eslint-scope
+- `eslint-visitor-keys` 3.4.3, Apache-2.0, https://www.npmjs.com/package/eslint-visitor-keys
+- `eslint-visitor-keys` 4.2.1, Apache-2.0, https://www.npmjs.com/package/eslint-visitor-keys
+- `eslint-visitor-keys` 5.0.1, Apache-2.0, https://www.npmjs.com/package/eslint-visitor-keys
+- `espree` 10.4.0, BSD-2-Clause, https://www.npmjs.com/package/espree
+- `esquery` 1.7.0, BSD-3-Clause, https://www.npmjs.com/package/esquery
+- `esrecurse` 4.3.0, BSD-2-Clause, https://www.npmjs.com/package/esrecurse
+- `estraverse` 5.3.0, BSD-2-Clause, https://www.npmjs.com/package/estraverse
+- `estree-walker` 3.0.3, MIT, https://www.npmjs.com/package/estree-walker
+- `esutils` 2.0.3, BSD-2-Clause, https://www.npmjs.com/package/esutils
+- `expect-type` 1.4.0, Apache-2.0, https://www.npmjs.com/package/expect-type
+- `fast-json-stable-stringify` 2.1.0, MIT, https://www.npmjs.com/package/fast-json-stable-stringify
+- `fast-levenshtein` 2.0.6, MIT, https://www.npmjs.com/package/fast-levenshtein
+- `fdir` 6.5.0, MIT, https://www.npmjs.com/package/fdir
+- `file-entry-cache` 8.0.0, MIT, https://www.npmjs.com/package/file-entry-cache
+- `find-up` 5.0.0, MIT, https://www.npmjs.com/package/find-up
+- `flat-cache` 4.0.1, MIT, https://www.npmjs.com/package/flat-cache
+- `flatted` 3.6.1, ISC, https://www.npmjs.com/package/flatted
+- `for-each` 0.3.5, MIT, https://www.npmjs.com/package/for-each
+- `function.prototype.name` 1.2.0, MIT, https://www.npmjs.com/package/function.prototype.name
+- `functions-have-names` 1.2.3, MIT, https://www.npmjs.com/package/functions-have-names
+- `generator-function` 2.0.1, MIT, https://www.npmjs.com/package/generator-function
+- `gensync` 1.0.0-beta.2, MIT, https://www.npmjs.com/package/gensync
+- `get-caller-file` 2.0.5, ISC, https://www.npmjs.com/package/get-caller-file
+- `get-east-asian-width` 1.7.0, MIT, https://www.npmjs.com/package/get-east-asian-width
+- `get-symbol-description` 1.1.0, MIT, https://www.npmjs.com/package/get-symbol-description
+- `glob-parent` 6.0.2, ISC, https://www.npmjs.com/package/glob-parent
+- `globals` 14.0.0, MIT, https://www.npmjs.com/package/globals
+- `globals` 17.15.0, MIT, https://www.npmjs.com/package/globals
+- `globalthis` 1.0.4, MIT, https://www.npmjs.com/package/globalthis
+- `has-bigints` 1.1.0, MIT, https://www.npmjs.com/package/has-bigints
+- `has-flag` 4.0.0, MIT, https://www.npmjs.com/package/has-flag
+- `has-property-descriptors` 1.0.2, MIT, https://www.npmjs.com/package/has-property-descriptors
+- `has-proto` 1.2.0, MIT, https://www.npmjs.com/package/has-proto
+- `hermes-estree` 0.25.1, MIT, https://www.npmjs.com/package/hermes-estree
+- `hermes-parser` 0.25.1, MIT, https://www.npmjs.com/package/hermes-parser
+- `ignore` 5.3.2, MIT, https://www.npmjs.com/package/ignore
+- `ignore` 7.0.17, MIT, https://www.npmjs.com/package/ignore
+- `import-fresh` 3.3.1, MIT, https://www.npmjs.com/package/import-fresh
+- `imurmurhash` 0.1.4, MIT, https://www.npmjs.com/package/imurmurhash
+- `internal-slot` 1.1.0, MIT, https://www.npmjs.com/package/internal-slot
+- `is-array-buffer` 3.0.5, MIT, https://www.npmjs.com/package/is-array-buffer
+- `is-async-function` 2.1.1, MIT, https://www.npmjs.com/package/is-async-function
+- `is-bigint` 1.1.0, MIT, https://www.npmjs.com/package/is-bigint
+- `is-boolean-object` 1.2.2, MIT, https://www.npmjs.com/package/is-boolean-object
+- `is-callable` 1.2.7, MIT, https://www.npmjs.com/package/is-callable
+- `is-data-view` 1.0.2, MIT, https://www.npmjs.com/package/is-data-view
+- `is-date-object` 1.1.0, MIT, https://www.npmjs.com/package/is-date-object
+- `is-document.all` 1.0.0, MIT, https://www.npmjs.com/package/is-document.all
+- `is-extglob` 2.1.1, MIT, https://www.npmjs.com/package/is-extglob
+- `is-finalizationregistry` 1.1.1, MIT, https://www.npmjs.com/package/is-finalizationregistry
+- `is-generator-function` 1.1.2, MIT, https://www.npmjs.com/package/is-generator-function
+- `is-glob` 4.0.3, MIT, https://www.npmjs.com/package/is-glob
+- `is-map` 2.0.3, MIT, https://www.npmjs.com/package/is-map
+- `is-negative-zero` 2.0.3, MIT, https://www.npmjs.com/package/is-negative-zero
+- `is-number-object` 1.1.1, MIT, https://www.npmjs.com/package/is-number-object
+- `is-regex` 1.2.1, MIT, https://www.npmjs.com/package/is-regex
+- `is-set` 2.0.3, MIT, https://www.npmjs.com/package/is-set
+- `is-shared-array-buffer` 1.0.4, MIT, https://www.npmjs.com/package/is-shared-array-buffer
+- `is-string` 1.1.1, MIT, https://www.npmjs.com/package/is-string
+- `is-symbol` 1.1.1, MIT, https://www.npmjs.com/package/is-symbol
+- `is-typed-array` 1.1.15, MIT, https://www.npmjs.com/package/is-typed-array
+- `is-weakmap` 2.0.2, MIT, https://www.npmjs.com/package/is-weakmap
+- `is-weakref` 1.1.1, MIT, https://www.npmjs.com/package/is-weakref
+- `is-weakset` 2.0.4, MIT, https://www.npmjs.com/package/is-weakset
+- `isarray` 2.0.5, MIT, https://www.npmjs.com/package/isarray
+- `isexe` 2.0.0, ISC, https://www.npmjs.com/package/isexe
+- `js-tokens` 4.0.0, MIT, https://www.npmjs.com/package/js-tokens
+- `js-yaml` 4.3.3, MIT, https://www.npmjs.com/package/js-yaml
+- `jsesc` 3.1.0, MIT, https://www.npmjs.com/package/jsesc
+- `json-buffer` 3.0.1, MIT, https://www.npmjs.com/package/json-buffer
+- `json-schema-traverse` 0.4.1, MIT, https://www.npmjs.com/package/json-schema-traverse
+- `json-stable-stringify-without-jsonify` 1.0.1, MIT, https://www.npmjs.com/package/json-stable-stringify-without-jsonify
+- `json5` 2.2.3, MIT, https://www.npmjs.com/package/json5
+- `jsx-ast-utils` 3.3.5, MIT, https://www.npmjs.com/package/jsx-ast-utils
+- `keyv` 4.5.4, MIT, https://www.npmjs.com/package/keyv
+- `language-subtag-registry` 0.3.23, CC0-1.0, https://www.npmjs.com/package/language-subtag-registry
+- `language-tags` 1.0.9, MIT, https://www.npmjs.com/package/language-tags
+- `levn` 0.4.1, MIT, https://www.npmjs.com/package/levn
+- `lightningcss` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss
+- `lightningcss-android-arm64` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-android-arm64
+- `lightningcss-darwin-arm64` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-darwin-arm64
+- `lightningcss-darwin-x64` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-darwin-x64
+- `lightningcss-freebsd-x64` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-freebsd-x64
+- `lightningcss-linux-arm-gnueabihf` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-linux-arm-gnueabihf
+- `lightningcss-linux-arm64-gnu` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-linux-arm64-gnu
+- `lightningcss-linux-arm64-musl` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-linux-arm64-musl
+- `lightningcss-linux-x64-gnu` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-linux-x64-gnu
+- `lightningcss-linux-x64-musl` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-linux-x64-musl
+- `lightningcss-win32-arm64-msvc` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-win32-arm64-msvc
+- `lightningcss-win32-x64-msvc` 1.33.0, MPL-2.0, https://www.npmjs.com/package/lightningcss-win32-x64-msvc
+- `locate-path` 6.0.0, MIT, https://www.npmjs.com/package/locate-path
+- `lodash.merge` 4.6.2, MIT, https://www.npmjs.com/package/lodash.merge
+- `lru-cache` 5.1.1, ISC, https://www.npmjs.com/package/lru-cache
+- `magic-string` 1.4.5, MIT, https://www.npmjs.com/package/magic-string
+- `minimatch` 3.1.5, ISC, https://www.npmjs.com/package/minimatch
+- `nanoid` 3.3.20, MIT, https://www.npmjs.com/package/nanoid
+- `napi-windows-process-start-time` 0.1.0, MIT, https://www.npmjs.com/package/napi-windows-process-start-time
+- `natural-compare` 1.4.0, MIT, https://www.npmjs.com/package/natural-compare
+- `node-releases` 2.0.67, MIT, https://www.npmjs.com/package/node-releases
+- `object-keys` 1.1.1, MIT, https://www.npmjs.com/package/object-keys
+- `object.assign` 4.1.7, MIT, https://www.npmjs.com/package/object.assign
+- `object.fromentries` 2.0.8, MIT, https://www.npmjs.com/package/object.fromentries
+- `object.values` 1.2.1, MIT, https://www.npmjs.com/package/object.values
+- `obug` 3.0.0, MIT, https://www.npmjs.com/package/obug
+- `optionator` 0.9.4, MIT, https://www.npmjs.com/package/optionator
+- `own-keys` 1.0.2, MIT, https://www.npmjs.com/package/own-keys
+- `p-limit` 3.1.0, MIT, https://www.npmjs.com/package/p-limit
+- `p-locate` 5.0.0, MIT, https://www.npmjs.com/package/p-locate
+- `parent-module` 1.0.1, MIT, https://www.npmjs.com/package/parent-module
+- `path-exists` 4.0.0, MIT, https://www.npmjs.com/package/path-exists
+- `path-key` 3.1.1, MIT, https://www.npmjs.com/package/path-key
+- `picocolors` 1.1.1, ISC, https://www.npmjs.com/package/picocolors
+- `picomatch` 4.0.7, MIT, https://www.npmjs.com/package/picomatch
+- `playwright` 1.65.2, Apache-2.0, https://www.npmjs.com/package/playwright
+- `playwright-core` 1.65.2, Apache-2.0, https://www.npmjs.com/package/playwright-core
+- `possible-typed-array-names` 1.1.0, MIT, https://www.npmjs.com/package/possible-typed-array-names
+- `postcss` 8.5.34, MIT, https://www.npmjs.com/package/postcss
+- `prelude-ls` 1.2.1, MIT, https://www.npmjs.com/package/prelude-ls
+- `prettier` 3.10.2, MIT, https://www.npmjs.com/package/prettier
+- `punycode` 2.3.1, MIT, https://www.npmjs.com/package/punycode
+- `reflect.getprototypeof` 1.0.10, MIT, https://www.npmjs.com/package/reflect.getprototypeof
+- `regexp.prototype.flags` 1.5.4, MIT, https://www.npmjs.com/package/regexp.prototype.flags
+- `resolve-from` 4.0.0, MIT, https://www.npmjs.com/package/resolve-from
+- `rolldown` 1.3.4, MIT, https://www.npmjs.com/package/rolldown
+- `rxjs` 7.8.2, Apache-2.0, https://www.npmjs.com/package/rxjs
+- `safe-array-concat` 1.1.4, MIT, https://www.npmjs.com/package/safe-array-concat
+- `safe-push-apply` 1.0.0, MIT, https://www.npmjs.com/package/safe-push-apply
+- `safe-regex-test` 1.1.0, MIT, https://www.npmjs.com/package/safe-regex-test
+- `semver` 6.3.2, ISC, https://www.npmjs.com/package/semver
+- `set-function-length` 1.2.2, MIT, https://www.npmjs.com/package/set-function-length
+- `set-function-name` 2.0.2, MIT, https://www.npmjs.com/package/set-function-name
+- `set-proto` 1.0.0, MIT, https://www.npmjs.com/package/set-proto
+- `shebang-command` 2.0.0, MIT, https://www.npmjs.com/package/shebang-command
+- `shebang-regex` 3.0.0, MIT, https://www.npmjs.com/package/shebang-regex
+- `shell-quote` 1.12.0, MIT, https://www.npmjs.com/package/shell-quote
+- `source-map-js` 1.3.0, BSD-3-Clause, https://www.npmjs.com/package/source-map-js
+- `std-env` 4.3.0, MIT, https://www.npmjs.com/package/std-env
+- `stop-iteration-iterator` 1.1.0, MIT, https://www.npmjs.com/package/stop-iteration-iterator
+- `string-width` 7.2.0, MIT, https://www.npmjs.com/package/string-width
+- `string-width` 8.3.0, MIT, https://www.npmjs.com/package/string-width
+- `string.prototype.includes` 2.0.1, MIT, https://www.npmjs.com/package/string.prototype.includes
+- `string.prototype.trim` 1.2.11, MIT, https://www.npmjs.com/package/string.prototype.trim
+- `string.prototype.trimend` 1.0.10, MIT, https://www.npmjs.com/package/string.prototype.trimend
+- `string.prototype.trimstart` 1.0.8, MIT, https://www.npmjs.com/package/string.prototype.trimstart
+- `strip-ansi` 7.2.0, MIT, https://www.npmjs.com/package/strip-ansi
+- `strip-json-comments` 3.1.1, MIT, https://www.npmjs.com/package/strip-json-comments
+- `supports-color` 11.0.0, MIT, https://www.npmjs.com/package/supports-color
+- `supports-color` 7.2.0, MIT, https://www.npmjs.com/package/supports-color
+- `tinybench` 6.2.5, MIT, https://www.npmjs.com/package/tinybench
+- `tinyexec` 1.5.0, MIT, https://www.npmjs.com/package/tinyexec
+- `tinyglobby` 0.2.17, MIT, https://www.npmjs.com/package/tinyglobby
+- `tree-kill` 1.2.2, MIT, https://www.npmjs.com/package/tree-kill
+- `ts-api-utils` 2.5.0, MIT, https://www.npmjs.com/package/ts-api-utils
+- `tslib` 2.9.1, 0BSD, https://www.npmjs.com/package/tslib
+- `type-check` 0.4.0, MIT, https://www.npmjs.com/package/type-check
+- `typed-array-buffer` 1.0.3, MIT, https://www.npmjs.com/package/typed-array-buffer
+- `typed-array-byte-length` 1.0.3, MIT, https://www.npmjs.com/package/typed-array-byte-length
+- `typed-array-byte-offset` 1.0.5, MIT, https://www.npmjs.com/package/typed-array-byte-offset
+- `typed-array-length` 1.0.8, MIT, https://www.npmjs.com/package/typed-array-length
+- `typescript` 6.0.3, Apache-2.0, https://www.npmjs.com/package/typescript
+- `typescript-eslint` 8.74.0, MIT, https://www.npmjs.com/package/typescript-eslint
+- `unbox-primitive` 1.1.0, MIT, https://www.npmjs.com/package/unbox-primitive
+- `undici-types` 7.24.6, MIT, https://www.npmjs.com/package/undici-types
+- `update-browserslist-db` 1.4.0, MIT, https://www.npmjs.com/package/update-browserslist-db
+- `uri-js` 4.4.1, BSD-2-Clause, https://www.npmjs.com/package/uri-js
+- `vite` 8.4.1, MIT, https://www.npmjs.com/package/vite
+- `vitest` 5.1.2, MIT, https://www.npmjs.com/package/vitest
+- `which` 2.0.2, ISC, https://www.npmjs.com/package/which
+- `which-boxed-primitive` 1.1.1, MIT, https://www.npmjs.com/package/which-boxed-primitive
+- `which-builtin-type` 1.2.1, MIT, https://www.npmjs.com/package/which-builtin-type
+- `which-collection` 1.0.2, MIT, https://www.npmjs.com/package/which-collection
+- `which-typed-array` 1.1.24, MIT, https://www.npmjs.com/package/which-typed-array
+- `why-is-node-running` 3.2.1, MIT, https://www.npmjs.com/package/why-is-node-running
+- `word-wrap` 1.2.5, MIT, https://www.npmjs.com/package/word-wrap
+- `wrap-ansi` 9.0.2, MIT, https://www.npmjs.com/package/wrap-ansi
+- `y18n` 5.0.8, ISC, https://www.npmjs.com/package/y18n
+- `yallist` 3.1.1, ISC, https://www.npmjs.com/package/yallist
+- `yargs` 18.2.0, MIT, https://www.npmjs.com/package/yargs
+- `yargs-parser` 22.0.0, ISC, https://www.npmjs.com/package/yargs-parser
+- `yocto-queue` 0.1.0, MIT, https://www.npmjs.com/package/yocto-queue
+- `zod-validation-error` 4.0.2, MIT, https://www.npmjs.com/package/zod-validation-error
