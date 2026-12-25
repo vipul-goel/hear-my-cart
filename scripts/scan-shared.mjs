@@ -1,5 +1,6 @@
 // What scan-source.mjs, scan-bundle.mjs and scan-logs.mjs share: the shapes they look for, the
-// numbers that are allowed, and how a scan reads files, reports and exits.
+// numbers that are allowed, and how a scan reads files, reports and exits. audit-history.mjs uses
+// the same shapes on what git has stored.
 //
 // A scan never prints what it found. A finding is one line, `file:line: kind`; a part of a path
 // that itself holds a finding is written as [withheld], and a message about a wrong argument does
@@ -18,7 +19,7 @@ export const PUBLISHED_VARIABLE = 'PUBLISHED_DEMO_NUMBER';
 
 const PHONE = 'phone number';
 const CODE = 'digits that could be a pairing code';
-const WITHHELD = '[withheld]';
+export const WITHHELD = '[withheld]';
 
 /** Takes the place of text that is allowed. It is neither a digit nor a separator. */
 const BLANK = '\u0001';
@@ -215,11 +216,15 @@ function holds(text, { pattern, accepts }) {
   return false;
 }
 
-/** Makes the function that gives the kinds of what one line of text holds. */
-function createFinder({ published, logs }) {
+/**
+ * Makes the function that gives the kinds of what one line of text holds. `others` are shapes that
+ * only one scan looks for, written like the secrets above.
+ */
+export function createFinder({ published, logs = false, others = [] }) {
   const allowed = allowedNumbers(published);
 
   function look(line, kinds) {
+    for (const other of others) if (holds(line, other)) kinds.add(other.kind);
     const text = [...PUBLIC_HASHES, ...allowed].reduce(blank, line);
     for (const secret of SECRETS) if (holds(text, secret)) kinds.add(secret.kind);
     if (PHONES.some((pattern) => holds(text, { pattern }))) kinds.add(PHONE);
@@ -251,7 +256,7 @@ const ENVIRONMENT_FILE = /^\.env(?:\..+)?$/i;
 const KEY_FILE = /^(?:.+\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519))$/i;
 
 /** Why a file may not be there at all, or null. Such a file is a finding and is not opened. */
-function forbiddenFile(name) {
+export function forbiddenFile(name) {
   if (ENVIRONMENT_FILE.test(name) && name.toLowerCase() !== '.env.example') {
     return 'environment file';
   }
@@ -262,13 +267,30 @@ function forbiddenFile(name) {
 const COMPRESSED = ['1f8b', '504b0304', '28b52ffd', '425a68', 'fd377a585a00'];
 
 /** The lines of a file, or null when the file cannot be searched. */
-function linesOf(bytes) {
+export function linesOf(bytes) {
   const start = bytes.subarray(0, 6).toString('hex');
   if (COMPRESSED.some((magic) => start.startsWith(magic))) return null;
   // Without its zero bytes, text of two bytes for each character reads as plain text.
   const text = bytes.toString('utf8').replaceAll('\0', '');
   return text.split(/\r\n|\n|\r/);
 }
+
+/** A path, as its parts, in a form that is safe to print, and the kinds of what it holds. */
+export function safeLabel(parts, findName) {
+  const kinds = new Set();
+  const shown = parts.map((part) => {
+    const found = findName(part);
+    for (const kind of found) kinds.add(kind);
+    return found.size > 0 ? WITHHELD : part.replace(/\p{Cc}/gu, '?');
+  });
+  const label = shown.join('/');
+  // What only the whole path holds cannot be cut out of it.
+  if (kinds.size > 0 || findName(label).size === 0) return { label, kinds };
+  return { label: WITHHELD, kinds: findName(label) };
+}
+
+/** A number with its noun, for a summary. */
+export const count = (number, noun) => `${number} ${noun}${number === 1 ? '' : 's'}`;
 
 /** Every file below a folder, sorted, and what is neither a file nor a folder. */
 export async function filesBelow(folder) {
@@ -331,21 +353,10 @@ export async function scan({ root, files, unread = [], published, logs = false }
   const find = createFinder({ published, logs });
   const findName = createFinder({ published, logs: false });
 
-  /** A path that is safe to print, and the kinds of what it holds. */
   function labelOf(file) {
     const relative = path.relative(root, file);
     const outside = relative === '' || relative.startsWith('..') || path.isAbsolute(relative);
-    const shown = (outside ? file : relative).split(path.sep);
-    const kinds = new Set();
-    const parts = shown.map((part) => {
-      const found = findName(part);
-      for (const kind of found) kinds.add(kind);
-      return found.size > 0 ? WITHHELD : part.replace(/\p{Cc}/gu, '?');
-    });
-    const label = parts.join('/');
-    // What only the whole path holds cannot be cut out of it.
-    if (kinds.size > 0 || findName(label).size === 0) return { label, kinds };
-    return { label: WITHHELD, kinds: findName(label) };
+    return safeLabel((outside ? file : relative).split(path.sep), findName);
   }
 
   let read = 0;
@@ -395,7 +406,6 @@ export async function scan({ root, files, unread = [], published, logs = false }
     process.exitCode = 2;
     return;
   }
-  const count = (number, noun) => `${number} ${noun}${number === 1 ? '' : 's'}`;
   const rest = notRead === 0 ? '' : `, ${count(notRead, 'file')} not read`;
   console.log(
     `Scanned ${count(read, 'file')}, ${count(lineCount, 'line')}${rest}: ${found} found.`,
