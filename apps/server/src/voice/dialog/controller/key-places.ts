@@ -18,13 +18,18 @@ import type { KeypadContext } from '../types.js';
  * Such a line is said with its key sentence only while the call is still in the place that
  * sentence was queued for, and otherwise without it; every other sentence of the line is said as
  * it is. The places (`KeyPlace`):
- * - `linked`: the linked call, for the solo start line and "Connected.", which name 0 for help;
+ * - `linked`: the linked call, with no confirmation waiting and no keypad menu, for the solo start
+ *   line and "Connected.", which name 0 for help, and for the line after a 2 that keeps a request
+ *   in a solo demo, which names 9;
  * - `paused`: speech paused and the call outside the keypad menu, for the pause message, which
  *   names star to resume;
  * - `status`: outside the keypad menu and a draft's readback, for the receipt of a request in a
  *   solo demo, which names 9, and the draft dialog's lines that name 6. An offer to withdraw that
  *   waits does not leave it. When the keypad menu is open as the place is taken, the place is the
- *   menu where it stood, and any move of the menu leaves it.
+ *   menu where it stood, and any move of the menu leaves it. 9 does nothing while an offer waits,
+ *   so the receipt that 6 gives, and any receipt said again while an offer waits, a copy sent after
+ *   a platform error included, leave that sentence out whatever the check gives; so does a receipt
+ *   that 6 has said again before its offer (`conversation.ts`, `sayStatus`, `sayOutcome`).
  * A line of the outcomes dialog is queued for the place the dialog gives it, any of the three
  * (`conversation.ts`, `sayOutcome`).
  * The welcome's choices are not counted here: they follow the welcome menu, said while it has not

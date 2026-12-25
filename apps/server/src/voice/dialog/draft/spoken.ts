@@ -6,6 +6,7 @@ import type {
   WithdrawRefusal,
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
+import { REVIEW_KEY } from '../../templates/query/index.js';
 import { refusalText, withReminder, type WaitingConfirmation } from '../resolve/spoken.js';
 import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } from './waiting.js';
 
@@ -29,11 +30,16 @@ import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } 
  * has left the place that sentence was queued for, each is said without it (`withoutStatusKey`;
  * the place is the conversation's, `../controller/key-places.ts`): every other sentence stays,
  * word for word.
+ *
+ * One line names 9: in a solo demo, the end of an offer to withdraw that the caller ended with 2,
+ * while the request is open and the simulated cashier has received it. It ends with "Press 9 to
+ * have them review it.", as 9 acts again once the offer is gone (`withdrawalEndedText`).
  */
 
 export const NOTHING_SENT = 'Nothing was sent.';
 
 const NOT_WITHDRAWN = 'Your request was not withdrawn.';
+const KEPT_OPEN = `${NOTHING_SENT} Your request was not withdrawn and is still open.`;
 const STATUS_KEY = 'Press 6 for its status.';
 const NOT_LINKED = `This call is not connected to a checkout. ${NOTHING_SENT}`;
 const BASKET_CLOSED = `The checkout is closed. ${NOTHING_SENT}`;
@@ -191,17 +197,19 @@ export function draftEndedText(
 /**
  * How a withdraw offer ended without consent, or null when the dialog says nothing: a
  * replacement, the end of the call or of the lane. `stillOpen` is whether the request is the open
- * request now, read when the words are said.
+ * request now, read when the words are said. `reviewKey` is whether 9 has the simulated cashier
+ * review that request then: the line that a request is still open then ends with "Press 9 to have
+ * them review it.". No other end has that sentence.
  */
 export function withdrawalEndedText(
   reason: ConfirmationEndReason,
   stillOpen: boolean,
+  reviewKey = false,
 ): string | null {
   switch (reason) {
     case 'cancelled':
-      return stillOpen
-        ? `${NOTHING_SENT} Your request was not withdrawn and is still open.`
-        : `${NOTHING_SENT} ${NOT_WITHDRAWN} ${STATUS_KEY}`;
+      if (!stillOpen) return `${NOTHING_SENT} ${NOT_WITHDRAWN} ${STATUS_KEY}`;
+      return reviewKey ? `${KEPT_OPEN} ${REVIEW_KEY}` : KEPT_OPEN;
     case 'expired':
       return `The offer to withdraw timed out. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
     case 'paused':

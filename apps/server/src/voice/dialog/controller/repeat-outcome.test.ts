@@ -79,7 +79,8 @@ import {
  * - An outcome of a request is a line said for its new status, for a receipt still awaited after
  *   five seconds, or for an approval the register has not confirmed after two. While one is the
  *   last thing the call said, 7 and a spoken repeat say that request's status as it stands then:
- *   the line key 6 gives, without 6's offer to withdraw and with no other words. So after the notice
+ *   the line key 6 gives (in a solo demo the receipt also names 9, which 6 leaves out), without 6's
+ *   offer to withdraw and with no other words. So after the notice
  *   that a receipt is awaited they say "Sending your request.", the request's status.
  * - Once said, the status is the last answer: the next repeat says it again, worded as the request
  *   stands then.
@@ -100,8 +101,8 @@ import {
  *   9. A kept outcome that no longer holds is not said.
  * - While an answer queued before the repeat is still waiting, the repeat gets no line of its own.
  * - 6, or the status asked for in speech, that comes before the status is sent gives it once.
- * - "Press 9 to have them review it." follows the same place rule as in 6's line: left out once the
- *   call has moved out of the place it was queued in.
+ * - "Press 9 to have them review it." is left out once the call has moved out of the place it was
+ *   queued in. 6 never says it in its own line, as its offer to withdraw follows.
  * - The status said again makes no offer, opens no confirmation and takes no step of a request.
  *
  * The last part covers the review total announced while the keypad menu is open: an answer from
@@ -468,11 +469,17 @@ async function endRefused(h: ConversationHarness): Promise<void> {
  * Each outcome, as the last thing said
  * ------------------------------------------------------------------------------------------ */
 
+/** What a repeat says, as the test names say it, for every status but the receipt in a solo demo. */
+const THE_STATUS = 'the status that 6 gives, word for word';
+
 describe(`${ID} a repeat after a request's outcome says the request's status`, () => {
   for (const outcome of OUTCOMES) {
     for (const mode of outcome.modes) {
+      // 6 gives the receipt in a solo demo without its sentence that names 9, which a repeat says.
+      const receipt = outcome.status(mode) === SOLO_RECEIVED;
+      const asSix = receipt ? 'the receipt whole, which 6 gives without naming 9' : THE_STATUS;
       for (const repeat of REPEATS) {
-        it(`${ID} ${mode} call, ${outcome.name}, as the last thing said: ${repeat.by} says the status that 6 gives, word for word, with no offer to withdraw, and not the total, the last answer${correctedAfter(outcome)}; a second one says it again`, async () => {
+        it(`${ID} ${mode} call, ${outcome.name}, as the last thing said: ${repeat.by} says ${asSix}, with no offer to withdraw, and not the total, the last answer${correctedAfter(outcome)}; a second one says it again`, async () => {
           const c = await sentCall(mode, outcome.asked);
           await outcome.reach(c);
           const status = outcome.status(mode);
@@ -480,8 +487,9 @@ describe(`${ID} a repeat after a request's outcome says the request's status`, (
           await repeatSays(c, repeat, [status], outcome.corrected);
           await repeatSays(c, repeat, [status]);
 
+          const bySix = receipt ? SOLO_RECEIVED_ALONE : status;
           expect(await pressKey(c.h, '6'), 'what 6 says').toEqual(
-            outcome.offered ? [status, withdrawOffer(lineOf(c.h, COFFEE).item)] : [status],
+            outcome.offered ? [bySix, withdrawOffer(lineOf(c.h, COFFEE).item)] : [bySix],
           );
         });
       }

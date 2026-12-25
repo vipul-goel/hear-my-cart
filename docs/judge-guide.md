@@ -45,7 +45,7 @@ The keypad leads to the same readbacks, without speaking. For one coffee, press 
 - A spoken "yes" never sends a request. Only the key does.
 - Tests only: while a request is open, 8 does nothing to the checkout. The call says: "A request is still open, so the review total cannot start yet. Press 6 for its status."
 - After the review total, about 10 seconds of quiet end the call. A key or speech keeps it going.
-- Tests only: 6 gives the status of an open request, then offers to withdraw it. Press 2 to keep the request before you press 9: while the offer waits, 9 does nothing.
+- Tests only: 6 gives the status of an open request, then offers to withdraw it. While the simulated cashier has received the request and not reviewed it, the status is only "The simulated cashier received your request." Press 2 to keep the request before you press 9: while the offer waits, 9 does nothing. After 2 the call says "Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it."
 
 ## Questions to try
 

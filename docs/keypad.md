@@ -75,7 +75,7 @@ This is the main part of both kinds of call. You can speak or use these keys.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
 - **5**: Says the discounts on the bill.
-- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call today, it says: "You have not sent a request on this call."
+- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call today, it says: "You have not sent a request on this call." In a solo demo, while the status is that the simulated cashier received your request, it says only "The simulated cashier received your request." before the offer, without naming 9. Asking for the status in speech does the same.
 - **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since.
 - **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status."
 - **9** (solo demo): Has the simulated cashier review the request you sent. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call today it always says that.
@@ -159,10 +159,10 @@ Saying "yes" never sends a request. If you speak over the message, the call read
 The same rules hold as after a readback. Once the message has finished:
 
 - **1**: Withdraws the request. A 1 pressed while the call is still working out what you said does not count, as above.
-- **2**: Keeps the request. It works at any time, also before the message has finished.
+- **2**: Keeps the request. It works at any time, also before the message has finished. In a solo demo the call then says: "Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it." The last sentence is said only while the status is still that the simulated cashier received your request, and only where 9 reaches the simulated cashier, so not in the keypad menu.
 - **7**: Says the offer again.
 - **0, 3, 4, 5, 6, 8 and 9**: The call says nothing, and the offer still waits.
 - **Star (\*)**: Ends the offer, keeps the request and pauses speech. If speech was already paused, it turns speech on again and the offer still waits.
 - **Hash (#)**: Does nothing while the offer waits, unless the message has been interrupted three times and the call has stopped reading it. It then ends the offer, keeps the request and opens the keypad menu.
 
-In a solo demo, press 2 to keep the request before you press 9. While the offer waits, 9 does not reach the simulated cashier. An offer with no answer ends after 45 seconds, and the request stays open.
+In a solo demo, press 2 to keep the request before you press 9. While the offer waits, 9 does not reach the simulated cashier. An offer with no answer ends after 45 seconds, and the request stays open. An offer that ends in another way than by 2 gets no sentence about 9. The first news that the simulated cashier received your request still names 9, and so does 7 when it says that status without the offer.

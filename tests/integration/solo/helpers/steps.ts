@@ -11,7 +11,7 @@ import {
 } from '../../staffed/helpers/words.js';
 import type { World } from '../../staffed/helpers/world.js';
 import type { Shop } from './shop.js';
-import { FIVE_READBACK, RECEIVED, TWO_COFFEES } from './words.js';
+import { FIVE_READBACK, RECEIVED, RECEIVED_ALONE, TWO_COFFEES } from './words.js';
 
 /*
  * The steps of a solo call. Each checks what it passes through, so that a test which uses it begins
@@ -119,9 +119,12 @@ export async function sendInDemo(
   return sentAt;
 }
 
-/** 6 with a request open: its status, then the offer to withdraw it, heard out with its guard. */
+/**
+ * 6 with a request that waits for 9: its status, which does not name 9, then the offer to withdraw
+ * it, heard out with its guard.
+ */
 export async function hearWithdrawOffer(caller: Caller, item: string): Promise<void> {
-  expect(await caller.press('6')).toEqual([RECEIVED, withdrawOffer(item)]);
+  expect(await caller.press('6')).toEqual([RECEIVED_ALONE, withdrawOffer(item)]);
   await caller.hearReadbackOut();
   expect(caller.heard()).toEqual([]);
 }

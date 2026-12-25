@@ -65,7 +65,8 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  *
  * - A line that says nothing was sent, as it was said, is never said again once a request was sent
  *   after it: the repeat says the status of the latest request instead, as it stands then, in the
- *   words key 6 gives and without 6's offer to withdraw. So it is for a 1 that came before the
+ *   words key 6 gives (in a solo demo the receipt also names 9, which 6 leaves out) and without 6's
+ *   offer to withdraw. So it is for a 1 that came before the
  *   readback finished, a 1 right after the caller spoke, a 1 while the bill could not be checked, a
  *   request cancelled or timed out, a change refused and an offer to withdraw turned down, whatever
  *   the call said after the request's outcome: why Ready was refused, an alert, or nothing more.
@@ -171,11 +172,19 @@ async function twiceSays(
   expect(c.h.fakes.calls.slice(made), 'what the facades were asked').toEqual([]);
 }
 
-/** The repeat says the request's status, `words`, twice, and 6 then begins with the same words. */
-async function twiceSaysStatus(c: HarnessCall, repeat: RepeatAsked, words: string): Promise<void> {
+/**
+ * The repeat says the request's status, `words`, twice, and 6 then begins with `bySix`: the same
+ * words, but for the receipt in a solo demo, which 6 says without its sentence that names 9.
+ */
+async function twiceSaysStatus(
+  c: HarnessCall,
+  repeat: RepeatAsked,
+  words: string,
+  bySix = words,
+): Promise<void> {
   expect(statusNow(c.h), 'the status of the request').toBe(words);
   await twiceSays(c, repeat, [words]);
-  expect((await pressKey(c.h, '6'))[0], 'what 6 says first').toBe(words);
+  expect((await pressKey(c.h, '6'))[0], 'what 6 says first').toBe(bySix);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -394,7 +403,7 @@ for (const repeat of REPEATS) {
     await twiceSaysStatus(c, repeat, SENDING);
   });
 
-  it(`${repeat.ids}[F08] solo call, a request received, then the keypad menu opened and left with 0: ${repeat.by} says the receipt whole, with its sentence that names 9, as 6 does`, async () => {
+  it(`${repeat.ids}[F08] solo call, a request received, then the keypad menu opened and left with 0: ${repeat.by} says the receipt whole, with its sentence that names 9, which 6 then leaves out`, async () => {
     const c = await linkedCall('solo');
     await TOTAL.give(c);
     await sendCoffeeRemoval(c);
@@ -403,7 +412,7 @@ for (const repeat of REPEATS) {
     expect(await saidWithin(c.h, 0), 'the receipt').toEqual([received]);
     c.h.tracker.finish();
     await menuOpenedAndLeft(c);
-    await twiceSaysStatus(c, repeat, received);
+    await twiceSaysStatus(c, repeat, received, SOLO_RECEIVED_ALONE);
   });
 }
 

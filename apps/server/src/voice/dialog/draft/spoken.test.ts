@@ -48,6 +48,7 @@ function everyLine(): string[] {
     for (const words of [
       draftEndedText(reason, COFFEE),
       withdrawalEndedText(reason, true),
+      withdrawalEndedText(reason, true, true),
       withdrawalEndedText(reason, false),
     ]) {
       if (words !== null) lines.push(words);
@@ -92,6 +93,18 @@ describe('[T06] the words of the draft dialog', () => {
     expect(withdrawalEndedText('cancelled', false)).toBe(
       'Nothing was sent. Your request was not withdrawn. Press 6 for its status.',
     );
+    // Where 9 has the simulated cashier review the request, and only while the request is open.
+    expect(withdrawalEndedText('cancelled', true, true)).toBe(
+      'Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.',
+    );
+    for (const reason of CONFIRMATION_END_REASONS) {
+      for (const stillOpen of [true, false]) {
+        if (reason === 'cancelled' && stillOpen) continue;
+        expect(withdrawalEndedText(reason, stillOpen, true)).toBe(
+          withdrawalEndedText(reason, stillOpen),
+        );
+      }
+    }
   });
 
   it('[T06] a changed target is said with the item and the offer of a new readback', () => {

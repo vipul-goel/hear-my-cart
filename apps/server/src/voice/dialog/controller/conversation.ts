@@ -284,7 +284,7 @@ import {
  * - Worded as it is sent: the lines above that the confirmation pending then words, the draft
  *   dialog's line for a held 1, and the lead of the keypad menu's item line, which the menu words
  *   as it is sent. In every line that names 7 for a draft, the words for 7 are worded as the line
- *   is sent, by the bill then (above), also in a line held for a place. So are eight kinds of line
+ *   is sent, by the bill then (above), also in a line held for a place. So are nine kinds of line
  *   that end with a sentence naming a key, each of them a fact the caller must hear: each is said
  *   with that sentence only while the call is still in the place the sentence was queued for, and
  *   otherwise without it, every other sentence said in order, word for word. The kinds, and the
@@ -301,11 +301,21 @@ import {
  *     It is withdrawn only on a way back to the welcome (below);
  *   - the pause message: "Press star to resume.", while speech is paused and the call is outside
  *     the keypad menu (the pause dialog, told of each star through the key places);
- *   - the receipt of a request in a solo demo, said for 6, for the status asked for in speech, or
- *     for a repeat after a request's outcome: "Press 9 to have them review it." (`sayStatus`). No
- *     other request status names a key;
+ *   - the receipt of a request in a solo demo, said for a repeat after a request's outcome:
+ *     "Press 9 to have them review it." (`sayStatus`). No other request status names a key. Said
+ *     for 6, or for the status asked for in speech, the receipt does not have that sentence: the
+ *     offer to withdraw follows it, and 9 does nothing while that offer waits. Said again, as by a
+ *     repeat or as a copy sent after a platform error, either line has it only while no offer
+ *     waits;
  *   - a line of the outcomes dialog whose last sentence names a key, said as an outcome: that
- *     sentence, in the place the dialog gives for the line (`sayOutcome`);
+ *     sentence, in the place the dialog gives for the line (`sayOutcome`). The receipt in a solo
+ *     demo is such a line too. Said again, as when the caller cut into it, it does not have the
+ *     sentence that names 9 when it comes before the status that 6 asked for, or while an offer to
+ *     withdraw waits. A receipt first said after a 6 has it as ever;
+ *   - the draft dialog's line that an offer to withdraw was ended by 2 and the request is still
+ *     open: in a solo demo, "Press 9 to have them review it.", in the linked call, while the
+ *     request stands as DELIVERED as the line is sent (`reviewKeyAfter`). The same line for the
+ *     hash key, which ends the offer to open the keypad menu, never has it;
  *   - the draft dialog's lines that end with "Press 6 for its status.": its refusal of a send
  *     while a request is open, its refusals of a withdrawal that name 6, and its ends of an offer
  *     to withdraw that name 6, each said for a consent or the end of a confirmation, for which the
@@ -316,8 +326,9 @@ import {
  *   open as the place is taken, the place is the menu where it stood, and any move of the menu
  *   leaves it. So a receipt queued in the menu and sent before the menu moves is said whole, and
  *   so is the end of an offer that the hash key stopped to open the menu, since the menu opens as
- *   that end is handled. A line of the outcomes dialog takes the place it gives: the linked call,
- *   as the solo start line does; the pause, as the pause message does; or `status`.
+ *   that end is handled. The line after a 2 takes the linked call, which a waiting offer and the
+ *   keypad menu both leave. A line of the outcomes dialog takes the place it gives: the linked
+ *   call, as the solo start line does; the pause, as the pause message does; or `status`.
  *   For every kind but two, the welcome, whose choices follow the welcome menu as it is whenever
  *   the welcome is sent, and the store and lane readback, whose keys follow the pairing dialog the
  *   same way, the place is taken once the input that queued the line has been handled
@@ -333,7 +344,8 @@ import {
  *   the call stands then. A fault in the check, or in taking the place, gives the line without that
  *   sentence, since nothing says then that the key does what it says; one in wrapping the session
  *   for the draft dialog hands it a view whose answers never carry "Press 6 for its status."
- *   (`withoutStatusKeyView`), so that the consent or the end still reaches it. A fault of the key
+ *   (`withoutStatusKeyView`), so that the consent or the end still reaches it, and the line after a
+ *   2 then does not name 9 either. A fault of the key
  *   places that reaches the conversation there is logged (`conversationPlaceFailed`) and is no
  *   failed step (`keySentence`, `statusSession`).
  *   The solo dialog's line after a resolved request names 8, and states no fact the caller must
@@ -422,7 +434,7 @@ import {
  * - Said as it was queued, wherever the call has moved by then: a copy that the speech queue sends
  *   again after a platform error, which the queue makes on its own, of a line of fixed words. The
  *   queue renders every copy again as it sends it, so a copy of a line worded as it is sent, the
- *   eight kinds above among them, is worded as the call stands when the copy is sent (above).
+ *   nine kinds above among them, is worded as the call stands when the copy is sent (above).
  * A withdrawn line was never sent: it is not the last answer that a repeat says again, nothing is
  * logged as sent for it, and a withdrawn prompt for a key with no action gives back the time of
  * the prompt before it. When each input comes after every line queued before it was sent, none of
@@ -1006,6 +1018,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   let statusRepeated: UtteranceId | null = null;
   /**
+   * True from a 6, or the status asked for in speech, until the status line it queued is first
+   * worded. The outcomes it had the queue say again go out before that line, since the queue sends
+   * every outcome waiting before an answer (`sayOutcome`).
+   */
+  let statusToCome = false;
+  /**
    * How many lines had been said when the last draft was made (`propose`): until another is said,
    * the readback came after the last of them, though the view does not see the readback
    * (`saidOutcomeLast`). Null before the first draft.
@@ -1181,6 +1199,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
+  /** True while an offer to withdraw waits, as the keypad context names it: 9 does nothing then. */
+  const offerWaits = (): boolean => context === 'withdrawalConfirmation';
+
   /* Speech, input and the consent gate. */
 
   /**
@@ -1278,15 +1299,33 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * The session as the draft dialog is handed it for a consent or the end of a confirmation
    * (`KeyPlaces.statusView`). When the key places fail, a view whose answers never carry "Press 6
    * for its status." (`withoutStatusKeyView`), so that the consent or the end still reaches the
-   * dialog.
+   * dialog; `failed` is then true.
    */
-  const statusSession = (target: FlowSession): FlowSession => {
+  const statusSession = (
+    target: FlowSession,
+  ): { readonly view: FlowSession; readonly failed: boolean } => {
     try {
-      return places.statusView(target);
+      return { view: places.statusView(target), failed: false };
     } catch {
       placesFailed();
-      return withoutStatusKeyView(target);
+      return { view: withoutStatusKeyView(target), failed: true };
     }
+  };
+
+  /**
+   * Whether 9 reaches the simulated cashier, for the draft dialog's line about the end of an offer
+   * to withdraw: after a 2, a check of the linked call, run each time that line is worded
+   * (`keySentence`); after any other end, always false. The hash key ends an offer as cancelled
+   * too. It is told apart by the keypad menu, which opens once the end has been reported, or is
+   * open already when the gate could not be read as the key came (`keypadMenu`).
+   */
+  const reviewKeyAfter = (
+    confirmation: Confirmation,
+    reason: ConfirmationEndReason,
+  ): (() => boolean) => {
+    const byHash = menuAfterEnd === confirmation.id || GUIDED_CONTEXTS.has(context);
+    const kept = confirmation.subject.kind === 'withdrawal' && reason === 'cancelled';
+    return kept && !byHash ? keySentence('linked') : () => false;
   };
 
   /**
@@ -1764,9 +1803,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * One line with the status of the latest request, queued now and worded as it is sent. The
-   * receipt of a request in a solo demo names 9: it is said with that sentence only while the call
-   * is in the place it was queued for as it is sent (`keySentence`): outside the keypad menu and a
-   * draft's readback, an offer to withdraw that waits included.
+   * receipt of a request in a solo demo can name 9, but 9 does nothing while an offer to withdraw
+   * waits. So the first time the line is worded, it names 9 for a repeat alone: the offer follows
+   * the status that 6, or the status asked for in speech, gives. Each later time, as when a repeat
+   * says the line again or the speech queue sends a copy after a platform error, it names 9 only
+   * while no offer waits, whatever it was queued for. Either way it does so only while the check of
+   * its place allows it (`keySentence`): outside the keypad menu and a draft's readback.
    *
    * `said` is given for a repeat alone (`statusAgain`). That line renders to no words, and nothing
    * is said for it, whenever the latest request cannot be read, since the words for no request say
@@ -1793,22 +1835,25 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     return say(
       target,
       () => {
-        const keyed = namesKey();
+        const inPlace = namesKey();
+        const again = rendered;
+        rendered = true;
+        const keyed = inPlace && (again ? !offerWaits() : said !== null);
+        if (said === null) statusToCome = false;
         const request = latestRequest();
         const view = viewNow();
         shown = { request, view };
         if (said !== null) {
-          const already = rendered ? [] : said();
-          rendered = true;
+          const already = again ? [] : said();
           if (request === null) return '';
-          const again = (key: boolean): boolean => {
+          const heard = (key: boolean): boolean => {
             const status = requestStatusAnswer(request, view, key);
             return already.some(
               (outcome) =>
                 outcome.words === status || outcome.words === withTotalNow(status, outcome.view),
             );
           };
-          if (already.length > 0 && (again(true) || again(false))) return '';
+          if (already.length > 0 && (heard(true) || heard(false))) return '';
         }
         return requestStatusAnswer(request, view, keyed);
       },
@@ -1817,14 +1862,18 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * 6, or the status asked for in speech: the status, then the offer to withdraw the request. The
-   * status line of an earlier repeat that has not been sent yet is taken back (`statusAgain`), so
-   * that the status is not said twice; only once this line is queued, so that a speech queue that
-   * gives no id for this line leaves the earlier one to be said.
+   * 6, or the status asked for in speech: the outcomes the queue kept, the status, then the offer
+   * to withdraw the request. Neither the status nor a receipt said again before it names 9
+   * (`sayStatus`, `sayOutcome`). The status line of an earlier repeat that has not been sent yet
+   * is taken back (`statusAgain`), so that the status is not said twice; only once this line is
+   * queued, so that a speech queue that gives no id for this line leaves the earlier one to be
+   * said.
    */
   const requestStatus = (target: FlowSession): void => {
+    statusToCome = true;
     replayKeptOutcomes(target);
     const id = sayStatus(target);
+    if (id === null) statusToCome = false;
     if (id !== null && statusRepeated !== null) {
       takeBack(target, statusRepeated);
       statusRepeated = null;
@@ -2633,8 +2682,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * coalescing key, worded as it is sent from the view read then. A line whose last sentence names
    * a key has its own check of the place it gives (`keySentence`), taken once the message has been
    * handled, and run each time the line is rendered: as it is sent, and as a kept outcome is said
-   * again. A line of a request's outcome (`ofRequest`) is kept as one, with its words and the view
-   * they came from each time it is rendered, for a later repeat (`repeatLast`). An answer, such as
+   * again. The receipt in a solo demo, the one line for the `status` place that names a key, does
+   * not name 9 when it is said again before the status that 6 asked for (`statusToCome`) or while
+   * an offer to withdraw waits, whatever the check gives. A line of a request's outcome
+   * (`ofRequest`) is kept as one, with its words and the view they came from each time it is
+   * rendered, for a later repeat (`repeatLast`). An answer, such as
    * the review total, is no line of the keypad menu also when the menu is open as it is queued: it
    * counts as an answer from outside the menu (`WatchedSessions.markClosingLines`), which a repeat
    * can say again once the menu has closed. The words of each rendering are left, with their view,
@@ -2643,9 +2695,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
     const namesKey = line.place === undefined ? null : keySentence(line.place);
     const { render } = line;
+    let rendered = false;
     const worded = (): string => {
       let view = NO_VIEW;
-      const words = render(namesKey === null ? true : namesKey(), () => {
+      const inPlace = namesKey === null ? true : namesKey();
+      const byOffer = line.place === 'status' && rendered && (statusToCome || offerWaits());
+      rendered = true;
+      const words = render(inPlace && !byOffer, () => {
         view = viewNow();
         return view;
       });
@@ -2997,7 +3053,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       const forStatus = statusSession(target);
       const before = latestRequest();
       guard('consent', () => {
-        draft.consented(confirmation, forStatus);
+        draft.consented(confirmation, forStatus.view);
       });
       if (confirmation.subject.kind === 'draft') {
         const after = latestRequest();
@@ -3006,7 +3062,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       syncFromGate(target);
     },
 
-    /** The draft dialog is handed the session as for a consent (`statusSession`). */
+    /**
+     * The draft dialog is handed the session as for a consent (`statusSession`), and whether 9 acts
+     * where the call is, for the line after a 2 that keeps a request (`reviewKeyAfter`). When the
+     * key places fail at either, that line does not name 9.
+     */
     confirmationEnded(
       confirmation: Confirmation,
       reason: ConfirmationEndReason,
@@ -3015,8 +3075,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (over) return;
       const target = watched.viewOf(session);
       const forStatus = statusSession(target);
+      const reviewKeyActs = forStatus.failed ? () => false : reviewKeyAfter(confirmation, reason);
       guard('ending', () => {
-        draft.confirmationEnded(confirmation, reason, forStatus);
+        draft.confirmationEnded(confirmation, reason, forStatus.view, reviewKeyActs);
       });
       syncFromGate(target);
       // The hash key ended this confirmation: the keypad menu opens now, after the words about it.

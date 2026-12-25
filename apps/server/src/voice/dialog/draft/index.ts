@@ -143,6 +143,9 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   a send or a withdrawal was refused (never a word of success: the request's status is the
  *   controller's to say); how a confirmation ended without consent; and what happened to a key.
  *   The readback and the withdraw offer are the gate's.
+ * - The line that a kept request is still open names 9 only when, as it is sent, the view shows a
+ *   solo demo, the request offered is the open one and stands as DELIVERED, and the conversation
+ *   says that the call is where 9 acts (`confirmationEnded`, `reviewKeyActs`).
  * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
  *   read that fails on its own (of the view, the open request, the current draft or the gate's
  *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
@@ -653,11 +656,19 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     record: WithdrawalRecord,
     reason: ConfirmationEndReason,
     session: FlowSession,
+    reviewKeyActs: () => boolean,
   ): void => {
     if (withdrawalEndedText(reason, true) === null) return;
     say(session, () => {
-      const stillOpen = openRequest()?.requestId === record.requestId;
-      return withdrawalEndedText(reason, stillOpen) ?? '';
+      // Asked at every rendering, since the check tells the first one from the later ones. The view
+      // is read before the request, since reading it can bring news of both.
+      const acts = reviewKeyActs();
+      const view = acts && reason === 'cancelled' ? viewNow() : null;
+      const solo = view !== null && view.available && view.mode === 'solo';
+      const open = openRequest();
+      const stillOpen = open?.requestId === record.requestId;
+      const reviewKey = solo && open?.status === 'DELIVERED';
+      return withdrawalEndedText(reason, stillOpen, reviewKey) ?? '';
     });
   };
 
@@ -1050,6 +1061,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       confirmation: Confirmation,
       reason: ConfirmationEndReason,
       session: FlowSession,
+      reviewKeyActs: () => boolean = () => false,
     ): void {
       last = session;
       try {
@@ -1061,7 +1073,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         if (record === null) return;
         dropKeyLine(session);
         if (record.kind === 'draft') draftEnded(record, reason, session);
-        else withdrawalEnded(record, reason, session);
+        else withdrawalEnded(record, reason, session, reviewKeyActs);
       } catch {
         failed('ending');
       }

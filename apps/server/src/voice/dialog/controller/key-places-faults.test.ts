@@ -83,8 +83,8 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * Calls are on the sample basket (two packets of instant coffee; rice, bread and tea, one each),
  * with a test resolver and no model. Every line sent is checked, in order. Each case of the second
  * part is also run with no fault, and the last tests have key places that work: there each line of
- * the first part is said whole, the receipt loses its last sentence once the keypad menu has opened,
- * and nothing is logged.
+ * the first part is said whole, but for the receipt that 6 gives, which never names 9; the receipt
+ * loses its last sentence once the keypad menu has opened, and nothing is logged.
  */
 
 const SOLO_RECEIVED = `${SOLO_RECEIVED_ALONE} ${REVIEW_KEY_SENTENCE}`;
@@ -636,14 +636,14 @@ for (const mode of ['solo', 'staffed'] as const) {
   });
 }
 
-it('[T12][F06][F08] solo call, the key places as they are: the receipt, 7 and 6 after it are said whole, and no failure is logged', async () => {
+it('[T12][F06][F08] solo call, the key places as they are: the receipt and 7 after it are said whole, 6 then says the receipt without its sentence that names 9, before the offer to withdraw, and no failure is logged', async () => {
   const c = await sentWith('solo', null);
   receive(c.h);
   expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED]);
   c.h.tracker.finish();
   expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([SOLO_RECEIVED]);
   expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([
-    SOLO_RECEIVED,
+    SOLO_RECEIVED_ALONE,
     withdrawOffer(lineOf(c.h, COFFEE).item),
   ]);
   noPlaceFailureLogged(c.h);

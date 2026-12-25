@@ -355,11 +355,16 @@ export interface DraftDialog {
   offerWithdrawal(request: Request, session: FlowSession): void;
   /** The one fresh consent for a confirmation this dialog opened. */
   consented(confirmation: Confirmation, session: FlowSession): void;
-  /** A confirmation this dialog opened ended without consent. */
+  /**
+   * A confirmation this dialog opened ended without consent. `reviewKeyActs` is asked each time the
+   * line about the end of an offer to withdraw is worded: whether the call is where 9 reaches the
+   * simulated cashier of a solo demo. Left out, it is not, and the line does not name 9.
+   */
   confirmationEnded(
     confirmation: Confirmation,
     reason: ConfirmationEndReason,
     session: FlowSession,
+    reviewKeyActs?: () => boolean,
   ): void;
   /** What the consent gate did with a key it took, as the call flow's `gateKey` reports it. */
   gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;

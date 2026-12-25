@@ -15,6 +15,7 @@ import {
   quietMs,
   saidWithin,
   sendRemoval,
+  statusForSix,
   stopReplays,
   wordsResolver,
   type WordsResolver,
@@ -52,7 +53,8 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * - The receipt of a request in a solo demo, "The simulated cashier received your request. Press 9
  *   to have them review it.", said as an outcome when the request is received and as the answer to
  *   6 or to the status asked for in speech. Its fact is worded from the request and the bill as the
- *   line is sent, as before.
+ *   line is sent, as before. As the answer to 6, or to the status asked for in speech, it never has
+ *   its sentence that names 9: the offer to withdraw follows it, and 9 does nothing while that waits.
  * - The draft dialog's lines that end with "Press 6 for its status.": how an offer to withdraw
  *   ended when the request's status changed, and how a cancelled offer ended once the request had
  *   closed.
@@ -173,9 +175,9 @@ function readbackNow(h: ConversationHarness): string {
   return draftReadback(facts);
 }
 
-/** The status of the latest request, then the offer to withdraw it. */
+/** The status of the latest request as 6 says it, then the offer to withdraw it. */
 function statusThenOffer(h: ConversationHarness): string[] {
-  return [statusOf(h, h.fakes.request.latest()), withdrawOffer(lineOf(h, COFFEE).item)];
+  return [statusForSix(h), withdrawOffer(lineOf(h, COFFEE).item)];
 }
 
 /** The receipt of the latest request in a solo demo, whole, as the call says it today. */
@@ -345,7 +347,7 @@ it('[F05][F06] solo call with the request received: 6, then 2 and the hash key b
  * The receipt in a solo demo: the call stays where it was queued
  * ------------------------------------------------------------------------------------------ */
 
-it('[F05][F06] solo call with a request open: the request is received, then 6 before the receipt is sent: the offer to withdraw that 6 opens leaves the call where it was, so the receipt is said whole, then the status, whole, and the offer; 9 while the offer is read is taken by the confirmation', async () => {
+it('[F05][F06] solo call with a request open: the request is received, then 6 before the receipt is sent: the offer to withdraw that 6 opens leaves the call where it was, so the receipt is said whole, then the status, without "Press 9 to have them review it.", and the offer; 9 while the offer is read is taken by the confirmation', async () => {
   const { h } = await requestOpenCall('solo');
   const received = receive(h);
   h.press('6');
@@ -355,7 +357,7 @@ it('[F05][F06] solo call with a request open: the request is received, then 6 be
   await nineTakenBy(h, 'withdrawal');
 });
 
-it('[F05][F06] solo call with a request open: the request is received, then the status asked for in speech before the receipt is sent: the receipt whole, then the status, whole, and the offer to withdraw', async () => {
+it('[F05][F06] solo call with a request open: the request is received, then the status asked for in speech before the receipt is sent: the receipt whole, then the status, without "Press 9 to have them review it.", and the offer to withdraw', async () => {
   const c = await requestOpenCall('solo');
   const received = receive(c.h);
   await says(c, STATUS_QUESTION, 'What is the status of my request?');

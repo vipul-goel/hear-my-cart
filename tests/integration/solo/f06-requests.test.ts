@@ -7,14 +7,14 @@ import {
   FIVE_COFFEES,
   FIVE_PACKETS,
   ITEMS,
-  KEPT_OPEN,
+  KEPT_OPEN_PRESS_9,
   NOTHING_WAITING,
   NO_BREAD,
   NUMBER_A,
   NUMBER_B,
   ONE_COFFEE,
   RECEIVED,
-  RECEIVED_AFTER_9,
+  RECEIVED_ALONE,
   REVIEW_TOTAL_WAITS,
   RICE_DISCOUNT,
   SAMPLE,
@@ -125,7 +125,7 @@ const MOMENTS: readonly Moment[] = [
     },
     status: 'QUEUED',
     // That it is being sent is not said any more: it has been received by the time a line goes out.
-    after: [RECEIVED_AFTER_9, ONE_PACKET, ASK_ANOTHER],
+    after: [RECEIVED_ALONE, ONE_PACKET, ASK_ANOTHER],
   },
   {
     when: 'with the receipt not yet made',
@@ -134,7 +134,7 @@ const MOMENTS: readonly Moment[] = [
       await shop.world.pass(Math.floor(receiptMs / 2));
     },
     status: 'QUEUED',
-    after: [RECEIVED_AFTER_9, ONE_PACKET, ASK_ANOTHER],
+    after: [RECEIVED_ALONE, ONE_PACKET, ASK_ANOTHER],
   },
   {
     when: 'with the receipt made and not yet said',
@@ -150,7 +150,7 @@ const MOMENTS: readonly Moment[] = [
       await caller.relay.sync();
     },
     status: 'DELIVERED',
-    after: [RECEIVED_AFTER_9, ONE_PACKET, ASK_ANOTHER],
+    after: [RECEIVED_ALONE, ONE_PACKET, ASK_ANOTHER],
   },
 ];
 
@@ -379,7 +379,7 @@ describe('[F06] 9 while something else is still to come', () => {
     expect(billOf(call)).toBe(bill);
 
     const kept = await pressUntilSilent(world, caller, '2');
-    expect(kept, 'the offer is answered').toEqual([KEPT_OPEN]);
+    expect(kept, 'the offer is answered').toEqual([KEPT_OPEN_PRESS_9]);
     expect(statusOf(call)).toBe('DELIVERED');
     const said = await pressUntilSilent(world, caller, '9');
     expect(said.join(' ')).toBe(`${billNowShows('one packet', 90_000)} ${ASK_ANOTHER}`);

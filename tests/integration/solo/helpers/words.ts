@@ -13,10 +13,16 @@ export const TWO_COFFEES = `Instant coffee. ${TWO_PACKETS_SHOWN}`;
 /** The request is in the simulated cashier's own inbox. */
 export const RECEIVED =
   'The simulated cashier received your request. Press 9 to have them review it.';
-/** The same once 9 was pressed for the request: there is no key to name any more. As built. */
-export const RECEIVED_AFTER_9 = 'The simulated cashier received your request.';
-/** 2 after the offer to withdraw. As built. */
+/**
+ * The same where 9 would do nothing for the request: as the status that 6 gives before its offer to
+ * withdraw, and once 9 was pressed for the request.
+ */
+export const RECEIVED_ALONE = 'The simulated cashier received your request.';
+/** 2 at the offer to withdraw, on a staffed call or where 9 would do nothing for the request. */
 export const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+/** 2 at the offer to withdraw in a solo demo, while the request waits for 9. */
+export const KEPT_OPEN_PRESS_9 =
+  'Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.';
 /** After a resolved request. */
 export const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
 /** 9 with nothing waiting. The sentence is as built. */

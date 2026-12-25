@@ -469,9 +469,15 @@ export const queryAnswer: QueryAnswerText = (view, question) => {
 /** The words of docs/FEATURES.md, section 7.4, for the states that need no fact from the bill. */
 const SENDING = 'Sending your request.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
+/**
+ * The sentence that names 9 in a solo demo, for a request the simulated cashier has received. It ends
+ * the receipt, and the draft dialog's line that a request the caller kept is still open
+ * (`withdrawalEndedText`).
+ */
+export const REVIEW_KEY = 'Press 9 to have them review it.';
 /** The receipt in a solo demo: its fact, then the sentence that names 9. */
 const SOLO_RECEIVED_FACT = 'The simulated cashier received your request.';
-const SOLO_RECEIVED = `${SOLO_RECEIVED_FACT} Press 9 to have them review it.`;
+const SOLO_RECEIVED = `${SOLO_RECEIVED_FACT} ${REVIEW_KEY}`;
 /** Delivered, when the view cannot say whether the cashier is real or simulated. */
 const DELIVERED = 'Your request was delivered.';
 const DISCUSS = 'The cashier would like to check the item with you.';
@@ -724,9 +730,10 @@ function statusWords(request: Request | null, view: BasketView, reviewKey: boole
 
 /**
  * The words for the status of the caller's latest request, or that there is none. With `reviewKey`
- * false, for a line sent once the call has left the place its key sentence was queued for, the
- * receipt in a solo demo is said without "Press 9 to have them review it."; no other status names
- * a key, and each is the same either way.
+ * false, the receipt in a solo demo is said without "Press 9 to have them review it.": for the
+ * status that 6 gives, which the offer to withdraw follows, and for a line sent once the call has
+ * left the place its key sentence was queued for. No other status names a key, and each is the same
+ * either way.
  */
 export const requestStatusAnswer = ((
   request: Request | null,
