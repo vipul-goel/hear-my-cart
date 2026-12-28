@@ -224,46 +224,32 @@ function relayUrl(value = ORIGIN): string {
   return relaySocketUrl(origin(value));
 }
 
-describe('[T15] handshake signatures are checked against a fixed list of relay URL forms', () => {
-  it('[T15] the list has exactly the three forms, each with a label of letters and hyphens', () => {
-    expect(RELAY_URL_CANDIDATES.map((candidate) => candidate.label)).toEqual([
-      'wss-url',
-      'wss-url-with-port',
-      'https-url',
-    ]);
+describe('[T15] handshake signatures are checked against the one relay URL form of live calls', () => {
+  it('[T15] the list has exactly the form the TwiML names, with a label of letters and hyphens', () => {
+    expect(RELAY_URL_CANDIDATES.map((candidate) => candidate.label)).toEqual(['wss-url']);
     expect(RELAY_URL_CANDIDATES.map((candidate) => candidate.url(origin(ORIGIN)))).toEqual([
       `wss://example.com${VOICE_RELAY_PATH}`,
-      `wss://example.com:443${VOICE_RELAY_PATH}`,
-      `https://example.com${VOICE_RELAY_PATH}`,
     ]);
     expect(
       RELAY_URL_CANDIDATES.map((candidate) => candidate.url(origin('http://localhost'))),
-    ).toEqual([
-      `ws://localhost${VOICE_RELAY_PATH}`,
-      `ws://localhost:80${VOICE_RELAY_PATH}`,
-      `http://localhost${VOICE_RELAY_PATH}`,
-    ]);
-    // An origin that names its own port has no default-port form.
+    ).toEqual([`ws://localhost${VOICE_RELAY_PATH}`]);
     expect(
       RELAY_URL_CANDIDATES.map((candidate) => candidate.url(origin('https://example.com:8443'))),
-    ).toEqual([
-      `wss://example.com:8443${VOICE_RELAY_PATH}`,
-      null,
-      `https://example.com:8443${VOICE_RELAY_PATH}`,
-    ]);
+    ).toEqual([`wss://example.com:8443${VOICE_RELAY_PATH}`]);
     for (const candidate of RELAY_URL_CANDIDATES) expect(candidate.label).toMatch(/^[a-z-]+$/);
     expect(Object.isFrozen(RELAY_URL_CANDIDATES)).toBe(true);
   });
 
-  it('[T15] pins which signed URL each form accepts for an https origin without a port', () => {
+  it('[T15] pins which signed URL is accepted for an https origin without a port', () => {
     const validator = createSignatureValidator(configWith());
     const expected: [string, string | null][] = [
       [`wss://example.com${VOICE_RELAY_PATH}`, 'wss-url'],
       // The SDK adds :80 to a port-less URL of any scheme other than https.
       [`wss://example.com:80${VOICE_RELAY_PATH}`, 'wss-url'],
-      [`wss://example.com:443${VOICE_RELAY_PATH}`, 'wss-url-with-port'],
-      [`https://example.com${VOICE_RELAY_PATH}`, 'https-url'],
-      [`https://example.com:443${VOICE_RELAY_PATH}`, 'https-url'],
+      // Never used on a live call, so refused: :443 written out, and the https form.
+      [`wss://example.com:443${VOICE_RELAY_PATH}`, null],
+      [`https://example.com${VOICE_RELAY_PATH}`, null],
+      [`https://example.com:443${VOICE_RELAY_PATH}`, null],
       [`wss://example.com:8443${VOICE_RELAY_PATH}`, null],
       [`https://example.com:8443${VOICE_RELAY_PATH}`, null],
       [`https://example.com:80${VOICE_RELAY_PATH}`, null],
@@ -277,7 +263,7 @@ describe('[T15] handshake signatures are checked against a fixed list of relay U
     }
   });
 
-  it('[T15] pins which signed URL each form accepts for an origin that names a port', () => {
+  it('[T15] pins which signed URL is accepted for an origin that names a port', () => {
     const validator = createSignatureValidator(
       configWith({ publicBaseUrl: 'https://example.com:8443' }),
     );
@@ -285,8 +271,8 @@ describe('[T15] handshake signatures are checked against a fixed list of relay U
       [`wss://example.com:8443${VOICE_RELAY_PATH}`, 'wss-url'],
       // The SDK also accepts a URL with its port removed.
       [`wss://example.com${VOICE_RELAY_PATH}`, 'wss-url'],
-      [`https://example.com:8443${VOICE_RELAY_PATH}`, 'https-url'],
-      [`https://example.com${VOICE_RELAY_PATH}`, 'https-url'],
+      [`https://example.com:8443${VOICE_RELAY_PATH}`, null],
+      [`https://example.com${VOICE_RELAY_PATH}`, null],
       [`wss://example.com:443${VOICE_RELAY_PATH}`, null],
       [`wss://example.com:80${VOICE_RELAY_PATH}`, null],
       [`wss://example.com:9443${VOICE_RELAY_PATH}`, null],
@@ -300,14 +286,14 @@ describe('[T15] handshake signatures are checked against a fixed list of relay U
     }
   });
 
-  it('[T15] pins which signed URL each form accepts for an http origin without a port', () => {
+  it('[T15] pins which signed URL is accepted for an http origin without a port', () => {
     const validator = createSignatureValidator(configWith({ publicBaseUrl: 'http://localhost' }));
     const expected: [string, string | null][] = [
       [`ws://localhost${VOICE_RELAY_PATH}`, 'wss-url'],
-      // The SDK's own :80 variant of the ws form comes before the default-port form.
+      // The SDK adds :80 to a port-less URL of any scheme other than https.
       [`ws://localhost:80${VOICE_RELAY_PATH}`, 'wss-url'],
-      [`http://localhost${VOICE_RELAY_PATH}`, 'https-url'],
-      [`http://localhost:80${VOICE_RELAY_PATH}`, 'https-url'],
+      [`http://localhost${VOICE_RELAY_PATH}`, null],
+      [`http://localhost:80${VOICE_RELAY_PATH}`, null],
       [`ws://localhost:443${VOICE_RELAY_PATH}`, null],
       [`ws://localhost:8080${VOICE_RELAY_PATH}`, null],
       [`http://localhost:8080${VOICE_RELAY_PATH}`, null],
@@ -333,7 +319,7 @@ describe('[T15] handshake signatures are checked against a fixed list of relay U
       validator.validateHandshake({
         signature: sign(TOKEN, `http://127.0.0.1:3000${VOICE_RELAY_PATH}`),
       }),
-    ).toEqual({ ok: true, form: 'https-url' });
+    ).toEqual({ ok: false, reason: 'invalid' });
   });
 
   it('[T15] refuses a signature over another host, another path, an added query or another secret', () => {
@@ -425,19 +411,20 @@ describe('[T15] public origin parsing', () => {
     expect(parsePublicOrigin('https://example.com')).toEqual({
       httpOrigin: 'https://example.com',
       socketOrigin: 'wss://example.com',
-      socketOriginWithDefaultPort: 'wss://example.com:443',
     });
     expect(parsePublicOrigin('http://localhost')).toEqual({
       httpOrigin: 'http://localhost',
       socketOrigin: 'ws://localhost',
-      socketOriginWithDefaultPort: 'ws://localhost:80',
     });
     expect(parsePublicOrigin('http://localhost:3000')).toEqual({
       httpOrigin: 'http://localhost:3000',
       socketOrigin: 'ws://localhost:3000',
-      socketOriginWithDefaultPort: null,
     });
-    expect(parsePublicOrigin('https://example.com:443')?.socketOriginWithDefaultPort).toBeNull();
+    // A port that the origin names stays, the scheme's default one included.
+    expect(parsePublicOrigin('https://example.com:443')).toEqual({
+      httpOrigin: 'https://example.com:443',
+      socketOrigin: 'wss://example.com:443',
+    });
     for (const value of [
       '',
       'example.com',

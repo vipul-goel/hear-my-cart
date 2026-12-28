@@ -6,19 +6,22 @@ import {
 } from '../types.js';
 import {
   EMPTY_SHAPE,
-  isPlainObject,
   isRecordableType,
   observedShapeOf,
+  ownValue,
   recordableFieldNames,
 } from './observed.js';
+import { speakingWordOf, type SpeakingWord } from './speech-events.js';
 
 /*
  * The only forms in which a relay message may be put into a log line. They are built from names:
  * the message's type and field names and, in the trace view of an `info` message only, the name
  * the event gives itself. That name is the one value ever copied, and only when it is a string of
- * 1 to MAX_INFO_NAME_LENGTH ASCII letters; any other name is left out. Beyond it, no digit, text,
- * token, language tag, identifier, URL, hint, count or length is ever copied. The key names are
- * ones the logger's redaction leaves alone and that the logger does not write itself.
+ * 1 to MAX_INFO_NAME_LENGTH ASCII letters; any other name is left out. The trace view of a speaking
+ * event also says whether its value is `on`, `off` or something else, in one of three fixed words of
+ * this program: the value itself is not copied. Beyond that, no digit, text, token, language tag,
+ * identifier, URL, hint, count or length is ever copied. The key names are ones the logger's
+ * redaction leaves alone and that the logger does not write itself.
  */
 
 /** The longest `info` event name a trace view carries. */
@@ -48,11 +51,6 @@ const LOGGABLE_TYPES: ReadonlySet<string> = new Set([
   'observed',
   ...OUTBOUND_MESSAGE_TYPES,
 ]);
-
-/** The value of an own data property, or undefined. Runs no getter. */
-function ownValue(value: unknown, name: string): unknown {
-  return isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, name)?.value : undefined;
-}
 
 /**
  * An observed shape checked again by the same rules, so that a shape made by hand cannot carry
@@ -96,8 +94,9 @@ export function logViewOf(message: RelayInbound | OutboundRelayMessage): RelayLo
 /**
  * An inbound relay frame as it may be logged when it arrives: the application type of its parsed
  * message and the field names of the frame as received, so that a record of a call shows which
- * wire fields each message had, and for an `info` message the event's own name, so that two
- * events with the same fields can be told apart. Names only, like RelayLogView, plus that name.
+ * wire fields each message had, for an `info` message the event's own name, so that two events
+ * with the same fields can be told apart, and for a speaking event whether speech began or
+ * stopped. Names only, like RelayLogView, plus that name and that one fixed word.
  */
 export interface RelayTraceView {
   /** The application type of the parsed message, by the rules of `logViewOf`. */
@@ -111,6 +110,13 @@ export interface RelayTraceView {
    * 32-letter name reaches a log line only as that marker.
    */
   readonly name?: string;
+  /**
+   * For an `info` message named `agentSpeaking` or `clientSpeaking` only: what its value says, in
+   * one of three fixed words. `on` and `off` stand for exactly those two strings, `other` for any
+   * other value and for none. The value is read as an own data property of the parsed message's
+   * own `fields`, and never copied. For any other message the key is absent.
+   */
+  readonly speaking?: SpeakingWord;
   /** For an observed message only: its reported type, by the rules of `logViewOf`. */
   readonly reportedType?: string | null;
   /**
@@ -152,12 +158,22 @@ function infoNameOf(message: unknown): string | undefined {
   }
 }
 
+/** The word for the value of a speaking event, or undefined for any other message. Never throws. */
+function speakingOf(message: RelayInbound): SpeakingWord | undefined {
+  try {
+    return speakingWordOf(message) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The trace view of one inbound frame and the message it was parsed into, frozen. The frame is
  * read again here, for its names only: no value of any of its fields is copied, `type` included
  * (the application type comes from the message). The one value a view may hold, an `info`
- * event's name, is read from the parsed message, by the rule of `RelayTraceView.name`. Runs no
- * getter or proxy trap. Never throws.
+ * event's name, is read from the parsed message, by the rule of `RelayTraceView.name`, and so is
+ * the word for a speaking event, by the rule of `RelayTraceView.speaking`. Runs no getter or proxy
+ * trap. Never throws.
  */
 export function traceViewOf(frame: string, message: RelayInbound): RelayTraceView {
   let relayType = 'unknown';
@@ -186,11 +202,14 @@ export function traceViewOf(frame: string, message: RelayInbound): RelayTraceVie
   }
   if (relayType === 'info') {
     const name = infoNameOf(message);
-    return Object.freeze(
-      name === undefined
-        ? { relayType, fieldNames, valueFieldNames }
-        : { relayType, name, fieldNames, valueFieldNames },
-    );
+    const speaking = speakingOf(message);
+    return Object.freeze({
+      relayType,
+      ...(name === undefined ? {} : { name }),
+      ...(speaking === undefined ? {} : { speaking }),
+      fieldNames,
+      valueFieldNames,
+    });
   }
   return Object.freeze({ relayType, fieldNames });
 }

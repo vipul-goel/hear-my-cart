@@ -1,0 +1,41 @@
+{
+  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text and key is made up.",
+  "shows": "A key cuts the speech off. Its answer is sent before the speech is reported as stopped, and the interrupt for the old speech comes after that answer.",
+  "steps": [
+    {
+      "at": 0,
+      "sent": { "line": "menu", "text": "This is a made-up menu. It goes on for a while." }
+    },
+    { "at": 265, "received": { "type": "info", "name": "agentSpeaking", "value": "on" } },
+    {
+      "at": 1700,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "This is a made-up menu." }
+    },
+    { "at": 2400, "received": { "type": "dtmf", "digit": "5" } },
+    { "at": 2402, "sent": { "line": "reply", "text": "That is a made-up reply." } },
+    { "at": 2403, "sent": { "line": "next", "text": "Here is the next question." } },
+    { "at": 2405, "received": { "type": "info", "name": "agentSpeaking", "value": "off" } },
+    { "at": 2406, "received": { "type": "info", "name": "tokensPlayed", "value": "It goes" } },
+    {
+      "at": 2407,
+      "received": {
+        "type": "interrupt",
+        "utteranceUntilInterrupt": "This is a made-up menu. It goes",
+        "durationUntilInterruptMs": 2140
+      }
+    },
+    { "at": 2710, "received": { "type": "info", "name": "agentSpeaking", "value": "on" } },
+    {
+      "at": 4130,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "That is a made-up reply." }
+    },
+    {
+      "at": 5490,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "Here is the next question." }
+    },
+    { "at": 5491, "received": { "type": "info", "name": "agentSpeaking", "value": "off" } }
+  ],
+  "answers": { "menu": "interrupted", "reply": "finished", "next": "finished" },
+  "interruptIsAbout": ["menu"],
+  "callerBeganAt": null
+}

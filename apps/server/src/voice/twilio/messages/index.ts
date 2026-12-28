@@ -11,6 +11,17 @@ export {
   type RelayTraceView,
 } from './log-view.js';
 export { observedShapeOf } from './observed.js';
+export {
+  SPEECH_EVENT_NAMES,
+  speakingWordOf,
+  speechEventNameOf,
+  speechEventOf,
+  type SpeakingState,
+  type SpeakingWord,
+  type SpeechEvent,
+  type SpeechEventName,
+  type UnreadableEvent,
+} from './speech-events.js';
 
 /**
  * The relay message schemas: strict parsing of every inbound frame, strict builders for every

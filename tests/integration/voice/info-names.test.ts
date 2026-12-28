@@ -160,7 +160,8 @@ describe('[T15] the name of an info event in the log of the real app', () => {
     const lines = linesOf(testApp.capture, 'relay socket refused');
     expect(lines).toStrictEqual([
       refusal(ONE_LETTER),
-      refusal('agentSpeaking'),
+      // The line of a speaking event also says that its value is neither `on` nor `off`.
+      { ...refusal('agentSpeaking'), speaking: 'other' },
       refusal(THIRTY_ONE),
       refusal('[redacted]'),
       refusal(),

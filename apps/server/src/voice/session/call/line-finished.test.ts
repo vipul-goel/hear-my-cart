@@ -35,7 +35,9 @@ import { SENDS_AWAITED, createCallSession } from './call-session.js';
  * That an utterance has finished, as the call session tells its flow (`CallFlow.lineSent`): asked
  * for what to call as each utterance is sent, the flow has that called once, and only once the
  * playback tracker answers `finished`. It is a report: the gate, the turns, the queue and the log are
- * the same with it and without it. The trackers a phone call can have never give that answer.
+ * the same with it and without it. Of the trackers a phone call can have, the fail-closed one never
+ * gives that answer, and the event tracker only for a line that the platform reported as played to
+ * its end.
  */
 
 const GUARD_MS = 300;
@@ -454,8 +456,8 @@ describe('[F06][T06] call session: the report is a report only', () => {
   });
 });
 
-describe('[F06][T06] call session: no tracker of a phone call reports an utterance as finished today', () => {
-  const PHONE: readonly { name: string; track: HarnessOptions['track'] }[] = [
+describe('[F06][T06] call session: what the trackers of a phone call report as finished', () => {
+  const PHONE: readonly { name: string; track: NonNullable<HarnessOptions['track']> }[] = [
     { name: 'the fail-closed tracker', track: () => createFailClosedPlaybackTracker() },
     {
       name: 'the event tracker',
@@ -465,7 +467,7 @@ describe('[F06][T06] call session: no tracker of a phone call reports an utteran
   ];
 
   it.each(PHONE)(
-    '[F06][T06] $name: the flow is told of none, whatever the platform sends, and the gate does not arm',
+    '[F06][T06] $name: the flow is told of none when the events do not come as on a live call, and the gate does not arm',
     ({ track }) => {
       const h = harness({ track });
       h.said('One.');
@@ -483,4 +485,62 @@ describe('[F06][T06] call session: no tracker of a phone call reports an utteran
       expect(h.session.gate.pending()?.state).toBe('reading');
     },
   );
+
+  it.each(PHONE)(
+    '[F06][T06] $name, and lines that the platform plays to their end: only the event tracker has the flow told, once for each, as the speech stops',
+    ({ name, track }) => {
+      const h = harness({ track });
+      const told: string[] = [];
+      const spoken = (...words: readonly string[]): void => {
+        h.deliver({ type: 'info', name: 'agentSpeaking', value: 'on' });
+        for (const value of words) h.deliver({ type: 'info', name: 'tokensPlayed', value });
+        expect(h.finished).toEqual(told);
+        h.deliver({ type: 'info', name: 'agentSpeaking', value: 'off' });
+      };
+      const hears = (...lines: readonly string[]): void => {
+        if (name === 'the event tracker') told.push(...lines);
+        expect(h.finished).toEqual(told);
+      };
+      h.said('One.');
+      spoken('One.');
+      hears('One.');
+      // The same words once more, and two lines that are played as one.
+      h.said('One.');
+      h.said('Two. Three.');
+      spoken('One.', 'Two.', 'Three.');
+      hears('One.', 'Two. Three.');
+      // The last words are missing, then the line is cut off: neither was heard to its end.
+      h.said('Four. Five.');
+      spoken('Four.');
+      hears();
+      h.said('Six.');
+      spoken('Si');
+      h.deliver({ type: 'interrupt', utteranceUntilInterrupt: 'Si' });
+      hears();
+      h.scheduler.advanceBy(10_000);
+      hears();
+    },
+  );
+
+  it('[F06][T06] the event tracker takes its answer back: the flow has been told by then, hears nothing of that, and is told of the next line as ever', () => {
+    const h = harness({
+      track: (_, logger) =>
+        createEventPlaybackTracker({ clock: createFakeScheduler(1_000_000), logger }),
+    });
+    const spoken = (value: string): void => {
+      h.deliver({ type: 'info', name: 'agentSpeaking', value: 'on' });
+      h.deliver({ type: 'info', name: 'tokensPlayed', value });
+      h.deliver({ type: 'info', name: 'agentSpeaking', value: 'off' });
+    };
+    h.said('One.');
+    spoken('One.');
+    expect(h.finished).toEqual(['One.']);
+    h.deliver({ type: 'info', name: 'agentSpeaking', value: 'off' });
+    expect(h.logged('playbackTakenBack')).toHaveLength(1);
+    expect(h.steps).toEqual(['lineFinished']);
+    h.said('Two.');
+    spoken('Two.');
+    expect(h.finished).toEqual(['One.', 'Two.']);
+    expect(h.steps).toEqual(['lineFinished', 'lineFinished']);
+  });
 });

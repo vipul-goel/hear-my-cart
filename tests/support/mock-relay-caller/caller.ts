@@ -10,6 +10,7 @@ import WebSocket, { type RawData } from 'ws';
 import { isLoopbackHost } from '../network.js';
 import { relayFrame } from './frames.js';
 import { signWebhook } from './signing.js';
+import { createSpeechPlayer, type SpeechPlayer } from './speech.js';
 import { parseConnectTwiml, type ConnectTwiml } from './twiml.js';
 
 /*
@@ -28,14 +29,23 @@ import { parseConnectTwiml, type ConnectTwiml } from './twiml.js';
  *
  * It connects only to loopback, never reads the process environment, and imports no test runner.
  *
- * Assumptions about the live platform, until the first live call shows otherwise:
+ * As live calls have shown it:
  * - the handshake signature is computed over the relay URL exactly as the TwiML gives it;
- * - a key press produces one `dtmf` message and no `interrupt`, delivered at once, never
- *   buffered while the agent speaks;
+ * - a key press produces one `dtmf` message at once, also while the call speaks. A key pressed in
+ *   silence brings nothing else; one pressed while the call speaks cuts the speech off, and an
+ *   `interrupt` for that speech follows within milliseconds. `press` sends the key alone, and
+ *   `cutWithKey` all of it;
+ * - the platform reports when the call begins and stops to speak, what has been played, and when
+ *   the caller begins and stops to speak. Only the calls of `SpeechPlayer` send these events, in the
+ *   order and about as far apart as they came; the others send none of them, as before.
+ *
+ * Still assumed:
+ * - the values of those events: `on` and `off`, and the text that was sent, sentence by sentence;
  * - the platform closes the socket itself once the server has sent `end`, with close code 1000,
- *   after the speech sent before `end`;
- * - speaker and tokens-played events are not sent: their shape is not documented, so a test sends
- *   them as `info` fields or raw frames of its own choosing.
+ *   after the speech sent before `end`.
+ *
+ * Not seen on a live call: a key pressed after a line was sent and before its audio begins. `press`
+ * sends the key alone then too, and `cutWithKey` lets the audio begin first.
  */
 
 /** Signature header the platform sets, in lower case. */
@@ -146,8 +156,11 @@ export interface WaitOptions {
   readonly timeoutMs?: number;
 }
 
-/** One connected relay socket, as the platform's side of a call. */
-export interface RelayCall {
+/**
+ * One connected relay socket, as the platform's side of a call. The calls of `SpeechPlayer` play what
+ * the server says and report it as the platform does; every other call sends one kind of message.
+ */
+export interface RelayCall extends SpeechPlayer {
   /** Every message the server sent, parsed, in order. A frame that is not JSON is kept as text. */
   messages(): readonly unknown[];
   /** Every spoken utterance: the text tokens joined up to the one marked last. */
@@ -401,7 +414,17 @@ export function createMockRelayCaller(options: MockRelayCallerOptions): MockRela
       ws.send(typeof frame === 'string' ? frame : JSON.stringify(frame));
     };
 
+    const speech = createSpeechPlayer({
+      lines: () => utterances,
+      send(frame) {
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('The call is closed.');
+        send(frame);
+      },
+      sync: () => call.sync(),
+    });
+
     const call: RelayCall = {
+      ...speech,
       messages: () => [...messages],
       utterances: () => [...utterances],
       heard: (match) => utterances.filter((utterance) => matches(match, utterance)).length,

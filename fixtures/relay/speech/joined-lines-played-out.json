@@ -1,0 +1,39 @@
+{
+  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text is made up.",
+  "shows": "Two lines sent one right after the other are played as one, to their end. Two short sentences are reported together.",
+  "steps": [
+    { "at": 0, "sent": { "line": "answer", "text": "This answers a made-up question." } },
+    {
+      "at": 1,
+      "sent": {
+        "line": "question",
+        "text": "What would you like next? Take your time. Then say it."
+      }
+    },
+    { "at": 325, "received": { "type": "info", "name": "agentSpeaking", "value": "on" } },
+    {
+      "at": 2360,
+      "received": {
+        "type": "info",
+        "name": "tokensPlayed",
+        "value": "This answers a made-up question."
+      }
+    },
+    {
+      "at": 3480,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "What would you like next?" }
+    },
+    {
+      "at": 5400,
+      "received": {
+        "type": "info",
+        "name": "tokensPlayed",
+        "value": "Take your time. Then say it."
+      }
+    },
+    { "at": 5400, "received": { "type": "info", "name": "agentSpeaking", "value": "off" } }
+  ],
+  "answers": { "answer": "finished", "question": "finished" },
+  "interruptIsAbout": null,
+  "callerBeganAt": null
+}

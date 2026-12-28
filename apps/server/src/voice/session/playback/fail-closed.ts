@@ -3,10 +3,10 @@ import type { CreateFailClosedPlaybackTracker, PlaybackAnswer, PlaybackTracker }
 import { createShapeRecorder } from './shapes.js';
 
 /**
- * The tracker of live calls until the platform's playback events have been observed: it answers
- * `unknown` for every utterance, so no readback ever counts as finished and the consent gate
- * never arms. It still records the shapes of the event messages it is shown, with every value
- * removed, so that a live call shows what those events look like.
+ * The tracker of live calls unless the configuration names the event tracker: it answers `unknown`
+ * for every utterance, so no readback ever counts as finished and the consent gate never arms. It
+ * stays the default until a live call has confirmed the values of the platform's playback events. It
+ * still records the shapes of the event messages it is shown, with every value removed.
  */
 export const createFailClosedPlaybackTracker: CreateFailClosedPlaybackTracker =
   (): PlaybackTracker => {

@@ -611,19 +611,31 @@ Decisions that cost money or need an account belong to the project owner.
 
 ## 20. Unverified items and first-live-call observations
 
-These could not be settled from documentation and are recorded on the first live call before the consent gate is trusted:
+These could not be settled from documentation, so they are recorded from live calls before the consent gate is trusted. Three live calls were made on 28 December 2026. Their log holds the type, the field names, the event name and the time of each message, and never a value. So the order and the spacing below were observed, and what the values say was not.
 
-1. The payload shapes of the speaker events and the tokens-played events. The closing quiet of a solo demo takes an `info` message whose `name` is `clientSpeaking` as a sign that the caller is speaking, and does not read its value. Whether that message arrives in this form, and whether it comes as the caller begins to speak, is not known yet. Without it, speech cancels the quiet only once its words arrive or it interrupts the call's own speech.
+1. The payload shapes of the speaker events and the tokens-played events.
+   - Observed: three events, each an `info` message for which the log names the fields `type`, `name` and `value` and no other. `agentSpeaking` comes as the call's own speech begins and stops, `tokensPlayed` as a piece of it has been played, and `clientSpeaking` as the caller begins and stops to speak. No other `info` event came.
+   - Observed: `clientSpeaking` came in pairs, one pair for each of the 11 final prompts, and the second event was always the last message before its `prompt`. In 8 pairs the first event came 0.5 to 1.8 seconds before the `prompt` and the second 0 to 2 ms before it. In 3 pairs both came together, 0 to 3 ms before the `prompt`. So the event mostly comes as the caller begins to speak, and sometimes only with the words. The closing quiet of a solo demo takes it as a sign that the caller is speaking, by its name alone. When it comes late, speech cancels the quiet only once its words arrive or it interrupts the call's own speech.
+   - Not confirmed: the values. That the two speaking events say `on` and `off`, and that `tokensPlayed` holds the text just played, is assumed.
+   - Not confirmed: that the events have no further field, and what kind of value `value` is. The log writes a field name only when it is 1 to 40 ASCII letters, so any other would not show. It names no field inside `value`, which is so for a text, and just as well for a list, an empty object or an object with names of another kind.
 2. Whether any event reliably indicates that an utterance finished playing, and how an interrupted utterance is reported.
+   - Observed: speech is reported in stretches. One `agentSpeaking` opens a stretch, 0.2 to 1 second after the text was sent. `tokensPlayed` comes about once for each sentence, as it ends; two short sentences can share one. One more `agentSpeaking` closes the stretch. Texts sent close together, or while another one plays, share a stretch.
+   - Observed: the two ways a stretch closes differ in their order. Speech that was played to its end (9 times) closed 0 to 1 ms after its last `tokensPlayed`, with no `interrupt`. Speech that a key or the caller's voice cut off (7 times) closed first; one more `tokensPlayed` and then an `interrupt` followed, all within 6 ms. Speech that the caller's voice cut off before its audio began (twice) had only the `interrupt`.
+   - Not observed: a text that joined speech already playing and was then heard to its end.
 3. Whether a keypress during playback produces an `interrupt` message, and whether such digits are delivered immediately or buffered.
+   - Observed: it does, and a key is not held back until the speech has ended. All 6 keys pressed while the call spoke cut the speech off. The closing `agentSpeaking` came 2 to 8 ms after the `dtmf` message, and the `interrupt` 3 to 14 ms after it. The 4 keys pressed in silence brought no `interrupt`.
+   - Observed: the server answers a key at once, so 4 of those 6 times it had already sent new speech when the `interrupt` for the old speech came. The call session therefore does not take such an `interrupt` to be about anything sent after the key. It does when a `clientSpeaking` came between the two, since the caller's voice may then be the cause; on these calls none did.
+   - Not observed: a key in the last milliseconds of a message, in the guard window after it, or between the sending of a text and its first audio; and whether a key is reported as it is pressed or as it is released.
 4. Whether a per-message non-interruptible setting also blocks keypad interruption (pause mode needs the keypad to keep working).
+   - Observed for the session setting that pause mode uses, `interruptible` set to `dtmf`: 3 final prompts came while the call spoke, and none cut it off. The 2 keys pressed while it spoke did, and were received.
+   - Not tried: the per-message setting.
 5. Which form of the relay URL validates the WebSocket handshake signature.
-6. Whether trial accounts can use ConversationRelay, and the maximum call duration.
-7. Recognition quality for the catalog words with the chosen language setting.
+   - Observed on all three calls: the `wss://` URL without a port, exactly as the TwiML gives it. Handshake signatures are checked against this form alone.
+6. Whether trial accounts can use ConversationRelay, and the maximum call duration. Not settled by these calls, the longest of which lasted just over a minute.
+7. Recognition quality for the catalog words with the chosen language setting. Not judged on these calls.
+8. What the platform does with a text it refuses: whether it sends an `error` message, and when. No `error` message came on these calls.
 
-8. What the platform does with a text it refuses: whether it sends an `error` message, and when.
-
-Until items 1 to 3 are observed and the event-observing tracker passes the consent-gate tests against recorded sequences, live calls run with the fail-closed tracker and cannot send requests.
+The event-observing tracker is built from the sequences in items 1 to 3. It answers that speech was played to its end only when the stretch closed in the first of the two ways in item 2. It takes that answer back when a message that is out of place follows before the next stretch has opened in order, such as a second closing event, an event it cannot read or an `error`. With the values assumed in item 1 it passes the consent-gate tests against sequences in the observed order (`fixtures/relay/speech/`, with made-up texts). That does not confirm it for a live call. The log now says `on`, `off` or `other` for each speaking event, and with the event-observing tracker also why each answer was given or taken back, so a later live call can show whether the values are as assumed. Until one has, live calls run with the fail-closed tracker, which is the default, and cannot send requests.
 
 ## 21. Sources
 

@@ -388,6 +388,7 @@ describe('[F08] the trace view of each arriving frame', () => {
       expect(view, JSON.stringify(value)).toEqual({
         relayType: 'info',
         name: 'agentSpeaking',
+        speaking: 'other',
         fieldNames: ['name', 'type', 'value'],
         valueFieldNames: names,
       });
@@ -397,6 +398,7 @@ describe('[F08] the trace view of each arriving frame', () => {
     expect(traceOfValue({ type: 'info', name: 'agentSpeaking' })).toEqual({
       relayType: 'info',
       name: 'agentSpeaking',
+      speaking: 'other',
       fieldNames: ['name', 'type'],
       valueFieldNames: [],
     });
@@ -552,6 +554,7 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
     'event',
     'relayType',
     'name',
+    'speaking',
     'reportedType',
     'fieldNames',
     'valueFieldNames',
@@ -599,6 +602,7 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
       event: 'relayMessage',
       relayType: 'info',
       name: 'agentSpeaking',
+      speaking: 'other',
       fieldNames: ['name', 'type', 'value'],
       valueFieldNames: ['digit', 'utteranceId'],
     });
@@ -659,7 +663,7 @@ function recordsOf(capture: LineCapture): Record<string, unknown>[] {
 }
 
 describe('[T15] the name of an info event in its trace view and on its line', () => {
-  it('[T15] a name of 1 to 32 ASCII letters is carried as sent, and the view is otherwise unchanged', () => {
+  it('[T15] a name of 1 to 32 ASCII letters is carried as sent, and the view is otherwise unchanged but for the word of a speaking event', () => {
     expect(MAX_INFO_NAME_LENGTH).toBe(32);
     const names = [
       'a',
@@ -672,7 +676,11 @@ describe('[T15] the name of an info event in its trace view and on its line', ()
     ];
     for (const name of names) {
       const view = traceOfValue(infoFrame(name));
-      expect(view, name).toStrictEqual({ ...INFO_VIEW_WITHOUT_NAME, name });
+      expect(view, name).toStrictEqual({
+        ...INFO_VIEW_WITHOUT_NAME,
+        name,
+        ...(name === 'agentSpeaking' ? { speaking: 'other' } : {}),
+      });
       expect(isFrozenView(view)).toBe(true);
       // The log view, which every other line about a message uses, carries no name.
       expect(logViewOf(parse(infoFrame(name))), name).toStrictEqual({
@@ -942,6 +950,7 @@ describe('[T15] the name of an info event in its trace view and on its line', ()
       event: 'relayMessage',
       relayType: 'info',
       name: 'agentSpeaking',
+      speaking: 'other',
       fieldNames: ['count', 'extra', 'list', 'name', 'type', 'value'],
       valueFieldNames: ['name', 'note', 'utteranceId'],
       msg: 'relay message received',
@@ -980,6 +989,191 @@ describe('[T15] the name of an info event in its trace view and on its line', ()
     // Each name is written once, on its own line.
     expect(text.split('agentSpeaking')).toHaveLength(2);
     expect(text.split('tokensPlayed')).toHaveLength(2);
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Whether speech begins or stops
+ * ------------------------------------------------------------------------------------------ */
+
+const SPEAKING_EVENTS = ['agentSpeaking', 'clientSpeaking'] as const;
+
+/** Every value that is not exactly one of the two words, most of them close to one. */
+const OTHER_VALUES: readonly unknown[] = [
+  'ON',
+  'Off',
+  ' on',
+  'on ',
+  'off\n',
+  'onoff',
+  'on off',
+  `o${chars(0x200b)}n`,
+  `${chars(0x43e)}n`,
+  '',
+  'true',
+  'other',
+  'Markervalue words',
+  `${'Markerlong'.repeat(5_000)}`,
+  '4815',
+  4815,
+  0,
+  true,
+  false,
+  null,
+  [],
+  ['on'],
+  {},
+  { on: true },
+  { value: 'off' },
+];
+
+describe('[T15] whether speech begins or stops, in the trace view and on its line', () => {
+  it.each(SPEAKING_EVENTS)(
+    '[T15] %s: exactly the two words are given back as fixed words, and anything else as other',
+    (name) => {
+      const wordOf = (rest: Record<string, unknown>): unknown => {
+        const view = traceOfValue({ type: 'info', name, ...rest });
+        expect(isFrozenView(view)).toBe(true);
+        // The log view, which every other line about a message uses, has no such word.
+        expect(logViewOf(parse({ type: 'info', name, ...rest }))).not.toHaveProperty('speaking');
+        return view.speaking;
+      };
+      expect(wordOf({ value: 'on' })).toBe('on');
+      expect(wordOf({ value: 'off' })).toBe('off');
+      for (const value of OTHER_VALUES) {
+        expect(wordOf({ value }), String(JSON.stringify(value)).slice(0, 40)).toBe('other');
+      }
+      // No value at all, and a value under another name.
+      expect(wordOf({})).toBe('other');
+      expect(wordOf({ Value: 'on', state: 'on' })).toBe('other');
+      // The rest of the event does not change what its value says.
+      expect(wordOf({ value: 'on', more: 'off' })).toBe('on');
+    },
+  );
+
+  it('[T15] no other event and no other message has the key, whatever its value says', () => {
+    for (const name of [
+      'tokensPlayed',
+      'configUpdated',
+      'speaking',
+      'agentspeaking',
+      'AgentSpeaking',
+      'agentSpeaking ',
+      'agentSpeakings',
+      'agent',
+      '',
+      5,
+      null,
+      ['agentSpeaking'],
+      { name: 'agentSpeaking' },
+    ]) {
+      for (const value of ['on', 'off', 'Markervalue']) {
+        const view = traceOfValue({ type: 'info', name, value });
+        expect(view.relayType).toBe('info');
+        expect(view, JSON.stringify(name)).not.toHaveProperty('speaking');
+      }
+    }
+    expect(traceOfValue({ type: 'info', value: 'on' })).not.toHaveProperty('speaking');
+    for (const frame of [
+      { type: 'agentSpeaking', name: 'agentSpeaking', value: 'on' },
+      { type: 'dtmf', digit: '5', name: 'agentSpeaking', value: 'on' },
+      { type: 'dtmf', digit: '5' },
+      { type: 'prompt', voicePrompt: 'on', last: true, name: 'agentSpeaking', value: 'on' },
+      { type: 'interrupt', name: 'agentSpeaking', value: 'off' },
+      { type: 'error', description: 'off', name: 'agentSpeaking', value: 'off' },
+      { type: 'setup', callSid: CALL, accountSid: ACCOUNT, name: 'agentSpeaking', value: 'on' },
+    ]) {
+      expect(traceOfValue(frame), JSON.stringify(frame)).not.toHaveProperty('speaking');
+    }
+  });
+
+  it('[T15] the value is read from the message’s own field alone: no getter, proxy or inherited value, and nothing of it runs', () => {
+    let calls = 0;
+    const trap = (): never => {
+      calls += 1;
+      throw new Error('trap');
+    };
+    const withValue = (descriptor: PropertyDescriptor): unknown =>
+      Object.defineProperty({ name: 'agentSpeaking' }, 'value', {
+        enumerable: true,
+        ...descriptor,
+      });
+    const speaksLikeText = { toString: () => ((calls += 1), 'on'), valueOf: trap, toJSON: trap };
+    const inherited = Object.assign(Object.create({ value: 'on' }) as object, {
+      name: 'agentSpeaking',
+    });
+    const proxied = new Proxy(
+      { on: 'on' },
+      { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, ownKeys: trap, has: trap },
+    );
+    for (const fields of [
+      withValue({ get: () => ((calls += 1), 'on') }),
+      withValue({ get: trap }),
+      withValue({ value: speaksLikeText }),
+      withValue({ value: Object('on') as unknown }),
+      withValue({ value: proxied }),
+      withValue({ value: Symbol('on') }),
+      withValue({ value: undefined }),
+    ]) {
+      const message = { type: 'info', fields } as unknown as RelayInbound;
+      // The frame says otherwise, and is not what counts.
+      const frame = JSON.stringify({ type: 'info', name: 'agentSpeaking', value: 'on' });
+      expect(traceViewOf(frame, message)).toStrictEqual({
+        relayType: 'info',
+        name: 'agentSpeaking',
+        speaking: 'other',
+        fieldNames: ['name', 'type', 'value'],
+        valueFieldNames: [],
+      });
+    }
+    expect(calls).toBe(0);
+    // Without fields that can be read there is no name, and so no word either.
+    for (const fields of [
+      new Proxy({ name: 'agentSpeaking', value: 'on' }, { get: trap, ownKeys: trap, has: trap }),
+      inherited,
+      null,
+    ]) {
+      const view = traceViewOf('{}', { type: 'info', fields } as unknown as RelayInbound);
+      expect(view).toStrictEqual({ relayType: 'info', fieldNames: [], valueFieldNames: [] });
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('[T15] through the real logger a line holds one of the three words and never the value', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const words: string[] = [];
+    for (const name of SPEAKING_EVENTS) {
+      for (const value of ['on', 'off', ...OTHER_VALUES]) {
+        const view = traceOfValue({ type: 'info', name, value });
+        logger.info(
+          { call: 'callhandle', event: 'relayMessage', ...view },
+          'relay message received',
+        );
+        words.push(value === 'on' || value === 'off' ? value : 'other');
+      }
+    }
+    const records = recordsOf(capture);
+    expect(records.map((record) => record.speaking)).toEqual(words);
+    for (const record of records) {
+      // Beyond the word, a line about a value is the same whatever the value says.
+      expect(record).toStrictEqual({
+        call: 'callhandle',
+        event: 'relayMessage',
+        relayType: 'info',
+        name: record.name,
+        speaking: record.speaking,
+        fieldNames: ['name', 'type', 'value'],
+        valueFieldNames: expect.any(Array) as unknown,
+        msg: 'relay message received',
+      });
+      expect(['on', 'off', 'other']).toContain(record.speaking);
+    }
+    const text = capture.textWithoutLoggerNumbers();
+    for (const value of ['Marker', 'ON', 'Off', 'onoff', 'true', '4815', '[redacted]']) {
+      expect(text, value).not.toContain(value);
+    }
     expect(text).not.toMatch(KEYPAD_CHARACTER);
   });
 });

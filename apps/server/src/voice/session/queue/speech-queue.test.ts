@@ -621,6 +621,35 @@ describe('[T12] speech queue: interrupted outcomes and repeat', () => {
     expect(tokens()).toEqual(['the outcome', 'the outcome']);
   });
 
+  it('[T12] an interruption that is about some lines alone keeps those outcomes, and leaves the others for a later one', () => {
+    const { queue, scheduler, tokens, tracker } = fixture();
+    queue.say(line('outcome', 'the first'));
+    queue.say(line('outcome', 'the second'));
+    scheduler.advanceBy(0);
+    const first = tracker.reported[0]!.id;
+    queue.callerInterrupted((id) => id === first);
+    expect(queue.waiting()).toBe(1);
+    scheduler.advanceBy(QUIET_MS);
+    expect(tokens()).toEqual(['the first', 'the second', 'the first']);
+    // About none of them: nothing is kept, and nothing is forgotten.
+    queue.callerInterrupted(() => false);
+    scheduler.advanceBy(QUIET_MS);
+    expect(tokens()).toHaveLength(3);
+    queue.callerInterrupted();
+    scheduler.advanceBy(QUIET_MS);
+    expect(tokens().slice(3).sort()).toEqual(['the first', 'the second']);
+  });
+
+  it('[F03] an interruption that is about no line at all still holds alerts for the quiet window', () => {
+    const { queue, scheduler, tokens } = fixture();
+    queue.callerInterrupted(() => false);
+    queue.say(line('alert', 'an alert'));
+    scheduler.advanceBy(QUIET_MS - 1);
+    expect(tokens()).toEqual([]);
+    scheduler.advanceBy(1);
+    expect(tokens()).toEqual(['an alert']);
+  });
+
   it('[T12] an outcome interrupted again and again is said again a bounded number of times', () => {
     const { queue, scheduler, tokens } = fixture();
     queue.say(line('outcome', 'the outcome'));

@@ -462,24 +462,32 @@ function unconfigured(): [string, AppConfig][] {
  * ------------------------------------------------------------------------------------------ */
 
 describe('[T15] the handshake signature is checked before the upgrade', () => {
-  it('[T15] a signature over each configured form of the public relay URL is upgraded, and each form is logged once', async () => {
+  it('[T15] a signature over the public relay URL as the TwiML names it is upgraded, and its form is logged once; one over any other form of that URL gets 403', async () => {
     const h = await harness();
-    const forms = [
-      RELAY_URL,
-      `wss://example.com:443${VOICE_RELAY_PATH}`,
-      `${ORIGIN}${VOICE_RELAY_PATH}`,
-      RELAY_URL,
-    ];
-    for (const url of forms) {
-      const client = await openClient(h, sign(TOKEN, url));
+    const formLines = (): Record<string, unknown>[] =>
+      linesOf(h.capture, 'relay handshake signature form');
+    // The two forms that no live call used, before and after a good one.
+    const refused = [`wss://example.com:443${VOICE_RELAY_PATH}`, `${ORIGIN}${VOICE_RELAY_PATH}`];
+    const expectRefused = async (): Promise<void> => {
+      for (const url of refused) {
+        expect(await attemptUpgrade(h, { [SIGNATURE_HEADER]: sign(TOKEN, url) }), url).toEqual({
+          upgraded: false,
+          status: 403,
+          contentLength: '0',
+        });
+      }
+    };
+    await expectRefused();
+    expect(formLines()).toEqual([]);
+    for (let round = 0; round < 2; round += 1) {
+      const client = await openClient(h, sign(TOKEN, RELAY_URL));
       expect(client.ws.readyState).toBe(WebSocket.OPEN);
     }
-    expect(
-      h.capture
-        .records()
-        .filter((record) => record.msg === 'relay handshake signature form')
-        .map((record) => record.form),
-    ).toEqual(['wss-url', 'wss-url-with-port', 'https-url']);
+    await expectRefused();
+    expect(formLines()).toEqual([{ outcome: 'matched', form: 'wss-url' }]);
+    expect(reasonsOf(h.capture, 'relay handshake refused')).toEqual(
+      Array.from({ length: 4 }, () => 'invalid'),
+    );
     // An upgrade alone claims nothing and connects nothing.
     expect(h.attempts).toEqual([]);
     expect(h.store.counts()).toEqual({ pending: 0, connected: 0, ended: 0 });
@@ -1231,6 +1239,7 @@ describe('[T15] messages reach the handler in order as application shapes', () =
         ...traced,
         relayType: 'info',
         name: 'agentSpeaking',
+        speaking: 'other',
         fieldNames: ['name', 'type', 'value'],
         valueFieldNames: ['speaking', 'utteranceId'],
       },
@@ -1280,6 +1289,60 @@ describe('[T15] messages reach the handler in order as application shapes', () =
       expect(text, value).not.toContain(value);
     }
     expect(h.capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
+  });
+
+  it('[T15] the line of a speaking event says on, off or other, as a trace line and as the refusal of a first message, and never its value', async () => {
+    const h = await harness();
+    const live = await connectCall(h, 1);
+    const told: [name: string, value: unknown, word: string | undefined][] = [
+      ['agentSpeaking', 'on', 'on'],
+      ['tokensPlayed', 'on', undefined],
+      ['agentSpeaking', 'off', 'off'],
+      ['clientSpeaking', 'on', 'on'],
+      ['clientSpeaking', 'off', 'off'],
+      ['agentSpeaking', 'Markervalue', 'other'],
+      ['clientSpeaking', 4815, 'other'],
+      ['configUpdated', 'off', undefined],
+    ];
+    for (const [name, value] of told) {
+      live.client.ws.send(JSON.stringify({ type: 'info', name, value }));
+    }
+    live.client.ws.send(JSON.stringify({ type: 'info', name: 'agentSpeaking' }));
+    await vi.waitFor(() => {
+      expect(live.record.received).toHaveLength(told.length + 1);
+    });
+    const lineOf = (name: string, word: string | undefined, fieldNames: string[]) => ({
+      relayType: 'info',
+      name,
+      ...(word === undefined ? {} : { speaking: word }),
+      fieldNames,
+      valueFieldNames: [],
+    });
+    const traced = { call: live.record.call.handle, event: 'relayMessage' };
+    const all = ['name', 'type', 'value'];
+    expect(linesOf(h.capture, 'relay message received')).toStrictEqual([
+      ...told.map(([name, , word]) => ({ ...traced, ...lineOf(name, word, all) })),
+      { ...traced, ...lineOf('agentSpeaking', 'other', ['name', 'type']) },
+    ]);
+
+    for (const [name, value] of told) {
+      const early = await openClient(h);
+      early.ws.send(JSON.stringify({ type: 'info', name, value }));
+      await expectPolicyClose(early);
+    }
+    expect(linesOf(h.capture, 'relay socket refused')).toStrictEqual(
+      told.map(([name, , word]) => ({
+        outcome: 'refused',
+        reason: 'not-setup',
+        frameKind: 'text',
+        ...lineOf(name, word, all),
+      })),
+    );
+    const text = h.capture.textWithoutLoggerNumbers();
+    for (const value of ['Markervalue', '4815', '[redacted]']) {
+      expect(text, value).not.toContain(value);
+    }
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
   });
 
   it('[T15] a repeated setup and a binary frame are dropped and logged, and the call goes on', async () => {

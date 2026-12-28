@@ -119,9 +119,11 @@ export interface CallSpeechQueue extends SpeechQueue {
   /**
    * The platform reported that the caller interrupted agent speech. Every outcome sent since the
    * caller's last final prompt that is not known to have finished is kept and said again at the
-   * next pause in the conversation.
+   * next pause in the conversation. `cutOff` tells which utterances the report is about, when it is
+   * not about all of them: an outcome that it does not name is left as it was, and a later
+   * interruption can still be about it.
    */
-  callerInterrupted(): void;
+  callerInterrupted(cutOff?: (id: UtteranceId) => boolean): void;
   /** Pause mode: alerts wait while it is on. */
   setPaused(paused: boolean): void;
   /**
@@ -564,17 +566,22 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       }
     },
 
-    callerInterrupted(): void {
+    callerInterrupted(cutOff: (id: UtteranceId) => boolean = () => true): void {
       if (closed) return;
       const now = clock.now();
       lastCallerSpeechAt = now;
+      const untouched = new Set<UtteranceId>();
       for (const id of [...outcomesThisTurn]) {
+        if (!cutOff(id)) {
+          untouched.add(id);
+          continue;
+        }
         const record = findSent(id);
         if (record === undefined || record.kept) continue;
         if (answerOf(id) === 'finished') continue;
         keep(record);
       }
-      outcomesThisTurn = new Set();
+      outcomesThisTurn = untouched;
       requestFlush(now + deps.quietMs);
     },
 

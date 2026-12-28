@@ -41,8 +41,9 @@ export type DtmfKey = (typeof DTMF_KEYS)[number];
  *
  * These are the application's own shapes, produced by the message schemas from the platform's
  * wire messages. The wire field names stay inside the schemas, so a difference found on a live
- * call changes the schemas and nothing else. Every text field is untrusted caller or platform
- * text and is never logged, except an `info` event's own name, as RelayInfo says.
+ * call changes the schemas and nothing else. An `info` event alone keeps its wire fields, as
+ * RelayInfo says. Every text field is untrusted caller or platform text and is never logged, except
+ * an `info` event's own name.
  * ------------------------------------------------------------------------------------------ */
 
 /** The first message of a socket. It names the call the socket claims to belong to. */
@@ -81,15 +82,20 @@ export interface RelayInterrupt {
 }
 
 /**
- * A platform event message. The platform's message reference shows one form, a `name` and a
- * `value`, for the configuration event, which this server does not subscribe to. The shape of the
- * speaker and tokens-played events it does subscribe to is not documented. So every field other
- * than `type` is passed on as received for the playback tracker to judge. The call session reads
- * one of them, the event's own `name`, to tell its flow that the caller is active when the name is
- * `clientSpeaking`. Values are untrusted, and the only one ever logged is the event's own `name`,
- * when it is a string of 1 to 32 ASCII letters: on the relay socket's trace line for the message,
- * or on its refusal line when the event is the socket's first frame. The logger writes a 32-letter
- * name as [redacted].
+ * A platform event message: a `name` and a `value`. The platform's message reference shows that
+ * form for the configuration event, which this server does not subscribe to, and does not describe
+ * the speaker and tokens-played events it does subscribe to. Live calls have shown the names and
+ * order of three of those, `agentSpeaking`, `tokensPlayed` and `clientSpeaking`, each with those two
+ * fields, but not what their values are. So every field other than `type` is passed on as received
+ * for the playback tracker to judge. The call session itself reads two things: the event's own
+ * `name`, to tell its flow that the caller is active when it is `clientSpeaking`, and whether an
+ * `agentSpeaking` event says `on` or `off`. Both also tell it what a key cut off.
+ *
+ * Values are untrusted, and the only one ever logged is the event's own `name`, when it is a string
+ * of 1 to 32 ASCII letters: on the relay socket's trace line for the message, or on its refusal
+ * line when the event is the socket's first frame. The logger writes a 32-letter name as
+ * [redacted]. Of the value of a speaking event the same lines say `on`, `off` or `other`, in words
+ * of the server's own.
  */
 export interface RelayInfo {
   readonly type: 'info';
@@ -379,8 +385,8 @@ export type HandshakeSignatureCheck =
   | {
       readonly ok: true;
       /**
-       * Which candidate form of the relay URL matched: a short fixed label from the validator's
-       * own list (letters and hyphens only), safe to log.
+       * Which form of the relay URL matched: a short fixed label from the validator's own list
+       * (letters and hyphens only), safe to log.
        */
       readonly form: string;
     }
@@ -412,9 +418,9 @@ export interface SignatureValidator {
    */
   validateWebhook(input: WebhookSignatureInput): WebhookSignatureCheck;
   /**
-   * The relay socket's upgrade request: the signature against each candidate form of the relay
-   * URL from the validator's fixed list. The account is not known at the handshake; it is
-   * checked from the `setup` message with `isExpectedAccount`.
+   * The relay socket's upgrade request: the signature against the public relay URL in the one form
+   * of the validator's fixed list, which is how the TwiML names it. The account is not known at the
+   * handshake; it is checked from the `setup` message with `isExpectedAccount`.
    */
   validateHandshake(input: HandshakeSignatureInput): HandshakeSignatureCheck;
   /** True when `accountSid` is the configured account. False when none is configured. */

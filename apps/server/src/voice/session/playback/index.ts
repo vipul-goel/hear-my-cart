@@ -3,14 +3,14 @@ import { createEventPlaybackTracker } from './event.js';
 import { createFailClosedPlaybackTracker } from './fail-closed.js';
 
 export {
-  TAUGHT_EVENTS,
-  createEventPlaybackTracker,
-  createEventTracker,
-  type EventReading,
-  type PlaybackEvidence,
-  type TaughtEvent,
-} from './event.js';
+  MAX_WORDS_DELAY_MS,
+  MIN_CALLER_SPEECH_MS,
+  createCallerSpeech,
+  type CallerSpeech,
+} from './caller-speech.js';
+export { PLAYBACK_REASONS, createEventPlaybackTracker, type PlaybackReason } from './event.js';
 export { createFailClosedPlaybackTracker } from './fail-closed.js';
+export { PLAYED_TEXTS, comparePlayed, putTogether, type PlayedTexts } from './played-text.js';
 export { createScriptedPlaybackTracker } from './scripted.js';
 export { MAX_RECORDED_SHAPES, eventShapeOf } from './shapes.js';
 

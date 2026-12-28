@@ -38,6 +38,7 @@ import type {
   Utterance,
   UtteranceId,
 } from '../types.js';
+import { createKeyCuts } from './key-cut.js';
 import { createSerialRunner } from './serial.js';
 
 /*
@@ -56,8 +57,12 @@ import { createSerialRunner } from './serial.js';
  * One answer of the tracker reaches a flow that asks for it (`CallFlow.lineSent`): that an
  * utterance has finished. The flow is told it once, after the queue and the gate have heard the
  * change from the tracker themselves, and it is a report only: it does nothing to the gate, the
- * turns, the queue or the log. Neither of the trackers that a phone call can have gives that answer
- * today.
+ * turns, the queue or the log. On a phone call only the event tracker gives that answer; the
+ * fail-closed tracker, the default, never does.
+ *
+ * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
+ * answer to the key may have been sent already. It is not taken as being about that answer
+ * (key-cut.ts).
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -84,7 +89,8 @@ const CALLER_SPEAKING_EVENT = 'clientSpeaking';
 /**
  * Whether an `info` message is the platform's event about the caller's speech. Its own top-level
  * `name` alone says so. No other field is read, so not whether the speech began or ended either.
- * Whether the event comes in this form, and when, is not known until the first live call.
+ * Live calls have shown the event in this form, in pairs: the first mostly as the caller begins to
+ * speak, the second just before the final prompt.
  */
 function isCallerSpeakingEvent(message: RelayInfo): boolean {
   const fields: unknown = message.fields;
@@ -173,9 +179,10 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   /**
    * The tracker's answer for an utterance may have changed. `finished` is told to the flow once, in
-   * its turn, and not once the call is over, also when the call ended while this waited for it. After
-   * `interrupted` the utterance is never told. An answer that cannot be read changes nothing: the
-   * tracker is no part of the session, and the flow goes on as if nothing had been reported.
+   * its turn, and not once the call is over, also when the call ended while this waited for it. That
+   * the tracker takes it back later is not told. After `interrupted` the utterance is never told. An
+   * answer that cannot be read changes nothing: the tracker is no part of the session, and the flow
+   * goes on as if nothing had been reported.
    */
   const playbackChanged = (id: UtteranceId): void => {
     const finished = awaited.get(id);
@@ -194,6 +201,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     });
   };
 
+  /** Which `interrupt` reports what a key cut off, and what was sent before that key. */
+  const keyCuts = createKeyCuts(clock);
+
   /**
    * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
    * each send is noted here first, since the tracker may answer for it at once.
@@ -202,6 +212,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     variant: tracker.variant,
     utteranceSent(utterance: SentUtterance): void {
       awaitFinish(utterance.id);
+      keyCuts.utteranceSent(utterance.id);
       tracker.utteranceSent(utterance);
     },
     observe(message: RelayCallMessage): void {
@@ -266,6 +277,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
   });
 
+  /** The last utterance the gate queued. Null before the first, and once the gate dropped it unsent. */
+  let lastOfGate: UtteranceId | null = null;
+
   const gate = createGate(
     {
       call: deps.call.handle,
@@ -275,8 +289,16 @@ export const createCallSession: CreateCallSession = (deps) => {
       quietMs: deps.timing.alertQuietMs,
       tracker,
       speech: {
-        say: (utterance: Utterance): UtteranceId => queue.say(utterance, { gate: true }),
-        cancel: (id: UtteranceId): boolean => queue.cancel(id),
+        say: (utterance: Utterance): UtteranceId => {
+          const id = queue.say(utterance, { gate: true });
+          lastOfGate = id;
+          return id;
+        },
+        cancel: (id: UtteranceId): boolean => {
+          const dropped = queue.cancel(id);
+          if (dropped && id === lastOfGate) lastOfGate = null;
+          return dropped;
+        },
       },
       prompts: {
         consentUncertain: () => flow.prompts.consentUncertain(),
@@ -470,6 +492,18 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   const handleInterrupt = (): void => {
+    const sentBeforeKey = keyCuts.interrupted();
+    if (sentBeforeKey !== null) {
+      // A key cut the speech off, and this is the platform's word for it. It is about what was sent
+      // before the key. The gate is not told of it once it has answered the key, or said anything
+      // else since: a readback, or the words in place of one, that went out after the key or still
+      // waits was not cut off. The key has ended the turn that was live, so a turn live now began
+      // after it and goes on. Nor is the caller reported active for this, since the key was handled
+      // as every key is.
+      if (lastOfGate === null || sentBeforeKey(lastOfGate)) gate.interrupted('speaking');
+      queue.callerInterrupted(sentBeforeKey);
+      return;
+    }
     // The caller has started to speak, paused or not; the end of the utterance is not known yet.
     gate.interrupted('speaking');
     turns.invalidate('interruption');
@@ -522,6 +556,7 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   const route = (message: RelayCallMessage): void => {
     observe(message);
+    keyCuts.observe(message);
     if (message.type !== 'error') errorsInRow = 0;
     switch (message.type) {
       case 'dtmf':
@@ -540,9 +575,8 @@ export const createCallSession: CreateCallSession = (deps) => {
         handleError(message);
         return;
       case 'info':
-        // Evidence for the playback tracker, which has had it by now. The platform's event about the
-        // caller's speech also tells the flow that the caller is active, and does nothing else.
-        // Whether it comes in this form, and when, is not known until the first live call.
+        // Evidence for the playback tracker and for what a key cut off, which have had it by now. The
+        // platform's event about the caller's speech also tells the flow that the caller is active.
         if (isCallerSpeakingEvent(message)) reportCallerActive();
         return;
       default:

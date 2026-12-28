@@ -35,6 +35,11 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return prototype === Object.prototype || prototype === null;
 }
 
+/** The value of an own data property of a plain object, or undefined. Runs no getter. */
+export function ownValue(value: unknown, name: string): unknown {
+  return isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, name)?.value : undefined;
+}
+
 /** True when `name` may be recorded as a field name: 1 to 40 ASCII letters. */
 export function isRecordableFieldName(name: unknown): name is string {
   return typeof name === 'string' && FIELD_NAME.test(name);

@@ -34,6 +34,7 @@ const FILLS: Readonly<Record<string, string>> = {
   digit: '1',
   spokenSoFar: 'The sample bill',
   description: 'synthetic error',
+  state: 'on',
 };
 
 function validator() {
@@ -60,8 +61,28 @@ describe('[F10] the relay fixture frames', () => {
       interrupt: 'interrupt',
       error: 'error',
       info: 'info',
+      callSpeaking: 'info',
+      speechPlayed: 'info',
+      callerSpeaking: 'info',
     };
     expect(parsed.type).toBe(expected[name]);
+  });
+
+  it('[F10] the frames about speech are read as the events that live calls have shown', () => {
+    const read = (name: RelayFrameName, values: Readonly<Record<string, string>>) =>
+      messages.relayMessages.parseInbound(JSON.stringify(relayFrame(name, values)));
+    expect(read('callSpeaking', { state: 'off' })).toEqual({
+      type: 'info',
+      fields: { name: 'agentSpeaking', value: 'off' },
+    });
+    expect(read('speechPlayed', { text: 'The sample bill.' })).toEqual({
+      type: 'info',
+      fields: { name: 'tokensPlayed', value: 'The sample bill.' },
+    });
+    expect(read('callerSpeaking', { state: 'on' })).toEqual({
+      type: 'info',
+      fields: { name: 'clientSpeaking', value: 'on' },
+    });
   });
 
   it('[F10] the setup frame carries the call, the account and the relay token', () => {

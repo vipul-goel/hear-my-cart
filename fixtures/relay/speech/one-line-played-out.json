@@ -1,0 +1,23 @@
+{
+  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text is made up.",
+  "shows": "One line is played to its end.",
+  "steps": [
+    {
+      "at": 0,
+      "sent": { "line": "greeting", "text": "This is a made-up line. It has two sentences." }
+    },
+    { "at": 850, "received": { "type": "info", "name": "agentSpeaking", "value": "on" } },
+    {
+      "at": 2640,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "This is a made-up line." }
+    },
+    {
+      "at": 4140,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "It has two sentences." }
+    },
+    { "at": 4141, "received": { "type": "info", "name": "agentSpeaking", "value": "off" } }
+  ],
+  "answers": { "greeting": "finished" },
+  "interruptIsAbout": null,
+  "callerBeganAt": null
+}

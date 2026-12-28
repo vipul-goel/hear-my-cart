@@ -237,10 +237,28 @@ export interface EventPlaybackTrackerDeps {
   readonly logger: AppLogger;
 }
 /**
- * The tracker that derives its answers from the platform's speaker and tokens-played events. It
- * answers `unknown` for every event shape it has not been taught.
+ * The tracker over the platform's events about speech, with what those events say of the caller's
+ * own speech. Nothing in the session uses that yet.
  */
-export type CreateEventPlaybackTracker = (deps: EventPlaybackTrackerDeps) => PlaybackTracker;
+export interface EventPlaybackTracker extends PlaybackTracker {
+  readonly variant: 'event';
+  /**
+   * When the caller began the utterance whose final prompt came last, by the server's clock. Null
+   * before the first final prompt, and whenever the events do not show it for certain
+   * (playback/caller-speech.ts). The event it is taken from comes a little after the speech began.
+   */
+  callerSpeechStartedAt(): number | null;
+}
+
+/**
+ * The tracker that derives its answers from the platform's speaker and tokens-played events, by the
+ * order in which live calls have shown them. It answers `unknown` whenever an event is missing,
+ * repeated, out of order or not in exactly the expected form. When that shows only after it has
+ * answered `finished`, and before anything sent since has begun to play, it takes the answer back: it
+ * is `unknown` from then on, and the listeners are called again. The values it expects have not been
+ * seen on a live call yet.
+ */
+export type CreateEventPlaybackTracker = (deps: EventPlaybackTrackerDeps) => EventPlaybackTracker;
 
 /** Builds the tracker the configuration names. */
 export type CreatePlaybackTracker = (
@@ -773,11 +791,11 @@ export interface CallFlow {
    * fact is all the flow gets: not what was said or pressed, and not which of these it was:
    * - a partial prompt, whether or not speech interpretation is paused;
    * - a final prompt while speech interpretation is paused: its words are dropped;
-   * - an `interrupt` message, paused or not;
+   * - an `interrupt` message, paused or not, unless it reports what a key cut off: that key was
+   *   handled as every key is, and the `interrupt` adds nothing to it;
    * - an `info` message whose own `name` is `clientSpeaking`, the platform's event about the
    *   caller's speech, paused or not. Nothing else of it is read, so it counts whether it says that
-   *   speech began or that it ended. Whether the event comes in this form, and when, is not known
-   *   until the first live call;
+   *   speech began or that it ended;
    * - a key that a digit entry took and that did not complete it: a digit, or the star that clears
    *   the entry;
    * - a key on which the consent gate failed, which goes nowhere else.
@@ -792,8 +810,8 @@ export interface CallFlow {
    * Optional. The socket has just taken an utterance in full, whoever queued it: the flow, the
    * consent gate or the session itself. The flow is not told which, nor the words. What it gives
    * back is called if the playback tracker's answer for that utterance becomes `finished`, so that
-   * the flow can count from there. Neither of the trackers that a phone call can have gives that
-   * answer today, so on a phone call it is never called.
+   * the flow can count from there. The fail-closed tracker, the default on a phone call, never gives
+   * that answer; the event tracker does when the platform's events show it.
    *
    * `lineSent` itself is asked as a line's `render` is, from inside the speech queue and in the same
    * step as the rendering, so it only notes where the flow stands: it says nothing and takes no
@@ -802,9 +820,10 @@ export interface CallFlow {
    * not for `interrupted`, and not for an utterance that was answered `interrupted` before. Nor is
    * it when many more utterances have been sent since, as the session keeps only the latest.
    *
-   * This is a report of playback and nothing else. It is never consent and no input of the caller:
-   * the gate takes its own answers from the tracker, and nothing here opens, arms or consumes a
-   * confirmation.
+   * This is a report of playback and nothing else, and it proves nothing: the tracker can take its
+   * answer back shortly after, when what follows puts the end of the line in doubt, and the flow is
+   * not told of that. It is never consent and no input of the caller: the gate takes its own answers
+   * from the tracker, and nothing here opens, arms or consumes a confirmation.
    */
   lineSent?(): () => void;
   /** The call is over. Called once; nothing can be said any more. */
@@ -831,10 +850,14 @@ export interface CallFlow {
  *   gate is told that the caller spoke in that turn (`heard`), which holds a pending confirmation;
  *   only then does the turn go to the flow's `speech`.
  * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
- *   not, and invalidates the live turn. It holds nothing. The caller is reported active.
- * - `info`: evidence for the playback tracker. For one whose own `name` is `clientSpeaking` the
- *   caller is also reported active, paused or not, and nothing else is done. Whether the event comes
- *   in this form, and when, is not known until the first live call.
+ *   not, and invalidates the live turn. It holds nothing. The caller is reported active. One that
+ *   reports what a key cut off (call/key-cut.ts) is about what was sent before that key alone. So the
+ *   gate is told of it only when the last line it queued, a readback or any other, was sent before
+ *   the key, or when it has none; no outcome sent after the key is said again for this, a turn begun
+ *   after it goes on, and the caller is not reported active for it, since the key was handled as
+ *   every key is.
+ * - `info`: evidence for the playback tracker, and for what a key cut off (call/key-cut.ts). For one
+ *   whose own `name` is `clientSpeaking` the caller is also reported active, paused or not.
  * - `observed`: evidence for the playback tracker only.
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
  *   readback again itself when that was the text sent last; three in a row give the feed-loss

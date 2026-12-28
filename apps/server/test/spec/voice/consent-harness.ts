@@ -18,7 +18,9 @@ import {
 import {
   REPLAY_HOLD_LIMIT_MS,
   createCallSession,
+  createEventPlaybackTracker,
   createFailClosedPlaybackTracker,
+  createPlaybackTracker,
   createScriptedPlaybackTracker,
   type CallFlow,
   type CallSession,
@@ -27,6 +29,8 @@ import {
   type ConfirmationEndReason,
   type ConfirmationRequest,
   type ConsumedKeyResult,
+  type EventPlaybackTracker,
+  type EventPlaybackTrackerDeps,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SessionPrompts,
@@ -354,11 +358,20 @@ export interface Harness<Tracker extends PlaybackTracker> {
 }
 
 function build<Tracker extends PlaybackTracker>(tracker: Tracker): Harness<Tracker> {
+  return buildWith(() => tracker);
+}
+
+/** A session with a tracker that is made from the clock and the logger of the call. */
+export function buildWith<Tracker extends PlaybackTracker>(
+  makeTracker: (deps: EventPlaybackTrackerDeps) => Tracker,
+): Harness<Tracker> {
   const scheduler = createFakeScheduler(START_MS);
   const port = new RecordingPort();
   const flow = new RecordingFlow();
   const log = createLineCapture();
   capturesToCheck.push(log);
+  const logger = createLogger({ level: 'debug', destination: log.destination });
+  const tracker = makeTracker({ clock: scheduler, logger });
   const call: AcceptedCall = {
     handle: CallHandleSchema.parse('specCallOne'),
     callSid: CallSidSchema.parse('CA' + '0'.repeat(31) + '1'),
@@ -369,7 +382,7 @@ function build<Tracker extends PlaybackTracker>(tracker: Tracker): Harness<Track
     messages: relayMessages,
     clock: scheduler,
     scheduler,
-    logger: createLogger({ level: 'debug', destination: log.destination }),
+    logger,
     timing: TIMING,
     tracker,
     flow,
@@ -385,6 +398,108 @@ export function scriptedHarness(): Harness<ScriptedPlaybackTracker> {
 /** A session with the fail-closed tracker: no utterance is ever known to have finished. */
 export function failClosedHarness(): Harness<PlaybackTracker> {
   return build(createFailClosedPlaybackTracker());
+}
+
+/** A session with the event tracker: what has finished playing is judged from the platform's events. */
+export function eventHarness(): Harness<EventPlaybackTracker> {
+  return buildWith((deps) => createEventPlaybackTracker(deps));
+}
+
+/** The playback trackers a phone call can have. */
+export const PHONE_TRACKERS = ['fail-closed', 'event'] as const;
+export type PhoneTracker = (typeof PHONE_TRACKERS)[number];
+
+/** A session with the tracker the setting names, made the way a phone call gets it. */
+export function phoneHarness(variant: PhoneTracker): Harness<PlaybackTracker> {
+  const h = buildWith((deps) => createPlaybackTracker(variant, deps));
+  expect(h.tracker.variant).toBe(variant);
+  return h;
+}
+
+/* The platform's messages about speech, as they come over the relay socket. */
+
+/** One message of the relay socket, before it is read. */
+export type WireFrame = Readonly<Record<string, unknown>>;
+
+/** The call begins (`on`) or stops (`off`) to speak. */
+export const callSpeaks = (value: unknown): WireFrame => ({
+  type: 'info',
+  name: 'agentSpeaking',
+  value,
+});
+/** The caller begins (`on`) or stops (`off`) to speak. */
+export const callerSpeaks = (value: unknown): WireFrame => ({
+  type: 'info',
+  name: 'clientSpeaking',
+  value,
+});
+/** A piece of what the call says has been played. */
+export const piecePlayed = (value: unknown): WireFrame => ({
+  type: 'info',
+  name: 'tokensPlayed',
+  value,
+});
+/** The caller cut off what the call was saying. */
+export const cutOff = (spokenSoFar = ''): WireFrame => ({
+  type: 'interrupt',
+  utteranceUntilInterrupt: spokenSoFar,
+  durationUntilInterruptMs: 500,
+});
+export const keyFrame = (digit: DtmfKey): WireFrame => ({ type: 'dtmf', digit });
+/** The caller's words, complete unless `last` is false. */
+export const wordsFrame = (voicePrompt: string, last = true): WireFrame => ({
+  type: 'prompt',
+  voicePrompt,
+  lang: 'en-US',
+  last,
+});
+
+/**
+ * Hands one frame to the session as the socket does, read by the server's own message schemas. The
+ * timers do not run: what the call says to it has not been sent yet.
+ */
+export function arrive(h: Harness<PlaybackTracker>, frame: WireFrame): void {
+  const message = relayMessages.parseInbound(JSON.stringify(frame));
+  if (message.type === 'setup') throw new Error('A set-up message never reaches a session.');
+  h.session.onMessage(message);
+}
+
+/** Hands frames to the session one by one, and lets the timers due at that instant run after each. */
+export function receive(h: Harness<PlaybackTracker>, ...frames: readonly WireFrame[]): void {
+  for (const frame of frames) {
+    arrive(h, frame);
+    settle(h);
+  }
+}
+
+/** The sentences of a line: the platform reports each as played when it ends. */
+export function sentencesOf(line: string): string[] {
+  return line.split(/(?<=[.?!])\s+/u);
+}
+
+/** From the sending of a line in silence to its first audio, in milliseconds. */
+export const OPENING_MS = 270;
+/** How long one sentence plays, in milliseconds. */
+export const SENTENCE_MS = 1400;
+
+/** The platform begins to play these lines and reports so many of their sentences as played. */
+export function startPlaying(
+  h: Harness<PlaybackTracker>,
+  sentences: number,
+  ...lines: readonly string[]
+): void {
+  h.scheduler.advanceBy(OPENING_MS);
+  receive(h, callSpeaks('on'));
+  for (const sentence of lines.flatMap(sentencesOf).slice(0, sentences)) {
+    h.scheduler.advanceBy(SENTENCE_MS);
+    receive(h, piecePlayed(sentence));
+  }
+}
+
+/** The platform plays these lines to their end in one go. The last event comes at this instant. */
+export function playOut(h: Harness<PlaybackTracker>, ...lines: readonly string[]): void {
+  startPlaying(h, lines.flatMap(sentencesOf).length, ...lines);
+  receive(h, callSpeaks('off'));
 }
 
 /** Runs the timers due at the current instant: speech queued now has been sent afterwards. */

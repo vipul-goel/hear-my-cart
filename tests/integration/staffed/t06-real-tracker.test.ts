@@ -6,20 +6,25 @@ import {
   ON_SCREEN,
   PLAYBACK_UNCERTAIN,
   SENDING,
+  TOO_EARLY,
   expectUntouched,
   markLane,
   menuActions,
   menuOpened,
   openTwoLanes,
   type Caller,
+  type LaneMark,
+  type Party,
   type World,
 } from './helpers/index.js';
 
 /*
  * The consent gate on the app the server runs, with each playback tracker it can be set to
- * (docs/TEST_PLAN.md, section 3 and T06; docs/FEATURES.md, section 6.5). Neither ever learns that a
- * readback has finished: one never says so, and the other has been taught no event of the platform
- * yet. Until the events of a live call are confirmed, no request can be sent on either.
+ * (docs/TEST_PLAN.md, section 3 and T06; docs/FEATURES.md, section 6.5). The fail-closed tracker,
+ * which is the default, never says that a readback has finished, so no request can be sent on it.
+ * The event tracker says so only when the platform has reported the whole readback as played, in the
+ * order live calls have shown. The mock caller plays those events here. Their values are assumed, so
+ * a live call still has to confirm them.
  */
 
 /** The question for the new quantity in the keypad menu. As built. */
@@ -35,8 +40,14 @@ function expectNoCardAnywhere(world: World, after: string): void {
   }
 }
 
-/** The guided request of one coffee instead of two, up to its readback, which is still playing. */
-async function askByKeypad(caller: Caller): Promise<void> {
+/**
+ * The guided request of one coffee instead of two, up to its readback, which is still playing. Each
+ * line before it is heard out, by default with the time it takes and no event.
+ */
+async function askByKeypad(
+  caller: Caller,
+  hear: () => Promise<void> = () => caller.hearOut(),
+): Promise<void> {
   const steps = [
     ['#', menuOpened('Instant coffee, two packets')],
     ['1', menuActions('instant coffee')],
@@ -44,7 +55,7 @@ async function askByKeypad(caller: Caller): Promise<void> {
   ] as const;
   for (const [key, line] of steps) {
     expect(await caller.press(key)).toEqual([line]);
-    await caller.hearOut();
+    await hear();
   }
   expect(await caller.press('1#')).toEqual([ONE_COFFEE.readback]);
 }
@@ -52,9 +63,10 @@ async function askByKeypad(caller: Caller): Promise<void> {
 /** Keys to press, milliseconds to wait, or `PLAYED`. */
 type Step = string | number | typeof PLAYED;
 /**
- * The platform reports in two made-up messages that the readback was played. The fail-closed
- * tracker believes no report, and the event tracker none it has not been taught, so they change
- * nothing: that is the point of sending them.
+ * The platform reports in two messages that the readback was played, but not as on a live call: the
+ * speech stops without having begun, and is reported as played after that. The fail-closed tracker
+ * believes no report, and the event tracker none in another order than the one it knows, so they
+ * change nothing: that is the point of sending them.
  */
 const PLAYED = Symbol('played');
 
@@ -175,5 +187,154 @@ describe.each(PLAYBACK_TRACKERS)(
         expectUntouched(bystander, a);
       },
     );
+  },
+);
+
+/** A call whose readback is about to be played, with the platform's events as on a live call. */
+interface Asked {
+  readonly world: World;
+  readonly party: Party;
+  readonly bystander: LaneMark;
+  /** Lets time pass between the platform's messages. */
+  readonly pass: (ms: number) => Promise<void>;
+}
+
+/** How long a readback that was cut off waits at the most before it is read again. As built. */
+const READ_AGAIN_MS = 5_000;
+/** What the call says to words that ask for nothing it can do. As built. */
+const CANNOT_HELP = "I can't help with that.";
+/** The same, once the readback was heard and waits for its key. As built. */
+const STILL_WAITING =
+  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+
+describe.each(PLAYBACK_TRACKERS)(
+  '[T06] speech reported as on live calls, to the real server with its %s playback tracker',
+  (tracker) => {
+    const consents = tracker === 'event';
+
+    async function askedByKeypad(): Promise<Asked> {
+      const env = { PLAYBACK_TRACKER: tracker };
+      const { world, a, b } = await openTwoLanes({ app: 'failClosed', env });
+      expect(world.config.playbackTracker).toBe(tracker);
+      const bystander = markLane(world, b);
+      const pass = (ms: number): Promise<void> => world.pass(ms);
+      const { caller } = a;
+      // The lines that linked the call were heard without a report. They are reported now.
+      await caller.relay.playOut({ pass });
+      await askByKeypad(caller, () => caller.relay.playOut({ pass }));
+      return { world, party: a, bystander, pass };
+    }
+
+    /** The caller hears the readback to its end, lets the guard window pass and presses 1. */
+    async function pressAfterTheEnd({ world, party, pass }: Asked): Promise<string[]> {
+      const { caller } = party;
+      await caller.relay.playOut({ pass });
+      await pass(world.config.timing.consentGuardMs);
+      expect(caller.heard(), 'nothing is said while the readback waits for its key').toEqual([]);
+      return caller.press('1');
+    }
+
+    /** What a 1 pressed after the readback was heard to its end does with this tracker. */
+    function expectTheOneToCount({ world, party }: Asked, lines: readonly string[]): void {
+      if (!consents) {
+        expect(lines).toEqual([PLAYBACK_UNCERTAIN, ONE_COFFEE.readback]);
+        expectNoCardAnywhere(world, 'a 1 the tracker cannot vouch for');
+        return;
+      }
+      expect(lines).toEqual([SENDING, ON_SCREEN]);
+      const card = party.cashier.card();
+      expect(card).toMatchObject({ existingQuantity: 2, requestedQuantity: 1 });
+      const sent = party.cashier.framesOf('Card').map((frame) => frame.card.requestId);
+      expect(sent, 'one card, once').toEqual([card.requestId]);
+    }
+
+    it(`[T06] with the ${tracker} tracker, a 1 after a readback that was reported as played to its end ${consents ? 'sends the one card' : 'sends nothing'} (EC-CONS-17, -18)`, async () => {
+      const asked = await askedByKeypad();
+      expectTheOneToCount(asked, await pressAfterTheEnd(asked));
+      expectUntouched(asked.bystander, asked.party);
+    });
+
+    it(`[T06] with the ${tracker} tracker, a 1 just as the readback ends, and one at the end of the guard window after it, send nothing (EC-CONS-02, -05)`, async () => {
+      const asked = await askedByKeypad();
+      const { world, party, pass } = asked;
+      const { caller } = party;
+      const { consentGuardMs, alertQuietMs } = world.config.timing;
+      await caller.relay.playOut({ pass });
+      const lines = await caller.press('1');
+      await pass(consentGuardMs - 1);
+      lines.push(...(await caller.press('1')));
+      expectNoCardAnywhere(world, 'a 1 in the guard window');
+      await pass(alertQuietMs);
+      lines.push(...caller.heard());
+      // The event tracker knows that the readback was heard, so these keys came too early.
+      const readAgain = [PLAYBACK_UNCERTAIN, ONE_COFFEE.readback];
+      expect(lines).toEqual(consents ? [TOO_EARLY] : [...readAgain, ...readAgain]);
+      expectNoCardAnywhere(world, 'the answer to it');
+      expectTheOneToCount(asked, await pressAfterTheEnd(asked));
+      expectUntouched(asked.bystander, party);
+    });
+
+    it.each([
+      { answered: 'before-stop', when: 'before the platform reports that the speech stopped' },
+      { answered: 'after-stop', when: 'after that report and before the interrupt' },
+      { answered: 'after-interrupt', when: 'after the interrupt' },
+    ] as const)(
+      `[T06] with the ${tracker} tracker, a 1 over the readback sends nothing, and the request is read once more and no oftener, with the key answered $when (EC-CONS-01)`,
+      async ({ answered }) => {
+        const asked = await askedByKeypad();
+        const { world, party, pass } = asked;
+        const { caller } = party;
+        for (const time of ['first', 'second']) {
+          await caller.relay.startPlaying({ pass, sentences: 1 });
+          expect(caller.heard()).toEqual([]);
+          await caller.relay.cutWithKey('1', { pass, answered });
+          expect(caller.heard(), `the ${time} early 1`).toEqual([
+            PLAYBACK_UNCERTAIN,
+            ONE_COFFEE.readback,
+          ]);
+          expectNoCardAnywhere(world, `the ${time} early 1`);
+        }
+        // The readback after the key was not cut off with the one before it: it is not read again.
+        await pass(READ_AGAIN_MS + 1_000);
+        expect(caller.heard()).toEqual([]);
+        expectTheOneToCount(asked, await pressAfterTheEnd(asked));
+        // The log tells what became of each readback, and why.
+        const judged = world.capture
+          .records()
+          .filter(({ event, call }) => event === 'playbackJudged' && call === caller.handle)
+          .map(({ answer, reason }) => `${String(answer)} ${String(reason)}`);
+        expect(judged.slice(-3)).toEqual(
+          consents ? ['interrupted cutOff', 'interrupted cutOff', 'finished played'] : [],
+        );
+        expectUntouched(asked.bystander, party);
+      },
+    );
+
+    it(`[T06] with the ${tracker} tracker, a caller who says yes over the readback, or after it, sends nothing (EC-CONS-03, -09)`, async () => {
+      const asked = await askedByKeypad();
+      const { world, party, pass } = asked;
+      const { caller } = party;
+      await caller.relay.startPlaying({ pass, sentences: 1 });
+      await caller.relay.cutByVoice('Yes.', { pass });
+      await world.settle();
+      expect(caller.heard()).toEqual([CANNOT_HELP]);
+      expectNoCardAnywhere(world, 'a yes over the readback');
+      await pass(READ_AGAIN_MS);
+      expect(caller.heard()).toEqual([ONE_COFFEE.readback]);
+
+      // Both lines are heard to their end. Only the event tracker can say so: without it the words may
+      // have come over the readback, which is then read again.
+      await caller.relay.playOut({ pass });
+      await pass(world.config.timing.consentGuardMs);
+      await caller.relay.speak('Yes.', { pass });
+      await world.settle();
+      expect(caller.heard()).toEqual([consents ? `${CANNOT_HELP} ${STILL_WAITING}` : CANNOT_HELP]);
+      await caller.relay.playOut({ pass });
+      await pass(READ_AGAIN_MS);
+      expect(caller.heard()).toEqual(consents ? [] : [ONE_COFFEE.readback]);
+      expectNoCardAnywhere(world, 'a yes after the readback');
+      expect(world.capture.lines.join('\n')).not.toMatch(/\byes\b/iu);
+      expectUntouched(asked.bystander, party);
+    });
   },
 );

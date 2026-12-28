@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 
 /*
- * The synthetic wire frames the mock caller sends, read from the JSON files in `fixtures/relay/`.
- * A frame is data with placeholders: a string value that is exactly `{{name}}` is replaced by the
- * value given for `name`. Identifiers and tokens are never written into the files; they are filled
- * in at run time.
+ * The wire frames the mock caller sends, read from the JSON files in `fixtures/relay/`. The three
+ * about speech have the names and fields that live calls have shown; `info` is the event of the
+ * platform's message reference, about a changed configuration. A frame is data with placeholders: a
+ * string value that is exactly `{{name}}` is replaced by the value given for `name`. Identifiers and
+ * tokens are never written into the files; they are filled in at run time.
  */
 
 /** The frames there is a file for, by name. */
@@ -16,6 +17,9 @@ export const RELAY_FRAME_FILES = {
   interrupt: 'interrupt.json',
   error: 'error.json',
   info: 'info.json',
+  callSpeaking: 'call-speaking.json',
+  speechPlayed: 'speech-played.json',
+  callerSpeaking: 'caller-speaking.json',
 } as const;
 
 export type RelayFrameName = keyof typeof RELAY_FRAME_FILES;
@@ -29,6 +33,9 @@ export const RELAY_FRAME_PLACEHOLDERS: Readonly<Record<RelayFrameName, readonly 
   interrupt: ['spokenSoFar'],
   error: ['description'],
   info: [],
+  callSpeaking: ['state'],
+  speechPlayed: ['text'],
+  callerSpeaking: ['state'],
 };
 
 const PLACEHOLDER = /^\{\{([A-Za-z]+)\}\}$/;

@@ -44,9 +44,9 @@ interface Signing {
  *   parser rewrites it, in the same ways. So:
  *   - a webhook (`https://host/path`) also validates over `https://host:443/path`; with an origin
  *     that names a port, it also validates over the URL without that port;
- *   - a handshake form such as `wss://host/voice/relay` also validates over
- *     `wss://host:80/voice/relay`, not over `:443`; that is why the candidate list carries the
- *     `:443` form as its own entry. A form that names a port also validates without it.
+ *   - a handshake (`wss://host/voice/relay`) also validates over `wss://host:80/voice/relay`, and
+ *     not over `:443` or the `https://` URL; with an origin that names a port, it also validates
+ *     over the URL without that port.
  * - The signed URL is the configured public origin plus a constant path. The request's Host
  *   header, forwarded headers, protocol and URL are never used.
  * - The signing secret leaves its `Secret` only inside the call into the SDK. It is never logged,
@@ -107,7 +107,6 @@ export const createSignatureValidator: CreateSignatureValidator = (config) => {
       }
       for (const candidate of RELAY_URL_CANDIDATES) {
         const url = candidate.url(signing.origin);
-        if (url === null) continue;
         if (sdkAccepts(signing.authToken, input.signature, url, {})) {
           return { ok: true, form: candidate.label };
         }

@@ -34,13 +34,13 @@ import { createVoiceWiring, type VoiceWiring } from '@hear-my-cart/server/wiring
 import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
 
 /*
- * A voice app for tests that need a readback to finish playing.
+ * A voice app for tests that need a readback to finish playing, and say so themselves.
  *
- * The playback trackers the server can be configured with never report that a readback finished
- * on a test call: the fail-closed tracker always answers "unknown", and the event tracker needs
- * platform events whose shape is not known yet. So with the real app the consent gate never arms,
- * and a fresh key can never be shown. This app is the voice part of the real app, and a call of it
- * differs from a call of the real app in three ways:
+ * The real app has the fail-closed playback tracker unless it is configured otherwise. That one
+ * always answers "unknown", so with it the consent gate never arms, and a fresh key can never be
+ * shown. The event tracker does report that a readback finished, but only from the platform's
+ * events, which a test has to play in full (`SpeechPlayer`). This app is the voice part of the real
+ * app, and a call of it differs from a call of the real app in three ways:
  * - it gets a scripted playback tracker that the test can reach and finish;
  * - its intents come from the scriptable fake provider, which the test can reach too;
  * - the test chooses where its facades come from, and by default it has none, while a call of the

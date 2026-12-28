@@ -212,6 +212,8 @@ export function expectedTrace(call: string): Record<string, unknown>[] {
     line({
       relayType: 'info',
       name: TRACE_INFO_NAMES[0],
+      // Its value is neither `on` nor `off`.
+      speaking: 'other',
       fieldNames: ['name', 'type', 'value'],
       valueFieldNames: ['speaking', 'utteranceId'],
     }),

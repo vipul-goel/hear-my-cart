@@ -7,19 +7,16 @@ import {
   joinSeparatedDigits,
   type LineCapture,
 } from '../../../logging/index.js';
-import { relayMessages } from '../../twilio/messages/index.js';
+import { SPEECH_EVENT_NAMES, relayMessages } from '../../twilio/messages/index.js';
 import type { RelayCallMessage } from '../../twilio/types.js';
 import { lettersFor } from '../ids.js';
 import type { PlaybackTracker, SentUtterance, UtteranceId } from '../types.js';
 import {
   MAX_RECORDED_SHAPES,
-  TAUGHT_EVENTS,
   createEventPlaybackTracker,
-  createEventTracker,
   createFailClosedPlaybackTracker,
   createPlaybackTracker,
   createScriptedPlaybackTracker,
-  type TaughtEvent,
 } from './index.js';
 
 /** An inbound message as the socket would hand it over, parsed from a wire frame. */
@@ -154,8 +151,8 @@ describe('[T06] scripted playback tracker', () => {
 });
 
 describe('[T06] event-observing playback tracker', () => {
-  it('[T06] has been taught no event yet', () => {
-    expect(TAUGHT_EVENTS).toEqual([]);
+  it('[T06] knows the three events about speech that live calls have shown, and no other', () => {
+    expect(SPEECH_EVENT_NAMES).toEqual(['agentSpeaking', 'tokensPlayed', 'clientSpeaking']);
   });
 
   it('[T06] answers unknown for every untaught event, and never finished', () => {
@@ -206,83 +203,89 @@ describe('[T06] event-observing playback tracker', () => {
   });
 });
 
-describe('[T06] event-observing tracker: how a taught event is read', () => {
-  /** A made-up event for these tests only: `{ type: 'info', played, utterance }`. */
-  const playedEvent: TaughtEvent = {
-    fieldNames: ['played', 'utterance'],
-    read: (fields) =>
-      fields.played === true && typeof fields.utterance === 'string'
-        ? { id: fields.utterance as UtteranceId, answer: 'finished' }
-        : null,
-  };
+describe('[T06] event-observing tracker: how the platform’s events are read', () => {
+  const ON = { type: 'info', name: 'agentSpeaking', value: 'on' };
+  const PLAYED = { type: 'info', name: 'tokensPlayed', value: 'Press 1 after the prompt.' };
+  const OFF = { type: 'info', name: 'agentSpeaking', value: 'off' };
 
-  function taughtTracker(events: readonly TaughtEvent[] = [playedEvent]): {
+  function eventTracker(): {
     tracker: PlaybackTracker;
     heard: UtteranceId[];
     capture: LineCapture;
+    observe: (...wires: readonly Record<string, unknown>[]) => void;
   } {
     const capture = createLineCapture();
-    const tracker = createEventTracker(deps(capture), events);
+    const tracker = createEventPlaybackTracker(deps(capture));
     const heard: UtteranceId[] = [];
     tracker.onChange((id) => heard.push(id));
-    return { tracker, heard, capture };
+    return {
+      tracker,
+      heard,
+      capture,
+      observe: (...wires) => {
+        for (const wire of wires) tracker.observe(inbound(wire));
+      },
+    };
   }
 
-  it('[T06] an exactly matching event settles a sent utterance and tells the listeners', () => {
-    const { tracker, heard } = taughtTracker();
+  it('[T06] exactly matching events settle a sent utterance and tell the listeners', () => {
+    const { tracker, heard, observe } = eventTracker();
     tracker.utteranceSent(sent('ua'));
-    tracker.observe(inbound({ type: 'info', played: true, utterance: 'ua' }));
+    observe(ON, PLAYED, OFF);
     expect(tracker.answer('ua' as UtteranceId)).toBe('finished');
     expect(heard).toEqual(['ua']);
   });
 
   it('[T06] a partly matching event never settles anything', () => {
-    const { tracker, heard } = taughtTracker();
-    tracker.utteranceSent(sent('ua'));
-    tracker.observe(inbound({ type: 'info', played: true }));
-    tracker.observe(inbound({ type: 'info', played: true, utterance: 'ua', extra: 1 }));
-    tracker.observe(inbound({ type: 'info', played: true, utterance: 'ua', '4': 1 }));
-    tracker.observe(inbound({ type: 'played', played: true, utterance: 'ua' }));
-    expect(tracker.answer('ua' as UtteranceId)).toBe('unknown');
-    expect(heard).toEqual([]);
+    for (const closing of [
+      { type: 'info', name: 'agentSpeaking' },
+      { ...OFF, extra: 1 },
+      { ...OFF, '4': 1 },
+      { type: 'agentSpeaking', value: 'off' },
+      { type: 'info', name: 'agentSpeaking', value: { state: 'off' } },
+    ]) {
+      const { tracker, heard, observe } = eventTracker();
+      tracker.utteranceSent(sent('ua'));
+      observe(ON, PLAYED, closing);
+      expect(tracker.answer('ua' as UtteranceId)).toBe('unknown');
+      // Nor does the exact event, once the other one has come in its place.
+      observe(OFF);
+      expect(tracker.answer('ua' as UtteranceId)).toBe('unknown');
+      expect(heard).toEqual([]);
+    }
   });
 
   it('[T06] evidence for an utterance never sent, or already settled, is ignored', () => {
-    const { tracker, heard } = taughtTracker([
-      playedEvent,
-      {
-        fieldNames: ['cut', 'utterance'],
-        read: (fields) => ({ id: fields.utterance as UtteranceId, answer: 'interrupted' }),
-      },
-    ]);
-    tracker.observe(inbound({ type: 'info', played: true, utterance: 'ua' }));
+    const { tracker, heard, observe } = eventTracker();
+    observe(ON, PLAYED, OFF);
     expect(tracker.answer('ua' as UtteranceId)).toBe('unknown');
     tracker.utteranceSent(sent('ua'));
-    tracker.observe(inbound({ type: 'info', cut: true, utterance: 'ua' }));
-    tracker.observe(inbound({ type: 'info', played: true, utterance: 'ua' }));
+    observe(ON, { type: 'info', name: 'clientSpeaking', value: 'on' });
+    observe(OFF, { ...PLAYED, value: 'Press' }, { type: 'interrupt' });
+    observe(ON, PLAYED, OFF);
     expect(tracker.answer('ua' as UtteranceId)).toBe('interrupted');
     expect(heard).toEqual(['ua']);
   });
 
-  it('[T06] a reading that throws or returns nonsense gives no evidence', () => {
-    const { tracker, capture } = taughtTracker([
-      {
-        fieldNames: ['broken'],
-        read: () => {
-          throw new Error('cannot read 48151');
-        },
+  it('[T06] a message whose reading throws, and an event with a nonsense value, give no evidence', () => {
+    const unreadable = {
+      get type(): never {
+        throw new Error('cannot read 48151');
       },
-      {
-        fieldNames: ['odd'],
-        read: () => ({ id: 'ua', answer: 'maybe' }) as unknown as null,
-      },
-    ]);
+    } as unknown as RelayCallMessage;
+    const { tracker, heard, capture, observe } = eventTracker();
     tracker.utteranceSent(sent('ua'));
-    tracker.observe(inbound({ type: 'info', broken: true }));
-    tracker.observe(inbound({ type: 'info', odd: true }));
+    observe(ON, PLAYED);
+    expect(() => tracker.observe(unreadable)).not.toThrow();
+    observe(PLAYED, OFF);
     expect(tracker.answer('ua' as UtteranceId)).toBe('unknown');
+    tracker.utteranceSent(sent('ub'));
+    observe(ON, PLAYED, { type: 'info', name: 'agentSpeaking', value: 'maybe' });
+    expect(tracker.answer('ub' as UtteranceId)).toBe('unknown');
+    expect(heard).toEqual([]);
     expect(capture.records().map((record) => record.event)).toContain('playbackEventUnread');
     expect(capture.textWithoutOwnedNumbers()).not.toContain('cannot read');
+    expect(capture.textWithoutOwnedNumbers()).not.toContain('maybe');
   });
 });
 

@@ -1,0 +1,27 @@
+{
+  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text is made up.",
+  "shows": "The caller speaks in silence. One event comes as the speech begins, and one just before its words.",
+  "steps": [
+    { "at": 0, "sent": { "line": "question", "text": "What would you like next?" } },
+    { "at": 290, "received": { "type": "info", "name": "agentSpeaking", "value": "on" } },
+    {
+      "at": 1590,
+      "received": { "type": "info", "name": "tokensPlayed", "value": "What would you like next?" }
+    },
+    { "at": 1591, "received": { "type": "info", "name": "agentSpeaking", "value": "off" } },
+    { "at": 4500, "received": { "type": "info", "name": "clientSpeaking", "value": "on" } },
+    { "at": 5310, "received": { "type": "info", "name": "clientSpeaking", "value": "off" } },
+    {
+      "at": 5311,
+      "received": {
+        "type": "prompt",
+        "voicePrompt": "these words are made up",
+        "lang": "en-US",
+        "last": true
+      }
+    }
+  ],
+  "answers": { "question": "finished" },
+  "interruptIsAbout": null,
+  "callerBeganAt": 4500
+}

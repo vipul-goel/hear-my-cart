@@ -27,6 +27,13 @@ export {
 } from './frames.js';
 export type { RelayFrameName } from './frames.js';
 export { signHandshake, signWebhook } from './signing.js';
+export { SPEECH_SPACING_MS, sentencesOf } from './speech.js';
+export type {
+  CallerSpeechOptions,
+  CutWithKeyOptions,
+  PlayOptions,
+  SpeechPlayer,
+} from './speech.js';
 export { parseConnectTwiml } from './twiml.js';
 export type { ConnectTwiml } from './twiml.js';
 export { createScriptedVoiceApp } from './voice-app.js';

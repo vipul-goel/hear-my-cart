@@ -1,0 +1,5 @@
+{
+  "type": "info",
+  "name": "tokensPlayed",
+  "value": "{{text}}"
+}
