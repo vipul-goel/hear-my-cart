@@ -1,4 +1,10 @@
-import { REDACTED, TRUNCATED, WITHHELD_LINE, type AppLogger } from '@hear-my-cart/server/logging';
+import {
+  REDACTED,
+  TRUNCATED,
+  WITHHELD_LINE,
+  createLineCapture,
+  type AppLogger,
+} from '@hear-my-cart/server/logging';
 import { registerServicesOf } from '@hear-my-cart/server/register';
 import { welcome } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -93,13 +99,21 @@ function callerKeyFormsOf(testApp: TestApp, number: string): string[] {
   return keyFormsOf(key);
 }
 
-/** Fails when any record of the app's log, as JSON text, holds one of `values`. */
+/**
+ * Fails when any record of the app's log, as JSON text, holds one of `values`. A value of digits
+ * alone is searched outside the logger's own time, which can hold it by chance.
+ */
 function expectNoLogRecordHolds(testApp: TestApp, values: readonly string[]): void {
   const records = testApp.capture.records();
   expect(records.length).toBeGreaterThan(0);
   for (const record of records) {
     const text = JSON.stringify(record);
-    for (const value of values) expect(text).not.toContain(value);
+    const withoutTime = JSON.stringify(
+      typeof record.time === 'number' ? { ...record, time: undefined } : record,
+    );
+    for (const value of values) {
+      expect(/^\d+$/.test(value) ? withoutTime : text).not.toContain(value);
+    }
   }
 }
 
@@ -318,6 +332,31 @@ describe('[T15] the caller’s number in whole calls through the real app', () =
 });
 
 describe('[T15] the log checks of these tests', () => {
+  it('[T15] the last seven digits of a number that only the logger’s own time holds pass; the same digits anywhere else fail', async () => {
+    const testApp = await voiceTestApp({ env: localVoiceEnv('full') });
+    const tail = CALLER_NUMBER.slice(-7);
+    const line = { level: 30, time: Number(`179847${tail}`), msg: 'a line' };
+    // The search reads the log alone, so each case is the app with a log of one written line.
+    const holding = (fields: Record<string, unknown>): TestApp => {
+      const capture = createLineCapture();
+      capture.destination.write(`${JSON.stringify({ ...line, ...fields })}\n`);
+      return { ...testApp, capture };
+    };
+    expect(holding({}).capture.lines.join('')).toContain(tail);
+    expect(() => expectNoLogRecordHolds(holding({}), formsOf(CALLER_NUMBER))).not.toThrow();
+    for (const leak of [
+      { count: Number(tail) },
+      { durationMs: Number(tail) },
+      { detail: { time: Number(tail) } },
+      { note: `from ${tail}` },
+      { msg: `heard ${tail}` },
+    ]) {
+      expect(() => expectNoLogRecordHolds(holding(leak), formsOf(CALLER_NUMBER))).toThrow(
+        `not to contain '${tail}'`,
+      );
+    }
+  });
+
   it.each([
     ['a prefix of the shortest length looked for', 0, KEY_PART_LENGTH],
     ['a prefix of 16 characters', 0, 16],

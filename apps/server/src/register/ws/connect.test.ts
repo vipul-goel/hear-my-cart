@@ -1,19 +1,23 @@
-import type {
-  BasketId,
-  Generation,
-  LaneLabel,
-  Revision,
-  ServerEvent,
+import {
+  ActionIdSchema,
+  type ActionId,
+  type BasketId,
+  type Generation,
+  type LaneLabel,
+  type Revision,
+  type ServerEvent,
 } from '@hear-my-cart/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { START_MS } from '../../http/session/test-support.js';
+import { createLineCapture, type LineCapture } from '../../logging/index.js';
 import {
   advance,
   basketOf,
   confirmCaller,
   connect,
   connectLane,
+  expectQuietLines,
   finish,
   noteSecret,
   openLane,
@@ -90,6 +94,13 @@ function pairingNow(world: RegisterWorld, lane: LaneLabel): ServerEvent[] {
     frames.push({ type: 'PairingOffer', generation, offerId, expiresAt });
   }
   return frames;
+}
+
+/** An action ID with no digit in it, noted as a value no log line may hold. */
+function fixedActionId(text: string): ActionId {
+  expect(text).not.toMatch(/\d/);
+  noteSecret(text);
+  return ActionIdSchema.parse(text);
 }
 
 /** The frames on a socket that are not Acks, which every socket of the lane receives alike. */
@@ -250,14 +261,19 @@ describe('[T01] lanes are isolated', () => {
     });
     noteSecret(code);
     await seamRequest(world, laneA.lane, SET_COFFEE_TO_ONE);
-    const loadB = b2.send({ type: 'LoadSample', generation: 1 });
+    // Lane B's frames are searched for lane A's code below. Its action IDs are fixed and hold no
+    // digit, since a random ID in an Ack could hold the code by chance.
+    const loadB = fixedActionId('load-on-lane-b');
+    b2.sendAs(loadB, { type: 'LoadSample', generation: 1 });
     const sentB = [loadB];
     expect(await b2.ack(loadB)).toEqual(APPLIED);
     await until(() => {
       expect(a2.ofType('Card')).toHaveLength(1);
       expect(b1.ofType('Delta')).toHaveLength(1);
     });
-    for (const client of [a1, a2, b1, b2]) await client.sync();
+    for (const client of [a1, a2]) await client.sync();
+    await b1.sync(fixedActionId('sync-of-b-first'));
+    await b2.sync(fixedActionId('sync-of-b-second'));
 
     // Each lane's two sockets saw the same frames, of their own lane only.
     expect(laneFrames(a2)).toEqual(laneFrames(a1));
@@ -305,6 +321,35 @@ describe('[T01] lanes are isolated', () => {
       expect(text).not.toContain(laneA.lane);
     }
     for (const client of [a1, a2]) expect(client.texts.join('\n')).not.toContain(laneB.lane);
+  });
+});
+
+describe('[T15] the log check after each register socket test', () => {
+  it('[T15] a code that only the logger’s own time holds passes; the same digits anywhere else fail', () => {
+    const code = '314815';
+    const line = { level: 30, time: Number(`1798477${code}`), msg: 'a line' };
+    const captureOf = (text: string): LineCapture => {
+      const capture = createLineCapture();
+      capture.destination.write(`${text}\n`);
+      return capture;
+    };
+    const quiet = captureOf(JSON.stringify(line));
+    expect(quiet.lines.join('')).toContain(code);
+    expect(() => expectQuietLines(quiet, [code])).not.toThrow();
+    for (const leak of [
+      { count: Number(code) },
+      { durationMs: Number(code) },
+      { detail: { time: Number(code) } },
+      { note: `code ${code}` },
+      { msg: `heard ${code}` },
+    ]) {
+      const leaked = captureOf(JSON.stringify({ ...line, ...leak }));
+      // The list of leaked values is not empty: the search for the value itself failed.
+      expect(() => expectQuietLines(leaked, [code])).toThrow(/to deeply equal \[\]/);
+    }
+    // A key written twice would lose its first value in parsing.
+    const twice = captureOf(`{"level":30,"time":1,"note":"${code}","note":"x"}`);
+    expect(() => expectQuietLines(twice, [code])).toThrow(/not the same after parsing/);
   });
 });
 

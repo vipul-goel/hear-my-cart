@@ -788,6 +788,10 @@ describe('[F10] the start sequence', () => {
   /** No secret of the production source, and no run of four or more digits outside port and time. */
   function expectNothingSecret(capture: LineCapture, errors: readonly string[]): void {
     const text = capture.lines.join('') + errors.join('');
+    // A line that does not come back the same after parsing could lose a value before the search.
+    for (const line of capture.lines) expect(`${JSON.stringify(JSON.parse(line))}\n`).toBe(line);
+    // Digits alone are searched outside the logger's own time, which can hold them by chance.
+    const withoutTime = capture.textWithoutTime() + errors.join('');
     for (const secret of [
       's'.repeat(48),
       't'.repeat(40),
@@ -796,7 +800,7 @@ describe('[F10] the start sequence', () => {
       '15005550006',
       'test-model',
     ]) {
-      expect(text).not.toContain(secret);
+      expect(/^\d+$/.test(secret) ? withoutTime : text).not.toContain(secret);
     }
     expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\p{Nd}{4,}/u);
   }

@@ -132,10 +132,25 @@ export function expectRevisionChain(frames: readonly ServerEvent[]): void {
   }
 }
 
-/** The text of every captured line, and the digits oracle of the app's other log tests. */
-function expectQuietLines(capture: LineCapture, noted: readonly string[]): void {
+/**
+ * Fails when a captured line holds a noted value or, by the digits oracle of the app's other log
+ * tests, a run of four digits. A noted value of digits alone (a pairing code) is searched only
+ * outside the logger's own time, whose milliseconds can hold any digits by chance; every other value
+ * is searched in the raw lines. Each line must come back the same after parsing and writing again,
+ * so that no value is lost before the search.
+ */
+export function expectQuietLines(capture: LineCapture, noted: readonly string[]): void {
   const text = capture.lines.join('');
-  const leaked = noted.filter((secret) => text.includes(secret));
+  capture.lines.forEach((line, index) => {
+    const unchanged = JSON.stringify(JSON.parse(line)) === line.replace(/\r?\n$/, '');
+    expect(unchanged, `log line ${index} is not the same after parsing and writing again`).toBe(
+      true,
+    );
+  });
+  const withoutTime = capture.textWithoutTime();
+  const leaked = noted.filter((secret) =>
+    (/^\d+$/.test(secret) ? withoutTime : text).includes(secret),
+  );
   expect(leaked).toEqual([]);
   expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\p{Nd}{4,}/u);
 }
@@ -319,8 +334,9 @@ export interface SocketClient {
   /**
    * Waits until every frame the server sent before this call has arrived: sends a receipt for a
    * request no lane has, which changes nothing and restarts no idle period, and waits for its Ack.
+   * The receipt has a new action ID unless one is given.
    */
-  sync(): Promise<void>;
+  sync(actionId?: ActionId): Promise<void>;
   /** The frames of one type, in order. */
   ofType<T extends ServerEvent['type']>(type: T): Extract<ServerEvent, { readonly type: T }>[];
   /** Waits until the socket has closed, and returns its close. */
@@ -405,15 +421,14 @@ function watch(ws: WebSocket): SocketClient {
     acksFor,
     ack,
     run: (draft) => ack(send(draft)),
-    async sync() {
-      await ack(
-        send({
-          type: 'CardRendered',
-          generation: 1,
-          requestId: SYNC_REQUEST_ID,
-          requestVersion: 1,
-        }),
-      );
+    async sync(actionId = newActionId()) {
+      sendAs(actionId, {
+        type: 'CardRendered',
+        generation: 1,
+        requestId: SYNC_REQUEST_ID,
+        requestVersion: 1,
+      });
+      await ack(actionId);
     },
     ofType: <T extends ServerEvent['type']>(type: T) =>
       frames.filter(

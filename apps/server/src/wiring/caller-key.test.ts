@@ -9,6 +9,7 @@ import {
   type RelayCall,
   type ScriptedVoiceApp,
 } from '../../../../tests/support/mock-relay-caller/index.js';
+import type { LineCapture } from '../logging/index.js';
 import { callHandle } from '../services/bus/test-support.js';
 import type { VoiceFacades } from '../services/facade.js';
 import type { CallerKey, PairingService, RegisterServices } from '../services/ports.js';
@@ -123,10 +124,24 @@ async function issued(world: WiringWorld): Promise<{ code: string; miss: string 
   return { code, miss: code === '000000' ? '111111' : '000000' };
 }
 
-/** Every log line as one text, and the values that must never be in it. */
-function expectNotLogged(world: WiringWorld, values: readonly string[]): void {
-  const text = world.capture.lines.join('');
-  for (const value of values) expect(text).not.toContain(value);
+/**
+ * Fails when the captured log holds one of the values, or the logger's mark for a redacted one. A
+ * value of digits alone is searched only outside the logger's own time, whose milliseconds can hold
+ * any digits by chance; every other value is searched in the raw lines. Each line must come back the
+ * same after parsing and writing again, so that no value is lost before the search.
+ */
+function expectNotLogged(capture: LineCapture, values: readonly string[]): void {
+  const text = capture.lines.join('');
+  capture.lines.forEach((line, index) => {
+    const unchanged = JSON.stringify(JSON.parse(line)) === line.replace(/\r?\n$/, '');
+    expect(unchanged, `log line ${index} is not the same after parsing and writing again`).toBe(
+      true,
+    );
+  });
+  const withoutTime = capture.textWithoutTime();
+  for (const value of values) {
+    expect(/^\d+$/.test(value) ? withoutTime : text).not.toContain(value);
+  }
   expect(text).not.toContain('[redacted]');
 }
 
@@ -154,7 +169,7 @@ describe('[F01] the caller key of a call reaches pairing with every code entry',
     // The key is made once, as the call connects; its code entries never need the number again.
     expect(watched.keysAsked()).toBe(1);
     expect(world.problems()).toEqual([]);
-    expectNotLogged(world, [CALLER, CALLER.slice(1), key]);
+    expectNotLogged(world.capture, [CALLER, CALLER.slice(1), key]);
   });
 
   it('[F01] the same number gives the same key on another call, and two numbers keep separate limits: within the window the sixth entry from one number is refused rateLimited, while the first from another number, or from a call with none, is not', async () => {
@@ -206,7 +221,7 @@ describe('[F01] the caller key of a call reaches pairing with every code entry',
     expect(
       world.problems().map((record) => [record['msg'], record['call'], record['reason']]),
     ).toEqual([['pairing code entry refused', second.handle, 'rateLimited']]);
-    expectNotLogged(world, [
+    expectNotLogged(world.capture, [
       CALLER,
       CALLER.slice(1),
       OTHER_CALLER,
@@ -255,7 +270,7 @@ describe('[F01] the caller key of a call reaches pairing with every code entry',
       outcome: 'withheld',
       reason: 'callerKeyFailed',
     });
-    expectNotLogged(world, [CALLER, CALLER.slice(1), 'no key for']);
+    expectNotLogged(world.capture, [CALLER, CALLER.slice(1), 'no key for']);
   });
 
   it('[F08] neither the number nor its key reaches a log line of the wiring, through the call and its end', async () => {
@@ -271,7 +286,11 @@ describe('[F01] the caller key of a call reaches pairing with every code entry',
     await world.settle();
 
     expect(world.teardowns()).toEqual([{ call: CALL_A, source: 'socket', outcome: 'ended' }]);
-    expectNotLogged(world, [CALLER, CALLER.slice(1), world.services.pairing.callerKey(CALLER)]);
+    expectNotLogged(world.capture, [
+      CALLER,
+      CALLER.slice(1),
+      world.services.pairing.callerKey(CALLER),
+    ]);
   });
 });
 
@@ -420,17 +439,13 @@ describe('[F01] a dialled call: from the signed incoming-call webhook to the pai
       ).toHaveLength(dialled.length);
     });
 
-    const text = app.capture.lines.join('');
-    for (const value of [
+    expectNotLogged(app.capture, [
       CALLER,
       CALLER.slice(1),
       OTHER_CALLER,
       OTHER_CALLER.slice(1),
       key,
       otherKey,
-    ]) {
-      expect(text).not.toContain(value);
-    }
-    expect(text).not.toContain('[redacted]');
+    ]);
   });
 });

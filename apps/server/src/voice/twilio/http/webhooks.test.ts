@@ -203,6 +203,26 @@ function omit(record: Record<string, unknown>, names: readonly string[]): Record
   return Object.fromEntries(Object.entries(record).filter(([key]) => !names.includes(key)));
 }
 
+/**
+ * Fails when the captured log holds one of the values. A value of digits alone is searched only
+ * outside the logger's own time, whose milliseconds can hold any digits by chance; every other value
+ * is searched in the raw lines. Each line must come back the same after parsing and writing again,
+ * so that no value is lost before the search.
+ */
+function expectNoneLogged(capture: LineCapture, values: readonly string[]): void {
+  const text = capture.lines.join('');
+  capture.lines.forEach((line, index) => {
+    const unchanged = JSON.stringify(JSON.parse(line)) === line.replace(/\r?\n$/, '');
+    expect(unchanged, `log line ${index} is not the same after parsing and writing again`).toBe(
+      true,
+    );
+  });
+  const withoutTime = capture.textWithoutTime();
+  for (const value of values) {
+    expect(/^\d+$/.test(value) ? withoutTime : text).not.toContain(value);
+  }
+}
+
 function relayTokenOf(body: string): string {
   const token = /<Parameter name="relayToken" value="([^"]*)"\/>/.exec(body)?.[1];
   if (token === undefined) throw new Error('no relay token in the TwiML');
@@ -668,6 +688,32 @@ describe('[T15] there is no bypass', () => {
 });
 
 describe('[T15] webhook logs', () => {
+  it('[T15] digits that only the logger’s own time holds pass the search for request values; the same digits anywhere else fail it', () => {
+    const digits = '12345';
+    const line = { level: 30, time: Number(`17984773${digits}`), msg: 'a line' };
+    const captureOf = (text: string): LineCapture => {
+      const capture = createLineCapture();
+      capture.destination.write(`${text}\n`);
+      return capture;
+    };
+    const quiet = captureOf(JSON.stringify(line));
+    expect(quiet.lines.join('')).toContain(digits);
+    expect(() => expectNoneLogged(quiet, [digits])).not.toThrow();
+    for (const leak of [
+      { count: Number(digits) },
+      { durationMs: Number(digits) },
+      { detail: { time: Number(digits) } },
+      { note: `code ${digits}` },
+      { msg: `heard ${digits}` },
+    ]) {
+      const leaked = captureOf(JSON.stringify({ ...line, ...leak }));
+      expect(() => expectNoneLogged(leaked, [digits])).toThrow(/not to contain '12345'/);
+    }
+    // A key written twice would lose its first value in parsing.
+    const twice = captureOf(`{"level":30,"time":1,"note":"${digits}","note":"x"}`);
+    expect(() => expectNoneLogged(twice, [digits])).toThrow(/not the same after parsing/);
+  });
+
   it('[T15] no line carries a call SID, account SID, phone number, relay token, signature or URL', async () => {
     const { fastify, store, ended, capture } = await harness();
     const admittedSignature = sign(
@@ -701,7 +747,6 @@ describe('[T15] webhook logs', () => {
     });
     expect(ended).toHaveLength(1);
 
-    const text = capture.lines.join('');
     const forbidden = [
       sid(1),
       sid(2),
@@ -723,7 +768,7 @@ describe('[T15] webhook logs', () => {
       'wss:',
       '[redacted]',
     ];
-    for (const value of forbidden) expect(text).not.toContain(value);
+    expectNoneLogged(capture, forbidden);
     expect(/[0-9]{4,}/.test(joinSeparatedDigits(capture.textWithoutOwnedNumbers()))).toBe(false);
 
     // The webhook lines say only a handle, a fixed outcome and a fixed reason.
@@ -857,8 +902,7 @@ describe('[T15] the webhooks in the real app', () => {
       [],
     );
 
-    const text = capture.lines.join('');
-    for (const value of [
+    expectNoneLogged(capture, [
       sid(1),
       sid(2),
       ACCOUNT,
@@ -870,9 +914,7 @@ describe('[T15] the webhooks in the real app', () => {
       NUMBER.slice(1),
       marker,
       ...sentSignatures,
-    ]) {
-      expect(text).not.toContain(value);
-    }
+    ]);
 
     // The store is as it was: the refused call was never admitted, and the waiting call is still
     // there for a signed status callback to end.
@@ -1050,13 +1092,10 @@ describe('[F01] the incoming-call route carries the caller’s number to the cal
     for (const call of h.ended) {
       expect(Object.keys(call).sort()).toEqual(['callSid', 'handle', 'source', 'wasConnected']);
     }
-    const text = h.capture.lines.join('');
     const endedText = JSON.stringify(h.ended);
-    for (const value of [CALLER, CALLER.slice(1), OTHER_CALLER, OTHER_CALLER.slice(1)]) {
-      expect(text).not.toContain(value);
-      expect(endedText).not.toContain(value);
-    }
-    expect(text).not.toContain('[redacted]');
+    const numbers = [CALLER, CALLER.slice(1), OTHER_CALLER, OTHER_CALLER.slice(1)];
+    for (const value of numbers) expect(endedText).not.toContain(value);
+    expectNoneLogged(h.capture, [...numbers, '[redacted]']);
     expect(/[0-9]{4,}/.test(joinSeparatedDigits(h.capture.textWithoutOwnedNumbers()))).toBe(false);
   });
 });
@@ -1262,8 +1301,7 @@ describe('[F08] the status route after a relay session that failed while the cal
       { msg: 'call status received', outcome: 'unknown-call' },
     ]);
 
-    const text = h.capture.lines.join('');
-    for (const value of [
+    expectNoneLogged(h.capture, [
       sid(1),
       sid(9),
       ACCOUNT,
@@ -1275,9 +1313,7 @@ describe('[F08] the status route after a relay session that failed while the cal
       FAILURE_DETAILS.ErrorMessage,
       'lost its connection',
       '[redacted]',
-    ]) {
-      expect(text).not.toContain(value);
-    }
+    ]);
   });
 
   it('[F08] in the real app, a process that knows no call, as after a restart, answers such a callback with the spoken answer and any other with the hang-up', async () => {
@@ -1319,9 +1355,6 @@ describe('[F08] the status route after a relay session that failed while the cal
       { msg: 'call status received', outcome: 'unknown-call', answer: 'connection-lost' },
       { msg: 'call status received', outcome: 'unknown-call' },
     ]);
-    const text = capture.lines.join('');
-    for (const value of [sid(1), sid(2), sid(3), ACCOUNT, CALLER, CALLER.slice(1), NUMBER]) {
-      expect(text).not.toContain(value);
-    }
+    expectNoneLogged(capture, [sid(1), sid(2), sid(3), ACCOUNT, CALLER, CALLER.slice(1), NUMBER]);
   });
 });

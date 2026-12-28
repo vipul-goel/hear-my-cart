@@ -1,4 +1,10 @@
-import { REDACTED, TRUNCATED, WITHHELD_LINE, type AppLogger } from '@hear-my-cart/server/logging';
+import {
+  REDACTED,
+  TRUNCATED,
+  WITHHELD_LINE,
+  createLineCapture,
+  type AppLogger,
+} from '@hear-my-cart/server/logging';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRODUCTION_VALUES, productionSource } from '../../support/environments.js';
@@ -125,6 +131,16 @@ function expectNothingHidden(lines: readonly string[]): void {
     expect(line).not.toContain(REDACTED);
     expect(line).not.toContain(TRUNCATED);
   }
+}
+
+/**
+ * The shared log check on these lines alone. It searches a value of digits alone outside the
+ * logger's own time, which can hold it by chance, and every other value in the raw lines.
+ */
+function expectNoValueIn(lines: readonly string[], values: readonly string[]): void {
+  const capture = createLineCapture();
+  for (const line of lines) capture.destination.write(line);
+  expectCleanLog(capture, values);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -599,8 +615,8 @@ describe('[T15] the log of the status callbacks', () => {
       [freshCaller, callbackFields({ SessionStatus: 'ended' }), {}, LOCAL_VALUES.signingSecret],
     ];
 
-    const linesBefore = testApp.capture.records().length;
-    const freshLinesBefore = fresh.capture.records().length;
+    const linesBefore = testApp.capture.lines.length;
+    const freshLinesBefore = fresh.capture.lines.length;
     const signatures: string[] = [];
     for (const [who, fields, options, secret] of requests) {
       await who.postStatus(fields, options);
@@ -618,22 +634,35 @@ describe('[T15] the log of the status callbacks', () => {
     await fresh.scheduler.advanceByAsync(0);
 
     const written = [
-      ...testApp.capture.records().slice(linesBefore),
-      ...fresh.capture.records().slice(freshLinesBefore),
+      ...testApp.capture.lines.slice(linesBefore),
+      ...fresh.capture.lines.slice(freshLinesBefore),
     ];
     expect(written.length).toBeGreaterThan(0);
     const forbidden = [...REQUEST_VALUES, ...signatures, OTHER_SECRET];
-    for (const record of written) {
-      const text = JSON.stringify(record);
-      for (const value of forbidden) expect(text).not.toContain(value);
-    }
+    expectNoValueIn(written, forbidden);
     // The logger hid nothing in these lines, so no value of the requests was handed to it.
-    expectNothingHidden([
-      ...testApp.capture.lines.slice(linesBefore),
-      ...fresh.capture.lines.slice(freshLinesBefore),
-    ]);
+    expectNothingHidden(written);
     expectCleanLog(testApp.capture, forbidden);
     expectCleanLog(fresh.capture, forbidden);
+  });
+
+  it('[T15] a session duration that only the logger’s own time holds passes the check of these lines; the same digits anywhere else fail it', () => {
+    const line = { level: 30, time: Number(`179847731${SESSION_DURATION}`), msg: 'a line' };
+    const quiet = `${JSON.stringify(line)}\n`;
+    expect(quiet).toContain(SESSION_DURATION);
+    expect(() => expectNoValueIn([quiet], REQUEST_VALUES)).not.toThrow();
+    for (const leak of [
+      { count: Number(SESSION_DURATION) },
+      { durationMs: Number(SESSION_DURATION) },
+      { detail: { time: Number(SESSION_DURATION) } },
+      { note: `lasted ${SESSION_DURATION}` },
+      { msg: `heard ${SESSION_DURATION}` },
+    ]) {
+      const leaked = `${JSON.stringify({ ...line, ...leak })}\n`;
+      expect(() => expectNoValueIn([quiet, leaked], REQUEST_VALUES)).toThrow(
+        `not to contain '${SESSION_DURATION}'`,
+      );
+    }
   });
 
   /** Ways a value of a status callback could be handed to the logger by mistake. */
@@ -687,9 +716,7 @@ describe('[T15] the log of the status callbacks', () => {
 
       leak(testApp.app.context.logger, fields);
       const written = testApp.capture.lines.slice(linesBefore);
-      for (const line of written) {
-        for (const value of REQUEST_VALUES) expect(line).not.toContain(value);
-      }
+      expectNoValueIn(written, REQUEST_VALUES);
       expectCleanLog(testApp.capture, REQUEST_VALUES);
       expect(() => {
         expectNothingHidden(written);

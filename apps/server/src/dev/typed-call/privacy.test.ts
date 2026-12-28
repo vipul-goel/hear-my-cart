@@ -71,7 +71,16 @@ describe('[T15] the log of a typed call', () => {
       '127.0.0.1',
       'sec-websocket',
     ];
-    for (const words of forbidden) expect(all.includes(words), words).toBe(false);
+    // A line that does not come back the same after parsing could lose a value before the search.
+    for (const line of world.capture.lines) {
+      expect(`${JSON.stringify(JSON.parse(line))}\n`).toBe(line);
+    }
+    // The code is digits alone, which the logger's own time can hold by chance.
+    const withoutTime = world.capture.textWithoutTime();
+    for (const words of forbidden) {
+      const text = /^\d+$/.test(words) ? withoutTime : all;
+      expect(text.includes(words), words).toBe(false);
+    }
     for (const { text } of terminal.lines()) expect(all.includes(text.toLowerCase())).toBe(false);
     expect(joinSeparatedDigits(world.capture.textWithoutOwnedNumbers())).not.toMatch(/\d{4}/);
     // The identifier of a call: the platform's prefix, then 32 hexadecimal characters.

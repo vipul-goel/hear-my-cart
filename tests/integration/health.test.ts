@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { productionSource, secretsOf } from '../support/environments.js';
 import { closeAllTestApps, createTestApp } from '../support/harness.js';
+import { expectCleanLog } from './voice/voice-call.js';
 
 afterEach(async () => {
   await closeAllTestApps();
@@ -64,10 +65,7 @@ describe('[T15] health check exposes nothing', () => {
       expect(requestLines()).toBe(paths.length);
     });
 
-    const text = testApp.capture.lines.join('');
-    expect(text).not.toContain('12345678');
-    expect(text).not.toContain('48151623');
-    expect(text).not.toContain('session=');
+    expectCleanLog(testApp.capture, ['12345678', '48151623', 'session=']);
     expect(joinSeparatedDigits(testApp.capture.textWithoutOwnedNumbers())).not.toMatch(/\d{4,}/);
   });
 });
