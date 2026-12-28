@@ -295,6 +295,15 @@ describe('live intent provider: the request', () => {
     expect(root.properties?.intent?.anyOf).toHaveLength(INTENT_KINDS.length);
   });
 
+  it('[F04] the prompt names every intent kind, and says that a finish never means paying', () => {
+    for (const kind of INTENT_KINDS) expect(SYSTEM_PROMPT).toMatch(new RegExp(`\\b${kind}\\b`));
+    const words = SYSTEM_PROMPT.replace(/\s+/g, ' ');
+    expect(words).toContain('- finish: the shopper says that they are done with the call');
+    expect(words).toContain(
+      'It never means paying: a wish to pay is unsupported, also in a sentence that says they are done.',
+    );
+  });
+
   it('[F04] asks again for every question, with no retry after a failure', async () => {
     const { provider, calls } = harness(() => apiError(500, 'api_error', 'internal'));
     await provider.propose(context(), live());

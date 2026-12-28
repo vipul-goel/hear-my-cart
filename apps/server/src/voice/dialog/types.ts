@@ -22,6 +22,7 @@ import type {
 } from '../session/types.js';
 import type { DtmfKey } from '../twilio/types.js';
 import type { Waiting } from './draft/waiting.js';
+import type { WelcomeChoice } from './spoken/types.js';
 
 /*
  * The contracts of the conversation: the keypad contexts and key tables, and one typed entry point
@@ -503,8 +504,11 @@ export interface PauseDialog {
 export type WelcomeStep =
   /** Still waiting for 1 or 2. */
   | { readonly kind: 'waiting' }
-  /** A mode was chosen. */
-  | { readonly kind: 'chosen'; readonly mode: CallMode }
+  /**
+   * A mode was chosen. `code` holds the digits of a pairing code the caller said at once: caller
+   * input, never logged. No step has one yet.
+   */
+  | { readonly kind: 'chosen'; readonly mode: CallMode; readonly code?: string }
   /** No choice after the repeats: the goodbye was said and the call is ending. */
   | { readonly kind: 'ended' };
 
@@ -518,6 +522,11 @@ export interface WelcomeDialog {
   ): WelcomeStep;
   /** Speech before a mode is chosen: the fixed prompt. It never reaches the model. */
   speech(session: FlowSession): void;
+  /**
+   * Optional. What the caller chose in words, as application code read it from a closed list; the
+   * words themselves are not given. Nothing calls it yet: speech gets the fixed prompt (`speech`).
+   */
+  choose?(choice: WelcomeChoice, session: FlowSession): WelcomeStep;
   /** Stops waiting: a mode was chosen or the call is over. */
   stop(): void;
 }

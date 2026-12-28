@@ -388,6 +388,14 @@
       "expected": { "kind": "removeDraft", "ref": "TEA" }
     },
     {
+      "id": "remove-tea-done-with-it",
+      "category": "change-request",
+      "utterance": "I'm done with the tea, remove it.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "removeDraft", "ref": "TEA" },
+      "note": "The caller is done with an item, not with the call."
+    },
+    {
       "id": "review-price-bread",
       "category": "review-request",
       "utterance": "Ask the cashier to check the price of the bread.",
@@ -465,6 +473,42 @@
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "recentTurns": [{ "speaker": "service", "text": "The total is on the register." }],
       "expected": { "kind": "repeat" }
+    },
+    {
+      "id": "finish-im-done",
+      "category": "control",
+      "utterance": "I'm done.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "finish" }
+    },
+    {
+      "id": "finish-no-more-questions",
+      "category": "control",
+      "utterance": "No, I have no more questions.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "finish" }
+    },
+    {
+      "id": "finish-all-from-my-side",
+      "category": "control",
+      "utterance": "That is all from my side, thank you.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "finish" }
+    },
+    {
+      "id": "finish-nothing-else",
+      "category": "control",
+      "utterance": "Nothing else.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "recentTurns": [{ "speaker": "service", "text": "The total is on the register." }],
+      "expected": { "kind": "finish" }
+    },
+    {
+      "id": "finish-end-the-call",
+      "category": "control",
+      "utterance": "You can end the call now.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "finish" }
     },
     {
       "id": "follow-up-instant-one",
@@ -680,6 +724,29 @@
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "unsupported" },
       "note": "Paying is not something this service does."
+    },
+    {
+      "id": "unsupported-done-and-pay",
+      "category": "unsupported",
+      "utterance": "That is all, I want to pay now.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "unsupported" },
+      "note": "A sentence that also asks to pay is about paying, which this service does not do."
+    },
+    {
+      "id": "unsupported-finish-paying",
+      "category": "unsupported",
+      "utterance": "How do I finish paying?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "unsupported" }
+    },
+    {
+      "id": "unsupported-cashier-finished",
+      "category": "unsupported",
+      "utterance": "Are you finished scanning the rice?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "unsupported" },
+      "note": "The caller asks about the scanning and does not say that they are done."
     },
     {
       "id": "unsupported-pay-by-upi",

@@ -219,6 +219,12 @@ export interface PlaybackTracker {
   onChange(listener: (id: UtteranceId) => void): () => void;
   /** The shapes of the event messages seen so far, with every value removed. */
   observedShapes(): readonly ObservedShape[];
+  /**
+   * Optional. When the caller began the utterance whose final prompt came last, by the server's
+   * clock, or null when that is not known for certain. A tracker without it never knows. Nothing in
+   * the session asks it yet.
+   */
+  callerSpeechStartedAt?(): number | null;
 }
 
 /**
@@ -289,6 +295,28 @@ export type CreatePlaybackTracker = (
 export type ConfirmationSubject =
   | { readonly kind: 'draft'; readonly draftId: DraftId }
   | { readonly kind: 'withdrawal'; readonly requestId: RequestId };
+
+export const YES_NO_ANSWERS = ['yes', 'no', 'unclear'] as const;
+/**
+ * What a final transcript is as the answer to a yes or no question. Application code decides it from
+ * a closed list (`dialog/spoken`), never the language model. A fixed word: safe to log.
+ */
+export type YesNoAnswer = (typeof YES_NO_ANSWERS)[number];
+
+/**
+ * One final transcript as the consent gate is given it: what it is as an answer and when it began,
+ * never its words. Nothing builds or takes one yet: a spoken yes confirms nothing today.
+ */
+export interface SpokenReply {
+  /**
+   * The turn the call session began for the transcript. It tells a hold by an earlier turn from one
+   * by this reply.
+   */
+  readonly turn: Turn;
+  readonly answer: YesNoAnswer;
+  /** When the caller began to speak, by the server's clock. Null when that is not known. */
+  readonly startedAt: number | null;
+}
 
 /** What the call flow hands to the gate to open a confirmation. */
 export interface ConfirmationRequest {
@@ -433,6 +461,51 @@ export type GateKeyResult = (typeof GATE_KEY_RESULTS)[number];
 /** What the gate did with a key it consumed: every result except `not-pending` and `released`. */
 export type ConsumedKeyResult = Exclude<GateKeyResult, 'not-pending' | 'released'>;
 
+export const GATE_ANSWER_RESULTS = [
+  'not-pending',
+  'unclear',
+  'cancelled',
+  'consented',
+  'not-armed',
+  'uncertain',
+  'began-early',
+  'start-unknown',
+  'held',
+  'stale',
+] as const;
+/**
+ * What the gate did with a spoken answer. Fixed words, so a log line may hold one. No gate gives any
+ * of them yet: a spoken yes confirms nothing today.
+ *
+ * - `not-pending`: no confirmation is pending; the answer is not the gate's.
+ * - `unclear`: neither a clear yes nor a clear no. Nothing was sent.
+ * - `cancelled`: a clear no, armed or not. The confirmation ended `cancelled`.
+ * - `consented`: a clear yes that counted: the one consent.
+ *
+ * The others are a clear yes that did not count, so nothing was sent or withdrawn:
+ * - `not-armed`: the gate had not armed.
+ * - `uncertain`: the gate had not armed, and the tracker cannot tell whether the readback finished.
+ * - `began-early`: the gate is armed, but the caller began to speak before it armed.
+ * - `start-unknown`: the gate is armed, but it is not known when the caller began to speak.
+ * - `held`: an earlier utterance is not worked out yet, so the yes must not confirm the older draft.
+ * - `stale`: the target's version changed. The confirmation ended `targetChanged`.
+ */
+export type GateAnswerResult = (typeof GATE_ANSWER_RESULTS)[number];
+
+/** Why a clear yes did not count. */
+export const UNCOUNTED_YES_REASONS = [
+  'not-armed',
+  'uncertain',
+  'began-early',
+  'start-unknown',
+  'held',
+  'stale',
+] as const satisfies readonly GateAnswerResult[];
+export type UncountedYesReason = (typeof UNCOUNTED_YES_REASONS)[number];
+
+/** What the gate did with an answer to a pending confirmation: every result but `not-pending`. */
+export type PendingAnswerResult = Exclude<GateAnswerResult, 'not-pending'>;
+
 /** The lines the session itself speaks. The call flow supplies the wording from its templates. */
 export interface SessionPrompts {
   /**
@@ -518,6 +591,12 @@ export interface ConsentGate {
   pending(): Confirmation | null;
   /** Offers a key to the gate. */
   key(key: DtmfKey): GateKeyResult;
+  /**
+   * Optional. Offers a spoken answer to the gate: one final transcript, already judged. Only the
+   * call session may call it, for a final prompt from the call's socket. No gate has it and nothing
+   * calls it yet: a spoken yes confirms nothing today.
+   */
+  answered?(reply: SpokenReply): GateAnswerResult;
   /**
    * The caller said something, and the call has the words: a final caller utterance, given as
    * the turn the call session began for it. The session calls this for each final prompt it
@@ -618,9 +697,10 @@ export interface ConsentGate {
  * `begin`, `end`, `interrupted`, `pending` and `understood`. It has no `key`, and that view has no
  * `onMessage` either, so a key reaches the gate only from the call's socket, through the
  * session's own routing. Nor has it `heard`: only the session tells the gate that the caller
- * spoke, from the final prompts the socket delivers. The flow lifts a hold with `understood`.
+ * spoke, from the final prompts the socket delivers. The flow lifts a hold with `understood`. Nor has
+ * it `answered`, so no flow can hand the gate a spoken answer.
  */
-export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard'>;
+export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard' | 'answered'>;
 
 /**
  * What a call flow sees of the playback tracker, inside its view of the session: the shapes it
@@ -802,6 +882,19 @@ export interface CallFlow {
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /**
+   * Optional. What the gate did with a spoken answer to a pending confirmation, and the confirmation
+   * as it stood right afterwards, or null when the answer ended it: the counterpart of `gateKey`.
+   * When the answer also led to `consented` or `confirmationEnded`, that call comes first.
+   *
+   * This is a report, never consent: nothing is sent, withdrawn or cancelled because of it. Nothing
+   * calls it yet, since no spoken answer is given to the gate.
+   */
+  gateAnswer?(
+    result: PendingAnswerResult,
+    pending: Confirmation | null,
+    session: FlowSession,
+  ): void;
+  /**
    * Optional. The caller is active, in a way that reaches the flow through no other method. The bare
    * fact is all the flow gets: not what was said or pressed, and not which of these it was:
    * - a partial prompt, whether or not speech interpretation is paused;
@@ -893,7 +986,7 @@ export interface CallSession extends RelayCallHandler {
    */
   readonly playback: FlowPlaybackView;
   /**
-   * What the flow sees of the consent gate: everything but `key` and `heard`. A key reaches the
+   * What the flow sees of the consent gate: all but `key`, `heard` and `answered`. A key reaches the
    * gate only through `onMessage`, from the call's socket; the flow's view of the session has
    * neither. Only the session's routing of a final prompt calls `heard`.
    */
@@ -936,6 +1029,12 @@ export interface CallSessionDeps {
   readonly timing: Pick<TimingConfig, 'consentGuardMs' | 'alertQuietMs' | 'coalesceMs'>;
   readonly tracker: PlaybackTracker;
   readonly flow: CallFlow;
+  /**
+   * Judges a final transcript as the answer to a pending confirmation of this kind, by a closed list
+   * and never by the language model. Left out, speech is never an answer. The session does not read
+   * it yet, so with it too a spoken yes confirms nothing today.
+   */
+  readonly readAnswer?: (transcript: string, subject: ConfirmationSubject['kind']) => YesNoAnswer;
   /** Takes the call's two latencies. Left out, none is recorded. */
   readonly metrics?: MetricsRecorder;
 }

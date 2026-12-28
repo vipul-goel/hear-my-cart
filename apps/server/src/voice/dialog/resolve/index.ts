@@ -155,6 +155,7 @@ function aboutItems(intent: Intent): boolean {
     case 'removeDraft':
     case 'reviewDraft':
     case 'clarify':
+    case 'finish':
     case 'unsupported':
       return true;
     default:
@@ -494,6 +495,8 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
       return ending(turn, { kind: 'stopWatch' });
     case 'alerts':
       return ending(turn, alertsOf(intent));
+    // The call has no answer of its own for a caller who is done.
+    case 'finish':
     case 'unsupported':
       return ending(turn, UNSUPPORTED);
     case 'clarify':
@@ -544,6 +547,7 @@ function withoutFacts(reply: Reply): Resolution {
       return { kind: intent.kind };
     case 'alerts':
       return alertsOf(intent);
+    case 'finish':
     case 'unsupported':
       return UNSUPPORTED;
     case 'query':

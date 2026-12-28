@@ -167,6 +167,7 @@ describe('validation of a reply: shape, kind, range and membership', () => {
       { kind: 'help' },
       { kind: 'repeat' },
       { kind: 'stopWatch' },
+      { kind: 'finish' },
       { kind: 'clarify' },
       { kind: 'unsupported' },
     ];

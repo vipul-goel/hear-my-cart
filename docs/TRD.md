@@ -468,8 +468,10 @@ type Intent =
   | { kind: "relativeQuantityDraft"; ref: string; delta: number }
   | { kind: "removeDraft"; ref: string }
   | { kind: "reviewDraft"; ref: string; subject: "price" | "discount" }
-  | { kind: "help" | "repeat" | "stopWatch" | "clarify" | "unsupported" };
+  | { kind: "help" | "repeat" | "stopWatch" | "finish" | "clarify" | "unsupported" };
 ```
+
+`finish` means that the caller is done with the call or has nothing more to ask. It never means payment: a sentence that asks to pay is `unsupported`. The conversation answers `finish` exactly as it answers `unsupported`, so it does not end the call.
 
 ### 11.3 Request and validation
 
@@ -492,7 +494,7 @@ While a question is with the model, and when its answer is lost:
 
 ### 11.4 Model choice
 
-The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model that reads the intent correctly. `claude-opus-5-5` was chosen on 22 December 2026 after one comparison run of the 97 scripted utterances in `fixtures/utterances.json` (`scripts/model-compare.mjs`):
+The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model that reads the intent correctly. `claude-opus-5-5` was chosen on 22 December 2026 after one comparison run of the 97 scripted utterances that `fixtures/utterances.json` held at that time (`scripts/model-compare.mjs`):
 
 | Model | Correct intents | Median response | 95th percentile | Slowest |
 |---|---:|---:|---:|---:|
@@ -500,7 +502,7 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 | `claude-sonnet-5-5` | 97 of 97 | 1382 ms | 1877 ms | 2217 ms |
 | `claude-opus-5-5` | 97 of 97 | 1106 ms | 1560 ms | 1925 ms |
 
-This was one run of typed text, not speech from a phone call. It measures the model alone, not the time a caller waits.
+This was one run of typed text, not speech from a phone call. It measures the model alone, not the time a caller waits. The intent `finish`, its line in the prompt and the utterances added with it came later: they have not been compared with a live model.
 
 ### 11.5 Time limit on live calls
 

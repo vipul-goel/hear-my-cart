@@ -20,6 +20,7 @@ const VALID: Record<string, Record<string, unknown>> = {
   help: { kind: 'help' },
   repeat: { kind: 'repeat' },
   stopWatch: { kind: 'stopWatch' },
+  finish: { kind: 'finish' },
   clarify: { kind: 'clarify' },
   unsupported: { kind: 'unsupported' },
 };
@@ -36,6 +37,7 @@ const REQUIRED: Record<string, string[]> = {
   help: [],
   repeat: [],
   stopWatch: [],
+  finish: [],
   clarify: [],
   unsupported: [],
 };

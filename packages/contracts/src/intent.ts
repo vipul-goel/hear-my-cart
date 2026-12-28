@@ -86,6 +86,11 @@ export const ReviewDraftIntentSchema = z.strictObject({
 export const HelpIntentSchema = z.strictObject({ kind: z.literal('help') });
 export const RepeatIntentSchema = z.strictObject({ kind: z.literal('repeat') });
 export const StopWatchIntentSchema = z.strictObject({ kind: z.literal('stopWatch') });
+/**
+ * The caller is done with the call, or has nothing more to ask. It never means payment: a caller who
+ * wants to pay, also one who says in the same sentence that they are done, is `unsupported`.
+ */
+export const FinishIntentSchema = z.strictObject({ kind: z.literal('finish') });
 export const ClarifyIntentSchema = z.strictObject({ kind: z.literal('clarify') });
 export const UnsupportedIntentSchema = z.strictObject({ kind: z.literal('unsupported') });
 
@@ -100,6 +105,7 @@ export const IntentSchema = z.discriminatedUnion('kind', [
   HelpIntentSchema,
   RepeatIntentSchema,
   StopWatchIntentSchema,
+  FinishIntentSchema,
   ClarifyIntentSchema,
   UnsupportedIntentSchema,
 ]);
@@ -117,6 +123,7 @@ export const INTENT_KINDS = [
   'help',
   'repeat',
   'stopWatch',
+  'finish',
   'clarify',
   'unsupported',
 ] as const satisfies readonly IntentKind[];

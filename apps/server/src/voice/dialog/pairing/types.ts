@@ -1,5 +1,6 @@
 import type { CallMessage } from '../../../services/facade.js';
-import type { FlowSession } from '../../session/types.js';
+import type { FlowSession, YesNoAnswer } from '../../session/types.js';
+import type { SpokenDigits } from '../spoken/types.js';
 import type { DialogDeps, KeyAction } from '../types.js';
 
 /*
@@ -84,6 +85,17 @@ export interface PairingDialog {
   act(action: PairingKeyAction, session: FlowSession): PairingStep;
   /** Caller speech in the code entry, the readback or the wait: a fixed answer, never the model. */
   speech(session: FlowSession): PairingStep;
+  /**
+   * Optional. The digits application code read in caller speech in the code entry: caller input,
+   * never logged. Nothing calls it yet: a code is only typed.
+   */
+  spokenCode?(said: SpokenDigits, session: FlowSession): PairingStep;
+  /**
+   * Optional. A spoken answer to the store and lane readback, as application code read it from a
+   * closed list. It is no consent to a request: the consent gate has no part in it. Nothing calls it
+   * yet: only 1 and 2 answer.
+   */
+  spokenAnswer?(answer: YesNoAnswer, session: FlowSession): PairingStep;
   /**
    * A pairing announcement for this call. It arrives inside a delivery of the bus, where the
    * register may still be in the step that caused it: the dialog only reads there, and puts off

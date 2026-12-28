@@ -14,6 +14,7 @@ const UNDERSTOOD_PHRASES: Readonly<Record<IntentKind, string>> = {
   help: 'a request for help',
   repeat: 'a request to repeat',
   stopWatch: 'a request to stop following an item',
+  finish: 'something this service does not do',
   clarify: 'something I would need to ask you more about',
   unsupported: 'something this service does not do',
 };

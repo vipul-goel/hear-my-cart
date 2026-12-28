@@ -3,6 +3,7 @@ import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/te
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import basket from '../../../../../fixtures/basket.json' with { type: 'json' };
+import utterances from '../../../../../fixtures/utterances.json' with { type: 'json' };
 import { createLineCapture, createLogger, type LineCapture } from '../../logging/index.js';
 import { checkEveryHarness, harness } from '../../voice/dialog/resolve/test-support.js';
 import type { IntentContext, RedactedText } from '../types.js';
@@ -473,6 +474,78 @@ describe('fake intent provider: built-in rules', () => {
       ok: true,
       intent: { kind: 'removeDraft', ref: 'r2' },
     });
+  });
+});
+
+describe('fake intent provider: a caller who is done', () => {
+  const LABELS = ['Rice 5 kg', 'Tea 250 g'];
+  const answerTo = async (utterance: string): Promise<unknown> => {
+    const proposal = await setup().fake.propose(context(utterance, LABELS), live());
+    return proposal.ok ? proposal.intent : proposal;
+  };
+
+  it.each([
+    "I'm done.",
+    'I’m finished, thank you.',
+    'im done',
+    'Okay, I am all done now.',
+    'We are finished.',
+    "That's all.",
+    'No, that will be all for today, thanks.',
+    'That is all from my side, thank you.',
+    'Nothing else.',
+    'I have nothing else to ask.',
+    'No, I have no other questions.',
+    'You can end the call now.',
+    'Thank you, goodbye.',
+    'Bye bye!',
+  ])('[F04] "%s" is a finish', async (utterance) => {
+    expect(await answerTo(utterance)).toEqual({ kind: 'finish' });
+  });
+
+  it.each([
+    'I want to pay now.',
+    "I'm done, I want to pay.",
+    'That is all, I want to pay now.',
+    'I am finished, can I pay by card',
+    'Are you finished scanning the rice?',
+    'are you finished scanning the rice',
+    'Are you done?',
+    'I am done?',
+    'Is that all?',
+    "I'm not done.",
+    "I'm done with the tea.",
+    'That is all the rice.',
+    'Nothing.',
+    'No.',
+    "I'm done धन्यवाद",
+  ])('[F04] "%s" is no finish', async (utterance) => {
+    expect(await answerTo(utterance)).toEqual({ kind: 'unsupported' });
+  });
+
+  it.each([
+    ["I'm done with the tea, remove it.", { kind: 'removeDraft', ref: 'r2' }],
+    ["I'm done, what is the total", { kind: 'query', field: 'total' }],
+    ['Nothing else, just help me', { kind: 'help' }],
+    ['That is all, repeat that', { kind: 'repeat' }],
+    // "More" with no count is asked about, as before.
+    ['No, I have no more questions.', { kind: 'clarify' }],
+  ])('[F04] another rule comes first: "%s"', async (utterance, intent) => {
+    expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it('[F04] over the scripted sentences, only those that mean it are a finish', async () => {
+    const finishes: string[] = [];
+    for (const { id, utterance } of utterances.utterances) {
+      const answer = await answerTo(utterance);
+      if ((answer as { kind?: unknown }).kind === 'finish') finishes.push(id);
+    }
+    expect(finishes).toEqual([
+      'finish-im-done',
+      'finish-all-from-my-side',
+      'finish-nothing-else',
+      'finish-end-the-call',
+    ]);
   });
 });
 

@@ -46,6 +46,13 @@ describe('probe prompts', () => {
     );
   });
 
+  it('[F10] a caller who is done hears the same line as for an unsupported request', () => {
+    expect(probeUnderstood('finish')).toBe(probeUnderstood('unsupported'));
+    expect(probeUnderstood('finish')).toBe(
+      'I understood that as something this service does not do. Nothing was changed.',
+    );
+  });
+
   it.each(INTENT_FAILURES)(
     '[F10] has a line for the failure %s that changes nothing',
     (failure) => {

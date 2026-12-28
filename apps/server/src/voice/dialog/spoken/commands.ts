@@ -1,0 +1,116 @@
+import { NO_WORDS, YES_WORDS, phraseOf, phrases, readTranscript } from './heard.js';
+import type { CallCommand, ReadCallCommand } from './types.js';
+
+/*
+ * Short whole sentences that steer the call itself. A sentence that says anything more, such as
+ * "are you finished scanning the rice", is no command.
+ */
+
+export const REPEAT_PHRASES: ReadonlySet<string> = new Set(
+  phrases(
+    ['', 'sorry'],
+    [
+      'repeat',
+      'again',
+      'say again',
+      'come again',
+      'once more',
+      'one more time',
+      'pardon',
+      'what did you say',
+      'what was that',
+      ...phrases(
+        ['', 'can you', 'could you'],
+        ['repeat that', 'repeat it', 'say that again', 'say it again'],
+      ),
+    ],
+  ),
+);
+
+export const KEY_PHRASES: ReadonlySet<string> = new Set([
+  ...phrases(
+    ['', 'the', 'which', 'what', 'what are the', 'tell me the', 'list the'],
+    ['keys', 'buttons'],
+  ),
+  ...phrases(
+    ['which', 'what'],
+    ['keys', 'buttons'],
+    ['are there', 'can i press', 'can i use', 'do i press'],
+  ),
+  'what can i press',
+]);
+
+const HELP_PHRASES: ReadonlySet<string> = new Set([
+  'help',
+  'help me',
+  'i need help',
+  'can you help me',
+  'what can i say',
+  'what can i ask',
+  'what can i do',
+  'what do i say',
+]);
+
+/** Being done with the call's questions. None of them speaks of paying. */
+const FINISHED_PHRASES: ReadonlySet<string> = new Set(
+  phrases(
+    [
+      'finished',
+      'done',
+      'all done',
+      ...phrases(
+        ['', ...NO_WORDS, ...YES_WORDS],
+        [
+          ...phrases(["i'm", 'i am', "we're", 'we are'], ['finished', 'done', 'all done']),
+          "that's all",
+          'that is all',
+          "that's everything",
+          'nothing else',
+        ],
+      ),
+    ],
+    ['', 'thanks', 'thank you'],
+  ),
+);
+
+const STOP_LISTENING_PHRASES: ReadonlySet<string> = new Set([
+  'stop listening',
+  'stop listening now',
+  'stop listening to me',
+  'pause listening',
+]);
+
+const CANCEL_PHRASES: ReadonlySet<string> = new Set([
+  'cancel',
+  'cancel it',
+  'cancel that',
+  'cancel this',
+  'never mind',
+  'nevermind',
+  'forget it',
+  'forget that',
+]);
+
+/** Commands that only tell the caller something: asked as a question they mean the same. */
+const TELLING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [
+  ['repeat', REPEAT_PHRASES],
+  ['help', HELP_PHRASES],
+  ['keys', KEY_PHRASES],
+];
+/** Commands that change the call: neither a question nor an unfinished sentence is one. */
+const CHANGING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [
+  ['finished', FINISHED_PHRASES],
+  ['stopListening', STOP_LISTENING_PHRASES],
+  ['cancel', CANCEL_PHRASES],
+];
+
+/** Praise, though "well" is a filler elsewhere. */
+const PRAISE = 'well done';
+
+export const callCommand: ReadCallCommand = (transcript) => {
+  const heard = readTranscript(transcript);
+  if (heard === null || heard.words.join(' ').includes(PRAISE)) return null;
+  const phrase = phraseOf(heard.words);
+  const lists = heard.question || heard.unfinished ? TELLING : [...TELLING, ...CHANGING];
+  return lists.find(([, list]) => list.has(phrase))?.[0] ?? null;
+};

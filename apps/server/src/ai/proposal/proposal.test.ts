@@ -43,6 +43,7 @@ describe('reply validation', () => {
     { kind: 'help' },
     { kind: 'repeat' },
     { kind: 'stopWatch' },
+    { kind: 'finish' },
     { kind: 'clarify' },
     { kind: 'unsupported' },
   ];

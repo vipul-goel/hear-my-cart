@@ -254,6 +254,32 @@ function draftIntent(utterance: string, ref: IntentRef | undefined): Intent | un
   return undefined;
 }
 
+/*
+ * A caller who is done with the call or has nothing more to ask. The whole sentence must be one of
+ * these, with at most a polite word around it, and it is read only when no other rule applies. So
+ * "I'm done with the tea, remove it" stays a removal, and "I'm done, I want to pay" and "are you
+ * finished scanning the rice" are unsupported. "No more questions" is not here: "more" with no count
+ * is a change to ask about by the rules above, and stays one.
+ */
+const DONE = [
+  "(?:i'?m|i am|we'?re|we are) (?:all )?(?:done|finished)(?: now)?",
+  "(?:that'?s|that is|that'?ll be|that will be) all(?: for (?:now|today)| from my side)?",
+  '(?:i have |there is )?nothing else(?: to ask)?',
+  '(?:i have )?no other questions',
+  '(?:you can )?end the call(?: now)?',
+  '(?:good ?)?bye(?: bye)?',
+].join('|');
+const FINISH = new RegExp(
+  `^(?:(?:no|okay|ok|alright|thanks|thank you) )*(?:${DONE})(?: (?:please|thanks|thank you|goodbye|bye))*$`,
+);
+
+/** Whether the whole sentence says that the caller is done. A question never does. */
+function saysFinished(utterance: string): boolean {
+  if (isQuestion(utterance)) return false;
+  const plain = utterance.replace(/\u2019/g, "'").replace(/[^\p{L}\p{N}']+/gu, ' ');
+  return FINISH.test(plain.trim());
+}
+
 /** The keyword answer for one question. */
 export function defaultFakeIntent(context: IntentContext): Intent {
   const utterance = context.utterance.toLowerCase();
@@ -281,5 +307,5 @@ export function defaultFakeIntent(context: IntentContext): Intent {
   if (QUANTITY.test(utterance)) {
     return aboutItem(ref, (item) => ({ kind: 'query', field: 'quantity', ref: item }));
   }
-  return { kind: 'unsupported' };
+  return saysFinished(utterance) ? { kind: 'finish' } : { kind: 'unsupported' };
 }

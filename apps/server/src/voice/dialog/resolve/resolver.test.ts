@@ -1795,6 +1795,7 @@ describe('[F07] no facts, no answer', () => {
         ],
         [{ kind: 'query', field: 'status' }, { kind: 'status' }],
         [{ kind: 'unsupported' }, { kind: 'refuse', reason: 'unsupported', item: null }],
+        [{ kind: 'finish' }, { kind: 'refuse', reason: 'unsupported', item: null }],
         [
           { kind: 'query', field: 'total' },
           { kind: 'refuse', reason: 'unavailable', item: null },
