@@ -1,8 +1,8 @@
 # Deploying a release
 
-This guide is for any host that meets the [requirements of the design](TRD.md#17-deployment). Each step says what to do and how to check it. It is a procedure, not a record: no step here is reported as done, and no live call has been made with this software, so nothing about a real call has been seen.
+This guide is for any host that meets the [requirements of the design](TRD.md#17-deployment). Each step says what to do and how to check it. It is a procedure, not a record: no step here is reported as done. The three live calls made so far, on 28 December 2026, ran only the keypad test flow (`VOICE_FLOW=probe`), so a release has not been heard on a phone yet.
 
-**What a release can do today:** no phone call can send or withdraw a request. The server never learns that a readback has finished, so the keypad confirmation never arms. This holds with `PLAYBACK_TRACKER` unset and with `event`. A phone caller can ask about a bill, hear a change read back and hear the review total.
+**What a release can do today:** with the settings of this guide no phone call can send or withdraw a request. With `PLAYBACK_TRACKER` unset the server never takes a readback as finished, so the keypad confirmation never arms. With `event` a phone call can send and withdraw a request, but the server then relies on assumptions about the platform's events, and this has not been tried on a call. A phone caller can ask about a bill, hear a change read back and hear the review total.
 
 The Twilio account, the webhooks and the full list of settings are in [Twilio setup and first live call](twilio-setup.md). This guide links there and does not repeat it.
 
@@ -51,7 +51,7 @@ Three settings decide how a call behaves:
 | Setting | For a release | Value to see in the start-up line |
 |---|---|---|
 | `VOICE_FLOW` | Remove it, or set `full`. The value `probe` is only for the first live-call checks. | `voiceFlow` is `full` |
-| `PLAYBACK_TRACKER` | Leave it unset. Set it to `event` only once the playback events of a real call have been recorded and the server recognises them. Today it recognises none. | `playbackTracker` is `fail-closed` (with `event`, it is `event`) |
+| `PLAYBACK_TRACKER` | Leave it unset. With `event` a phone call can send and withdraw a request, on values of the platform's playback events that are still assumed. Do not set it before the first live-call observations are recorded and the log of a live call has shown the speaking events to say `on` and `off` ([section 20 of the technical requirements](TRD.md#20-unverified-items-and-first-live-call-observations)). Whether the text reported as played is as assumed shows only in log lines that are written with `event`; when that text does not match what was sent, white space aside, the readback is not taken as finished. | `playbackTracker` is `fail-closed` (with `event`, it is `event`) |
 | `TRUSTED_PROXY_COUNT` | Leave it unset until [step 5](#5-measure-the-proxy-count). | not in the line |
 
 Do not add environment variables that change the headers the language model client sends.
@@ -136,11 +136,11 @@ Check: the console shows only the host's origin, and the next call appears in th
 
 Use a phone outside your development setup. Note the time of each call, so that you can find its lines.
 
-1. **Signature and socket.** The log shows `incoming call admitted` and `relay call connected`, and on the first call after a server start also `relay handshake signature form`, which is written once for each form. A refusal shows as `voice webhook refused` or `relay handshake refused`. Never turn signature checking off; no setting does.
+1. **Signature and socket.** The log shows `incoming call admitted` and `relay call connected`, and on the first call after a server start also `relay handshake signature form`, which is written once, with `form` `wss-url`. A refusal shows as `voice webhook refused` or `relay handshake refused`. Never turn signature checking off; no setting does.
 2. **Simulation labels.** The welcome says that this store is a simulation. After 1, the call says that the cashier is simulated.
 3. **The language model.** Press 1 and ask "How many coffees?". The log shows `intent proposal` with `outcome` `ok`. A failure class there points at the key, model or budget.
 4. **Fresh, separate calls.** Call twice. Each starts its own sample bill of ₹1,140. To check that two lanes stay apart, get two lanes in two browser profiles, scan an item on one only, and pair a call with each: each call hears its own total.
-5. **What cannot work yet.** A 1 after a readback sends nothing, and the call says so. That is expected. Do not report a request as sent or a bill as changed by phone.
+5. **What cannot work yet.** With `PLAYBACK_TRACKER` unset, a 1 after a readback sends nothing, and the call says so. That is expected. Do not report a request as sent or a bill as changed by phone.
 
 ## 8. Read and keep the logs
 

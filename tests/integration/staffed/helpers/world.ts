@@ -45,8 +45,8 @@ import { CODE_PROMPT, CONNECTED, WAITING_FOR_CASHIER, WELCOME, laneReadback } fr
 /**
  * The server a test runs on.
  * - `scripted`: the whole server with a playback tracker the test finishes, which a fresh 1 needs.
- * - `failClosed`: the real app. Its tracker never learns that a readback finished, so no request can
- *   be sent on it, and its model cannot be scripted.
+ * - `failClosed`: the real app. Its default tracker never takes a readback as finished, so no request
+ *   can be sent on it unless `env` sets `PLAYBACK_TRACKER` to `event`. Its model cannot be scripted.
  * - `tappedEvents`: as `scripted`, with a tap on the register events on their way to the calls
  *   (`World.eventsOf`). Cashiers and calls reach it at two addresses.
  */

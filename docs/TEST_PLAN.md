@@ -1,6 +1,6 @@
 # Test plan
 
-> Status: this document describes the tests as they are built, and defines the checks that need a person. No live phone call and no screen-reader check has been made yet, so every human-observed part is unrun.
+> Status: this document describes the tests as they are built, and defines the checks that need a person. Three live phone calls were made on 28 December 2026 with the keypad test flow (`VOICE_FLOW=probe`), but no evidence record has been filled in from them, and no screen-reader check has been made yet. So every human-observed part still counts as unrun.
 
 This document defines how Hear My Cart is verified. It owns the definitions of tests T01 to T18, the test levels, the fakes, continuous integration, evidence records and latency measurement.
 
@@ -36,7 +36,7 @@ All tests are unrun until a dated evidence record or a recorded test run says ot
 |---|---|---|---|
 | Fake scheduler | Real time. Every timer in domain and service code comes from the injected scheduler. Tests advance it explicitly. | Unit, specification, integration, browser | Proves timer logic, not wall-clock latency on a real network |
 | Scriptable fake intent provider | The language model. Returns scripted intents, invalid output, invented IDs, or never answers (timeout). Records every call it receives. | Specification, integration, browser (`tests/e2e/staffed/`) | Proves that validation contains any model output. Says nothing about how the live model interprets real speech. |
-| Mock relay caller | A Twilio caller. Drives the real `POST /voice/incoming`, TwiML and signed `WSS /voice/relay` path with typed speech and keypresses, and sends `setup`, `prompt`, `dtmf`, `interrupt`, `info` and `error` messages. | Integration, browser (`tests/e2e/staffed/`) | Payload shapes of speaker and tokens-played events, digit buffering, keypress interruption and the signed URL form are assumptions until the first live call (section 9). No real audio or speech recognition. |
+| Mock relay caller | A Twilio caller. Drives the real `POST /voice/incoming`, TwiML and signed `WSS /voice/relay` path with typed speech and keypresses, and sends `setup`, `prompt`, `dtmf`, `interrupt`, `info` and `error` messages. | Integration, browser (`tests/e2e/staffed/`) | The order of speaker and tokens-played events, keypress interruption and the signed URL form follow what live calls have shown ([TRD.md](TRD.md), section 20). The values of those events are assumptions until a live call confirms them (section 9). No real audio or speech recognition. |
 | Scripted playback tracker | The playback tracker. The test states exactly when a readback finishes playing. In a typed call the terminal does, when it has shown the line to its end. | Specification, integration, browser (`tests/e2e/staffed/`) | Proves the consent gate given a correct finish signal. Does not prove that live events give that signal. |
 | Fault-injecting cashier adapter | The normal asynchronous cashier adapter. Injects delay, rejection and lost confirmation of a register write. | Specification, integration, browser | Exists only in tests and development. Cannot be used on the deployed release, so live calls never exercise these faults. |
 | Development-only typed caller (`npm run dev:caller`) | A phone. A person types speech and keys in a terminal, and the running local server runs the call in the same call session as a phone call, over the server's register, the one that the register page shows. The call can pair with a lane and send requests. | Manual local checks, integration (`tests/integration/typed-caller/`) | Not evidence for any live clause, above all not that a phone call can send a request. Never present in production. |
@@ -47,7 +47,7 @@ Playback tracker variants:
 |---|---|---|
 | Fail-closed | Default until the first live-call checks pass | No readback is ever treated as finished, so the consent gate never arms and no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work on a staffed call, and a solo call can still converse. |
 | Scripted | Tests and the development-only typed caller; never a phone call | Finish signal set by the test, or in a typed call by the terminal once it has shown the line |
-| Event-observing | After the first live-call checks pass | Finish signal derived from the confirmed live event sequence. No sequence is confirmed yet, so as built it recognises none and, like the fail-closed variant, never treats a readback as finished |
+| Event-observing | After the first live-call checks pass | Finish signal derived from the live event sequence. The order of that sequence has been seen on live calls; the values of its events are still assumed. When it is set, a phone call can send and withdraw a request, which has not been tried on a live call |
 
 ## 4. Conventions
 
@@ -252,7 +252,7 @@ Release status values:
   - Browser (`tests/e2e/register/`): a product label containing markup is rendered as escaped text; a message sent from the page that spoofs a role, claims another lane or carries a modified price is refused whole as an invalid message and changes nothing: no claimed role or lane takes effect, no scan or other command in it is carried out, authority still comes from the authenticated channel, and the catalog price stays the only price.
   - Build check: the client bundle and the repository contain no secret values and no phone number other than the published demo number; no real `.env` file is tracked. A person runs `node scripts/scan-source.mjs`, `node scripts/scan-bundle.mjs` after a build and `node scripts/scan-logs.mjs <file>`; no workflow runs them. The first two see a phone number only in these forms: a plus sign with 8 to 15 digits; a `tel:` link; ten digits grouped 3-3-4; and the Indian mobile form (ten digits that begin with 6, 7, 8 or 9, written together or as 5-5, alone or after 0 or 91). Even in these forms a number can be missed, for example when a letter, a digit, an underscore, a hyphen or a full stop stands directly beside it. A number written another way is not seen, for example 10 or 11 plain digits outside the Indian mobile form, or plain digits with 00 in front; the log scan reports such plain digits, as digits that could be a code.
 - **Human-observed part**: The section 9 checks for which URL form validates the socket signature, rejection of invalid signatures on the deployed host, and no digits in logs. Before publication a person reviews the demo video for codes, phone numbers other than the published demo number, and transcripts, and records the result.
-- **Clause split**: All clauses are automated against the mock relay caller. The socket-signature part is not proven until a live call confirms which URL form Twilio signs. "Video" is human-reviewed only.
+- **Clause split**: All clauses are automated against the mock relay caller. On the live calls so far Twilio signed the `wss://` URL without a port, the one form the server checks against. The socket-signature part is not proven until the section 9 checks for it are recorded. "Video" is human-reviewed only.
 - **Mode**: both. **Release status**: Blocker. **Features**: F05, F08.
 
 ### T16 Accessibility
@@ -346,7 +346,7 @@ These have extra automated checks. Each extra check carries the feature ID in it
 
 ## 9. First live-call checks
 
-The consent gate is not trusted on live calls until these observations are recorded. Until they pass, the playback tracker stays fail-closed and no request is sent or withdrawn on a live call; pairing, questions and alerts still work. The results also confirm or correct the assumptions built into the mock relay caller.
+The consent gate is not trusted on live calls until these observations are recorded. Until they pass, the playback tracker stays fail-closed and no request is sent or withdrawn on a live call; pairing, questions and alerts still work. The results also confirm or correct the assumptions built into the mock relay caller. The three live calls of 28 December 2026 have shown some of these behaviours ([TRD.md](TRD.md), section 20), but no record has been filled in, so no check below counts as passed.
 
 During these checks the server records event kinds, field names and arrival times, never digit values, speech content or phone numbers. The observer notes which key they pressed.
 
@@ -446,4 +446,4 @@ If nobody from the target group tested, write that plainly, for example: "No bli
 
 1. The human parts of T02 and T17 need a second phone or second person. Availability is not confirmed.
 2. Whether Twilio trial accounts can use ConversationRelay, and the maximum call duration, are unverified. Both affect T17 and T18.
-3. The undocumented relay behaviours in section 9 can change the consent gate design. Until observed, the fail-closed tracker is the only live behaviour.
+3. The undocumented relay behaviours in section 9 can change the consent gate design. Live calls have shown part of them. Until the values of the playback events are confirmed, the fail-closed tracker stays the default on live calls.

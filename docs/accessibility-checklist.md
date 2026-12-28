@@ -124,9 +124,9 @@ For every step that expects an announcement, record the words heard, whether Voi
 
 ## 5. The shopper's call without a screen
 
-This needs a phone, the number of a server running on a public host ([Twilio setup](twilio-setup.md)), a cashier at the register, and a second person near the shopper. No live call has been made yet.
+This needs a phone, the number of a server running on a public host ([Twilio setup](twilio-setup.md)), a cashier at the register, and a second person near the shopper. The three live calls made so far ran only the keypad test flow (`VOICE_FLOW=probe`), so no call like this one has been made yet.
 
-**What can be checked today is limited.** As the software stands, a phone call cannot send a request, because the server cannot tell when its own speech has finished playing. A 1 after a readback sends nothing and the readback is repeated. So this check can show that no request is sent by accident, but not that a shopper can send one on purpose. That part cannot be performed on a phone until a call can send.
+**What can be checked today is limited.** With the default settings a phone call cannot send a request, because the server never takes its own speech as finished. A 1 after a readback sends nothing and the readback is repeated. So this check can show that no request is sent by accident, but not that a shopper can send one on purpose. That part cannot be performed on a phone with these settings.
 
 Before the call, the cashier opens the register and presses **Load sample**: the answers below are those of the sample basket. When the shopper is asked for the code (N2), the cashier presses **Issue code** and reads the six digits aloud. A code is valid for 90 seconds.
 

@@ -1,6 +1,6 @@
 # Edge-case catalogue
 
-> Status: this catalogue describes the system as it is built. No live phone call has been made yet, so the EC-LIVE cases, and every other sentence about a real call, are unobserved. A row says what must happen and which test covers it, not that a test passed.
+> Status: this catalogue describes the system as it is built. Three live phone calls were made on 28 December 2026, all with the keypad test flow (`VOICE_FLOW=probe`). What they showed about the platform is in [TRD.md](TRD.md), section 20. The conversation has not been heard on a phone yet, and no EC-LIVE case has been recorded. A row says what must happen and which test covers it, not that a test passed.
 
 This catalogue lists the awkward situations Hear My Cart must handle, what the system must do and say in each, and which test covers it. Features are defined in [FEATURES.md](FEATURES.md). Tests T01 to T18 are defined in [TEST_PLAN.md](TEST_PLAN.md). Design is in [TRD.md](TRD.md). Demo data is in [../fixtures/basket.json](../fixtures/basket.json).
 
@@ -163,7 +163,7 @@ Conventions:
 | EC-CONS-02 | The caller presses 1 within the 300 ms guard window after the readback finished. | The digit is discarded. No card. | T06; extra check just inside and just outside the guard window. | The guard window is configurable. |
 | EC-CONS-03 | After the readback the caller says "Yes" or "Send it." | Not consent. No card. | T06 | |
 | EC-CONS-04 | After the readback, a voice in the background says "Yes, one coffee." | Not consent. No card. | T16 | Ambient cashier speech never confirms. |
-| EC-CONS-05 | Digits pressed during the readback reach the server only after the readback has finished. | No card. | T06 | Platform buffering is unknown; see EC-LIVE-05. |
+| EC-CONS-05 | Digits pressed during the readback reach the server only after the readback has finished. | No card. | T06 | On the live calls so far keys were not held back until the speech had ended; see EC-LIVE-05. |
 | EC-CONS-06 | The caller presses 1 while speaking a request, before any readback exists. | Not consent. Normal key 1 never sends or withdraws. | T06 | Pre-entered key. |
 | EC-CONS-07 | A cough interrupts the readback and no final speech follows. | The pending confirmation is cancelled and the readback is replayed. The draft stays. The gate arms only after the replay has finished plus the guard window. | T06 | |
 | EC-CONS-08 | During the readback the caller says "Actually, remove them." | The new request replaces the draft. The new removal draft is read back. Only a fresh 1 after the new readback sends. | T06 | |
@@ -303,7 +303,7 @@ Conventions:
 |---|---|---|---|---|
 | EC-PAUSE-01 | The caller presses `*` in a linked call. | Speech interpretation pauses. The caller is told the microphone may still send audio to providers, and that alerts cannot be changed while speech is paused. | T12 | |
 | EC-PAUSE-02 | While paused, the caller says "Remove the coffee." | Discarded in the application. No model call, no draft. | T12 | |
-| EC-PAUSE-03 | While paused, background speech starts during a reply. | The reply is not interrupted by speech. | T12, T16 | Not observed on a live call yet; see EC-LIVE-09. |
+| EC-PAUSE-03 | While paused, background speech starts during a reply. | The reply is not interrupted by speech. | T12, T16 | Seen on live calls with the keypad test flow only; see EC-LIVE-09. |
 | EC-PAUSE-04 | While paused, the caller presses 3. | The total is spoken. Keys keep working. | T12 | |
 | EC-PAUSE-05 | The caller presses `*` during a readback. | The unsent draft is cancelled. A later 1 sends nothing. | T12 | |
 | EC-PAUSE-06 | The readback has finished and the caller presses `*` instead of 1. | The draft is cancelled. No card. | T12 | |
@@ -481,6 +481,6 @@ A passing mock does not count as live evidence. Each case here needs a human obs
 
 ## Open points
 
-1. Wording. Every line is built. [FEATURES.md](FEATURES.md#68-fixed-lines) quotes the main fixed ones. No caller on a live phone call has heard them yet.
+1. Wording. Every line is built. [FEATURES.md](FEATURES.md#68-fixed-lines) quotes the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.
 2. Alerts are switched by speech only, so they cannot be changed while speech is paused. There is no key for alerts.
 3. Known limits of the register page. Issue code gives no message while an approved change is being written: it waits, then acts. When the register refuses Load sample on an open lane, or Stay signed in, the page does not say so. More than 20 open tabs of one lane keep cutting each other off. A browser may slow the timers of a hidden page, for example a page with another tab in front or in a minimised window: the register may then change between Stale and Live, and the call may say that there is a connection problem and give no bill details until the next heartbeat. Keep the register page visible during a call.

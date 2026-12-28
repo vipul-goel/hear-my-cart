@@ -1,6 +1,6 @@
 # Hear My Cart feature specification
 
-> Status: this document describes the system as it is built. No live phone call has been made yet, so what it says about a phone call has been tested with scripted and typed callers only. The acceptance criteria are conditions to meet, not test results.
+> Status: this document describes the system as it is built. Three live phone calls were made on 28 December 2026, all with the keypad test flow (`VOICE_FLOW=probe`) and not with the conversation. What this document says about the conversation on a phone call has been tested with scripted and typed callers only. The acceptance criteria are conditions to meet, not test results.
 
 This document states what Hear My Cart does for the people who use it. Related documents:
 
@@ -59,7 +59,7 @@ Every feature in this document is P0 unless it is listed in [section 9](#9-optio
 | Cashier | A real person in staffed mode. A backend simulated cashier in solo mode. |
 | Checkout | Simulated. The call ends before payment. Nothing is paid. |
 
-This table says what each part is on a phone call. No live phone call has been made yet, and no phone call can send a request to a cashier yet ([section 6.5](#65-confirmation-discipline)). Requests are sent only in tests and, in local mode, by the typed caller of [section 3.3](#33-local-development) and by a development route that puts a request card on a lane ([DEMO_PLAN.md](DEMO_PLAN.md#other-ways-to-run-it)).
+This table says what each part is on a phone call. The three live phone calls made so far ran only the keypad test flow, and with the default settings no phone call can send a request to a cashier ([section 6.5](#65-confirmation-discipline)). So far requests have been sent only in tests and, in local mode, by the typed caller of [section 3.3](#33-local-development) and by a development route that puts a request card on a lane ([DEMO_PLAN.md](DEMO_PLAN.md#other-ways-to-run-it)).
 
 The price rules apply to this demo only. They are not a general model of real retail pricing.
 
@@ -85,7 +85,7 @@ Consequences of this table:
 
 ### 3.1 Staffed checkout with a real call
 
-On a phone call today, this journey stops at step 10: the readback is heard, and step 11 sends nothing ([section 6.5](#65-confirmation-discipline)). The typed caller can follow all of it.
+On a phone call with the default settings, this journey stops at step 10: the readback is heard, and step 11 sends nothing ([section 6.5](#65-confirmation-discipline)). The typed caller can follow all of it.
 
 1. The cashier opens the demo register. It allocates one private lane for that browser.
 2. The cashier creates a synthetic basket and chooses Start empty or Load sample.
@@ -107,7 +107,7 @@ On a phone call today, this journey stops at step 10: the readback is heard, and
 
 ### 3.2 Solo judge, phone only
 
-There is no sign-in, pairing, second player or website. On a phone call today, this journey stops at the readback of step 4, as in section 3.1. The typed caller can follow all of it.
+There is no sign-in, pairing, second player or website. On a phone call with the default settings, this journey stops at the readback of step 4, as in section 3.1. The typed caller can follow all of it.
 
 1. The judge calls and presses 1 at the welcome.
 2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
@@ -563,7 +563,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - No meaning depends on colour or the chime alone.
 - Cards persist until resolved; they are never disappearing toasts.
 - The shopper needs no screen at any point.
-- The solo path must run on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path. This has not been shown: no live call has been made, and no phone call can send a request yet ([section 6.5](#65-confirmation-discipline)).
+- The solo path must run on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path. This has not been shown: the live calls so far ran only the keypad test flow, and with the default settings no phone call can send a request ([section 6.5](#65-confirmation-discipline)).
 
 **Acceptance criteria**
 
@@ -585,7 +585,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A clean clone installs, builds and runs local mock mode with no secrets.
 - The example settings file holds no secret and no real account value. It lists every setting, with a default where there is one. The file is `.env.example`.
 - Production refuses mock providers or missing secrets and exposes no debug routes.
-- Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: no phone call can send a request, no number is published, and the one hosted copy was deployed on 22 December 2026 with only the probe flow of the first live-call checks.
+- Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: with the default settings no phone call can send a request, no number is published, and the one hosted copy was deployed on 22 December 2026 with only the probe flow of the first live-call checks.
 - The documentation describes actual built behaviour, the keypad map and recovery paths.
 - Latency is reported separately from features, with sample size, median and slowest call. Targets are engineering targets, not claims. Measurement is in [TEST_PLAN.md](TEST_PLAN.md). No call has been measured yet.
 - Test evidence is published with sensitive data removed. The one record in the repository, [first-live-call.md](evidence/first-live-call.md), is not filled in yet.
@@ -689,7 +689,7 @@ Quantity entry rules:
 - A fresh 1 after a finished readback sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. Words that the call answers with a question back or with the recovery prompt count as not worked out, so the wait goes on after them: a 1 pressed then sends or withdraws nothing, the caller is told so, and the next fresh 1 acts. The wait ends without that 1 when 7 or a re-prompt reads the readback again, or when the call works out the words the caller says next.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
-- If completion is uncertain, the gate stays closed and the caller is prompted again. Until the live event behaviour has been observed on a first live call, completion is treated as uncertain, so no request can be sent or withdrawn on a live call. Pairing, questions and alerts still work.
+- If completion is uncertain, the gate stays closed and the caller is prompted again. With the default setting, `PLAYBACK_TRACKER=fail-closed`, completion is always treated as uncertain on a live call, so no request can be sent or withdrawn there. Pairing, questions and alerts still work. With `PLAYBACK_TRACKER=event`, completion is judged from the platform's playback events and a live call can send and withdraw a request. What those events say is still assumed, and this has not been tried on a live call.
 - In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there. That proves nothing about a phone call.
 - There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
@@ -720,7 +720,7 @@ Rules:
 ### 6.7 Pause mode
 
 - Once a call is connected to a bill, staffed or solo, `*` pauses or resumes speech interpretation, except in the keypad menu.
-- In pause mode the application discards new speech, and the call asks the platform to let only keys, not speech, interrupt its messages. Whether the platform does so has not been observed on a live call yet.
+- In pause mode the application discards new speech, and the call asks the platform to let only keys, not speech, interrupt its messages. On the live calls, made with the keypad test flow, the platform did so: words spoken over the paused call did not cut it off, and keys did.
 - Request outcomes and keypad controls keep working. Optional alerts are not spoken.
 - Entering pause cancels any unsent draft.
 - The pause message explains that the microphone may still send audio to the speech providers.
@@ -981,9 +981,9 @@ Not part of Hear My Cart:
 
 ## 11. Open points
 
-1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. These are observed on the first live call. Until then no request can be sent or withdrawn on a live call.
-2. Pause mode on live calls. Whether the platform keeps speech from interrupting messages while speech is paused has not been observed on a live call yet.
+1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Three live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. What the events say is still assumed, so it is not settled that they reliably show when a message has finished playing ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). Until a live call has confirmed it, the default setting lets no live call send or withdraw a request.
+2. Pause mode on live calls. The platform kept speech from interrupting messages while speech was paused on the live calls made with the keypad test flow. Pause has not been tried on a live call with the conversation.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
-4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. No caller on a live phone call has heard them yet.
+4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.
 5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. There is no key for alerts.
 6. Reading a request back again. An interrupted readback is read again 1.5 seconds after the caller's words are complete, or 5 seconds after the last sign of speech if their end is not reported. The 5 seconds were chosen without a live call.

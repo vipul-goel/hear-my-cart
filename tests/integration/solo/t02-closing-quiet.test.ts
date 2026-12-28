@@ -57,7 +57,10 @@ const pressing =
   (caller) =>
     caller.press(key);
 
-/** The platform's event about the caller's speech. Its form is not documented; its name is known. */
+/**
+ * The platform's event about the caller's speech. Its form is not documented. Live calls have shown
+ * its name and that it has a value; what the value says is assumed.
+ */
 const clientSpeaking =
   (value: string): Sign['act'] =>
   async (caller, { world }) => {

@@ -1,6 +1,6 @@
 # Technical requirements
 
-> Status: this document describes the system as it is built. No live phone call has been made yet, so nothing here about a real call has been observed; section 20 lists what is open.
+> Status: this document describes the system as it is built. Three live phone calls were made on 28 December 2026, all with the keypad test flow (`VOICE_FLOW=probe`), so the conversation has not been heard on a phone yet. Section 20 lists what those calls showed and what is open.
 
 Hear My Cart lets a blind or low-vision shopper phone a number at a staffed checkout, hear what the simulated register shows, ask for a correction, and hear whether the bill actually changed. This document is the technical design. Behaviour is specified in [FEATURES.md](FEATURES.md), verification in [TEST_PLAN.md](TEST_PLAN.md), awkward cases in [EDGE_CASES.md](EDGE_CASES.md) and demonstration in [DEMO_PLAN.md](DEMO_PLAN.md).
 
@@ -118,7 +118,7 @@ apps/
     test/spec/      Specification tests written from FEATURES.md and TEST_PLAN.md, not from the code
   web/
     src/            net (socket client), state (event reducer), components, a11y
-fixtures/           basket.json; utterances.json (model comparison); relay/ (synthetic event sequences, none observed on a live call)
+fixtures/           basket.json; utterances.json (model comparison); relay/ (synthetic messages; those in relay/speech/ follow the order seen on live calls, with made-up texts)
 tests/
   support/          Test harness, mock relay caller
   integration/      voice, staffed, solo, typed-caller, security, faults, docs
@@ -343,7 +343,7 @@ Rules:
 </Response>
 ```
 
-- Speech providers are set explicitly because platform defaults depend on account age. No voice is set. The vendor's reference says that a default voice of the provider is then used; nobody has heard it on a call.
+- Speech providers are set explicitly because platform defaults depend on account age. No voice is set. The vendor's reference says that a default voice of the provider is then used.
 - The hints are `instant coffee, rice, bread, tea, filter coffee`.
 - `reportInputDuringAgentSpeech` defaults to `none`. It is set to `any` so that keypresses and speech during agent speech reach the server, where early keys are detected: an early key sends nothing, and an early 2 cancels a pending confirmation.
 - No `welcomeGreeting` is used. The server sends the welcome as ordinary speech so that it is tracked like every other message.
@@ -353,12 +353,12 @@ Rules:
 ### 8.2 Signature validation
 
 - Webhooks: the `X-Twilio-Signature` header is validated with the Twilio SDK and the account auth token against the externally visible URL, built from `PUBLIC_BASE_URL`, never from the `Host` header. The account SID in the request must match the configured account.
-- WebSocket handshake: the same header is validated before the connection is accepted. The documentation does not state which URL form is signed, so the validator accepts only an explicit, configured list of candidate forms of the relay URL, and the first live call has to show which form validates. That call has not been made.
+- WebSocket handshake: the same header is validated before the connection is accepted. The documentation does not state which URL form is signed. On the live calls it was the `wss://` relay URL without a port, exactly as the TwiML gives it (section 20), and the validator checks a signature against that form alone.
 - Invalid signatures are rejected in every mode. Validation is never disabled to work around a proxy mismatch. The mock caller used in tests signs its requests with a test token.
 
 ### 8.3 Relay socket rules
 
-- Inbound messages are parsed with strict schemas: `setup`, `prompt`, `dtmf`, `interrupt`, `info`, `error`. A message of an unknown or undocumented shape is recorded as an observed event (type and field names only, no values) and never crashes the session.
+- Inbound messages are parsed with strict schemas: `setup`, `prompt`, `dtmf`, `interrupt`, `info`, `error`. A message of an unknown or undocumented shape is recorded as an observed event (type and field names only, no values) and never crashes the session. The log line of an `info` event also holds the event's name and, for a speaking event, `on`, `off` or `other`.
 - Outbound messages are built by typed builders that refuse unknown fields: `text`, `play`, `sendDigits`, `language`, `config`, `hints`, `end`. The platform rejects messages with unknown fields.
 - Only final prompts (`last: true`) are used for proposals.
 - A keypad digit never reaches a log.
@@ -398,9 +398,9 @@ The tracker answers one question: has this utterance finished playing?
 
 | Variant | Use | Behaviour |
 |---|---|---|
-| Fail-closed | Default on live calls until event shapes are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
+| Fail-closed | Default on live calls until the values of the playback events are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
 | Scripted | Tests, and the development-only typed caller | In tests, completion and interruption are driven by the test. In a typed call, an utterance is complete only when the terminal reports that it has shown the line to its end. No setting selects this variant, and a phone call never gets it. |
-| Event-observing | Selected by `PLAYBACK_TRACKER=event` | Recognises no event yet, because no event shape has been observed on a live call. It records the shapes it sees, by type and field names only, and always answers "unknown". So it sends no request either. |
+| Event-observing | Selected by `PLAYBACK_TRACKER=event` | Judges playback from the platform's speech events, in the order that live calls have shown (section 20). It answers "finished" only when the platform has reported everything sent for one stretch of speech as played to its end, "interrupted" when the stretch was cut off, and "unknown" when anything is missing, out of order or in another form. It takes "finished" back when something out of place follows. With it a phone call can send and withdraw a request. The values it relies on are assumed, and it has not been tried on a live call. |
 
 Sending the final text token is never treated as proof that playback completed.
 
@@ -590,7 +590,7 @@ Limits of these controls:
 | `RATE_WINDOW_MS`, `PAIR_ATTEMPTS_PER_WINDOW`, `LANES_PER_IP_PER_WINDOW` | Rate-limit window and limits | 600000, 5, 10 |
 | `TRUSTED_PROXY_COUNT` | How many proxies in front of the server each add the address they saw to `X-Forwarded-For`, 0 to 10. It decides which address the limit on new lanes counts | 0 |
 
-`PLAYBACK_TRACKER`: with either value no phone call can send or withdraw a request yet (section 9.3).
+`PLAYBACK_TRACKER`: with `fail-closed` no phone call can send or withdraw a request. With `event` one can, on values of the platform's events that are still assumed (sections 9.3 and 20).
 
 `TRUSTED_PROXY_COUNT`:
 
@@ -615,10 +615,10 @@ Local mock mode (`npm run dev:mock`) starts with no secrets. Scripts: `dev:mock`
 
 - One container built from a pinned `node:24` slim image: `npm ci`, `npm run build`, `npm start`. The fixture is bundled into the build.
 - Host requirements: always on (no sleep on idle), exactly one instance, HTTPS and long-lived secure WebSockets, a stable public URL, secrets held in the host's secret store, a health check on `/healthz`.
-- State: the host is Railway. A copy of `main` was deployed by hand on 22 December 2026 with `VOICE_FLOW=probe`, which sends no request to a cashier, and answered `/healthz` then. It has not been checked since. No call has been made to it.
+- State: the host is Railway. A copy of `main` was deployed by hand on 22 December 2026 with `VOICE_FLOW=probe`, which sends no request to a cashier, and answered `/healthz` then. The three live calls of 28 December 2026 were made to a hosted copy with that setting.
 - Deploys are triggered manually or from a dedicated `release` branch, never automatically from `main`. The deploy of 22 December 2026 was made by hand, with the host's automatic deploys turned off. There is no `release` branch yet.
 - The host documents that it keeps logs for 7 days on its Hobby plan and 30 days on Pro, so the log of a measured call has to be saved within that time. It reads single-line JSON and shows `msg` as the message. It matches log levels by name, and this server writes a number, so its level colours and filters may not work. That has not been tried, nor has `latency-summary.mjs` on a log exported from the host.
-- The container sets no call-flow or tracker value. A release deployment runs with `VOICE_FLOW` unset or `full`, and with `PLAYBACK_TRACKER=event` only after the first-live-call observations are recorded. The value `probe` is set on the host only for the first live-call checks and removed afterwards. A start-up log line states both values.
+- The container sets no call-flow or tracker value. A release deployment runs with `VOICE_FLOW` unset or `full`, and with `PLAYBACK_TRACKER=event` only after the first-live-call observations are recorded and the log of a live call has shown the speaking events to say `on` and `off` (section 20). Whether the text reported as played is as assumed shows only in log lines that are written with `event`; when that text does not match what was sent, white space aside, the readback is not taken as finished. The value `probe` is set on the host only for the first live-call checks and removed afterwards. A start-up log line states both values.
 - A deploy or restart ends every call and session in progress. When a running server answers a callback that reports the failed relay session of a call still in progress, the caller hears the line of section 8.4, which says to call again and ask for a new code. If no server answers it, that line is not said. New sessions start clean.
 - A passing health check does not prove that calls work. A test call is the only proof.
 

@@ -7,8 +7,8 @@ It is an entry for the Twilio Voice AI Hackathon. It uses synthetic data and a s
 ## Status
 
 - **It runs on your own computer today**, without a phone, a key or an account. A typed caller stands in for the phone, and the whole path works: pair with a lane, ask, request a change, have the cashier apply it, hear the new total.
-- **No live phone call has been made yet.** The phone parts have been run only with scripted callers in automated tests.
-- **No phone call can send a request to a cashier yet**, nor to the simulated cashier of a solo demo. The server cannot tell when its own speech has finished playing on a phone, so it does not take a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this.
+- **The conversation has not been heard on a phone yet.** Three live calls were made on 28 December 2026, all with the short keypad test call (`VOICE_FLOW=probe`). No request was sent, and the one question asked got no answer in time. The other phone parts have been run only with scripted callers in automated tests.
+- **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one. That value relies on assumptions about the platform's messages and has not been tried on a call.
 - **No check with a screen reader has been made yet.** Automated accessibility checks run in a browser.
 
 ## Quickstart
@@ -52,7 +52,7 @@ After that, try `How many coffees?`, then `Ask them to make it one.` When the wh
 - Typed lines from a file or a pipe wait until the call is quiet. To see what an early 1 does, type it at the keyboard.
 - If no server is running, it says so and exits. It refuses to start when `APP_MODE` is `production`, or when a setting in its environment is not valid.
 
-A typed call is not a phone call. The server runs it in the same call session, but the terminal reports when a line has been shown to its end, and a phone call has no such signal yet. So it does not show that a phone call can send a request.
+A typed call is not a phone call. The server runs it in the same call session, but the terminal reports when a line has been shown to its end. On a phone call the server would have to work that out from the platform's messages, and by default it does not. So it does not show that a phone call can send a request.
 
 The call runs on the server, so `VOICE_FLOW` and the language model are settings of the server. The typed caller reads its own environment, not a `.env` file: `PORT` to find the server, and `MODEL_TIMEOUT_MS` and `CONSENT_GUARD_MS` for how long piped lines wait.
 
@@ -81,7 +81,7 @@ The first command builds the register page into `apps/web/dist`. The second star
 - **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and offers 1 for a solo demo and 2 for a staffed checkout.
 - **Pairing.** The caller types the six-digit code that the cashier reads out, hears the lane and the store, and presses 1. The cashier then accepts. Until then the call says nothing about the bill.
 - **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
-- **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back, and only a fresh press of 1 after that sends it. A spoken "yes" never does. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call nothing is sent yet; a typed call sends it.
+- **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back, and only a fresh press of 1 after that sends it. A spoken "yes" never does. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
 - **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
 - **Solo demo.** The caller gets a sample bill of their own. 9 has the simulated cashier review a request that was sent, and 8 gives the review total. About 10 seconds of quiet after it end the call.
@@ -96,7 +96,7 @@ Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge
 | Register page | Real software for a simulated register. It is connected to no till, payment terminal or store system. |
 | Store, items, prices, discounts | Simulated: one fictional store, in [`fixtures/basket.json`](fixtures/basket.json). |
 | Cashier | A person at the register page in a staffed checkout. Simulated in a solo demo. |
-| Phone and speech | Built for Twilio ConversationRelay. Not used on a live call yet. In local mode a typed caller stands in. |
+| Phone and speech | Built for Twilio ConversationRelay. Used on three live calls, with the short keypad test call only. In local mode a typed caller stands in. |
 | Language model | A live model when one is configured. A mock with keyword rules in local mode and in tests. Production refuses the mock. |
 | Payment | None. The demo ends at a review total. |
 
@@ -125,17 +125,17 @@ You need a Twilio account with a voice number, a key for the language model, and
 4. Point the number's two webhooks at `/voice/incoming` and `/voice/status`.
 5. For the first call, set `VOICE_FLOW=probe`: a short test call that sends nothing to a cashier.
 
-[Twilio setup and first live call](docs/twilio-setup.md) has every step, setting and log line, and what to check when a call fails. No live call has been made with it yet.
+[Twilio setup and first live call](docs/twilio-setup.md) has every step, setting and log line, and what to check when a call fails. The three live calls so far were all this short test call.
 
 ## The hosted copy
 
 On a hosted copy, a cashier opens the page at the host's public address and gets a lane, and a shopper calls the number that is connected to it. Neither signs in. A solo demo needs only the phone.
 
-State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE_FLOW=probe`, and answered `/healthz` then. It has not been checked since. With that setting a call gets the short test call, not the conversation. No call has been made to it. There is no public number or address to try yet, so use local mode.
+State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE_FLOW=probe`, and answered `/healthz` then. With that setting a call gets the short test call, not the conversation. The three live calls of 28 December 2026 were made to a hosted copy with that setting. There is no public number or address to try yet, so use local mode.
 
 ## Limitations
 
-- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, the call never learns that a readback has finished. The other value, `event`, recognises no playback event yet. Neither sends a request. Outside automated tests, a request comes only from a typed call or a development route, in local mode.
+- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request. What the events say is still assumed, and this has not been tried on a call, so leave the setting alone until the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. Whether the text that the platform reports as played is as assumed shows only in log lines written with `event`. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
 - **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
 - **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A 1 after the first reading then sends nothing.
 - **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
@@ -145,7 +145,7 @@ State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE
 - **Shared limit on new lanes.** An address may open 10 new lanes in 10 minutes. Behind a host's proxy all visitors share that limit while `TRUSTED_PROXY_COUNT` is 0. The right value for the host is not known and has to be measured first.
 - **Response time.** No call has been measured.
 - **Alerts** can be changed only by speech, so not while speech is paused.
-- **English only**, one store, whole units, rupees. No voice is set. Twilio's reference says that the speech provider's default voice is then used; nobody has heard it on a call.
+- **English only**, one store, whole units, rupees. No voice is set. Twilio's reference says that the speech provider's default voice is then used.
 - **What others receive.** The speech and model providers may process and keep audio and text under their own terms, also while speech is paused. The server keeps no recording or transcript.
 
 ## Checks

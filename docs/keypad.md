@@ -6,9 +6,9 @@ A call is one of two kinds. In a solo demo the bill is a sample and the cashier 
 
 ## What works on a phone call today
 
-No live phone call has been made. Everything on this page has been run only with simulated calls.
+The three live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
 
-A phone call cannot send a request. The server cannot tell when its own speech has finished playing, so it never takes a 1 as an answer to a message it read. The keys that follow a sent request, such as 9 to have it reviewed, have therefore done their work only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
+With the default settings a phone call cannot send a request. The server then never takes its own speech as finished, so it never takes a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can send one, but that relies on assumptions about the phone platform and has not been tried on a call. The keys that follow a sent request, such as 9 to have it reviewed, have therefore done their work only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
 
 ## Keys with no use
 
@@ -75,10 +75,10 @@ This is the main part of both kinds of call. You can speak or use these keys.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
 - **5**: Says the discounts on the bill.
-- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call today, it says: "You have not sent a request on this call." In a solo demo, while the status is that the simulated cashier received your request, it says only "The simulated cashier received your request." before the offer, without naming 9. Asking for the status in speech does the same.
+- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the status is that the simulated cashier received your request, it says only "The simulated cashier received your request." before the offer, without naming 9. Asking for the status in speech does the same.
 - **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since.
 - **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status."
-- **9** (solo demo): Has the simulated cashier review the request you sent. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call today it always says that.
+- **9** (solo demo): Has the simulated cashier review the request you sent. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call with the default settings it always says that.
 - **8 and 9** (staffed call): The call says nothing. Only the cashier can do these things.
 - **Star (\*)**: Pauses speech, so that what you say is not acted on. The microphone may still send audio to the speech providers. Keys still work. Press it again to turn speech back on.
 - **Hash (#)**: Opens the keypad menu, where you can ask for a change without speaking.
@@ -146,7 +146,7 @@ Wait for the end of the message. These are the keys once the call knows that the
 
 A key other than 2 and star, pressed before the message has finished, does not count. The call says, once for each reading: "That key came before the message finished, so it did not count. Nothing was sent."
 
-On a phone call today the call never knows that the message has finished. 2 and star work as above. Any other key, during the reading or after it, makes the call say this and then read the request again: "I could not confirm that the message finished playing, so nothing was sent. I will read it again." The one exception is a reading that you spoke over: see the next paragraph.
+On a phone call with the default settings the call never knows that the message has finished. 2 and star work as above. Any other key, during the reading or after it, makes the call say this and then read the request again: "I could not confirm that the message finished playing, so nothing was sent. I will read it again." The one exception is a reading that you spoke over: see the next paragraph. With `PLAYBACK_TRACKER=event`, a key other than 2 and star, pressed while the message is still playing, gets these same words, and the request is read again.
 
 Saying "yes" never sends a request. If you speak over the message, the call reads it again. A key other than 2 and star, pressed between the interrupted reading and the next one, does not count, and the call says so. After three interrupted readings it stops and says: "The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu." A request that is not sent within 45 seconds is dropped, and the call says so.
 
@@ -154,7 +154,7 @@ Saying "yes" never sends a request. If you speak over the message, the call read
 
 <!-- keypad: withdrawalConfirmation -->
 
-6 makes this offer while a request is open and not approved. As a phone call cannot send a request today, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again."
+6 makes this offer while a request is open and not approved. As no phone call has sent a request yet, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again."
 
 The same rules hold as after a readback. Once the message has finished:
 
