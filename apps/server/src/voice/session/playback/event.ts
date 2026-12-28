@@ -54,9 +54,10 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  * - one of these two events in a form that cannot be read;
  * - an event or a message that the tracker does not know or cannot read, or a platform error;
  * - an `interrupt`, unless it cut off lines sent since that had not opened.
- * The listeners are told of that as of the answer before. The opening of lines sent since takes
- * nothing back, and nor does anything the caller does: a key, a prompt or `clientSpeaking`. The answer
- * `interrupted` is never taken back.
+ * The listeners are told of that as of the answer before. The consent gate, once armed, does not act
+ * on it at once: it asks for the answer again at a key, and then sends nothing. The opening of lines
+ * sent since takes nothing back, and nor does anything the caller does: a key, a prompt or
+ * `clientSpeaking`. The answer `interrupted` is never taken back.
  *
  * Every event message with a new shape gives one log line with names only, and every group of lines
  * that is judged together gives one with the answer and a fixed word for the reason

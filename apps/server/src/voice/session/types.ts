@@ -36,7 +36,8 @@ import type {
  * - no spoken word, partial transcript, early key or buffered key ever counts as consent;
  * - a key 1 pressed after the caller spoke, before the call has worked out what was said, sends
  *   nothing;
- * - when it is not certain that a readback finished playing, the gate stays closed.
+ * - when it is not certain that a readback finished playing, the gate stays closed; when that comes
+ *   into doubt only once the gate is armed, a key 1 sends nothing.
  */
 
 /* ------------------------------------------------------------------------------------------ *
@@ -362,7 +363,10 @@ export interface Confirmation {
   readonly targetVersion: Version;
   /**
    * `reading` until the bound readback has finished playing and the guard window has passed,
-   * then `armed`; `consumed` after the one consent; `cancelled` or `expired` otherwise.
+   * then `armed`; `consumed` after the one consent; `cancelled` or `expired` otherwise. An armed one
+   * is `reading` again when a key has the readback read again (`repeating` or `reprompted`). When
+   * the tracker takes back that the readback finished, it stays `armed` until such a key comes, and
+   * no 1 can consent on it.
    */
   readonly state: ReadbackState;
   /**
@@ -430,6 +434,10 @@ export const GATE_KEY_RESULTS = [
  * moment the caller has said something until the call has worked out what it was
  * (`ConsentGate.heard`).
  *
+ * "Armed" below means that the tracker still answers `finished` for the readback that armed the
+ * confirmation, as the gate asks it again at the key. With any other answer, an armed confirmation
+ * gives `reprompted` for every key except `*` and 2, held or not.
+ *
  * - `not-pending`: no confirmation is pending; the key is not the gate's.
  * - `released`: a confirmation is pending and the key is one the gate leaves to the call flow:
  *   the pause key `*` at any time, and, once the replays have stopped, `#` (the keypad menu).
@@ -438,16 +446,21 @@ export const GATE_KEY_RESULTS = [
  *   key is `reprompted`; once the replays have stopped it is the answer to every digit other than
  *   2 and 7; while the confirmation is marked (`ConsentGate`) and no readback is in flight it is
  *   the answer to every digit other than 2 and 7, and to `#` unless the replays have stopped.
- * - `reprompted`: as `discarded`, and because the tracker's answer for the readback in flight is
- *   `unknown` the caller was told that nothing was sent and the readback is read again at once.
- *   While that answer is `unknown` this is the answer to every key except `*` and 2, 1, 7 and `#`
- *   included. Not an interruption.
+ * - `reprompted`: the key did nothing and never counts later, and because it is not certain that the
+ *   readback finished, the caller is told that nothing was sent and the readback is read again at
+ *   once. This is the answer to every key except `*` and 2, 1, 7 and `#` included, in two cases:
+ *   before arming, while the tracker's answer for the readback in flight is `unknown`; and once the
+ *   gate had armed, when its answer for the readback that armed it is no longer `finished`, whatever
+ *   it is instead. In the second case the confirmation is `reading` again, also when the target's
+ *   version had changed before the key. Not an interruption.
  * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
  *   hotkey.
- * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once.
+ * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once. The
+ *   tracker's answer was still `finished` as the last thing the gate asked before it.
  * - `stale`: armed and 1, but the target's version changed: nothing sent, ended `targetChanged`.
- * - `held`: armed and 1, but the confirmation is held: nothing sent, and it stays pending and
- *   armed. The gate says nothing itself. That 1 ends the hold, so the next 1 can consent.
+ * - `held`: armed and 1, with the finish still standing, but the confirmation is held: nothing sent,
+ *   and it stays pending and armed. The gate says nothing itself. That 1 ends the hold, so the next
+ *   1 can consent.
  * - `cancelled`: 2, at any time while a confirmation is pending: before it armed, while its
  *   readback is read or waits to be read again, after the replays stopped, and armed. Ended
  *   `cancelled`; nothing is sent or withdrawn, and the caller is not re-prompted.
@@ -558,6 +571,11 @@ export interface ConsentEffects {
  * confirmation is pending, before it armed too. While the call works out what the caller has
  * just said, the confirmation is held and a 1 sends nothing (`heard`).
  *
+ * The tracker can take `finished` back once the confirmation is armed. The gate asks it again at
+ * every key except `*` and 2, and once more right before the consent. With any other answer then,
+ * nothing is sent, the caller is told so, and the readback is read again (`reprompted`); only that
+ * reading can arm the confirmation again. Until a key comes nothing is said, and it stays `armed`.
+ *
  * A reading that renders to no words is no reading. When the reading the pending confirmation
  * waits on renders to no words, the first time it is rendered, the confirmation has no readback
  * in flight from then on: it stays `reading`, its guard window stops, its count of interrupted
@@ -607,8 +625,9 @@ export interface ConsentGate {
    * A confirmation pending now (`reading` or `armed`) is held by this turn; a later call makes its
    * turn the holding one. With nothing pending this does nothing, and a confirmation opened
    * afterwards starts with no hold. While a confirmation is held, 1 sends nothing: armed, it is
-   * answered `held` and the confirmation stays pending and armed; not yet armed, it gets the
-   * answer it would get anyway (`discarded` or `reprompted`).
+   * answered `held` and the confirmation stays pending and armed; not yet armed, or armed by a
+   * readback of which the tracker no longer answers `finished`, it gets the answer it would get
+   * anyway (`discarded` or `reprompted`).
    *
    * The hold ends when the flow calls `understood` with the holding turn while that turn is still
    * current; at the first 1 pressed while held, whatever the gate answers for it, so that the
@@ -677,7 +696,8 @@ export interface ConsentGate {
    * that signal sets.
    *
    * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
-   * for the readback in flight as a `speaking` signal. Speech never consents and never ends a
+   * for the readback in flight as a `speaking` signal; for the readback that armed a confirmation,
+   * it finds that answer at a key (`reprompted`). Speech never consents and never ends a
    * confirmation, and no signal makes the gate arm: arming needs the tracker's `finished` for the
    * readback in flight and the guard window after it.
    */

@@ -400,7 +400,7 @@ The tracker answers one question: has this utterance finished playing?
 |---|---|---|
 | Fail-closed | Default on live calls until the values of the playback events are confirmed | Always answers "unknown". The consent gate never arms, and the caller is re-prompted. |
 | Scripted | Tests, and the development-only typed caller | In tests, completion and interruption are driven by the test. In a typed call, an utterance is complete only when the terminal reports that it has shown the line to its end. No setting selects this variant, and a phone call never gets it. |
-| Event-observing | Selected by `PLAYBACK_TRACKER=event` | Judges playback from the platform's speech events, in the order that live calls have shown (section 20). It answers "finished" only when the platform has reported everything sent for one stretch of speech as played to its end, "interrupted" when the stretch was cut off, and "unknown" when anything is missing, out of order or in another form. It takes "finished" back when something out of place follows. With it a phone call can send and withdraw a request. The values it relies on are assumed, and it has not been tried on a live call. |
+| Event-observing | Selected by `PLAYBACK_TRACKER=event` | Judges playback from the platform's speech events, in the order that live calls have shown (section 20). It answers "finished" only when the platform has reported everything sent for one stretch of speech as played to its end, "interrupted" when the stretch was cut off, and "unknown" when anything is missing, out of order or in another form. It takes "finished" back when something out of place follows, and the consent gate asks for the answer again at a key (section 9.4). With it a phone call can send and withdraw a request. The values it relies on are assumed, and it has not been tried on a live call. |
 
 Sending the final text token is never treated as proof that playback completed.
 
@@ -420,7 +420,7 @@ The gate is the only path from a draft to a sent request, and from an open reque
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
 - The same gate guards withdrawal. Pairing does not use it (section 6.7), so with the fail-closed tracker a live call can still pair, ask questions and hear alerts. Only sending and withdrawing a request are blocked.
 - Spoken "yes", partial transcripts and ambient speech never confirm anything. No terminal action is reachable by voice.
-- If completion is uncertain the gate stays closed and the caller is re-prompted.
+- If completion is uncertain the gate stays closed and the caller is re-prompted. This holds for an armed gate too. At every key other than 2 and star it asks the tracker again whether the readback finished, and at a 1 once more directly before the consent. If the answer is no longer "finished", nothing is sent or withdrawn, the caller is told that it could not be confirmed that the message finished playing, and the readback is read again. Only a fresh 1 after the new reading counts. Until such a key comes an armed gate says nothing by itself, also when a platform `error` arrives.
 
 ### 9.5 Pause mode
 

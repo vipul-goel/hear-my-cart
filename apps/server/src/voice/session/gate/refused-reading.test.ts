@@ -1092,7 +1092,7 @@ function walk(playing: Playing, seed: number, seen: Coverage): void {
   const checkArmed = (armed: Confirmation, where: string): void => {
     const id = armed.utteranceId;
     if (id === null) throw new Error(`${where}: armed on no reading`);
-    // Once armed, what the tracker says later changes nothing: each is checked when first seen.
+    // What the tracker says once armed changes nothing before a key: each is checked when first seen.
     if (checked.has(`${armed.id} ${id}`)) return;
     checked.add(`${armed.id} ${id}`);
     expect(refused.has(id), `${where}: armed on a refused reading`).toBe(false);

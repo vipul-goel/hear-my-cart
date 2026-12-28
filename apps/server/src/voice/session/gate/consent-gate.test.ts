@@ -2358,10 +2358,12 @@ describe('[T06] consent gate: held while the call works out what the caller said
     expect(twice.gate.key('1')).toBe('consented');
   });
 
-  it('[T06] seeded random walks of heard, understood, turns, keys, signals, playback reports and time: a 1 while held never consents, armed it is answered held, and held is never the answer otherwise', () => {
+  it('[T06] seeded random walks of heard, understood, turns, keys, signals, playback reports and time: a 1 while held never consents, armed it is answered held while its finish stands and reprompted when it does not, and held is never the answer otherwise', () => {
     const waits = [0, 1, GUARD_MS - 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
     const keys = ['1', '1', '1', '2', '7', '3', '#', '*'] as const;
     let helds = 0;
+    /** Each 1 on a held, armed confirmation whose finish the tracker had taken back. */
+    let takenBack = 0;
     let consented = 0;
     let lifted = 0;
     for (let seed = 1; seed <= 40; seed += 1) {
@@ -2381,18 +2383,22 @@ describe('[T06] consent gate: held while the call works out what the caller said
           const key = pick(keys);
           const before = fx.gate.pending();
           const wasHeld = heldNow();
+          // What the tracker itself says of that reading before the key: whether its finish stands.
+          const reading = before?.utteranceId ?? null;
+          const stood = reading !== null && scripted.answer(reading) === 'finished';
           const count = consents(fx).length;
           const result = fx.gate.key(key);
           if (key === '1' && wasHeld) {
             expect(result).not.toBe('consented');
             expect(consents(fx)).toHaveLength(count);
             if (before?.state === 'armed' && result !== 'not-pending') {
-              expect(result).toBe('held');
-              helds += 1;
+              expect(result).toBe(stood ? 'held' : 'reprompted');
+              if (stood) helds += 1;
+              else takenBack += 1;
             }
           }
           if (result === 'held') {
-            expect(key === '1' && wasHeld && before?.state === 'armed').toBe(true);
+            expect(key === '1' && wasHeld && before?.state === 'armed' && stood).toBe(true);
           }
           if (result === 'consented') consented += 1;
           if (key === '1' || result === 'repeating' || result === 'reprompted') hold = null;
@@ -2436,8 +2442,10 @@ describe('[T06] consent gate: held while the call works out what the caller said
       }
       expectEachEndedOnce(fx);
     }
-    // The walks were held at a 1 while armed, lifted holds and consented.
+    // The walks were held at a 1 while armed, with the finish standing and taken back, lifted holds
+    // and consented.
     expect(helds).toBeGreaterThan(0);
+    expect(takenBack).toBeGreaterThan(0);
     expect(lifted).toBeGreaterThan(0);
     expect(consented).toBeGreaterThan(0);
   });

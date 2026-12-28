@@ -802,8 +802,8 @@ function walk(tracking: Tracking, seed: number, invariant: Invariant): Coverage 
   let mark: { readonly count: number; readonly sentBefore: number } | null = null;
 
   /**
-   * Each confirmation and reading the gate was seen armed on. Each is checked when first seen: an
-   * armed confirmation ignores what the tracker says later, a cut-off included.
+   * Each confirmation and reading the gate was seen armed on. Each is checked when first seen: what
+   * the tracker says later, a cut-off included, changes an armed confirmation only when a key comes.
    */
   const checked = new Set<string>();
 

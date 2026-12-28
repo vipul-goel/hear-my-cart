@@ -34,6 +34,23 @@ import {
  * finish, and arming checks that answer again. Speech never consents and never ends it. A
  * tracker that refuses the gate's listener leaves it closed for good.
  *
+ * The tracker can take a finish back when something that comes later puts it in doubt. An armed
+ * confirmation does not act on that news: it stays `armed`, and nothing is said, until a key comes.
+ * Every key but `*` and 2 then has the gate ask the tracker again about the reading that armed it,
+ * before anything else is made of the key (`finishTakenBack`). With any answer but `finished`, it is
+ * not certain that the caller heard that reading to its end: the confirmation is `reading` again,
+ * nothing is sent, and the caller is told so and hears the readback again at once. Only the new
+ * reading can arm it. That is no interruption: the count, the target version and the expiry stay, and
+ * a hold ends, as with any re-prompt. For a 1 the target's version is read only after that, so a
+ * target that has changed as well ends the confirmation at the next 1 that finds it armed; and the
+ * tracker is asked once more after the version was read, as the last thing before the consent.
+ *
+ * What counts is the answer at the key: one that was taken back and is `finished` again by then
+ * stands. The event tracker never gives an answer again that it took back, and takes none back for a
+ * key, a prompt or `clientSpeaking`, nor for a later line that opens in its order. An `interrupt`
+ * does take one back while nothing plays, unless it is clear that the caller's voice has cut off a
+ * later line before any of it was heard (playback/event.ts).
+ *
  * Caller input that cuts into a reading confirmation loses the readback in flight at once, sent or
  * not, and that reading can never arm the gate. It counts as one interrupted readback, unless the
  * confirmation is marked (below). The replay then waits for the end of the caller's utterance.
@@ -49,7 +66,8 @@ import {
  * that utterance cuts into that reading, and counts as another interrupted readback unless that
  * reading has armed the confirmation by then or the confirmation is still marked; the wait that
  * follows is the one that signal sets. The wait only ever reads the readback again or says the
- * stopped line; it never arms anything. An armed confirmation ignores every signal.
+ * stopped line; it never arms anything. An armed confirmation ignores every signal. Whether the
+ * finish that armed it still stands, a key asks the tracker alone (above).
  *
  * A reading that renders to no words is no reading: the speech queue never sends such a render.
  * When the reading the pending confirmation waits on renders to no words, the first time the queue
@@ -91,7 +109,8 @@ import {
  * the expiry stay as they are. A reading that was itself read for an error is not read again for
  * another: it stays the readback in flight, so the tracker, a key and the caller's speech act on it
  * as on any other. An error changes nothing while the confirmation is armed or waits for a replay,
- * while a reading queued since has not been sent yet, or while nothing is pending.
+ * while a reading queued since has not been sent yet, or while nothing is pending. If it made the
+ * tracker take back the finish of an armed confirmation, the next key finds that (above).
  *
  * The stopped line and the words said in place of a reading are said again in the same way, once,
  * as a new utterance on which nothing arms, since no readback is in flight. When the caller has
@@ -176,7 +195,10 @@ interface Pending {
   readonly targetVersion: Version;
   readonly expiresAt: number;
   state: 'reading' | 'armed';
-  /** The readback in flight, or that armed the confirmation; null between replays. */
+  /**
+   * The readback in flight, or that armed the confirmation; null between replays. While armed, the
+   * tracker is asked about it again at a key (`finishTakenBack`).
+   */
   utteranceId: UtteranceId | null;
   /** Whether the latest reading was read for a platform error: it is not read again for one. */
   readForError: boolean;
@@ -578,10 +600,11 @@ export function createGate(
   };
 
   /**
-   * It cannot be told whether the readback finished: say so, and read it again at once. The
-   * readback in flight is dropped if it has not been sent; the count of interruptions stays, and
-   * so does a mark, which the reading queued here ends only once it renders with words. The caller
-   * hears the readback again after their words, so a hold ends.
+   * It cannot be told whether the readback finished, or it can no longer be told
+   * (`finishTakenBack`): say so, and read it again at once. The readback in flight is dropped if it
+   * has not been sent; the count of interruptions stays, and so does a mark, which the reading queued
+   * here ends only once it renders with words. The caller hears the readback again after their
+   * words, so a hold ends.
    */
   const reprompt = (p: Pending): void => {
     p.hold = null;
@@ -591,6 +614,23 @@ export function createGate(
     say(p, () => deps.prompts.consentUncertain());
     p.utteranceId = sayReading(p, false);
     p.stoppedLine = 'unsaid';
+  };
+
+  /**
+   * The point every answer to an armed confirmation passes: when it comes, and again as the last
+   * thing before the consent. It asks the tracker once more about the reading that armed the
+   * confirmation. While that is `finished`, this does nothing and gives false. After any other
+   * answer, one the tracker fails to give included, it is no longer certain that the caller heard
+   * that reading to its end: the confirmation is `reading` again and the caller is re-prompted at
+   * once, so the answer that came does not count, and only the new reading can arm it. Then this
+   * gives true. A confirmation that is not armed is not asked about, and gives false.
+   */
+  const finishTakenBack = (p: Pending): boolean => {
+    if (p.state !== 'armed') return false;
+    if (p.utteranceId !== null && answerOf(p.utteranceId) === 'finished') return false;
+    p.state = 'reading';
+    reprompt(p);
+    return true;
   };
 
   /** A 7: the readback is read again at once, so a hold ends. */
@@ -629,6 +669,11 @@ export function createGate(
   const cancel = (p: Pending): GateKeyResult =>
     close(p, { kind: 'ended', reason: 'cancelled' }) ? 'cancelled' : 'discarded';
 
+  /**
+   * A 1 for an armed confirmation whose finish stood as the key came. The target is read first, and
+   * then the tracker is asked again, since reading the target may have let in what takes the finish
+   * back. Nothing is read or asked between that answer and the consent.
+   */
   const consent = (p: Pending): GateKeyResult => {
     let current: unknown;
     try {
@@ -642,7 +687,9 @@ export function createGate(
     if (current !== p.targetVersion) {
       return close(p, { kind: 'ended', reason: 'targetChanged' }) ? 'stale' : 'discarded';
     }
-    if (p.state !== 'armed' || now() >= p.expiresAt) return 'discarded';
+    if (now() >= p.expiresAt) return 'discarded';
+    if (finishTakenBack(p)) return 'reprompted';
+    if (p.state !== 'armed') return 'discarded';
     return close(p, { kind: 'consented' }) ? 'consented' : 'discarded';
   };
 
@@ -654,6 +701,7 @@ export function createGate(
     deps.tracker.onChange((id) => {
       guarded(() => {
         const p = pending;
+        // An armed confirmation does not act on the news: it asks again when a key comes.
         if (p === null || p.state !== 'reading' || p.utteranceId !== id) return;
         const answer = answerOf(id);
         if (answer === 'finished') startGuard(p);
@@ -751,6 +799,8 @@ export function createGate(
       // that the next fresh 1 can consent.
       const held = key === '1' && p.hold !== null;
       if (held) p.hold = null;
+      // Every other key, held or not, counts only while the finish that armed the gate stands.
+      if (finishTakenBack(p)) return 'reprompted';
 
       if (p.state === 'armed') {
         if (key === '1') return held ? 'held' : consent(p);

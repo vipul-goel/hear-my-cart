@@ -9,6 +9,7 @@ import {
   SPEECH_ON,
   keyPress,
   piece,
+  prompt,
   sentencesOf,
   type Wire,
 } from '../playback/test-support.js';
@@ -33,7 +34,8 @@ import {
  * What follows the end of a readback, with the event tracker and the real session, speech queue and
  * gate (docs/FEATURES.md, F08; docs/TEST_PLAN.md, T06). When a message then puts that end in doubt
  * before the guard window has passed, the gate does not arm on that reading any more: only a later
- * one, heard to its end, can be confirmed.
+ * one, heard to its end, can be confirmed. When it comes once the gate has armed, nothing is said
+ * until a key comes; a 1 then sends nothing, and again only a later reading can be confirmed.
  */
 
 /** A readback that has just been reported as played to its end. */
@@ -42,6 +44,14 @@ function heard(): CallHarness {
   h.reading();
   h.hear(piece(LAST_PIECE), SPEECH_OFF);
   expect(pending(h)).toEqual(UNDISTURBED);
+  return h;
+}
+
+/** The same, once the guard window has passed as well: the gate has armed. */
+function armed(): CallHarness {
+  const h = heard();
+  h.scheduler.advanceBy(GUARD_MS);
+  expect(pending(h)).toEqual({ ...UNDISTURBED, state: 'armed' });
   return h;
 }
 
@@ -74,9 +84,9 @@ interface Doubtful {
 }
 
 const hearing =
-  (wire: Wire) =>
+  (...wires: readonly Wire[]) =>
   (h: CallHarness): void => {
-    h.hear(wire);
+    h.hear(...wires);
   };
 
 /** What leaves doubt about the end of the readback, and says nothing about the readback itself. */
@@ -103,6 +113,42 @@ const DOUBTFUL: readonly Doubtful[] = [
           throw new Error('cannot be read');
         },
       });
+    },
+  },
+];
+
+/** A line sent after the readback opens in its order, and its first piece is played. */
+function laterLineOpens(h: CallHarness): void {
+  h.say('answer', 'An answer. It has two sentences.');
+  h.send();
+  later(h, [253, SPEECH_ON], [900, piece('An answer.')]);
+}
+
+/** That line is played to its end. */
+function laterLinePlays(h: CallHarness): void {
+  laterLineOpens(h);
+  later(h, [900, piece('It has two sentences.')], [1, SPEECH_OFF]);
+}
+
+/** What comes after the readback in an ordinary call, and leaves no doubt about its end. */
+const STANDING: readonly Doubtful[] = [
+  { name: 'the caller’s voice, begun and ended,', arrives: hearing(CALLER_ON, CALLER_OFF) },
+  { name: 'a sentence the caller has not ended', arrives: hearing(prompt('what is', false)) },
+  { name: 'a key that is no answer', arrives: hearing(keyPress('3')) },
+  { name: 'a later line that begins to play', arrives: laterLineOpens },
+  { name: 'a later line played to its end', arrives: laterLinePlays },
+  {
+    name: 'a later line whose own end is put in doubt',
+    arrives: (h) => {
+      laterLinePlays(h);
+      h.hear(SPEECH_OFF);
+    },
+  },
+  {
+    name: 'an unknown message while a later line plays',
+    arrives: (h) => {
+      laterLineOpens(h);
+      h.hear({ type: 'playback', value: 1 });
     },
   },
 ];
@@ -204,22 +250,64 @@ describe('[T06] call session: the end of a readback that stands', () => {
     expect(h.told.slice(3)).toEqual(['consented', 'key consented']);
   });
 
+  it.each(STANDING)(
+    '[T06] $name once the gate has armed takes nothing back: it stays armed, and the next 1 consents once',
+    ({ arrives }) => {
+      const h = armed();
+      arrives(h);
+      h.scheduler.advanceBy(GUARD_MS);
+      expect(pending(h)).toEqual({ ...UNDISTURBED, state: 'armed' });
+      h.hear(keyPress('1'));
+      expect(h.told.slice(-2)).toEqual(['consented', 'key consented']);
+      expect(h.told.filter((step) => step === 'consented')).toHaveLength(1);
+      h.send();
+      const said = h.fresh();
+      expect(said).not.toContain(UNCERTAIN);
+      expect(said).not.toContain(READBACK);
+    },
+  );
+
+  it('[T06] a whole sentence of the caller once the gate has armed takes nothing back: a 1 before its words are worked out is held, and the next 1 consents', () => {
+    const h = armed();
+    h.hear(CALLER_ON, prompt('what is', false), CALLER_OFF, prompt('what is the total'));
+    h.scheduler.advanceBy(GUARD_MS);
+    expect(pending(h)).toEqual({ ...UNDISTURBED, state: 'armed' });
+    h.hear(keyPress('1'));
+    expect(h.told.at(-1)).toBe('key held');
+    expect(h.told).not.toContain('consented');
+    h.hear(keyPress('1'));
+    expect(h.told.slice(-2)).toEqual(['consented', 'key consented']);
+    h.send();
+    expect(h.fresh()).toEqual([]);
+  });
+});
+
+describe('[T06] call session: the end of a readback put in doubt once the gate has armed', () => {
   it.each([
     ...DOUBTFUL,
     { name: 'a platform error', arrives: hearing(PLATFORM_ERROR) },
     { name: 'an interrupt', arrives: hearing(INTERRUPT) },
   ])(
-    '[T06] $name once the guard window is over: the gate has armed by then and stays so, and a 1 consents',
+    '[T06] $name once the guard window is over: nothing is said until a key comes, the 1 then sends nothing and has the readback read again, and a fresh 1 after the new reading consents once',
     ({ arrives }) => {
-      const h = heard();
-      h.scheduler.advanceBy(GUARD_MS);
-      expect(pending(h)?.state).toBe('armed');
+      const h = armed();
       arrives(h);
       h.scheduler.advanceBy(GUARD_MS);
-      expect(pending(h)?.state).toBe('armed');
+      expect(pending(h)).toEqual({ ...UNDISTURBED, state: 'armed' });
       expect(h.fresh()).toEqual([]);
+      const first = h.session.gate.pending()?.utteranceId;
       h.hear(keyPress('1'));
-      expect(h.told.slice(-2)).toEqual(['consented', 'key consented']);
+      expect(h.told.at(-1)).toBe('key reprompted');
+      expect(h.told).not.toContain('consented');
+      expect(pending(h)).toEqual(UNDISTURBED);
+      expect(h.session.gate.pending()?.utteranceId).not.toBe(first);
+      h.send();
+      expect(h.fresh()).toEqual([UNCERTAIN, READBACK]);
+      expectStaysClosed(h);
+      expectFreshOneConsents(h, UNCERTAIN, READBACK);
+      h.hear(keyPress('1'));
+      expect(h.told.at(-1), 'one more 1 is no longer the gate’s').toBe('key');
+      expect(h.told.filter((step) => step === 'consented')).toHaveLength(1);
     },
   );
 });
