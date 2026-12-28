@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 
-import { createIntentProvider } from '../ai/index.js';
+import { createIntentProvider, keepReady } from '../ai/index.js';
 import type { AppLogger } from '../logging/index.js';
 import { createMetricsRecorder } from '../metrics/index.js';
 import type { AppPlugin } from '../plugins.js';
@@ -45,7 +45,11 @@ function voiceWiringOf(fastify: FastifyInstance): VoiceWiring | null {
  * - one store of calls, shared by the webhooks and the socket;
  * - one signature validator, built from the configured public origin, account and signing
  *   secret, used by both;
- * - one intent provider for the app;
+ * - one intent provider for the app. When the app was built with `prepareModel` it is prepared once
+ *   the server listens, and again as a call connects after a long time without an answer
+ *   (`ai/keep-ready.ts`). Neither the server nor a call waits for that, and a preparation still
+ *   running when the app closes is ended. Without `prepareModel` nothing is ever sent to the
+ *   provider but the questions of a call;
  * - one metrics recorder, over the app's own logger, that every session gives its latencies to;
  * - the composition root's wiring, when the app's root has it (`VoiceWiring`): it is handed the
  *   store of calls once, before any call, and is asked for the facades of each call that connects.
@@ -67,7 +71,19 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
     },
   });
   const signatures = createSignatureValidator(config);
-  const intents = createIntentProvider({ config, clock, scheduler, logger });
+  const provider = createIntentProvider({ config, clock, scheduler, logger });
+  const ready = context.prepareModel === true ? keepReady(provider, clock) : null;
+  const intents = ready?.intents ?? provider;
+  if (ready !== null) {
+    fastify.addHook('onListen', (done) => {
+      ready.check();
+      done();
+    });
+    fastify.addHook('onClose', (_instance, done) => {
+      ready.stop();
+      done();
+    });
+  }
   const metrics = createMetricsRecorder({ logger });
   const wiring = voiceWiringOf(fastify);
   wiring?.attach(calls);
@@ -83,6 +99,7 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
   };
 
   const connect: ConnectRelayCall = (call, port) => {
+    ready?.check();
     // The handle is the only identifier of a call that appears in a log line.
     const callLogger = logger.child({ call: call.handle });
     const facades = facadesOf(call, callLogger);

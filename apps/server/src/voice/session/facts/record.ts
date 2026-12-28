@@ -214,6 +214,8 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
     pending = null;
     if (stopped || session === null || session.ended) return;
     const priority = session.paused() ? 'answer' : 'alert';
+    // Never with a coalescing key: the conversation tells the correction from every other alert by
+    // that (`noteStated` in `dialog/controller/conversation.ts`).
     const id = session.speech.say(correction(priority));
     pending = { since, timer: null, line: { id, priority } };
   };

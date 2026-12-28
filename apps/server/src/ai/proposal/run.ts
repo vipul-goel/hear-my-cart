@@ -4,16 +4,17 @@ import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
 import type { AppLogger } from '../../logging/index.js';
 
 /*
- * The frame around every proposal, fake or live: the model timeout on the injected scheduler,
- * the caller's abort signal, the guarantee that the result is always one proposal and never an
- * exception, and the one log line.
+ * The frame around everything asked of a provider, fake or live: a time limit on the injected
+ * scheduler, the caller's abort signal, the guarantee that there is always one result and never
+ * an exception, and the one log line. A question runs in it (`runProposal`), and so does the
+ * request that prepares the provider before the first question (`runPreparation`).
  */
 
 export interface ProposalRunDeps {
   readonly clock: Clock;
   readonly scheduler: Scheduler;
   readonly logger: AppLogger;
-  /** How long a proposal may take before it is the `timeout` failure. */
+  /** How long an attempt may take before it is the `timeout` failure. */
   readonly timeoutMs: number;
 }
 
@@ -29,6 +30,9 @@ export type ProposalOutcome = 'ok' | IntentFailure;
 
 /** The message of the one log line per proposal. */
 export const PROPOSAL_LOG_MESSAGE = 'intent proposal';
+
+/** The message of the one log line per preparation. */
+export const PREPARATION_LOG_MESSAGE = 'model preparation';
 
 const failure = (kind: IntentFailure): IntentProposal =>
   Object.freeze({ ok: false, failure: kind });
@@ -51,6 +55,18 @@ export function logProposal(
   );
 }
 
+/** Writes the one line of a preparation: how long it took and its outcome class, nothing else. */
+export function logPreparation(
+  logger: AppLogger,
+  durationMs: number | undefined,
+  outcome: ProposalOutcome,
+): void {
+  logger.info(
+    durationMs === undefined ? { outcome } : { durationMs, outcome },
+    PREPARATION_LOG_MESSAGE,
+  );
+}
+
 /** The clock's reading, or undefined when it throws or gives something other than a number. */
 function readClock(clock: Clock): number | undefined {
   try {
@@ -68,8 +84,14 @@ function elapsedSince(clock: Clock, started: number | undefined): number | undef
   return Math.max(0, now - started);
 }
 
+/** What a frame gives when an attempt fails, and the line it writes at the end. */
+interface FrameResults<Result> {
+  readonly failed: (kind: IntentFailure) => Result;
+  readonly log: (durationMs: number | undefined, result: Result) => void;
+}
+
 /**
- * Runs one attempt under the model timeout and the caller's signal. Never rejects.
+ * Runs one attempt under the time limit and the caller's signal. Never rejects.
  *
  * - An already aborted `signal` gives `unavailable` and the attempt is never started.
  * - `signal` aborted while the attempt runs gives `unavailable` at once and aborts the attempt.
@@ -78,18 +100,19 @@ function elapsedSince(clock: Clock, started: number | undefined): number | undef
  * - A clock that throws only costs the latency in the log line; a timer that cannot be
  *   cancelled or a log destination that throws never stops the result.
  */
-export function runProposal(
+function runFrame<Result>(
   deps: ProposalRunDeps,
   signal: AbortSignal,
-  attempt: ProposalAttempt,
-): Promise<IntentProposal> {
+  attempt: (signal: AbortSignal) => Promise<Result>,
+  results: FrameResults<Result>,
+): Promise<Result> {
   const started = readClock(deps.clock);
-  return new Promise<IntentProposal>((resolve) => {
+  return new Promise<Result>((resolve) => {
     let settled = false;
     let cancelTimer = (): void => undefined;
     const controller = new AbortController();
 
-    const finish = (proposal: IntentProposal, stopAttempt: boolean): void => {
+    const finish = (result: Result, stopAttempt: boolean): void => {
       if (settled) return;
       settled = true;
       try {
@@ -100,50 +123,78 @@ export function runProposal(
       signal.removeEventListener('abort', onAbort);
       if (stopAttempt) controller.abort();
       try {
-        logProposal(deps.logger, elapsedSince(deps.clock, started), proposal);
+        results.log(elapsedSince(deps.clock, started), result);
       } catch {
-        // A broken log destination never turns a proposal into an exception.
+        // A broken log destination never turns a result into an exception.
       }
-      resolve(proposal);
+      resolve(result);
     };
 
     function onAbort(): void {
-      finish(failure('unavailable'), true);
+      finish(results.failed('unavailable'), true);
     }
 
     if (signal.aborted) {
-      finish(failure('unavailable'), false);
+      finish(results.failed('unavailable'), false);
       return;
     }
 
     try {
       const timer = deps.scheduler.schedule(deps.timeoutMs, () => {
-        finish(failure('timeout'), true);
+        finish(results.failed('timeout'), true);
       });
       cancelTimer = () => {
         timer.cancel();
       };
     } catch {
       // The timeout could not be armed, so the request is not sent.
-      finish(failure('unavailable'), false);
+      finish(results.failed('unavailable'), false);
       return;
     }
     signal.addEventListener('abort', onAbort, { once: true });
 
-    let pending: Promise<IntentProposal>;
+    let pending: Promise<Result>;
     try {
       pending = attempt(controller.signal);
     } catch {
-      finish(failure('unavailable'), true);
+      finish(results.failed('unavailable'), true);
       return;
     }
     pending.then(
-      (proposal) => {
-        finish(proposal, false);
+      (result) => {
+        finish(result, false);
       },
       () => {
-        finish(failure('unavailable'), true);
+        finish(results.failed('unavailable'), true);
       },
     );
+  });
+}
+
+/** Runs one attempt at a proposal in the frame (`runFrame`). Never rejects. */
+export function runProposal(
+  deps: ProposalRunDeps,
+  signal: AbortSignal,
+  attempt: ProposalAttempt,
+): Promise<IntentProposal> {
+  return runFrame<IntentProposal>(deps, signal, attempt, {
+    failed: failure,
+    log: (durationMs, proposal) => {
+      logProposal(deps.logger, durationMs, proposal);
+    },
+  });
+}
+
+/** Runs one preparation of the provider in the same frame, with its own line. Never rejects. */
+export function runPreparation(
+  deps: ProposalRunDeps,
+  signal: AbortSignal,
+  attempt: (signal: AbortSignal) => Promise<ProposalOutcome>,
+): Promise<ProposalOutcome> {
+  return runFrame<ProposalOutcome>(deps, signal, attempt, {
+    failed: (kind) => kind,
+    log: (durationMs, outcome) => {
+      logPreparation(deps.logger, durationMs, outcome);
+    },
   });
 }

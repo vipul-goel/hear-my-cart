@@ -930,6 +930,21 @@ describe('[T06] with no confirmation pending, the questions and both lines are a
       const h = await staffedCall({ lines: ONE_COFFEE });
       const model = scriptModel(h);
       model.answer(MAKE_IT_THREE, modelFails(h, how));
+      if (how === 'times out') {
+        // 1.5 seconds without an answer, and "One moment." is said once. The prompt comes at the limit.
+        const bound = 1_500;
+        const limit = h.config.timing.modelTimeoutMs;
+        expect(await turn(h, MAKE_IT_THREE, bound - 1), 'just before the bound').toEqual([]);
+        await h.settle(1);
+        expect(h.fresh(), 'at the bound').toEqual(['One moment.']);
+        await h.settle(limit - bound - 1);
+        expect(h.fresh(), 'just before the time limit').toEqual([]);
+        await h.settle(1);
+        expect(h.fresh(), 'at the time limit').toEqual([RECOVERY_WITH_NOTHING_PENDING]);
+        await h.settle(TURN_MS);
+        expect(h.fresh(), 'after it').toEqual([]);
+        return;
+      }
       expect(await turn(h, MAKE_IT_THREE)).toEqual([RECOVERY_WITH_NOTHING_PENDING]);
     },
   );

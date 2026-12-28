@@ -164,6 +164,21 @@ export interface FlowSayOptions {
  */
 export interface FlowSpeechQueue extends SpeechQueue {
   say(utterance: Utterance, options?: FlowSayOptions): UtteranceId;
+  /**
+   * Optional: without it such a line is not said. Queues a line at the `answer` priority that is said
+   * beside the conversation and is no part of it, such as "One moment." while a question is worked
+   * out. It is never the last answer that `repeat` says again, is not the reply that the reply
+   * latency measures, and is not said again after a platform error. While speech is paused, or once
+   * the end of the call was asked, it is not queued.
+   */
+  readonly sayAside?: (render: () => string) => UtteranceId;
+  /**
+   * Optional: without it no utterance is known to have gone unheard. True only when it is certain
+   * that the caller's voice cut the utterance off before any of it was heard, and neither has a key
+   * come nor an outcome or a safety line been sent since (`call/unheard.ts`). In any doubt, false. A
+   * report of playback and nothing else: it is never consent and says nothing about a confirmation.
+   */
+  cutUnheard?(id: UtteranceId): boolean;
 }
 
 /* ------------------------------------------------------------------------------------------ *

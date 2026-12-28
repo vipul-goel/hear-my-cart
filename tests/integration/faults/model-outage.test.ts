@@ -52,6 +52,10 @@ import { expectLinked } from './helpers/after-fault.js';
 /** Said while a readback is about to be read again: the readback gives the keys (EC-MODEL-01). */
 const RECOVERY_ALONE = "Sorry, I didn't catch that.";
 
+/** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
+const ONE_MOMENT = 'One moment.';
+const ONE_MOMENT_AFTER_MS = 1_500;
+
 /** The keypad menu asks for the new quantity. As built. */
 const NEW_QUANTITY = 'Enter the new quantity for instant coffee, then press the hash key.';
 
@@ -141,7 +145,13 @@ describe('[T12] the language model is out of reach', () => {
     expect(await caller.say(NO_BREAD.words)).toEqual([RECOVERY_PROMPT]);
     await caller.hearOut();
     expect(await caller.say(WORDS.afterwards)).toEqual([]);
-    await world.pass(world.config.timing.modelTimeoutMs);
+    await world.pass(ONE_MOMENT_AFTER_MS - 1);
+    expect(caller.heard()).toEqual([]);
+    await world.pass(1);
+    expect(caller.heard()).toEqual([ONE_MOMENT]);
+    await world.pass(world.config.timing.modelTimeoutMs - ONE_MOMENT_AFTER_MS - 1);
+    expect(caller.heard()).toEqual([]);
+    await world.pass(1);
     expect(caller.heard()).toEqual([RECOVERY_PROMPT]);
     await caller.hearOut();
     await world.pass(20_000);

@@ -22,6 +22,11 @@ export type PluginContext = {
   readonly random: RandomSource;
   /** The directory of the built web app, or null when none is served. */
   readonly webRoot: string | null;
+  /**
+   * True when the voice plugin may prepare the language model before the first question, which
+   * sends a request to the provider unasked. Only the entry point turns it on (`AppDeps`).
+   */
+  readonly prepareModel?: boolean;
 };
 
 export type AppPlugin = FastifyPluginAsync<PluginContext>;

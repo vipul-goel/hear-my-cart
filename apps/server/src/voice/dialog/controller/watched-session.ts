@@ -37,7 +37,10 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * same way, through a render function that only notes the line as the last one said when it gives
  * words. Anything that is no well-formed line is handed on as it is, for the queue to refuse. What
  * a caller asks for beside the line (`FlowSayOptions`) is handed on with it as it is, for the
- * session to read; nothing is noted of it.
+ * session to read; nothing is noted of it. An aside (`FlowSpeechQueue.sayAside`), such as "One
+ * moment.", is handed on as it is, and the view notes nothing of the line itself. It is not watched,
+ * never counts as waiting, as the last answer sent or as the last line said, and is not told to
+ * `rendered`. Once the end of the call was asked, the session does not queue it.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -111,6 +114,11 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * through the view, to be worded as it is sent, and with it what the line states (`states`), so
  * that the line said again states it too.
  *
+ * What the last answer was sent as (`lastAnswer`). With the last answer sent, when it is from outside
+ * the menu, the view gives the id the queue sent it under: its own for the first rendering, and for
+ * one said again by `repeat`, the id that `repeat` gave. A copy that the queue sends again after a
+ * platform error has an id the view does not see, so the line then has none.
+ *
  * Which line was said last (`lastSaid`). The last line of any of the four priorities, queued through
  * the view and not marked as a line of the keypad menu, whose rendering gave words, at its first
  * rendering or a later one: an outcome that the queue kept and says again counts again. The view
@@ -125,8 +133,9 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * queued before a send and first said after it counts as said after it.
  *
  * What is told of each rendering (`rendered`). Each time a line of any priority that counts as said
- * is rendered, the first time or a later one, `rendered` is told its priority, its words, and the
- * function the line was queued with that says what the words state (`Utterance.states`), if any.
+ * is rendered, the first time or a later one, `rendered` is told its priority, its words, whether it
+ * was queued with a coalescing key, and the function the line was queued with that says what the
+ * words state (`Utterance.states`), if any.
  * The telling comes last: the line's own render function has returned and the view has made its
  * notes, and nothing but those notes runs in between. Then the words go to the queue as the line
  * gave them, whatever `rendered` does: one that throws is passed by, so it never costs the caller
@@ -160,8 +169,17 @@ import { NOTHING_SENT } from '../draft/spoken.js';
 export interface RenderedLine {
   readonly priority: SpeechPriority;
   readonly words: string;
+  /** True for a line queued with a coalescing key. */
+  readonly keyed: boolean;
   /** Says what the words state; undefined for a line queued without it. */
   readonly states: Utterance['states'];
+}
+
+/** An answer sent through a view: its own render function, what it states, and the id it had. */
+export interface SentAnswer extends Pick<Utterance, 'render' | 'states'> {
+  readonly id: UtteranceId;
+  /** True for the answer to a request to follow a line of the bill (`markWatchLines`). */
+  readonly aboutWatch: boolean;
 }
 
 /** The ids that came back for the lines queued through a view while the conversation watched. */
@@ -218,6 +236,12 @@ export interface WatchedSessions {
    */
   markClosingLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**
+   * Marks answers just queued with `say` through the view of a session as answers to a request to
+   * follow a line of the bill (`SentAnswer.aboutWatch`). An id is passed by as `markMenuLines` passes
+   * it by.
+   */
+  markWatchLines(view: FlowSession, ids: readonly UtteranceId[]): void;
+  /**
    * True when the last answer sent through the view of a session is marked as a line of the keypad
    * menu (see the header). False for a session never viewed.
    */
@@ -228,6 +252,12 @@ export interface WatchedSessions {
    * when none has been sent, and for a session never viewed.
    */
   lastSentOutsideMenu(view: FlowSession): Pick<Utterance, 'render' | 'states'> | null;
+  /**
+   * The last answer sent through the view of a session, with the id it was sent under (see the
+   * header). Null when that answer is a line of the keypad menu or has no known id, when none has
+   * been sent, and for a session never viewed.
+   */
+  lastAnswer(view: FlowSession): SentAnswer | null;
   /**
    * The own render function of the last line, of any priority, said through the view of a session,
    * leaving out the lines marked as lines of the keypad menu (see the header); null when none has
@@ -270,10 +300,14 @@ interface Line {
   readonly render: () => string;
   /** What the line was queued with to say what its words state, if anything. */
   readonly states?: Utterance['states'];
+  /** The id it was last sent under; null while that is not known. */
+  sentAs: UtteranceId | null;
   /** True for a line marked as one of the keypad menu (`markMenuLines`). */
   menuLine: boolean;
   /** True when it was queued while a keypad menu was open, unless marked (`markClosingLines`). */
   inMenu: boolean;
+  /** True for a line marked as the answer to a request to follow a line (`markWatchLines`). */
+  aboutWatch: boolean;
   /** How many requests had been sent when the line was first said; null until it is. */
   firstSaidAfter: number | null;
   /** True when the words the line last gave say "Nothing was sent.". */
@@ -430,10 +464,15 @@ export function watchSessions(
       const at = track.waiting.indexOf(answer);
       if (at !== -1) track.waiting.splice(0, at + 1);
     };
-    /** A later rendering of a line: the oldest last answer said again still waiting was rendered. */
-    const repeatRendered = (): void => {
+    /**
+     * A later rendering of a line: the oldest last answer said again still waiting was rendered.
+     * Gives its id, or null when none was waiting.
+     */
+    const repeatRendered = (): UtteranceId | null => {
       const oldest = track.waiting.find((answer) => answer.line === null);
-      if (oldest !== undefined) leftThrough(oldest);
+      if (oldest === undefined) return null;
+      leftThrough(oldest);
+      return oldest.id;
     };
     /** True when a rendering gave words. */
     const isWords = (words: unknown): words is string =>
@@ -454,9 +493,9 @@ export function watchSessions(
       return true;
     };
     /** Tells `rendered` of a line that counts as said, once every note of it is made. */
-    const tell = ({ priority, states }: Utterance, words: string): void => {
+    const tell = ({ priority, coalesceKey, states }: Utterance, words: string): void => {
       try {
-        rendered({ priority, words, states });
+        rendered({ priority, words, keyed: coalesceKey !== undefined, states });
       } catch {
         // Whoever is told of a line never costs the caller the line.
       }
@@ -501,8 +540,10 @@ export function watchSessions(
       const line: Line = {
         render,
         states,
+        sentAs: null,
         menuLine: false,
         inMenu: menuOpenNow(),
+        aboutWatch: false,
         firstSaidAfter: null,
         nothingSent: false,
       };
@@ -514,9 +555,10 @@ export function watchSessions(
           {
             ...utterance,
             render: (): string => {
-              if (answer.rendered) repeatRendered();
+              if (answer.rendered) line.sentAs = repeatRendered();
               else {
                 answer.rendered = true;
+                line.sentAs = answer.id;
                 leftThrough(answer);
               }
               const words = render();
@@ -542,6 +584,7 @@ export function watchSessions(
       return id;
     };
 
+    const { sayAside } = session.speech;
     const speech: FlowSpeechQueue = Object.freeze({
       say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
         // Anything but a line with a priority and a render function goes on as it is, to be refused.
@@ -584,6 +627,8 @@ export function watchSessions(
         return cancelled;
       },
       waiting: (): number => session.speech.waiting(),
+      cutUnheard: (id: UtteranceId): boolean => session.speech.cutUnheard?.(id) === true,
+      ...(sayAside === undefined ? {} : { sayAside }),
     });
     const view: FlowSession = Object.freeze({
       handle: session.handle,
@@ -658,11 +703,22 @@ export function watchSessions(
     for (const line of linesOf(view, ids)) line.inMenu = false;
   };
 
+  const markWatchLines = (view: FlowSession, ids: readonly UtteranceId[]): void => {
+    for (const line of linesOf(view, ids)) line.aboutWatch = true;
+  };
+
   const lastSentIsMenuLine = (view: FlowSession): boolean =>
     known.get(view)?.track.last?.menuLine === true;
 
   const lastSentOutsideMenu = (view: FlowSession): Pick<Utterance, 'render' | 'states'> | null =>
     known.get(view)?.track.outside ?? null;
+
+  const lastAnswer = (view: FlowSession): SentAnswer | null => {
+    const last = known.get(view)?.track.last ?? null;
+    if (last === null || last.menuLine || last.inMenu || last.sentAs === null) return null;
+    const { render, states, sentAs: id, aboutWatch } = last;
+    return { render, states, id, aboutWatch };
+  };
 
   const lastSaid = (view: FlowSession): (() => string) | null =>
     known.get(view)?.track.said ?? null;
@@ -697,8 +753,10 @@ export function watchSessions(
     answerWaiting,
     markMenuLines,
     markClosingLines,
+    markWatchLines,
     lastSentIsMenuLine,
     lastSentOutsideMenu,
+    lastAnswer,
     lastSaid,
     saidCount,
     requestSent,

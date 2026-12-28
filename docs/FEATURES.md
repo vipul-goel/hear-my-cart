@@ -746,6 +746,7 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” In a solo demo, while the request is still delivered and 9 reaches the simulated cashier: “Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.” |
 | Three interrupted readbacks | “The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.” For a request, while factual replies are withheld: “Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.” An offer to withdraw that was interrupted three times gets the first line word for word; there 2 keeps the request. |
 | Request already open | “A request is already open. Press 6 for its status.” |
+| No answer to a spoken question after 1.5 seconds | “One moment.”, once for that question. What follows is the answer, or the recovery prompt, unless a key, new words or a change in whether the bill can be checked end the question first. Not said while a request or an offer to withdraw waits for its key. |
 | Item not on the bill | “Filter coffee is not on the bill.” |
 | Two tasks in one utterance | “Please ask for one thing at a time.” |
 | Unsupported request | “I can't help with that. Press 0 for help.” |

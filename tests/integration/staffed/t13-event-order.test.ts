@@ -57,6 +57,10 @@ const ONE_ALERT = 'One packet of instant coffee is on the register.';
 /** 2 after the offer to withdraw. As built. */
 const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
 
+/** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
+const ONE_MOMENT = 'One moment.';
+const ONE_MOMENT_AFTER_MS = 1_500;
+
 const WHAT_TOTAL = 'What does it all come to?';
 
 interface Checkout {
@@ -287,7 +291,13 @@ describe('[T13] an answer of the model that comes late', () => {
     expect(await caller.say(WHAT_TOTAL)).toEqual([]);
     await world.pass(1_000);
     expect(await cashier.setQuantity(ITEMS.coffee, 1)).toEqual(APPLIED);
-    await world.pass(1_000);
+    await world.pass(ONE_MOMENT_AFTER_MS - 1_000 - 1);
+    expect(caller.heard()).toEqual([]);
+    await world.pass(1);
+    expect(caller.heard()).toEqual([ONE_MOMENT]);
+    await world.pass(2_000 - ONE_MOMENT_AFTER_MS - 1);
+    expect(caller.heard()).toEqual([]);
+    await world.pass(1);
     expect(caller.heard()).toEqual([TOTAL_900]);
     await expectSilence(world, a);
     expectUntouched(other, a);

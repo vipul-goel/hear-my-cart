@@ -57,6 +57,10 @@ import {
 
 /* What else the helpers can do to a checkout, each ability used once (docs/TEST_PLAN.md). */
 
+/** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
+const ONE_MOMENT = 'One moment.';
+const ONE_MOMENT_AFTER_MS = 1_500;
+
 describe('[T07] receipts', () => {
   it('[T07] a receipt sent by hand decides when the caller hears that the request is on the screen', async () => {
     const { world, a, b } = await openTwoLanes();
@@ -267,7 +271,13 @@ describe('[T12] the language model', () => {
 
     world.model.timesOutWhenAsked(remove);
     expect(await a.caller.say(remove)).toEqual([]);
-    await world.pass(modelTimeoutMs);
+    await world.pass(ONE_MOMENT_AFTER_MS - 1);
+    expect(a.caller.heard()).toEqual([]);
+    await world.pass(1);
+    expect(a.caller.heard()).toEqual([ONE_MOMENT]);
+    await world.pass(modelTimeoutMs - ONE_MOMENT_AFTER_MS - 1);
+    expect(a.caller.heard()).toEqual([]);
+    await world.pass(1);
     expect(a.caller.heard()).toEqual([RECOVERY_PROMPT]);
     for (const answer of [
       malformedAnswer(),
@@ -291,7 +301,11 @@ describe('[T12] the language model', () => {
     const bread = aboutItem('bread', (ref) => ({ kind: 'removeDraft', ref }), { delayMs: 2_000 });
     world.model.whenAsked(NO_BREAD.words, bread);
     expect(await a.caller.say(NO_BREAD.words)).toEqual([]);
-    await world.pass(1_999);
+    await world.pass(ONE_MOMENT_AFTER_MS - 1);
+    expect(a.caller.heard()).toEqual([]);
+    await world.pass(1);
+    expect(a.caller.heard()).toEqual([ONE_MOMENT]);
+    await world.pass(1_999 - ONE_MOMENT_AFTER_MS);
     expect(a.caller.heard()).toEqual([]);
     await world.pass(1);
     expect(a.caller.heard()).toEqual([NO_BREAD.readback]);

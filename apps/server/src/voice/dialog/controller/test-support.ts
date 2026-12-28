@@ -278,6 +278,7 @@ function recordingView(
   understood: Turn[],
   endThrows: () => boolean,
 ): FlowSession {
+  const { sayAside } = inner.speech;
   const speech: FlowSpeechQueue = Object.freeze({
     say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
       queued.push(utterance);
@@ -288,6 +289,9 @@ function recordingView(
     repeat: (): UtteranceId | null => inner.speech.repeat(),
     cancel: (id: UtteranceId): boolean => inner.speech.cancel(id),
     waiting: (): number => inner.speech.waiting(),
+    // An aside is no utterance of the conversation, so it is not among those recorded.
+    ...(sayAside === undefined ? {} : { sayAside }),
+    cutUnheard: (id: UtteranceId): boolean => inner.speech.cutUnheard?.(id) === true,
   });
   const gate: FlowConsentGate = Object.freeze({
     begin: (request) => inner.gate.begin(request),

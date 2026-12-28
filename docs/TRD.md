@@ -448,6 +448,15 @@ The gate is the only path from a draft to a sent request, and from an open reque
 
 `IntentProvider.propose(context, signal)` returns a parsed intent or a typed failure (`timeout`, `invalid`, `refused`, `unavailable`). Two implementations exist: a scriptable fake for local mode and tests, and a live provider. Production refuses to start with the fake.
 
+A provider can also have `prepare(signal)`, which the live one has and the fake one does not. It sends one small request with the same model, settings and reply format as a question, and the fixed words "what is the total" with no product and no earlier turn. It takes no context, so nothing of a call, a basket or a caller can be in it. Its reply is checked and dropped. It is there because the provider compiles a reply format before the first request that uses it, and keeps the result for at most 24 hours after its last use.
+
+- The server prepares the model as it starts listening, and again when a call connects if the last reply that could be used, to a preparation or to a question, came more than one hour ago (`PREPARE_AGAIN_AFTER_MS`). One hour is well under 24, since 24 hours is the longest the result is kept, not the shortest.
+- One preparation runs at a time, and nothing waits for it: not the start, a call or a question.
+- It has a limit of its own, 30 seconds (`PREPARATION_TIMEOUT_MS`), not the limit of a question, since it exists to wait for a slow first request. It is aborted when the server closes.
+- A preparation that failed is not repeated by itself. The first call that connects a minute or more after the failure (`PREPARE_PAUSE_AFTER_FAILURE_MS`) sends one again, so an outage does not get one more request with every call.
+- It leaves one log line, with its duration and `ok` or the class of its failure. A failure changes nothing else.
+- Only the server's own entry point turns it on. An app built any other way, as in the tests, sends no such request, and neither does a server with the fake provider.
+
 ### 11.2 Intent schema
 
 ```ts
@@ -473,6 +482,14 @@ type Intent =
 - On timeout, invalid output, or two consecutive clarifications on the same task, the caller gets a short recovery prompt and the keypad options. While a readback is being read or is about to be read again, the prompt offers no key to press, and that readback gives the keys.
 - Raw model payloads are never written to application logs. Logs record latency, outcome class and intent kind only.
 
+While a question is with the model, and when its answer is lost:
+
+- A caller who has had no answer 1.5 seconds after the question was handed on (`WAITING_LINE_AFTER_MS`) hears "One moment." once for that question. It is said only while the question is still open: not after a newer question, a key, an interruption or a pause, not once the call is ending, and not once the bill can no longer be checked or can be checked again, since either change gives the question up. It is never what 7 or a spoken repeat says again, and the reply latency (section 16) measures the time to the answer, not to this line.
+- It is not said while a draft or an offer to withdraw waits for its key. The consent gate reads an interrupted readback again at about the same moment, and arms only once that reading is reported as played to its end. Another line beside the reading could be played in one stretch with it, and so delay the arming or have the readback read once more.
+- An answer or a failure line can be cut off by the caller's voice before any of it was heard. The server takes that as certain only when the platform reports the interruption and has sent no event about the call's own speech since the line was sent, on a call where it has reported speech before. If the caller's new words are then no new question (an unsupported request, a failure, or a question back that has no item to offer), the lost line is said again first, once, worded from the current state, and then the line for the new words as always: the recovery prompt, the refusal or the question back. When both would be the same failure line, it is said once. Only the last answer is kept for this, with no limit of time. A new question or any other task is answered alone, and drops the lost line, as a key does. A question back is never said again this way, and while a confirmation is pending nothing of this applies.
+- The lost line is dropped when, since it was sent, the call has said an outcome, a safety line, a correction of a value (section 9.2), or any line that states one of the facts it stated. That is decided as the line is about to be sent, since an outcome can be waiting ahead of it. The answer to a request to follow an item is also dropped by any alert, which may have told that following ended. "One moment." drops nothing, and an alert about something else drops no other line. When the lost line was the status of a request, an outcome that waits to be said again is said in its place.
+- The keypad test flow (`VOICE_FLOW=probe`) says "One moment." by the same rule, but never says a lost line again: the readback of its test request follows its one answer at once and is pending from then on.
+
 ### 11.4 Model choice
 
 The model is configuration (`AI_MODEL`). A phone conversation needs a low-latency model that reads the intent correctly. `claude-opus-5-5` was chosen on 22 December 2026 after one comparison run of the 97 scripted utterances in `fixtures/utterances.json` (`scripts/model-compare.mjs`):
@@ -484,6 +501,18 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 | `claude-opus-5-5` | 97 of 97 | 1106 ms | 1560 ms | 1925 ms |
 
 This was one run of typed text, not speech from a phone call. It measures the model alone, not the time a caller waits.
+
+### 11.5 Time limit on live calls
+
+The default of `MODEL_TIMEOUT_MS` is 3000. On the first live call the one question asked was given up at that limit, after 3078 ms, with no reply. Whether the first use of the reply format was the cause is not known.
+
+The value proposed for the host is `MODEL_TIMEOUT_MS=6000`:
+
+- It is about three times the slowest reply in the table for the chosen model (1925 ms), which leaves room for a slow request that would still be answered.
+- The caller does not wait in silence for it: "One moment." comes after 1.5 seconds, so at most about 4.5 seconds follow it before the recovery prompt.
+- A longer limit would mostly make a caller wait longer for a failure, with the keypad there all the time.
+
+This is a proposal from those measurements. No live call has been made with it.
 
 ## 12. Cashier register (web)
 

@@ -79,7 +79,8 @@ import {
   type KeyPlaces,
 } from './key-places.js';
 import type { NoticeListener } from './notice-listeners.js';
-import { watchSessions, type RenderedLine } from './watched-session.js';
+import { nothingPending, startWaitingLine } from './waiting-line.js';
+import { watchSessions, type RenderedLine, type SentAnswer } from './watched-session.js';
 import {
   SOLO_NOT_STARTED,
   keypadMenuSpeech,
@@ -577,8 +578,40 @@ import {
  * report of a line older than one already finished changes nothing, and a line that was cut off
  * counts whole until a later one has finished. After each other report the solo dialog is told that
  * the time may have changed (`lineFinished`), and the conversation does nothing else with it.
- * Neither of the trackers that a phone call can have reports a line as finished today, so on a phone
- * call the estimate stands; a call typed at a terminal has reports.
+ * On a phone call only the event tracker can report a line as finished, from the platform's events
+ * about speech, whose values are still assumed; with the fail-closed tracker, the default, the
+ * estimate stands. A call typed at a terminal has reports.
+ *
+ * The wait for an answer (`waiting-line.ts`). When the resolver has not answered a turn within
+ * WAITING_LINE_AFTER_MS, the caller hears "One moment." once, while that turn is still current and
+ * no confirmation is pending. It is no line of the conversation (`FlowSpeechQueue.sayAside`): the view
+ * notes nothing of it, so 7 and a spoken repeat never say it, no notice listener is told of it, and
+ * it is not placed. For `spokenBy` it counts as any utterance that is none of these lines. The wait
+ * also ends when the resolver gives the turn up while the turn stays current, as it does when what
+ * the view can give changes or when it is told to forget: no answer would follow the line then.
+ *
+ * The line nobody heard. An answer, a refusal or the recovery prompt can be cut off by the caller's
+ * voice before any of it was heard: the caller spoke again into the silence. The session says when
+ * that is certain (`FlowSpeechQueue.cutUnheard`); in any doubt nothing here applies. When the
+ * caller's new words then ask for nothing new (`asksNothingNew`), and no confirmation is pending,
+ * the last answer is said again first (`sayUnheard`), worded as it is sent, as a repeat is, and then
+ * the line for the new words as ever: the recovery prompt, the refusal or the question back takes
+ * its own place, counts as it always does and is what 7 says next. A lost failure line that is the
+ * same as the line for the new words is said once, as that line. Only the last answer is kept, and
+ * only for the next words worked out: when they are a question or any other task, that is answered,
+ * and the line is left behind; a key leaves it behind too. While a confirmation is pending the
+ * consent gate reads its own words again, and the lines are as ever. A question back is never said
+ * again this way: the caller's next words would be read as its answer.
+ * The line may be out of date, or told already. So it is not said when, since it was first sent, the
+ * call has said an outcome or a safety line (the session then no longer reports it as unheard), a
+ * correction of a value, or any line that states a question that the line stated (`noteStated`).
+ * The answer to a request to follow a line is not said after any alert, which may have told the end
+ * of that watch. That is looked at as the line is about to be sent, since an outcome can wait ahead
+ * of it. "One moment." changes nothing, nor does an alert about something else for any other line.
+ * Before a lost status of a request the outcomes that the queue kept are said, and the status is then
+ * left out like any line before an outcome. What lines state, and which alerts were said, is known
+ * only with a listener that takes lines, as the conversation is built (see "The record of spoken
+ * facts").
  *
  * No method throws, and no listener or method calls the intent provider except through the
  * resolver. Log lines carry fixed words only: never a key, a digit, a transcript or spoken text.
@@ -802,6 +835,32 @@ interface Arrival {
   failed: boolean;
 }
 
+/** An answer as it was last said (see "The line nobody heard"). */
+interface StatedAnswer {
+  /** The questions about the bill that its words answered (`Utterance.states`). */
+  readonly states: readonly Question[];
+  /** True once a later line has corrected a value, or answered one of those questions. */
+  overtaken: boolean;
+  /** True once any alert has been said since. It may have told the end of a watch. */
+  alerted: boolean;
+}
+
+/**
+ * True when two resolutions get the same failure line with nothing pending: the recovery prompt, or
+ * the refusal of an unsupported request.
+ */
+function sameFailureLine(one: Resolution, other: Resolution): boolean {
+  if (one.kind === 'recover' && other.kind === 'recover') {
+    return (one.reason === 'clarificationLimit') === (other.reason === 'clarificationLimit');
+  }
+  return (
+    one.kind === 'refuse' &&
+    other.kind === 'refuse' &&
+    one.reason === 'unsupported' &&
+    other.reason === 'unsupported'
+  );
+}
+
 /**
  * The answer to a speech turn the controller acts on, as each line queued for it that reads its
  * answer as it is sent (`answerAsSaid`) is worded by it: such a line names 1 for a waiting
@@ -913,7 +972,7 @@ function draftMade(made: unknown): boolean {
 
 /** Builds the call flow of one call over its dialog modules. */
 export function createConversationFlow(deps: DialogDeps, parts: ConversationParts): CallFlow {
-  const { facades, logger, clock } = deps;
+  const { facades, logger, clock, scheduler } = deps;
   const { welcome, resolver, draft, guided, alerts, help, pause } = parts;
   const pairing = parts.pairing ?? createPairingDialog(deps);
   const outcomes = parts.outcomes ?? createOutcomesDialog(deps);
@@ -1029,6 +1088,18 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * (`saidOutcomeLast`). Null before the first draft.
    */
   let saidBeforeReadback: number | null = null;
+  /** The resolution each line of the resolver's own words was queued for, by its render function. */
+  const saidFor = new WeakMap<() => string, Resolution>();
+  /** The render functions of the lines with a request's status (`sayStatus`). */
+  const statusLines = new WeakSet<() => string>();
+  /** The answer that a later turn has settled, by its id: it is not said again as unheard. */
+  let settledAnswer: UtteranceId | null = null;
+  /** What the last answer said stated, and whether a later line has overtaken it (`noteStated`). */
+  let answerStated: StatedAnswer | null = null;
+  /** The same of the answer that is being said again as unheard, until it has been sent. */
+  let unheardStated: StatedAnswer | null = null;
+  /** Ends the wait for "One moment." of the latest question. Calling it again does nothing. */
+  let stopWaiting: () => void = () => undefined;
   /** True from the start of the call's solo demo until its basket goes or the call ends. */
   let soloOn = false;
   /** True while the solo dialog hears of a request's outcome (see "The solo dialog"). */
@@ -1581,6 +1652,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * dialog stops.
    */
   const basketEnded = (): void => {
+    stopWaiting();
     stopSoloDialog();
     guard('alerts', () => {
       alerts.stop();
@@ -1832,32 +1904,32 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const namesKey = keySentence('status');
     let rendered = false;
     let shown: { readonly request: Request | null; readonly view: BasketView } | null = null;
-    return say(
-      target,
-      () => {
-        const inPlace = namesKey();
-        const again = rendered;
-        rendered = true;
-        const keyed = inPlace && (again ? !offerWaits() : said !== null);
-        if (said === null) statusToCome = false;
-        const request = latestRequest();
-        const view = viewNow();
-        shown = { request, view };
-        if (said !== null) {
-          const already = again ? [] : said();
-          if (request === null) return '';
-          const heard = (key: boolean): boolean => {
-            const status = requestStatusAnswer(request, view, key);
-            return already.some(
-              (outcome) =>
-                outcome.words === status || outcome.words === withTotalNow(status, outcome.view),
-            );
-          };
-          if (already.length > 0 && (heard(true) || heard(false))) return '';
-        }
-        return requestStatusAnswer(request, view, keyed);
-      },
-      () => (shown === null ? [] : statedByStatus(shown.request, shown.view)),
+    const worded = (): string => {
+      const inPlace = namesKey();
+      const again = rendered;
+      rendered = true;
+      const keyed = inPlace && (again ? !offerWaits() : said !== null);
+      if (said === null) statusToCome = false;
+      const request = latestRequest();
+      const view = viewNow();
+      shown = { request, view };
+      if (said !== null) {
+        const already = again ? [] : said();
+        if (request === null) return '';
+        const heard = (key: boolean): boolean => {
+          const status = requestStatusAnswer(request, view, key);
+          return already.some(
+            (outcome) =>
+              outcome.words === status || outcome.words === withTotalNow(status, outcome.view),
+          );
+        };
+        if (already.length > 0 && (heard(true) || heard(false))) return '';
+      }
+      return requestStatusAnswer(request, view, keyed);
+    };
+    statusLines.add(worded);
+    return say(target, worded, () =>
+      shown === null ? [] : statedByStatus(shown.request, shown.view),
     );
   };
 
@@ -2392,25 +2464,24 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const sayResolution = (target: FlowSession, resolution: Resolution): void => {
     const answer = answerAsSaid(acting);
     let shown = NO_VIEW;
-    const id = say(
-      target,
-      () => {
-        const view = viewNow();
-        shown = view;
-        const checkable = availableOf(view);
-        const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
-        const now = reads ? waitingNow(target) : null;
-        const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
-        // Every resolution routed here has words of its own. Any other gets the recovery prompt.
-        return (
-          resolutionText(view, resolution, waiting, checkable) ??
-          recoveryText('unavailable', waitingNow(target), checkable)
-        );
-      },
-      () =>
-        resolution.kind === 'refuse'
-          ? statedByRefusal(shown, resolution.reason, resolution.item)
-          : [],
+    const worded = (): string => {
+      const view = viewNow();
+      shown = view;
+      const checkable = availableOf(view);
+      const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
+      const now = reads ? waitingNow(target) : null;
+      const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
+      // Every resolution routed here has words of its own. Any other gets the recovery prompt.
+      return (
+        resolutionText(view, resolution, waiting, checkable) ??
+        recoveryText('unavailable', waitingNow(target), checkable)
+      );
+    };
+    saidFor.set(worded, resolution);
+    const id = say(target, worded, () =>
+      resolution.kind === 'refuse'
+        ? statedByRefusal(shown, resolution.reason, resolution.item)
+        : [],
     );
     // With nothing pending, the recovery prompt and the line after two questions back name the hash
     // key and 0 for help, and the refusal of an unsupported request names 0 for help: keys the
@@ -2476,11 +2547,96 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     return false;
   };
 
+  /** True while the session reports that nobody heard this utterance. False when it cannot tell. */
+  const unheardStill = (target: FlowSession, id: UtteranceId): boolean => {
+    try {
+      return target.speech.cutUnheard?.(id) === true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * The last answer, when the caller's voice surely cut it off before any of it was heard, no later
+   * turn has settled it, and it is no question back (see "The line nobody heard"). Null otherwise,
+   * and when the session cannot tell. The answer given is settled from now on.
+   */
+  const takeUnheard = (target: FlowSession): SentAnswer | null => {
+    const last = watched.lastAnswer(target);
+    if (last === null || last.id === settledAnswer) return null;
+    if (saidFor.get(last.render)?.kind === 'clarify' || !unheardStill(target, last.id)) return null;
+    settledAnswer = last.id;
+    return last;
+  };
+
+  /**
+   * True when a resolution shows that the caller's words asked for nothing the call can take up: an
+   * unsupported request, a failure, or "Which item do you mean?" with no item to offer, unless it is
+   * about a change. The line after two questions back is no such failure: it is said as ever.
+   */
+  const asksNothingNew = (resolution: Resolution): boolean => {
+    switch (resolution.kind) {
+      case 'recover':
+        return resolution.reason !== 'clarificationLimit';
+      case 'refuse':
+        return resolution.reason === 'unsupported';
+      case 'clarify': {
+        const { question } = resolution;
+        return (
+          question.kind === 'whichItem' && question.items.length === 0 && !aboutChange(resolution)
+        );
+      }
+      default:
+        return false;
+    }
+  };
+
+  /**
+   * Queues an unheard answer again, before the line for the new words, worded from the state as it is
+   * sent, as a repeat is. It holds for the context, as a line said again does. As it is first
+   * worded, it renders to no words when a later line has settled or overtaken it. Before a status the
+   * outcomes that the queue kept are released, so one cut off with it goes first and settles it. Not
+   * `statusAgain`: 7 goes there only after an outcome or a request sent since, and either has settled
+   * the lost line by then. Nothing is queued for a failure line that is the same as the one this
+   * resolution gets. Whatever happens to it, it is not said again as unheard after that.
+   */
+  const sayUnheard = (target: FlowSession, resolution: Resolution, unheard: SentAnswer): void => {
+    const before = saidFor.get(unheard.render);
+    if (before !== undefined && sameFailureLine(before, resolution)) return;
+    const stated = answerStated;
+    const overtaken = (): boolean =>
+      stated !== null && (stated.overtaken || (unheard.aboutWatch && stated.alerted));
+    if (overtaken()) return;
+    if (statusLines.has(unheard.render)) replayKeptOutcomes(target);
+    unheardStated = stated;
+    let checked = false;
+    const worded = (): string => {
+      if (checked) return unheard.render();
+      checked = true;
+      if (unheardStated === stated) unheardStated = null;
+      if (overtaken() || !unheardStill(target, unheard.id)) return '';
+      const words = unheard.render();
+      if (words !== '') {
+        log({ event: 'unheardLineSaidAgain' }, 'a line that nobody heard is said again');
+      }
+      return words;
+    };
+    const id = say(target, worded, unheard.states);
+    placeOne(id, 'context');
+    if (id !== null) settledAnswer = id;
+  };
+
   /**
    * One resolution to one module. True when the call asked the caller a question back for it,
-   * which `workedOut` weighs.
+   * which `workedOut` weighs. An answer that nobody heard is said again here, ahead of the line for
+   * words that ask for nothing new, while no confirmation is pending; any other resolution but an
+   * abandoned one leaves it behind (see "The line nobody heard").
    */
   const route = (target: FlowSession, resolution: Resolution): boolean => {
+    const unheard = resolution.kind === 'abandoned' ? null : takeUnheard(target);
+    if (unheard !== null && nothingPending(target) && asksNothingNew(resolution)) {
+      sayUnheard(target, resolution, unheard);
+    }
     switch (resolution.kind) {
       case 'query':
         answer(target, resolution.question);
@@ -2493,9 +2649,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         return false;
       case 'watch': {
         const { lineId } = resolution;
-        guard('watch', () => {
-          alerts.watch(lineId, target);
+        const { queued } = watched.watch(() => {
+          guard('watch', () => {
+            alerts.watch(lineId, target);
+          });
         });
+        watched.markWatchLines(target, queued.said);
         return false;
       }
       case 'stopWatch':
@@ -2607,7 +2766,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * Hands a turn to the resolver. False when the resolver did not take it. Its answer is acted on
-   * through `finishTurn`; an answer that fails is a failure of this turn.
+   * through `finishTurn`; an answer that fails is a failure of this turn. While the answer is on its
+   * way the caller may hear "One moment." (see "The wait for an answer").
    */
   const resolveTurn = (target: FlowSession, turn: SpeechTurn, arrival: Arrival): boolean => {
     const live = turn.turn;
@@ -2618,11 +2778,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       failed('resolve');
       return false;
     }
+    const stop = startWaitingLine(scheduler, target, live);
+    stopWaiting = stop;
     void pending.then(
       (resolution) => {
+        stop();
         finishTurn(target, live, resolution, arrival.failed);
       },
       () => {
+        stop();
         failed('resolve');
         finishTurn(target, live, ABANDONED, true);
       },
@@ -2834,14 +2998,40 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * A notice of the call's query facade (see "Notices"), handed out inside the handling of the
    * notice (`places.during`), as a message is. Nothing of it throws into the facade's delivery.
+   * When what the view can give changes, the resolver gives up the question it is working out, so
+   * the wait for its answer ends (see "The wait for an answer").
    */
   const noticed = (notice: BasketNotice): void => {
+    if (notice.kind === 'availability') stopWaiting();
     try {
       places.during(() => {
         handOut(notice);
       });
     } catch {
       // The route never throws into the query facade's delivery.
+    }
+  };
+
+  /**
+   * What a line just rendered means for an answer that nobody heard (see "The line nobody heard").
+   * The answer is overtaken by a correction, which is the one alert queued without a coalescing key
+   * (`session/facts/record.ts`), and by a line that states one of the questions it stated: the same
+   * field of the same line of the bill, or of the bill as a whole. An answer about a watch is so by
+   * any alert (`sayUnheard`). Outcomes and safety lines need no mark here: the session settles every
+   * earlier line as it sends one.
+   */
+  const noteStated = (line: RenderedLine, stated: readonly Question[]): void => {
+    const correction = line.priority === 'alert' && !line.keyed;
+    for (const answered of [answerStated, unheardStated]) {
+      if (answered === null) continue;
+      const again = answered.states.some((one) =>
+        stated.some((other) => other.field === one.field && other.lineId === one.lineId),
+      );
+      if (correction || again) answered.overtaken = true;
+      if (line.priority === 'alert') answered.alerted = true;
+    }
+    if (line.priority === 'answer') {
+      answerStated = { states: stated, overtaken: false, alerted: false };
     }
   };
 
@@ -2855,7 +3045,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * returned or thrown, before the next listener is told. With no listener that takes lines, nothing
    * is asked of the line. Nothing thrown here reaches the rendering (`watched-session.ts`).
    */
-  const tellSaid = ({ priority, words, states }: RenderedLine): void => {
+  const tellSaid = (line: RenderedLine): void => {
+    const { priority, words, states } = line;
     const at = clock.now();
     const takes = estimatedSpeakingMs(words);
     spokenBy = Math.max(spokenBy, at) + takes;
@@ -2871,6 +3062,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     } catch {
       listenerFailed('states');
     }
+    noteStated(line, stated);
     for (const listener of listeners) {
       if (listener.said === undefined) continue;
       let telling = true;

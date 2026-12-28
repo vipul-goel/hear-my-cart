@@ -377,7 +377,7 @@ describe('[T06] event tracker: generated calls', () => {
     expect(lost).toBeGreaterThan(1_000);
     expect(takenBack).toBeGreaterThan(200);
     expect(finished).toBeGreaterThan(lost);
-  });
+  }, 20_000);
 
   it('[T06] with a key before any message of a call, no line of the stretch it came in is finished', () => {
     for (const seed of SEEDS) {

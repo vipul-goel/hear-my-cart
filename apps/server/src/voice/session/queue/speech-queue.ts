@@ -97,6 +97,14 @@ export interface SayOptions {
    * one with its coalescing key outranks it drops nothing.
    */
   readonly replaceKey?: string;
+  /**
+   * A line said beside the conversation, such as "One moment.", and no part of it. It never becomes
+   * the last answer that `repeat` says again, never counts as said in answer to a final prompt, and
+   * is never queued again after a platform error: the line before it is, as if this one had not been
+   * said. Asked for while speech is paused, or once the end
+   * of the call was asked, it is not queued at all: its id names nothing that will be sent.
+   */
+  readonly aside?: boolean;
 }
 
 /** The queue plus what the call session needs to drive it. */
@@ -127,10 +135,10 @@ export interface CallSpeechQueue extends SpeechQueue {
   /** Pause mode: alerts wait while it is on. */
   setPaused(paused: boolean): void;
   /**
-   * The platform refused something. The utterance sent most recently is queued again, once, unless
-   * it is the gate's or the tracker knows it finished or was cut off. When it is the gate's,
-   * nothing is queued and its ID is returned, whatever the tracker says of it and however often
-   * this is asked, so that the gate can be told (`CallConsentGate.refused`). Null in every other
+   * The platform refused something. The utterance sent most recently, asides left out, is queued
+   * again, once, unless it is the gate's or the tracker knows it finished or was cut off. When it is
+   * the gate's, nothing is queued and its ID is returned, whatever the tracker says of it and however
+   * often this is asked, so that the gate can be told (`CallConsentGate.refused`). Null in every other
    * case: nothing was sent yet, the speech is not the gate's, or the end of the call was sent or
    * the call is over.
    */
@@ -157,6 +165,8 @@ interface Entry {
   readonly gate: boolean;
   /** True for a copy queued again after a platform error: it is never queued again itself. */
   readonly copy: boolean;
+  /** True for a line said beside the conversation (`SayOptions.aside`). */
+  readonly aside: boolean;
   /** For an outcome: how many times it has already been said again after interruptions. */
   readonly replays: number;
   /** The final prompt it was queued in answer to, if any. */
@@ -172,6 +182,7 @@ interface SentRecord {
   readonly replaceKey: string | undefined;
   readonly gate: boolean;
   readonly copy: boolean;
+  readonly aside: boolean;
   readonly replays: number;
   requeued: boolean;
   kept: boolean;
@@ -275,11 +286,14 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       readonly replaceKey?: string;
       readonly gate?: boolean;
       readonly copy?: boolean;
+      readonly aside?: boolean;
       readonly replays?: number;
       readonly verifiedAt?: number;
     } = {},
   ): Entry => {
     const now = clock.now();
+    const aside = extra.aside === true;
+    const answers = !aside && (priority === 'answer' || priority === 'outcome');
     const entry: Entry = {
       id: nextId() as UtteranceId,
       seq: nextSeq,
@@ -290,8 +304,9 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       readyAt: extra.coalesceKey === undefined ? now : now + deps.coalesceMs,
       gate: extra.gate === true,
       copy: extra.copy === true,
+      aside,
       replays: extra.replays ?? 0,
-      prompt: priority === 'answer' || priority === 'outcome' ? answering : null,
+      prompt: answers ? answering : null,
       verifiedAt: extra.verifiedAt,
     };
     nextSeq += 1;
@@ -384,12 +399,13 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       replaceKey: entry.replaceKey,
       gate: entry.gate,
       copy: entry.copy,
+      aside: entry.aside,
       replays: entry.replays,
       requeued: false,
       kept: false,
     });
     if (entry.priority === 'outcome') outcomesThisTurn.add(entry.id);
-    if (entry.priority === 'answer' && !entry.gate) lastAnswer = entry.render;
+    if (entry.priority === 'answer' && !entry.gate && !entry.aside) lastAnswer = entry.render;
     const sent: SentUtterance = Object.freeze({
       id: entry.id,
       priority: entry.priority,
@@ -496,6 +512,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     say(utterance: Utterance, options: SayOptions = {}): UtteranceId {
       checkUtterance(utterance);
       if (closed || endSent) return nextId() as UtteranceId;
+      const aside = options.aside === true;
+      if (aside && (paused || finishing)) return nextId() as UtteranceId;
       const { coalesceKey, priority } = utterance;
       if (coalesceKey !== undefined) {
         // One logical change, one announcement. A waiting utterance with the same key and a
@@ -517,6 +535,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
         coalesceKey,
         replaceKey,
         gate: options.gate === true,
+        aside,
         verifiedAt: utterance.verifiedAt,
       });
       requestFlush(entry.readyAt);
@@ -593,7 +612,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
 
     platformError(): UtteranceId | null {
       if (closed || endSent) return null;
-      const record = history.at(-1);
+      const record = history.findLast((sent) => !sent.aside);
       if (record === undefined) return null;
       if (record.gate) return record.id;
       if (record.copy || record.requeued) return null;

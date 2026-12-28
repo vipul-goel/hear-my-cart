@@ -40,6 +40,7 @@ import type {
 } from '../types.js';
 import { createKeyCuts } from './key-cut.js';
 import { createSerialRunner } from './serial.js';
+import { createUnheardSpeech } from './unheard.js';
 
 /*
  * The session of one call: it routes the relay socket's messages to the consent gate, the digit
@@ -63,6 +64,9 @@ import { createSerialRunner } from './serial.js';
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
  * (key-cut.ts).
+ *
+ * A flow can ask whether an utterance was cut off by the caller's voice before any of it was heard
+ * (`FlowSpeechQueue.cutUnheard`, unheard.ts). The answer is a report only, like the one above.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -203,6 +207,8 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   /** Which `interrupt` reports what a key cut off, and what was sent before that key. */
   const keyCuts = createKeyCuts(clock);
+  /** What the caller's voice cut off before any of it was heard. */
+  const unheard = createUnheardSpeech();
 
   /**
    * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
@@ -213,6 +219,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     utteranceSent(utterance: SentUtterance): void {
       awaitFinish(utterance.id);
       keyCuts.utteranceSent(utterance.id);
+      unheard.utteranceSent(utterance.id, utterance.priority);
       tracker.utteranceSent(utterance);
     },
     observe(message: RelayCallMessage): void {
@@ -350,6 +357,9 @@ export const createCallSession: CreateCallSession = (deps) => {
       options?.replaces === 'feedLoss' && utterance.priority === 'safety'
         ? queue.say(utterance, { replaceKey: 'feedLoss' })
         : queue.say(utterance),
+    sayAside: (render: () => string): UtteranceId =>
+      queue.say({ priority: 'answer', render }, { aside: true }),
+    cutUnheard: (id: UtteranceId): boolean => unheard.has(id),
     repeat: (): UtteranceId | null => queue.repeat(),
     cancel: (id: UtteranceId): boolean => queue.cancel(id),
     waiting: (): number => queue.waiting(),
@@ -505,6 +515,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       return;
     }
     // The caller has started to speak, paused or not; the end of the utterance is not known yet.
+    unheard.cutByVoice();
     gate.interrupted('speaking');
     turns.invalidate('interruption');
     queue.callerInterrupted();
@@ -557,6 +568,7 @@ export const createCallSession: CreateCallSession = (deps) => {
   const route = (message: RelayCallMessage): void => {
     observe(message);
     keyCuts.observe(message);
+    unheard.observe(message);
     if (message.type !== 'error') errorsInRow = 0;
     switch (message.type) {
       case 'dtmf':

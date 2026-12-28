@@ -6,10 +6,15 @@ import { readProcessEnv } from './config/index.js';
 /*
  * Entry point (`npm start`). The start sequence lives in `startServer`; this file only connects it
  * to the process: the environment, standard error, the exit code, the signals and the two
- * process-level failure events.
+ * process-level failure events. It is also the one place that lets the server prepare the language
+ * model before the first question, so nothing else that starts the app sends that request.
  */
 
-const server = await startServer({ env: readProcessEnv(), stderr: process.stderr });
+const server = await startServer({
+  env: readProcessEnv(),
+  stderr: process.stderr,
+  prepareModel: true,
+});
 process.exitCode = server.exitCode;
 
 if (server.exitCode === 0) {

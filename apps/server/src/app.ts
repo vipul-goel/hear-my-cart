@@ -51,6 +51,13 @@ export interface AppDeps {
    * serves no static files. A missing directory or `index.html` is not an error.
    */
   readonly webRoot?: string | null;
+  /**
+   * Prepares the language model as the server starts, and as a call connects after a long pause:
+   * one small request with fixed words each time (`ai/keep-ready.ts`). Default: false, so that an
+   * app sends the provider nothing before a caller asks something, whatever its configuration.
+   * Only main.ts turns it on.
+   */
+  readonly prepareModel?: boolean;
 }
 
 export interface ListenOptions {
@@ -450,6 +457,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     scheduler,
     random,
     webRoot,
+    prepareModel: deps.prepareModel === true,
   });
   const entries = selectPlugins(config);
   try {
@@ -570,6 +578,8 @@ export interface StartServerOptions {
   readonly webRoot?: string | null;
   /** Default: the real clock, scheduler and random source. */
   readonly services?: Pick<AppDeps, 'clock' | 'scheduler' | 'random'>;
+  /** Prepares the language model before the first question (`AppDeps`). Default: false. */
+  readonly prepareModel?: boolean;
 }
 
 /** The fixed messages of the two process-level failures. */
@@ -627,6 +637,7 @@ export async function startServer(options: StartServerOptions): Promise<StartedS
       logger,
       ...(options.services ?? createSystemServices()),
       webRoot: options.webRoot,
+      prepareModel: options.prepareModel,
     });
   } catch (error) {
     logger.fatal({ err: error }, 'server failed to start');

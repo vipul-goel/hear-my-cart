@@ -30,6 +30,7 @@ import {
   sessionPrompts,
   type ProbeConsentResult,
 } from '../../templates/index.js';
+import { startWaitingLine } from '../controller/waiting-line.js';
 import { sampleCandidates, sampleTotalLine } from './sample.js';
 
 /*
@@ -49,6 +50,11 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  * has worked out the words. This flow works out nothing in the keypad-test stage, so it says so
  * at once for every turn it does not send to the language service, and for its one question
  * when the answer comes back. A 1 after speaking is therefore never held on the test call.
+ *
+ * A question that takes longer than usual gets "One moment." once, as in the full conversation
+ * (`controller/waiting-line.ts`). The question comes before the keypad test, so no confirmation is
+ * pending then. An answer that the caller's voice cut off is not said again here: the readback of
+ * the keypad test follows it at once, and the consent gate reads that again by itself.
  *
  * The star key pauses and resumes speech interpretation while the caller may ask the question or
  * try the keypad test, so that pause mode can be observed on a live call. Pausing ends a pending
@@ -100,7 +106,7 @@ function safeLog(logger: AppLogger, fields: object, message: string): void {
 
 /** The flow of the first live-call checks. */
 export function createProbeFlow(deps: CallFlowDeps): CallFlow {
-  const { logger, clock } = deps;
+  const { logger, clock, scheduler } = deps;
   let stage: ProbeStage = 'waiting';
   let wentOn = false;
   let finished = false;
@@ -222,9 +228,17 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       failed();
       return;
     }
-    pending.then((proposal) => {
-      answer(turn, proposal, session);
-    }, failed);
+    const stopWaiting = startWaitingLine(scheduler, session, turn.turn);
+    pending.then(
+      (proposal) => {
+        stopWaiting();
+        answer(turn, proposal, session);
+      },
+      () => {
+        stopWaiting();
+        failed();
+      },
+    );
   };
 
   return {

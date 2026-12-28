@@ -631,6 +631,8 @@ describe('[T13] a value that turned out stale as it was said is corrected', () =
     ]);
     expect(heard()).toEqual([
       [1_000, ON_SCREEN],
+      // The question has had no answer for 1.5 seconds.
+      [1_500, 'One moment.'],
       [2_000, TOTAL_1140],
       [10_000 + SETTLED_MS, TOTAL_1240],
     ]);

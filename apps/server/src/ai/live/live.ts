@@ -19,7 +19,13 @@ import { IntentSchema, type IntentFailure, type IntentProposal } from '@hear-my-
 import { z } from 'zod';
 
 import type { Secret } from '../../config/index.js';
-import { INVALID_PROPOSAL, runProposal, validateIntent } from '../proposal/index.js';
+import { buildIntentContext } from '../context/index.js';
+import {
+  INVALID_PROPOSAL,
+  runPreparation,
+  runProposal,
+  validateIntent,
+} from '../proposal/index.js';
 import type { IntentContext, IntentProvider, IntentProviderDeps } from '../types.js';
 import { SYSTEM_PROMPT, renderContext } from './prompt.js';
 
@@ -36,6 +42,9 @@ import { SYSTEM_PROMPT, renderContext } from './prompt.js';
  *   and the model ID comes from configuration only.
  * - The stop reason is read before any content. The SDK's own `parse` reads the content first,
  *   so the request goes through `create` and this module parses the reply itself.
+ * - The provider compiles the reply format before it answers the first request that uses it. The
+ *   request that prepares it (`prepare`) is built by the same function as a question, from words
+ *   fixed below, so that the format it leaves compiled is the one a question uses.
  */
 
 /** The API origin. Fixed, so an environment setting cannot send the key elsewhere. */
@@ -64,6 +73,26 @@ export const REPLY_FORMAT: JSONOutputFormat = (() => {
   const helper = zodOutputFormat(IntentReplySchema);
   return { type: helper.type, schema: helper.schema };
 })();
+
+/**
+ * What the preparing request asks: a made-up question with no item, no earlier turn and no caller.
+ * It is a constant of this module, so nothing that happens on a call can change it.
+ */
+export const PREPARATION_CONTEXT: IntentContext = buildIntentContext({
+  utterance: 'what is the total',
+  candidates: [],
+  recentTurns: [],
+  pendingClarification: null,
+}).context;
+
+/**
+ * How long the preparing request may take. It exists to wait for the provider's first, slow work
+ * on the reply format, and nobody waits for it, so the limit of a question (`MODEL_TIMEOUT_MS`, a
+ * few seconds) is the wrong one: it would give up just when the wait is of use. How long that work
+ * takes is not known. Half a minute is ten times the default limit of a question, and it still
+ * ends a request that will never be answered.
+ */
+export const PREPARATION_TIMEOUT_MS = 30_000;
 
 /** Messages for a configuration that cannot start the live provider. They carry no value. */
 export const LIVE_PROVIDER_MESSAGES = {
@@ -208,20 +237,36 @@ export function createLiveIntentProvider(
   const client = new Anthropic(liveClientOptions(apiKey, timeoutMs, options.fetch));
   const run = { clock: deps.clock, scheduler: deps.scheduler, logger: deps.logger, timeoutMs };
 
+  /** One request and its reply. Its limit is the client's own, a question's, unless one is given. */
+  const ask = async (
+    context: IntentContext,
+    signal: AbortSignal,
+    limitMs?: number,
+  ): Promise<IntentProposal> => {
+    let message: Message;
+    try {
+      message = await client.messages.create(buildRequest(model, context), {
+        signal,
+        ...(limitMs === undefined ? {} : { timeout: limitMs }),
+      });
+    } catch (error) {
+      // The error is classified and dropped: its message can carry the response body.
+      return { ok: false, failure: failureOf(error) };
+    }
+    return readReply(message, context);
+  };
+
   return {
     provider: 'anthropic',
     propose(context, signal) {
-      return runProposal(run, signal, async (attemptSignal) => {
-        let message: Message;
-        try {
-          message = await client.messages.create(buildRequest(model, context), {
-            signal: attemptSignal,
-          });
-        } catch (error) {
-          // The error is classified and dropped: its message can carry the response body.
-          return { ok: false, failure: failureOf(error) };
-        }
-        return readReply(message, context);
+      return runProposal(run, signal, (attemptSignal) => ask(context, attemptSignal));
+    },
+    prepare(signal) {
+      const preparation = { ...run, timeoutMs: PREPARATION_TIMEOUT_MS };
+      return runPreparation(preparation, signal, async (attemptSignal) => {
+        // The proposal is dropped here: only its class goes on.
+        const reply = await ask(PREPARATION_CONTEXT, attemptSignal, PREPARATION_TIMEOUT_MS);
+        return reply.ok ? 'ok' : reply.failure;
       });
     },
   };

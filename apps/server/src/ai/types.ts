@@ -1,4 +1,4 @@
-import type { AiProvider, IntentProposal, IntentRef } from '@hear-my-cart/contracts';
+import type { AiProvider, IntentFailure, IntentProposal, IntentRef } from '@hear-my-cart/contracts';
 import type { Clock, Scheduler } from '@hear-my-cart/domain/kernel';
 
 import type { AppConfig } from '../config/index.js';
@@ -76,7 +76,22 @@ export interface IntentProvider {
    *   result is `unavailable`.
    */
   propose(context: IntentContext, signal: AbortSignal): Promise<IntentProposal>;
+  /**
+   * Makes the provider ready for the first question: one small request with the model, the reply
+   * format and the settings of a real one, and with words that are fixed in the source. It takes
+   * no context, so nothing of a call, a basket or a caller can reach it, and only the class of its
+   * reply is kept. A provider that has nothing to make ready leaves it out.
+   *
+   * Never rejects and never throws. Nothing about the request or the reply is logged except how
+   * long it took and the outcome class.
+   *
+   * @param signal aborted when the app closes; the request stops and the outcome is `unavailable`.
+   */
+  prepare?(signal: AbortSignal): Promise<PreparationOutcome>;
 }
+
+/** How a preparation ended: `ok` when the provider answered as it answers a question. */
+export type PreparationOutcome = 'ok' | IntentFailure;
 
 export interface IntentProviderDeps {
   readonly config: Pick<AppConfig, 'mode' | 'ai' | 'timing'>;

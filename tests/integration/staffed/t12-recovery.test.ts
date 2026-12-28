@@ -50,6 +50,10 @@ const RICE_PRICE = 'The unit price of rice is four hundred rupees, for one bag.'
 /** The keypad menu asks for the new quantity. As built. */
 const NEW_QUANTITY = 'Enter the new quantity for instant coffee, then press the hash key.';
 
+/** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
+const ONE_MOMENT = 'One moment.';
+const ONE_MOMENT_AFTER_MS = 1_500;
+
 /** 0 on a linked call, and 4 after one change of the bill. As built. */
 const HELP =
   'Press 0 to hear these keys again, 3 for the total, 4 for the latest changes, 5 for discounts, 6 for your request status, 7 to repeat the last answer, star to pause speech, or the hash key for the keypad menu.';
@@ -188,7 +192,11 @@ describe('[T12] a model that fails', () => {
       delayMs: modelTimeoutMs + 1_000,
     }));
     expect(await caller.say(words)).toEqual([]);
-    await world.pass(modelTimeoutMs - 1);
+    await world.pass(ONE_MOMENT_AFTER_MS - 1);
+    expect(caller.heard()).toEqual([]);
+    await world.pass(1);
+    expect(caller.heard()).toEqual([ONE_MOMENT]);
+    await world.pass(modelTimeoutMs - ONE_MOMENT_AFTER_MS - 1);
     expect(caller.heard()).toEqual([]);
     await world.pass(1);
     expect(caller.heard()).toEqual([RECOVERY_PROMPT]);

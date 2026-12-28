@@ -27,6 +27,8 @@ export type {
   FakeIntentProviderOptions,
   FakeIntentStep,
 } from './fake/index.js';
+export { PREPARE_AGAIN_AFTER_MS, PREPARE_PAUSE_AFTER_FAILURE_MS, keepReady } from './keep-ready.js';
+export type { ReadyProvider } from './keep-ready.js';
 export { createLiveIntentProvider } from './live/index.js';
 export type { LiveIntentProviderOptions } from './live/index.js';
 

@@ -6,5 +6,12 @@ export {
   referenceOf,
   validateIntent,
 } from './validate.js';
-export { PROPOSAL_LOG_MESSAGE, logProposal, runProposal } from './run.js';
+export {
+  PREPARATION_LOG_MESSAGE,
+  PROPOSAL_LOG_MESSAGE,
+  logPreparation,
+  logProposal,
+  runPreparation,
+  runProposal,
+} from './run.js';
 export type { ProposalAttempt, ProposalOutcome, ProposalRunDeps } from './run.js';
