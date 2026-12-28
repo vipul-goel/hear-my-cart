@@ -90,9 +90,9 @@ On a phone call with the default settings, this journey stops at step 10: the re
 1. The cashier opens the demo register. It allocates one private lane for that browser.
 2. The cashier creates a synthetic basket and chooses Start empty or Load sample.
 3. The cashier offers to read the published demo phone number and a one-time pairing code aloud. The code is shown only on this cashier's register. The shopper can save the number for future use.
-4. The shopper calls. The welcome identifies the AI and the store simulation, asks the caller to avoid personal or payment details, and offers 1 for a solo demo or 2 for a staffed checkout. No items are disclosed before pairing.
-5. The shopper presses 2 and enters the six-digit code on the keypad.
-6. The call reads the store and lane back. The shopper presses 1 to connect or 2 to reject.
+4. The shopper calls. The welcome identifies the AI and the store simulation, asks the caller to avoid personal or payment details, and asks for a choice: “demo” for a solo demo, or “code” for a staffed checkout. No items are disclosed before pairing.
+5. The shopper says “code” or presses 2, then says the six-digit code or types it on the keypad.
+6. The call reads the store and lane back and asks whether to connect. The shopper says yes or presses 1 to connect, or says no or presses 2 to reject.
 7. The register shows a pending caller. The cashier accepts it on the matching lane. The link goes live only after both confirmations. Refusal, timeout or failed pairing reveals nothing.
 8. The call says “Connected. Ask about your bill or press 0 for help.” It stays quiet during routine scans. It offers opt-in repeat and discount alerts and watches. On opt-in it briefly mentions any matching quantities already present.
 9. The shopper asks “How many coffees?” and hears the quantity on the register.
@@ -109,18 +109,18 @@ On a phone call with the default settings, this journey stops at step 10: the re
 
 There is no sign-in, pairing, second player or website. On a phone call with the default settings, this journey stops at the readback of step 4, as in section 3.1. The typed caller can follow all of it.
 
-1. The judge calls and presses 1 at the welcome.
+1. The judge calls and says “demo”, or presses 1, at the welcome.
 2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
 3. The judge asks about coffee and hears that two packets are on the register.
 4. The judge asks for one. The call reads the request back. The judge presses 1 after the readback finishes.
-5. The call says “The simulated cashier received your request. Press 9 to have them review it.”
-6. The judge presses 9. The simulated cashier approves through the normal approval and commit path. The call reports the verified result with the new total, ₹900.
-7. The call says “Ask about another item, or press 8 for a review total.”
-8. The judge requests a rice discount review, presses 1 after the readback, hears the receipt line and presses 9. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
-9. The judge presses 8. The synthetic checkout is marked ready, the review total is read and a repeat is offered.
+5. The call says “The simulated cashier received your request and is checking it.”
+6. The judge waits. About 5 seconds later the simulated cashier approves by itself, through the normal approval and commit path. The call reports the verified result with the new total, ₹900.
+7. The call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead.
+8. The judge requests a rice discount review, presses 1 after the readback, hears the receipt line and waits. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
+9. The judge says “I'm finished”, or presses 8. The synthetic checkout is marked ready, the review total is read and a repeat is offered.
 10. The call ends after about 10 seconds of quiet.
 
-The expected key path is: 1, ask about coffee, request one, 1, 9, request a rice discount review, 1, 9, 8. Wait for each prompt before pressing. A 1 pressed before a readback has finished is discarded.
+The expected path is: say “demo”, ask about coffee, request one, press 1, wait for the outcome, request a rice discount review, press 1, wait for the outcome, say “I'm finished”. The 1 after each readback is the only key that this path needs. 1 at the welcome, 9 for the review at once and 8 for the review total work too. Wait for each prompt before pressing. A 1 pressed before a readback has finished is discarded.
 
 Unscripted questions, clarification, declines and corrections are supported. Solo rules are in [F06](#f06-request-outcomes).
 
@@ -197,15 +197,17 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Behaviour**
 
-- The welcome offers 1 for solo, 2 for staffed, and 0 to repeat the choices. Any other key gets the fixed prompt for a key with no action.
-- With no choice, the welcome menu is repeated after 8 seconds of silence. After two unanswered repeats the call says goodbye and ends.
-- Before a mode is chosen, and in staffed mode before pairing completes, no item is disclosed and caller speech is never sent to the language model. The caller hears a fixed prompt, one for each place: the welcome, the code entry, the readback and the wait for the cashier.
-- Staffed pairing takes a six-digit code, then reads store and lane back for the shopper to confirm. A partial code entry is cleared after 10 seconds without a digit and the prompt is repeated; this does not count as an attempt. `#` there gets the short fixed prompt for a key with no action, at most once in 10 seconds; the digits typed stay, and the 10 seconds without a digit still count from the last digit.
-- After the prompt for the code the call says nothing unprompted before the first digit, and no timer of the code entry runs until a digit is typed. No key leaves the code entry: the caller leaves it with an accepted code, after three failed codes, by going over the limit of code entries, or by hanging up. A fault while a code is checked can also send the call back to the welcome.
-- A wrong code with attempts left gets “That code was not accepted.”, then the prompt for the code again, and the call stays in the code entry. The third wrong code goes back to the welcome. A caller over the limit of code entries hears “Too many codes have been tried. Please try again later.” and goes back to the welcome.
-- The connect-or-reject choice is an ordinary menu key. If the shopper's 1 is accepted before the call has started to say the store and lane, the call still says them first, without the sentence that names 1 and 2, unless it has gone back to the welcome by then. It then says that it is waiting for the cashier, or that it is connected if the cashier has already accepted. Digits typed as part of the six-digit code are never read as this choice.
+- The welcome asks for a choice by speech: “demo” for solo, “code” for staffed. A six-digit code said there is checked at once. The keys work too: 1 for solo, 2 for staffed, and 0 to repeat the choices. Any other key gets the fixed prompt for a key with no action.
+- With no choice, the choices are repeated after 8 seconds of silence, the second time with the keys 1 and 2. After two unanswered repeats the call says goodbye and ends. While the platform reports that the caller is speaking, a repeat or the goodbye waits, but no longer than until 30 seconds after the last line.
+- Before a mode is chosen, and in staffed mode before pairing completes, no item is disclosed and caller speech is never sent to the language model. The application reads it from closed lists of words. Words that it does not understand get a fixed line, one for each place: the welcome, the code entry and the readback. The one exception, after part of a spoken code, is below. While the call waits for the cashier, any speech gets the line that it is waiting.
+- Words that were begun before the link are not sent to the language model either. The first words after the link, or after a solo demo has started, are used only if they certainly began after it. Otherwise the call says “I did not catch that. Please say it again.” So the shopper can be asked to repeat a sentence that was in fact new. The call judges this from times. How it does so, and when it could still be wrong, is in [TRD.md](TRD.md), section 9.1.
+- Staffed pairing takes a six-digit code, said or typed, then reads store and lane back for the shopper to confirm. A partial typed code is cleared after 10 seconds without a digit and the prompt is repeated; this does not count as an attempt. `#` there gets the short fixed prompt for a key with no action, at most once in 10 seconds; the digits typed stay, and the 10 seconds without a digit still count from the last digit.
+- A spoken code can come at once or in groups of digits. Six digits said together are the whole code. After a group, once the caller has been quiet for 3 seconds, the call says how many digits it has. It drops them and asks for all six again after 10 seconds in which the caller does nothing, at the latest 30 seconds after the last digit; also after a correction such as “no” or “sorry”, `*`, a number it cannot be sure of, or more than six digits. A group of two to five digits that begins with all the digits it has may be the code begun again, so then too it drops them and asks for all six. Asking to hear the prompt again drops them too. Other words without a number leave the digits as they are. None of this counts as an attempt. Spoken and typed digits never make one code together.
+- After the prompt for the code the call says nothing unprompted before the first digit, and no timer of the code entry runs until a digit is said or typed. No key and no words leave the code entry: the caller leaves it with an accepted code, after three failed codes, by going over the limit of code entries, or by hanging up. A fault while a code is checked can also send the call back to the welcome.
+- A wrong code with attempts left gets “That code was not accepted.”, then the prompt for the code again, and the call stays in the code entry. If the code was spoken, the call also says the digits that it heard. The third wrong code goes back to the welcome. A caller over the limit of code entries hears “Too many codes have been tried. Please try again later.” and goes back to the welcome.
+- The connect-or-reject choice is a spoken yes or no, or the ordinary menu keys 1 and 2. A yes counts only once the question has been sent and is not known to have been cut off unheard; otherwise the call asks again. This yes only asks for the connection. It never sends or withdraws a request. If the shopper's 1 is accepted before the call has started to say the store and lane, the call still says them first, without the question, unless it has gone back to the welcome by then. It then says that it is waiting for the cashier, or that it is connected if the cashier has already accepted. Digits typed as part of the six-digit code are never read as this choice.
 - The cashier must then accept the pending caller on the matching lane, within 30 seconds (configurable). Otherwise the code is void and the caller hears that pairing did not complete. The link is live only after both confirmations.
-- After 2 at the readback the call says “Not connected. Ask the cashier for a new code to try again.” After a 1 that the pairing refuses, for example because the code expired during the readback, or when the pairing ends while the call waits for the cashier, the call says “Pairing did not complete. Ask the cashier for a new code to try again.” Either way it goes back to the welcome.
+- After a no or 2 at the readback the call says “Not connected. Ask the cashier for a new code to try again.” After a yes or 1 that the pairing refuses, for example because the code expired during the readback, or when the pairing ends while the call waits for the cashier, the call says “Pairing did not complete. Ask the cashier for a new code to try again.” Either way it goes back to the welcome.
 - Each time pairing leads back to the welcome, the call says why, then the choices, and the usual timing of the welcome applies.
 - Code rules, attempt limits, rate limits and code reissue are in [section 8](#8-privacy-and-safety).
 - Each basket has one active call at most. Many baskets can run at once, each isolated from the others.
@@ -216,12 +218,12 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Acceptance criteria**
 
 1. Before pairing completes, no item name, quantity, price or total is spoken on a staffed call.
-2. Speech spoken at the welcome or during pairing produces the fixed prompt and no request to the language model.
-3. The code is checked only when the sixth digit is entered; a `*` before then clears the digits entered so far.
+2. Speech at the welcome or during pairing produces no request to the language model. The application reads it from closed lists: it makes the choice, gives the code or answers the readback, or it gets a fixed line. Only words that it does not understand, without a number and after part of a code was said, get no line of their own: the call keeps the digits and, once the caller is quiet, says how many it has.
+3. The code is checked only when the sixth digit is entered or said; a `*` before then clears the digits so far.
 4. A wrong, expired, consumed or void code links no basket and the call reveals no product details.
 5. After three failed attempts the call says that pairing is not available on this call and returns to the welcome menu.
-6. After a correct code the call reads back store and lane; pressing 2 at that point links nothing and reveals nothing.
-7. After the shopper presses 1, no product audio plays until the cashier accepts the pending caller.
+6. After a correct code the call reads back store and lane; saying no or pressing 2 at that point links nothing and reveals nothing.
+7. After the shopper says yes or presses 1, no product audio plays until the cashier accepts the pending caller.
 8. A cashier rejection, or a pairing that is never accepted, leaves the caller with no product information.
 9. With two lanes and two staffed calls in progress, neither call hears or changes the other lane's basket.
 10. A pairing reservation held by one call cannot be used by a second call.
@@ -229,8 +231,8 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 12. Two solo calls placed at the same time each start at ₹1,140 and changes on one do not affect the other.
 13. Pressing 9 or 8 on a staffed call creates no simulated cashier and no command.
 14. A key other than 0, 1 or 2 at the welcome gets the fixed prompt for a key with no action and selects no mode.
-15. With no choice at the welcome, the menu is repeated after 8 seconds; after two unanswered repeats the call says goodbye and ends.
-16. A partial code left for 10 seconds without a digit is cleared, the prompt is repeated, and no attempt is counted.
+15. With no choice at the welcome, the choices are repeated after 8 seconds of silence, the second time with the keys 1 and 2; after two unanswered repeats the call says goodbye and ends.
+16. A partial typed code left for 10 seconds without a digit is cleared. Spoken digits are dropped after 10 seconds in which the caller does nothing, at the latest 30 seconds after the last digit. The call then asks for the code again, and no attempt is counted.
 17. Digits typed as part of the six-digit code are never read as the connect-or-reject choice.
 18. If the cashier does not accept the pending caller within 30 seconds, the code is void, the caller hears that pairing did not complete, and the register offers “Issue new code”.
 19. While the lane is linked to a call, no new code can be issued.
@@ -433,14 +435,15 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Solo mode**
 
-- After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request. Press 9 to have them review it.”
-- While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request.” and then offer to withdraw it, without “Press 9 to have them review it.”. When the caller ends that offer with 2, the call says “Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.” The last sentence is said only while the request is still delivered and only where 9 reaches the simulated cashier when the line is sent, so not in the keypad menu. While the offer waits, 9 still does not reach the simulated cashier. An offer that ends in another way gets no sentence about 9. The first receipt after a send still names 9, and so do 7 and a spoken repeat when they say that status without the offer.
-- Only after a confirmed submission does 9 trigger the simulated cashier. With nothing waiting, 9 says that nothing is waiting for the simulated cashier.
+- After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request and is checking it.”
+- The simulated cashier then begins its review by itself, about 5 seconds after that line and anything said after it are over. Anything the caller does in that time starts the 5 seconds again. The review does not begin while the call is still working out what the caller said, nor while an offer to withdraw waits. From 30 seconds after the receipt only a waiting offer holds it back. A request is reviewed once.
+- While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request and is checking it.” and then offer to withdraw it. When the caller ends that offer with 2, the call says “Nothing was sent. Your request was not withdrawn and is still open.”, and the review can then begin.
+- 9 starts the review at once, but only after a confirmed submission, and not while an offer to withdraw waits or in the keypad menu. With nothing waiting, 9 says that nothing is waiting for the simulated cashier.
 - It approves valid quantity and removal requests.
 - In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends as reviewed with no change, and the caller hears that in a sentence about the item.
 - It never declines. In solo mode a decline is the shopper's own cancel or withdrawal.
-- After a resolved request the call says “Ask about another item, or press 8 for a review total.”, unless 8 would not do that at that moment.
-- Key 8 marks the synthetic checkout ready only when no request is open.
+- After a resolved request the call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead. Neither is said where finishing would not give the review total at that moment.
+- Key 8, or “I'm finished” in speech, marks the synthetic checkout ready only when no request is open. “I'm finished” and a few phrases like it are read from a closed list, so they work without the language model. They never mean payment. While a readback or an offer to withdraw waits for its key, these words do not finish, and they send, cancel and withdraw nothing.
 - After the review total and a repeat offer, the call ends after about 10 seconds of quiet. Any speech or keypress during that quiet cancels the countdown and returns to the conversation.
 
 **Acceptance criteria**
@@ -464,7 +467,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 17. An edit after Ready returns the basket to scanning, and the caller hears that the earlier review total no longer stands and hears the update.
 18. No message in any state contains “paid” or “payment verified”.
 19. In solo mode, 9 pressed before a confirmed submission starts no review and the call says that nothing is waiting for the simulated cashier; 9 after it starts the review.
-20. In solo mode, 8 pressed while a request is open does not mark the checkout ready.
+20. In solo mode, 8 pressed, or “I'm finished” said, while a request is open does not mark the checkout ready.
 21. In solo mode, no request ends as DECLINED by the simulated cashier.
 22. Ready pressed a second time for the same open request is refused and produces no second announcement.
 23. A request sent while the basket is READY leaves the basket READY, and End is refused while that request is open.
@@ -611,7 +614,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - “No item discount is listed” is spoken only with fresh and complete discount data. Unknown data and zero are different.
 - Totals are read from the current snapshot, never hardcoded.
 - Every spoken fact comes from a template filled after validation.
-- Each menu says its relevant keys aloud.
+- The keypad menu, a readback and an offer to withdraw say their keys aloud. The welcome, the code entry and the store and lane readback ask for speech first. They name their keys when the caller asks for them or when speech has failed twice, and the welcome also in its second repeat after silence.
 
 ### 6.2 Key map
 
@@ -649,11 +652,13 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 | Open request | 6 | Status, then an explicit offer to withdraw while still unapproved |
 | Withdraw offer complete | 1 (fresh) | Withdraw, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws |
 | Withdraw offer complete | 2 | Keep the request |
-| Solo only | 9 | Advance the simulated cashier if it is waiting; otherwise say that nothing is waiting for it |
+| Solo only | 9 | Start the simulated cashier's review at once if a request is waiting; otherwise say that nothing is waiting for it |
 | Solo only | 8 | Request the review total when no request is open |
 | Staffed | 8, 9 | On a staffed call 8 and 9 are ignored silently, except where digits are typed. At the welcome they get the fixed prompt, like any other key with no action |
 
 The normal-call 1 never sends or withdraws a request.
+
+Speech can take the place of some keys. “Demo” and “code” do what 1 and 2 do at the welcome. The code can be said. “Yes” and “no” do what 1 and 2 do at the pairing readback. In a solo demo “I'm finished” does what 8 does. No words do what 1 does after a readback or an offer to withdraw.
 
 A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The exceptions are 8 and 9 on a staffed call, which are ignored silently; star while a quantity is typed, which clears the digits without a word; and digits other than 1, 2 and 7 while a request waits, which do not get this prompt.
 
@@ -714,7 +719,7 @@ Rules:
 - Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer.
 - An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
 - Help and repeat work without the language model.
-- The welcome is ordinary tracked speech, like every other message. When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key, or not say it, where that key would no longer do what the sentence says. The first time the welcome and the solo start line are said, the welcome's first three sentences, and the sentence that the cashier is simulated, are never left out for this reason.
+- The welcome is ordinary tracked speech, like every other message. When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key or words to say, or not say it, where they would no longer do what the sentence says. The first time the welcome and the solo start line are said, the welcome's first three sentences, and the sentence that the cashier is simulated, are never left out for this reason.
 - The line after a dropped connection ([F08](#f08-recovery)) is not tracked speech: the platform says it in its own voice.
 
 ### 6.7 Pause mode
@@ -728,22 +733,28 @@ Rules:
 
 ### 6.8 Fixed lines
 
-The words the call says at these moments, as built. Item names, counts and amounts are examples: they come from the catalog and the current register state. A line about a closed request leaves out the item, the count and “You can make a new request.” once the lane or the checkout has ended, and the item and the count while the bill cannot be read. A sentence that names a key is left out where that key would no longer do what it says. The lines for each request state are in [section 7.4](#74-request-states), and what each key says is in [keypad.md](keypad.md).
+The words the call says at these moments, as built. Item names, counts and amounts are examples: they come from the catalog and the current register state. A line about a closed request leaves out the item, the count and “You can make a new request.” once the lane or the checkout has ended, and the item and the count while the bill cannot be read. A sentence that names a key or words to say is left out where they would no longer do what it says. The lines for each request state are in [section 7.4](#74-request-states), and what each key says is in [keypad.md](keypad.md).
 
 | Moment | Words |
 |---|---|
-| Welcome | “Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.” |
-| Speech at the welcome | “Please choose with the keypad.”, then the choices |
+| Welcome | “Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. To try the demo, say demo. If you have a code from the cashier, say code.” |
+| Second repeat of the choices after silence | “To try the demo, say demo. If you have a code from the cashier, say code. You can also press 1 for the demo, or 2 if you have a code.” |
+| Speech at the welcome that was not understood | “Please say demo to try the demo, or code if you have a code from the cashier.” From the second time in a row also: “You can also press 1 for the demo, or 2 if you have a code.” |
 | Two unanswered repeats of the welcome | “No choice was made, so this call will end now. Goodbye.” |
 | Start of a solo demo, with the sample question | “This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.” |
-| Code entry | “Enter the six-digit code from the cashier. Press star to start again.” |
-| Speech during pairing | At the code: “Please use the keypad to enter the code.” At the readback: “Please use the keypad. Press 1 to connect, or 2 to cancel.” While the cashier has not answered: “Waiting for the cashier to accept.” |
-| Store and lane readback | “The code is for Lane 4821 at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.” Without the second sentence when 1 came first ([F01](#f01-pairing-and-isolated-baskets)). |
-| Third wrong code | “That code was not accepted. Pairing is not available on this call.”, then the choices of the welcome |
+| Code entry | “Please say the six-digit code from the cashier.” From the second failure on: “Please say the six-digit code from the cashier, or type it on the keypad.” |
+| Part of a code said, then quiet | “I heard three digits so far.” |
+| Spoken digits dropped | “Please say all six digits of the code.” From the second failure on: “Please say all six digits of the code, or type them on the keypad.” After a correction or star, “Let us start again.” comes first. |
+| Speech during pairing that was not understood | At the code: “I did not catch that.”, then the prompt for the code; after part of a code was said, words without a number get no line. At the readback: the question again, and from the second time in a row with the keys. |
+| Any speech while the cashier has not answered | “Waiting for the cashier to accept.” |
+| Store and lane readback | “That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you?” With the keys: “That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you? Say yes or no, or press 1 for yes, 2 for no.” Without the question when 1 came first ([F01](#f01-pairing-and-isolated-baskets)). |
+| Wrong code, spoken | “That code was not accepted. I heard four, eight, two, one, five, six.”, then the prompt for the code |
+| Third wrong code | “That code was not accepted. Pairing is not available on this call.”, then the choices of the welcome. After a spoken code the digits that the call heard come between the two sentences. |
+| First words after the link that may have been begun before it | “I did not catch that. Please say it again.” |
 | Key with no action | “That key does nothing here.”, said alone where 0 does nothing. Elsewhere what 0 does follows: “Press 0 for help.”, “Press 0 to hear the choices again.”, “Press 0 to leave the keypad menu.” or “Press 0 to go back to the item list.” |
 | End of a readback | “After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.” |
 | End of a withdraw offer | “After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.” |
-| 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” In a solo demo, while the request is still delivered and 9 reaches the simulated cashier: “Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.” |
+| 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” |
 | Three interrupted readbacks | “The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.” For a request, while factual replies are withheld: “Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.” An offer to withdraw that was interrupted three times gets the first line word for word; there 2 keeps the request. |
 | Request already open | “A request is already open. Press 6 for its status.” |
 | No answer to a spoken question after 1.5 seconds | “One moment.”, once for that question. What follows is the answer, or the recovery prompt, unless a key, an interruption by the caller's voice, new words or a change in whether the bill can be checked end the question first. Not said while a request or an offer to withdraw waits for its key. |
@@ -761,6 +772,8 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | Ready refused, a request is open | “Your basket cannot be marked ready yet, because your request for rice is still open. Press 6 for its status.” |
 | End refused, or Ready on a basket already ready | “The checkout cannot be finished yet, because your request for rice is still open. Press 6 for its status.” |
 | Solo, 9 with nothing waiting | “Nothing is waiting for the simulated cashier.” |
+| Solo, after a resolved request | “Ask about another item, or say, I'm finished.” While speech is paused: “Speech is paused. Press star to resume, or 8 for the review total.” |
+| “I'm finished” on a staffed call | “The cashier finishes the checkout.” It changes nothing. |
 | Feed loss | “There is a connection problem. I cannot give current bill details right now.” |
 | Watched line removed | “Instant coffee is no longer on the bill. I have stopped following it.” |
 | Pause | “Speech is paused. The microphone may still send audio to the speech providers. Keys still work. Alerts cannot be changed while speech is paused. Press star to resume.” |
@@ -825,7 +838,7 @@ A status is a claim with evidence.
 |---|---|---|
 | DRAFT | Item resolved, parameters validated, unsent. Next: cancel (2 or pause), expire, be replaced by a new request, clarify or confirm. | “Ask the cashier to change two packets to one?” |
 | QUEUED | A fresh 1 accepted once. The card is emitted. Next: wait for receipt. | “Sending your request.” |
-| DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request. Press 9 to have them review it.” For 6, and for the status asked for in speech, the solo demo says the first of these two sentences alone, then offers to withdraw ([F06](#f06-request-outcomes)). |
+| DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request and is checking it.” If the request has moved on when this line is sent: “The simulated cashier received your request.” |
 | DISCUSS | The cashier selects Check with shopper. The request stays open. | “The cashier would like to check the item with you.” |
 | APPROVED_PENDING | The cashier authorises an exact operation. One conditional register command is sent. | After 2 seconds without a result: “Approved. I’m waiting for the register.” |
 | VERIFIED | A committed, fresh snapshot meets the request. The request closes. | “Your bill now shows one packet. Your current total is nine hundred rupees.” (amounts from the snapshot). If the register already matched: “Your bill already shows one.” If the line of a quantity request shows a count other than the one asked for by the time this is said: “The register confirmed your request.”, then the line as it is now, for example “Two packets are on the register.” or “Instant coffee is no longer on the bill.” If the count cannot be said, the first sentence is said alone, with no total, unless the total was left to this message when the basket stopped being READY ([section 7.3](#73-cashier-action-rules)). If the item was removed and added again, the call says that instead: “Instant coffee was removed and added again. Two packets are on the register.” After a changed count, or an item added again, the total follows only if the cashier approved the change. |
@@ -848,8 +861,8 @@ The request deadlines and the pairing code validity are fixed by this specificat
 | Uncertain | 10 s | Fixed | APPROVED_PENDING with no verified commit | Moves to UNCERTAIN; reconciled through a fresh snapshot and the command result |
 | Pre-approval expiry | 120 s | Fixed | Entry to QUEUED; not reset by Check with shopper | EXPIRED; every stale control on the card is disabled |
 | Pairing code validity | 90 s | Fixed | Code issued | Code no longer accepted |
-| Welcome repeat | 8 s of silence | Configurable | Welcome menu spoken with no choice made | Menu repeated; after two unanswered repeats the call says goodbye and ends |
-| Code-entry clear | 10 s without a digit | Configurable | Last digit of a partial code | Entry cleared and prompt repeated; not counted as an attempt |
+| Welcome repeat | 8 s of silence | Configurable | Welcome menu spoken with no choice made | Choices repeated; after two unanswered repeats the call says goodbye and ends. Both wait while the caller is speaking, at most until 30 s after the last line |
+| Code-entry clear | 10 s without a digit | Configurable | Last digit of a partial code. For spoken digits, the last thing the caller did, and at the latest 30 s after the last digit | Entry cleared and the code asked for again; not counted as an attempt |
 | Cashier acceptance | 30 s | Configurable | Shopper confirms the store and lane readback | Code void; the caller hears that pairing did not complete |
 | Consent guard window | 300 ms | Configurable | Readback or withdraw offer finished | Consent gate arms |
 | Register heartbeat | every 5 s | Configurable | Staffed mode | Keeps source health live |
@@ -858,6 +871,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 | Model timeout | 3 s starting value | Configurable | Request to the language model | Recovery prompt with keypad options |
 | Alert quiet window | 1.5 s | Configurable | Caller stops speaking | A held optional alert may be spoken |
 | Coalescing window | 750 ms | Configurable | A register update | Updates within the window produce one announcement |
+| Solo review | about 5 s in which the caller does nothing | Fixed | Receipt line and anything after it spoken | The simulated cashier reviews the request; from 30 s after the receipt only a waiting offer to withdraw holds it back |
 | Solo call end | about 10 s of quiet | Configurable | Review total and repeat offer spoken | Call ends; any speech or keypress cancels the countdown |
 
 ### 7.6 State rules
@@ -898,16 +912,17 @@ The request deadlines and the pairing code validity are fixed by this specificat
 ### Before pairing
 
 - No item is disclosed before pairing.
-- Speech before a mode is chosen, or before pairing completes, is never sent to the language model. The caller hears a fixed prompt, one for each place: the welcome, the code entry, the readback and the wait for the cashier.
+- Speech before a mode is chosen, or before pairing completes, is never sent to the language model. The application reads it from closed lists of words, for the choice, the code and the answer to the readback, and answers with fixed lines.
+- Words that may have been begun before the link, or before a solo demo started, are not used. The call asks for them again ([F01](#f01-pairing-and-isolated-baskets)).
 - Refusal, timeout or failed pairing reveals nothing.
 
 ### Pairing codes
 
 - A code is six random digits, single-use and valid for 90 seconds.
 - It is unique among open codes and shown only on the issuing cashier's register.
-- The code is submitted on the sixth digit. `*` clears the entry. A partial entry is also cleared after 10 seconds without a digit; this does not count as an attempt. `#` leaves the digits and the 10 seconds as they are.
-- A call has three attempts. A wrong code with attempts left gets “That code was not accepted.” and the prompt for the code again, with no reason given. After three failures the call says that pairing is not available on this call and returns to the welcome menu.
-- Pairing needs two confirmations: the shopper presses 1 at the store and lane readback, and the cashier accepts the pending caller.
+- The code can be said or typed. It is submitted on the sixth digit. `*` clears the entry. A partial entry is also cleared after 10 seconds without a digit, for spoken digits 10 seconds in which the caller does nothing; this does not count as an attempt. `#` leaves the digits and the 10 seconds as they are.
+- A call has three attempts. A wrong code with attempts left gets “That code was not accepted.” and the prompt for the code again, with no reason given. If the code was spoken, the call says the digits that it heard. After three failures the call says that pairing is not available on this call and returns to the welcome menu.
+- Pairing needs two confirmations: the shopper says yes or presses 1 at the store and lane readback, and the cashier accepts the pending caller.
 - The cashier has 30 seconds (configurable) to accept the pending caller. After that the code is void, the caller hears “Pairing did not complete. Ask the cashier for a new code to try again.”, and the call goes back to the welcome.
 - A pending reservation cannot be reused by another call.
 - After any void (expiry, rejection by either side, or an acceptance that never came) the cashier sees an “Issue new code” button. Codes are never reissued automatically. A code cannot be issued while the lane is linked to a call.

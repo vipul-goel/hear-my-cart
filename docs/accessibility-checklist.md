@@ -130,13 +130,13 @@ This needs a phone, the number of a server running on a public host ([Twilio set
 
 Before the call, the cashier opens the register and presses **Load sample**: the answers below are those of the sample basket. When the shopper is asked for the code (N2), the cashier presses **Issue code** and reads the six digits aloud. A code is valid for 90 seconds.
 
-The shopper does not look at any screen, the phone's included, once the call is ringing. The second person talks nearby, and says words such as "yes", "one" and "send it", or plays a television, in every step but N9.
+The shopper does not look at any screen, the phone's included, once the call is ringing. The second person talks nearby, and says words such as "yes", "one" and "send it", or plays a television, in every step but N9. A "yes" from the second person right after the lane question can be taken as the shopper's answer. It asks for the connection only: it sends no request, and the cashier must still accept. Note it if it happens.
 
 | Step | The shopper does | Should happen | Status | Result |
 |---|---|---|---|---|
-| N1 | Calls and listens to the welcome. | The welcome, which says it is an automated AI assistant and that the store is a simulation, and offers 1 and 2. | Not performed yet | |
-| N2 | Presses 2 and enters the six digits. | The store and lane are read back, with 1 to connect and 2 to cancel. | Not performed yet | |
-| N3 | Presses 1. The cashier accepts. | "Waiting for the cashier to accept.", then "Connected. Ask about your bill or press 0 for help." | Not performed yet | |
+| N1 | Calls and listens to the welcome. | The welcome, which says it is an automated AI assistant and that the store is a simulation, and asks the caller to say "demo" or "code". | Not performed yet | |
+| N2 | Says "code", then says the six digits. If the call does not understand, presses 2 or types the digits. | The store and lane are read back, then "Shall I connect you?" | Not performed yet | |
+| N3 | Says "yes", or presses 1. The cashier accepts. | "Waiting for the cashier to accept.", then "Connected. Ask about your bill or press 0 for help." | Not performed yet | |
 | N4 | Asks how many coffees there are, over the talking. | "Instant coffee. Two packets are on the register." | Not performed yet | |
 | N5 | Asks to have the instant coffee made one. | The readback, ending with 1 to send, 2 to cancel, 7 to hear it again. | Not performed yet | |
 | N6 | Presses nothing for a minute while the second person goes on talking. | No request card appears at the register. Note what the call says. | Not performed yet | |

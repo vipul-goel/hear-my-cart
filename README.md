@@ -40,7 +40,9 @@ You read the welcome, one sentence at a time. Then type:
 - `/1` for a solo demo with a simulated cashier; no browser is needed;
 - `/2` for a staffed checkout. Click **Issue code** on the register page, type `/` and the six digits, then `/1`, and click **Accept caller**.
 
-After that, try `How many coffees?`, then `Ask them to make it one.` When the whole readback has been shown, type `/1` to send the request. In a solo demo, `/9` has the simulated cashier review it. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
+You can say these too: `demo`, or `code`, then the six digits, then `yes` at the lane.
+
+After that, try `How many coffees?`, then `Ask them to make it one.` When the whole readback has been shown, type `/1` to send the request. In a solo demo, the simulated cashier then reviews it by itself, about 5 seconds after the call says that it was received; `/9` starts the review at once. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
 
 ### The typed caller
 
@@ -78,13 +80,13 @@ The first command builds the register page into `apps/web/dist`. The second star
 
 ## What a call does
 
-- **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and offers 1 for a solo demo and 2 for a staffed checkout.
-- **Pairing.** The caller types the six-digit code that the cashier reads out, hears the lane and the store, and presses 1. The cashier then accepts. Until then the call says nothing about the bill.
+- **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and asks for a choice: "demo" for a solo demo, or "code" for a staffed checkout. 1 and 2 do the same.
+- **Pairing.** The caller says or types the six-digit code that the cashier reads out, hears the lane and the store, and says "yes" or presses 1. The cashier then accepts. Until then the call says nothing about the bill.
 - **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
 - **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back, and only a fresh press of 1 after that sends it. A spoken "yes" never does. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
 - **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
-- **Solo demo.** The caller gets a sample bill of their own. 9 has the simulated cashier review a request that was sent, and 8 gives the review total. About 10 seconds of quiet after it end the call.
+- **Solo demo.** The caller gets a sample bill of their own. Once a request has been sent, the simulated cashier begins its review without being asked, about 5 seconds after the call says that the request was received. Anything the caller says or presses in that time starts the 5 seconds again, but 9 can start the review at once. "I'm finished" or 8 gives the review total. About 10 seconds of quiet after it end the call.
 
 Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge-guide.md) goes through the solo demo.
 
@@ -109,7 +111,7 @@ The model never:
 - writes a spoken fact. Every item, count and amount comes from fixed sentences filled from the register;
 - changes the bill, or confirms, sends, approves or withdraws a request;
 - chooses a lane or a call;
-- receives the code typed on the keypad or the caller's number. The server also removes long runs of digits from what the caller says before the model gets it.
+- receives the code when the caller says or types it to pair, or the caller's number. At the welcome and during pairing the server reads speech itself, from fixed lists of words. It also removes long runs of digits from what the caller says before the model gets it.
 
 Keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call offers the keypad, and a correction can be prepared by keys alone.
 
@@ -136,7 +138,7 @@ State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE
 ## Limitations
 
 - **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request. What the events say is still assumed, and this has not been tried on a call, so leave the setting alone until the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. The one exception is the keypad test flow (`VOICE_FLOW=probe`): it sends no request whatever happens, so it may run with `event`, and that is how the values are to be confirmed. Whether the text that the platform reports as played is as assumed shows only in log lines written with `event`. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
-- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
+- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said, to time the simulated cashier's review and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
 - **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A 1 after the first reading then sends nothing.
 - **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
 - **Limit on codes.** After three wrong codes a call goes back to the welcome. A caller can enter five codes in 10 minutes by default, and a correct one counts too. All typed calls of one server share those five.

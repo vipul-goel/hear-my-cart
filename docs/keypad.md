@@ -1,6 +1,6 @@
 # Keypad guide
 
-This page says what each key does in each part of a call, in the order a caller meets them. It describes the call as it is built now.
+This page says what each key does in each part of a call, in the order a caller meets them. It describes the call as it is built now. You can speak instead at the welcome, when you give the code, when the call checks the lane and while you ask about the bill. Sending a request and withdrawing one need the 1 key.
 
 A call is one of two kinds. In a solo demo the bill is a sample and the cashier is simulated. In a staffed call a person is the cashier, at a simulated register. The [judge guide](judge-guide.md) goes through the solo demo step by step.
 
@@ -8,7 +8,7 @@ A call is one of two kinds. In a solo demo the bill is a sample and the cashier 
 
 The three live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
 
-With the default settings a phone call cannot send a request. The server then never takes its own speech as finished, so it never takes a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can send one, but that relies on assumptions about the phone platform and has not been tried on a call. The keys that follow a sent request, such as 9 to have it reviewed, have therefore done their work only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
+With the default settings a phone call cannot send a request. The server then never takes its own speech as finished, so it never takes a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can send one, but that relies on assumptions about the phone platform and has not been tried on a call. What follows a sent request, such as the simulated cashier's review, has therefore happened only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
 
 ## Keys with no use
 
@@ -22,44 +22,48 @@ A few keys get no line at all. The lists below say so for each of them.
 
 <!-- keypad: welcome -->
 
-The call starts here. The choices are: "Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again."
+The call starts here. The choices are: "To try the demo, say demo. If you have a code from the cashier, say code." The keys do the same:
 
 - **0**: Says the choices again.
 - **1**: Starts a solo demo.
 - **2**: Starts a staffed call, and asks for the code from the cashier.
 
-After 8 seconds with no choice the call says the choices again. It does this twice, then says goodbye and ends. Speech does not choose here: the call asks you to use the keypad.
+Saying "demo" does what 1 does, and "code" does what 2 does. You can also say the six digits of the code at once. When it does not understand your words, the call says: "Please say demo to try the demo, or code if you have a code from the cashier." If that happens twice in a row, it adds: "You can also press 1 for the demo, or 2 if you have a code."
+
+After 8 seconds with no choice the call says the choices again. It does this twice, the second time with the keys 1 and 2, then says goodbye and ends.
 
 ## Entering the cashier's code
 
 <!-- keypad: pairingCode -->
 
-Only a staffed call has this part. The call says: "Enter the six-digit code from the cashier. Press star to start again."
+Only a staffed call has this part. The call says: "Please say the six-digit code from the cashier." You can say the code or type it. After a second failure here, such as a wrong code or words the call did not catch, it says: "Please say the six-digit code from the cashier, or type it on the keypad."
 
 - **0 to 9**: A digit of the code. The sixth digit submits the code, with no other key to press.
-- **Star (\*)**: Clears the digits typed so far, without a word. Type the code from its first digit.
+- **Star (\*)**: Clears the digits typed so far, without a word. Type the code from its first digit. If the call holds digits that you said, it drops them and says: "Let us start again. Please say all six digits of the code."
 
 Here 0 is a digit, so it gives no help. Hash does not submit the code: it has no use, and the digits typed so far stay. If you stop part of the way for 10 seconds, the call clears the digits and asks for the code again. That does not count as a try.
 
-After a wrong code the call says so and asks again. After the third wrong code it goes back to the welcome.
+You can say the six digits together or in groups. If you stop after a group, the call says how many digits it has, for example "I heard three digits so far." If you say nothing more for 10 seconds, it drops them and asks for all six again. If a group of two to five digits begins with all the digits you have said so far, the call takes it as a new start and asks for all six. Digits that you say and digits that you type never make one code together.
+
+After a wrong code the call says so and asks again. If you said the code, it also says the digits that it heard. After the third wrong code it goes back to the welcome.
 
 ## Checking the lane
 
 <!-- keypad: pairingReadback -->
 
-After a correct code the call says the lane and the store, for example: "The code is for Lane 4821 at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel."
+After a correct code the call says the lane and the store, for example: "That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you?" Say yes or no, or use a key:
 
 - **1**: Confirms the lane, and the call waits for the cashier to accept you. You can press it before the message ends.
 - **2**: Does not connect. The call goes back to the welcome, and you need a new code to try again.
 - **8 and 9**: The call says nothing.
 
-0 has no use here.
+0 has no use here. "Yes" does what 1 does, and "no" does what 2 does. A yes said before the question has gone out does not count, and the call asks again. This yes only asks for the connection: it sends no request, and the cashier must still accept you.
 
 ## Waiting for the cashier
 
 <!-- keypad: pairingWait -->
 
-The call says "Waiting for the cashier to accept." No key does anything until the cashier accepts you, and 0 gives no help here.
+The call says "Waiting for the cashier to accept." No key does anything until the cashier accepts you, and 0 gives no help here. If you speak, the call says the same line again.
 
 - **8 and 9**: The call says nothing.
 
@@ -69,21 +73,21 @@ When the cashier accepts, you hear: "Connected. Ask about your bill or press 0 f
 
 <!-- keypad: linked -->
 
-This is the main part of both kinds of call. You can speak or use these keys.
+This is the main part of both kinds of call. You can speak or use these keys. If you may have begun to speak before the call was connected or the demo started, the call does not use those words and says: "I did not catch that. Please say it again." This can also happen to a sentence that was new.
 
 - **0**: Help. Says the keys of this part of the call.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
 - **5**: Says the discounts on the bill.
-- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the status is that the simulated cashier received your request, it says only "The simulated cashier received your request." before the offer, without naming 9. Asking for the status in speech does the same.
+- **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the simulated cashier has your request and has not reviewed it, the status is "The simulated cashier received your request and is checking it." Asking for the status in speech does the same.
 - **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since.
-- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status."
-- **9** (solo demo): Has the simulated cashier review the request you sent. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call with the default settings it always says that.
+- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8.
+- **9** (solo demo): Has the simulated cashier review the request you sent at once. You do not need it: the review begins by itself about 5 seconds after the call has said that the request was received, if you do nothing in that time. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call with the default settings it always says that.
 - **8 and 9** (staffed call): The call says nothing. Only the cashier can do these things.
 - **Star (\*)**: Pauses speech, so that what you say is not acted on. The microphone may still send audio to the speech providers. Keys still work. Press it again to turn speech back on.
 - **Hash (#)**: Opens the keypad menu, where you can ask for a change without speaking.
 
-1 and 2 have no use here. A 1 in this part of the call never sends a request.
+1 and 2 have no use here. A 1 in this part of the call never sends a request. In a staffed call, "I'm finished" changes nothing, and the call says: "The cashier finishes the checkout."
 
 In a solo demo, about 10 seconds of quiet after the review total end the call. Any key keeps it going. 8 says the review total again, and the 10 seconds then start again. So does 7, if the review total was the last answer you heard.
 
@@ -159,10 +163,10 @@ Saying "yes" never sends a request. If you speak over the message, the call read
 The same rules hold as after a readback. Once the message has finished:
 
 - **1**: Withdraws the request. A 1 pressed while the call is still working out what you said does not count, as above.
-- **2**: Keeps the request. It works at any time, also before the message has finished. In a solo demo the call then says: "Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it." The last sentence is said only while the status is still that the simulated cashier received your request, and only where 9 reaches the simulated cashier, so not in the keypad menu.
+- **2**: Keeps the request. It works at any time, also before the message has finished. In a solo demo the call then says: "Nothing was sent. Your request was not withdrawn and is still open."
 - **7**: Says the offer again.
 - **0, 3, 4, 5, 6, 8 and 9**: The call says nothing, and the offer still waits.
 - **Star (\*)**: Ends the offer, keeps the request and pauses speech. If speech was already paused, it turns speech on again and the offer still waits.
 - **Hash (#)**: Does nothing while the offer waits, unless the message has been interrupted three times and the call has stopped reading it. It then ends the offer, keeps the request and opens the keypad menu.
 
-In a solo demo, press 2 to keep the request before you press 9. While the offer waits, 9 does not reach the simulated cashier. An offer with no answer ends after 45 seconds, and the request stays open. An offer that ends in another way than by 2 gets no sentence about 9. The first news that the simulated cashier received your request still names 9, and so does 7 when it says that status without the offer.
+Saying "yes" never withdraws a request. An offer with no answer ends after 45 seconds, and the request stays open. In a solo demo the simulated cashier does not begin its review while the offer waits, and 9 does not start it. Press 2 to keep the request: the review then begins by itself, about 5 seconds after the call has said so if you do nothing, or sooner if the request has already waited 30 seconds.
