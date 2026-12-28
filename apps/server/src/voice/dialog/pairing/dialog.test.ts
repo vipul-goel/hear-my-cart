@@ -4,13 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { CallStanding, PairingStepRefusal } from '../../../services/facade.js';
 import {
   CODE_ATTEMPTS_USED,
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
-  SPEECH_AT_READBACK,
-  SPEECH_IN_CODE_ENTRY,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
   laneReadback,
@@ -18,15 +14,22 @@ import {
 import {
   ACCEPTED,
   CODE,
+  CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
+  CODE_PROMPT,
+  CODE_PROMPT_OR_TYPE,
   CODE_STEP,
   CONNECT,
   DONE,
   LANE,
+  LANE_ALONE,
   LINKED_STEP,
   NOT_COMPLETED,
+  QUESTION,
   READBACK,
   READBACK_STEP,
   REJECT,
+  SPOKEN_CODE,
   STAY,
   STORE,
   WAIT_STEP,
@@ -48,13 +51,14 @@ import {
  * one code that matches, unless a test replaces an answer. Each test checks the exact step given
  * back, the exact lines queued, in order, and the exact calls made into the session facade. The
  * dialog takes a pairing step (`enterCode`, `confirmLane`, `rejectLane`) only for a full code and
- * for 1 or 2 at the readback: never on 2 at the welcome, for a cleared code, for speech or for an
- * announcement, where it at most reads the standing.
+ * for 1 or 2 at the readback, or the words that stand for them: never on 2 at the welcome, for a
+ * cleared code, for any other speech or for an announcement, where it at most reads the standing.
+ * The spoken code and the spoken answer have files of their own (`spoken-code.test.ts`,
+ * `spoken-answer.test.ts`).
  */
 
 /** The readback of the fake facades' lane and store. */
-const SAID_READBACK =
-  'The code is for Lane 7Q at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.';
+const SAID_READBACK = QUESTION;
 
 const UNAVAILABLE = welcomeStep(PAIRING_UNAVAILABLE);
 
@@ -178,7 +182,7 @@ describe('[F01] a full code from the code entry', () => {
     expect(rig.heard()).toEqual([CODE_NOT_ACCEPTED]);
     expect(rig.calls()).toEqual(['enterCode', 'standing']);
     expect(rig.dialog.code('222222', rig.session)).toEqual(STAY);
-    expect(rig.heard()).toEqual([CODE_NOT_ACCEPTED]);
+    expect(rig.heard()).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     expect(rig.calls()).toEqual(['enterCode', 'standing']);
     // The code that matches still works on the third attempt.
     expect(rig.dialog.code(CODE, rig.session)).toEqual(READBACK_STEP);
@@ -339,19 +343,16 @@ describe('[F01] 1 at the readback', () => {
 });
 
 describe('[F01] the readback as the speech queue sends it', () => {
-  /** The readback once 1 was accepted: its first sentence alone. */
-  const WITHOUT_KEYS = 'The code is for Lane 7Q at Hear My Cart Demo Store.';
-
-  it('[F01] not sent yet as 1 is accepted: the lane and the store are said without the keys, then that the call waits; one line each', () => {
+  it('[F01] not sent yet as 1 is accepted: the lane and the store are said without the question, then that the call waits; one line each', () => {
     const rig = atCodeEntry();
     rig.queueHolds = true;
     rig.dialog.code(CODE, rig.session);
     expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
-    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+    expect(rig.heard()).toEqual([LANE_ALONE, WAITING_FOR_CASHIER]);
     usedNothingElse(rig);
   });
 
-  it('[F01] not sent yet as 1 and the cashier’s accept have come: the lane and the store are still said without the keys', () => {
+  it('[F01] not sent yet as 1 and the cashier’s accept have come: the lane and the store are still said without the question', () => {
     const rig = atCodeEntry();
     rig.queueHolds = true;
     rig.dialog.code(CODE, rig.session);
@@ -359,11 +360,11 @@ describe('[F01] the readback as the speech queue sends it', () => {
     rig.fakes.pairing.accept();
     expect(rig.dialog.heard(ACCEPTED, rig.session)).toEqual(LINKED_STEP);
     // The conversation withdraws the line about the wait, which holds for the wait alone.
-    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+    expect(rig.heard()).toEqual([LANE_ALONE, WAITING_FOR_CASHIER]);
     usedNothingElse(rig);
   });
 
-  it('[F01] sent before 1: said with its keys, and not again for the 1', () => {
+  it('[F01] sent before 1: said with its question, and not again for the 1', () => {
     const rig = atCodeEntry();
     rig.dialog.code(CODE, rig.session);
     expect(rig.heard()).toEqual([SAID_READBACK]);
@@ -371,23 +372,23 @@ describe('[F01] the readback as the speech queue sends it', () => {
     expect(rig.heard()).toEqual([WAITING_FOR_CASHIER]);
   });
 
-  it('[F01] not sent yet, with speech or a key that does nothing in between: said with its keys, which still act', () => {
+  it('[F01] not sent yet, with speech or a key that does nothing in between: said once, with its question', () => {
     const rig = atCodeEntry();
     rig.queueHolds = true;
     rig.dialog.code(CODE, rig.session);
-    rig.dialog.speech(rig.session);
+    expect(rig.answers('Which shop is that?')).toEqual(STAY);
     expect(rig.dialog.heard(ACCEPTED, rig.session)).toEqual(STAY);
-    expect(rig.heard()).toEqual([SAID_READBACK, SPEECH_AT_READBACK]);
+    expect(rig.heard()).toEqual([SAID_READBACK]);
   });
 
-  it('[F01] a readback asked for by 2 at the welcome, on a call that still holds its reservation, loses its keys the same way', () => {
+  it('[F01] a readback asked for by 2 at the welcome, on a call that still holds its reservation, loses its question the same way', () => {
     const rig = pairingRig();
     rig.queueHolds = true;
     rig.script.standing = () => ({ state: 'reserved', readback: READBACK });
     rig.script.confirmLane = () => DONE;
     expect(rig.dialog.start(rig.session)).toEqual(READBACK_STEP);
     expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
-    expect(rig.heard()).toEqual([WITHOUT_KEYS, WAITING_FOR_CASHIER]);
+    expect(rig.heard()).toEqual([LANE_ALONE, WAITING_FOR_CASHIER]);
   });
 
   it('[F01] a queue that threw for the readback: the 1 is taken all the same, and the readback is not queued again', () => {
@@ -497,37 +498,58 @@ describe('[F01] the pairing announcements', () => {
 });
 
 describe('[F01] caller speech on the staffed path', () => {
-  it('[F01] gets a fixed line for where the dialog stands, the call stays where it is, and no facade is used (EC-PAIR-04)', () => {
-    const places: readonly [PairingRig, string][] = [
-      [atCodeEntry(), SPEECH_IN_CODE_ENTRY],
-      [atReadback(), SPEECH_AT_READBACK],
-      [inWait(), WAITING_FOR_CASHIER],
+  it('[F01] speech that is not understood gets a line for where the dialog stands, the call stays where it is, and no facade is used (EC-PAIR-04)', () => {
+    const entry = atCodeEntry();
+    const readback = atReadback();
+    const wait = inWait();
+    const places: readonly [PairingRig, () => unknown, string][] = [
+      [
+        entry,
+        () => entry.says('Is this the right checkout?'),
+        `I did not catch that. ${CODE_PROMPT}`,
+      ],
+      [readback, () => readback.answers('Which shop is that?'), SAID_READBACK],
+      [wait, () => wait.dialog.speech(wait.session), WAITING_FOR_CASHIER],
     ];
-    for (const [rig, line] of places) {
-      expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+    for (const [rig, speak, line] of places) {
+      expect(speak()).toEqual(STAY);
       expect(rig.heard()).toEqual([line]);
       expect(rig.calls()).toEqual([]);
       usedNothingElse(rig);
     }
   });
 
-  it('[F01] speech changes nothing else: after speech in the code entry the next full code is entered, and after speech at the readback 1 still connects', () => {
+  it('[F01] speech that is not understood changes nothing else: after it the next full typed code is entered, and 1 at the readback still connects', () => {
     const rig = atCodeEntry();
-    rig.dialog.speech(rig.session);
+    rig.says('Is this the right checkout?');
     expect(rig.dialog.code(CODE, rig.session)).toEqual(READBACK_STEP);
-    rig.dialog.speech(rig.session);
+    rig.answers('Which shop is that?');
     expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
     expect(rig.heard()).toEqual([
-      SPEECH_IN_CODE_ENTRY,
+      `I did not catch that. ${CODE_PROMPT}`,
       SAID_READBACK,
-      SPEECH_AT_READBACK,
+      SAID_READBACK,
       WAITING_FOR_CASHIER,
     ]);
   });
 
-  it('[F01] off the path it says nothing', () => {
+  it('[F01] off the path, or in another place of it, nothing said is taken: no line, no step and no facade', () => {
     for (const rig of [pairingRig(), linkedRig(), backAtWelcome()]) {
       expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+      expect(rig.says(SPOKEN_CODE)).toEqual(STAY);
+      expect(rig.answers('Yes.')).toEqual(STAY);
+      expect(rig.answers('No.')).toEqual(STAY);
+      expect(rig.heard()).toEqual([]);
+      expect(rig.calls()).toEqual([]);
+    }
+    for (const rig of [atCodeEntry(), inWait()]) {
+      expect(rig.answers('Yes.')).toEqual(STAY);
+      expect(rig.answers('No.')).toEqual(STAY);
+      expect(rig.heard()).toEqual([]);
+      expect(rig.calls()).toEqual([]);
+    }
+    for (const rig of [atReadback(), inWait()]) {
+      expect(rig.says(SPOKEN_CODE)).toEqual(STAY);
       expect(rig.heard()).toEqual([]);
       expect(rig.calls()).toEqual([]);
     }
@@ -544,6 +566,10 @@ describe('[F01] once the call is over', () => {
       expect(rig.dialog.act(CONNECT, rig.session)).toEqual(STAY);
       expect(rig.dialog.act(REJECT, rig.session)).toEqual(STAY);
       expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+      expect(rig.says(SPOKEN_CODE)).toEqual(STAY);
+      expect(rig.answers('Yes.')).toEqual(STAY);
+      expect(rig.answers('No.')).toEqual(STAY);
+      rig.dialog.callerActive();
       expect(rig.dialog.heard(ACCEPTED, rig.session)).toEqual(STAY);
       expect(rig.dialog.heard(NOT_COMPLETED, rig.session)).toEqual(STAY);
       rig.dialog.stop();
@@ -641,10 +667,10 @@ describe('[F01] nothing about a basket before the link', () => {
     lines.push(CODE_PROMPT);
     linked.dialog.code('111111', linked.session);
     linked.dialog.cleared(linked.session);
-    linked.dialog.speech(linked.session);
+    linked.says('Is this the right checkout?');
     linked.dialog.code('222222', linked.session);
     linked.dialog.code(CODE, linked.session);
-    linked.dialog.speech(linked.session);
+    linked.answers('Which shop is that?');
     linked.dialog.act(CONNECT, linked.session);
     linked.dialog.speech(linked.session);
     linked.fakes.pairing.accept();
@@ -671,15 +697,15 @@ describe('[F01] nothing about a basket before the link', () => {
     expect(lines).toEqual([
       CODE_PROMPT,
       CODE_NOT_ACCEPTED,
-      CODE_PROMPT,
-      SPEECH_IN_CODE_ENTRY,
-      CODE_NOT_ACCEPTED,
+      CODE_PROMPT_OR_TYPE,
+      `I did not catch that. ${CODE_PROMPT_OR_TYPE}`,
+      CODE_NOT_ACCEPTED_OR_TYPE,
       SAID_READBACK,
-      SPEECH_AT_READBACK,
+      SAID_READBACK,
       WAITING_FOR_CASHIER,
       WAITING_FOR_CASHIER,
       CODE_NOT_ACCEPTED,
-      CODE_NOT_ACCEPTED,
+      CODE_NOT_ACCEPTED_OR_TYPE,
     ]);
     expect(reasons).toEqual([
       NOT_CONNECTED,
@@ -690,8 +716,7 @@ describe('[F01] nothing about a basket before the link', () => {
     ]);
     for (const line of [...lines, ...reasons]) {
       expect(line, line).not.toMatch(BASKET_WORDS);
-      const withoutKeys = line.replace(LANE, '').replace('Press 1 to connect, or 2 to cancel.', '');
-      expect(withoutKeys, line).not.toMatch(/\d/);
+      expect(line.replace(LANE, ''), line).not.toMatch(/\d/);
       if (line !== SAID_READBACK) {
         expect(line, line).not.toContain(LANE);
         expect(line, line).not.toContain(STORE);

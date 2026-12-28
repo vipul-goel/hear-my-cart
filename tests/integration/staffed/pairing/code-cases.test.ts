@@ -7,6 +7,7 @@ import {
   ATTEMPTS_PER_CALL,
   CODE_ATTEMPTS_USED,
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CODE_VALIDITY_MS,
   CONNECTED,
@@ -296,7 +297,9 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     const staffed = await dial(world, FIRST_CALLER);
     expect(await press(world, staffed, '2')).toEqual([CODE_PROMPT]);
     for (let attempt = 1; attempt < ATTEMPTS_PER_CALL; attempt += 1) {
-      expect(await press(world, staffed, otherCode(code, attempt))).toEqual([CODE_NOT_ACCEPTED]);
+      expect(await press(world, staffed, otherCode(code, attempt))).toEqual([
+        attempt === 1 ? CODE_NOT_ACCEPTED : CODE_NOT_ACCEPTED_OR_TYPE,
+      ]);
     }
     expect(await press(world, staffed, otherCode(code, ATTEMPTS_PER_CALL))).toEqual([
       CODE_ATTEMPTS_USED,
@@ -329,7 +332,7 @@ describe('[T01] codes that must not pair, in whole calls through the real app', 
     const staffed = await dial(world, FIRST_CALLER);
     expect(await press(world, staffed, '2')).toEqual([CODE_PROMPT]);
     expect(await press(world, staffed, otherCode(code, 1))).toEqual([CODE_NOT_ACCEPTED]);
-    expect(await press(world, staffed, otherCode(code, 2))).toEqual([CODE_NOT_ACCEPTED]);
+    expect(await press(world, staffed, otherCode(code, 2))).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     expect(callPairingOf(world, staffed).failedAttempts).toBe(ATTEMPTS_PER_CALL - 1);
 
     // The correct code, then 2 at its readback: the code is void, and 2 there is not an attempt.

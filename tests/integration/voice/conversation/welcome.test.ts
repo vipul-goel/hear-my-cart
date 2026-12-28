@@ -19,10 +19,11 @@ import {
 
 /*
  * The welcome menu of a whole call, before any mode is chosen (docs/FEATURES.md, F01 and section
- * 6.2; docs/TEST_PLAN.md, T01): 1 starts a solo demo, 2 a staffed checkout and 0 repeats the
- * choices. Any other key gets the fixed prompt for a key with no action. Speech is never sent to
- * the language model, and nothing about a basket is said. With no choice, the menu is repeated
- * after 8 seconds of silence, and after two unanswered repeats the call says goodbye and ends.
+ * 6.2; docs/TEST_PLAN.md, T01): it offers two words to say. 1 starts a solo demo, 2 a staffed
+ * checkout and 0 repeats the choices. Any other key gets the fixed prompt for a key with no action.
+ * Speech is never sent to the language model, and nothing about a basket is said. With no choice,
+ * the menu is repeated after 8 seconds of silence, the second time with 1 and 2 named, and after
+ * two unanswered repeats the call says goodbye and ends.
  */
 
 endConversationsAfterEach();
@@ -100,13 +101,14 @@ describe('[T01] the welcome menu of a whole call', () => {
     },
   );
 
-  it('[T01] 0 at the welcome repeats the choices of 1 and 2 and chooses no mode (EC-PAIR-02)', async () => {
+  it('[T01] 0 at the welcome repeats the choices, the words demo and code, and chooses no mode (EC-PAIR-02)', async () => {
     const conversation = await dialIn();
     finishSpeech(conversation);
     const spoken = await spokenAfter(conversation, () => press(conversation, '0'));
     const choices = spoken.join(' ');
-    expect(choices, 'the choices name 1').toMatch(keyNamed('1'));
-    expect(choices, 'the choices name 2').toMatch(keyNamed('2'));
+    expect(choices, 'the choices offer the demo').toMatch(wholeWords('say demo'));
+    expect(choices, 'the choices offer a code').toMatch(wholeWords('say code'));
+    expect(choices, 'the choices name no key').not.toMatch(/\p{N}/u);
     expectNothingDisclosed(spoken, 'the choices');
     expectNoModeChosen(conversation);
   });
@@ -139,8 +141,14 @@ describe('[T01] the welcome menu of a whole call', () => {
       await wait(conversation, 1);
       const lines = call.utterances().slice(heard);
       const repeated = lines.join(' ');
-      expect(repeated, `the ${repeat} repeat names 1`).toMatch(keyNamed('1'));
-      expect(repeated, `the ${repeat} repeat names 2`).toMatch(keyNamed('2'));
+      expect(repeated, `the ${repeat} repeat offers the demo`).toMatch(wholeWords('say demo'));
+      expect(repeated, `the ${repeat} repeat offers a code`).toMatch(wholeWords('say code'));
+      if (repeat === 'first') {
+        expect(repeated, 'the first repeat names no key').not.toMatch(/\p{N}/u);
+      } else {
+        expect(repeated, 'the second repeat names 1').toMatch(keyNamed('1'));
+        expect(repeated, 'the second repeat names 2').toMatch(keyNamed('2'));
+      }
       expect(call.endReceived(), `the call goes on after the ${repeat} repeat`).toBe(false);
       heard = call.utterances().length;
       speechEnds = estimatedEnd(lines, scheduler.now());

@@ -49,19 +49,23 @@ import {
 
 /** The choices of the welcome menu; they also follow the reason a pairing led back to it. */
 export const WELCOME_CHOICES =
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+  'To try the demo, say demo. If you have a code from the cashier, say code.';
 /** The first line of every call. */
 export const WELCOME =
   'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
   'Please do not say personal or payment details on this call. ' +
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+  'To try the demo, say demo. If you have a code from the cashier, say code.';
 
 /** The name of the demo store, as the readback says it. */
 export const STORE = 'Hear My Cart Demo Store';
 
 /* The staffed path before the link. */
-export const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
+export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
+/** The prompt from the second failure of a code entry on: it also offers typing. */
+export const CODE_PROMPT_OR_TYPE =
+  'Please say the six-digit code from the cashier, or type it on the keypad.';
 export const CODE_NOT_ACCEPTED = `That code was not accepted. ${CODE_PROMPT}`;
+export const CODE_NOT_ACCEPTED_OR_TYPE = `That code was not accepted. ${CODE_PROMPT_OR_TYPE}`;
 export const PAIRING_UNAVAILABLE = 'Pairing is not available on this call.';
 export const CODE_ATTEMPTS_USED = `That code was not accepted. ${PAIRING_UNAVAILABLE}`;
 export const TOO_MANY_CODES = 'Too many codes have been tried. Please try again later.';
@@ -69,19 +73,21 @@ export const WAITING_FOR_CASHIER = 'Waiting for the cashier to accept.';
 export const NOT_CONNECTED = 'Not connected. Ask the cashier for a new code to try again.';
 export const PAIRING_NOT_COMPLETED =
   'Pairing did not complete. Ask the cashier for a new code to try again.';
-export const SPEECH_IN_CODE_ENTRY = 'Please use the keypad to enter the code.';
-export const SPEECH_AT_READBACK = 'Please use the keypad. Press 1 to connect, or 2 to cancel.';
+/** Speech in the code entry that holds no code: the first time, and from the second failure on. */
+export const SPEECH_IN_CODE_ENTRY = `I did not catch that. ${CODE_PROMPT}`;
+export const SPEECH_IN_CODE_ENTRY_OR_TYPE = `I did not catch that. ${CODE_PROMPT_OR_TYPE}`;
 
-/** The store and lane read back after a correct code of this lane. */
+/** The store and lane read back after a correct code of this lane, and after speech there that is no answer. */
 export function readbackOf(lane: WatchedLane): string {
-  return `The code is for ${lane.lane} at ${STORE}. Press 1 to connect, or 2 to cancel.`;
+  return `That is ${lane.lane} at ${STORE}. Shall I connect you?`;
 }
 
 /** The line when the cashier accepts the pending caller. */
 export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 
-/** The fixed prompt for speech at the welcome. */
-export const SPEECH_AT_WELCOME = `Please choose with the keypad. ${WELCOME_CHOICES}`;
+/** The fixed prompt for speech at the welcome that chooses nothing. */
+export const SPEECH_AT_WELCOME =
+  'Please say demo to try the demo, or code if you have a code from the cashier.';
 
 /* ------------------------------------------------------------------------------------------ *
  * The documented limits

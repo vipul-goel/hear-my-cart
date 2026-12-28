@@ -53,6 +53,15 @@ export const WELCOME_NO_ACTION = 'That key does nothing here. Press 0 to hear th
 /** The fixed prompt for a key with no action where 0 does nothing: the readback and the wait. */
 export const NO_ACTION_HERE = 'That key does nothing here.';
 
+/** The lines of the code entry, word for word. From the second failure on they also offer typing. */
+export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
+export const CODE_PROMPT_OR_TYPE =
+  'Please say the six-digit code from the cashier, or type it on the keypad.';
+export const CODE_NOT_ACCEPTED = `That code was not accepted. ${CODE_PROMPT}`;
+export const CODE_NOT_ACCEPTED_OR_TYPE = `That code was not accepted. ${CODE_PROMPT_OR_TYPE}`;
+/** What speech that holds no code gets there the first time. */
+export const NO_CODE_HEARD = `I did not catch that. ${CODE_PROMPT}`;
+
 export interface PairingCall {
   readonly h: ConversationHarness;
   /** The call's own facades: the fakes that accept `CODE` for `LANE`. */

@@ -102,6 +102,8 @@ interface HarnessOptions {
   readonly active?: boolean;
   /** False gives a flow without `gateKey`. Default: true. */
   readonly reportKeys?: boolean;
+  /** True gives a flow that also takes `digitsRestarted`. Default: false. */
+  readonly restarts?: boolean;
   readonly start?: boolean;
   readonly tracker?: PlaybackTracker;
 }
@@ -219,6 +221,13 @@ function harness(options: HarnessOptions = {}): Harness {
             enter('callerActive', args);
           },
         }),
+    ...(options.restarts === true
+      ? {
+          digitsRestarted: (...args: unknown[]) => {
+            enter('digitsRestarted', args);
+          },
+        }
+      : {}),
   };
 
   const session = createCallSession({
@@ -835,6 +844,94 @@ describe('[F06] call session: when the fact is told', () => {
     const told = run(true);
     expect(told.facts()).toBe(FACTS_OF_EVERY_INPUT);
     expect(without.logged()).toEqual(told.logged());
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Star in a digit entry
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F01] call session: the flow is told that star cleared a digit entry', () => {
+  const ENTRIES: readonly { readonly name: string; readonly first: (h: Harness) => void }[] = [
+    { name: 'a partial code', first: enterCode('48') },
+    { name: 'a code entry with no digit', first: enterCode() },
+    { name: 'a quantity entry', first: enterQuantity('12') },
+    { name: 'a quantity entry with no digit', first: enterQuantity() },
+    {
+      name: 'a partial code while speech is paused',
+      first: (h) => {
+        pause(h);
+        enterCode('48')(h);
+      },
+    },
+  ];
+
+  it.each(ENTRIES)(
+    '[F01] $name: told once, with the view of the session alone, and then that the caller is active',
+    ({ first }) => {
+      const h = harness({ restarts: true });
+      first(h);
+      h.fresh();
+      h.press('*');
+      expect(h.fresh()).toEqual(['digitsRestarted', 'callerActive']);
+      const told = h.calls.at(-2);
+      expect(told?.args).toHaveLength(1);
+      expect(told?.args[0]).toBe(viewOf(h));
+      h.scheduler.advanceBy(60_000);
+      expect(h.fresh(), 'a minute later').toEqual([]);
+    },
+  );
+
+  it('[F01] not for any other key of an entry, nor for its other ends, nor for a star outside one', () => {
+    const h = harness({ restarts: true });
+    // A digit, the hash key, the last digit, and the idle time.
+    enterCode('48')(h);
+    h.press('#151');
+    h.press('6');
+    h.press('48');
+    h.scheduler.advanceBy(CODE.idleClearMs);
+    // A quantity handed over, a change of mode, and a star that is an ordinary key.
+    enterQuantity('1#2')(h);
+    h.session.input.setMode('conversation');
+    h.press('*');
+    expect(h.steps()).not.toContain('digitsRestarted');
+    expect(h.steps()).toContain('digitsCollected');
+    expect(h.steps()).toContain('digitsCleared');
+    expect(h.steps().at(-1)).toBe('key');
+  });
+
+  it('[F01] not before the start, nor once the call is over; a flow that ends the call there hears no more of that key', () => {
+    const early = harness({ restarts: true, start: false });
+    enterCode('48*')(early);
+    early.session.start();
+    early.session.onClosed('socket');
+    early.press('*');
+    expect(early.steps()).toEqual(['started', 'ended']);
+
+    const h = harness({ restarts: true });
+    enterCode('48')(h);
+    h.on.digitsRestarted = () => {
+      h.session.onClosed('socket');
+    };
+    h.fresh();
+    h.press('*');
+    expect(h.fresh()).toEqual(['digitsRestarted', 'ended']);
+  });
+
+  it('[T15][F01] it leaves no log line, and one that fails is named as the report that follows it, which the flow still gets', () => {
+    const h = harness({ restarts: true });
+    enterCode('48*4*')(h);
+    enterQuantity('12*')(h);
+    expect(h.logged()).toEqual([]);
+    h.on.digitsRestarted = () => {
+      throw new Error(`could not act on 48151 and ${WORDS}`);
+    };
+    h.fresh();
+    h.press('*');
+    expect(h.fresh()).toEqual(['digitsRestarted', 'callerActive']);
+    expect(h.logged().map(({ event, flowStep }) => ({ event, flowStep }))).toEqual([
+      { event: 'flowFailed', flowStep: 'callerActive' },
+    ]);
   });
 });
 

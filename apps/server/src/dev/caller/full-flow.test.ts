@@ -34,8 +34,8 @@ const WELCOME = shownAs(
   'Welcome to Hear My Cart.',
   'I am an automated AI assistant, and this store is a simulation.',
   'Please do not say personal or payment details on this call.',
-  'Press 1 for a solo demo, or 2 for a staffed checkout.',
-  'Press 0 to hear these choices again.',
+  'To try the demo, say demo.',
+  'If you have a code from the cashier, say code.',
 );
 const SOLO_STARTED = shownAs(
   'This is a solo demo, and the cashier is simulated.',
@@ -203,17 +203,11 @@ async function linkedAtKeyboard() {
   expect(code).toMatch(/^\d{6}$/);
 
   await type('/2');
-  await expectNext(
-    pressed('2'),
-    ...shownAs('Enter the six-digit code from the cashier.', 'Press star to start again.'),
-  );
+  await expectNext(pressed('2'), ...shownAs('Please say the six-digit code from the cashier.'));
   await type(`/${code}`);
   await expectNext(
     pressed(code.split('').join(' ')),
-    ...shownAs(
-      'The code is for Lane A at Hear My Cart Demo Store.',
-      'Press 1 to connect, or 2 to cancel.',
-    ),
+    ...shownAs('That is Lane A at Hear My Cart Demo Store.', 'Shall I connect you?'),
   );
   await type('/1');
   await expectNext(pressed('1'), ...shownAs('Waiting for the cashier to accept.'));

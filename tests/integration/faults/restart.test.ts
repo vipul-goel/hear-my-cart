@@ -11,6 +11,7 @@ import {
 import {
   APPLIED,
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   ITEMS,
   NOTHING_HERE,
@@ -186,9 +187,8 @@ describe('[T14] the service restarts while callers are being paired', () => {
     // Two wrong codes of a call leave it the third.
     const caller = await next.dial(NUMBER_A);
     expect(await caller.press('2')).toEqual([CODE_PROMPT]);
-    for (const code of [enteredCode, waitedCode]) {
-      expect(await caller.press(code)).toEqual([CODE_NOT_ACCEPTED]);
-    }
+    expect(await caller.press(enteredCode)).toEqual([CODE_NOT_ACCEPTED]);
+    expect(await caller.press(waitedCode)).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     await caller.hangUp();
     const other = await next.dial(NUMBER_B);
     expect(await other.press('2')).toEqual([CODE_PROMPT]);

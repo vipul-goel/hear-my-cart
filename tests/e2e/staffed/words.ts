@@ -28,14 +28,14 @@ export function inWords(paise: number): string {
 export const WELCOME =
   'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
   'Please do not say personal or payment details on this call. ' +
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
-export const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
+  'To try the demo, say demo. If you have a code from the cashier, say code.';
+export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 export const WAITING_FOR_CASHIER = 'Waiting for the cashier to accept.';
 export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 
 /** The store and lane read back after a correct code. */
 export function laneReadback(lane: string): string {
-  return `The code is for ${lane} at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.`;
+  return `That is ${lane} at Hear My Cart Demo Store. Shall I connect you?`;
 }
 
 const SEND_KEYS = 'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';

@@ -864,10 +864,17 @@ export interface CallFlow {
    * Optional. A partial code entry was cleared because no digit came within its idle time
    * (`idleClearMs`) after the last one: nothing was handed over, and the entry starts again from
    * no digits. A `#` or a `*` is no digit: `#` goes to `key` and does not start the idle time again,
-   * and `*` clears the entry itself. Not called for `*`, for a change of mode or collection, or
-   * when the call is over.
+   * and `*` clears the entry itself. Not called for `*` (`digitsRestarted` is), for a change of mode
+   * or collection, or when the call is over.
    */
   digitsCleared?(session: FlowSession): void;
+  /**
+   * Optional. The caller pressed star in a digit entry in progress, of a code or of a quantity: the
+   * entry is empty and goes on, whether it held digits or not. The bare fact is all the flow gets,
+   * not how many digits there were, and it is never logged. `callerActive` follows it, as for every
+   * key that an entry took without being completed. Not called when the call is over.
+   */
+  digitsRestarted?(session: FlowSession): void;
   /**
    * A final caller utterance. Not called while speech interpretation is paused. The session has
    * already told the gate (`ConsentGate.heard`), so a pending confirmation is held by this turn:
@@ -915,8 +922,9 @@ export interface CallFlow {
     session: FlowSession,
   ): void;
   /**
-   * Optional. The caller is active, in a way that reaches the flow through no other method. The bare
-   * fact is all the flow gets: not what was said or pressed, and not which of these it was:
+   * Optional. The caller is active, in a way that reaches the flow through no other method, but for
+   * a star that `digitsRestarted` was called for just before. The bare fact is all the flow gets: not
+   * what was said or pressed, and not which of these it was:
    * - a partial prompt, whether or not speech interpretation is paused;
    * - a final prompt while speech interpretation is paused: its words are dropped;
    * - an `interrupt` message, paused or not, unless it reports what a key cut off: that key was
@@ -967,8 +975,9 @@ export interface CallFlow {
  *   key. Then the key goes to the consent gate; unless the gate answers `not-pending` or
  *   `released` the key is consumed, and a flow that has a `gateKey` is told what the gate did
  *   with it. Otherwise to a digit entry in progress; a key that does not complete the entry has the
- *   caller reported active. Otherwise to the flow's `key`. A key on which the gate fails counts as
- *   consumed, and the caller is reported active.
+ *   caller reported active, and for star, which clears the entry, a flow that has a
+ *   `digitsRestarted` is told so first. Otherwise to the flow's `key`. A key on which the gate fails
+ *   counts as consumed, and the caller is reported active.
  * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped: its
  *   words go nowhere, the gate, the turns and the speech queue hear nothing of it, and the caller is
  *   reported active. Otherwise any prompt is reported to the gate as an interruption, which matters

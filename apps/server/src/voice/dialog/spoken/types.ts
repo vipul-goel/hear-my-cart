@@ -3,7 +3,8 @@ import { PAIRING_CODE_DIGITS } from '@hear-my-cart/domain/pairing';
 import type { ConfirmationSubject, YesNoAnswer } from '../../session/types.js';
 
 /*
- * What can be told from a caller's words without the language model. Nothing in a call uses it yet.
+ * What can be told from a caller's words without the language model. The call uses it before the
+ * caller is linked: at the welcome, in the code entry and at the store and lane question.
  * Each matcher is a pure function over one final transcript: no clock, no session, no log and no
  * facade. It takes the transcript only as a whole: closed lists of phrases, and for a code number
  * words and numerals. It gives one of a few fixed results, or the digits said, never the caller's
@@ -74,3 +75,21 @@ export type CallCommand = (typeof CALL_COMMANDS)[number];
 
 /** The command, or null when the words are anything else. */
 export type ReadCallCommand = (transcript: string) => CallCommand | null;
+
+/** What the caller said in the code entry. */
+export type CodeReply =
+  /** Digits, no digit at all, or words that are not certain (`SpokenDigits`). */
+  | SpokenDigits
+  /** No digit, but a word that takes back what was said before: "no", "sorry", "start again". */
+  | { readonly kind: 'correction' }
+  /** The prompt again. */
+  | { readonly kind: 'repeat' }
+  /** Which keys there are, or help. */
+  | { readonly kind: 'keys' };
+
+export type ReadCodeReply = (transcript: string) => CodeReply;
+
+/** What the caller said at the store and lane question. */
+export type LaneReply = YesNoAnswer | Extract<CallCommand, 'repeat' | 'keys'>;
+
+export type ReadLaneReply = (transcript: string) => LaneReply;

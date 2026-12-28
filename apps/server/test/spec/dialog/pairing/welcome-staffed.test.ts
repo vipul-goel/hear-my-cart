@@ -5,11 +5,11 @@ import { WELCOME_SILENCE_MS } from '../../../../src/voice/dialog/controller/test
 import {
   WELCOME_GOODBYE,
   estimatedSpeakingMs,
-  speechAtWelcome,
+  notUnderstoodAtWelcome,
 } from '../../../../src/voice/dialog/welcome/index.js';
-import { CODE_PROMPT } from '../../../../src/voice/templates/pairing/index.js';
 import { welcome, welcomeChoices } from '../../../../src/voice/templates/welcome.js';
 import {
+  CODE_PROMPT,
   COFFEE_QUESTION,
   LONG_MS,
   WELCOME_NO_ACTION,
@@ -24,11 +24,13 @@ import {
  * criteria 2, 14 and 15, and section 6.2; docs/TEST_PLAN.md, T01; docs/EDGE_CASES.md, EC-PAIR-01,
  * EC-PAIR-02, EC-PAIR-32 and EC-PAIR-33).
  *
- * The welcome offers 1 for a solo demo, 2 for a staffed checkout and 0 to hear the choices again.
- * Any other key gets the fixed prompt for a key with no action and chooses no mode. With no choice,
- * the choices are said again after 8 seconds of silence; after two unanswered repeats the call says
- * goodbye and ends. Speech gets a fixed prompt and never reaches the model. 2 on a new call starts
- * the code entry with its prompt, and nothing more is said before the first digit.
+ * The welcome offers two words to say, for the demo and for a code from the cashier. 1 chooses the
+ * demo, 2 the staffed checkout, and 0 says the choices again. Any other key gets the fixed prompt
+ * for a key with no action and chooses no mode. With no choice, the choices are said again after 8
+ * seconds of silence, the second time with 1 and 2 named; after two unanswered repeats the call
+ * says goodbye and ends. Speech that chooses nothing gets a fixed prompt, and none reaches the
+ * model. 2 on a new call starts the code entry with its prompt, and nothing more is said before the
+ * first digit.
  *
  * The silence is counted from the estimated end of the line said before it, as the welcome menu
  * estimates it.
@@ -36,6 +38,7 @@ import {
 
 const WELCOME_MS = estimatedSpeakingMs(welcome());
 const CHOICES_MS = estimatedSpeakingMs(welcomeChoices());
+const LAST_CHOICES_MS = estimatedSpeakingMs(welcomeChoices(true));
 
 /** Nothing is said up to 1 ms before `ms` from now, and exactly `lines` then. */
 async function saysAt(h: ConversationHarness, ms: number, lines: readonly string[]): Promise<void> {
@@ -88,9 +91,9 @@ describe('[T01][F01] the welcome before a mode is chosen', () => {
     const { h } = call;
 
     await saysAt(h, WELCOME_MS + WELCOME_SILENCE_MS, [welcomeChoices()]);
-    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [welcomeChoices()]);
+    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [welcomeChoices(true)]);
     expect(h.types().includes('end'), 'the call has ended after one repeat').toBe(false);
-    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [WELCOME_GOODBYE]);
+    await saysAt(h, LAST_CHOICES_MS + WELCOME_SILENCE_MS, [WELCOME_GOODBYE]);
     await h.settle(LONG_MS);
     expect(h.fresh(), 'what follows the goodbye').toEqual([]);
     expect(
@@ -109,7 +112,7 @@ describe('[T01][F01] the welcome before a mode is chosen', () => {
 
     h.speak(COFFEE_QUESTION);
     await h.settle();
-    expect(h.fresh(), 'what the speech gets').toEqual([speechAtWelcome()]);
+    expect(h.fresh(), 'what the speech gets').toEqual([notUnderstoodAtWelcome()]);
     expect(h.intents.calls, 'the model calls').toBe(0);
     expect(h.inputMode(), 'the input').toBe('menu');
     expect(callsOf(call.fakes), 'the pairing calls').toEqual([]);

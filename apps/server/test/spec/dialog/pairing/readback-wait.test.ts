@@ -2,26 +2,25 @@ import { describe, expect, it } from 'vitest';
 
 import { CONNECTED } from '../../../../src/voice/dialog/controller/words.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS } from '../../../../src/voice/dialog/types.js';
-import { speechAtWelcome } from '../../../../src/voice/dialog/welcome/index.js';
+import { notUnderstoodAtWelcome } from '../../../../src/voice/dialog/welcome/index.js';
 import {
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
-  SPEECH_AT_READBACK,
-  SPEECH_IN_CODE_ENTRY,
   WAITING_FOR_CASHIER,
 } from '../../../../src/voice/templates/pairing/index.js';
 import { queryAnswer } from '../../../../src/voice/templates/query/index.js';
 import { welcomeChoices } from '../../../../src/voice/templates/welcome.js';
 import {
   CODE,
+  CODE_NOT_ACCEPTED_OR_TYPE,
+  CODE_PROMPT,
   COFFEE_QUESTION,
   CONFIRMED,
   LANE,
   LANE_FOUR,
   LONG_MS,
   NO_ACTION_HERE,
+  NO_CODE_HEARD,
   REJECTED,
   TOTAL_QUESTION,
   WELCOME_NO_ACTION,
@@ -49,7 +48,8 @@ import {
  * the pairing ends without the accept (the cashier rejects, or 30 seconds pass), the call says
  * pairing did not complete and goes back to the welcome. At the readback and in the wait 8 and 9
  * say nothing; any other key with no action gets "That key does nothing here." and nothing more.
- * Speech gets a fixed line and never reaches the model.
+ * Speech that is no answer has the question asked again at the readback, gets a fixed line in the
+ * wait, and never reaches the model.
  */
 
 const LINKED_TOTAL = { field: 'total' } as const;
@@ -296,13 +296,13 @@ describe('[T01][F01] keys at the readback and in the wait', () => {
 });
 
 describe('[T01][F01] speech at the readback and in the wait', () => {
-  it('[T01][F01] speech at the readback gets its fixed line with the keys, never reaches the model, and leaves the readback standing: 1 then confirms', async () => {
+  it('[T01][F01] speech at the readback that is no answer has the question asked again, never reaches the model, and leaves the readback standing: 1 then confirms', async () => {
     const call = await atReadback();
     const { h } = call;
 
     h.speak(TOTAL_QUESTION);
     await h.settle();
-    expect(h.fresh(), 'what the speech gets').toEqual([SPEECH_AT_READBACK]);
+    expect(h.fresh(), 'what the speech gets').toEqual([call.readback]);
     expect(h.intents.calls, 'the model calls').toBe(0);
     expect(callsOf(call.fakes), 'the pairing calls').toEqual([lookup(CODE, 'ok')]);
     expect(h.inputMode(), 'the input').toBe('menu');
@@ -355,12 +355,12 @@ describe('[T01][F01] nothing about the basket before the link', () => {
 
     const beforeLink = h.fresh();
     expect(beforeLink, 'what the caller hears before the link').toEqual([
-      speechAtWelcome(),
+      notUnderstoodAtWelcome(),
       CODE_PROMPT,
-      SPEECH_IN_CODE_ENTRY,
-      CODE_NOT_ACCEPTED,
+      NO_CODE_HEARD,
+      CODE_NOT_ACCEPTED_OR_TYPE,
       call.readback,
-      SPEECH_AT_READBACK,
+      call.readback,
       NO_ACTION_HERE,
       WAITING_FOR_CASHIER,
       WAITING_FOR_CASHIER,

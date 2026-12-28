@@ -85,9 +85,12 @@ export function totalLine(paise: number): string {
  * Pairing (F01 and section 8)
  * ------------------------------------------------------------------------------------------ */
 
-/** The first and second wrong, old or expired code of a call. */
+/** A wrong, old or expired code, as the first failure of a code entry. */
 export const CODE_NOT_ACCEPTED =
-  'That code was not accepted. Enter the six-digit code from the cashier. Press star to start again.';
+  'That code was not accepted. Please say the six-digit code from the cashier.';
+/** The same from the second failure of a code entry on: the prompt also offers typing. */
+export const CODE_NOT_ACCEPTED_OR_TYPE =
+  'That code was not accepted. Please say the six-digit code from the cashier, or type it on the keypad.';
 /** After the third wrong code; the welcome choices follow. The second sentence is as built. */
 export const CODE_ATTEMPTS_USED =
   'That code was not accepted. Pairing is not available on this call.';
@@ -98,13 +101,12 @@ export const NOT_CONNECTED = 'Not connected. Ask the cashier for a new code to t
 /** The cashier rejected the caller or did not accept in time; the welcome choices follow. */
 export const PAIRING_NOT_COMPLETED =
   'Pairing did not complete. Ask the cashier for a new code to try again.';
-/** As built. */
-export const SPEECH_IN_CODE_ENTRY = 'Please use the keypad to enter the code.';
-/** As built. */
-export const SPEECH_AT_READBACK = 'Please use the keypad. Press 1 to connect, or 2 to cancel.';
+/** Speech that holds no code, as the first failure of a code entry. As built. */
+export const SPEECH_IN_CODE_ENTRY =
+  'I did not catch that. Please say the six-digit code from the cashier.';
 /** The welcome menu's choices alone, as built: they follow the reason a pairing led back to it. */
 export const WELCOME_CHOICES =
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+  'To try the demo, say demo. If you have a code from the cashier, say code.';
 
 /* ------------------------------------------------------------------------------------------ *
  * Readbacks and their keys (F05 and section 6.5)

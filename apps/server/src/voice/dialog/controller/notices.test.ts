@@ -424,8 +424,13 @@ describe('[F08] the query facade’s notices, routed to the notice listeners', (
           return { kind: 'readback' };
         },
         cleared: () => STAY,
+        restarted: () => STAY,
         act: () => STAY,
         speech: () => STAY,
+        spokenCode: () => STAY,
+        spokenAnswer: () => STAY,
+        callerActive: () => undefined,
+        lineSent: () => undefined,
         heard: () => STAY,
         stop: () => undefined,
       }),

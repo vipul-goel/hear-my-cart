@@ -61,8 +61,8 @@ export const KEYPAD_CONTEXTS = [
  * - `pairingCode`: "Pairing code". The code entry collects the digits and `*` before any key is
  *   read as a hotkey.
  * - `pairingReadback`: "Pairing readback": the store and lane were read back.
- * - `pairingWait`: the shopper pressed 1 at the pairing readback and the cashier has not accepted
- *   yet. The key map lists no key for it.
+ * - `pairingWait`: the shopper chose to connect at the pairing readback and the cashier has not
+ *   accepted yet. The key map lists no key for it.
  * - `linked`: "Linked call" and "Open request", on a staffed call linked to its lane or in a solo
  *   demo. 8 and 9 follow the rows "Solo only" and "Staffed".
  * - `guidedItems`, `guidedAction`, `guidedQuantity`: the three "Guided request" rows. The quantity
@@ -502,17 +502,17 @@ export interface PauseDialog {
 
 /** Where the welcome stands after a step. */
 export type WelcomeStep =
-  /** Still waiting for 1 or 2. */
+  /** Still waiting for a choice. */
   | { readonly kind: 'waiting' }
   /**
-   * A mode was chosen. `code` holds the digits of a pairing code the caller said at once: caller
-   * input, never logged. No step has one yet.
+   * A mode was chosen. `code` holds the six digits of a pairing code the caller said at once, in
+   * place of the staffed path's prompt for it: caller input, never logged.
    */
   | { readonly kind: 'chosen'; readonly mode: CallMode; readonly code?: string }
   /** No choice after the repeats: the goodbye was said and the call is ending. */
   | { readonly kind: 'ended' };
 
-/** The welcome menu: 1 solo, 2 staffed, 0 the choices again. */
+/** The welcome menu: the demo or a code from the cashier, by speech or with 1 and 2. */
 export interface WelcomeDialog {
   /** Says the welcome and starts waiting for a choice. */
   start(session: FlowSession): void;
@@ -520,13 +520,11 @@ export interface WelcomeDialog {
     action: Extract<KeyAction, { readonly kind: 'chooseMode' | 'repeatChoices' }>,
     session: FlowSession,
   ): WelcomeStep;
-  /** Speech before a mode is chosen: the fixed prompt. It never reaches the model. */
-  speech(session: FlowSession): void;
   /**
-   * Optional. What the caller chose in words, as application code read it from a closed list; the
-   * words themselves are not given. Nothing calls it yet: speech gets the fixed prompt (`speech`).
+   * Speech before a mode is chosen, as application code read it from a closed list
+   * (`spoken/welcome.ts`). The words themselves are not given, and never reach the model.
    */
-  choose?(choice: WelcomeChoice, session: FlowSession): WelcomeStep;
+  choose(choice: WelcomeChoice, session: FlowSession): WelcomeStep;
   /** Stops waiting: a mode was chosen or the call is over. */
   stop(): void;
 }

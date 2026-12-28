@@ -66,11 +66,10 @@ const CALL_PATHS: readonly CallPath[] = ['staffed', 'solo'];
 
 /*
  * Words that show where a call is. The prompt of the code entry is the conversation's own, from
- * apps/server/src/voice/templates/pairing/index.ts, which the server package does not export, so its
- * first sentence is written out here. Only a call with a bill is told a total, and this is the
- * sample bill's.
+ * apps/server/src/voice/templates/pairing/index.ts, which the server package does not export, so it
+ * is written out here. Only a call with a bill is told a total, and this is the sample bill's.
  */
-const CODE_PROMPT = 'Enter the six-digit code from the cashier.';
+const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 const TOTAL_WORDS = 'one thousand one hundred forty rupees';
 
 afterEach(async () => {

@@ -2,7 +2,7 @@ import type { Sku } from '@hear-my-cart/contracts';
 import { afterEach, expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
-import { CODE_PROMPT } from '../../templates/pairing/index.js';
+import { codePrompt } from '../../templates/pairing/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -29,7 +29,7 @@ import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { REMOVAL } from '../resolve/relative.js';
 import { recoveryText, refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
 import type { CallMode, KeypadContext, Resolution } from '../types.js';
-import { estimatedSpeakingMs, speechAtWelcome } from '../welcome/index.js';
+import { estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -938,13 +938,13 @@ it('[T12][F01] welcome: 3, then speech before its prompt is sent: the prompt, th
   const h = await newCall();
   h.press('3');
   h.speak('What is my total?');
-  expect(await heard(h)).toEqual([noActionIn('welcome', null), speechAtWelcome()]);
+  expect(await heard(h)).toEqual([noActionIn('welcome', null), notUnderstoodAtWelcome()]);
 });
 
 it('[T12][F01] welcome: 3, then 2 on a new call before its prompt is sent: only the prompt for the code', async () => {
   const h = await newCall();
   h.press('32');
-  expect(await heard(h)).toEqual([CODE_PROMPT]);
+  expect(await heard(h)).toEqual([codePrompt()]);
 });
 
 it('[T12][F01] welcome of a call linked to its lane: 3, then 1 before its prompt is sent: the prompt, that the solo demo could not start, then the choices', async () => {
@@ -1348,13 +1348,13 @@ it('[F01] welcome: 0, then speech before the choices are sent: the choices, then
   const h = await newCall();
   h.press('0');
   h.speak('What is my total?');
-  expect(await heard(h)).toEqual([welcomeChoices(), speechAtWelcome()]);
+  expect(await heard(h)).toEqual([welcomeChoices(), notUnderstoodAtWelcome()]);
 });
 
 it('[F01] welcome: 0, then 2 on a new call before the choices are sent: only the prompt for the code', async () => {
   const h = await newCall();
   h.press('02');
-  expect(await heard(h)).toEqual([CODE_PROMPT]);
+  expect(await heard(h)).toEqual([codePrompt()]);
 });
 
 it('[F01] welcome of a call linked to its lane: 0, then 1 before the choices are sent: the choices, that the solo demo could not start, then the choices', async () => {
@@ -1382,7 +1382,7 @@ it('[F01] welcome of a call linked to its lane: 2 as the silence brings the choi
 it('[F01] welcome: 2 on a new call, then 1 before the prompt for the code is sent: the prompt for the code, and nothing for the 1, a digit of the code', async () => {
   const h = await newCall();
   h.press('21');
-  expect(await heard(h)).toEqual([CODE_PROMPT]);
+  expect(await heard(h)).toEqual([codePrompt()]);
 });
 
 it('[F01] welcome of a call linked to its lane: 1, then 2 before the choices after the reason are sent: the reason, then "Connected."', async () => {
@@ -1409,7 +1409,7 @@ it('[F01] welcome: speech, then 0 before the line for speech is sent: the line f
   const h = await newCall();
   h.speak('What is my total?');
   h.press('0');
-  expect(await heard(h)).toEqual([speechAtWelcome(), welcomeChoices()]);
+  expect(await heard(h)).toEqual([notUnderstoodAtWelcome(), welcomeChoices()]);
 });
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1675,10 +1675,10 @@ it('[F01] welcome: speech and 0 at once stay at the welcome: the line for speech
   const h = await newCall();
   h.speak('What is my total?');
   h.press('0');
-  expect(await heard(h)).toEqual([speechAtWelcome(), welcomeChoices()]);
+  expect(await heard(h)).toEqual([notUnderstoodAtWelcome(), welcomeChoices()]);
   const silence =
     estimatedSpeakingMs(welcome()) +
-    estimatedSpeakingMs(speechAtWelcome()) +
+    estimatedSpeakingMs(notUnderstoodAtWelcome()) +
     estimatedSpeakingMs(welcomeChoices()) +
     WELCOME_SILENCE_MS;
   expect(await saidWithin(h, silence - 1)).toEqual([]);

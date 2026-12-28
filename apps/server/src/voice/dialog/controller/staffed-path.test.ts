@@ -13,7 +13,7 @@ import { CONNECTED } from './words.js';
 /*
  * The staffed path before the link, as the conversation routes it (docs/FEATURES.md, F01): the
  * welcome menu is told as the call enters the code entry, the store and lane readback or the wait
- * for the cashier, so that its lines that name 0, 1 and 2 are withdrawn while a later return to the
+ * for the cashier, so that its lines that offer the choice are withdrawn while a later return to the
  * welcome can still offer the choices; and the report that the code entry cleared a partial code
  * after its idle time goes to the pairing dialog's step for it (`PairingDialog.cleared`; acceptance
  * criterion 16), in the code entry alone.
@@ -77,8 +77,13 @@ function pairingDouble(): PairingDouble {
     start: (session) => take('start', session, double.onStart),
     code: (_digits, session) => take('code', session, double.onCode),
     cleared: (session) => take('cleared', session, double.onCleared),
+    restarted: (session) => take('restarted', session, () => STAY),
     act: (_action, session) => take('act', session, double.onAct),
     speech: (session) => take('speech', session, () => STAY),
+    spokenCode: (_reply, session) => take('spokenCode', session, () => STAY),
+    spokenAnswer: (_reply, session) => take('spokenAnswer', session, () => STAY),
+    callerActive: () => undefined,
+    lineSent: () => undefined,
     heard: (_announcement, session) => take('heard', session, double.onHeard),
     stop: () => {
       calls.push('stop');
@@ -242,6 +247,62 @@ describe('[F01] a partial code cleared in the code entry', () => {
     nothing('once the call is over');
     await h.settle(h.config.timing.codeEntryIdleMs);
     expect(h.fresh()).toEqual([]);
+    expect(failures(h, 'pairing') + failures(h, 'digits')).toBe(0);
+  });
+});
+
+describe('[F01] star in a digit entry', () => {
+  it('[F01] reaches the pairing dialog in the code entry alone, once each time, with the call’s session', async () => {
+    const call = await newCall();
+    const { h, pairing } = call;
+    const restarted = (where: string, steps: readonly string[]): void => {
+      h.flow.digitsRestarted?.(h.view());
+      expect(freshSteps(pairing), where).toEqual(steps);
+    };
+    expect('digitsRestarted' in h.flow, 'the flow takes the report').toBe(true);
+    restarted('at the welcome', []);
+    await intoCodeEntry(call);
+    freshSteps(pairing);
+    h.press('*');
+    expect(freshSteps(pairing), 'the key itself, in an empty entry').toEqual(['restarted']);
+    h.press('12*');
+    expect(freshSteps(pairing), 'the key itself, after two digits').toEqual(['restarted']);
+    const [first, ...rest] = pairing.sessions;
+    expect(rest.every((session) => session === first)).toBe(true);
+
+    pairing.onAct = () => WAIT;
+    h.press('123456');
+    await h.settle();
+    expect(freshSteps(pairing)).toEqual(['code']);
+    restarted('in the readback', []);
+    h.press('1');
+    await h.settle();
+    freshSteps(pairing);
+    restarted('in the wait', []);
+    pairing.onHeard = () => LINKED;
+    h.fakes.pairing.deliver({ kind: 'announcement', announcement: { kind: 'pairingLinked' } });
+    await h.settle();
+    freshSteps(pairing);
+    restarted('in the linked call', []);
+    h.hangUp();
+    await h.settle();
+    freshSteps(pairing);
+    restarted('once the call is over', []);
+    expect(failures(h, 'pairing') + failures(h, 'digits')).toBe(0);
+  });
+
+  it('[F01] star in a quantity entry of the linked call does not reach the pairing dialog', async () => {
+    const { h, pairing } = await newCall({ start: 'linked' });
+    pairing.onStart = () => LINKED;
+    h.press('2');
+    await h.settle();
+    h.press('#11');
+    expect(h.inputMode()).toBe('quantityDigits');
+    freshSteps(pairing);
+    h.press('1*');
+    await h.settle();
+    expect(freshSteps(pairing)).toEqual([]);
+    expect(h.inputMode(), 'the entry goes on').toBe('quantityDigits');
     expect(failures(h, 'pairing') + failures(h, 'digits')).toBe(0);
   });
 });

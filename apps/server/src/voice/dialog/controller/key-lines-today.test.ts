@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
-import { CODE_PROMPT } from '../../templates/pairing/index.js';
+import { codePrompt } from '../../templates/pairing/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -20,7 +20,7 @@ import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { recoveryText, refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
 import type { CallMode, Resolution, ResolveRefusal } from '../types.js';
-import { estimatedSpeakingMs, speechAtWelcome } from '../welcome/index.js';
+import { estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -100,7 +100,7 @@ import {
  *    3. with no input, the choices are said again after the silence
  *    4. 2 on a new call gets the prompt for the six-digit code
  *    5. 1 where no solo demo can start gets that it could not start, then the choices
- *    6. speech gets the prompt to choose with the keypad, then the choices
+ *    6. speech that chooses nothing gets the two words to choose from
  *    7. <key> has no action and gets the prompt for a key with no action: one test for each of 3,
  *       4, 5, 6, 7, 8, 9, star and the hash key
  *    8. 1 gets the solo start line
@@ -437,7 +437,7 @@ it('[T01][F01] welcome: with no input, the choices are said again after the sile
 
 it('[F01] welcome: 2 on a new call gets the prompt for the six-digit code', async () => {
   const h = await newCall();
-  expect(await pressKey(h, '2')).toEqual([CODE_PROMPT]);
+  expect(await pressKey(h, '2')).toEqual([codePrompt()]);
   expect(await saidWithin(h, AFTER_MS)).toEqual([]);
 });
 
@@ -447,9 +447,9 @@ it('[F01] welcome: 1 where no solo demo can start gets that it could not start, 
   expect(await saidWithin(h, AFTER_MS)).toEqual([]);
 });
 
-it('[F01] welcome: speech gets the prompt to choose with the keypad, then the choices', async () => {
+it('[F01] welcome: speech that chooses nothing gets the two words to choose from', async () => {
   const h = await newCall();
-  expect(await sayWords(h, 'What is my total?')).toEqual([speechAtWelcome()]);
+  expect(await sayWords(h, 'What is my total?')).toEqual([notUnderstoodAtWelcome()]);
   expect(await saidWithin(h, AFTER_MS)).toEqual([]);
 });
 

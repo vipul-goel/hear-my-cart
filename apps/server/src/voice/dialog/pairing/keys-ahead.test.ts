@@ -31,9 +31,8 @@ import type { DialogDeps } from '../types.js';
 
 const CODE = '507381';
 
-const WITHOUT_KEYS = 'The code is for Lane 7Q at Hear My Cart Demo Store.';
-const READBACK = `${WITHOUT_KEYS} Press 1 to connect, or 2 to cancel.`;
-const SPEECH_AT_READBACK = 'Please use the keypad. Press 1 to connect, or 2 to cancel.';
+const WITHOUT_QUESTION = 'That is Lane 7Q at Hear My Cart Demo Store.';
+const READBACK = `${WITHOUT_QUESTION} Shall I connect you?`;
 const WAITING = 'Waiting for the cashier to accept.';
 const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 const CONNECTED_ALONE = 'Connected.';
@@ -58,7 +57,11 @@ interface Faults {
 /** The session with a speech queue that fails as `faults` says. */
 function failing(inner: FlowSession, faults: Faults): FlowSession {
   const say = (utterance: Utterance, options?: FlowSayOptions): UtteranceId => {
-    const fault = utterance.render().startsWith(WITHOUT_KEYS) ? faults.readback : undefined;
+    // A line is rendered here only when a fault may be for it: the real queue renders as it sends.
+    const fault =
+      faults.readback !== undefined && utterance.render().startsWith(WITHOUT_QUESTION)
+        ? faults.readback
+        : undefined;
     if (fault === 'throws') throw new Error('The speech queue failed.');
     const id = inner.speech.say(utterance, options);
     if (fault === 'queuesThenThrows') throw new Error('The speech queue failed.');
@@ -188,10 +191,10 @@ async function heard({ h }: Call): Promise<string[]> {
 }
 
 describe('[F01] 1 before the readback was sent', () => {
-  it('[F01] the caller hears the store and the lane without the keys, then that the call waits, then "Connected."', async () => {
+  it('[F01] the caller hears the store and the lane without the question, then that the call waits, then "Connected."', async () => {
     const call = await inCodeEntry();
     call.h.press(`${CODE}1`);
-    expect(await heard(call)).toEqual([WITHOUT_KEYS, WAITING]);
+    expect(await heard(call)).toEqual([WITHOUT_QUESTION, WAITING]);
     call.fakes.pairing.accept();
     expect(await heard(call)).toEqual([CONNECTED]);
   });
@@ -200,7 +203,7 @@ describe('[F01] 1 before the readback was sent', () => {
     const call = await inCodeEntry();
     call.h.press(`${CODE}1`);
     call.fakes.pairing.accept();
-    expect(await heard(call)).toEqual([WITHOUT_KEYS, CONNECTED]);
+    expect(await heard(call)).toEqual([WITHOUT_QUESTION, CONNECTED]);
   });
 
   it('[F01] the cashier accepts, and the hash key opens the keypad menu, before anything was sent: the store and the lane are still said, first', async () => {
@@ -209,22 +212,22 @@ describe('[F01] 1 before the readback was sent', () => {
     call.fakes.pairing.accept();
     call.h.press('#');
     const lines = await heard(call);
-    expect(lines.slice(0, 2)).toEqual([WITHOUT_KEYS, CONNECTED_ALONE]);
+    expect(lines.slice(0, 2)).toEqual([WITHOUT_QUESTION, CONNECTED_ALONE]);
     expect(lines, 'and the line of the menu').toHaveLength(3);
   });
 
-  it('[F01] speech at the readback before the 1: its line names keys that no longer act, and is not said; the store and the lane are', async () => {
+  it('[F01] speech at the readback before the 1: the question is no longer asked, and the store and the lane are said once', async () => {
     const call = await inCodeEntry();
     call.h.press(CODE);
     call.h.speak('Yes, that one.');
     call.h.press('1');
-    expect(await heard(call)).toEqual([WITHOUT_KEYS, WAITING]);
+    expect(await heard(call)).toEqual([WITHOUT_QUESTION, WAITING]);
   });
 
-  it('[F01] a readback for 2 at the welcome, on a call that still holds its reservation: the first readback is not said, and the second one is, without its keys', async () => {
+  it('[F01] a readback for 2 at the welcome, on a call that still holds its reservation: the first readback is not said, and the second one is, without its question', async () => {
     const call = await inCodeEntry({ rejectFails: true });
     call.h.press(`${CODE}221`);
-    expect(await heard(call)).toEqual([NOT_CONNECTED, WITHOUT_KEYS, WAITING]);
+    expect(await heard(call)).toEqual([NOT_CONNECTED, WITHOUT_QUESTION, WAITING]);
   });
 });
 
@@ -261,14 +264,15 @@ describe('[F01] a readback already sent is not said again for the 1', () => {
     expect(await heard(call)).toEqual([WAITING]);
   });
 
-  it('[F01] speech at the readback before either line was sent, and no 1: both lines, with their keys', async () => {
+  it('[F01] a yes before the readback was sent, and no 1: the readback with its question, once, and the call is not connected', async () => {
     const call = await inCodeEntry();
     call.h.press(CODE);
     call.h.speak('Yes, that one.');
-    expect(await heard(call)).toEqual([READBACK, SPEECH_AT_READBACK]);
+    expect(await heard(call)).toEqual([READBACK]);
+    expect(call.fakes.session.standing().state).toBe('reserved');
   });
 
-  it('[F01] a copy that the queue sends again after a platform error, with the 1 taken in between, names no key', async () => {
+  it('[F01] a copy that the queue sends again after a platform error, with the 1 taken in between, asks nothing', async () => {
     const call = await inCodeEntry();
     call.h.press(CODE);
     expect(await heard(call)).toEqual([READBACK]);
@@ -276,7 +280,7 @@ describe('[F01] a readback already sent is not said again for the 1', () => {
     if (error.type === 'setup') throw new Error('not a call message');
     call.h.callSession.onMessage(error);
     call.h.press('1');
-    expect(await heard(call)).toEqual([WITHOUT_KEYS, WAITING]);
+    expect(await heard(call)).toEqual([WITHOUT_QUESTION, WAITING]);
   });
 });
 
@@ -286,7 +290,7 @@ describe('[F01] a speech queue that fails', () => {
     async (readback) => {
       const call = await inCodeEntry({ faults: { readback } });
       call.h.press(`${CODE}1`);
-      expect(await heard(call)).toEqual([WITHOUT_KEYS, WAITING]);
+      expect(await heard(call)).toEqual([WITHOUT_QUESTION, WAITING]);
       call.fakes.pairing.accept();
       expect(await heard(call)).toEqual([CONNECTED]);
     },
@@ -303,6 +307,6 @@ describe('[F01] a speech queue that fails', () => {
     const call = await inCodeEntry({ faults: { cancelThrows: true } });
     call.h.press(`${CODE}1`);
     call.fakes.pairing.accept();
-    expect(await heard(call)).toEqual([WITHOUT_KEYS, CONNECTED]);
+    expect(await heard(call)).toEqual([WITHOUT_QUESTION, CONNECTED]);
   });
 });

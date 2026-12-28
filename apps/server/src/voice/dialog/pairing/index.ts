@@ -1,26 +1,33 @@
+import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 import { MAX_PAIRING_ATTEMPTS, PAIRING_REFUSALS } from '@hear-my-cart/domain/pairing';
 
-import type { FlowSession } from '../../session/types.js';
+import type { FlowSession, UtteranceId } from '../../session/types.js';
 import {
-  CODE_ATTEMPTS_USED,
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
+  KEYS_IN_CODE_ENTRY,
+  NOT_ACCEPTED,
   NOT_CONNECTED,
+  NOT_UNDERSTOOD,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
-  SPEECH_AT_READBACK,
-  SPEECH_IN_CODE_ENTRY,
+  START_AGAIN,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
+  allSixPrompt,
+  codePrompt,
+  digitsHeard,
+  digitsSoFar,
+  laneAlone,
   laneReadback,
-  laneWithoutKeys,
+  tooManyDigits,
   type ReadbackPlace,
 } from '../../templates/pairing/index.js';
+import { SPOKEN_CODE_LENGTH, type CodeReply, type LaneReply } from '../spoken/index.js';
 import type {
   CreatePairingDialog,
   PairingAnnouncement,
   PairingDialog,
   PairingKeyAction,
+  PairingStart,
   PairingStep,
 } from './types.js';
 
@@ -29,68 +36,118 @@ export type {
   PairingAnnouncement,
   PairingDialog,
   PairingKeyAction,
+  PairingStart,
   PairingStep,
 } from './types.js';
 
 /*
  * The pairing dialog (docs/FEATURES.md, F01 and section 8 "Pairing codes"; docs/TRD.md, section
- * 6.7): the staffed path of a phone call, from 2 at the welcome to the linked call, as the contract
- * in `types.ts` gives it. Where the dialog stands follows the steps it gives back: off the path (not
- * on it yet, or back at the welcome), the code entry, the store and lane readback, the wait for the
- * cashier, the linked call, or stopped once the call is over.
+ * 6.7): the staffed path of a phone call, from the choice at the welcome to the linked call, as the
+ * contract in `types.ts` gives it. Where the dialog stands follows the steps it gives back: off the
+ * path (not on it yet, or back at the welcome), the code entry, the store and lane readback, the
+ * wait for the cashier, the linked call, or stopped once the call is over.
  *
- * - 2 at the welcome (`start`) goes where the call's standing says. A call already linked, which is
- *   so only after both confirmations, goes to the linked call, which the conversation connects. An
- *   unpaired call with attempts left goes to the code entry, with the prompt for the code; one that
- *   has used its attempts goes back to the welcome with the reason that pairing is not available on
- *   this call, with no code entry and no code looked up (EC-PAIR-11 in docs/EDGE_CASES.md). A call
- *   holding its own reservation goes to the readback, and one holding its own confirmation to the
- *   wait. A solo demo, or a standing that cannot be read, goes back to the welcome with the same
- *   reason as attempts used up.
- * - A full code (`code`) is entered once through the session facade. A match reserves the code for
- *   this call alone: the lane and the store are read back, and the call goes to the readback. A
- *   refused code gets the same words whatever made it fail, so nothing tells whether a code exists,
- *   has expired or is held by another call: the prompt again while the call has attempts left, and
- *   after the last one, back to the welcome. A caller over the limit of codes goes back to the
- *   welcome with the reason that too many codes have been tried; that code used no attempt. Any
- *   other refusal, a facade that throws or an answer of the wrong shape reveals nothing: the call
- *   goes where its standing says, as on 2 at the welcome, so a store and lane are read back only to
- *   a call that holds its own reservation.
+ * - The staffed path chosen at the welcome (`start`) goes where the call's standing says. A call
+ *   already linked, which is so only after both confirmations, goes to the linked call, which the
+ *   conversation connects. An unpaired call with attempts left goes to the code entry, with the
+ *   prompt for the code, or has the code that the caller said at the welcome entered at once, with
+ *   no prompt before it; one that has used its attempts goes back to the welcome with the reason
+ *   that pairing is not available on this call, with no code entry and no code looked up
+ *   (EC-PAIR-11 in docs/EDGE_CASES.md). A call holding its own reservation goes to the readback, and
+ *   one holding its own confirmation to the wait. A solo demo, or a standing that cannot be read,
+ *   goes back to the welcome with the same reason as attempts used up.
+ * - A full code, typed (`code`) or said, is entered once through the session facade. A match
+ *   reserves the code for this call alone: the call goes to the readback, which says the lane and
+ *   the store and asks whether to connect. A refused code gets the same words whatever made it
+ *   fail, so nothing tells whether a code exists, has expired or is held by another call: the prompt
+ *   again while the call has attempts left, and after the last one, back to the welcome. A spoken
+ *   code that was refused is also said back, digit by digit. A caller over the limit of codes goes
+ *   back to the welcome with the reason that too many codes have been tried; that code used no
+ *   attempt. Any other refusal, a facade that throws or an answer of the wrong shape reveals
+ *   nothing: the call goes where its standing says, as from the welcome, so a store and lane are
+ *   read back only to a call that holds its own reservation.
  * - A partial code that the code entry cleared after its idle time (`cleared`) gets the prompt
  *   again. It is no attempt, and nothing reaches the pairing.
  * - At the readback, 1 (`act`) confirms through the session facade, and the call waits for the
  *   cashier and says so. A refused confirmation, as when the code expired while the readback waited,
  *   which nothing announces, goes back to the welcome with the reason that pairing did not complete.
  *   2 rejects through the session facade, whatever it answers, and goes back to the welcome with the
- *   reason that the call is not connected. A key anywhere else changes nothing.
+ *   reason that the call is not connected. A key anywhere else changes nothing. A spoken yes does
+ *   what 1 does, and a spoken no what 2 does (see "The spoken answer").
  * - In the wait, the cashier's accept (`pairingLinked`), with the standing read as linked, leads to
  *   the linked call, and the end of the pairing (`pairingNotCompleted`) back to the welcome with the
  *   reason that pairing did not complete. Either announcement anywhere else changes nothing. An
  *   announcement arrives inside a delivery of the bus, so there the dialog only reads the standing:
- *   it takes no pairing step.
- * - Caller speech on the path (`speech`) gets a fixed line for where the dialog stands and never
- *   reaches the model. It changes nothing else: the digits typed so far stay with the code entry.
+ *   it takes no pairing step. Speech there (`speech`) gets the line about the wait.
  * - Once the call is over (`stop`), every method changes nothing and says nothing, and so does a step
  *   that was under way as the call ended, as inside a facade step.
  *
+ * The spoken code (`spokenCode`). Digits are held until there are six, which are entered at once. An
+ * utterance of exactly six digits is the whole code, whatever was held. Whenever the call asks for the
+ * whole code, nothing said before counts.
+ * - It asks when more than six digits were heard, when the caller takes back what was said, when an
+ *   utterance is not certain (a digit may be missing in the middle, or the caller may have begun
+ *   again), and when nothing was added for the idle time of the code entry. An utterance without a
+ *   digit leaves the digits held.
+ * - A caller who begins again without saying so is noticed only by a longer group that repeats the
+ *   digits held, two or more, and goes on (`mayBeginAgain`). One who begins again in any other way is
+ *   not: the digits add up, and a wrong code made of both can be entered, which uses an attempt.
+ * - Star takes back what was said as words do (`restarted`), since it starts the entry again. With no
+ *   digit held it says nothing: what was typed is gone, and the caller who types goes on.
+ * - Fewer than six get no answer at once: after `SO_FAR_AFTER_MS` in which the caller does nothing,
+ *   the call says once how many it has heard. Anything the caller does starts both times again
+ *   (`callerActive`), so that nobody is cut short.
+ * - Typed and spoken digits never make one code. A code typed in full, and a partial one cleared
+ *   after its idle time, drop what was said. A spoken code that is entered, and every line that asks
+ *   for the whole code, empty what was typed too (the step `code`), but for the line to speech that
+ *   was not understood: a voice beside the caller must not undo what the caller types.
+ * - Failures are counted from the start of the code entry: a refused code, speech not understood, a
+ *   wrong number of digits, and digits dropped. From the second on, each line that asks for the code
+ *   also offers typing (`FAILURES_TO_OFFER_TYPING`). No other line of the code entry names a key,
+ *   but the one for a caller who asks for the keys.
+ *
+ * The spoken answer (`spokenAnswer`). A yes counts only once the platform has taken the question
+ * asked last, and not when the session is certain that the caller's voice cut that question off
+ * before any of it was heard (`FlowSpeechQueue.cutUnheard`); a no always counts. After any other
+ * answer the question is asked again, also after a yes that does not count, unless it is still
+ * waiting to be sent, which answers the caller too. It names 1 and 2 to a caller who asks for the
+ * keys, and from the second time in a row that the answer was not understood. A question whose send
+ * failed was not taken, whatever other line of the call is sent after it.
+ *
  * What is said. Every line is a template of `templates/pairing`, queued at once as an answer on the
- * session the method was handed. A line that names keys is queued for the place the step leads to,
- * where its keys act: the code entry (the digits and star) or the readback (1 and 2). The
- * conversation withdraws such a line if the call has left that place before it is sent, but for the
- * readback itself, so that no call is connected to a store and a lane it was not told: the readback
- * stays through the wait and into the linked call, and is withdrawn only on a way back to the
- * welcome. It is worded as the speech queue sends it: with its keys while the dialog stands at the
- * readback, and as its first sentence alone once 1 was accepted. It is one line, queued once and
- * before the line about the wait, so it is said first, and never again for the 1. A step back to the
- * welcome queues no line: its words are its reason, which the welcome menu says before the choices.
- * Nothing about a basket is said here. The dialog never reads the query facade, and says the store
- * and the lane only in the readback. The link, and with it any word about the basket, comes only
- * from the cashier's accept after the shopper's 1.
+ * session the method was handed. A line for the code entry or the readback is queued for the place
+ * the step leads to: the conversation withdraws it if the call has left that place before it is
+ * sent, but for the first readback, so that no call is connected to a store and a lane it was not
+ * told: that one stays through the wait and into the linked call, and is withdrawn only on a way
+ * back to the welcome. Lines are worded as the speech queue sends them:
+ * - the readback with its question while the dialog stands there, and without it once the call has
+ *   confirmed. It comes before the line about the wait, so it is said first, and never again for the
+ *   1;
+ * - a line that asks for the code says how many digits it has heard instead, when some are held as it
+ *   is sent, so that what it asks for is always what the call needs.
+ * A step back to the welcome queues no line: its words are its reason, which the welcome menu says
+ * before the choices. Nothing about a basket is said here. The dialog never reads the query facade,
+ * and says the store and the lane only in the readback. The link, and with it any word about the
+ * basket, comes only from the cashier's accept after the shopper's 1 or yes.
+ *
+ * Timers run in the code entry only, while spoken digits are held. A step that a timer asks for is
+ * taken by the conversation, as every other step is (`PairingStart.byTimer`).
  *
  * No method throws: a facade or a speech queue that throws, and an answer of the wrong shape, are
- * caught, and reveal nothing. The dialog holds no timer, never calls the model, and logs fixed words
- * only: never a digit, a code, the store, the lane or anything the caller said.
+ * caught, and reveal nothing. The dialog is never given the caller's words, but for the digits of a
+ * code. It never calls the model, and logs fixed words only: never a digit, a code, the store or the
+ * lane, nor a line of its own for digits that were held, dropped or too many, which would tell of
+ * them by being there.
  */
+
+/** Without a sign of the caller for this long, the call says how many digits it has heard. */
+export const SO_FAR_AFTER_MS = 3_000;
+
+/** From this failure of the code entry on, the call offers typing as well. */
+const FAILURES_TO_OFFER_TYPING = 2;
+
+/** From this answer in a row that was not understood on, the store and lane question names its keys. */
+const UNCLEAR_TO_NAME_KEYS = 2;
 
 /** Where the dialog stands, as the steps it gave back lead. */
 type Phase = 'off' | 'code' | 'readback' | 'wait' | 'linked' | 'stopped';
@@ -107,7 +164,6 @@ function backToWelcome(reason: string): PairingStep {
 }
 
 const UNAVAILABLE = backToWelcome(PAIRING_UNAVAILABLE);
-const ATTEMPTS_USED = backToWelcome(CODE_ATTEMPTS_USED);
 const RATE_LIMITED = backToWelcome(TOO_MANY_CODES);
 const REJECTED = backToWelcome(NOT_CONNECTED);
 const NOT_COMPLETED = backToWelcome(PAIRING_NOT_COMPLETED);
@@ -207,8 +263,58 @@ function kindOf(value: unknown): string | null {
   return typeof kind === 'string' ? kind : null;
 }
 
+/** A code to enter: how a refusal of it begins, and where it leaves the code entry. */
+interface CodeToEnter {
+  readonly code: string;
+  readonly refusal: string;
+  readonly refusedStep: PairingStep;
+}
+
+/** A typed code: the code entry has already emptied itself. */
+function asTyped(code: string): CodeToEnter {
+  return { code, refusal: NOT_ACCEPTED, refusedStep: STAY };
+}
+
+/** A spoken code: its digits are said back, and what was typed beside it goes. */
+function asSpoken(code: string): CodeToEnter {
+  return { code, refusal: `${NOT_ACCEPTED} ${digitsHeard(code)}`, refusedStep: CODE };
+}
+
+/** The store and lane question as it was asked last. */
+interface AskedQuestion {
+  /** Null while it is being queued, and when the queue threw. */
+  id: UtteranceId | null;
+  withKeys: boolean;
+  /** Its words as the queue rendered it to send it; null while it waits. */
+  words: string | null;
+  /** The platform took it. */
+  sent: boolean;
+}
+
 export const createPairingDialog: CreatePairingDialog = (deps) => {
   let phase: Phase = 'off';
+
+  /* The code entry. */
+
+  /** The digits said and not entered yet: fewer than a code has. Caller input: never logged. */
+  let held = '';
+  /** The session they were said on, for the lines that their timers say. */
+  let heldOn: FlowSession | null = null;
+  /** True once the caller was told how many digits are held, until more is said. */
+  let toldSoFar = false;
+  /** The failures since the code entry began. */
+  let failures = 0;
+  const timers: TimerHandle[] = [];
+  let byTimer: NonNullable<PairingStart['byTimer']> = (work) => {
+    work();
+  };
+
+  /* The readback. */
+
+  let place: ReadbackPlace | null = null;
+  let asked: AskedQuestion | null = null;
+  /** How many times in a row the answer was not understood. */
+  let unclear = 0;
 
   /* Logging: fixed words and fixed values only. */
 
@@ -234,18 +340,45 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   /* Speech and the session facade. */
 
   /**
-   * Queues a line on the session the method was handed: fixed words, or words worked out as the
-   * line is sent. A queue that throws is logged and the step goes on; a call that ended while the
-   * step was under way gets no line.
+   * Queues a line on the session the method was handed, and gives its id: fixed words, or words
+   * worked out as the line is sent. A queue that throws is logged and the step goes on; a call that
+   * ended while the step was under way gets no line.
    */
-  const say = (session: FlowSession, words: string | (() => string)): void => {
-    if (phase === 'stopped') return;
+  const say = (session: FlowSession, words: string | (() => string)): UtteranceId | null => {
+    if (phase === 'stopped') return null;
     const render = typeof words === 'string' ? (): string => words : words;
     try {
-      session.speech.say({ priority: 'answer', render });
+      return session.speech.say({ priority: 'answer', render });
     } catch {
       failed('say');
+      return null;
     }
+  };
+
+  /**
+   * Queues a line that asks for the code: `lead`, when there is one, then the prompt, which offers
+   * typing from the second failure on. With digits held as it is sent, it says how many instead.
+   */
+  const askForCode = (session: FlowSession, lead: string | null, prompt = codePrompt): void => {
+    say(session, () => {
+      if (held !== '') toldSoFar = true;
+      const words =
+        held === '' ? prompt(failures >= FAILURES_TO_OFFER_TYPING) : digitsSoFar(held.length);
+      return lead === null ? words : `${lead} ${words}`;
+    });
+  };
+
+  /**
+   * Asks the store and lane question, or says the store and the lane alone once the dialog has left
+   * the readback as the line is sent.
+   */
+  const askToConnect = (session: FlowSession, at: ReadbackPlace, withKeys = false): void => {
+    const question: AskedQuestion = { id: null, withKeys, words: null, sent: false };
+    asked = question;
+    question.id = say(session, () => {
+      question.words = phase === 'readback' ? laneReadback(at, question.withKeys) : laneAlone(at);
+      return question.words;
+    });
   };
 
   /** The call's standing now, or null when it cannot be read. */
@@ -268,30 +401,92 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     }
   };
 
+  /*
+   * The digits held, and their timers. A timer that fails is passed by and not logged: the line
+   * would tell that a part of a code was held.
+   */
+
+  const stopTimers = (): void => {
+    for (const timer of timers.splice(0)) {
+      try {
+        timer.cancel();
+      } catch {
+        // Passed by.
+      }
+    }
+  };
+
+  /** Drops the digits held: nothing said before counts any more. */
+  const dropHeld = (): void => {
+    held = '';
+    toldSoFar = false;
+    stopTimers();
+  };
+
+  /** Takes one step after a time, unless its timer is stopped before. */
+  const after = (delayMs: number, work: () => PairingStep): void => {
+    try {
+      const timer = deps.scheduler.schedule(delayMs, () => {
+        try {
+          byTimer(work);
+        } catch {
+          // Passed by.
+        }
+      });
+      timers.push(timer);
+    } catch {
+      // Passed by: the digits stay held until the caller says more.
+    }
+  };
+
+  /**
+   * Starts the two times again while digits are held: until the call says how many it has heard,
+   * unless it has said so, and until it drops them and asks for all six.
+   */
+  const waitForMore = (session: FlowSession): void => {
+    stopTimers();
+    if (held === '') return;
+    heldOn = session;
+    if (!toldSoFar) {
+      after(SO_FAR_AFTER_MS, () => {
+        if (!toldSoFar) askForCode(session, null);
+        return STAY;
+      });
+    }
+    after(deps.config.timing.codeEntryIdleMs, () => {
+      failures += 1;
+      dropHeld();
+      askForCode(session, null, allSixPrompt);
+      return CODE;
+    });
+  };
+
   /* Where a step leads. */
 
   /**
    * Moves the dialog where a step leads. A call that ended while the step was under way, as inside
-   * a facade step, stays stopped: the step moves nothing.
+   * a facade step, stays stopped: the step moves nothing. No digit is held outside the code entry.
    */
   const move = (next: Exclude<Phase, 'stopped'>, step: PairingStep): PairingStep => {
     if (phase === 'stopped') return STAY;
+    if (next !== 'code') dropHeld();
     phase = next;
     return step;
   };
 
   const toWelcome = (step: PairingStep): PairingStep => move('off', step);
 
-  const toCodeEntry = (session: FlowSession): PairingStep => {
+  const toCodeEntry = (session: FlowSession, lead: string | null): PairingStep => {
     const step = move('code', CODE);
-    say(session, CODE_PROMPT);
+    askForCode(session, lead);
     return step;
   };
 
-  /** The readback names its keys only if the dialog still stands there as the line is sent. */
-  const toReadback = (session: FlowSession, place: ReadbackPlace): PairingStep => {
+  const toReadback = (session: FlowSession, at: ReadbackPlace): PairingStep => {
     const step = move('readback', READBACK);
-    say(session, () => (phase === 'readback' ? laneReadback(place) : laneWithoutKeys(place)));
+    place = at;
+    unclear = 0;
+    askToConnect(session, at);
     return step;
   };
 
@@ -304,18 +499,21 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   const toLinked = (): PairingStep => move('linked', LINKED);
 
   /**
-   * Where the call's standing leads, as on 2 at the welcome. The lane and the store are read back
-   * only to a call that holds its own reservation.
+   * Where the call's standing leads, as from the welcome. The lane and the store are read back only
+   * to a call that holds its own reservation. A call that may enter a code gets the prompt, after
+   * `lead` when there is one, or has `said`, the code said at the welcome, entered.
    */
-  const byStanding = (session: FlowSession): PairingStep => {
+  const byStanding = (session: FlowSession, lead: string | null, said?: string): PairingStep => {
     const standing = readStanding();
     if (standing !== null) {
       switch (standing.state) {
         case 'linked':
           return toLinked();
         case 'unpaired':
-          if (standing.failedAttempts < MAX_PAIRING_ATTEMPTS) return toCodeEntry(session);
-          break;
+          if (standing.failedAttempts >= MAX_PAIRING_ATTEMPTS) break;
+          if (said === undefined) return toCodeEntry(session, lead);
+          move('code', CODE);
+          return enter(session, asSpoken(said));
         case 'reserved':
           if (standing.readback !== null) return toReadback(session, standing.readback);
           break;
@@ -333,21 +531,124 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
    * A code the facade refused as not accepted: the prompt again while the call has attempts left;
    * after the last one, or when the standing cannot be read, back to the welcome.
    */
-  const notAccepted = (session: FlowSession): PairingStep => {
+  const notAccepted = (session: FlowSession, entered: CodeToEnter): PairingStep => {
     const standing = readStanding();
     if (
       standing !== null &&
       standing.state === 'unpaired' &&
       standing.failedAttempts < MAX_PAIRING_ATTEMPTS
     ) {
-      say(session, CODE_NOT_ACCEPTED);
-      return STAY;
+      askForCode(session, entered.refusal);
+      return entered.refusedStep;
     }
     log({ event: 'pairingAttemptsUsed' }, 'the call has used its pairing attempts');
-    return toWelcome(ATTEMPTS_USED);
+    return toWelcome(backToWelcome(`${entered.refusal} ${PAIRING_UNAVAILABLE}`));
   };
 
-  /** 1 at the readback: the shopper confirms, and the call waits for the cashier. */
+  /** Enters a full code, once, through the session facade. */
+  function enter(session: FlowSession, entered: CodeToEnter): PairingStep {
+    dropHeld();
+    const answer = take('enterCode', () => deps.facades.session.enterCode(entered.code));
+    if (answer.kind === 'ok') {
+      const at = readbackOf(answer.value);
+      if (at !== null) {
+        log({ event: 'pairingCodeAccepted' }, 'a pairing code was accepted');
+        return toReadback(session, at);
+      }
+      // An answer of the wrong shape: the readback comes from the standing, or not at all.
+      failed('readback');
+    } else {
+      log(
+        { event: 'pairingCodeRefused', refusal: refusalForLog(answer) },
+        'a pairing code was not accepted',
+      );
+    }
+    failures += 1;
+    if (answer.kind === 'refused') {
+      switch (answer.refusal) {
+        case 'codeNotAccepted':
+          return notAccepted(session, entered);
+        case 'attemptsExhausted':
+          return toWelcome(UNAVAILABLE);
+        case 'rateLimited':
+          return toWelcome(RATE_LIMITED);
+        default:
+          break;
+      }
+    }
+    // A typed code gets the prompt alone here; what a spoken one was heard as is always said.
+    return byStanding(session, entered.refusedStep === CODE ? entered.refusal : null);
+  }
+
+  /** The caller took back what was said before, in words or with star. */
+  const takenBack = (session: FlowSession): PairingStep => {
+    failures += 1;
+    dropHeld();
+    askForCode(session, START_AGAIN, allSixPrompt);
+    return CODE;
+  };
+
+  /**
+   * Speech in the code entry that the call did not understand. What was typed stays: the voice may
+   * be another one, beside a caller who types.
+   */
+  const notUnderstood = (session: FlowSession): PairingStep => {
+    const prompt = held === '' ? codePrompt : allSixPrompt;
+    failures += 1;
+    dropHeld();
+    askForCode(session, NOT_UNDERSTOOD, prompt);
+    return STAY;
+  };
+
+  /**
+   * Whether a group of digits may be the code begun again: longer than what is held, and beginning
+   * with exactly that. One digit held is too few to tell, and six digits are a code of their own.
+   */
+  const mayBeginAgain = (digits: string): boolean =>
+    held.length >= 2 &&
+    digits.length > held.length &&
+    digits.length < SPOKEN_CODE_LENGTH &&
+    digits.startsWith(held);
+
+  /** Digits said in the code entry: held until there are six, which are entered at once. */
+  const digitsSaid = (session: FlowSession, digits: string): PairingStep => {
+    if (mayBeginAgain(digits)) return notUnderstood(session);
+    const code = digits.length === SPOKEN_CODE_LENGTH ? digits : held + digits;
+    if (code.length < SPOKEN_CODE_LENGTH) {
+      held = code;
+      toldSoFar = false;
+      waitForMore(session);
+      return STAY;
+    }
+    if (code.length === SPOKEN_CODE_LENGTH) return enter(session, asSpoken(code));
+    failures += 1;
+    dropHeld();
+    askForCode(session, tooManyDigits(code.length), allSixPrompt);
+    return CODE;
+  };
+
+  /** Whether the question asked last was handed to the platform and not cut off unheard. */
+  const questionHeard = (session: FlowSession): boolean => {
+    if (asked === null || asked.id === null || !asked.sent) return false;
+    try {
+      return session.speech.cutUnheard?.(asked.id) !== true;
+    } catch {
+      failed('cutUnheard');
+      return false;
+    }
+  };
+
+  /** Asks the store and lane question again. One still waiting to be sent is that question. */
+  const askAgain = (session: FlowSession, withKeys: boolean): PairingStep => {
+    if (asked !== null && asked.id !== null && asked.words === null) {
+      asked.withKeys ||= withKeys;
+    } else if (place !== null) {
+      askToConnect(session, place, withKeys);
+    }
+    return STAY;
+  };
+
+  /** 1 or yes at the readback: the shopper confirms, and the call waits for the cashier. */
   const connect = (session: FlowSession): PairingStep => {
     const answer = take('confirmLane', () => deps.facades.session.confirmLane());
     if (answer.kind === 'ok') {
@@ -361,7 +662,7 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     return toWelcome(NOT_COMPLETED);
   };
 
-  /** 2 at the readback: nothing is linked, whatever the facade answers. */
+  /** 2 or no at the readback: nothing is linked, whatever the facade answers. */
   const reject = (): PairingStep => {
     take('rejectLane', () => deps.facades.session.rejectLane());
     log({ event: 'pairingRejected' }, 'the caller rejected the readback');
@@ -369,46 +670,28 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   };
 
   const dialog: PairingDialog = {
-    start(session: FlowSession): PairingStep {
+    start(session: FlowSession, begun: PairingStart = {}): PairingStep {
       if (phase === 'stopped') return STAY;
-      return byStanding(session);
+      if (begun.byTimer !== undefined) byTimer = begun.byTimer;
+      failures = 0;
+      dropHeld();
+      return byStanding(session, null, begun.code);
     },
 
     code(digits: string, session: FlowSession): PairingStep {
-      if (phase !== 'code') return STAY;
-      const answer = take('enterCode', () => deps.facades.session.enterCode(digits));
-      if (answer.kind === 'ok') {
-        const place = readbackOf(answer.value);
-        if (place !== null) {
-          log({ event: 'pairingCodeAccepted' }, 'a pairing code was accepted');
-          return toReadback(session, place);
-        }
-        // An answer of the wrong shape: the readback comes from the standing, or not at all.
-        failed('readback');
-        return byStanding(session);
-      }
-      log(
-        { event: 'pairingCodeRefused', refusal: refusalForLog(answer) },
-        'a pairing code was not accepted',
-      );
-      if (answer.kind === 'refused') {
-        switch (answer.refusal) {
-          case 'codeNotAccepted':
-            return notAccepted(session);
-          case 'attemptsExhausted':
-            return toWelcome(UNAVAILABLE);
-          case 'rateLimited':
-            return toWelcome(RATE_LIMITED);
-          default:
-            break;
-        }
-      }
-      return byStanding(session);
+      return phase === 'code' ? enter(session, asTyped(digits)) : STAY;
     },
 
     cleared(session: FlowSession): PairingStep {
-      if (phase === 'code') say(session, CODE_PROMPT);
+      if (phase !== 'code') return STAY;
+      failures += 1;
+      dropHeld();
+      askForCode(session, null);
       return STAY;
+    },
+
+    restarted(session: FlowSession): PairingStep {
+      return phase === 'code' && held !== '' ? takenBack(session) : STAY;
     },
 
     act(action: PairingKeyAction, session: FlowSession): PairingStep {
@@ -423,21 +706,60 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
       }
     },
 
-    speech(session: FlowSession): PairingStep {
-      switch (phase) {
-        case 'code':
-          say(session, SPEECH_IN_CODE_ENTRY);
-          break;
-        case 'readback':
-          say(session, SPEECH_AT_READBACK);
-          break;
-        case 'wait':
-          say(session, WAITING_FOR_CASHIER);
-          break;
-        default:
-          break;
+    spokenCode(reply: CodeReply, session: FlowSession): PairingStep {
+      if (phase !== 'code') return STAY;
+      switch (reply.kind) {
+        case 'digits':
+          return digitsSaid(session, reply.digits);
+        case 'none':
+          if (held === '') return notUnderstood(session);
+          // The digits held are what the caller hears of next.
+          toldSoFar = false;
+          waitForMore(session);
+          return STAY;
+        case 'unclear':
+          return notUnderstood(session);
+        case 'correction':
+          return takenBack(session);
+        case 'repeat':
+          dropHeld();
+          askForCode(session, null);
+          return CODE;
+        case 'keys':
+          say(session, KEYS_IN_CODE_ENTRY);
+          return STAY;
       }
+    },
+
+    spokenAnswer(reply: LaneReply, session: FlowSession): PairingStep {
+      if (phase !== 'readback') return STAY;
+      switch (reply) {
+        case 'no':
+          return reject();
+        case 'yes':
+          if (questionHeard(session)) return connect(session);
+          return askAgain(session, unclear >= UNCLEAR_TO_NAME_KEYS);
+        case 'unclear':
+          unclear += 1;
+          return askAgain(session, unclear >= UNCLEAR_TO_NAME_KEYS);
+        case 'repeat':
+        case 'keys':
+          unclear = 0;
+          return askAgain(session, reply === 'keys');
+      }
+    },
+
+    speech(session: FlowSession): PairingStep {
+      if (phase === 'wait') say(session, WAITING_FOR_CASHIER);
       return STAY;
+    },
+
+    callerActive(): void {
+      if (heldOn !== null) waitForMore(heldOn);
+    },
+
+    lineSent(words: string): void {
+      if (asked !== null && asked.words === words) asked.sent = true;
     },
 
     heard(announcement: PairingAnnouncement): PairingStep {
@@ -458,6 +780,7 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     },
 
     stop(): void {
+      dropHeld();
       phase = 'stopped';
     },
   };

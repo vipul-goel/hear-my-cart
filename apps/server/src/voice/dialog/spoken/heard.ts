@@ -1,14 +1,15 @@
 /*
  * The one reader of transcripts for the matchers. It splits a transcript into lower-case words and
  * knows a closed set of characters: any other one leaves the transcript unread, so that nothing
- * the reader does not understand is ever dropped in silence.
+ * the reader does not understand is ever dropped in silence. The plain space alone separates words:
+ * a tab, a line break and every other space character is one the reader does not know.
  */
 
 /** A longer transcript is not a short answer: it is not searched. */
 const LONGEST_TRANSCRIPT = 199;
 
 const APOSTROPHES = /[‘’ʼ`´]/gu;
-const READABLE = /^[A-Za-z0-9\s'.,!?;:…–—-]*$/u;
+const READABLE = /^[A-Za-z0-9 '.,!?;:…–—-]*$/u;
 const WORD = /[a-z0-9']+/gu;
 /** Marks after the last word that say more was to come: a comma, a dash, an ellipsis. */
 const UNFINISHED = /[,;:…–—-]|\.\s*\./u;

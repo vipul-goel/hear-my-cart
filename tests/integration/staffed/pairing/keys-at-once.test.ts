@@ -26,25 +26,24 @@ import {
 
 /* What the caller must hear, written out by hand. */
 
-const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
+const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 const WAITING = 'Waiting for the cashier to accept.';
 const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 const NOT_CONNECTED = 'Not connected. Ask the cashier for a new code to try again.';
 const NOT_COMPLETED = 'Pairing did not complete. Ask the cashier for a new code to try again.';
-const CHOICES =
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+const CHOICES = 'To try the demo, say demo. If you have a code from the cashier, say code.';
 const NOTHING_HERE = 'That key does nothing here.';
 /** The sample bill: 114000 paise. */
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
 
-/** The store and lane, said once 1 has been taken: its keys no longer act. */
+/** The store and lane, said once 1 has been taken: the question is answered. */
 function place(cashier: Cashier): string {
-  return `The code is for ${cashier.lane} at Hear My Cart Demo Store.`;
+  return `That is ${cashier.lane} at Hear My Cart Demo Store.`;
 }
 
-/** The store and lane with the keys that act there. */
-function placeWithKeys(cashier: Cashier): string {
-  return `The code is for ${cashier.lane} at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.`;
+/** The store and lane with the question that 1 and 2 answer. */
+function placeWithQuestion(cashier: Cashier): string {
+  return `That is ${cashier.lane} at Hear My Cart Demo Store. Shall I connect you?`;
 }
 
 /* The steps. */
@@ -254,7 +253,7 @@ describe('[T01] the code and the next key in one go', () => {
       await keysAtOnce(world, caller, `${code}${key}`);
       expect(standing(world, caller)).toBe('reserved');
       await world.settle();
-      expect(caller.heard()).toEqual([placeWithKeys(cashier), ...after]);
+      expect(caller.heard()).toEqual([placeWithQuestion(cashier), ...after]);
       expect(cashier.framesOf('PairingOffer')).toEqual([]);
 
       expect(await caller.press('1')).toEqual([WAITING]);

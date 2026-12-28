@@ -553,7 +553,7 @@ describe('[F06][T02] a call that is not in its solo demo tells the solo dialog n
     expect(solo.calls).toEqual([]);
   });
 
-  it('[F06] a call still at the welcome: the inputs are not told, start no demo, and do not put off the goodbye', async () => {
+  it('[F06] a call still at the welcome: the inputs are not told, start no demo, and during the welcome’s own speech do not put off the goodbye; the welcome menu alone is told of each', async () => {
     const run = async (said: (h: ConversationHarness) => void): Promise<ConversationHarness> => {
       const solo = listening();
       const h = conversationHarness(withSolo(solo));
@@ -573,7 +573,8 @@ describe('[F06][T02] a call that is not in its solo demo tells the solo dialog n
       tellTheFlow(h);
     });
     expect(spoken.said()).toEqual(quiet.said());
-    expect(spoken.trace).toEqual(quiet.trace);
+    const told = ['welcome.callerActive', '/welcome.callerActive'];
+    expect(spoken.trace).toEqual([...quiet.trace, ...told, ...told, ...told]);
 
     const solo = listening();
     const all = conversationHarness(withSolo(solo));

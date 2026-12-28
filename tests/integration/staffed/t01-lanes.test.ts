@@ -5,7 +5,7 @@ import { createTestApp } from '../../support/harness.js';
 import { localVoiceEnv } from '../voice/voice-call.js';
 import {
   APPLIED,
-  CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   ITEMS,
   NUMBER_B,
@@ -209,8 +209,8 @@ describe('[T01] nothing lists the lanes', () => {
     expect(await stranger.press('2')).toEqual([CODE_PROMPT]);
     expect(await stranger.say(`I am at ${lane}`)).toEqual([SPEECH_IN_CODE_ENTRY]);
     expect(await stranger.press(digits)).toEqual([]);
-    expect(await stranger.press('00')).toEqual([CODE_NOT_ACCEPTED]);
-    expect(await stranger.press(`00${digits}`)).toEqual([CODE_NOT_ACCEPTED]);
+    expect(await stranger.press('00')).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
+    expect(await stranger.press(`00${digits}`)).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     expect(world.services.pairing.linkOf(stranger.handle)).toBeNull();
     for (const mark of marks) expectUntouched(mark);
   });

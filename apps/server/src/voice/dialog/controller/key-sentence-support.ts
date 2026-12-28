@@ -35,9 +35,9 @@ import { CONNECTED, SOLO_STARTED } from './words.js';
 export const WELCOME_DISCLOSURE =
   'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call.';
 
-/** The welcome's choices: its two sentences that name keys. */
+/** The welcome's choices: its last two sentences, which offer the two words to say. */
 export const WELCOME_CHOICES =
-  'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.';
+  'To try the demo, say demo. If you have a code from the cashier, say code.';
 
 /** The sentences of the call's disclosure, in the order the welcome says them. */
 export const DISCLOSURE_SENTENCES: readonly string[] = [

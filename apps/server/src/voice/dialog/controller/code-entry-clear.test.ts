@@ -79,6 +79,11 @@ function pairingDouble(deps: DialogDeps): PairingDouble {
   const say = (session: FlowSession, line: string): void => {
     session.speech.say({ priority: 'answer', render: () => line });
   };
+  const speech = (session: FlowSession): PairingStep => {
+    steps.push('speech');
+    say(session, SPEECH_ON_PATH);
+    return STAY;
+  };
   return {
     steps,
     codes,
@@ -110,15 +115,16 @@ function pairingDouble(deps: DialogDeps): PairingDouble {
       say(session, CODE_PROMPT);
       return STAY;
     },
+    restarted: () => STAY,
     act() {
       steps.push('act');
       return STAY;
     },
-    speech(session) {
-      steps.push('speech');
-      say(session, SPEECH_ON_PATH);
-      return STAY;
-    },
+    speech,
+    spokenCode: (_reply, session) => speech(session),
+    spokenAnswer: (_reply, session) => speech(session),
+    callerActive: () => undefined,
+    lineSent: () => undefined,
     heard() {
       steps.push('heard');
       return STAY;

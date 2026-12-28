@@ -2,6 +2,7 @@ import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type { FlowSession, UtteranceId } from '../../session/types.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
+import type { WelcomeChoice } from '../spoken/types.js';
 import type {
   CallMode,
   CreateWelcomeDialog,
@@ -10,13 +11,13 @@ import type {
   WelcomeDialog,
   WelcomeStep,
 } from '../types.js';
-import { WELCOME_GOODBYE, speechAtWelcome } from './words.js';
+import { KEYS_AT_WELCOME, WELCOME_GOODBYE, notUnderstoodAtWelcome } from './words.js';
 
-export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js';
+export { KEYS_AT_WELCOME, WELCOME_GOODBYE, notUnderstoodAtWelcome } from './words.js';
 
 /*
- * The welcome menu (docs/FEATURES.md, F01): the first thing the caller hears, and the choice of a
- * solo demo (1) or a staffed checkout (2). 0 says the choices again.
+ * The welcome menu (docs/FEATURES.md, F01): the first thing the caller hears, and the choice of the
+ * solo demo or the staffed path, by speech or with 1 and 2. 0 says the choices again.
  *
  * The welcome is the template `welcome()`: it says the call is an automated AI assistant and the
  * store a simulation, asks the caller not to say personal or payment details, and offers the
@@ -25,15 +26,26 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * on the staffed path, and without them while the call is on that path, once a mode has been taken
  * up, or once the call is over (below).
  *
+ * Speech at the welcome comes as what a closed list read in it (`choose`): the demo chooses as 1
+ * does, and a code from the cashier as 2 does; a code said at once goes along with the choice. The
+ * choices are said again to a caller who asks for them, and the keys to one who asks for those. Any
+ * other words get the two words to choose from.
+ *
+ * When keys are named. No line names a key but these: the line for words that chose nothing, from
+ * the second time in a row; the choices said again for the last time before the goodbye; and the
+ * line for a caller who asks for the keys. A key, and speech that was understood, start the count
+ * of words not understood again.
+ *
  * With no choice, the choices are said again after `WELCOME_REPEAT_MS` of silence (8 seconds by
  * default), twice; after the second unanswered repeat the call says goodbye and ends.
  *
- * What is measured. The silence runs from the end of the menu's speech to the next line, on the
- * call's scheduler. The menu's speech is every line queued while the menu waits: the welcome, the
- * choices said again, the prompt for caller speech, and the controller's own lines said at the
- * welcome (the prompt for a key with no action, and the line saying that the mode chosen could not
- * be taken up or why the staffed path led back), which the controller hands to the menu to say for
- * this reason (`otherKey`, `offerAgain`). The goodbye follows the second repeat by the same rule.
+ * What is measured. The silence runs from the end of the menu's speech, or from the last sign after
+ * it that the caller is active, to the next line, on the call's scheduler. The menu's speech is
+ * every line queued while the menu waits: the welcome, the choices said again, the lines for caller
+ * speech, and the controller's own lines said at the welcome (the prompt for a key with no action,
+ * and the line saying that the mode chosen could not be taken up or why the staffed path led back),
+ * which the controller hands to the menu to say for this reason (`otherKey`, `offerAgain`). The
+ * goodbye follows the second repeat by the same rule.
  *
  * Why it is estimated. The call flow cannot measure when a line has finished playing: its view of
  * the session gives it no playback answer for any line (its view of the playback tracker is the
@@ -53,9 +65,16 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * caller is there: the wait starts again from the estimated end of the line said for it, and so
  * does the count of unanswered repeats. When the prompt for a key with no action is not said this
  * time (it is said at most once in ten seconds), the wait starts again from the estimated end of
- * the line still playing, or from the key when none is. 1 and 2 choose a mode and stop the wait.
- * When the call cannot take up the mode chosen, the controller has the menu say why and say the
- * choices again (`offerAgain`), and the menu waits as before.
+ * the line still playing, or from the key when none is. A choice stops the wait. When the call
+ * cannot take up the mode chosen, the controller has the menu say why and say the choices again
+ * (`offerAgain`), and the menu waits as before.
+ *
+ * A caller who is speaking. The words of an utterance come only once it is over, so a repeat, or the
+ * goodbye, could cut into it. The bare fact that the caller is active (`callerActive`) therefore
+ * starts the silence again from that moment. It is no answer: the count of unanswered repeats stays.
+ * While the menu's own speech is still estimated to be playing it changes nothing, since the silence
+ * has not begun. A noisy place can give that fact for ever, so a wait ends at the latest
+ * `LONGEST_WAIT_MS` after the menu's speech was over, as if nobody had spoken.
  *
  * The staffed path. When the call leaves the welcome for the staffed path before the link (the code
  * entry, the store and lane readback or the wait for the cashier), the controller tells the menu
@@ -70,31 +89,31 @@ export { CHOOSE_WITH_KEYPAD, WELCOME_GOODBYE, speechAtWelcome } from './words.js
  * controller stops the menu (`stop`). Before the welcome was started, after the goodbye, or once
  * the menu was stopped, entering the path changes nothing.
  *
- * Lines that name the welcome's keys. The choices and the line for speech say what 0, 1 and 2 do
- * at the welcome. Each is queued, and sent by the speech queue a moment later; a mode taken up in
- * between (a key pressed before the line was sent) would leave it naming keys that no longer act
- * so. So when the controller stops the menu (`stop`), as the call takes up a mode, and when the
- * call enters the staffed path (`staffedPathEntered`), each of those lines still waiting is
- * withdrawn, on the session it was queued on, unless the call is over; one that cannot be
- * withdrawn is logged, and may still be said. A withdrawn line is never said. The menu withdraws
- * no other line. The welcome itself carries the call's disclosure and is always said, worded as it
- * is sent (`sayWelcome`): with its last two sentences, the choices, while the menu has not been
- * stopped and has not said goodbye and the call is not on the staffed path, and otherwise with its
- * first three sentences alone, word for word. A copy that the speech queue sends again after a
- * platform error is worded the same way, as it is sent. A 1 or a 2 whose mode could not be taken
- * up leaves the menu waiting, and the welcome whole. The reason a mode could not be taken up or
- * the staffed path led back, and the goodbye, are said as they were queued, and the controller's
- * prompt for a key with no action, which the menu says for it, is the controller's to withdraw
- * (`controller/conversation.ts`, "Lines that name keys"). A line is counted in the estimate as it
- * is queued, the welcome with its choices; a withdrawn one counts too. That is harmless: once
- * stopped the menu waits for nothing, and after the staffed path leads back to the welcome a line
- * still counted can only make the wait longer, which is the safe side.
+ * Lines that offer the choice. The choices and the lines for speech say what the two words, or the
+ * keys, do at the welcome. Each is queued, and sent by the speech queue a moment later; a mode
+ * taken up in between would leave it offering a choice already made. So when the controller stops
+ * the menu (`stop`), as the call takes up a mode, and when the call enters the staffed path
+ * (`staffedPathEntered`), each of those lines still waiting is withdrawn, on the session it was
+ * queued on, unless the call is over; one that cannot be withdrawn is logged, and may still be
+ * said. A withdrawn line is never said. The menu withdraws no other line. The welcome itself
+ * carries the call's disclosure and is always said, worded as it is sent (`sayWelcome`, above): with
+ * its last two sentences, the choices, or with its first three sentences alone, word for word. A
+ * copy that the speech queue sends again after a platform error is worded the same way, as it is
+ * sent. A choice whose mode could not be taken up leaves the menu waiting, and the welcome whole.
+ * The reason a mode could not be taken up or the staffed path led back, and the goodbye, are said
+ * as they were queued, and the controller's prompt for a key with no action, which the menu says
+ * for it, is the controller's to withdraw (`controller/conversation.ts`, "Lines that name keys").
+ * A line is counted in the estimate as it is queued, the welcome with its choices; a withdrawn one
+ * counts too. That is harmless: once stopped the menu waits for nothing, and after the staffed path
+ * leads back to the welcome a line still counted can only make the wait longer, which is the safe
+ * side.
  *
  * The menu asks the session to end the call as soon as the goodbye is queued, and does nothing to
  * delay it: when the goodbye plays relative to the end of the call is the session's to decide.
  *
- * Speech at the welcome gets a fixed prompt and never reaches the language model. Nothing here
- * calls the facades or the model. No method throws. Log lines carry fixed words only.
+ * The menu is never given the caller's words, and nothing here calls the facades or the model. No
+ * method throws. Log lines carry fixed words only: never a digit of a code said at the welcome, nor
+ * that there was one.
  */
 
 /**
@@ -124,11 +143,26 @@ export function estimatedSpeakingMs(text: string): number {
 /** How many times the choices are said again with no answer before the call says goodbye. */
 export const UNANSWERED_REPEATS = 2;
 
+/**
+ * The longest a wait lasts after the menu's speech was over, however active the caller is. A longer
+ * silence, when one is configured, is waited for once.
+ */
+export const LONGEST_WAIT_MS = 30_000;
+
+/** How many times in a row the caller's words chose nothing when the line for them names the keys. */
+const NOT_UNDERSTOOD_TO_NAME_KEYS = 2;
+
 /** The welcome's key actions: 1 and 2 choose a mode, 0 says the choices again. */
 export type WelcomeAction = Extract<KeyAction, { readonly kind: 'chooseMode' | 'repeatChoices' }>;
 
-/** The welcome menu as the conversation drives it: the welcome dialog, and three more steps. */
+/** The welcome menu as the conversation drives it: the welcome dialog, and four more steps. */
 export interface WelcomeMenu extends WelcomeDialog {
+  /**
+   * The caller is active at the welcome, in a way that is no input to the menu, such as speech that
+   * has begun. While the menu waits, the silence starts again from now, or from the estimated end of
+   * its speech, up to `LONGEST_WAIT_MS`. At any other time nothing changes. Nothing is said.
+   */
+  callerActive(): void;
   /**
    * A key with no action at the welcome. `prompt` is the controller's fixed prompt for such a key,
    * or null when the controller does not say it this time. The menu says the prompt, so that the
@@ -146,7 +180,7 @@ export interface WelcomeMenu extends WelcomeDialog {
   offerAgain(reason: string, session: FlowSession): WelcomeStep;
   /**
    * The staffed path was entered: the call left the welcome for the code entry, the store and lane
-   * readback or the wait for the cashier, and the menu is not stopped, so that it can still offer
+   * question or the wait for the cashier, and the menu is not stopped, so that it can still offer
    * the choices again if the path leads back. The choices and the lines for speech still waiting
    * are withdrawn, a welcome still waiting is said without its choices, and no repeat and no
    * goodbye follow while the call is on the path. `offerAgain` then says its reason and the choices,
@@ -193,7 +227,11 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
   let chosen: CallMode | null = null;
   /** How many times the choices have been said again with no input since. */
   let unanswered = 0;
+  /** How many times in a row the caller's words chose nothing. */
+  let notUnderstood = 0;
   let timer: TimerHandle | null = null;
+  /** The wait that began last: its session, and when the menu's speech was, or will be, over. */
+  let wait: { readonly session: FlowSession; readonly quietAt: number } | null = null;
   /** When the lines queued so far are estimated to have been said; null before the first. */
   let speakingUntil: number | null = null;
   /**
@@ -201,7 +239,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
    * it was queued on: the lines withdrawn, if still waiting, when the menu is stopped or the call
    * enters the staffed path.
    */
-  let keyLines: { readonly session: FlowSession; readonly id: UtteranceId }[] = [];
+  let offers: { readonly session: FlowSession; readonly id: UtteranceId }[] = [];
 
   const log = (event: string, message: string): void => {
     try {
@@ -225,14 +263,14 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
 
   /**
    * Queues a line, and counts the time it takes to say after the lines queued before it. A line
-   * that names the welcome's keys (`namesKeys`: the choices, the line for speech) is kept, to be
-   * withdrawn when the menu is stopped. `render` gives the words as the line is sent: `words`
-   * unless it is given; the estimate counts `words`.
+   * that offers the choice (`offers`: the choices, the lines for speech) is kept, to be withdrawn
+   * when the menu is stopped. `render` gives the words as the line is sent: `words` unless it is
+   * given; the estimate counts `words`.
    */
   const say = (
     session: FlowSession,
     words: string,
-    namesKeys = false,
+    isOffer = false,
     render: () => string = () => words,
   ): void => {
     let id: unknown;
@@ -243,8 +281,8 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
       failed('say');
       return;
     }
-    if (namesKeys && typeof id === 'string') {
-      keyLines.push({ session, id: id as UtteranceId });
+    if (isOffer && typeof id === 'string') {
+      offers.push({ session, id: id as UtteranceId });
     }
     try {
       speakingUntil = quietFrom(clock.now()) + estimatedSpeakingMs(words);
@@ -257,9 +295,9 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
    * Withdraws the choices and the lines for speech that are still waiting, unless the call is over.
    * One that cannot be withdrawn is logged, and may still be said.
    */
-  const withdrawKeyLines = (): void => {
-    const lines = keyLines;
-    keyLines = [];
+  const withdrawOffers = (): void => {
+    const lines = offers;
+    offers = [];
     for (const { session, id } of lines) {
       try {
         if (!session.ended) session.speech.cancel(id);
@@ -297,7 +335,7 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
     if (phase !== 'waiting' || session.ended) return;
     if (unanswered < UNANSWERED_REPEATS) {
       unanswered += 1;
-      say(session, welcomeChoices(), true);
+      say(session, welcomeChoices(unanswered === UNANSWERED_REPEATS), true);
       log('welcomeRepeated', 'the welcome choices were queued again');
       arm(session);
       return;
@@ -312,19 +350,27 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
     }
   }
 
-  /** Starts the wait again: the silence, from the estimated end of the menu's speech. */
+  /** Has the silence run out after `delayMs`, in place of any time it was to run out before. */
+  function runOutAfter(session: FlowSession, delayMs: number): void {
+    cancelTimer();
+    timer = scheduler.schedule(Math.max(0, delayMs), () => {
+      timer = null;
+      try {
+        silence(session);
+      } catch {
+        failed('silence');
+      }
+    });
+  }
+
+  /** Begins a wait: the silence, from the estimated end of the menu's speech. */
   function arm(session: FlowSession): void {
     cancelTimer();
     try {
       const now = clock.now();
-      timer = scheduler.schedule(quietFrom(now) - now + silenceMs, () => {
-        timer = null;
-        try {
-          silence(session);
-        } catch {
-          failed('silence');
-        }
-      });
+      const quietAt = quietFrom(now);
+      wait = { session, quietAt };
+      runOutAfter(session, quietAt - now + silenceMs);
     } catch {
       failed('timer');
     }
@@ -347,13 +393,31 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
 
   /**
    * Waits for a choice again: the wait starts over, and so does the count of repeats. A mode chosen
-   * before and not taken up no longer counts.
+   * before and not taken up no longer counts. `inVain` is how many times in a row the caller's
+   * words have chosen nothing: none, unless the words just heard did not either.
    */
-  const listen = (session: FlowSession): void => {
+  const listen = (session: FlowSession, inVain = 0): void => {
     phase = 'waiting';
     chosen = null;
     unanswered = 0;
+    notUnderstood = inVain;
     arm(session);
+  };
+
+  /** A mode was chosen, by a key or by speech, with the code said at once when there was one. */
+  const choose = (mode: CallMode, code?: string): WelcomeStep => {
+    cancelTimer();
+    phase = 'chosen';
+    chosen = mode;
+    log('welcomeChosen', 'a mode was chosen at the welcome');
+    return Object.freeze({ kind: 'chosen', mode, ...(code === undefined ? {} : { code }) });
+  };
+
+  /** Says a line that answers the caller at the welcome, and waits for a choice again. */
+  const offer = (session: FlowSession, words: string, inVain = 0): WelcomeStep => {
+    say(session, words, true);
+    listen(session, inVain);
+    return WAITING;
   };
 
   const menu: WelcomeMenu = {
@@ -367,27 +431,49 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
       if (phase === 'staffed' || phase === 'ended' || phase === 'stopped') return stepNow();
       switch (kindOf(action)) {
         case 'repeatChoices':
-          say(session, welcomeChoices(), true);
-          listen(session);
-          return WAITING;
+          return offer(session, welcomeChoices());
         case 'chooseMode': {
           const mode = modeOf(action);
-          if (mode === null) return stepNow();
-          cancelTimer();
-          phase = 'chosen';
-          chosen = mode;
-          log('welcomeChosen', 'a mode was chosen at the welcome');
-          return Object.freeze({ kind: 'chosen', mode });
+          return mode === null ? stepNow() : choose(mode);
         }
         default:
           return stepNow();
       }
     },
 
-    speech(session: FlowSession): void {
-      if (phase !== 'waiting') return;
-      say(session, speechAtWelcome(), true);
-      listen(session);
+    choose(choice: WelcomeChoice, session: FlowSession): WelcomeStep {
+      // Words that reach a menu that waits for no choice choose nothing.
+      if (phase !== 'waiting') return phase === 'ended' ? ENDED : WAITING;
+      switch (choice.kind) {
+        case 'solo':
+          return choose('solo');
+        case 'staffed':
+          return choose('staffed');
+        case 'code':
+          return choose('staffed', choice.digits);
+        case 'repeat':
+          return offer(session, welcomeChoices());
+        case 'keys':
+          return offer(session, KEYS_AT_WELCOME);
+        case 'unclear': {
+          const inVain = notUnderstood + 1;
+          const withKeys = inVain >= NOT_UNDERSTOOD_TO_NAME_KEYS;
+          return offer(session, notUnderstoodAtWelcome(withKeys), inVain);
+        }
+      }
+    },
+
+    callerActive(): void {
+      if (phase !== 'waiting' || wait === null) return;
+      const { session, quietAt } = wait;
+      try {
+        const now = clock.now();
+        const again = Math.max(now, quietAt) + silenceMs;
+        const latest = quietAt + Math.max(LONGEST_WAIT_MS, silenceMs);
+        runOutAfter(session, Math.min(again, latest) - now);
+      } catch {
+        failed('timer');
+      }
     },
 
     otherKey(prompt: string | null, session: FlowSession): WelcomeStep {
@@ -412,13 +498,13 @@ export function createWelcomeMenu(deps: DialogDeps): WelcomeMenu {
       // choices.
       phase = 'staffed';
       chosen = 'staffed';
-      withdrawKeyLines();
+      withdrawOffers();
     },
 
     stop(): void {
       cancelTimer();
       if (phase !== 'ended') phase = 'stopped';
-      withdrawKeyLines();
+      withdrawOffers();
     },
   };
   return Object.freeze(menu);

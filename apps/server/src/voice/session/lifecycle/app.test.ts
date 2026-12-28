@@ -21,9 +21,9 @@ import {
 } from '../../../wiring/test-support.js';
 import type { SoloMode } from '../../../services/facade.js';
 import { SOLO_NOT_STARTED, SOLO_STARTED } from '../../dialog/controller/words.js';
-import { speechAtWelcome } from '../../dialog/welcome/words.js';
+import { notUnderstoodAtWelcome } from '../../dialog/welcome/words.js';
 import { welcome, welcomeChoices } from '../../templates/index.js';
-import { CODE_PROMPT, SPEECH_IN_CODE_ENTRY } from '../../templates/pairing/index.js';
+import { NOT_UNDERSTOOD, codePrompt } from '../../templates/pairing/index.js';
 import { ENDED_CALL_MEMORY_MS, RELAY_TOKEN_TTL_MS, twiml } from '../../twilio/index.js';
 
 /*
@@ -203,7 +203,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
 
       const heard = call.utterances();
       expect(heard[0]).toBe(welcome());
-      expect(heard.slice(1)).toEqual([SOLO_NOT_STARTED, welcomeChoices(), CODE_PROMPT]);
+      expect(heard.slice(1)).toEqual([SOLO_NOT_STARTED, welcomeChoices(), codePrompt()]);
       expect(call.endReceived()).toBe(false);
       call.hangUp();
       await call.closed;
@@ -222,10 +222,10 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
         welcome(),
         SOLO_NOT_STARTED,
         welcomeChoices(),
-        speechAtWelcome(),
+        notUnderstoodAtWelcome(),
         SOLO_NOT_STARTED,
-        CODE_PROMPT,
-        SPEECH_IN_CODE_ENTRY,
+        codePrompt(),
+        `${NOT_UNDERSTOOD} ${codePrompt()}`,
       ]);
       expect(burst.endReceived()).toBe(false);
       expect(burst.closeInfo()).toBeNull();

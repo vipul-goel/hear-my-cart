@@ -6,7 +6,6 @@ import {
   probeUnderstood,
   sessionPrompts,
   welcome,
-  welcomeChoices,
 } from '@hear-my-cart/server/voice/templates';
 import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,13 +56,14 @@ const SOLO_STARTED =
   'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.';
 const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 // Written out in the same way: the prompt with which 2 at the welcome opens the code entry, and the
-// fixed line for speech in the code entry (apps/server/src/voice/templates/pairing/index.ts).
-const CODE_PROMPT = 'Enter the six-digit code from the cashier. Press star to start again.';
-const SPEECH_IN_CODE_ENTRY = 'Please use the keypad to enter the code.';
-// Written out in the same way: the fixed prompt for speech at the welcome
+// line for speech there that holds no code (apps/server/src/voice/templates/pairing/index.ts).
+const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
+const SPEECH_IN_CODE_ENTRY = `I did not catch that. ${CODE_PROMPT}`;
+// Written out in the same way: the fixed prompt for speech at the welcome that chooses nothing
 // (apps/server/src/voice/dialog/welcome/words.ts), and the prompt for a key with no action at
 // the welcome, where 0 repeats the choices (apps/server/src/voice/dialog/controller/words.ts).
-const SPEECH_AT_WELCOME = `Please choose with the keypad. ${welcomeChoices()}`;
+const SPEECH_AT_WELCOME =
+  'Please say demo to try the demo, or code if you have a code from the cashier.';
 const WELCOME_NO_ACTION = 'That key does nothing here. Press 0 to hear the choices again.';
 
 afterEach(async () => {

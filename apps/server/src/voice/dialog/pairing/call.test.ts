@@ -8,13 +8,9 @@ import {
 import type { VoiceFacades } from '../../../services/facade.js';
 import {
   CODE_ATTEMPTS_USED,
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
-  SPEECH_AT_READBACK,
-  SPEECH_IN_CODE_ENTRY,
   WAITING_FOR_CASHIER,
 } from '../../templates/pairing/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -22,6 +18,7 @@ import { conversationParts, createConversationFlow } from '../controller/index.j
 import { conversationHarness, type ConversationHarness } from '../controller/test-support.js';
 import { CONNECTED } from '../controller/words.js';
 import type { DialogDeps } from '../types.js';
+import { CODE_NOT_ACCEPTED, CODE_NOT_ACCEPTED_OR_TYPE, CODE_PROMPT } from './test-support.js';
 
 /*
  * The staffed path of a whole phone call, through the real conversation and its real pairing
@@ -43,8 +40,7 @@ const LANE = 'Lane 7Q';
 const STORE = 'Hear My Cart Demo Store';
 
 /** What the call hears after the code that matches. */
-const READBACK =
-  'The code is for Lane 7Q at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.';
+const READBACK = 'That is Lane 7Q at Hear My Cart Demo Store. Shall I connect you?';
 
 /** Words that would tell the caller something about a basket. */
 const BASKET_WORDS =
@@ -163,14 +159,16 @@ describe('[F01] the staffed path of a phone call', () => {
 
     h.press('507');
     h.speak('Is this the right checkout?');
-    expect(await heard(h), 'said for speech in the code entry').toEqual([SPEECH_IN_CODE_ENTRY]);
+    expect(await heard(h), 'said for speech in the code entry').toEqual([
+      `I did not catch that. ${CODE_PROMPT}`,
+    ]);
     expect(lookups(fakes), 'codes looked up before the sixth digit').toEqual([]);
     h.press('381');
     expect(await heard(h), 'said for the code').toEqual([READBACK]);
     expect(h.inputMode(), 'the input at the readback').toBe('menu');
 
-    h.speak('Yes, connect me.');
-    expect(await heard(h), 'said for speech at the readback').toEqual([SPEECH_AT_READBACK]);
+    h.speak('Which shop is that?');
+    expect(await heard(h), 'said for speech at the readback').toEqual([READBACK]);
     h.press('1');
     expect(await heard(h), 'said for 1').toEqual([WAITING_FOR_CASHIER]);
     expect(fakes.session.standing().state, 'where the pairing stands').toBe('confirmed');
@@ -278,7 +276,7 @@ describe('[F01] the staffed path of a phone call', () => {
     expect(await heard(h), 'said for the first code').toEqual([CODE_NOT_ACCEPTED]);
     expect(h.inputMode(), 'the input, still in the code entry').toBe('codeDigits');
     h.press('232323');
-    expect(await heard(h), 'said for the second code').toEqual([CODE_NOT_ACCEPTED]);
+    expect(await heard(h), 'said for the second code').toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     h.press('454545');
     expect(await heard(h), 'said for the third code').toEqual([
       CODE_ATTEMPTS_USED,

@@ -4,24 +4,27 @@ import { KEYPAD_CHARACTER } from '../../../logging/index.js';
 import type { CallStanding } from '../../../services/facade.js';
 import type { FlowSession } from '../../session/types.js';
 import {
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
 } from '../../templates/pairing/index.js';
+import { codeReply } from '../spoken/index.js';
 import type { PairingAnnouncement, PairingKeyAction } from './index.js';
 import {
   ACCEPTED,
   CODE,
+  CODE_NOT_ACCEPTED,
+  CODE_PROMPT,
   CODE_STEP,
   CONNECT,
   LANE,
   LINKED_STEP,
   NOT_COMPLETED,
+  QUESTION,
   READBACK,
   READBACK_STEP,
   REJECT,
+  SPOKEN_CODE,
   STAY,
   STORE,
   WAIT_STEP,
@@ -45,8 +48,7 @@ import {
 
 const UNAVAILABLE = welcomeStep(PAIRING_UNAVAILABLE);
 
-const SAID_READBACK =
-  'The code is for Lane 7Q at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.';
+const SAID_READBACK = QUESTION;
 
 function fails(): never {
   throw new Error('The facade failed.');
@@ -154,9 +156,9 @@ describe('[F01] no method of the pairing dialog throws', () => {
     expect(rig.dialog.start(rig.session)).toEqual(CODE_STEP);
     expect(rig.dialog.code('111111', rig.session)).toEqual(STAY);
     expect(rig.dialog.cleared(rig.session)).toEqual(STAY);
-    expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+    expect(rig.says('Hello?')).toEqual(STAY);
     expect(rig.dialog.code(CODE, rig.session)).toEqual(READBACK_STEP);
-    expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+    expect(rig.answers('Hello?')).toEqual(STAY);
     expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
     expect(rig.dialog.speech(rig.session)).toEqual(STAY);
     rig.fakes.pairing.accept();
@@ -177,7 +179,8 @@ describe('[F01] no method of the pairing dialog throws', () => {
     const rig = pairingRig();
     const broken = throwingObject() as FlowSession;
     expect(rig.dialog.start(broken)).toEqual(CODE_STEP);
-    expect(rig.dialog.speech(null as unknown as FlowSession)).toEqual(STAY);
+    const nobody = null as unknown as FlowSession;
+    expect(rig.dialog.spokenCode(codeReply('Hello?'), nobody)).toEqual(STAY);
     expect(rig.dialog.code(CODE, broken)).toEqual(READBACK_STEP);
     expect(rig.dialog.act(CONNECT, broken)).toEqual(WAIT_STEP);
     expect(rig.heard()).toEqual([]);
@@ -286,7 +289,7 @@ describe('[F01] no method of the pairing dialog throws', () => {
     rig.script.confirmLane = fails;
     expect(rig.dialog.code(CODE, rig.session)).toEqual(READBACK_STEP);
     rig.sayThrows = true;
-    expect(rig.dialog.speech(rig.session)).toEqual(STAY);
+    expect(rig.answers('Hello?')).toEqual(STAY);
     rig.sayThrows = false;
     expect(rig.dialog.act(CONNECT, rig.session)).toEqual(welcomeStep(PAIRING_NOT_COMPLETED));
     expect(rig.heard()).toEqual([CODE_PROMPT, CODE_NOT_ACCEPTED, SAID_READBACK]);
@@ -308,6 +311,9 @@ describe('[F01] no method of the pairing dialog throws', () => {
     expect(failedSteps(unreachable)).toEqual(['standing']);
   });
 });
+
+/** A digit, or a count of digits, in words. "One" is left out: no line here has a use for it. */
+const DIGIT_WORDS = /\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|digits?)\b/i;
 
 describe('[F01] what the pairing dialog logs', () => {
   /** Each log line as its event, then its refusal or failed step when it has one. */
@@ -333,6 +339,7 @@ describe('[F01] what the pairing dialog logs', () => {
     expect(rig.capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
     const text = rig.capture.textWithoutTime();
     for (const words of [CODE, LANE, STORE, '111111']) expect(text).not.toContain(words);
+    expect(text).not.toMatch(DIGIT_WORDS);
   }
 
   it('[F01] fixed words only: an event, and for a refusal its kind; never a digit, a code, the store or the lane', () => {
@@ -340,7 +347,7 @@ describe('[F01] what the pairing dialog logs', () => {
     linked.dialog.start(linked.session);
     linked.dialog.code('111111', linked.session);
     linked.dialog.cleared(linked.session);
-    linked.dialog.speech(linked.session);
+    linked.says('Is this the right checkout?');
     linked.dialog.code(CODE, linked.session);
     linked.dialog.act(CONNECT, linked.session);
     linked.fakes.pairing.accept();
@@ -394,5 +401,69 @@ describe('[F01] what the pairing dialog logs', () => {
     for (const rig of [linked, used, limited, unknown, rejected, expired, ended]) {
       holdsNothingOfTheCall(rig);
     }
+  });
+
+  it('[T15][F01] a spoken code and a spoken answer leave the same lines as the keys do, and nothing of what was said', () => {
+    const linked = pairingRig();
+    linked.begin();
+    linked.says('One one one, one one one.');
+    linked.says(SPOKEN_CODE);
+    linked.answers('Yes.');
+    linked.fakes.pairing.accept();
+    linked.dialog.heard(ACCEPTED, linked.session);
+    expect(logged(linked)).toEqual([
+      'pairingCodeRefused codeNotAccepted',
+      'pairingCodeAccepted',
+      'pairingConfirmed',
+      'pairingLinked',
+    ]);
+
+    const rejected = pairingRig();
+    rejected.begin(CODE);
+    rejected.answers('No.');
+    expect(logged(rejected)).toEqual(['pairingCodeAccepted', 'pairingRejected']);
+
+    for (const rig of [linked, rejected]) holdsNothingOfTheCall(rig);
+  });
+
+  it('[T15][F01] digits held, counted, dropped, taken back or too many leave no line at all, and neither does speech that is not understood', () => {
+    const rig = atCodeEntry();
+    rig.says('Five zero seven.');
+    rig.scheduler.advanceBy(60_000);
+    rig.says('Five zero seven.');
+    rig.says('Sorry.');
+    rig.says('Five zero seven.');
+    rig.says('Three eight one nine.');
+    rig.says('Five zero seven.');
+    rig.says('Is this the right checkout?');
+    rig.says('Which keys can I use?');
+    rig.says('Say that again.');
+    expect(rig.heard().length, 'lines said').toBeGreaterThan(5);
+    expect(rig.capture.lines).toEqual([]);
+
+    const readback = atReadback();
+    const before = readback.capture.lines.length;
+    readback.answers('Which shop is that?');
+    readback.answers('Say that again.');
+    expect(readback.capture.lines.length).toBe(before);
+  });
+
+  it('[T15][F01] a scheduler that fails while digits are held stops nothing and leaves no line, which would tell of the digits', () => {
+    const rig = pairingRig({
+      deps: (deps) => ({
+        ...deps,
+        scheduler: {
+          schedule(): never {
+            throw new Error('The scheduler failed.');
+          },
+        },
+      }),
+    });
+    rig.begin();
+    expect(rig.says('Five zero seven.')).toEqual(STAY);
+    rig.dialog.callerActive();
+    expect(rig.says('Three eight one.')).toEqual(READBACK_STEP);
+    expect(rig.codes).toEqual([CODE]);
+    expect(logged(rig)).toEqual(['pairingCodeAccepted']);
   });
 });

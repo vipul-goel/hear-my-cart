@@ -23,6 +23,7 @@ import type {
   VoiceFacades,
 } from '../../../services/facade.js';
 import type { FlowSession, Utterance, UtteranceId } from '../../session/types.js';
+import { codeReply, laneReply } from '../spoken/index.js';
 import type { DialogDeps } from '../types.js';
 import {
   createPairingDialog,
@@ -36,8 +37,11 @@ import {
  * The pairing dialog alone, for its unit tests. The session facade the dialog is given records every
  * call into it and answers as the fake facades of a call that has not paired do, with a code that
  * matches and the lane it reserves, until a test replaces one of its answers (`script`). The
- * session the dialog is handed records every line queued and fails on any other use; so do the
- * other three facades, the model, the clock and the scheduler, which the dialog has no use for.
+ * session the dialog is handed records every line queued and fails on any other use, but for the
+ * question whether a line was cut off unheard; so do the other three facades, the model and the
+ * clock, which the dialog has no use for. Its timers run on the fake scheduler, and the steps they
+ * lead to are kept (`timed`). Speech reaches the dialog as the conversation hands it over, read by
+ * the closed lists (`says`, `answers`).
  *
  * After each test, every log line written by a rig is checked: no keypad character, no item word,
  * and no word of a store or a lane. Nothing here is used by production code.
@@ -45,9 +49,25 @@ import {
 
 /** The code the fake facades accept, and the lane it reserves. The lane label holds a digit. */
 export const CODE = '507381';
+/** The same code as a caller says it. */
+export const SPOKEN_CODE = 'Five zero seven, three eight one.';
 export const LANE = 'Lane 7Q';
 /** The store of the bundled demo catalog. */
 export const STORE = 'Hear My Cart Demo Store';
+
+/* The lines of the code entry and the readback, as the caller hears them. */
+
+export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
+export const CODE_PROMPT_OR_TYPE =
+  'Please say the six-digit code from the cashier, or type it on the keypad.';
+export const ALL_SIX = 'Please say all six digits of the code.';
+export const ALL_SIX_OR_TYPE = 'Please say all six digits of the code, or type them on the keypad.';
+export const CODE_NOT_ACCEPTED = `That code was not accepted. ${CODE_PROMPT}`;
+export const CODE_NOT_ACCEPTED_OR_TYPE = `That code was not accepted. ${CODE_PROMPT_OR_TYPE}`;
+/** The store and the lane alone, with the question, and with the keys that answer it. */
+export const LANE_ALONE = 'That is Lane 7Q at Hear My Cart Demo Store.';
+export const QUESTION = `${LANE_ALONE} Shall I connect you?`;
+export const QUESTION_WITH_KEYS = `${QUESTION} Say yes or no, or press 1 for yes, 2 for no.`;
 
 export const CONNECT: PairingKeyAction = Object.freeze({ kind: 'connect' });
 export const REJECT: PairingKeyAction = Object.freeze({ kind: 'reject' });
@@ -126,8 +146,20 @@ export interface PairingRig {
   readonly codes: readonly string[];
   /** Every use of something the dialog must not use, oldest first. */
   readonly misuse: readonly string[];
+  /** The steps that a timer of the dialog led to since `start`, oldest first. */
+  readonly timed: readonly PairingStep[];
+  /** The staffed path chosen at the welcome, with the code when the caller said it at once. */
+  begin(code?: string): PairingStep;
+  /** Speech in the code entry, as the conversation hands it over. */
+  says(transcript: string): PairingStep;
+  /** Speech at the store and lane readback, as the conversation hands it over. */
+  answers(transcript: string): PairingStep;
   /** While true, the session's speech queue throws, and queues nothing. */
   sayThrows: boolean;
+  /** While true, a line is rendered, and its send then fails: the dialog hears of no line sent. */
+  sendFails: boolean;
+  /** While true, the session is certain that the line queued last was cut off unheard. */
+  cutUnheard: boolean;
   /**
    * While true, a line queued stays in the queue until the test looks (`heard`), and is rendered
    * only then, as one not sent yet. While false, as at the start, each line is sent, and so
@@ -226,10 +258,7 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     },
   };
   const timers: Scheduler = {
-    schedule: (delayMs, callback) => {
-      misuse.push('scheduler.schedule');
-      return scheduler.schedule(delayMs, callback);
-    },
+    schedule: (delayMs, callback) => scheduler.schedule(delayMs, callback),
   };
   const deps: DialogDeps = {
     call,
@@ -239,6 +268,14 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     scheduler: timers,
     intents,
     facades,
+  };
+  const timed: PairingStep[] = [];
+
+  /** Renders a line as the queue sends it, and tells the dialog that the platform took it. */
+  const send = (utterance: Utterance): string => {
+    const words = utterance.render();
+    if (!rig.sendFails) rig.dialog.lineSent(words);
+    return words;
   };
 
   const flowSession: FlowSession = Object.freeze({
@@ -256,9 +293,11 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     speech: Object.freeze({
       say(utterance: Utterance): UtteranceId {
         if (rig.sayThrows) throw new Error('The speech queue failed.');
-        said.push({ utterance, words: rig.queueHolds ? null : utterance.render() });
+        said.push({ utterance, words: rig.queueHolds ? null : send(utterance) });
         return `line${'x'.repeat(said.length)}` as UtteranceId;
       },
+      cutUnheard: (id: UtteranceId): boolean =>
+        rig.cutUnheard && id === `line${'x'.repeat(said.length)}`,
       repeat: forbidden('speech.repeat'),
       cancel: forbidden('speech.cancel'),
       waiting: forbidden('speech.waiting'),
@@ -289,7 +328,18 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
     script,
     codes,
     misuse,
+    timed,
+    begin(code) {
+      const byTimer = (work: () => PairingStep): void => {
+        timed.push(work());
+      };
+      return rig.dialog.start(flowSession, code === undefined ? { byTimer } : { byTimer, code });
+    },
+    says: (transcript) => rig.dialog.spokenCode(codeReply(transcript), flowSession),
+    answers: (transcript) => rig.dialog.spokenAnswer(laneReply(transcript), flowSession),
     sayThrows: false,
+    sendFails: false,
+    cutUnheard: false,
     queueHolds: false,
     calls: () => facadeCalls.splice(0),
     heard() {
@@ -301,7 +351,7 @@ export function pairingRig(options: PairingRigOptions = {}): PairingRig {
           'render',
         ]);
         expect(utterance.priority, 'the priority of a line').toBe('answer');
-        return words ?? utterance.render();
+        return words ?? send(utterance);
       });
     },
   };
@@ -318,7 +368,7 @@ function forget(rig: PairingRig): PairingRig {
 /** A rig whose dialog is in the code entry: 2 at the welcome, on a call with attempts left. */
 export function atCodeEntry(options: PairingRigOptions = {}): PairingRig {
   const rig = pairingRig(options);
-  expect(rig.dialog.start(rig.session), '2 at the welcome').toEqual(CODE_STEP);
+  expect(rig.begin(), '2 at the welcome').toEqual(CODE_STEP);
   return forget(rig);
 }
 

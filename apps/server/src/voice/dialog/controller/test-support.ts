@@ -44,7 +44,7 @@ import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import type { DialogDeps, Resolution, Resolver } from '../types.js';
-import { UNANSWERED_REPEATS, estimatedSpeakingMs } from '../welcome/index.js';
+import { estimatedSpeakingMs } from '../welcome/index.js';
 import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
 
 /*
@@ -77,19 +77,24 @@ export const WELCOME_SILENCE_MS = 8_000;
 
 /**
  * From the welcome being queued to the goodbye, with no input at all: the welcome's estimated
- * speaking time and the silence, then, for each unanswered repeat, the choices' estimated speaking
- * time and the silence.
+ * speaking time and the silence, then, for each of the two unanswered repeats, the choices'
+ * estimated speaking time and the silence. The second repeat also names 1 and 2.
  */
 export const WELCOME_TO_GOODBYE_MS =
   estimatedSpeakingMs(welcome()) +
   WELCOME_SILENCE_MS +
-  UNANSWERED_REPEATS * (estimatedSpeakingMs(welcomeChoices()) + WELCOME_SILENCE_MS);
+  estimatedSpeakingMs(welcomeChoices()) +
+  WELCOME_SILENCE_MS +
+  estimatedSpeakingMs(welcomeChoices(true)) +
+  WELCOME_SILENCE_MS;
 
 export interface ConversationHarnessOptions {
   /** How the call's facades start: with no basket (the default), linked to a lane, or solo. */
   readonly start?: 'unpaired' | 'linked' | 'solo';
   /** The basket's lines once the call has one. Default: the sample basket. */
   readonly lines?: readonly FakeLineSeed[];
+  /** The code the facades accept and the lane it reserves. Default: no code is accepted. */
+  readonly pairing?: { readonly code: string; readonly lane: string };
   /** The configuration's environment. Default: none, so every value is its default. */
   readonly env?: Record<string, string>;
   /** Builds the dialog modules from the real ones. Default: the real ones as they are. */
@@ -340,6 +345,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     call: handle,
     lines: options.lines ?? SAMPLE_LINES,
     start: options.start ?? 'unpaired',
+    ...(options.pairing === undefined ? {} : { pairing: options.pairing }),
   });
   const trace: string[] = [];
 
@@ -453,6 +459,9 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     },
     digitsCleared(target) {
       inner.digitsCleared?.(viewOf(target));
+    },
+    digitsRestarted(target) {
+      inner.digitsRestarted?.(viewOf(target));
     },
     speech(turn, target) {
       turns.push(turn);

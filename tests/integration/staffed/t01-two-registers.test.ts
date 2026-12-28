@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APPLIED,
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CONNECTED,
   ITEMS,
@@ -225,7 +226,7 @@ describe('[T01] codes that must not pair, beside a linked lane', () => {
       b.caller.relay.press('3');
       third.relay.press(code);
       await world.settle();
-      expect(third.heard()).toEqual([CODE_NOT_ACCEPTED]);
+      expect(third.heard()).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
       expect(b.caller.heard()).toEqual([TOTAL_OF_B]);
 
       expect(world.services.pairing.linkOf(third.handle)).toBeNull();

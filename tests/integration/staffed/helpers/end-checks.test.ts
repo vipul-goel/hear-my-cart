@@ -230,7 +230,7 @@ describe('[T01] the check of what is said before the link fails when it should',
       ['That makes nine hundred rupees.', /an amount before the link/],
       ['Your total is ready.', /a word of a bill before the link/],
       ['There are 12 waiting.', /a number in "There are 12 waiting\."/],
-      [laneReadback(other.lane), /a number in "The code is for Lane/],
+      [laneReadback(other.lane), /a number in "That is Lane/],
     ] as const) {
       expect(() => {
         expectNoProductTextBeforeLink(told(line));

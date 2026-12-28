@@ -271,8 +271,8 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
     /*
      * A partial code was cleared because no digit came within its idle time after the last one (`#`
-     * is no digit; `*` clears the entry itself and is not reported here): nothing was handed over,
-     * and the entry starts again from no digits. The flow hears of it as of everything else, in
+     * is no digit; `*` clears the entry itself and is reported by `handleKey`): nothing was handed
+     * over, and the entry starts again from no digits. The flow hears of it as of everything else, in
      * order: a flow without `digitsCleared` is skipped, and the flow is not told once the call is
      * over, also when the call ended while this report waited for its turn. Everything that reads
      * the flow runs inside the guarded flow call, so the idle timer's work never throws.
@@ -440,6 +440,19 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   /**
+   * Tells a flow that asks for it that star cleared the digit entry in progress
+   * (`CallFlow.digitsRestarted`), in its turn and not once the call is over, as for the report that
+   * the caller is active, which follows it. A failure there is logged under that report's name, so
+   * that no line tells which key was pressed.
+   */
+  const reportDigitsRestarted = (): void => {
+    if (typeof flow.digitsRestarted !== 'function') return;
+    toFlow('callerActive', (target) => {
+      if (!closed) flow.digitsRestarted?.(target);
+    });
+  };
+
+  /**
    * A key is new caller input: the live turn is invalidated first, whoever takes the key, so an
    * answer still being worked out for earlier speech can no longer act. Then the gate is asked;
    * a key it does not consume goes to a digit entry in progress, and otherwise to the flow.
@@ -461,7 +474,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     }
     entryCompleted = false;
     if (digits.offer(key)) {
-      // A completed entry goes to the flow itself; any other key of the entry does not.
+      // A completed entry goes to the flow itself; any other key of the entry does not. Star, which
+      // an entry in progress always takes, has cleared it.
+      if (key === '*') reportDigitsRestarted();
       if (!entryCompleted) reportCallerActive();
       return;
     }

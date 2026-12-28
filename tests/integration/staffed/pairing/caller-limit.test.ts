@@ -7,6 +7,7 @@ import {
   ATTEMPTS_PER_CALL,
   CODE_ATTEMPTS_USED,
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CONNECTED,
   DEFAULT_ENTRIES_PER_CALLER,
@@ -99,7 +100,8 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
     let current: StaffedCall | null = null;
     while (entries < limit) {
       current ??= await inCodeEntry(world, LIMITED_CALLER);
-      const lastAttempt = callPairingOf(world, current).failedAttempts === ATTEMPTS_PER_CALL - 1;
+      const { failedAttempts } = callPairingOf(world, current);
+      const lastAttempt = failedAttempts === ATTEMPTS_PER_CALL - 1;
       step = (step % 9) + 1;
       const heard = await press(world, current, otherCode(code, step));
       entries += 1;
@@ -108,7 +110,9 @@ describe('[T01] the per-caller limit on code entries, through whole calls', () =
         await hangUp(world, current);
         current = null;
       } else {
-        expect(heard).toEqual([CODE_NOT_ACCEPTED]);
+        expect(heard).toEqual([
+          failedAttempts === 0 ? CODE_NOT_ACCEPTED : CODE_NOT_ACCEPTED_OR_TYPE,
+        ]);
       }
     }
     expect(world.calls.length).toBeGreaterThan(Math.floor((limit - 1) / ATTEMPTS_PER_CALL));

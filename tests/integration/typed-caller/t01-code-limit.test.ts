@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Cashier } from '../staffed/helpers/cashier.js';
 import {
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CONNECTED,
   TOO_MANY_CODES,
@@ -72,13 +73,13 @@ describe('[T01] the limit on code entries of typed calls', () => {
     const first = await inCodeEntry(shop);
     const firstEntryAt = shop.now();
     await first.presses(wrong, CODE_NOT_ACCEPTED);
-    await first.presses(wrong, CODE_NOT_ACCEPTED);
+    await first.presses(wrong, CODE_NOT_ACCEPTED_OR_TYPE);
     await connect(shop, a, first);
 
     const second = await inCodeEntry(shop);
     await second.presses(wrong, CODE_NOT_ACCEPTED);
     const lastEntryAt = shop.now();
-    await second.presses(wrong, CODE_NOT_ACCEPTED);
+    await second.presses(wrong, CODE_NOT_ACCEPTED_OR_TYPE);
     await expectRefused(shop, b, second);
 
     // The call that is connected goes on all the while.

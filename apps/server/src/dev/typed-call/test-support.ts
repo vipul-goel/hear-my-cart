@@ -47,8 +47,8 @@ export const WORDS = Object.freeze({
   welcome:
     'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
     'Please do not say personal or payment details on this call. ' +
-    'Press 1 for a solo demo, or 2 for a staffed checkout. Press 0 to hear these choices again.',
-  codePrompt: 'Enter the six-digit code from the cashier. Press star to start again.',
+    'To try the demo, say demo. If you have a code from the cashier, say code.',
+  codePrompt: 'Please say the six-digit code from the cashier.',
   waiting: 'Waiting for the cashier to accept.',
   connected: 'Connected. Ask about your bill or press 0 for help.',
   coffeeReadback: `Instant coffee, 200 g packet. Ask the cashier to change two packets to one? ${SEND_KEYS}`,
@@ -66,7 +66,7 @@ export const ASK_COFFEES = 'how many instant coffees';
 export const ASK_ONE_COFFEE = 'make the instant coffee one';
 
 export function laneReadback(lane: string): string {
-  return `The code is for ${lane} at Hear My Cart Demo Store. Press 1 to connect, or 2 to cancel.`;
+  return `That is ${lane} at Hear My Cart Demo Store. Shall I connect you?`;
 }
 
 /*

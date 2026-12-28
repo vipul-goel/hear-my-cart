@@ -11,9 +11,9 @@ import {
   DEFAULT_ACCEPTANCE_MS,
   NOT_CONNECTED,
   PAIRING_NOT_COMPLETED,
-  SPEECH_AT_READBACK,
   SPEECH_AT_WELCOME,
   SPEECH_IN_CODE_ENTRY,
+  SPEECH_IN_CODE_ENTRY_OR_TYPE,
   WAITING_FOR_CASHIER,
   WELCOME,
   WELCOME_CHOICES,
@@ -228,11 +228,11 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     // Speech in the middle of the code: the digits typed so far are kept (EC-PAIR-04).
     expect(await press(world, staffed, code.slice(0, 3))).toEqual([]);
     expect(await say(world, staffed, 'what is the total for the marmalade')).toEqual([
-      SPEECH_IN_CODE_ENTRY,
+      SPEECH_IN_CODE_ENTRY_OR_TYPE,
     ]);
     expect(await press(world, staffed, code.slice(3))).toEqual([readbackOf(lane)]);
     expect(await say(world, staffed, 'yes connect me and read my pineapple total')).toEqual([
-      SPEECH_AT_READBACK,
+      readbackOf(lane),
     ]);
     expect(pairingOf(world, lane).status).toBe('reserved');
     expect(await press(world, staffed, '1')).toEqual([WAITING_FOR_CASHIER]);

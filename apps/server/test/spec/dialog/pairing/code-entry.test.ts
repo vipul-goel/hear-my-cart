@@ -3,16 +3,18 @@ import { describe, expect, it } from 'vitest';
 import type { ConversationHarness } from '../../../../src/voice/dialog/controller/test-support.js';
 import {
   CODE_ATTEMPTS_USED,
-  CODE_NOT_ACCEPTED,
-  CODE_PROMPT,
   PAIRING_UNAVAILABLE,
-  SPEECH_IN_CODE_ENTRY,
 } from '../../../../src/voice/templates/pairing/index.js';
 import { welcomeChoices } from '../../../../src/voice/templates/welcome.js';
 import {
   CODE,
+  CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
+  CODE_PROMPT,
+  CODE_PROMPT_OR_TYPE,
   LANE_FOUR,
   LONG_MS,
+  NO_CODE_HEARD,
   WRONG_CODE,
   callsOf,
   expectNothingAboutBasket,
@@ -30,8 +32,9 @@ import {
  * choice. `*` clears the digits typed so far. A partial code is cleared 10 seconds
  * after its last digit and the prompt is said again; that is no attempt. A code that is not accepted
  * says nothing about why, and the prompt follows; after the third, the call says pairing is not
- * available on this call and goes back to the welcome, which says its choices. Speech gets a fixed
- * line, never reaches the model, and leaves the digits typed so far in place.
+ * available on this call and goes back to the welcome, which says its choices. From the second
+ * failure on the prompt also offers typing. Speech that holds no code gets a fixed line, never
+ * reaches the model, and leaves the digits typed so far in place.
  */
 
 /** From the last digit of a partial code to its clear, as the default configuration gives it. */
@@ -93,7 +96,7 @@ describe('[T01][F01] a partial code is cleared 10 seconds after its last digit',
     });
 
     h.press('9');
-    await saysAt(h, CODE_IDLE_MS, [CODE_PROMPT]);
+    await saysAt(h, CODE_IDLE_MS, [CODE_PROMPT_OR_TYPE]);
     expect(callsOf(call.fakes), 'the pairing calls').toEqual([
       lookup(WRONG_CODE, 'codeNotAccepted'),
     ]);
@@ -208,7 +211,7 @@ describe('[T01][F01] speech in the code entry', () => {
     h.press('231');
     h.speak(LANE_FOUR);
     await h.settle();
-    expect(h.fresh(), 'what the speech gets').toEqual([SPEECH_IN_CODE_ENTRY]);
+    expect(h.fresh(), 'what the speech gets').toEqual([NO_CODE_HEARD]);
     expect(h.intents.calls, 'the model calls').toBe(0);
     expect(h.inputMode(), 'the input').toBe('codeDigits');
     expect(callsOf(call.fakes), 'the pairing calls').toEqual([]);
@@ -226,7 +229,7 @@ describe('[T01][F01] speech in the code entry', () => {
 
     h.speak(LANE_FOUR);
     await h.settle();
-    expect(h.fresh(), 'what the speech gets').toEqual([SPEECH_IN_CODE_ENTRY]);
+    expect(h.fresh(), 'what the speech gets').toEqual([NO_CODE_HEARD]);
     await h.settle(LONG_MS);
     expect(h.fresh(), 'what follows by itself').toEqual([]);
 
@@ -274,7 +277,7 @@ describe('[T01][F01] a code that is not accepted', () => {
     expect(h.fresh(), 'what the first wrong code gets').toEqual([CODE_NOT_ACCEPTED]);
     h.press(WRONG_CODE);
     await h.settle();
-    expect(h.fresh(), 'what the second wrong code gets').toEqual([CODE_NOT_ACCEPTED]);
+    expect(h.fresh(), 'what the second wrong code gets').toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     h.press(WRONG_CODE);
     await h.settle();
     expect(h.fresh(), 'what the third wrong code gets').toEqual([

@@ -8,6 +8,7 @@ import {
   CHECKOUT_COMPLETED,
   CODE_ATTEMPTS_USED,
   CODE_NOT_ACCEPTED,
+  CODE_NOT_ACCEPTED_OR_TYPE,
   CODE_PROMPT,
   CONFIRMED_BILL_UNAVAILABLE,
   DECLINED_BILL_UNAVAILABLE,
@@ -37,7 +38,6 @@ import {
   RICE_DISCOUNT,
   RICE_DISCOUNT_ALREADY,
   SPOKEN_AMOUNTS,
-  SPEECH_AT_READBACK,
   SPEECH_IN_CODE_ENTRY,
   SPEECH_PAUSED,
   SPEECH_RESUMED,
@@ -90,9 +90,9 @@ describe('[T01] the sentences of pairing', () => {
 
     expect(await caller.press('2')).toEqual([CODE_PROMPT]);
     expect(await caller.say('my code')).toEqual([SPEECH_IN_CODE_ENTRY]);
-    expect(await caller.press(wrong)).toEqual([CODE_NOT_ACCEPTED]);
+    expect(await caller.press(wrong)).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     expect(await caller.press(cashier.code())).toEqual([laneReadback(cashier.lane)]);
-    expect(await caller.say('yes')).toEqual([SPEECH_AT_READBACK]);
+    expect(await caller.say('which shop is that')).toEqual([laneReadback(cashier.lane)]);
     expect(await caller.press('1')).toEqual([WAITING_FOR_CASHIER]);
     expect(await cashier.rejectPair()).toEqual(APPLIED);
     expect(caller.heard()).toEqual([PAIRING_NOT_COMPLETED, WELCOME_CHOICES]);
@@ -112,7 +112,7 @@ describe('[T01] the sentences of pairing', () => {
     const other = await world.dial(NUMBER_B);
     expect(await other.press('2')).toEqual([CODE_PROMPT]);
     expect(await other.press('111111')).toEqual([CODE_NOT_ACCEPTED]);
-    expect(await other.press('222222')).toEqual([CODE_NOT_ACCEPTED]);
+    expect(await other.press('222222')).toEqual([CODE_NOT_ACCEPTED_OR_TYPE]);
     expect(await other.press('333333')).toEqual([CODE_ATTEMPTS_USED, WELCOME_CHOICES]);
   });
 

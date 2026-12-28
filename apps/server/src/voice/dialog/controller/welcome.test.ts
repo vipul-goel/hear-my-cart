@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { CODE_PROMPT } from '../../templates/pairing/index.js';
+import { codePrompt } from '../../templates/pairing/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS } from '../types.js';
-import { WELCOME_GOODBYE, estimatedSpeakingMs, speechAtWelcome } from '../welcome/index.js';
+import { WELCOME_GOODBYE, estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js';
 import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED } from './words.js';
 import { createConversation } from './index.js';
 import {
@@ -74,9 +74,10 @@ describe('[T01][F01] the welcome of a call', () => {
     await h.settle();
     h.fresh();
     await saysAt(h, WELCOME_MS + WELCOME_SILENCE_MS, [welcomeChoices()]);
-    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [welcomeChoices()]);
+    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [welcomeChoices(true)]);
     expect(h.types().at(-1)).toBe('text');
-    await saysAt(h, CHOICES_MS + WELCOME_SILENCE_MS, [WELCOME_GOODBYE]);
+    const lastRepeatMs = estimatedSpeakingMs(welcomeChoices(true));
+    await saysAt(h, lastRepeatMs + WELCOME_SILENCE_MS, [WELCOME_GOODBYE]);
     expect(h.types().at(-1)).toBe('end');
     // Keys after the goodbye change nothing and say nothing.
     h.press('105');
@@ -146,7 +147,7 @@ describe('[T01][F01] the welcome of a call', () => {
     await h.settle(WELCOME_MS + 1_000);
     h.speak('what is my total');
     await h.settle();
-    expect(h.fresh()).toEqual([speechAtWelcome()]);
+    expect(h.fresh()).toEqual([notUnderstoodAtWelcome()]);
     expect(h.intents.calls).toBe(0);
     expect(h.turns).toHaveLength(1);
     expect(h.understood).toEqual([h.turns[0]?.turn]);
@@ -156,7 +157,7 @@ describe('[T01][F01] the welcome of a call', () => {
     h.speak('remove the', false);
     await h.settle();
     expect(h.fresh()).toEqual([]);
-    await saysAt(h, estimatedSpeakingMs(speechAtWelcome()) + WELCOME_SILENCE_MS - 1_000, [
+    await saysAt(h, estimatedSpeakingMs(notUnderstoodAtWelcome()) + WELCOME_SILENCE_MS - 1_000, [
       welcomeChoices(),
     ]);
     expect(h.turns).toHaveLength(1);
@@ -211,7 +212,7 @@ describe('[F01] 2: the staffed checkout', () => {
     await h.settle(WELCOME_MS);
     h.press('2');
     await h.settle();
-    expect(h.fresh()).toEqual([CODE_PROMPT]);
+    expect(h.fresh()).toEqual([codePrompt()]);
     expect(h.trace.filter((entry) => entry.startsWith('facade'))).toEqual([]);
     expect(h.fakes.calls).toEqual([]);
     expect(h.fakes.session.standing().state).toBe('unpaired');

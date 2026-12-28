@@ -20,7 +20,7 @@ import { SOLO_STARTED } from './words.js';
  * section 6.7; docs/EDGE_CASES.md, EC-PAIR-11, EC-PAIR-15, EC-PAIR-32 and EC-PAIR-33). What the
  * documents and the welcome menu's contract (welcome/index.ts, `staffedPathEntered` and
  * `offerAgain`) say, and so what these tests expect:
- * - once the call enters the code entry, the welcome's lines that name its keys (the choices, the
+ * - once the call enters the code entry, the welcome's lines that offer the choice (the choices, the
  *   line for speech) and are still waiting are never sent, and a welcome still waiting is sent
  *   without its choices: its first three sentences, word for word;
  * - no repeat of the choices and no goodbye come while the call is on the path;
@@ -30,7 +30,7 @@ import { SOLO_STARTED } from './words.js';
  *   for a choice again: with no choice, the choices are said again after 8 seconds of silence, and
  *   after two unanswered repeats the call says goodbye and ends; 1 and 2 are choices again, and a
  *   mode that cannot be taken up gets its reason and the choices again; the menu withdraws no line
- *   but those that name its keys, and those only as the call takes up a mode or enters the path;
+ *   but those that offer the choice, and those only as the call takes up a mode or enters the path;
  * - the caller hears that pairing did not complete when the cashier does not accept in time;
  * - nothing about a basket is said before pairing completes, and speech there never reaches the
  *   language model.
@@ -95,13 +95,15 @@ const DISCLOSURE = sentences(welcome()).slice(0, 3).join(' ');
 /** The welcome menu's estimates of its lines. */
 const WELCOME_MS = estimatedSpeakingMs(welcome());
 const CHOICES_MS = estimatedSpeakingMs(welcomeChoices());
+const LAST_CHOICES_MS = estimatedSpeakingMs(welcomeChoices(true));
 const REASON_MS = estimatedSpeakingMs(PAIRING_UNAVAILABLE);
 
 /**
  * From the welcome being queued to the goodbye, for a menu that waits with no input from the start:
- * the welcome and the silence, then twice the choices and the silence.
+ * the welcome and the silence, then twice the choices and the silence, the second time with 1 and 2
+ * named.
  */
-const UNANSWERED_TO_GOODBYE_MS = WELCOME_MS + SILENCE_MS + 2 * (CHOICES_MS + SILENCE_MS);
+const UNANSWERED_TO_GOODBYE_MS = WELCOME_MS + CHOICES_MS + LAST_CHOICES_MS + 3 * SILENCE_MS;
 
 /** Words that would tell the caller something about a basket: an item, a unit, a lane or an amount. */
 const BASKET_WORDS =
@@ -133,6 +135,11 @@ function pairingDouble(deps: DialogDeps): PairingDouble {
   const say = (session: FlowSession, line: string): void => {
     session.speech.say({ priority: 'answer', render: () => line });
   };
+  const speech = (session: FlowSession): PairingStep => {
+    steps.push('speech');
+    say(session, SPEECH_ON_PATH);
+    return STAY;
+  };
   return {
     steps,
     codes,
@@ -163,6 +170,7 @@ function pairingDouble(deps: DialogDeps): PairingDouble {
       say(session, CODE_PROMPT);
       return STAY;
     },
+    restarted: () => STAY,
     act(action, session) {
       steps.push('act');
       // 1 connects through the session facade; 2, which no test here presses, changes nothing.
@@ -170,11 +178,11 @@ function pairingDouble(deps: DialogDeps): PairingDouble {
       say(session, WAITING);
       return WAIT_STEP;
     },
-    speech(session) {
-      steps.push('speech');
-      say(session, SPEECH_ON_PATH);
-      return STAY;
-    },
+    speech,
+    spokenCode: (_reply, session) => speech(session),
+    spokenAnswer: (_reply, session) => speech(session),
+    callerActive: () => undefined,
+    lineSent: () => undefined,
     heard(announcement) {
       steps.push('heard');
       return announcement.kind === 'pairingNotCompleted' ? NOT_COMPLETED : LINKED_STEP;
@@ -369,7 +377,7 @@ describe('[T01] the welcome as the call enters the staffed path', () => {
     expect(pairing.steps, 'the steps of the pairing dialog').toEqual(['start']);
   });
 
-  it('[T01] speech, then 2, while the welcome is still waiting: the line for speech, which names the welcome’s keys, is never sent, and the speech never reaches the model', async () => {
+  it('[T01] speech, then 2, while the welcome is still waiting: the line for speech, which offers the choice, is never sent, and the speech never reaches the model', async () => {
     const { h } = newCall();
     h.speak('How many coffees are on my bill?');
     h.press('2');
@@ -424,10 +432,11 @@ describe('[T01] back at the welcome after three refused codes', () => {
 
     const nextRepeat = CHOICES_MS + SILENCE_MS;
     expect(await heard(h, nextRepeat - 1), 'said just before the second repeat').toEqual([]);
-    expect(await heard(h, 1), 'the second repeat').toEqual([welcomeChoices()]);
+    expect(await heard(h, 1), 'the second repeat').toEqual([welcomeChoices(true)]);
     expect(h.types().at(-1), 'the last message after the second repeat').toBe('text');
 
-    expect(await heard(h, nextRepeat - 1), 'said just before the goodbye').toEqual([]);
+    const goodbye = LAST_CHOICES_MS + SILENCE_MS;
+    expect(await heard(h, goodbye - 1), 'said just before the goodbye').toEqual([]);
     expect(await heard(h, 1), 'the goodbye').toEqual([WELCOME_GOODBYE]);
     expect(h.types().at(-1), 'the last message').toBe('end');
     expect(count(h.types(), 'end'), 'end messages').toBe(1);

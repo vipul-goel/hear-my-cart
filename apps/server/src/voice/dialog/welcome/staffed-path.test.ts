@@ -13,9 +13,9 @@ import {
 import type { VoiceFacades } from '../../../services/facade.js';
 import type { FlowSession, Utterance, UtteranceId } from '../../session/types.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
+import type { WelcomeChoice } from '../spoken/index.js';
 import type { DialogDeps } from '../types.js';
 import {
-  UNANSWERED_REPEATS,
   WELCOME_GOODBYE,
   createWelcomeMenu,
   estimatedSpeakingMs,
@@ -36,8 +36,11 @@ import {
 const SILENCE_MS = 8_000;
 const WELCOME_MS = estimatedSpeakingMs(welcome());
 const CHOICES_MS = estimatedSpeakingMs(welcomeChoices());
+/** The choices as the last repeat before the goodbye says them, naming 1 and 2 too. */
+const LAST_CHOICES = welcomeChoices(true);
+const LAST_CHOICES_MS = estimatedSpeakingMs(LAST_CHOICES);
 /** From the welcome being queued to the goodbye, with no input at all. */
-const ALL_REPEATS_MS = WELCOME_MS + SILENCE_MS + UNANSWERED_REPEATS * (CHOICES_MS + SILENCE_MS);
+const ALL_REPEATS_MS = WELCOME_MS + CHOICES_MS + LAST_CHOICES_MS + 3 * SILENCE_MS;
 
 /** A line the controller hands the menu when the staffed path leads back to the welcome. */
 const REASON = 'Pairing is not available on this call.';
@@ -213,6 +216,10 @@ const REPEAT: Parameters<WelcomeMenu['act']>[0] = { kind: 'repeatChoices' };
 const SOLO: Parameters<WelcomeMenu['act']>[0] = { kind: 'chooseMode', mode: 'solo' };
 const STAFFED: Parameters<WelcomeMenu['act']>[0] = { kind: 'chooseMode', mode: 'staffed' };
 const STAFFED_CHOSEN = { kind: 'chosen', mode: 'staffed' } as const;
+/** What the closed lists give for words that choose nothing, for "demo" and for "code". */
+const NOT_UNDERSTOOD: WelcomeChoice = { kind: 'unclear' };
+const SAID_DEMO: WelcomeChoice = { kind: 'solo' };
+const SAID_CODE: WelcomeChoice = { kind: 'staffed' };
 
 /** The line queued at `index`, counting every session; throws when there is none. */
 function lineAt(h: Harness, index: number): HeldLine {
@@ -242,7 +249,7 @@ describe('[F01] the welcome menu as the call enters the staffed path', () => {
     const welcomeLine = lineAt(h, 0);
     expect(h.menu.act(REPEAT, h.main.session)).toEqual({ kind: 'waiting' });
     const choicesLine = lineAt(h, 1);
-    h.menu.speech(other.session);
+    h.menu.choose(NOT_UNDERSTOOD, other.session);
     const speechLine = lineAt(h, 2);
     expect(h.menu.act(STAFFED, h.main.session)).toEqual(STAFFED_CHOSEN);
     // Nothing has been sent yet: every line is still waiting.
@@ -271,7 +278,7 @@ describe('[F01] the welcome menu as the call enters the staffed path', () => {
     h.menu.start(h.main.session);
     h.menu.act(REPEAT, failing.session);
     const onFailing = lineAt(h, 1);
-    h.menu.speech(over.session);
+    h.menu.choose(NOT_UNDERSTOOD, over.session);
     h.menu.act(REPEAT, h.main.session);
     const onMain = lineAt(h, 3);
     failing.state.cancelThrows = true;
@@ -348,9 +355,9 @@ describe('[F01] the welcome menu as the call enters the staffed path', () => {
     expect(h.lines.slice(-2).map((line) => line.utterance.priority)).toEqual(['answer', 'answer']);
     expect(h.send()).toEqual([REASON, welcomeChoices()]);
     saysAt(h, REASON_MS + CHOICES_MS + SILENCE_MS, [welcomeChoices()]);
-    saysAt(h, CHOICES_MS + SILENCE_MS, [welcomeChoices()]);
+    saysAt(h, CHOICES_MS + SILENCE_MS, [LAST_CHOICES]);
     expect(h.ends()).toBe(0);
-    saysAt(h, CHOICES_MS + SILENCE_MS, [WELCOME_GOODBYE]);
+    saysAt(h, LAST_CHOICES_MS + SILENCE_MS, [WELCOME_GOODBYE]);
     expect(h.ends()).toBe(1);
     expect(h.misuse).toEqual([]);
   });
@@ -398,7 +405,9 @@ describe('[F01] the welcome menu as the call enters the staffed path', () => {
     }
     expect(h.menu.otherKey(PROMPT, h.main.session)).toEqual(STAFFED_CHOSEN);
     expect(h.menu.otherKey(null, h.main.session)).toEqual(STAFFED_CHOSEN);
-    h.menu.speech(h.main.session);
+    for (const choice of [NOT_UNDERSTOOD, SAID_DEMO, SAID_CODE]) {
+      expect(h.menu.choose(choice, h.main.session)).toEqual({ kind: 'waiting' });
+    }
     h.menu.start(h.main.session);
     expect(h.lines).toHaveLength(1);
     expect(h.scheduler.pendingCount()).toBe(0);
@@ -470,7 +479,7 @@ describe('[F01] the welcome menu as the call enters the staffed path', () => {
     expect(h.ends()).toBe(1);
     h.menu.staffedPathEntered();
     expect(h.main.cancels).toEqual([]);
-    expect(h.send()).toEqual([welcomeChoices(), welcomeChoices(), WELCOME_GOODBYE]);
+    expect(h.send()).toEqual([welcomeChoices(), LAST_CHOICES, WELCOME_GOODBYE]);
     expect(h.menu.offerAgain(REASON, h.main.session)).toEqual({ kind: 'ended' });
     expect(h.menu.act(STAFFED, h.main.session)).toEqual({ kind: 'ended' });
     h.advance(ALL_REPEATS_MS * 2);

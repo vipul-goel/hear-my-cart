@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 
-import { CODE_PROMPT } from '../../templates/pairing/index.js';
+import { codePrompt } from '../../templates/pairing/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
@@ -10,7 +10,7 @@ import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
 import type { CallMode } from '../types.js';
-import { speechAtWelcome } from '../welcome/index.js';
+import { notUnderstoodAtWelcome } from '../welcome/index.js';
 import {
   COFFEE,
   itemLineOf,
@@ -47,8 +47,8 @@ import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './word
 
 /*
  * The welcome, the solo start line and "Connected." when keys or speech come before they are sent
- * (docs/FEATURES.md, F01 and sections 3.1, 3.2, 6.1 and 6.2). Each of these lines ends with a
- * sentence that names keys: the welcome's two sentences of choices, "Ask about your bill, for
+ * (docs/FEATURES.md, F01 and sections 3.1, 3.2, 6.1 and 6.2). Each of these lines ends with what
+ * holds only in its place: the welcome's two sentences of choices, "Ask about your bill, for
  * example, how many coffees, or press 0 for help." and "Ask about your bill or press 0 for help.".
  *
  * - The welcome is said with its choices only while the welcome still waits for a choice when it
@@ -190,7 +190,7 @@ it('[F01] a new call: 2 before the welcome is sent opens the code entry: the wel
   c.h.press('2');
   const said = await heard(c.h);
   expectDisclosed(said, DISCLOSURE_SENTENCES);
-  expect(said, 'the lines sent').toEqual([WELCOME_DISCLOSURE, CODE_PROMPT]);
+  expect(said, 'the lines sent').toEqual([WELCOME_DISCLOSURE, codePrompt()]);
   expect(await pressKey(c.h, '1'), '1, a digit of the code').toEqual([]);
 });
 
@@ -245,7 +245,7 @@ const WELCOME_WAITS: readonly WelcomeWaits[] = [
     give: (c) => {
       c.h.speak('What is my total?');
     },
-    after: [speechAtWelcome()],
+    after: [notUnderstoodAtWelcome()],
     probe: { key: '1', gets: SOLO_STARTED },
   },
 ];
