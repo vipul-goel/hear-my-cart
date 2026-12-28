@@ -1,6 +1,7 @@
 import type { FakeScheduler } from '@hear-my-cart/domain/testing';
 import {
   KEYPAD_CHARACTER,
+  createLineCapture,
   joinSeparatedDigits,
   type LineCapture,
 } from '@hear-my-cart/server/logging';
@@ -103,12 +104,57 @@ export function watchedLogs(): readonly LineCapture[] {
   return [...watched];
 }
 
+/** An event or field name that a message may print: letters only. */
+const PLAIN_NAME = /^[A-Za-z]{1,40}$/;
+
+/**
+ * For the message of a failed log check: the place of a line, its event name and its field names. It
+ * gives no value of the line, and no name that holds one of `hidden`.
+ */
+export function describeLine(line: string, index: number, hidden: readonly string[] = []): string {
+  const place = `log line ${String(index)}`;
+  let record: unknown;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return `${place} (not JSON)`;
+  }
+  if (typeof record !== 'object' || record === null) return `${place} (not a record)`;
+  const shown = (name: unknown): string =>
+    typeof name === 'string' &&
+    PLAIN_NAME.test(name) &&
+    !hidden.some((value) => name.includes(value))
+      ? name
+      : '(withheld)';
+  const { event } = record as { readonly event?: unknown };
+  const fields = Object.keys(record).map(shown).join(', ');
+  return `${place} (event ${event === undefined ? 'none' : shown(event)}, fields ${fields})`;
+}
+
+/** `describeLine` for every line that fails a check by itself. The check fails without one too. */
+function failingLines(
+  capture: LineCapture,
+  fails: (one: LineCapture) => boolean,
+  hidden: readonly string[] = [],
+): string {
+  const described = capture.lines.flatMap((line, index) => {
+    const one = createLineCapture();
+    one.destination.write(line);
+    return fails(one) ? [describeLine(line, index, hidden)] : [];
+  });
+  return described.length === 0 ? 'no log line alone' : described.join('; ');
+}
+
 /**
  * Fails when any line of the capture holds a keypad character: a digit, `*` or `#`. It reads every
  * line without the logger's own numbers and removes nothing else.
  */
 export function expectNoKeypadCharacter(capture: LineCapture): void {
-  expect(capture.textWithoutLoggerNumbers()).not.toMatch(KEYPAD_CHARACTER);
+  const text = capture.textWithoutLoggerNumbers();
+  const where = KEYPAD_CHARACTER.test(text)
+    ? failingLines(capture, (one) => KEYPAD_CHARACTER.test(one.textWithoutLoggerNumbers()))
+    : undefined;
+  expect(text, where).not.toMatch(KEYPAD_CHARACTER);
 }
 
 /** Checks, then forgets, every watched capture. A test file runs this after each test. */
@@ -143,9 +189,24 @@ export function expectCleanLog(capture: LineCapture, forbidden: readonly string[
   const textWithoutTime = capture.textWithoutTime();
   for (const value of forbidden) {
     expect(value.length).toBeGreaterThan(3);
-    expect(/^\d+$/.test(value) ? textWithoutTime : rawText).not.toContain(value);
+    const digitsOnly = /^\d+$/.test(value);
+    const text = digitsOnly ? textWithoutTime : rawText;
+    const where = text.includes(value)
+      ? failingLines(
+          capture,
+          (one) => (digitsOnly ? one.textWithoutTime() : one.lines.join('')).includes(value),
+          forbidden,
+        )
+      : undefined;
+    expect(text, where).not.toContain(value);
   }
-  expect(joinSeparatedDigits(capture.textWithoutOwnedNumbers())).not.toMatch(/\d{4,}/);
+  const joinedIn = (lines: LineCapture): string =>
+    joinSeparatedDigits(lines.textWithoutOwnedNumbers());
+  const joined = joinedIn(capture);
+  const where = /\d{4,}/.test(joined)
+    ? failingLines(capture, (one) => /\d{4,}/.test(joinedIn(one)), forbidden)
+    : undefined;
+  expect(joined, where).not.toMatch(/\d{4,}/);
   expectNoKeypadCharacter(capture);
 }
 

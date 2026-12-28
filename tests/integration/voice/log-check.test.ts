@@ -92,6 +92,37 @@ describe('[T15] the shared log check', () => {
     expect(() => expectCleanLog(capture, [value])).toThrow(notContain(value));
   });
 
+  it.each([
+    ['a value of digits alone', { note: DIGITS }, [DIGITS]],
+    ['a value with letters', { note: 'xylophone' }, ['xylophone']],
+    ['a single key', { note: '7' }, []],
+    ['separated digits', { note: ['7', '3', '5', '6'] }, []],
+  ] as const)(
+    '[T15] a failure for %s begins with the place, the event and the field names of the line',
+    (_name, fields, forbidden) => {
+      const capture = captureOf(
+        { level: 30, time: TIME, msg: 'a line' },
+        { level: 30, time: TIME, event: 'speechSent', ...fields, msg: 'another line' },
+      );
+      expect(() => expectCleanLog(capture, forbidden)).toThrow(
+        /^log line 1 \(event speechSent, fields level, time, event, note, msg\): expected /,
+      );
+    },
+  );
+
+  it('[T15] a leaked value that stands as an event name or in a field name is withheld from the names', () => {
+    const capture = captureOf({ level: 30, time: TIME, event: 'xylophone', xylophones: true });
+    expect(() => expectCleanLog(capture, ['xylophone'])).toThrow(
+      /^log line 0 \(event \(withheld\), fields level, time, event, \(withheld\)\): expected /,
+    );
+  });
+
+  it('[T15] a value that only two lines together hold still fails, with no line named', () => {
+    const capture = captureOf({ level: 30, msg: 'a line' }, { level: 30, msg: 'another line' });
+    const across = '}\n{"level"';
+    expect(() => expectCleanLog(capture, [across])).toThrow(/^no log line alone: expected /);
+  });
+
   it('[T15] a value of three characters or fewer is refused', () => {
     const capture = captureOf({ level: 30, time: TIME, msg: 'a line' });
     expect(() => expectCleanLog(capture, ['735'])).toThrow();

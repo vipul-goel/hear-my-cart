@@ -4,7 +4,12 @@ import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/te
 import { createFakeIntentProvider, type FakeIntentProvider } from '@hear-my-cart/server/ai';
 import { registerWebSocketServer, requestIdFor } from '@hear-my-cart/server/app';
 import { formatConfigIssues, loadConfig, type AppConfig } from '@hear-my-cart/server/config';
-import { installRequestHandling, locateWebRoot } from '@hear-my-cart/server/http';
+import {
+  clientErrorHandlerWith,
+  installRequestHandling,
+  locateWebRoot,
+  securityHeadersFor,
+} from '@hear-my-cart/server/http';
 import {
   createLineCapture,
   createLogger,
@@ -212,6 +217,8 @@ export async function createScriptedVoiceApp(
   const fastify = Fastify({
     loggerInstance,
     logController: new LogController({ disableRequestLogging: true }),
+    // As in the real app, bytes that are no HTTP request are answered and leave no log line.
+    clientErrorHandler: clientErrorHandlerWith(securityHeadersFor(config)),
     // The real app's request identifiers: letters only, so request lines never carry a digit.
     genReqId: () => {
       requestCount += 1;

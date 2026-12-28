@@ -2,7 +2,7 @@ import { REDACTED, TRUNCATED, WITHHELD_LINE } from '@hear-my-cart/server/logging
 import { expect, onTestFinished } from 'vitest';
 
 import { CATALOG, SAMPLE_ITEMS } from '../../../e2e/register/demo-data.js';
-import { LOCAL_VALUES, expectCleanLog } from '../../voice/voice-call.js';
+import { LOCAL_VALUES, describeLine, expectCleanLog } from '../../voice/voice-call.js';
 import { isDigitsOnly, keyFormsOf, stringsIn } from '../pairing/staffed-call.js';
 import { SPOKEN_SO_FAR, type Caller } from './caller.js';
 import type { Cashier } from './cashier.js';
@@ -214,9 +214,6 @@ export function expectCleanServerLog(world: World): void {
   expect(records.length, 'the log was captured').toBeGreaterThan(0);
   const errors = records.filter(({ level }) => Number(level) >= 50).map(({ msg }) => msg);
   failOn(errors.map(String), 'Errors in the server log');
-  for (const line of world.capture.lines) {
-    for (const mark of [WITHHELD_LINE, REDACTED, TRUNCATED]) expect(line).not.toContain(mark);
-  }
   const codes = world
     .cashiers()
     .flatMap((cashier) => cashier.framesOf('PairingState'))
@@ -242,6 +239,12 @@ export function expectCleanServerLog(world: World): void {
     LOCAL_VALUES.accountSid,
     LOCAL_VALUES.signingSecret,
   ];
+  for (const [index, line] of world.capture.lines.entries()) {
+    for (const mark of [WITHHELD_LINE, REDACTED, TRUNCATED]) {
+      const where = line.includes(mark) ? describeLine(line, index, forbidden) : undefined;
+      expect(line, where).not.toContain(mark);
+    }
+  }
   expectCleanLog(world.capture, forbidden);
 }
 

@@ -1,6 +1,10 @@
 import type { Basket, CallHandle, RequestCard } from '@hear-my-cart/contracts';
 import { registerWebSocketServer, requestIdFor } from '@hear-my-cart/server/app';
-import { installRequestHandling } from '@hear-my-cart/server/http';
+import {
+  clientErrorHandlerWith,
+  installRequestHandling,
+  securityHeadersFor,
+} from '@hear-my-cart/server/http';
 import type { PluginContext } from '@hear-my-cart/server/plugins';
 import { registerPlugin, registerServicesOf } from '@hear-my-cart/server/register';
 import type { RegisterServices } from '@hear-my-cart/server/services';
@@ -167,6 +171,8 @@ async function createRegisterServer({ config, logger, scheduler, random }: Parts
   const fastify = Fastify({
     loggerInstance,
     logController: new LogController({ disableRequestLogging: true }),
+    // As in the real app, bytes that are no HTTP request are answered and leave no log line.
+    clientErrorHandler: clientErrorHandlerWith(securityHeadersFor(config)),
     genReqId: () => {
       requests += 1;
       return requestIdFor(requests);

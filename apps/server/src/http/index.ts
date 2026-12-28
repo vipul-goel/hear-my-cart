@@ -7,4 +7,5 @@ export {
   installRequestHandling,
   routeLabel,
 } from './request-handling.js';
+export { clientErrorHandlerWith, securityHeadersFor } from './security/index.js';
 export { INDEX_FILE, RESERVED_STATIC_GLOBS, locateWebRoot, registerStaticFiles } from './static.js';
