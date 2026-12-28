@@ -54,9 +54,9 @@ export {
 } from './steps.js';
 export {
   ASK_ANOTHER,
+  ASK_ANOTHER_PAUSED,
   FIVE_PACKETS,
   KEPT_OPEN,
-  KEPT_OPEN_PRESS_9,
   NOTHING_WAITING,
   RECEIVED,
   RECEIVED_ALONE,

@@ -198,15 +198,17 @@ describe('[T02] 8 and 9 on a staffed call', () => {
     const solo = await startDemo(shop, NUMBER_B);
     expect(shop.simulatedCashiers(), 'the count sees one when there is one').toBe(1);
     await sendInDemo(shop, solo, ONE_COFFEE);
-    await expectKeysIgnored(world, staffed);
+    const before = stateOf(world, staffed.cashier, staffed.caller);
+    // No time passes at the keys: a review that begins by itself would need five seconds.
+    expect(await staffed.caller.press('9898'), 'ignored').toEqual([]);
     const demo = shop.demoOf(solo);
     expect(demo.actions, 'the staffed 9 moved nothing in the demo').toEqual(['CardRendered']);
 
-    const before = stateOf(world, staffed.cashier, staffed.caller);
     const said = await pressUntilSilent(world, solo, '9');
     expect(said.join(' ')).toBe(`${billNowShows('one packet', 90_000)} ${ASK_ANOTHER}`);
     expect(demo.bill()?.totalPaise).toBe(90_000);
     expect(stateOf(world, staffed.cashier, staffed.caller)).toEqual(before);
+    await expectKeysIgnored(world, staffed);
     expect(staffed.cashier.card().status).toBe('DELIVERED');
     expect(shop.simulatedCashiers()).toBe(1);
   });

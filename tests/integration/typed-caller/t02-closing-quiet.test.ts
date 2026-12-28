@@ -10,7 +10,13 @@ import {
   startListening,
 } from '../../../apps/server/src/dev/typed-call/test-support.js';
 import { expectClosingWords } from '../solo/helpers/quiet.js';
-import { ASK_ANOTHER, RECEIVED, REVIEW_TOTAL_WAITS, TWO_COFFEES } from '../solo/helpers/words.js';
+import {
+  ASK_ANOTHER,
+  KEPT_OPEN,
+  RECEIVED,
+  REVIEW_TOTAL_WAITS,
+  TWO_COFFEES,
+} from '../solo/helpers/words.js';
 import {
   expectCleanServerLog,
   expectEveryLineObserved,
@@ -27,6 +33,7 @@ import {
   reviewTotal,
   riceDiscountApplied,
   totalLine,
+  withdrawOffer,
 } from '../staffed/helpers/words.js';
 import { NUMBER_A, startWorld, takeWorlds, type World } from '../staffed/helpers/world.js';
 import {
@@ -54,6 +61,8 @@ import { SAMPLE_TOTAL, openShop, type Person, type Shop } from './helpers/shop.j
 
 /** The quiet, by default. */
 const QUIET_MS = 10_000;
+/** How long after its receipt line a request waits before its review begins by itself. */
+const REVIEW_BY_ITSELF_MS = 5_000;
 /** Longer than any quiet, and than the estimate of everything said before it. */
 const LONG_MS = 120_000;
 
@@ -122,6 +131,15 @@ describe('[T02] [F06] the closing quiet of a solo demo typed at a terminal', () 
       const shop = await openShop();
       const person = await shop.dial();
       const wait = () => person.seesNothingFor(pace);
+      /** The review: with 9 when that is typed in time, and else it has begun by itself before. */
+      const isReviewed = async (outcome: string): Promise<void> => {
+        if (pace < REVIEW_BY_ITSELF_MS) {
+          await wait();
+          await person.presses('9', outcome, ASK_ANOTHER);
+        } else {
+          await person.sees(...agent(outcome, ASK_ANOTHER));
+        }
+      };
       await wait();
       await person.presses('1', SOLO_STARTED);
       await wait();
@@ -130,14 +148,12 @@ describe('[T02] [F06] the closing quiet of a solo demo typed at a terminal', () 
       await person.says(MAKE_IT_ONE, COFFEE_READBACK);
       await wait();
       await person.presses('1', SENDING, RECEIVED);
-      await wait();
-      await person.presses('9', billNowShows('one packet', 90_000), ASK_ANOTHER);
+      await isReviewed(billNowShows('one packet', 90_000));
       await wait();
       await person.says(CHECK_RICE, RICE_READBACK);
       await wait();
       await person.presses('1', SENDING, RECEIVED);
-      await wait();
-      await person.presses('9', riceDiscountApplied(86_000), ASK_ANOTHER);
+      await isReviewed(riceDiscountApplied(86_000));
       await wait();
       await person.presses('8', reviewTotal(86_000));
       await expectEndAfterTheQuiet(shop, person);
@@ -199,13 +215,17 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
     await person.types(MAKE_IT_ONE);
     const answers = agent(TWO_COFFEES, COFFEE_READBACK);
     await person.sees(said(HOW_MANY), said(MAKE_IT_ONE), ...rest, ...answers);
-    // Both waits are longer than the quiet, and shorter than the 45 seconds a request stays open.
+    // Both waits are longer than the quiet, and shorter than the 45 seconds a key is waited for.
+    // The offer to withdraw keeps the request open all through the second, as no review begins
+    // before it is answered. By then the request has waited so long that its review begins right
+    // after the 2.
     await person.seesNothingFor(2 * QUIET_MS);
     await person.presses('1', SENDING, RECEIVED);
-    await person.seesNothingFor(2 * QUIET_MS);
     await person.presses('8', REVIEW_TOTAL_WAITS);
-    await person.seesNothingFor(1.5 * QUIET_MS);
-    await person.presses('9', REVIEW_WITHDRAWN, billNowShows('one packet', 90_000), ASK_ANOTHER);
+    await person.presses('6', RECEIVED, withdrawOffer('instant coffee'));
+    await person.seesNothingFor(2 * QUIET_MS);
+    const reviewed = [REVIEW_WITHDRAWN, billNowShows('one packet', 90_000), ASK_ANOTHER];
+    await person.presses('2', KEPT_OPEN, ...reviewed);
     await expectNoEnd(person);
     await person.presses('8', reviewTotal(90_000));
     await expectEndAfterTheQuiet(shop, person);

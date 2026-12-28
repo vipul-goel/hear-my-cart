@@ -105,10 +105,20 @@ describe('request status: open requests', () => {
     );
   });
 
-  it('[F06] a solo delivery names the simulated cashier and key 9', () => {
+  it('[F06] a solo delivery names the simulated cashier, who is checking it, and no key', () => {
     expect(requestStatusAnswer(request('DELIVERED'), sampleView({ mode: 'solo' }))).toBe(
-      'The simulated cashier received your request. Press 9 to have them review it.',
+      'The simulated cashier received your request and is checking it.',
     );
+  });
+
+  it('[F06] no status of a request names a key, in a solo demo or on a staffed call', () => {
+    for (const mode of ['solo', 'staffed'] as const) {
+      for (const each of everyRequest()) {
+        expect(requestStatusAnswer(each, sampleView({ mode })), each.status).not.toMatch(
+          /\bpress\b|\d/i,
+        );
+      }
+    }
   });
 
   it('[F06] a delivery with the bill unavailable claims nothing about the mode', () => {
@@ -911,9 +921,8 @@ describe('request status and answers: every state', () => {
     for (const unavailable of Object.values(UNAVAILABLE)) {
       for (const each of everyRequest()) {
         const words = requestStatusAnswer(each, unavailable);
-        // Key 9 is a key to press, not a fact about the bill.
-        expect(words.replace('Press 9', '')).not.toMatch(numbers);
-        expect(words.replace('Press 9', '')).not.toMatch(/\d/);
+        expect(words).not.toMatch(numbers);
+        expect(words).not.toMatch(/\d/);
       }
     }
   });

@@ -45,11 +45,10 @@ import {
  *   line is sent; when the request facade gives no request or cannot be read, the line is said.
  *   Two lines are the exceptions. The line that a request is uncertain is said the first time it
  *   is sent whatever came after it, and when it is said again, only while the request still
- *   stands. In a solo demo, the line that the simulated cashier received the request, sent once
- *   the request has moved on from DELIVERED or a newer request is the latest, gives its first
- *   sentence alone, "The simulated cashier received your request.", and never "Press 9 to have
- *   them review it.", whether or not its key sentence is asked for (`keyed` true or false); from a
- *   view that is not available, it gives nothing;
+ *   stands. In a solo demo, the line that the simulated cashier received the request and is
+ *   checking it, sent once the request has moved on from DELIVERED or a newer request is the
+ *   latest, gives only "The simulated cashier received your request."; from a view that is not
+ *   available, it gives nothing. It names no key (`keyed` true or false);
  * - a refused Ready says that the basket cannot be marked ready yet only while the view as the line
  *   is sent shows the basket scanning; otherwise, as for a refused End, that the checkout cannot be
  *   finished yet;
@@ -77,8 +76,8 @@ import {
 const SENDING = 'Sending your request.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
 const DELIVERED = 'Your request was delivered.';
-const SOLO_RECEIVED =
-  'The simulated cashier received your request. Press 9 to have them review it.';
+const SOLO_RECEIVED = 'The simulated cashier received your request and is checking it.';
+const SOLO_RECEIVED_BEFORE = 'The simulated cashier received your request.';
 const DISCUSS = 'The cashier would like to check the item with you.';
 const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashier.';
 const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
@@ -145,7 +144,6 @@ const SESSION_ENDS =
 /** The last sentence of a line that names a key, as a line said without it leaves it out. */
 const STATUS_KEY = ' Press 6 for its status.';
 const REPEAT_KEY = ' Press 7 to hear it again.';
-const REVIEW_KEY = ' Press 9 to have them review it.';
 
 /** The words of a line said without its last sentence, which names a key. */
 function withoutKey(words: string, sentence: string): string {
@@ -399,14 +397,13 @@ describe('[T07][F06] the status of a request while it is open', () => {
     sameEverywhere(line, [GAP_VIEW, NO_BILL], DELIVERED);
   });
 
-  it('[T07][F06] DELIVERED in a solo demo: the simulated cashier’s receipt, with "Press 9 to have them review it." only when its key sentence is said; from a gap or with no bill, only that it was delivered', () => {
+  it('[T07][F06] DELIVERED in a solo demo: that the simulated cashier received it and is checking it, which names no key; from a gap or with no bill, only that it was delivered', () => {
     const b = bench('solo');
     const request = record(lineNow(b, COFFEE), 'setQuantity', 'DELIVERED');
     b.controls.latest = () => request;
     const line = only(b.dialog.heard({ kind: 'requestStatus', request }));
     expect(shapeOf(line)).toEqual({ priority: 'outcome', place: 'status' });
-    expect(render(line, billNow(b), true)).toBe(SOLO_RECEIVED);
-    expect(render(line, billNow(b), false)).toBe(withoutKey(SOLO_RECEIVED, REVIEW_KEY));
+    sameEverywhere(line, [billNow(b)], SOLO_RECEIVED);
     sameEverywhere(line, [GAP_VIEW, NO_BILL], DELIVERED);
   });
 
@@ -497,14 +494,14 @@ describe('[T07][F06] the status of a request while it is open', () => {
     readonly moved: string;
     readonly now: (b: Bench, coffee: LineFacts) => Request;
   }[])(
-    '[F06] solo demo, the line that the simulated cashier received the request: while the request still stands as DELIVERED as it is sent, or the request facade gives none or cannot be read, the whole line with its key sentence and the first sentence alone without; once the request is $moved, the first sentence alone with or without its key sentence, never "Press 9 to have them review it.", and nothing from a view that is not available; nothing once the lane has ended',
+    '[F06] solo demo, the line that the simulated cashier received the request: while the request still stands as DELIVERED as it is sent, or the request facade gives none or cannot be read, that it received the request and is checking it; once the request is $moved, only that it received the request, and nothing from a view that is not available; nothing once the lane has ended',
     ({ now }) => {
       const b = bench('solo');
       const coffee = lineNow(b, COFFEE);
       const delivered = record(coffee, 'setQuantity', 'DELIVERED');
       const line = only(b.dialog.heard({ kind: 'requestStatus', request: delivered }));
       const view = billNow(b);
-      const received = withoutKey(SOLO_RECEIVED, REVIEW_KEY);
+      const before = SOLO_RECEIVED_BEFORE;
 
       for (const [when, latest] of [
         ['while it still stands', () => delivered],
@@ -512,13 +509,13 @@ describe('[T07][F06] the status of a request while it is open', () => {
         ['when the facade cannot be read', throwing],
       ] as const) {
         b.controls.latest = latest;
-        expect(render(line, view, true), `${when}, with its key sentence`).toBe(SOLO_RECEIVED);
-        expect(render(line, view, false), `${when}, without it`).toBe(received);
+        expect(render(line, view, true), `${when}, keyed`).toBe(SOLO_RECEIVED);
+        expect(render(line, view, false), `${when}, not keyed`).toBe(SOLO_RECEIVED);
       }
 
       b.controls.latest = () => now(b, coffee);
-      expect(render(line, view, true), 'once it has moved, with its key sentence').toBe(received);
-      expect(render(line, view, false), 'once it has moved, without it').toBe(received);
+      expect(render(line, view, true), 'once it has moved, keyed').toBe(before);
+      expect(render(line, view, false), 'once it has moved, not keyed').toBe(before);
       for (const other of NOT_AVAILABLE) {
         for (const keyed of [true, false]) {
           expect(

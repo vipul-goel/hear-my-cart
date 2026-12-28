@@ -275,7 +275,7 @@ async function speakOverWhile(
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
 /** The outcome of the coffee request, and the line of the solo demo that follows it. */
 const OUTCOME = `Your bill now shows one packet. ${TOTAL_WITH_ONE_COFFEE}`;
-const WHAT_NEXT = 'Ask about another item, or press 8 for a review total.';
+const WHAT_NEXT = "Ask about another item, or say, I'm finished.";
 const STATUS = 'what about my request';
 const NO_REQUEST = 'You have not sent a request on this call.';
 

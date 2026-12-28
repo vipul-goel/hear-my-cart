@@ -13,11 +13,12 @@ import type { MenuCall } from './menu-repeat-support.js';
 import { CONNECTED, SOLO_STARTED } from './words.js';
 
 /*
- * Helpers for the tests of six kinds of line that end with a sentence naming a key: the welcome, the
- * solo start line, "Connected.", the pause message, the receipt of a request in a solo demo, and the
- * draft dialog's lines that end with "Press 6 for its status.". When keys or speech handled before
- * such a line is sent have moved the call out of the place that sentence was true for, the line is
- * said without it; every other sentence is said, in the same order, word for word.
+ * Helpers for the tests of five kinds of line that end with a sentence naming a key: the welcome,
+ * the solo start line, "Connected.", the pause message, and the draft dialog's lines that end with
+ * "Press 6 for its status."; and of the receipt of a request in a solo demo, which names none. When
+ * keys or speech handled before such a line is sent have moved the call out of the place that
+ * sentence was true for, the line is said without it; every other sentence is said, in the same
+ * order, word for word.
  *
  * The words below are each line's sentences as the call says them today, split into the sentences
  * always said and the sentence that names a key. The tests check them against the exported words
@@ -66,11 +67,11 @@ export const PAUSE_NOTICE =
 /** The pause message's sentence that names a key. */
 export const PAUSE_KEY_SENTENCE = 'Press star to resume.';
 
-/** The receipt of a request in a solo demo: its fact, said in every case. */
-export const SOLO_RECEIVED_ALONE = 'The simulated cashier received your request.';
+/** The receipt of a request in a solo demo, in every place. It names no key. */
+export const SOLO_RECEIVED = 'The simulated cashier received your request and is checking it.';
 
-/** The receipt's sentence that names a key. */
-export const REVIEW_KEY_SENTENCE = 'Press 9 to have them review it.';
+/** The receipt sent once the request is no longer with the simulated cashier. */
+export const SOLO_RECEIVED_ALONE = 'The simulated cashier received your request.';
 
 /** The end of an offer to withdraw once the request's status changed: the sentences always said. */
 export const STATUS_CHANGED_ENDED =

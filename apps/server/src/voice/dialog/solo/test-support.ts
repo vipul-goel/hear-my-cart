@@ -12,7 +12,9 @@ import type { OutcomeAnnouncement } from '../outcomes/types.js';
  * by production code.
  */
 
-export const GUIDANCE = 'Ask about another item, or press 8 for a review total.';
+export const GUIDANCE = "Ask about another item, or say, I'm finished.";
+/** The same line while speech is paused. */
+export const GUIDANCE_PAUSED = 'Speech is paused. Press star to resume, or 8 for the review total.';
 export const FINISHED =
   'The solo demo is finished, so this call will end now. Thank you, and goodbye.';
 

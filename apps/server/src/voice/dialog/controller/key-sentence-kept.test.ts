@@ -18,13 +18,12 @@ import { soloCall, type ConversationHarness } from './test-support.js';
 
 /*
  * The line for a 2 at the offer to withdraw a request in a solo demo (docs/FEATURES.md, F06 "Solo
- * mode" and F08), when the object that says whether the call is still where 9 works fails. Nothing
- * says then that 9 reaches the simulated cashier, so the line is said without the sentence that names
- * it. The 2 counts as ever: the request is kept and still open, and 9 has it reviewed.
+ * mode" and F08), also when the object that says whether the call is still where a key works fails.
+ * The line names no key, so it is the same with the fault and without it. The 2 counts as ever: the
+ * request is kept and still open, and 9 has it reviewed at once.
  */
 
-const RECEIVED_ALONE = 'The simulated cashier received your request.';
-const NAMES_NINE = 'Press 9 to have them review it.';
+const RECEIVED = 'The simulated cashier received your request and is checking it.';
 const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
 
 const failed = (): never => {
@@ -80,27 +79,25 @@ const PRESSES = [
   { when: 'while the offer is being read', heard: false },
 ] as const;
 
-describe('[F06][F08] the line for a 2 at the offer to withdraw, when it cannot be told that 9 works', () => {
+describe('[F06][F08] the line for a 2 at the offer to withdraw names no key', () => {
   for (const fault of [...FAULTS, NO_FAULT]) {
-    const line = fault.places === null ? `${KEPT} ${NAMES_NINE}` : KEPT;
-    const named = fault.places === null ? 'with' : 'without';
     it.each(PRESSES)(
-      `[F06][F08] solo call, ${fault.how}: 2 $when keeps the request, which is still open, and its line is said ${named} the sentence that names 9, also said again by 7; 9 then reaches the simulated cashier once`,
+      `[F06][F08] solo call, ${fault.how}: 2 $when keeps the request, which is still open, and its line names no key, also said again by 7; 9 then reaches the simulated cashier once`,
       async ({ heard }) => {
         const c = await received(fault);
         const { h } = c;
         const { requestId } = openNow(h);
         const mark = h.fakes.calls.length;
         expect(await pressKey(h, '6'), 'the status, then the offer').toEqual([
-          RECEIVED_ALONE,
+          RECEIVED,
           withdrawOffer(lineOf(h, COFFEE).item),
         ]);
         if (heard) await hearToTheEnd(h);
 
-        expect(await pressKey(h, '2'), 'what the 2 says').toEqual([line]);
+        expect(await pressKey(h, '2'), 'what the 2 says').toEqual([KEPT]);
         expect(h.callSession.gate.pending(), 'what waits for its key').toBeNull();
         expect(openNow(h), 'the request').toMatchObject({ requestId, status: 'DELIVERED' });
-        expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([line]);
+        expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([KEPT]);
         expect(askedSince(h, mark), 'nothing sent, withdrawn or reviewed').toEqual([]);
 
         await pressKey(h, '9');

@@ -4,23 +4,24 @@ import {
   type Request,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
+import { err, ok, type Result } from '@hear-my-cart/domain/kernel';
 import { describe, expect, it } from 'vitest';
 
-import type { BasketView } from '../../../services/facade.js';
+import type { BasketView, SoloSignal, SoloSignalRefusal } from '../../../services/facade.js';
 import type { FlowSession } from '../../session/index.js';
 import { sendRemovalOfFirstItem, soloCall } from '../controller/test-support.js';
 import type { OutcomeAnnouncement, OutcomeWords } from '../outcomes/types.js';
 import type { DialogDeps } from '../types.js';
 import { createSoloDialog, type SoloDialog } from './index.js';
-import { FINISHED, GUIDANCE, HOUR, QUIET, openRequest } from './test-support.js';
-import { ASK_ANOTHER, SOLO_FINISHED } from './words.js';
+import { FINISHED, GUIDANCE, GUIDANCE_PAUSED, HOUR, QUIET, openRequest } from './test-support.js';
+import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
 
 /*
  * The solo dialog by itself (docs/FEATURES.md, F06, "Solo mode"; the contract is `index.ts`): the
- * words it gives for each announcement, when it gives them no words, and its countdown, with a
- * facade, a gate and an estimate of the speaking time that the test drives. What a whole call says
- * is tested beside this file: `after-request.test.ts`, `closing-quiet.test.ts` and
- * `staffed.test.ts`.
+ * words it gives for each announcement, when it gives them no words, its countdown, and the review
+ * that begins by itself, with a facade, a gate and an estimate of the speaking time that the test
+ * drives. What a whole call says is tested beside this file: `after-request.test.ts`,
+ * `closing-quiet.test.ts`, `review-by-itself.test.ts` and `staffed.test.ts`.
  */
 
 const READY = { available: true, state: 'READY' } as BasketView;
@@ -38,6 +39,11 @@ interface World {
   view: () => BasketView;
   /** How many lines wait in the speech queue. */
   waiting: () => number;
+  /** Whether speech is paused. */
+  paused: () => boolean;
+  workingOut: () => boolean;
+  /** What the simulated cashier answers to a signal. */
+  signal: () => Result<null, SoloSignalRefusal>;
 }
 
 interface Alone {
@@ -45,6 +51,8 @@ interface Alone {
   readonly world: World;
   /** The words given so far, oldest first. */
   readonly given: OutcomeWords[];
+  /** The signals given to the simulated cashier so far, oldest first, and when. */
+  readonly signals: { readonly signal: SoloSignal; readonly at: number }[];
   readonly scheduler: Awaited<ReturnType<typeof soloCall>>['scheduler'];
   readonly events: () => unknown[];
   /** A request of a call, closed or open as the test says. */
@@ -67,7 +75,11 @@ async function alone(): Promise<Alone> {
     open: () => null,
     view: () => READY,
     waiting: () => 0,
+    paused: () => false,
+    workingOut: () => false,
+    signal: () => ok(null),
   };
+  const signals: Alone['signals'] = [];
   const { facades } = h.deps;
   const deps = {
     ...h.deps,
@@ -75,6 +87,13 @@ async function alone(): Promise<Alone> {
       ...facades,
       query: { ...facades.query, view: () => world.view() },
       request: { ...facades.request, open: () => world.open() },
+      session: {
+        ...facades.session,
+        soloSignal: (signal: SoloSignal) => {
+          signals.push({ signal, at: h.scheduler.now() });
+          return world.signal();
+        },
+      },
     },
   } as DialogDeps;
   const session = {
@@ -83,12 +102,14 @@ async function alone(): Promise<Alone> {
     },
     gate: { pending: () => world.pending() },
     speech: { waiting: () => world.waiting() },
+    paused: () => world.paused(),
   } as unknown as FlowSession;
   const given: OutcomeWords[] = [];
   const dialog = createSoloDialog(deps);
   dialog.started({
     session,
     spokenBy: () => world.spokenBy,
+    workingOut: () => world.workingOut(),
     say: (words) => {
       given.push(words);
     },
@@ -98,6 +119,7 @@ async function alone(): Promise<Alone> {
     dialog,
     world,
     given,
+    signals,
     scheduler: h.scheduler,
     events: () =>
       h.capture
@@ -122,10 +144,22 @@ function rendered(a: Alone, keyed = true): string {
 }
 
 describe('[F06] the words of the solo dialog', () => {
-  it('[F06] are these two lines, and neither says paid or payment', () => {
+  it('[F06] are these three lines, and none says paid or payment', () => {
     expect(ASK_ANOTHER).toBe(GUIDANCE);
+    expect(ASK_ANOTHER_PAUSED).toBe(GUIDANCE_PAUSED);
     expect(SOLO_FINISHED).toBe(FINISHED);
-    expect(`${ASK_ANOTHER} ${SOLO_FINISHED}`).not.toMatch(/paid|pay/i);
+    expect(`${ASK_ANOTHER} ${ASK_ANOTHER_PAUSED} ${SOLO_FINISHED}`).not.toMatch(/paid|pay/i);
+  });
+
+  it('[F06] the line after a resolved request is worded each time by whether speech is paused then', async () => {
+    const a = await alone();
+    a.world.paused = () => true;
+    a.dialog.heard(status(a.request, 'VERIFIED'));
+    expect(rendered(a), 'paused').toBe(GUIDANCE_PAUSED);
+    a.world.paused = () => false;
+    expect(rendered(a), 'resumed').toBe(GUIDANCE);
+    a.world.paused = () => true;
+    expect(rendered(a), 'paused again').toBe(GUIDANCE_PAUSED);
   });
 
   it.each([...TERMINAL_REQUEST_STATUSES])(
@@ -163,7 +197,7 @@ describe('[F06] the words of the solo dialog', () => {
   });
 });
 
-describe('[F06] the line after a resolved request gives no words where 8 would not do what it says', () => {
+describe('[F06] the line after a resolved request gives no words where a caller who is finished would get no review total', () => {
   const LEFT_OUT: readonly { name: string; happens: (a: Alone) => void; keyed?: boolean }[] = [
     { name: 'the call has left the linked call', happens: () => undefined, keyed: false },
     {
@@ -224,6 +258,21 @@ describe('[F06] the line after a resolved request gives no words where 8 would n
     expect(rendered(a, keyed)).toBe('');
   });
 
+  it.each(LEFT_OUT)('[F06] $name, with speech paused', async ({ happens, keyed }) => {
+    const a = await alone();
+    a.world.paused = () => true;
+    a.dialog.heard(status(a.request, 'VERIFIED'));
+    happens(a);
+    expect(rendered(a, keyed)).toBe('');
+  });
+
+  it('[F06] whether speech is paused cannot be read', async () => {
+    const a = await alone();
+    a.world.paused = broken;
+    a.dialog.heard(status(a.request, 'VERIFIED'));
+    expect(rendered(a)).toBe('');
+  });
+
   const SAID: readonly { name: string; happens: (a: Alone) => void }[] = [
     { name: 'another line waits, and no review total was announced', happens: () => undefined },
     {
@@ -273,6 +322,271 @@ describe('[F06] the line after a resolved request gives no words where 8 would n
     a.dialog.heard({ kind: 'basketReady' });
     a.dialog.heard(status(a.request, 'REVIEWED_NO_CHANGE'));
     expect(rendered(a)).toBe(GUIDANCE);
+  });
+});
+
+describe('[F06] the review that begins by itself', () => {
+  interface Waiting extends Alone {
+    /** When the request was received. */
+    readonly at: number;
+    /** Moves time on to `ms` after the receipt. */
+    readonly to: (ms: number) => Promise<void>;
+    /** How long after the receipt each signal was given. */
+    readonly given9: () => number[];
+  }
+
+  /** The request was received now, and everything said has been spoken. */
+  async function waiting(): Promise<Waiting> {
+    const a = await alone();
+    const delivered = { ...a.request, status: 'DELIVERED' } as const;
+    a.world.open = () => delivered;
+    a.dialog.heard(status(a.request, 'DELIVERED'));
+    const at = a.scheduler.now();
+    expect(a.signals, 'inside the delivery of the receipt').toEqual([]);
+    return {
+      ...a,
+      at,
+      to: (ms) => a.scheduler.advanceByAsync(at + ms - a.scheduler.now()),
+      given9: () => {
+        expect(a.signals.every(({ signal }) => signal === 'advance')).toBe(true);
+        return a.signals.map((given) => given.at - at);
+      },
+    };
+  }
+
+  it('[T02][F06] a receipt line that is never said: the signal of 9, 5 seconds after the receipt, once, and no words', async () => {
+    const w = await waiting();
+    await w.to(4_999);
+    expect(w.given9()).toEqual([]);
+    await w.to(5_000);
+    expect(w.given9()).toEqual([5_000]);
+    expect(w.events()).toEqual(['soloReviewBegan']);
+    expect(w.timers()).toBe(0);
+    await w.to(HOUR);
+    expect(w.given9()).toEqual([5_000]);
+    expect(w.given).toEqual([]);
+  });
+
+  it('[T02][F06] 5 seconds after the lines said are over, also when more was said meanwhile', async () => {
+    const w = await waiting();
+    w.world.spokenBy = w.at + 4_000;
+    await w.to(8_999);
+    w.world.spokenBy = w.at + 6_000;
+    await w.to(10_999);
+    expect(w.given9()).toEqual([]);
+    await w.to(11_000);
+    expect(w.given9()).toEqual([11_000]);
+  });
+
+  it('[T02][F06][F10] a line reported as finished: 5 seconds after the report', async () => {
+    const w = await waiting();
+    w.world.spokenBy = w.at + 9_000;
+    await w.to(5_000);
+    w.world.spokenBy = w.at + 5_000;
+    w.dialog.lineFinished?.();
+    await w.to(9_999);
+    expect(w.given9()).toEqual([]);
+    await w.to(10_000);
+    expect(w.given9()).toEqual([10_000]);
+  });
+
+  it('[T02][F06] each sign of the caller starts the 5 seconds again', async () => {
+    const w = await waiting();
+    for (const at of [4_999, 9_998, 10_500]) {
+      await w.to(at);
+      w.dialog.input();
+      expect(w.timers(), 'one timer').toBe(1);
+    }
+    await w.to(15_499);
+    expect(w.given9()).toEqual([]);
+    await w.to(15_500);
+    expect(w.given9()).toEqual([15_500]);
+  });
+
+  it('[T02][F06] signs that never end, words that are never worked out and lines that are never over: 30 seconds after the receipt it begins', async () => {
+    const w = await waiting();
+    w.world.workingOut = () => true;
+    for (let at = 1_000; at < 30_000; at += 1_000) {
+      await w.to(at);
+      w.world.spokenBy = w.at + at + 3_000;
+      w.dialog.input();
+    }
+    await w.to(29_999);
+    expect(w.given9()).toEqual([]);
+    await w.to(30_000);
+    expect(w.given9()).toEqual([30_000]);
+  });
+
+  it('[T02][F06] not while the call works out what the caller said: at the first look once it has', async () => {
+    const w = await waiting();
+    w.world.workingOut = () => true;
+    await w.to(12_100);
+    expect(w.given9()).toEqual([]);
+    w.world.workingOut = () => false;
+    await w.to(12_249);
+    expect(w.given9()).toEqual([]);
+    await w.to(12_250);
+    expect(w.given9()).toEqual([12_250]);
+  });
+
+  it('[T02][F06] not while an offer to withdraw waits, however long: just after the first look that finds it ended, so that the line about its end goes out first', async () => {
+    const w = await waiting();
+    w.world.pending = () => ({});
+    await w.to(60_100);
+    expect(w.given9()).toEqual([]);
+    w.world.pending = () => null;
+    await w.to(60_299);
+    expect(w.given9()).toEqual([]);
+    await w.to(60_300);
+    expect(w.given9()).toEqual([60_300]);
+  });
+
+  it('[T02][F06] a new offer made just as the one before it ended holds the review back again', async () => {
+    const w = await waiting();
+    w.world.pending = () => ({});
+    await w.to(60_100);
+    w.world.pending = () => null;
+    await w.to(60_260);
+    w.world.pending = () => ({});
+    await w.to(70_010);
+    expect(w.given9()).toEqual([]);
+    w.world.pending = () => null;
+    await w.to(80_000);
+    expect(w.given9()).toHaveLength(1);
+  });
+
+  it('[T02][F06] an offer that ends with a key of the caller within the 30 seconds: 5 seconds after the key', async () => {
+    const w = await waiting();
+    w.world.pending = () => ({});
+    await w.to(12_000);
+    w.world.pending = () => null;
+    w.dialog.input();
+    await w.to(16_999);
+    expect(w.given9()).toEqual([]);
+    await w.to(17_000);
+    expect(w.given9()).toEqual([17_000]);
+  });
+
+  it('[T02][F06] 9 took the review: none begins by itself, also when the receipt is announced again', async () => {
+    const w = await waiting();
+    await w.to(1_000);
+    w.dialog.reviewBegan?.();
+    expect(w.timers()).toBe(0);
+    w.dialog.heard(status(w.request, 'DELIVERED'));
+    w.dialog.input();
+    w.dialog.lineFinished?.();
+    await w.to(HOUR);
+    expect(w.given9()).toEqual([]);
+    expect(w.events()).toEqual([]);
+  });
+
+  it('[T02][F06] 9 before the receipt was announced: none begins by itself', async () => {
+    const a = await alone();
+    a.world.open = () => ({ ...a.request, status: 'DELIVERED' });
+    a.dialog.reviewBegan?.();
+    a.dialog.heard(status(a.request, 'DELIVERED'));
+    await a.scheduler.advanceByAsync(HOUR);
+    expect(a.signals).toEqual([]);
+  });
+
+  it('[T02][F06] the receipt announced twice counts from the first', async () => {
+    const w = await waiting();
+    await w.to(3_000);
+    w.dialog.heard(status(w.request, 'DELIVERED'));
+    await w.to(5_000);
+    expect(w.given9()).toEqual([5_000]);
+  });
+
+  const GONE: readonly { readonly name: string; readonly happens: (w: Waiting) => void }[] = [
+    ...[...TERMINAL_REQUEST_STATUSES, 'DISCUSS', 'APPROVED_PENDING', 'UNCERTAIN'].map((now) => ({
+      name: `the request was announced as ${now}`,
+      happens: (w: Waiting): void => {
+        w.dialog.heard(status(w.request, now as RequestStatus));
+      },
+    })),
+    { name: 'no request is open', happens: ({ world }) => (world.open = () => null) },
+    {
+      name: 'the open request is another one',
+      happens: (w) =>
+        (w.world.open = () => ({ ...w.request, status: 'DELIVERED', requestId: 'another' })),
+    },
+    {
+      name: 'the open request was approved',
+      happens: (w) => (w.world.open = () => ({ ...w.request, status: 'APPROVED_PENDING' })),
+    },
+    { name: 'the call is over', happens: ({ world }) => (world.over = () => true) },
+    {
+      name: 'the dialog was stopped',
+      happens: ({ dialog }) => {
+        dialog.stop();
+      },
+    },
+  ];
+
+  it.each(GONE)(
+    '[T02][F06] $name before it began: no signal, nothing logged, and no timer is left',
+    async ({ happens }) => {
+      const w = await waiting();
+      await w.to(4_000);
+      happens(w);
+      await w.to(5_000);
+      expect(w.timers()).toBe(0);
+      w.dialog.input();
+      w.dialog.lineFinished?.();
+      await w.to(HOUR);
+      expect(w.given9()).toEqual([]);
+      expect(w.events()).toEqual([]);
+    },
+  );
+
+  it.each(['nothingWaiting', 'basketClosed', 'notSolo'] as const)(
+    '[T02][F06] the simulated cashier refuses the signal as %s: nothing is said or logged, and it is not asked again',
+    async (refusal) => {
+      const w = await waiting();
+      w.world.signal = () => err(refusal);
+      await w.to(HOUR);
+      expect(w.given9()).toEqual([5_000]);
+      expect(w.given).toEqual([]);
+      expect(w.events()).toEqual([]);
+    },
+  );
+
+  it('[T02][F06] the simulated cashier cannot be asked: logged once in fixed words, and the call goes on', async () => {
+    const w = await waiting();
+    w.world.signal = broken;
+    await w.to(HOUR);
+    expect(w.given9()).toEqual([5_000]);
+    expect(w.events()).toEqual(['soloReviewFailed']);
+  });
+
+  it.each([
+    { name: 'the open request', fail: (world: World) => (world.open = broken) },
+    { name: 'the gate', fail: (world: World) => (world.pending = broken) },
+  ])(
+    '[T02][F06] $name cannot be read: it looks again every 5 seconds, logged once, and begins once it can',
+    async ({ fail }) => {
+      const w = await waiting();
+      const held = { ...w.world };
+      fail(w.world);
+      await w.to(18_000);
+      expect(w.given9()).toEqual([]);
+      expect(w.events()).toEqual(['soloReviewUnclear']);
+      Object.assign(w.world, held);
+      await w.to(20_000);
+      expect(w.given9()).toEqual([20_000]);
+      expect(w.events()).toEqual(['soloReviewUnclear', 'soloReviewBegan']);
+    },
+  );
+
+  it('[T02][F06] each request of a call gets its own review', async () => {
+    const w = await waiting();
+    await w.to(6_000);
+    w.dialog.heard(status(w.request, 'REVIEWED_NO_CHANGE'));
+    const next = { ...w.request, requestId: 'the-next-request', status: 'DELIVERED' } as Request;
+    w.world.open = () => next;
+    w.dialog.heard({ kind: 'requestStatus', request: next });
+    await w.to(HOUR);
+    expect(w.given9()).toEqual([5_000, 11_000]);
   });
 });
 

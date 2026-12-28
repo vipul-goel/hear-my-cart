@@ -58,7 +58,7 @@ export const WORDS = Object.freeze({
   nowOnePacket: 'Your bill now shows one packet. Your current total is nine hundred rupees.',
   soloStarted:
     'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.',
-  received: 'The simulated cashier received your request. Press 9 to have them review it.',
+  received: 'The simulated cashier received your request and is checking it.',
 });
 
 /** A question the built-in rules of the development provider answer, and a request they read. */

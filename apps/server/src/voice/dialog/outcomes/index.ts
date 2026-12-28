@@ -20,7 +20,7 @@ import {
   withTotalNow,
   type LaneEndReason,
 } from '../../templates/outcomes/index.js';
-import { requestStatusAnswer } from '../../templates/query/index.js';
+import { SOLO_RECEIVED_BEFORE, requestStatusAnswer } from '../../templates/query/index.js';
 import { APPROVED_WAITING } from '../controller/words.js';
 import { lineChangeKey } from '../types.js';
 import type {
@@ -45,9 +45,9 @@ export type {
  * EC-APPR, EC-READY and EC-CALL): the words for every announcement but the two about pairing.
  *
  * - A request's status: one line at the `outcome` priority, worded by the status template
- *   (`requestStatusAnswer`), for the `status` place, as the receipt in a solo demo ends with
- *   "Press 9 to have them review it.". A request that records the line it observed (verified, or
- *   closed as stale) is said under the coalescing key of that write. APPROVED_PENDING gives no
+ *   (`requestStatusAnswer`). It gives the `status` place, but no request status names a key now, so
+ *   its words are the same in every place. A request that records the line it observed (verified,
+ *   or closed as stale) is said under the coalescing key of that write. APPROVED_PENDING gives no
  *   line: an approval is said only by the notice two seconds later, and not at all when the
  *   register confirms within those two seconds (EC-APPR-01); the domain never announces it as a
  *   status.
@@ -80,8 +80,8 @@ export type {
  * platform error; and when the socket refused it, as a refused line goes back to the head of the
  * queue and is tried again at a later flush, though nothing is sent once the socket has closed:
  * the queue renders a line each time it tries to send it. In a solo demo, the line that the
- * simulated cashier received the request, sent once the request has left DELIVERED, gives its
- * first sentence alone, which stays true, and never "Press 9 to have them review it.". Once the
+ * simulated cashier received the request, sent once the request has left DELIVERED, says only that
+ * it was received, which stays true, and not that it is being checked. Once the
  * lane has ended, no line about an open state is said. Once the lane or the checkout has ended, a
  * status is worded as for a call with no bill: no item, no amount and no offer of a new request.
  *
@@ -201,14 +201,13 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
 
   /**
    * The line that a request was received, sent once the request has left DELIVERED: in a solo
-   * demo, its first sentence alone, "The simulated cashier received your request.", which stays
-   * true, and never "Press 9 to have them review it."; nothing on a staffed call, whose "Your
-   * request is on the cashier’s screen." no longer holds, nor from a view that cannot say which
-   * the call is.
+   * demo, "The simulated cashier received your request.", which stays true; nothing on a staffed
+   * call, whose "Your request is on the cashier’s screen." no longer holds, nor from a view that
+   * cannot say which the call is.
    */
-  function receivedAlone(request: Request, view: () => BasketView): string {
+  function receivedBefore(view: () => BasketView): string {
     const now = billEnded ? NO_BILL : view();
-    return now.available && now.mode === 'solo' ? requestStatusAnswer(request, now, false) : '';
+    return now.available && now.mode === 'solo' ? SOLO_RECEIVED_BEFORE : '';
   }
 
   function statusWords(request: Request): OutcomeWords {
@@ -241,7 +240,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
         ...(coalesceKey === undefined ? {} : { coalesceKey }),
         ...(verifiedAt === null ? {} : { verifiedAt }),
         place: 'status',
-        render: (keyed, view) => {
+        render: (_keyed, view) => {
           const first = !rendered;
           rendered = true;
           totalAdded = false;
@@ -252,11 +251,11 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
             // so that the state is heard when the request settles in the same step.
             const exempt = status === 'UNCERTAIN' && first;
             if (!exempt && standing(requestId, (now) => now === status) === false) {
-              return status === 'DELIVERED' ? receivedAlone(request, view) : '';
+              return status === 'DELIVERED' ? receivedBefore(view) : '';
             }
           }
           shown = billEnded ? NO_BILL : view();
-          const outcome = requestStatusAnswer(request, shown, keyed);
+          const outcome = requestStatusAnswer(request, shown);
           totalAdded = !billEnded && toCome.owedTo.size > 0 && !givesTotal(request, shown);
           return totalAdded ? withTotalNow(outcome, shown) : outcome;
         },

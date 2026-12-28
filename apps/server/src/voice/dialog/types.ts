@@ -266,6 +266,8 @@ export type Resolution =
   | { readonly kind: 'alerts'; readonly repeats?: boolean; readonly discounts?: boolean }
   | { readonly kind: 'help' }
   | { readonly kind: 'repeat' }
+  /** The caller is done with the call's questions. It never means payment. */
+  | { readonly kind: 'finish' }
   | { readonly kind: 'clarify'; readonly question: ClarifyQuestion }
   /** The item is set when the words name it, for example for `notOnBill`. */
   | { readonly kind: 'refuse'; readonly reason: ResolveRefusal; readonly item: SpokenItem | null }
@@ -291,6 +293,12 @@ export interface Resolver {
   resolve(input: ResolveInput): Promise<Resolution>;
   /** Forgets every reference, pending question and clarification count. */
   reset(): void;
+  /**
+   * The call answered the caller without the resolver, and that ended the task: a question back
+   * that still waits is forgotten, so the next words are never read as its answer. The latest item
+   * reference stays, as after a resolution that ends a task. Never throws.
+   */
+  endTask?(): void;
   /**
    * True when the resolution is a question back that this resolver gave and that belongs to a
    * change: "How many should remain?", or which item a change is about. While a request is open,
@@ -356,16 +364,11 @@ export interface DraftDialog {
   offerWithdrawal(request: Request, session: FlowSession): void;
   /** The one fresh consent for a confirmation this dialog opened. */
   consented(confirmation: Confirmation, session: FlowSession): void;
-  /**
-   * A confirmation this dialog opened ended without consent. `reviewKeyActs` is asked each time the
-   * line about the end of an offer to withdraw is worded: whether the call is where 9 reaches the
-   * simulated cashier of a solo demo. Left out, it is not, and the line does not name 9.
-   */
+  /** A confirmation this dialog opened ended without consent. */
   confirmationEnded(
     confirmation: Confirmation,
     reason: ConfirmationEndReason,
     session: FlowSession,
-    reviewKeyActs?: () => boolean,
   ): void;
   /** What the consent gate did with a key it took, as the call flow's `gateKey` reports it. */
   gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;

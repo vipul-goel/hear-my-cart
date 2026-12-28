@@ -20,6 +20,7 @@ import {
   type Caller,
   type Shop,
 } from '../solo/helpers/index.js';
+import { totalLine } from '../staffed/helpers/words.js';
 import { teardownsOf, timersAtRest } from './helpers/after-fault.js';
 import { PAIR_AGAIN_ANSWER } from './helpers/platform-answer.js';
 
@@ -83,7 +84,7 @@ describe('[T14] the socket of a solo call drops', () => {
 });
 
 describe('[T12] platform errors on a solo call', () => {
-  it('[T12] three in a row with a request that waits for 9: the notice once, and the request, the bill and the keys are as they were; 9 then has it applied and its outcome is heard once [EC-CALL-16, EC-CALL-17]', async () => {
+  it('[T12] three in a row with a request that waits for its review: the notice once, and the request, the bill and the keys are as they were; 9 then has it applied and its outcome is heard once [EC-CALL-16, EC-CALL-17]', async () => {
     const { shop, caller, beside } = await openTwoDemos();
     const { world } = shop;
     const demo = shop.demoOf(caller);
@@ -93,11 +94,11 @@ describe('[T12] platform errors on a solo call', () => {
     for (let sent = 0; sent < 3; sent += 1) caller.relay.platformError('a refused token');
     await caller.relay.sync();
     await world.settle();
+    // No time passes up to the 9: a review that begins by itself would need five seconds.
     expect(caller.heard()).toEqual([FEED_LOST]);
-    await caller.hearEverythingOut();
     expect(JSON.stringify(demo.bill())).toBe(bill);
     expect(demo.cards.at(-1)?.status).toBe('DELIVERED');
-    await expectTotal(caller, SAMPLE);
+    expect(await caller.press('3'), 'the total').toEqual([totalLine(SAMPLE)]);
 
     expect(await pressUntilSilent(world, caller, '9')).toEqual([
       billNowShows('one packet', 90_000),

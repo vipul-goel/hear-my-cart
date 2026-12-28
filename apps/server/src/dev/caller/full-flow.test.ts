@@ -54,15 +54,12 @@ const TOO_EARLY = shownAs(
 const CANCELLED = shownAs('Request cancelled.', 'Nothing was sent.');
 const NO_REQUEST = shownAs('You have not sent a request on this call.');
 const SENDING = shownAs('Sending your request.');
-const RECEIVED = shownAs(
-  'The simulated cashier received your request.',
-  'Press 9 to have them review it.',
-);
+const RECEIVED = shownAs('The simulated cashier received your request and is checking it.');
 const NOW_ONE_PACKET = shownAs(
   'Your bill now shows one packet.',
   'Your current total is nine hundred rupees.',
 );
-const ASK_ANOTHER = shownAs('Ask about another item, or press 8 for a review total.');
+const ASK_ANOTHER = shownAs("Ask about another item, or say, I'm finished.");
 
 const pressed = (keys: string): string => labelled(`You pressed: ${keys}`);
 const said = (words: string): string => labelled(`You said: ${words}`);

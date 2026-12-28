@@ -31,8 +31,7 @@ import {
 } from './key-lines-support.js';
 import {
   PAUSE_NOTICE,
-  REVIEW_KEY_SENTENCE,
-  SOLO_RECEIVED_ALONE,
+  SOLO_RECEIVED,
   STATUS_CHANGED_ENDED,
   STATUS_KEY_SENTENCE,
   coffeeRemoval,
@@ -83,11 +82,9 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * Calls are on the sample basket (two packets of instant coffee; rice, bread and tea, one each),
  * with a test resolver and no model. Every line sent is checked, in order. Each case of the second
  * part is also run with no fault, and the last tests have key places that work: there each line of
- * the first part is said whole, but for the receipt that 6 gives, which never names 9; the receipt
- * loses its last sentence once the keypad menu has opened, and nothing is logged.
+ * the first part is said whole, and nothing is logged. The receipt of a request in a solo demo
+ * names no key, so it is the same with and without the fault, and in the keypad menu.
  */
-
-const SOLO_RECEIVED = `${SOLO_RECEIVED_ALONE} ${REVIEW_KEY_SENTENCE}`;
 
 interface HarnessCall extends Call {
   readonly h: ConversationHarness;
@@ -228,17 +225,17 @@ describe('[T12][F08] a line that names a key is said without that sentence when 
       });
     }
 
-    it(`[T12][F08] solo call, ${fault.how}: the receipt of a request is said without its sentence that names 9, also when the hash key has opened the keypad menu before it is sent; said again by 7, it is without it too`, async () => {
+    it(`[T12][F08] solo call, ${fault.how}: the receipt of a request is said whole and names no key, also when the hash key has opened the keypad menu before it is sent, and also said again by 7`, async () => {
       const c = await sentWith('solo', fault);
       receive(c.h);
-      expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED_ALONE]);
+      expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED]);
       c.h.tracker.finish();
-      expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([SOLO_RECEIVED_ALONE]);
+      expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([SOLO_RECEIVED]);
 
       const moved = await sentWith('solo', fault);
       receive(moved.h);
       expect(await pressKeys(moved.h, '#'), 'the lines sent').toEqual([
-        SOLO_RECEIVED_ALONE,
+        SOLO_RECEIVED,
         itemLineOf(moved.h, 'opened', COFFEE),
       ]);
       placeFailureLogged(c.h);
@@ -277,13 +274,13 @@ describe('[T12][F08] a line that names a key is said without that sentence when 
       placeFailureLogged(blocked.h);
     });
 
-    it(`[T12][F06][F08] solo call, ${fault.how}: 6 says the receipt without its sentence that names 9, then the offer to withdraw`, async () => {
+    it(`[T12][F06][F08] solo call, ${fault.how}: 6 says the receipt, which names no key, then the offer to withdraw`, async () => {
       const c = await sentWith('solo', fault);
       receive(c.h);
-      expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED_ALONE]);
+      expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED]);
       c.h.tracker.finish();
       expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([
-        SOLO_RECEIVED_ALONE,
+        SOLO_RECEIVED,
         withdrawOffer(lineOf(c.h, COFFEE).item),
       ]);
       placeFailureLogged(c.h);
@@ -576,7 +573,7 @@ describe("[T12][F04][F08] a step of the open keypad menu whose line got no id st
       ]);
     });
 
-    it(`[T12][F06][F08] solo call, the receipt of a request queued while the keypad menu is open, then 2 for the next item before it is sent, when ${queued.how}: the receipt is said without its sentence that names 9, as the menu has moved`, async () => {
+    it(`[T12][F06][F08] solo call, the receipt of a request queued while the keypad menu is open, then 2 for the next item before it is sent, when ${queued.how}: the receipt is said whole, as it names no key`, async () => {
       const c = await callWithQueue('solo');
       await sendFromMenu(c, REMOVAL);
       await openMenu(c.h);
@@ -585,7 +582,7 @@ describe("[T12][F04][F08] a step of the open keypad menu whose line got no id st
       c.h.press('2');
       expect(c.queue.next, 'the fault was met').toBeNull();
       expect(await saidWithin(c.h, AFTER_MS), 'the lines sent').toEqual([
-        SOLO_RECEIVED_ALONE,
+        SOLO_RECEIVED,
         ...stepLine(queued, itemLineOf(c.h, 'plain', RICE)),
       ]);
       expect(c.h.inputMode(), 'the input mode: the menu stays open').toBe('menu');
@@ -636,14 +633,14 @@ for (const mode of ['solo', 'staffed'] as const) {
   });
 }
 
-it('[T12][F06][F08] solo call, the key places as they are: the receipt and 7 after it are said whole, 6 then says the receipt without its sentence that names 9, before the offer to withdraw, and no failure is logged', async () => {
+it('[T12][F06][F08] solo call, the key places as they are: the receipt, 7 after it and 6 say the same words, which name no key, 6 before the offer to withdraw, and no failure is logged', async () => {
   const c = await sentWith('solo', null);
   receive(c.h);
   expect(await saidWithin(c.h, 0), 'the receipt').toEqual([SOLO_RECEIVED]);
   c.h.tracker.finish();
   expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([SOLO_RECEIVED]);
   expect(await pressKey(c.h, '6'), 'what 6 says').toEqual([
-    SOLO_RECEIVED_ALONE,
+    SOLO_RECEIVED,
     withdrawOffer(lineOf(c.h, COFFEE).item),
   ]);
   noPlaceFailureLogged(c.h);
@@ -673,11 +670,11 @@ it('[T12][F06][F08] staffed call, the key places as they are: the review total, 
   noPlaceFailureLogged(c.h);
 });
 
-it('[T12][F08] solo call, the key places as they are: the receipt is said without its sentence that names 9 when the hash key opened the keypad menu before it is sent, and no failure is logged', async () => {
+it('[T12][F08] solo call, the key places as they are: the receipt is said whole, naming no key, when the hash key opened the keypad menu before it is sent, and no failure is logged', async () => {
   const c = await sentWith('solo', null);
   receive(c.h);
   expect(await pressKeys(c.h, '#'), 'the lines sent').toEqual([
-    SOLO_RECEIVED_ALONE,
+    SOLO_RECEIVED,
     itemLineOf(c.h, 'opened', COFFEE),
   ]);
   noPlaceFailureLogged(c.h);

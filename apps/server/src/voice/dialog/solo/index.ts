@@ -1,36 +1,57 @@
-import { isTerminalRequestStatus } from '@hear-my-cart/contracts';
+import { isTerminalRequestStatus, type Request, type RequestId } from '@hear-my-cart/contracts';
 import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type { FlowSession } from '../../session/types.js';
 import type { OutcomeAnnouncement, OutcomeWords } from '../outcomes/types.js';
 import type { DialogDeps } from '../types.js';
-import { ASK_ANOTHER, SOLO_FINISHED } from './words.js';
+import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
 
 /*
  * What a call says and does only in a solo demo, beside the dialogs that every call has
- * (docs/FEATURES.md, F06, "Solo mode"): what comes after a resolved request, and the quiet after the
- * review total that ends the call.
+ * (docs/FEATURES.md, F06, "Solo mode"): the start of the simulated cashier's review, what comes
+ * after a resolved request, and the quiet after the review total that ends the call.
  *
  * The conversation (`controller/conversation.ts`) tells this dialog of nothing until the call is in
- * its solo demo, and never of a staffed call. The keys 8 and 9 are not its own: the conversation
- * takes them to the session facade, and what the simulated cashier then does comes as announcements.
+ * its solo demo, and never of a staffed call, so a staffed call has none of its timers. The keys 8
+ * and 9, and a caller who says that they are finished, are not its own: the conversation takes them
+ * to the session facade, and what the simulated cashier then does comes as announcements.
+ *
+ * The review that begins by itself. The simulated cashier decides nothing without a signal. So that
+ * a caller who only speaks gets a decision, this dialog gives the signal of 9 (`advance`) once the
+ * caller has had time to withdraw the request: `REVIEW_AFTER_MS` after the request was received, or
+ * after the receipt line and any other line said since is over (`SoloCall.spokenBy`), or after the
+ * last sign of the caller (`input`), whichever comes last. A receipt line that is never said counts
+ * for nothing. The review does not begin while an offer to withdraw waits for its answer, nor while
+ * the call still works out what the caller said (`SoloCall.workingOut`): the dialog looks again
+ * every `REVIEW_HELD_MS`. `REVIEW_AT_LATEST_MS` after the receipt only an offer that waits still
+ * holds it back, so that noise near the phone cannot do so for ever. A review that an offer held
+ * back begins `OFFER_ANSWERED_MS` after the offer was seen to have ended, so that the caller hears
+ * how it ended before the outcome of the review, which would otherwise be sent first.
+ * There is one review for a request. None begins once the request was decided or closed, once 9 has
+ * begun it (`reviewBegan`), or once the dialog was stopped. The simulated cashier judges the signal
+ * again as it takes it, and may refuse it: the caller asked for nothing, so nothing is said and
+ * nothing is logged for that. When it cannot be told whether the review may begin, because a read
+ * failed, the dialog looks again after another `REVIEW_AFTER_MS`.
  *
  * After a resolved request, however it closed, one line follows the request's outcome: "Ask about
- * another item, or press 8 for a review total." It belongs to that outcome, so it is sent after it
- * also while the outcome waits out its coalescing window. It names a key, so it follows the rule for
- * such lines in docs/FEATURES.md, 6.6, and docs/TRD.md, 9.2: it is not said where 8 would no longer
- * do what it says. That is decided each time the line is about to be sent. It is not said:
+ * another item, or say, I'm finished." While speech is paused, when whatever the caller says is
+ * dropped, it is "Speech is paused. Press star to resume, or 8 for the review total." in its place.
+ * The line belongs to that outcome, so it is sent after it also while the outcome waits out its
+ * coalescing window. It is not said where neither "I'm finished" nor 8 would give a review total,
+ * or where speech and keys are taken for something else. Which words it has, and whether it is
+ * said, is decided each time it is about to be sent. Paused or not, it is not said:
  * - the first time, when the keypad menu was open or a confirmation waited for its key once the
  *   closing of the request had been handled, or when the call has gone to either since, also if it
- *   has come back. An offer to withdraw the request ends as the request closes, so it does not count;
+ *   has come back. An offer to withdraw the request ends as the request closes, so it does not
+ *   count;
  * - when it would be said again, after the caller cut into it or after a platform error, while the
  *   call is in the keypad menu or a confirmation then;
  * - while a request is open;
  * - while a review total asked for after the line was queued is still to be said;
  * - once the dialog was stopped.
- * Nor is it said when one of these cannot be told, because a read failed. A line not said is dropped:
- * it does not come later either, also not once the menu is left. The outcome is a line of its own,
- * and none of this takes anything from it.
+ * Nor is it said when one of these, or whether speech is paused, cannot be told, because a read
+ * failed. A line not said is dropped: it does not come later either, also not once the menu is
+ * left. The outcome is a line of its own, and none of this takes anything from it.
  *
  * Whether the review total is still to be said is told by `reviewTotalSaid` and the speech queue. One
  * that was rendered with its offer and its total, on a checkout marked ready, is told, and counts as
@@ -61,12 +82,21 @@ import { ASK_ANOTHER, SOLO_FINISHED } from './words.js';
  * Log lines carry fixed words only.
  */
 
+/** How long the caller has to withdraw a request before its review begins by itself. */
+export const REVIEW_AFTER_MS = 5_000;
+/** How long after its receipt a request waits at most, but for an offer to withdraw that waits. */
+export const REVIEW_AT_LATEST_MS = 30_000;
+/** How soon a review that is held back is looked at again. */
+export const REVIEW_HELD_MS = 250;
+/** How long after an offer to withdraw was seen to have ended a review may begin. */
+export const OFFER_ANSWERED_MS = 50;
+
 /** What the dialog works with, given as the call enters its solo demo. */
 export interface SoloCall {
   /**
    * The conversation's view of the call's session, to read: whether a confirmation waits for its
-   * key, whether any line waits to be sent, or whether the call is over. Lines are said through
-   * `say`.
+   * key, whether any line waits to be sent, whether speech is paused, or whether the call is over.
+   * Lines are said through `say`.
    */
   readonly session: FlowSession;
   /**
@@ -80,6 +110,11 @@ export interface SoloCall {
    * all before it is over.
    */
   readonly spokenBy: () => number;
+  /**
+   * True while the caller's latest words are still being worked out: they went to the resolver, and
+   * its answer has not been acted on yet. False once a later input has taken their place.
+   */
+  readonly workingOut: () => boolean;
   /**
    * Queues the lines in order and ends the call when the words say so, as the conversation does with
    * the words for an announcement (`OutcomeWords`). Also from a timer. Lines given while the dialog
@@ -98,12 +133,18 @@ export interface SoloDialog {
   started(call: SoloCall): void;
   /**
    * An announcement, once the lines that the outcomes dialog gives for it are queued. Every one but
-   * the end of the lane. `basketReady` comes as the checkout is marked ready, and again for each 8
-   * on a checkout that still is: the review total is then queued, and not said yet
-   * (`reviewTotalSaid`). Called inside a delivery of the register or a key, so it reads and says,
-   * and takes no step through a facade.
+   * the end of the lane. `basketReady` comes as the checkout is marked ready, and again for each 8,
+   * or caller who says that they are finished, on a checkout that still is: the review total is
+   * then queued, and not said yet (`reviewTotalSaid`). Called inside a delivery of the register, a
+   * key or a speech turn, so it reads, says and sets timers, and takes no step through a facade.
    */
   heard(announcement: OutcomeAnnouncement): void;
+  /**
+   * Optional. The simulated cashier took the signal of 9: the review of the request open now has
+   * begun, and none begins for it by itself. A dialog without it may give the signal once more,
+   * which changes nothing.
+   */
+  reviewBegan?(): void;
   /**
    * The review total was just said with its repeat offer, "Press 7 to hear it again.", on a checkout
    * that is marked ready, its total stated. Told each time: for 8, for 7 or a repeat asked for in
@@ -115,10 +156,10 @@ export interface SoloDialog {
   reviewTotalSaid(): void;
   /**
    * Optional. The call's playback tracker reported an utterance as finished, and `SoloCall.spokenBy`
-   * counts from that report by now. It sets a countdown that is running to that time again, and does
-   * nothing when none is: it is no input of the caller, says nothing and ends nothing. Never told on
-   * a phone call with the fail-closed tracker, the default. A dialog without it looks at the time
-   * once its countdown runs out.
+   * counts from that report by now. It sets a countdown that is running, and the wait before a
+   * review, to that time again, and does nothing when neither is: it is no input of the caller,
+   * says nothing and ends nothing. Never told on a phone call with the fail-closed tracker, the
+   * default. A dialog without it looks at the time once its timers run out.
    */
   lineFinished?(): void;
   /**
@@ -148,6 +189,18 @@ const CLOSING: OutcomeWords = Object.freeze({
   then: 'end',
 });
 
+/** A request received by the simulated cashier, whose review has not begun. */
+interface Received {
+  readonly requestId: RequestId;
+  readonly at: number;
+  /** When the caller last did something; the receipt itself until then. */
+  quietSince: number;
+  /** True while the last look found an offer to withdraw that waited for its key. */
+  offerWaited: boolean;
+  /** True once a failure to tell whether the review may begin was logged. */
+  failed: boolean;
+}
+
 /** The solo dialog of one call. */
 export const createSoloDialog: CreateSoloDialog = (deps) => {
   const { clock, scheduler, logger, facades } = deps;
@@ -160,6 +213,12 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
   let announced = 0;
   /** How many had been announced when one was last told as said (`reviewTotalSaid`). */
   let announcedAsSaid = 0;
+  /** The request whose review is still to begin by itself. */
+  let received: Received | null = null;
+  /** The next look at whether that review begins, while one is set. */
+  let nextLook: TimerHandle | null = null;
+  /** The request whose review 9 began last. */
+  let begunByKey: RequestId | null = null;
 
   const log = (level: 'info' | 'warn', event: string, message: string): void => {
     try {
@@ -197,6 +256,15 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
     }
   };
 
+  /** What the caller can do next, by whether speech is paused now; empty when a read fails. */
+  const nextWords = ({ session }: SoloCall): string => {
+    try {
+      return session.paused() ? ASK_ANOTHER_PAUSED : ASK_ANOTHER;
+    } catch {
+      return '';
+    }
+  };
+
   /** The line after a resolved request, worded as it is sent (see the header). */
   const askAnother = (): OutcomeWords => {
     const before = announced;
@@ -207,7 +275,7 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
           place: 'linked',
           render: (keyed) =>
             keyed && call !== null && !reviewTotalToCome(call, before) && !requestOpen()
-              ? ASK_ANOTHER
+              ? nextWords(call)
               : '',
         },
       ],
@@ -248,6 +316,104 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
     }
   };
 
+  /* The review that begins by itself (see the header). */
+
+  const lookIn = (ms: number): void => {
+    nextLook?.cancel();
+    nextLook = scheduler.schedule(Math.max(0, ms), look);
+  };
+
+  const dropReview = (): void => {
+    received = null;
+    nextLook?.cancel();
+    nextLook = null;
+  };
+
+  /** How long until the review may begin; nothing or less once it may. */
+  const reviewLeft = ({ spokenBy }: SoloCall, { at, quietSince }: Received): number => {
+    const afterQuiet = Math.max(quietSince, spokenBy()) + REVIEW_AFTER_MS;
+    return Math.min(afterQuiet, at + REVIEW_AT_LATEST_MS) - clock.now();
+  };
+
+  const lookAgain = (): void => {
+    if (call === null || received === null) return;
+    const left = reviewLeft(call, received);
+    // A wait of its own follows, so there is time enough for the line that ends an offer.
+    if (left > 0) received.offerWaited = false;
+    lookIn(left);
+  };
+
+  /** Whether the request is still open and undecided. Throws what a read throws. */
+  const stillWaits = ({ requestId }: Received): boolean => {
+    const open = facades.request.open();
+    return open?.requestId === requestId && open.status === 'DELIVERED';
+  };
+
+  /** How long to hold the review back before the next look; null when nothing holds it back. */
+  const heldFor = ({ session, workingOut }: SoloCall, request: Received): number | null => {
+    if (session.gate.pending() !== null) {
+      request.offerWaited = true;
+      return REVIEW_HELD_MS;
+    }
+    if (clock.now() < request.at + REVIEW_AT_LATEST_MS && workingOut()) return REVIEW_HELD_MS;
+    if (!request.offerWaited) return null;
+    // The offer has just ended: the line that says how goes out before the review begins.
+    request.offerWaited = false;
+    return OFFER_ANSWERED_MS;
+  };
+
+  /** Gives the signal once nothing holds the review back any more. Never throws. */
+  function look(): void {
+    nextLook = null;
+    if (call === null || received === null) return;
+    try {
+      const left = reviewLeft(call, received);
+      if (left > 0) {
+        lookIn(left);
+        return;
+      }
+      if (call.session.ended || !stillWaits(received)) {
+        dropReview();
+        return;
+      }
+      const held = heldFor(call, received);
+      if (held !== null) {
+        lookIn(held);
+        return;
+      }
+    } catch {
+      if (!received.failed) {
+        log(
+          'warn',
+          'soloReviewUnclear',
+          'the solo dialog could not tell whether to begin a review',
+        );
+      }
+      received.failed = true;
+      lookIn(REVIEW_AFTER_MS);
+      return;
+    }
+    dropReview();
+    try {
+      if (facades.session.soloSignal('advance').ok) {
+        log('info', 'soloReviewBegan', 'the simulated cashier begins its review by itself');
+      }
+    } catch {
+      log('warn', 'soloReviewFailed', 'the simulated cashier could not be asked for its review');
+    }
+  }
+
+  const requestHeard = ({ requestId, status }: Request): void => {
+    if (status !== 'DELIVERED') {
+      if (received?.requestId === requestId) dropReview();
+      return;
+    }
+    if (requestId === begunByKey || requestId === received?.requestId) return;
+    const at = clock.now();
+    received = { requestId, at, quietSince: at, offerWaited: false, failed: false };
+    lookIn(REVIEW_AFTER_MS);
+  };
+
   return Object.freeze({
     started(given: SoloCall): void {
       call = given;
@@ -255,8 +421,14 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
 
     heard(announcement: OutcomeAnnouncement): void {
       if (announcement.kind === 'basketReady') announced += 1;
-      if (announcement.kind !== 'requestStatus') return;
-      if (isTerminalRequestStatus(announcement.request.status)) call?.say(askAnother());
+      if (announcement.kind !== 'requestStatus' || call === null) return;
+      requestHeard(announcement.request);
+      if (isTerminalRequestStatus(announcement.request.status)) call.say(askAnother());
+    },
+
+    reviewBegan(): void {
+      dropReview();
+      begunByKey = facades.request.open()?.requestId ?? null;
     },
 
     reviewTotalSaid(): void {
@@ -267,17 +439,25 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
     },
 
     lineFinished(): void {
-      if (call === null || countdown === null) return;
+      if (call === null) return;
+      lookAgain();
+      if (countdown === null) return;
       const left = Math.max(quietMs, quietLeft(call));
       cancelCountdown();
       countdown = scheduler.schedule(left, ranOut);
     },
 
-    input: cancelCountdown,
+    input(): void {
+      cancelCountdown();
+      if (received === null) return;
+      received.quietSince = clock.now();
+      lookAgain();
+    },
 
     stop(): void {
       call = null;
       cancelCountdown();
+      dropReview();
     },
   });
 };

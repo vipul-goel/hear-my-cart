@@ -18,7 +18,7 @@ import {
 } from './key-lines-support.js';
 import {
   PAUSE_NOTICE,
-  SOLO_RECEIVED_ALONE,
+  SOLO_RECEIVED,
   STATUS_CHANGED_ENDED,
   STATUS_KEY_SENTENCE,
   WELCOME_DISCLOSURE,
@@ -49,9 +49,9 @@ import {
  *   keypad menu, where 0 leaves the menu, leaves it.
  * - The pause message names star while speech is paused and the call is outside the keypad menu. A
  *   second star, which turns speech on again, and the hash key into the menu leave that place.
- * - The receipt of a request in a solo demo names 9, and the line that an offer to withdraw ended
- *   as the request's status changed names 6, outside the keypad menu and a draft's readback. The
- *   hash key into the menu leaves that place.
+ * - The line that an offer to withdraw ended as the request's status changed names 6, outside the
+ *   keypad menu and a draft's readback. The hash key into the menu leaves that place. The receipt
+ *   of a request in a solo demo names no key: its copy is the same in every place.
  *
  * Each call has sent the line last, and the line is not known to have finished or to have been
  * cut off, when the platform reports an error through the call session: the speech queue queues a
@@ -289,11 +289,11 @@ it('[T12][F06][F08] solo call, the receipt of its request sent: a platform error
   await nineActs(h);
 });
 
-it('[T12][F04][F06][F08] solo call, the receipt of its request sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without "Press 9 to have them review it.", then the item line; 9 in the item list has no action', async () => {
+it('[T12][F04][F06][F08] solo call, the receipt of its request sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, and the copy is said whole, as it names no key, then the item line; 9 in the item list has no action', async () => {
   const h = await receiptSent();
   platformError(h);
   pressBeforeTheCopy(h, '#');
-  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED_ALONE, opened(h)]);
+  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED, opened(h)]);
   expect(await pressKey(h, '9'), '9 in the item list').toEqual([noActionIn('guidedItems', 'solo')]);
 });
 

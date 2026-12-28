@@ -75,7 +75,7 @@ const CLOSING = 'The closing words of the solo dialog.';
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const READY_1140 = `Your basket is marked ready for checkout. ${TOTAL_1140} Press 7 to hear it again.`;
 const SENDING = 'Sending your request.';
-const RECEIVED = 'The simulated cashier received your request. Press 9 to have them review it.';
+const RECEIVED = 'The simulated cashier received your request and is checking it.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
 
@@ -1366,7 +1366,7 @@ describe('[F06] words of the solo dialog that cannot be read', () => {
  * 7, and a repeat asked for in speech, after words of the dialog
  * ------------------------------------------------------------------------------------------ */
 
-const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
+const ASK_ANOTHER = "Ask about another item, or say, I'm finished.";
 
 interface RepeatCall extends Call, Recorded {
   readonly h: ConversationHarness;

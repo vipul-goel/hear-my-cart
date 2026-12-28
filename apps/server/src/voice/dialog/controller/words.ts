@@ -43,12 +43,15 @@ export const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 /** 9 in a solo demo with nothing waiting for the simulated cashier. */
 export const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 
-/** 8 in a solo demo while a request is open. */
+/** 8, or a caller who says that they are finished, in a solo demo while a request is open. */
 export const REVIEW_TOTAL_WAITS =
   'A request is still open, so the review total cannot start yet. Press 6 for its status.';
 
 /** 8 or 9 in a solo demo whose checkout is closed. */
 export const DEMO_CHECKOUT_CLOSED = 'The demo checkout is closed.';
+
+/** A caller on a staffed call says that they are finished. Nothing changes for it. */
+export const CASHIER_FINISHES = 'The cashier finishes the checkout.';
 
 /** Said to caller speech in the keypad menu, before the menu's keys. */
 export const USE_THE_KEYS = 'In the keypad menu, please use the keys.';
@@ -69,7 +72,7 @@ export function soloRefusalText(reason: SoloSignalRefusal): string | null {
       // The review total is said again, in the words it was announced with.
       return null;
     case 'notSolo':
-      // 8 and 9 reach the simulated cashier only from a solo demo's key table.
+      // Only a call in its solo demo sends the simulated cashier a signal.
       return null;
   }
 }

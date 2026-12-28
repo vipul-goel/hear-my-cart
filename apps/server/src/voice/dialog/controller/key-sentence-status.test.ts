@@ -22,7 +22,7 @@ import {
 } from './key-lines-support.js';
 import {
   CANCELLED_CLOSED,
-  REVIEW_KEY_SENTENCE,
+  SOLO_RECEIVED,
   SOLO_RECEIVED_ALONE,
   STATUS_CHANGED_ENDED,
   STATUS_KEY_SENTENCE,
@@ -47,36 +47,34 @@ import {
 import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
 
 /*
- * Two kinds of line about a request that end with a sentence naming a key, when keys or speech come
- * before they are sent (docs/FEATURES.md, F05, F06 and sections 6.2, 6.4 and 7.4):
+ * Two kinds of line about a request, when keys or speech come before they are sent
+ * (docs/FEATURES.md, F05, F06 and sections 6.2, 6.4 and 7.4):
  *
- * - The receipt of a request in a solo demo, "The simulated cashier received your request. Press 9
- *   to have them review it.", said as an outcome when the request is received and as the answer to
- *   6 or to the status asked for in speech. Its fact is worded from the request and the bill as the
- *   line is sent, as before. As the answer to 6, or to the status asked for in speech, it never has
- *   its sentence that names 9: the offer to withdraw follows it, and 9 does nothing while that waits.
+ * - The receipt of a request in a solo demo, "The simulated cashier received your request and is
+ *   checking it.", said as an outcome when the request is received and as the answer to 6 or to the
+ *   status asked for in speech. It names no key, so it is the same in every place. Sent once the
+ *   request is no longer with the simulated cashier, it says only that the request was received.
  * - The draft dialog's lines that end with "Press 6 for its status.": how an offer to withdraw
  *   ended when the request's status changed, and how a cancelled offer ended once the request had
  *   closed.
  *
- * Each is said with its sentence that names a key only while the call is still in the place it was
- * queued for when it is sent: outside the keypad menu and a draft's readback, or, for a line queued
- * while the keypad menu was open, the menu where it stood. The hash key into the keypad menu, a
- * spoken change that opens a readback once no request is open, and any move of the menu for a line
- * queued in it leave that place; a call that leaves and comes back before the line is sent says it
- * without that sentence too. An offer to withdraw that waits, opened by 6 or by the status asked
- * for in speech, leaves the call where it is; so does the hash key that ends a stopped offer and
- * opens the menu for the line that ending queued, which is said whole in the menu. Every other
- * sentence is always said.
+ * Each of the second kind is said with its sentence that names a key only while the call is still
+ * in the place it was queued for when it is sent: outside the keypad menu and a draft's readback,
+ * or, for a line queued while the keypad menu was open, the menu where it stood. The hash key into
+ * the keypad menu, a spoken change that opens a readback once no request is open, and any move of
+ * the menu for a line queued in it leave that place; a call that leaves and comes back before the
+ * line is sent says it without that sentence too. An offer to withdraw that waits, opened by 6 or
+ * by the status asked for in speech, leaves the call where it is; so does the hash key that ends a
+ * stopped offer and opens the menu for the line that ending queued, which is said whole in the
+ * menu. Every other sentence is always said.
  *
- * A receipt that the caller cut into is kept and said again, worded as the call stands then: by 7
- * or a repeat asked for in speech in the linked call, whole, and with nothing after it, also once
- * the keypad menu was opened and left; once the hash key has opened the keypad menu, without its
- * sentence that names 9. The line that the status changed and nothing was sent, said again by 7 or
- * by a repeat asked for in speech in the linked call, is said whole, also when it was first said
- * without its sentence that names 6. Once a request was sent after that line, a repeat says the
- * status of that request instead, whether the status is the last thing said or why the cashier's
- * Ready was refused was said after it.
+ * A receipt that the caller cut into is kept and said again: by 7 or a repeat asked for in speech
+ * in the linked call, with nothing after it, also once the keypad menu was opened and left; and in
+ * the keypad menu once the hash key has opened it. The line that the status changed and nothing was
+ * sent, said again by 7 or by a repeat asked for in speech in the linked call, is said whole, also
+ * when it was first said without its sentence that names 6. Once a request was sent after that
+ * line, a repeat says the status of that request instead, whether the status is the last thing said
+ * or why the cashier's Ready was refused was said after it.
  *
  * Each burst gives its inputs, and the cashier's steps, with nothing run between them, then checks
  * every line sent, in order, word for word, and what the key the lines name does at that moment.
@@ -234,15 +232,11 @@ function withdrawals(h: ConversationHarness): string[] {
  * The words
  * ------------------------------------------------------------------------------------------ */
 
-it("[F05][F06] the receipt in a solo demo and the ends of an offer to withdraw that name 6 are today's sentences: those always said, then the sentence that names a key", async () => {
+it("[F05][F06] the receipt in a solo demo names no key, and the ends of an offer to withdraw that name 6 are today's sentences: those always said, then the sentence that names a key", async () => {
   const c = await requestOpenCall('solo');
   const received = receive(c.h);
-  expect(statusOf(c.h, received), 'the receipt').toBe(
-    `${SOLO_RECEIVED_ALONE} ${REVIEW_KEY_SENTENCE}`,
-  );
-  expect(await heard(c.h), 'the receipt, said alone').toEqual([
-    `${SOLO_RECEIVED_ALONE} ${REVIEW_KEY_SENTENCE}`,
-  ]);
+  expect(statusOf(c.h, received), 'the receipt').toBe(SOLO_RECEIVED);
+  expect(await heard(c.h), 'the receipt, said alone').toEqual([SOLO_RECEIVED]);
   expect(withdrawalEndedText('targetChanged', true), 'the offer ended by a status change').toBe(
     STATUS_CHANGED_WHOLE,
   );
@@ -255,19 +249,19 @@ it("[F05][F06] the receipt in a solo demo and the ends of an offer to withdraw t
  * The receipt in a solo demo: the call leaves its place before it is sent
  * ------------------------------------------------------------------------------------------ */
 
-it('[F04][F06] solo call with a request open: the request is received, then the hash key before the receipt is sent: the receipt without "Press 9 to have them review it.", then the item line; 9 in the item list has no action', async () => {
+it('[F04][F06] solo call with a request open: the request is received, then the hash key before the receipt is sent: the receipt naming no key, then the item line; 9 in the item list has no action', async () => {
   const { h } = await requestOpenCall('solo');
   receive(h);
   h.press('#');
-  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED_ALONE, opened(h)]);
+  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED, opened(h)]);
   await noActionThere(h, '9', 'guidedItems', 'solo');
 });
 
-it('[F04][F06] solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent: the call left and came back, so the receipt is said without "Press 9 to have them review it.", then the line that the menu was left; 9 then reaches the simulated cashier', async () => {
+it('[F04][F06] solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent: the call left and came back, so the receipt is said naming no key, then the line that the menu was left; 9 then reaches the simulated cashier', async () => {
   const { h } = await requestOpenCall('solo');
   receive(h);
   h.press('#0');
-  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED_ALONE, MENU_LEFT]);
+  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED, MENU_LEFT]);
   await nineActs(h);
 });
 
@@ -302,23 +296,23 @@ const MENU_MOVES: readonly MenuMove[] = [
 ];
 
 for (const move of MENU_MOVES) {
-  it(`[F04][F06] solo call with a request open, in the item list: the request is received, then ${move.key} before the receipt is sent: the menu moved from where the receipt was queued, so it is said without "Press 9 to have them review it.", then ${move.what}`, async () => {
+  it(`[F04][F06] solo call with a request open, in the item list: the request is received, then ${move.key} before the receipt is sent: the menu moved from where the receipt was queued, so it is said naming no key, then ${move.what}`, async () => {
     const { h } = await requestOpenCall('solo');
     expect(await pressKey(h, '#'), 'the keypad menu opens').toEqual([opened(h)]);
     receive(h);
     h.press(move.key);
-    expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED_ALONE, move.line(h)]);
+    expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED, move.line(h)]);
     await move.probe(h);
   });
 }
 
-it('[F05][F06] solo call with a request open: the request is received, then the cashier declines it and a spoken change opens a readback before the receipt is sent: the receipt without "Press 9 to have them review it.", the decline, then the readback; 9 while it is read is taken by the confirmation', async () => {
+it('[F05][F06] solo call with a request open: the request is received, then the cashier declines it and a spoken change opens a readback before the receipt is sent: the receipt naming no key, the decline, then the readback; 9 while it is read is taken by the confirmation', async () => {
   const c = await requestOpenCall('solo');
   receive(c.h);
   const declined = decline(c.h);
   await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
   // The line that follows a closed request in a solo demo is dropped as empty, and no other line of
-  // the call is: a readback was opened before it went out, and 8 gives no review total there.
+  // the call is: a readback was opened before it went out, and nothing gives a review total there.
   statedEmpty.set(c.h, 1);
   expect(droppedAsEmpty(c.h), 'lines dropped as empty before the lines are sent').toEqual([]);
   expect(await heard(c.h), 'the lines sent').toEqual([
@@ -331,11 +325,11 @@ it('[F05][F06] solo call with a request open: the request is received, then the 
   await nineTakenBy(c.h, 'draft');
 });
 
-it('[F05][F06] solo call with the request received: 6, then 2 and the hash key before anything is sent: the status without "Press 9 to have them review it.", that the request was not withdrawn and is still open, then the item line; 9 in the item list has no action', async () => {
+it('[F05][F06] solo call with the request received: 6, then 2 and the hash key before anything is sent: the status naming no key, that the request was not withdrawn and is still open, then the item line; 9 in the item list has no action', async () => {
   const { h } = await receivedCall();
   h.press('62#');
   expect(await heard(h), 'the lines sent').toEqual([
-    SOLO_RECEIVED_ALONE,
+    SOLO_RECEIVED,
     withdrawalEndedText('cancelled', true),
     opened(h),
   ]);
@@ -347,7 +341,7 @@ it('[F05][F06] solo call with the request received: 6, then 2 and the hash key b
  * The receipt in a solo demo: the call stays where it was queued
  * ------------------------------------------------------------------------------------------ */
 
-it('[F05][F06] solo call with a request open: the request is received, then 6 before the receipt is sent: the offer to withdraw that 6 opens leaves the call where it was, so the receipt is said whole, then the status, without "Press 9 to have them review it.", and the offer; 9 while the offer is read is taken by the confirmation', async () => {
+it('[F05][F06] solo call with a request open: the request is received, then 6 before the receipt is sent: the offer to withdraw that 6 opens leaves the call where it was, so the receipt is said whole, then the status, naming no key, and the offer; 9 while the offer is read is taken by the confirmation', async () => {
   const { h } = await requestOpenCall('solo');
   const received = receive(h);
   h.press('6');
@@ -357,7 +351,7 @@ it('[F05][F06] solo call with a request open: the request is received, then 6 be
   await nineTakenBy(h, 'withdrawal');
 });
 
-it('[F05][F06] solo call with a request open: the request is received, then the status asked for in speech before the receipt is sent: the receipt whole, then the status, without "Press 9 to have them review it.", and the offer to withdraw', async () => {
+it('[F05][F06] solo call with a request open: the request is received, then the status asked for in speech before the receipt is sent: the receipt whole, then the status, naming no key, and the offer to withdraw', async () => {
   const c = await requestOpenCall('solo');
   const received = receive(c.h);
   await says(c, STATUS_QUESTION, 'What is the status of my request?');
@@ -380,14 +374,12 @@ it('[F05][F06] solo call with a request open: the request is received, then a sp
   await nineActs(c.h);
 });
 
-it('[F04][F06] solo call with a request open, in the item list: the request is received and its receipt is sent before the menu moves: it is said whole, naming 9, which has no action in the item list', async () => {
+it('[F04][F06] solo call with a request open, in the item list: the request is received and its receipt is sent before the menu moves: it is said whole, naming no key; 9 has no action in the item list', async () => {
   const { h } = await requestOpenCall('solo');
   expect(await pressKey(h, '#'), 'the keypad menu opens').toEqual([opened(h)]);
   const received = receive(h);
   expect(await heard(h), 'the lines sent').toEqual([statusOf(h, received)]);
-  expect(statusOf(h, received), 'the receipt').toBe(
-    `${SOLO_RECEIVED_ALONE} ${REVIEW_KEY_SENTENCE}`,
-  );
+  expect(statusOf(h, received), 'the receipt').toBe(SOLO_RECEIVED);
   await noActionThere(h, '9', 'guidedItems', 'solo');
 });
 
@@ -395,31 +387,28 @@ it('[F04][F06] solo call with a request open, in the item list: the request is r
  * The receipt in a solo demo, said again
  * ------------------------------------------------------------------------------------------ */
 
-it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: 7 and the hash key at once: the receipt, released by the 7, is sent in the keypad menu, so it is said without "Press 9 to have them review it.", then the item line; 9 in the item list has no action', async () => {
+it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: 7 and the hash key at once: the receipt, released by the 7, is sent in the keypad menu, so it is said naming no key, then the item line; 9 in the item list has no action', async () => {
   const { h } = await receiptKeptCall();
   h.press('7#');
-  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED_ALONE, opened(h)]);
+  expect(await heard(h), 'the lines sent').toEqual([SOLO_RECEIVED, opened(h)]);
   await noActionThere(h, '9', 'guidedItems', 'solo');
 });
 
-it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: the hash key, then the quiet window after the cut: the receipt is said again in the keypad menu, without "Press 9 to have them review it."; 9 in the item list has no action', async () => {
+it('[T12][F04][F06] solo call, the receipt cut into and kept to be said again: the hash key, then the quiet window after the cut: the receipt is said again in the keypad menu, naming no key; 9 in the item list has no action', async () => {
   const { h } = await receiptKeptCall();
   expect(await pressKey(h, '#'), 'the keypad menu opens').toEqual([opened(h)]);
-  expect(await saidWithin(h, quietMs(h)), 'the receipt, said again').toEqual([SOLO_RECEIVED_ALONE]);
+  expect(await saidWithin(h, quietMs(h)), 'the receipt, said again').toEqual([SOLO_RECEIVED]);
   await noActionThere(h, '9', 'guidedItems', 'solo');
 });
 
 for (const repeat of REPEATS) {
   const ids = repeat === BY_SEVEN ? '[T12][F04][F06]' : '[F04][F06]';
 
-  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said without "Press 9 to have them review it."; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, and nothing after it: not the first line of the call, the last answer before the menu, and not the line that the menu was left; 9 then reaches the simulated cashier`, async () => {
+  it(`${ids} solo call with a request open: the request is received, then the hash key and 0 before the receipt is sent, so it is said naming no key; the caller cuts into it, and ${repeat.by} in the linked call says it again, whole, and nothing after it: not the first line of the call, the last answer before the menu, and not the line that the menu was left; 9 then reaches the simulated cashier`, async () => {
     const c = await requestOpenCall('solo');
     receive(c.h);
     c.h.press('#0');
-    expect(await heard(c.h), 'the lines sent for the keys').toEqual([
-      SOLO_RECEIVED_ALONE,
-      MENU_LEFT,
-    ]);
+    expect(await heard(c.h), 'the lines sent for the keys').toEqual([SOLO_RECEIVED, MENU_LEFT]);
     c.h.interrupt();
     expect(await heard(c.h), 'what is said for the cut').toEqual([]);
     // The repeat says the kept receipt, then the status, which has the same words as the receipt and

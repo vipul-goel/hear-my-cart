@@ -1,11 +1,19 @@
 /*
  * The lines that a call says only in a solo demo, beside the fixed lines of the conversation
  * (`controller/words.ts`) and the simulated cashier's receipt (docs/FEATURES.md, F06, "Solo mode").
- * Neither states a fact about the bill, and neither says paid or payment.
+ * None states a fact about the bill, and none says paid or payment. Only the line for a call whose
+ * speech is paused names keys.
  */
 
-/** After a resolved request: what the caller can do next. Said whole, or not at all. */
-export const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
+/** After a resolved request: what the caller can say next. Said whole, or not at all. */
+export const ASK_ANOTHER = "Ask about another item, or say, I'm finished.";
+
+/**
+ * The same while speech is paused, when nothing the caller says is taken: the keys that go on. Said
+ * whole, or not at all.
+ */
+export const ASK_ANOTHER_PAUSED =
+  'Speech is paused. Press star to resume, or 8 for the review total.';
 
 /** The closing words, once the quiet after the review total is over. */
 export const SOLO_FINISHED =

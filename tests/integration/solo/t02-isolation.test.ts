@@ -45,8 +45,9 @@ describe('[T02] solo calls side by side', () => {
     const sentBefore = second.relay.messages().length;
     await sendInDemo(shop, first, ONE_COFFEE);
     expect(second.relay.messages(), 'the request is not heard there').toHaveLength(sentBefore);
-    // A request waits for the first caller's 9, not for the second's.
-    expect(await pressUntilSilent(world, second, '9')).toEqual([NOTHING_WAITING]);
+    // A request waits for the first caller's 9, not for the second's. No time passes at the key: a
+    // review that begins by itself would need five seconds.
+    expect(await second.press('9')).toEqual([NOTHING_WAITING]);
     expect(shop.demoOf(first).cards.at(-1)?.status).toBe('DELIVERED');
 
     const sentSince = second.relay.messages().length;

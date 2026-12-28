@@ -1,6 +1,7 @@
 import type { Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import type { FlowSession } from '../../session/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { MENU_LEFT } from '../guided/index.js';
 import {
@@ -16,11 +17,13 @@ import {
   soloCall,
   type ConversationHarness,
 } from '../controller/test-support.js';
+import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
 import {
   COFFEE_GONE,
   FINISHED,
   GUIDANCE,
+  GUIDANCE_PAUSED,
   HOUR,
   QUIET,
   READY_1140,
@@ -35,10 +38,11 @@ import {
 } from './test-support.js';
 
 /*
- * "Ask about another item, or press 8 for a review total.", on a whole call in a solo demo with the
- * solo dialog that a call is built with (docs/FEATURES.md, F06, "Solo mode"; docs/EDGE_CASES.md,
- * EC-SOLO-07): after every request that closes, right after its outcome and once, and not where 8
- * would not do what it says.
+ * "Ask about another item, or say, I'm finished.", on a whole call in a solo demo with the solo
+ * dialog that a call is built with (docs/FEATURES.md, F06, "Solo mode"; docs/EDGE_CASES.md,
+ * EC-SOLO-07): after every request that closes, right after its outcome and once, and not where a
+ * caller who is finished, by those words or by 8, would get no review total. While speech is paused
+ * the line names star and 8 in place of the words, which would be dropped.
  */
 
 const READY_660 =
@@ -54,8 +58,10 @@ const RICE_READBACK =
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 
 /** A solo call with the removal of instant coffee sent, every line so far heard. */
-async function sentCall(): Promise<ConversationHarness> {
-  const h = await soloCall();
+async function sentCall(
+  options: Parameters<typeof soloCall>[0] = {},
+): Promise<ConversationHarness> {
+  const h = await soloCall(options);
   await sendRemovalOfFirstItem(h);
   await h.settle(2_000);
   heardAll(h);
@@ -236,7 +242,144 @@ describe('[F06] after a resolved request', () => {
   });
 });
 
-describe('[F06] whether the line after a resolved request is said is decided as it is sent: not where 8 would not do what it says, or was pressed and its review total is still to come', () => {
+describe('[F06][T12] the line after a resolved request while speech is paused', () => {
+  /** A call with a request sent and speech paused, every line so far heard. */
+  async function pausedCall(
+    options: Parameters<typeof soloCall>[0] = {},
+  ): Promise<ConversationHarness> {
+    const h = await sentCall(options);
+    h.press('*');
+    await h.settle(5_000);
+    expect(h.callSession.paused()).toBe(true);
+    expect(h.fresh()).toEqual([SPEECH_PAUSED]);
+    heardAll(h);
+    return h;
+  }
+
+  function closeUnchanged(h: ConversationHarness): void {
+    h.fakes.requests.update(openRequest(h).requestId, { status: 'REVIEWED_NO_CHANGE' });
+  }
+
+  it('[F06][T12] paused before the request closes: the outcome, then the line that names star and 8, once; 8 gives the review total', async () => {
+    const h = await pausedCall();
+    closeUnchanged(h);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([REVIEWED, GUIDANCE_PAUSED]);
+    await h.settle(HOUR);
+    expect(h.fresh()).toEqual([]);
+    h.press('8');
+    await h.settle();
+    expect(h.fresh(), '8').toEqual([READY_1140]);
+  });
+
+  it('[F06][T12] star resumes speech after that line, and "I\'m finished." then gives the review total', async () => {
+    const h = await pausedCall();
+    closeUnchanged(h);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([REVIEWED, GUIDANCE_PAUSED]);
+    heardAll(h);
+    h.speak("I'm finished.");
+    await h.settle(5_000);
+    expect(h.fresh(), 'dropped while paused').toEqual([]);
+    h.press('*');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([SPEECH_RESUMED]);
+    h.speak("I'm finished.");
+    await h.settle();
+    expect(h.fresh()).toEqual([READY_1140]);
+  });
+
+  it('[F06][T12] paused while the outcome was held: the line is worded for the pause', async () => {
+    const h = await verifiedCall();
+    h.press('*');
+    await h.settle(5_000);
+    // An outcome goes out before an answer, such as the pause message.
+    expect(h.fresh()).toEqual([COFFEE_GONE, GUIDANCE_PAUSED, SPEECH_PAUSED]);
+  });
+
+  it('[F06][T12] paused, and resumed while the outcome was held: the line as it is with speech on', async () => {
+    const h = await pausedCall();
+    approve(h);
+    verify(h);
+    await h.settle(coalesceMs(h) - 1);
+    expect(h.fresh(), 'while the outcome is held').toEqual([]);
+    h.press('*');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([COFFEE_GONE, GUIDANCE, SPEECH_RESUMED]);
+  });
+
+  it('[F06][T12] a copy that is sent again after a platform error is worded for the state it is sent in', async () => {
+    const h = await verifiedCall();
+    await h.settle(coalesceMs(h));
+    expect(h.fresh()).toEqual([COFFEE_GONE, GUIDANCE]);
+    fromPlatform(h, { type: 'error', description: 'a fault' });
+    h.press('*');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([GUIDANCE_PAUSED, SPEECH_PAUSED]);
+  });
+
+  it('[F06][T12] whether speech is paused cannot be read: the outcome in full, and no line', async () => {
+    const h = await sentCall({
+      parts: (real) => {
+        const { solo } = real;
+        if (solo === undefined) throw new Error('expected the solo dialog');
+        return {
+          ...real,
+          solo: {
+            ...solo,
+            started(call) {
+              const unreadable = {
+                value: (): never => {
+                  throw new Error('a fault whose words no log line may hold');
+                },
+              };
+              const session = Object.create(call.session, { paused: unreadable }) as FlowSession;
+              solo.started({ ...call, session });
+            },
+          },
+        };
+      },
+    });
+    closeUnchanged(h);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([REVIEWED]);
+    expect(loggedAs(h, 'speechRenderEmpty')).toHaveLength(1);
+    await h.settle(HOUR);
+    expect(h.fresh()).toEqual([]);
+  });
+
+  it('[F06][T12] the keypad menu is open as the request closes: the outcome in full, and no line then nor once the menu is left', async () => {
+    const h = await pausedCall();
+    h.press('#');
+    await h.settle();
+    h.fresh();
+    closeUnchanged(h);
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([REVIEWED]);
+    h.press('0');
+    await h.settle(5_000);
+    expect(h.fresh(), 'the menu is left').toEqual([MENU_LEFT]);
+    expect(h.callSession.paused()).toBe(true);
+    expect(loggedAs(h, 'speechRenderEmpty')).toHaveLength(1);
+  });
+
+  it('[F06][T12] a readback was opened while the outcome was held: the outcome in full, then the readback, and no line then nor once the draft is cancelled', async () => {
+    const h = await pausedCall();
+    approve(h);
+    verify(h);
+    h.press('#12');
+    expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([COFFEE_GONE, RICE_READBACK]);
+    h.press('2');
+    await h.settle(5_000);
+    expect(h.fresh(), 'the draft is cancelled').toEqual([CANCELLED]);
+    expect(h.callSession.paused()).toBe(true);
+    expect(loggedAs(h, 'speechRenderEmpty')).toHaveLength(1);
+  });
+});
+
+describe('[F06] whether the line after a resolved request is said is decided as it is sent: not where a caller who is finished would get no review total, or where 8 was pressed and its review total is still to come', () => {
   /** Fails unless one line was dropped with no words, logged as every such line is. */
   function droppedOne(h: ConversationHarness): void {
     expect(loggedAs(h, 'speechRenderEmpty')).toMatchObject([
@@ -413,7 +556,7 @@ describe('[F06] whether the line after a resolved request is said is decided as 
     h.fakes.requests.update(openRequest(h).requestId, { status: 'REVIEWED_NO_CHANGE' });
     await h.settle(5_000);
     expect(h.fresh()).toEqual([statusNow(h), GUIDANCE]);
-    // 8 does what the line says on a checkout still marked ready.
+    // 8 gives the review total on a checkout still marked ready.
     h.press('8');
     await h.settle();
     expect(h.fresh()).toEqual([READY_1140]);

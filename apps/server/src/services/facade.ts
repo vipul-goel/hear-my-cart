@@ -12,8 +12,8 @@
  * - the request facade sends a request only with a consent from the consent gate, and what it sends
  *   is a card for the cashier, who alone decides and edits the bill; a withdrawal needs a consent
  *   too;
- * - the session facade takes the pairing steps, starts a solo demo, and passes the solo 8 and 9
- *   signals to the simulated cashier, which acts through the cashier's own path.
+ * - the session facade takes the pairing steps, starts a solo demo, and passes the two solo signals
+ *   (`SoloSignal`) to the simulated cashier, which acts through the cashier's own path.
  * Ending a call is not a facade call: the call session sends the platform's `end` message itself.
  *
  * Rules every implementation keeps:
@@ -360,9 +360,11 @@ export type PairingStepRefusal = PairingServiceRefusal | 'solo';
 
 export const SOLO_SIGNALS = ['advance', 'reviewTotal'] as const;
 /**
- * The solo keys, as signals to the simulated cashier.
- * - `advance` (9): the simulated cashier acts on what is waiting for it.
- * - `reviewTotal` (8): the synthetic checkout is marked ready, so the review total can be read.
+ * The signals of a solo demo to its simulated cashier.
+ * - `advance`: the simulated cashier acts on what is waiting for it. Key 9 gives it, and so does
+ *   the solo dialog by itself, some seconds after the receipt of a request.
+ * - `reviewTotal`: the synthetic checkout is marked ready, so the review total can be read. Key 8
+ *   gives it, and so does a caller who says that they are finished.
  */
 export type SoloSignal = (typeof SOLO_SIGNALS)[number];
 
@@ -375,12 +377,13 @@ export const SOLO_SIGNAL_REFUSALS = [
 ] as const;
 /**
  * Why a solo signal did nothing.
- * - `notSolo`: the call is not a solo demo. Keys 8 and 9 never reach the facade on a staffed call.
- * - `nothingWaiting`: 9, and nothing is waiting for the simulated cashier.
- * - `requestOpen`: 8 while a request is open.
- * - `alreadyReady`: 8 again on a checkout that is marked ready. Nothing is announced for it, so the
- *   call says the review total again itself. 8 looks at a closed checkout first, then at an open
- *   request, then at this.
+ * - `notSolo`: the call is not a solo demo. On a staffed call neither key 8 or 9 nor a caller who
+ *   says that they are finished reaches the facade.
+ * - `nothingWaiting`: `advance`, and nothing is waiting for the simulated cashier.
+ * - `requestOpen`: `reviewTotal` while a request is open.
+ * - `alreadyReady`: `reviewTotal` again on a checkout that is marked ready. Nothing is announced
+ *   for it, so the call says the review total again itself. `reviewTotal` looks at a closed
+ *   checkout first, then at an open request, then at this.
  * - `basketClosed`: the demo's checkout is closed.
  */
 export type SoloSignalRefusal = (typeof SOLO_SIGNAL_REFUSALS)[number];
@@ -393,7 +396,7 @@ export const SOLO_START_REFUSALS = ['callBusy', 'unavailable'] as const;
  */
 export type SoloStartRefusal = (typeof SOLO_START_REFUSALS)[number];
 
-/** Pairing steps, starting a solo demo, the solo 8 and 9 signals, and the call's messages. */
+/** Pairing steps, starting a solo demo, the solo signals, and the call's messages. */
 export interface SessionFacade {
   /** Where the call stands now. */
   standing(): CallStanding;
@@ -411,7 +414,7 @@ export interface SessionFacade {
   rejectLane(): Result<null, PairingStepRefusal>;
   /** 1 at the welcome: a fresh sample basket for this call alone. */
   startSolo(): Result<null, SoloStartRefusal>;
-  /** 9 or 8 in a solo demo. */
+  /** A signal to the simulated cashier of a solo demo: see `SoloSignal` for what gives each. */
   soloSignal(signal: SoloSignal): Result<null, SoloSignalRefusal>;
   /**
    * Hears every message for this call, in order: announcements (request outcomes, pairing, lane
@@ -445,7 +448,7 @@ export type CreateVoiceFacades = (call: CallHandle) => VoiceFacades;
  * that the call stands as `solo`, and refuses every pairing step. Voice code never has one.
  */
 export interface SoloDemo extends Pick<VoiceFacades, 'query' | 'draft' | 'request'> {
-  /** 9 or 8, for the simulated cashier. */
+  /** A signal of the call, for the simulated cashier. */
   signal(signal: SoloSignal): Result<null, Exclude<SoloSignalRefusal, 'notSolo'>>;
   /** Every announcement of the demo's register, in order, as a message for the call. */
   onMessage(listener: (message: CallMessage) => void): Unsubscribe;

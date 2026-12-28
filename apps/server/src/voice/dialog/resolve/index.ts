@@ -111,6 +111,8 @@ const UNSUPPORTED: Resolution = Object.freeze({
   reason: 'unsupported',
   item: null,
 });
+/** What a caller who is done gets is the conversation's to say. */
+const FINISH: Resolution = Object.freeze({ kind: 'finish' });
 const ONE_THING_AT_A_TIME: Resolution = Object.freeze({
   kind: 'refuse',
   reason: 'oneThingAtATime',
@@ -495,8 +497,8 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
       return ending(turn, { kind: 'stopWatch' });
     case 'alerts':
       return ending(turn, alertsOf(intent));
-    // The call has no answer of its own for a caller who is done.
     case 'finish':
+      return ending(turn, FINISH);
     case 'unsupported':
       return ending(turn, UNSUPPORTED);
     case 'clarify':
@@ -548,6 +550,7 @@ function withoutFacts(reply: Reply): Resolution {
     case 'alerts':
       return alertsOf(intent);
     case 'finish':
+      return FINISH;
     case 'unsupported':
       return UNSUPPORTED;
     case 'query':
@@ -855,6 +858,10 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     },
     reset() {
       memory.reset();
+    },
+    endTask() {
+      const { pending, recent } = memory.current();
+      if (pending !== null) memory.commit(memory.begin(), { pending: null, recent });
     },
     asksAboutChange(resolution) {
       return changeQuestions.has(resolution);

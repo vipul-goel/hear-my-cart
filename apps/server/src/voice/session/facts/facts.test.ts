@@ -99,7 +99,7 @@ const NO_FACT: readonly RegExp[] = [
   /^Sending your request\.$/,
   /^Your request is on the cashier’s screen\.$/,
   /^The simulated cashier received your request\.$/,
-  /^Press 9 to have them review it\.$/,
+  /^The simulated cashier received your request and is checking it\.$/,
   /^Your request was delivered\.$/,
   /^The cashier would like to check the item with you\.$/,
   /^Approved\.$/,

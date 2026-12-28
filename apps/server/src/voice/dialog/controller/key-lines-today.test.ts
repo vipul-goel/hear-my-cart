@@ -158,7 +158,7 @@ import {
  *   19. with a request open, 6 gets its status, then the offer to withdraw it
  *   20. with a request open, 8 gets that the review total waits
  *   21. 7 after the review total waits says it again
- *   22. the receipt of the request is said, and names 9 in a solo demo
+ *   22. the receipt of the request is said, and names no key
  *   23. 6 with the request received gets its status, then the offer to withdraw it
  *   24. the welcome's lines; the keypad menu's lines
  *
@@ -197,8 +197,8 @@ import {
  *   i. 8 and 9 are silent on a staffed call: nothing is said, so 7 has nothing new to repeat.
  *   j. Said only in their own contexts: tables 1 and 3.
  *   On a staffed call the receipt, and the status in row 23, say that the request is on the
- *   cashier's screen, which names no key; the offer after it does. On a solo call the status in row
- *   23 is the receipt without its sentence that names 9, which does nothing while the offer waits.
+ *   cashier's screen, and on a solo call that the simulated cashier received it and is checking it.
+ *   Neither names a key; the offer after it does.
  *
  * 3. The keypad menu, on a staffed call. Columns: item list; action menu; quantity entry.
  *    1. the hash key opens the keypad menu at the first item, with the opened lead
@@ -599,7 +599,7 @@ for (const mode of MODES) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[F06] ${at}: the receipt of the request is said, and names 9 in a solo demo`, async () => {
+  it(`[F06] ${at}: the receipt of the request is said, and names no key`, async () => {
     const c = await linkedCall(mode);
     await sendRemoval(c.h);
     const said = await receiveRequest(c);
@@ -688,7 +688,7 @@ for (const mode of MODES) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[F06] ${at}: the receipt of the request is said, and names 9 in a solo demo`, async () => {
+  it(`[F06] ${at}: the receipt of the request is said, and names no key`, async () => {
     const c = await linkedCall(mode);
     await sendRemoval(c.h);
     expect(await pressKey(c.h, '*')).toEqual([SPEECH_PAUSED]);

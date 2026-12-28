@@ -80,8 +80,8 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
         await person.says(words, readback);
         await person.seesNothingFor(GUARD_MS);
         await person.presses('1', SENDING, RECEIVED);
-        // Nothing is reviewed until 9 is pressed.
-        await person.seesNothingFor(10_000);
+        // A review begins by itself only 5 seconds after the receipt line.
+        await person.seesNothingFor(4_500);
         await person.presses('9', outcome, ASK_ANOTHER);
       }
 

@@ -417,7 +417,7 @@ export async function outcomeCutAndKept(h: MenuCall): Promise<string> {
  * What a solo demo says after the outcome of every request that closed, word for word
  * (docs/FEATURES.md, F06, "Solo mode").
  */
-export const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
+export const ASK_ANOTHER = "Ask about another item, or say, I'm finished.";
 
 /** The lines that follow the outcome of a request that closed: one in a solo demo, else none. */
 export function afterClosed(mode: CallMode): readonly string[] {

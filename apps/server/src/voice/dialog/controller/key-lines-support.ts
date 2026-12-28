@@ -283,15 +283,11 @@ export async function sendRemoval(h: KeyLinesCall): Promise<Request> {
 }
 
 /**
- * The status of the latest request as 6, and the status asked for in speech, say it: the receipt in
- * a solo demo without its sentence that names 9, since 9 does nothing while the offer to withdraw
- * that follows it waits; every other status whole.
+ * The status of the latest request as 6, and the status asked for in speech, say it: whole, as no
+ * status names a key.
  */
 export function statusForSix(h: KeyLinesCall): string {
-  const status = requestStatusAnswer(h.fakes.request.latest(), h.fakes.query.view());
-  return status === 'The simulated cashier received your request. Press 9 to have them review it.'
-    ? 'The simulated cashier received your request.'
-    : status;
+  return requestStatusAnswer(h.fakes.request.latest(), h.fakes.query.view());
 }
 
 /**

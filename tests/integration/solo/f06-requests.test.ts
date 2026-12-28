@@ -7,7 +7,7 @@ import {
   FIVE_COFFEES,
   FIVE_PACKETS,
   ITEMS,
-  KEPT_OPEN_PRESS_9,
+  KEPT_OPEN,
   NOTHING_WAITING,
   NO_BREAD,
   NUMBER_A,
@@ -37,6 +37,7 @@ import {
   sendInDemo,
   startDemo,
   untilSilent,
+  withdrawOffer,
   withdrawn,
   type Caller,
   type Shop,
@@ -114,6 +115,9 @@ interface Moment {
 }
 
 const ONE_PACKET = billNowShows('one packet', 90_000);
+/** The request closed while an offer to withdraw it waited for its key. As built. */
+const OFFER_OVERTAKEN =
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
 
 const MOMENTS: readonly Moment[] = [
   {
@@ -166,13 +170,33 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     expect(decisionsOf(call), 'nothing was decided or marked').toEqual([]);
     expect(billOf(call)).toBe(bill);
     await caller.hearOut();
-    // Longer than any closing quiet, and within the two minutes of an open request.
-    await shop.world.pass(60_000);
-    expect(caller.ended(), 'no end follows').toBe(false);
+    // Within the five seconds before a review begins by itself.
+    await shop.world.pass(4_000);
     expect(caller.heard()).toEqual([]);
     expect(statusOf(call)).toBe('DELIVERED');
 
     await pressUntilSilent(shop.world, caller, '9');
+    await pressForReview(caller, '8', 90_000);
+    expect(demo.bill()?.state).toBe('READY');
+  });
+
+  it('[F06] 8 while a request is open, and then nothing: the review begins by itself, no review total follows it and the call does not end, until 8 is pressed again (EC-SOLO-17)', async () => {
+    const call = await openDemo();
+    const { shop, caller, demo } = call;
+    await sendInDemo(shop, caller, ONE_COFFEE);
+    expect(await caller.press('8')).toEqual([REVIEW_TOTAL_WAITS]);
+    await caller.hearOut();
+    await shop.world.pass(6_000);
+    expect(await untilSilent(shop.world, caller, caller.heard())).toEqual([
+      ONE_PACKET,
+      ASK_ANOTHER,
+    ]);
+    expect(decisionsOf(call)).toEqual(['ApplyRequest']);
+    // Longer than any closing quiet.
+    await shop.world.pass(60_000);
+    expect(caller.ended(), 'no end follows').toBe(false);
+    expect(caller.heard()).toEqual([]);
+    expect(demo.bill()?.state).toBe('SCANNING');
     await pressForReview(caller, '8', 90_000);
     expect(demo.bill()?.state).toBe('READY');
   });
@@ -260,19 +284,47 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     },
   );
 
-  it('[F06][T11] a request sent and left alone expires 120 seconds after it was sent, and not before; the caller hears so and what to do next, the bill is as it was, and 9 then finds nothing waiting (EC-SOLO-22)', async () => {
+  it('[F06][T11] a request sent and left alone does not expire: the simulated cashier reviews it by itself, once, and nothing more comes of it 120 seconds after it was sent', async () => {
+    const call = await openDemo();
+    const { shop, caller } = call;
+    const { world } = shop;
+    const sentAt = await sendInDemo(shop, caller, ONE_COFFEE);
+    await world.pass(6_000);
+    expect(await untilSilent(world, caller, caller.heard())).toEqual([ONE_PACKET, ASK_ANOTHER]);
+    await world.passUntil(sentAt + 130_000);
+    expect(caller.heard()).toEqual([]);
+    expect(statusOf(call)).toBe('VERIFIED');
+    expect(decisionsOf(call)).toEqual(['ApplyRequest']);
+    await expectTotal(caller, 90_000);
+  });
+
+  it('[F06][T11] a request whose review offers to withdraw hold back, one after the other, expires 120 seconds after it was sent, and not before; the caller hears so and what to do next, the bill is as it was, no review begins later, and 9 then finds nothing waiting (EC-SOLO-22)', async () => {
     const call = await openDemo();
     const { shop, caller } = call;
     const { world } = shop;
     const bill = billOf(call);
     const sentAt = await sendInDemo(shop, caller, ONE_COFFEE);
+    await hearWithdrawOffer(caller, 'instant coffee');
+    // Each offer is refused and the next asked for in the same moment, before it could time out. The
+    // last one still waits for its key as the request expires.
+    for (let offers = 0; world.scheduler.now() < sentAt + 80_000; offers += 1) {
+      expect(offers).toBeLessThan(20);
+      await world.pass(10_000);
+      expect(await caller.press('26')).toEqual([
+        KEPT_OPEN,
+        RECEIVED,
+        withdrawOffer('instant coffee'),
+      ]);
+      await caller.hearReadbackOut();
+      expect(caller.heard()).toEqual([]);
+    }
     await world.passUntil(sentAt + 119_999);
     expect(statusOf(call)).toBe('DELIVERED');
     expect(caller.heard()).toEqual([]);
     await world.pass(1);
     expect(statusOf(call)).toBe('EXPIRED');
     const said = await untilSilent(world, caller);
-    expect(said).toEqual([expired('instant coffee'), ASK_ANOTHER]);
+    expect(said).toEqual([expired('instant coffee'), ASK_ANOTHER, OFFER_OVERTAKEN]);
     expect(billOf(call)).toBe(bill);
     expect(await pressUntilSilent(world, caller, '9')).toEqual([NOTHING_WAITING]);
     expect(decisionsOf(call)).toEqual([]);
@@ -378,8 +430,8 @@ describe('[F06] 9 while something else is still to come', () => {
     expect(statusOf(call)).toBe('DELIVERED');
     expect(billOf(call)).toBe(bill);
 
-    const kept = await pressUntilSilent(world, caller, '2');
-    expect(kept, 'the offer is answered').toEqual([KEPT_OPEN_PRESS_9]);
+    const kept = await caller.press('2');
+    expect(kept, 'the offer is answered').toEqual([KEPT_OPEN]);
     expect(statusOf(call)).toBe('DELIVERED');
     const said = await pressUntilSilent(world, caller, '9');
     expect(said.join(' ')).toBe(`${billNowShows('one packet', 90_000)} ${ASK_ANOTHER}`);

@@ -22,9 +22,9 @@ import type { ServiceDeps } from '../services/ports.js';
  * facades to those of its demo.
  *
  * - A call has its staffed facades, as they are, until `startSolo` starts a demo for it. From then
- *   on its bill, notices, drafts, requests and messages are the demo's, it stands as `solo`, and 8
- *   and 9 go to the demo's simulated cashier. It goes over once, and never back; a call that has
- *   ended stands as its staffed session facade says.
+ *   on its bill, notices, drafts, requests and messages are the demo's, it stands as `solo`, and
+ *   its solo signals go to the demo's simulated cashier. It goes over once, and never back; a call
+ *   that has ended stands as its staffed session facade says.
  * - The solo module is given the call's handle and nothing else: no facade, link or message of a
  *   staffed call.
  * - Only an unpaired call starts a demo: one that holds a reservation, a link or a demo is

@@ -11,9 +11,9 @@
  * - The simulated cashier acts through the cashier adapter of that register, with a capability for
  *   that one basket (`SoloCapability`, `authority.ts`). The capability is no `CashierCapability`:
  *   the adapter that staffed lanes use does not take it.
- * - Voice code never imports this module. It starts a demo and passes on the keys 8 and 9 through
- *   the session facade (`SessionFacade.startSolo` and `soloSignal`), which the composition root
- *   answers from the call's demo.
+ * - Voice code never imports this module. It starts a demo and gives the simulated cashier its
+ *   signals through the session facade (`SessionFacade.startSolo` and `soloSignal`), which the
+ *   composition root answers from the call's demo.
  */
 import type { CommandResult, Request } from '@hear-my-cart/contracts';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
@@ -98,13 +98,15 @@ export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
 /**
  * The simulated cashier of one demo.
  * - It acknowledges each new card in its own inbox, half a second after the card came. That is all it
- *   does by itself.
- * - `advance` (9): it decides the request that waits for it, and acknowledges the card first when it
- *   has not yet. It approves a valid quantity or removal, and a discount review for which the card
- *   offers the store's discount; it closes any other review with no change; it never declines.
- *   `nothingWaiting` when no request waits.
- * - `reviewTotal` (8): it marks the checkout ready; `requestOpen` while a request is open, and
- *   `alreadyReady` when it has marked it ready and nothing has changed since.
+ *   does without a signal.
+ * - `advance` (key 9, or the call by itself some seconds after the receipt): it decides the request
+ *   that waits for it, and acknowledges the card first when it has not yet. It approves a valid
+ *   quantity or removal, and a discount review for which the card offers the store's discount; it
+ *   closes any other review with no change; it never declines. `nothingWaiting` when no request
+ *   waits.
+ * - `reviewTotal` (key 8, or a caller who says that they are finished): it marks the checkout
+ *   ready; `requestOpen` while a request is open, and `alreadyReady` when it has marked it ready
+ *   and nothing has changed since.
  * - Either is `basketClosed` once the checkout is closed. What it did reaches the call as the
  *   register's own announcements.
  */

@@ -10,21 +10,17 @@ import { TWO_PACKETS_SHOWN } from '../../staffed/helpers/words.js';
 /** The answer to a question about the coffee: the item, then how many the sample bill shows. */
 export const TWO_COFFEES = `Instant coffee. ${TWO_PACKETS_SHOWN}`;
 
-/** The request is in the simulated cashier's own inbox. */
-export const RECEIVED =
-  'The simulated cashier received your request. Press 9 to have them review it.';
-/**
- * The same where 9 would do nothing for the request: as the status that 6 gives before its offer to
- * withdraw, and once 9 was pressed for the request.
- */
+/** The request is in the simulated cashier's own inbox, which reviews it by itself. */
+export const RECEIVED = 'The simulated cashier received your request and is checking it.';
+/** The same, said for the first time once the review has begun or is over. As built. */
 export const RECEIVED_ALONE = 'The simulated cashier received your request.';
-/** 2 at the offer to withdraw, on a staffed call or where 9 would do nothing for the request. */
+/** 2 at the offer to withdraw, on a staffed call and in a solo demo. */
 export const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
-/** 2 at the offer to withdraw in a solo demo, while the request waits for 9. */
-export const KEPT_OPEN_PRESS_9 =
-  'Nothing was sent. Your request was not withdrawn and is still open. Press 9 to have them review it.';
 /** After a resolved request. */
-export const ASK_ANOTHER = 'Ask about another item, or press 8 for a review total.';
+export const ASK_ANOTHER = "Ask about another item, or say, I'm finished.";
+/** The same while speech is paused. As built. */
+export const ASK_ANOTHER_PAUSED =
+  'Speech is paused. Press star to resume, or 8 for the review total.';
 /** 9 with nothing waiting. The sentence is as built. */
 export const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 /** 8 while a request is open. As built. */
