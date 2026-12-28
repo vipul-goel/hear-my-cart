@@ -32,6 +32,10 @@ import { MORE_MARK, createLineShower } from './pace.js';
  * is how the server knows whether a key came before or after the end of that line. Whether a key
  * counts is for the server to decide: the terminal only says that the agent had not finished.
  *
+ * It can also tell the server that a sentence was begun. So the server knows, as on a phone call,
+ * whether the words that come later began before the call was linked to a bill or after it. Whether
+ * the words are used is for the server to decide as well.
+ *
  * The call itself runs on the server: the terminal decides nothing about it. The exit code is 0
  * when a call ran and ended, whoever ended it, and 1 when none could start. When the typed lines
  * cannot be read any more during a call, the call is hung up and `runTypedCaller` rejects: the
@@ -50,6 +54,12 @@ export const MIN_QUIET_MS = 1_000;
 export const QUIET_MARGIN_MS = 500;
 /** How much longer than the model timeout an answer is waited for at most, in milliseconds. */
 export const ANSWER_GRACE_MS = 1_500;
+/**
+ * How long before each piped sentence the command tells the server that it has begun, in
+ * milliseconds: long enough for the server to take it as the start of the sentence, and short enough
+ * for a script.
+ */
+export const PIPED_SENTENCE_MS = 100;
 
 /** What is printed after keys typed while any line was not yet shown to its end. A fact only. */
 export const NOT_FINISHED_NOTE = ' (the agent had not finished)';
@@ -73,6 +83,19 @@ export interface TypedCallerOptions {
    * not finished. False for a pipe or a file: each line waits until the call is quiet.
    */
   readonly atKeyboard: boolean;
+  /**
+   * How it is learnt that a person at a keyboard has begun to type a sentence. Called once connected,
+   * with what to call each time; what it returns is called once the socket is closed. The server is
+   * told, as the platform tells it on a phone call that the caller began to speak. Without this it
+   * learns of a sentence only as the sentence is entered, and it does not use the first words after a
+   * link when it cannot tell that they began after it.
+   */
+  readonly onTyping?: (begun: () => void) => () => void;
+  /**
+   * For a pipe or a file, where nobody types: how long before each sentence the server is told that
+   * it has begun, in milliseconds. Without this the server is not told.
+   */
+  readonly sentenceTakesMs?: number;
   /** The terminal's clock and timers. */
   readonly services: TypedCallerServices;
   /**
@@ -156,11 +179,15 @@ interface TerminalCall {
   frame(text: string | null): void;
   /** The socket closed. */
   closed(code: number): void;
+  /** A person has begun to type a sentence. */
+  typing(): void;
   /** A typed line. */
   type(line: TypedLine): void;
   endOfInput(): void;
   /** Resolves once the call is quiet, and at once when it is over. */
   quiet(): Promise<void>;
+  /** Resolves once this much time has passed, and at once when the call is over. */
+  wait(ms: number): Promise<void>;
   /** Prints nothing more and leaves no timer. */
   stop(): void;
 }
@@ -294,6 +321,10 @@ function runCall({ out, services, timing, connection }: CallDeps): TerminalCall 
       else finish(closeLine(code), ran);
     },
 
+    typing(): void {
+      if (!over && !agentEnded) connection.send(frameOf({ type: 'typing' }));
+    },
+
     type(line: TypedLine): void {
       if (over) return;
       switch (line.kind) {
@@ -330,15 +361,33 @@ function runCall({ out, services, timing, connection }: CallDeps): TerminalCall 
       });
     },
 
+    wait(ms: number): Promise<void> {
+      return new Promise<void>((resolve) => {
+        if (over) {
+          resolve();
+          return;
+        }
+        const timer = scheduler.schedule(ms, () => {
+          look = null;
+          resolve();
+        });
+        look = { timer, resolve };
+      });
+    },
+
     stop,
   });
 }
 
-/** Hands the typed lines to the call until the input ends or the call is over. */
+/**
+ * Hands the typed lines to the call until the input ends or the call is over. For a pipe, the server
+ * is told `sentenceTakesMs` before each sentence that it has begun.
+ */
 async function converse(
   call: TerminalCall,
   iterator: AsyncIterator<string>,
   atKeyboard: boolean,
+  sentenceTakesMs: number | undefined,
 ): Promise<void> {
   const callOver = call.ended.then((): null => null);
   while (!call.over) {
@@ -352,14 +401,22 @@ async function converse(
     if (next === null) return;
     // A slow pipe: the agent may have spoken while the line was on its way.
     if (!atKeyboard) await call.quiet();
-    if (next.done === true) call.endOfInput();
-    else call.type(readTypedLine(next.value));
+    if (next.done === true) {
+      call.endOfInput();
+      return;
+    }
+    const line = readTypedLine(next.value);
+    if (!atKeyboard && sentenceTakesMs !== undefined && line.kind === 'speech') {
+      call.typing();
+      await call.wait(sentenceTakesMs);
+    }
+    call.type(line);
   }
 }
 
 /** Runs the typed caller. Resolves with the process's exit code. */
 export async function runTypedCaller(options: TypedCallerOptions): Promise<number> {
-  const { env, lines, out, err, atKeyboard, services, onInterrupt, dial = dialTypedCall } = options;
+  const { env, lines, out, err, atKeyboard, services, dial = dialTypedCall } = options;
   const loaded = loadConfig(env);
   if (asksForProduction(env, loaded)) {
     printLabelled(err, PRODUCTION_REFUSAL);
@@ -376,14 +433,17 @@ export async function runTypedCaller(options: TypedCallerOptions): Promise<numbe
 
   /** From the open socket to the closed one. */
   const run = async (connection: TypedCallConnection, call: TerminalCall): Promise<number> => {
-    const forgetInterrupt = onInterrupt?.(() => {
+    const forgetInterrupt = options.onInterrupt?.(() => {
       call.type({ kind: 'hangUp' });
+    });
+    const forgetTyping = options.onTyping?.(() => {
+      call.typing();
     });
     try {
       // Reading starts here, before the call says anything, so that nothing typed early is lost.
       const iterator = lines[Symbol.asyncIterator]();
       try {
-        await converse(call, iterator, atKeyboard);
+        await converse(call, iterator, atKeyboard, options.sentenceTakesMs);
         return (await call.ended) ? 0 : 1;
       } finally {
         // Not awaited: a reader that still waits for a line may answer only after that line.
@@ -392,6 +452,7 @@ export async function runTypedCaller(options: TypedCallerOptions): Promise<numbe
     } finally {
       call.stop();
       await connection.close();
+      forgetTyping?.();
       forgetInterrupt?.();
     }
   };

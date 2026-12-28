@@ -16,6 +16,7 @@ import {
   pass,
   settle,
   startListening,
+  types,
 } from './test-support.js';
 
 /*
@@ -35,7 +36,7 @@ describe('[F10] a staffed call typed at a terminal', () => {
     expect(world.services.pairing.linkOf(call)).not.toBeNull();
     expect(total()).toBe(114_000);
 
-    terminal.say(ASK_COFFEES);
+    await types(world, terminal, ASK_COFFEES);
     await settle(world, terminal);
     expect(terminal.fresh()).toEqual(['Instant coffee. Two packets are on the register.']);
 
@@ -104,7 +105,7 @@ describe('[F10] a solo demo typed at a terminal', () => {
     await pass(world, 1_000, terminal);
     expect(terminal.fresh()).toEqual([WORDS.soloStarted]);
 
-    terminal.say(ASK_ONE_COFFEE);
+    await types(world, terminal, ASK_ONE_COFFEE);
     await settle(world, terminal);
     expect(terminal.fresh()).toEqual([WORDS.coffeeReadback]);
     terminal.shown(terminal.numberOf(WORDS.coffeeReadback));

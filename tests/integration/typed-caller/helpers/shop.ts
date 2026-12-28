@@ -8,7 +8,11 @@ import {
   startTerminal,
   type RunningTerminal,
 } from '../../../../apps/server/src/dev/caller/real-server/test-support.js';
-import { keyboard } from '../../../../apps/server/src/dev/caller/test-support.js';
+import {
+  TYPING_MS,
+  isSentence,
+  keyboard,
+} from '../../../../apps/server/src/dev/caller/test-support.js';
 import { createTestApp, type TestApp } from '../../../support/harness.js';
 import { Cashier, type RegisterHost } from '../../staffed/helpers/cashier.js';
 import { Pump } from '../../staffed/helpers/pump.js';
@@ -104,13 +108,14 @@ export class Shop implements RegisterHost {
     const typing = keyboard();
     const terminal = await startTerminal(this.server, {
       lines: typing.lines,
+      onTyping: typing.onTyping,
       atKeyboard: input === 'keyboard',
     });
     const [socket] = this.#sockets().filter((open) => !before.has(open));
     const connected = this.records('typed call connected').at(-1);
     if (socket === undefined || connected === undefined) throw new Error('The dial failed.');
     const call = CallHandleSchema.parse(connected['call']);
-    const person = new Person(this, typing, terminal, call, socket);
+    const person = new Person(this, { input, typing }, terminal, call, socket);
     this.#people.push(person);
     await person.sees(...agent(WELCOME));
     return person;
@@ -237,6 +242,7 @@ export class Person {
   /** The server's name of the call. */
   readonly call: CallHandle;
   readonly #shop: Shop;
+  readonly #input: Input;
   readonly #typing: ReturnType<typeof keyboard>;
   readonly #socket: WebSocket;
   readonly #typed: string[] = [];
@@ -244,12 +250,13 @@ export class Person {
 
   constructor(
     shop: Shop,
-    typing: ReturnType<typeof keyboard>,
+    { input, typing }: { readonly input: Input; readonly typing: ReturnType<typeof keyboard> },
     terminal: RunningTerminal,
     call: CallHandle,
     socket: WebSocket,
   ) {
     this.#shop = shop;
+    this.#input = input;
     this.#typing = typing;
     this.terminal = terminal;
     this.call = call;
@@ -266,9 +273,17 @@ export class Person {
     return this.terminal.spoken().slice(this.#taken);
   }
 
-  /** Types a line and Enter. The server has read it, and no time has passed. */
+  /**
+   * Types a line and Enter, and the server has read it. At a keyboard a sentence takes the time to
+   * type it, from its first character on. For a line of keys or a command, and for any line of a
+   * pipe, no time passes.
+   */
   async types(line: string): Promise<void> {
     this.#typed.push(line);
+    if (this.#input === 'keyboard' && isSentence(line)) {
+      this.#typing.begin();
+      await this.#shop.pass(TYPING_MS);
+    }
     this.#typing.type(line);
     await this.#shop.settle();
   }

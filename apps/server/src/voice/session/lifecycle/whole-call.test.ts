@@ -17,6 +17,7 @@ import { welcome } from '../../templates/index.js';
 import { messages } from '../../twilio/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import { createCallSession, createScriptedPlaybackTracker } from '../index.js';
+import { CALLER_OFF, CALLER_ON } from '../playback/test-support.js';
 import type { CallSession, ScriptedPlaybackTracker } from '../types.js';
 
 /*
@@ -69,6 +70,8 @@ const RECEIPT_NOTICE_MS = 5_000;
 const UNCERTAIN_MS = 10_000;
 /** Past every request deadline: the longest, the pre-approval expiry, is 120 seconds. */
 const PAST_EVERY_DEADLINE_MS = 130_000;
+/** How long the caller speaks: the shortest time from the first sign to the words on a live call. */
+const SPEECH_MS = 500;
 
 interface RecordingPort extends RelaySocketPort {
   readonly sent: OutboundRelayMessage[];
@@ -130,8 +133,16 @@ function press(call: WholeCall, key: string): void {
   deliver(call, { type: 'dtmf', digit: key });
 }
 
-/** A final caller utterance. */
+/**
+ * A final caller utterance, spoken as on a phone: a moment later the platform's event that the caller
+ * began to speak, and the words once they have been spoken.
+ */
 function speak(call: WholeCall, text: string): void {
+  const { scheduler } = call.world;
+  scheduler.advanceBy(call.guardMs);
+  deliver(call, CALLER_ON);
+  scheduler.advanceBy(SPEECH_MS);
+  deliver(call, CALLER_OFF);
   deliver(call, { type: 'prompt', voicePrompt: text, last: true });
 }
 

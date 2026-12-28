@@ -14,6 +14,7 @@ import {
   type ScriptedRegisterApp,
 } from '../../support/mock-relay-caller/index.js';
 import { FRAME_WAIT_MS, RegisterPage, trackPageSockets } from '../register/register-page.js';
+import { CONNECTED } from './words.js';
 
 export * from '../register/demo-data.js';
 export * from './words.js';
@@ -62,6 +63,8 @@ export class PhoneCall {
   readonly #shop: Shop;
   readonly #tracker: ScriptedPlaybackTracker;
   #observed = 0;
+  /** How many lines the call had said when the caller last said something. */
+  #linesAtSpeech = 0;
 
   constructor(shop: Shop, call: RelayCall, tracker: ScriptedPlaybackTracker) {
     this.#shop = shop;
@@ -88,9 +91,19 @@ export class PhoneCall {
     return this.heard();
   }
 
-  /** The caller speaks, and hears what the call says to it. */
+  /**
+   * The caller speaks, and hears what the call says to it. The first words after "Connected." come as
+   * on a phone, because the call uses them only when it can tell that they began after the link: the
+   * platform reports that the caller began to speak, the time it takes to speak passes, and the words
+   * come after it. Any other words come at once.
+   */
   async say(text: string): Promise<string[]> {
-    this.call.say(text);
+    if (this.lines().lastIndexOf(CONNECTED) >= this.#linesAtSpeech) {
+      await this.call.speak(text, { pass: (ms) => this.#shop.pass(ms) });
+    } else {
+      this.call.say(text);
+    }
+    this.#linesAtSpeech = this.lines().length;
     await this.#shop.settle();
     return this.heard();
   }

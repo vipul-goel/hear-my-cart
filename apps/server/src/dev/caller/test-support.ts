@@ -10,8 +10,9 @@ import {
   type TypedCallClose,
 } from '../typed-call/protocol.js';
 import type { Dial, DialEvents, DialFailure } from './connection.js';
+import { readTypedLine } from './input.js';
 import { MOCK_CALL_LABEL, type TextSink } from './label.js';
-import { runTypedCaller } from './run.js';
+import { runTypedCaller, type TypedCallerOptions } from './run.js';
 
 /*
  * Helpers of the typed caller's tests: typed input with no terminal, a sink that keeps what is
@@ -120,9 +121,25 @@ export interface Keyboard {
   readonly lines: AsyncIterable<string>;
   type(line: string): void;
   end(): void;
+  /** Types the first characters of a sentence, as far as the typed caller asks to hear of it. */
+  begin(): void;
+  /** How the typed caller asks for that, as from the real keyboard. */
+  readonly onTyping: (begun: () => void) => () => void;
+}
+
+/**
+ * How long a person here takes to type a sentence, in milliseconds. A real one takes longer: this is
+ * short, so that a test can have two sentences typed before the first answer is on the screen.
+ */
+export const TYPING_MS = 100;
+
+/** True for a typed line that is a sentence: not blank, no keys and no command. */
+export function isSentence(line: string): boolean {
+  return readTypedLine(line).kind === 'speech';
 }
 
 export function keyboard(): Keyboard {
+  const listeners = new Set<() => void>();
   const typed: string[] = [];
   let ended = false;
   let waiting: ((result: IteratorResult<string, undefined>) => void) | null = null;
@@ -151,6 +168,15 @@ export function keyboard(): Keyboard {
     end(): void {
       ended = true;
       deliver();
+    },
+    begin(): void {
+      for (const begun of listeners) begun();
+    },
+    onTyping(begun: () => void): () => void {
+      listeners.add(begun);
+      return () => {
+        listeners.delete(begun);
+      };
     },
   };
 }
@@ -249,7 +275,10 @@ export function serverInMemory(options: ServerInMemoryOptions): ServerInMemory {
   return server;
 }
 
-export interface CallerOptions extends Omit<ServerInMemoryOptions, 'now'> {
+export interface CallerOptions
+  extends
+    Omit<ServerInMemoryOptions, 'now'>,
+    Pick<TypedCallerOptions, 'onTyping' | 'sentenceTakesMs'> {
   readonly env?: Record<string, string>;
   readonly lines: AsyncIterable<string>;
   readonly atKeyboard: boolean;
@@ -287,6 +316,8 @@ export async function startCaller(options: CallerOptions): Promise<RunningCaller
     out: out.sink,
     err: err.sink,
     atKeyboard,
+    onTyping: options.onTyping,
+    sentenceTakesMs: options.sentenceTakesMs,
     services: { clock: scheduler, scheduler },
     onInterrupt: (listener) => {
       hangUp = listener;

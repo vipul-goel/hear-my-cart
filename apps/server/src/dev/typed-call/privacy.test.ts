@@ -17,6 +17,7 @@ import {
   recordsOf,
   settle,
   startListening,
+  types,
 } from './test-support.js';
 
 /*
@@ -33,7 +34,7 @@ describe('[T15] the log of a typed call', () => {
   it('[T15] holds no typed sentence, code, key, lane, spoken line, header or call identifier', async () => {
     const world = await startListening();
     const { terminal, lane, code } = await linkedCall(world, 'Lane A');
-    terminal.say(SENTENCE);
+    await types(world, terminal, SENTENCE);
     await settle(world, terminal);
     terminal.say(ASK_ONE_COFFEE);
     await settle(world, terminal);

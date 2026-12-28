@@ -63,7 +63,9 @@ describe('[F06][T15] the log of a solo call', () => {
       const caller = await startDemo({ world }, NUMBER_A);
       const keysBefore = received(world, caller, 'dtmf');
 
-      expect(await caller.say(WHOLE), 'the words are answered').toHaveLength(1);
+      const answer = await caller.say(WHOLE);
+      expect(answer, 'the words are answered').toHaveLength(1);
+      expect(answer, 'they were used').not.toContain('I did not catch that. Please say it again.');
       await caller.hearOut();
       caller.relay.sendInfo({ name: 'clientSpeaking', value: OVER_A_LINE });
       expect(await caller.sayUnfinished(BEGUN)).toEqual([]);

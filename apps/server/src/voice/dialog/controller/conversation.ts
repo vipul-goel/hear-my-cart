@@ -194,15 +194,16 @@ import {
  * Words begun before the basket. As the call enters the linked call, on the cashier's accept or as
  * its solo demo starts, the session is told that speech starts afresh
  * (`InputModes.speechStartsAfresh`). An utterance that the caller had begun by then was for the
- * welcome or the staffed path, and the session hands it over marked (`SpeechTurn.begunBefore`). It
- * goes by any sign of the caller's speech since the final words before, so a sound that was no
- * speech can mark the first words after the link too. A marked turn is routed nowhere, in whatever
+ * welcome or the staffed path. The session hands the first words after the link over marked
+ * (`SpeechTurn.begunBefore`), unless they certainly began after it, so words that did begin after it
+ * can be marked too: those that come quickly with no early sign of speech, and those with a sound
+ * that was no speech before or just after the link. A marked turn is routed nowhere, in whatever
  * context it arrives: no closed list and no dialog reads its words, the resolver is not asked, and
  * "I'm finished." in it finishes nothing. The caller hears one fixed line that asks for it again
  * and names no key, and the gate is told at once that the turn was worked out. Only the first words
- * after the link can be marked. When the session fails as it is told, the next words are treated
- * the same, since it is not known whether they were begun before; a session that has no such step
- * marks nothing.
+ * after the link can be marked, so the caller is asked once, and the same words said again are used.
+ * When the session fails as it is told, the next words are treated the same, since it is not known
+ * whether they were begun before; a session that has no such step marks nothing.
  *
  * A caller who is finished. A short whole sentence that says so ("I'm finished.", `callCommand`) is
  * read here before the resolver is asked, so that it works while the model is down; the resolver
@@ -1693,7 +1694,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
     // Words that the caller has begun by now were for the welcome or the staffed path: the session
-    // marks them as it hands them over (see "Words begun before the basket").
+    // marks the next words as it hands them over, unless they certainly begin after this (see "Words
+    // begun before the basket").
     try {
       target.input.speechStartsAfresh?.();
     } catch {
@@ -2865,9 +2867,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const begunBefore = turn.begunBefore === true || afreshUnknown;
     afreshUnknown = false;
     if (begunBefore) {
-      // Begun before the call reached its basket: the words were for the welcome or the staffed
-      // path. None of them is read here, by a closed list or by the model, and nothing is done for
-      // them: the caller is asked to say it again.
+      // Not certain to have begun after the call reached its basket: the words may have been for the
+      // welcome or the staffed path. None of them is read here, by a closed list or by the model, and
+      // nothing is done for them: the caller is asked to say it again.
       log({ event: 'speechBegunBefore' }, 'words begun before the basket were not used');
       say(target, () => SAY_AGAIN);
       return false;

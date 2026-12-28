@@ -1,0 +1,248 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, it } from 'vitest';
+
+/*
+ * No product code can switch off the rule for the first words after the link, or shorten it by a
+ * time of its own (docs/FEATURES.md, section 8 "Before pairing"; docs/TEST_PLAN.md, T15), read from
+ * the source files:
+ *
+ * - the three times of the rule and the rule itself are in certainly-after.ts, and nothing but
+ *   open-speech.ts asks the rule;
+ * - the call session alone keeps the signs of speech, with the clock and the guard window it is
+ *   handed;
+ * - whoever builds a call session hands it the configured timing and the clock as they are, and
+ *   nothing that is not on the list here;
+ * - the guard window is given a value in the configuration alone.
+ *
+ * Product files are all source files but tests and their support files (`*.test.ts`,
+ * `test-support.ts` and `*-support.ts`). A name put together while the program runs is not seen.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const serverSource = resolve(here, '..', '..', '..');
+
+const RULE = 'voice/session/call/certainly-after.ts';
+const SIGNS = 'voice/session/call/open-speech.ts';
+const SESSION = 'voice/session/call/call-session.ts';
+const CONFIG = 'config/config.ts';
+
+/** The files that may hold each name, wherever in the file it stands. */
+const MAY_NAME: Readonly<Record<string, readonly string[]>> = {
+  KNOWN_START_LEAD_MS: [RULE],
+  UNKNOWN_START_BASE_MS: [RULE],
+  UNKNOWN_START_PER_WORD_MS: [RULE],
+  certainlyBeganAfter: [RULE, SIGNS],
+  createOpenSpeech: [SIGNS, SESSION],
+  createCallSession: [
+    SESSION,
+    'voice/session/call/index.ts',
+    'voice/session/index.ts',
+    'voice/plugin.ts',
+    'dev/typed-call/calls.ts',
+  ],
+};
+
+/** The files that build call sessions, and all that they may hand to one. */
+const BUILDERS = ['voice/plugin.ts', 'dev/typed-call/calls.ts'];
+const HANDED = [
+  'call',
+  'port',
+  'messages',
+  'clock',
+  'scheduler',
+  'logger',
+  'timing',
+  'tracker',
+  'flow',
+  'readAnswer',
+  'metrics',
+];
+
+type File = readonly [name: string, source: string];
+
+/** Every product file of the server, by its path from the source folder, with its text. */
+const productFiles: readonly File[] = readdirSync(serverSource, {
+  recursive: true,
+  encoding: 'utf8',
+})
+  .filter((name) => /\.[cm]?[jt]sx?$/.test(name) && !/(?:\.test|-support)\.ts$/.test(name))
+  .map((name) => join(serverSource, name))
+  .map((file) => [relative(serverSource, file).split(sep).join('/'), readFileSync(file, 'utf8')]);
+
+/**
+ * The members of the object handed to each call of a function, in the order they are written, each
+ * without white space. A call that is handed anything but one object literal gives its text.
+ */
+function handedTo(name: string, source: string): string[][] {
+  const calls: string[][] = [];
+  for (const call of source.matchAll(new RegExp(String.raw`(?<!function )\b${name}\s*\(`, 'g'))) {
+    const members: string[] = [];
+    let depth = 1;
+    let member = '';
+    for (const character of withoutComments(source.slice(call.index + call[0].length))) {
+      if ('({['.includes(character)) depth += 1;
+      if (')}]'.includes(character)) depth -= 1;
+      if (depth === 0) break;
+      const opens = depth === 2 && character === '{' && member === '';
+      const ends = depth === 2 && character === ',';
+      const closes = depth === 1 && character === '}';
+      if (ends || closes) {
+        if (member !== '') members.push(member);
+        member = '';
+      } else if (!opens && !/\s/.test(character)) {
+        member += character;
+      }
+    }
+    if (member !== '' && member !== ',') members.push(member);
+    calls.push(members);
+  }
+  return calls;
+}
+
+function withoutComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
+}
+
+/** Everything in these files by which the rule could be asked or timed in another way. */
+function otherTimings(files: readonly File[]): string[] {
+  return files.flatMap(([file, source]) => {
+    const found: string[] = [];
+    for (const [name, allowed] of Object.entries(MAY_NAME)) {
+      if (new RegExp(String.raw`\b${name}\b`).test(source) && !allowed.includes(file)) {
+        found.push(`${file} names ${name}`);
+      }
+    }
+    for (const members of handedTo('createOpenSpeech', source)) {
+      if (members.join() !== 'clock,guardMs:deps.timing.consentGuardMs') {
+        found.push(`${file} keeps the signs with ${members.join()}`);
+      }
+    }
+    for (const members of handedTo('createCallSession', source)) {
+      for (const needed of ['clock', 'timing:config.timing']) {
+        if (!members.includes(needed)) found.push(`${file} builds a session without ${needed}`);
+      }
+      for (const member of members) {
+        if (!HANDED.includes(member.split(':')[0] ?? '')) {
+          found.push(`${file} hands a session ${member}`);
+        }
+      }
+    }
+    // In a file that builds sessions the factory is imported by its name and called, no more.
+    const uses = source.replace(/^import \{[^}]*\} from [^\n]*;$/gm, (statement) =>
+      statement.replace(/\bcreateCallSession\b(?!\s+as\b)/, ''),
+    );
+    if (BUILDERS.includes(file) && /\bcreateCallSession\b(?!\s*\()/.test(uses)) {
+      found.push(`${file} uses createCallSession without calling it`);
+    }
+    if (file !== CONFIG && /\bconsentGuardMs\b['"\]]*\s*(?::|=(?!=))/.test(source)) {
+      found.push(`${file} gives the guard window a value`);
+    }
+    return found;
+  });
+}
+
+/** The product files with a change made to one of them. */
+function withChange(file: string, change: (source: string) => string): readonly File[] {
+  const before = productFiles.find(([name]) => name === file)?.[1];
+  if (before === undefined) throw new Error(`There is no ${file}.`);
+  const after = change(before);
+  expect(after, 'the change was made').not.toBe(before);
+  return productFiles.map((entry) => (entry[0] === file ? [file, after] : entry));
+}
+
+describe('[T15] the rule for the first words after the link has one timing', () => {
+  it('[T15] no product file asks the rule or times it in another way', () => {
+    expect(otherTimings(productFiles)).toEqual([]);
+  });
+
+  it('[T15] the search reads the files that it is about', () => {
+    const names = productFiles.map(([name]) => name);
+    expect(names).toEqual(expect.arrayContaining([RULE, SIGNS, SESSION, CONFIG, ...BUILDERS]));
+    const builders = productFiles.filter(
+      ([, source]) => handedTo('createCallSession', source).length > 0,
+    );
+    expect(builders.map(([name]) => name).sort()).toEqual([...BUILDERS].sort());
+    const [, signs] = productFiles.find(([name]) => name === SESSION) ?? [];
+    expect(handedTo('createOpenSpeech', signs ?? '')).toHaveLength(1);
+  });
+
+  const TIMING = 'timing: config.timing,';
+  it.each<readonly [string, string, (source: string) => string]>([
+    [
+      'a guard window of its own for phone calls',
+      'voice/plugin.ts',
+      (source) => source.replace(TIMING, 'timing: { ...config.timing, consentGuardMs: 0 },'),
+    ],
+    [
+      'a timing made elsewhere for phone calls',
+      'voice/plugin.ts',
+      (source) => source.replace(TIMING, 'timing: shorter(config.timing),'),
+    ],
+    [
+      'a timing made elsewhere for typed calls',
+      'dev/typed-call/calls.ts',
+      (source) => source.replace(TIMING, 'timing: typedTiming,'),
+    ],
+    [
+      'a member of its own for the times of the rule',
+      'dev/typed-call/calls.ts',
+      (source) => source.replace(TIMING, `${TIMING}\n      startOfSpeech: { baseMs: 0 },`),
+    ],
+    [
+      'members that cannot be read here',
+      'voice/plugin.ts',
+      (source) => source.replace(TIMING, `${TIMING}\n      ...options.forTests,`),
+    ],
+    [
+      'another clock',
+      'voice/plugin.ts',
+      (source) =>
+        source.replace(
+          /createCallSession\(\{([\s\S]*?)clock,/,
+          'createCallSession({$1clock: ahead,',
+        ),
+    ],
+    [
+      'the session factory under another name',
+      'voice/plugin.ts',
+      (source) => `${source}\nconst build = createCallSession;\n`,
+    ],
+    [
+      'the session factory imported under another name',
+      'dev/typed-call/calls.ts',
+      (source) => source.replace('{ createCallSession }', '{ createCallSession as build }'),
+    ],
+    [
+      'a further place that builds sessions',
+      'app.ts',
+      (source) => `${source}\ncreateCallSession({ clock, timing: config.timing });\n`,
+    ],
+    [
+      'a shorter guard window for the signs alone',
+      SESSION,
+      (source) => source.replace('guardMs: deps.timing.consentGuardMs }', 'guardMs: 0 }'),
+    ],
+    [
+      'the rule asked by another file',
+      'voice/plugin.ts',
+      (source) => `${source}\ncertainlyBeganAfter({ ...said, guardMs: 0 });\n`,
+    ],
+    [
+      'a time of the rule used elsewhere',
+      'dev/typed-call/calls.ts',
+      (source) => `${source}\nimport { UNKNOWN_START_BASE_MS } from './times.js';\n`,
+    ],
+    [
+      'a value given to the guard window outside the configuration',
+      'app.ts',
+      (source) => `${source}\nconfig.timing.consentGuardMs = 0;\n`,
+    ],
+  ])('[T15] the search finds %s, put into a real file', (_name, file, change) => {
+    const found = otherTimings(withChange(file, change));
+    expect(found.length).toBeGreaterThan(0);
+    for (const line of found) expect(line.startsWith(`${file} `), line).toBe(true);
+  });
+});

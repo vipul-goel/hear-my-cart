@@ -60,6 +60,7 @@ import {
 } from './key-lines-support.js';
 import { readyRefused, statusNow } from './menu-repeat-support.js';
 import {
+  LONG_SINCE_MS,
   WELCOME_SILENCE_MS,
   conversationHarness,
   soloCall,
@@ -206,11 +207,16 @@ async function heard(h: ConversationHarness): Promise<string[]> {
 
 /**
  * A new call whose speech goes to a test resolver: before anything is sent, or once the welcome
- * has been sent.
+ * has been sent. Words that come before the first line of the demo is sent are used.
  */
 async function newCallHeard(welcomeSent: boolean): Promise<Pick<Call, 'h' | 'resolver'>> {
   const resolver = wordsResolver();
-  const h = followed(conversationHarness({ parts: (real) => ({ ...real, resolver }) }));
+  const h = followed(
+    conversationHarness({
+      parts: (real) => ({ ...real, resolver }),
+      reachedBasketAgoMs: LONG_SINCE_MS,
+    }),
+  );
   if (welcomeSent) {
     await h.settle();
     expect(h.fresh(), 'the welcome').toEqual([welcome()]);

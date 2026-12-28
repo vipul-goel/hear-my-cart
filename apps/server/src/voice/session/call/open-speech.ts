@@ -1,52 +1,80 @@
+import type { Clock } from '@hear-my-cart/domain/kernel';
+
+import { certainlyBeganAfter } from './certainly-after.js';
+
 /*
- * Whether a caller utterance began before the call flow said that speech starts afresh
+ * Whether a caller utterance may have begun before the call flow said that speech starts afresh
  * (`InputModes.speechStartsAfresh`), as it does when the call reaches its basket. Such an utterance
- * was meant for the part of the call before: the flow is handed it marked
+ * may have been meant for the part of the call before: the flow is handed it marked
  * (`SpeechTurn.begunBefore`), and decides what becomes of it.
  *
- * The platform gives no time at which an utterance began. So every sign that the caller is speaking
- * counts as one of an utterance that is open, from the first such sign after a final prompt until
- * the next final prompt: a partial prompt, an interruption by the caller's voice, and the platform's
- * event about the caller's speech, whatever it says. Speech interpretation being paused changes
- * none of it. A key is no sign.
+ * The platform gives no time at which an utterance began. So the signs that the caller is speaking
+ * are kept here, and certainly-after.ts judges from them. A sign is a partial prompt, an
+ * interruption by the caller's voice, or the platform's event about the caller's speech, whatever it
+ * says. Each belongs to the utterance that the next final prompt ends. Speech interpretation being
+ * paused changes none of it. A key is no sign.
  *
- * Only the order of what arrived is kept, as two facts: never a word, a time or a count. The answer
- * errs to one side: a sign that belonged to no utterance, such as noise, marks the next utterance
- * as begun before, and the caller is asked for it once more. An utterance of which no sign came
- * before its words is not marked.
+ * What is kept is two times and one fact, in memory alone and never logged: when the first sign
+ * since the last final prompt came, when the flow last said that speech starts afresh, and whether a
+ * final prompt has come since. Never a word: those of a final prompt are looked at as it comes, for
+ * their number, and let go.
+ *
+ * The answer errs to one side. An utterance is marked unless it certainly began after that point,
+ * so one that did begin after it can be marked too, and the caller is then asked for it once more.
+ * That happens at most once for each time the flow says that speech starts afresh, since whatever
+ * follows the first final prompt after it began later.
  */
 
 /** The signs of one call's open utterance, and the point the flow marked. */
 export interface OpenSpeech {
-  /** A sign that the caller is speaking came in. */
+  /** A sign that the caller is speaking came in now. */
   sign(): void;
-  /** The flow said that speech starts afresh: an utterance open now began before that. */
+  /** The flow says that speech starts afresh now. */
   startsAfresh(): void;
   /**
-   * A final prompt came in, so the utterance is over, used or dropped. True when it was open as the
-   * flow said that speech starts afresh. The next utterance starts from nothing.
+   * A final prompt with these words came in now, so the utterance is over, used or dropped. True
+   * unless it certainly began after the flow last said that speech starts afresh; false on a call
+   * whose flow has not said so. The next utterance starts from nothing.
    */
-  ended(): boolean;
+  ended(words: string): boolean;
 }
 
-export function createOpenSpeech(): OpenSpeech {
-  /** A sign came in since the last final prompt. */
-  let open = false;
-  /** An utterance was open as the flow said that speech starts afresh, and has not ended yet. */
-  let begunBefore = false;
+export interface OpenSpeechParts {
+  readonly clock: Clock;
+  /** How long after that point a first sign must come to be of speech that began after it. */
+  readonly guardMs: number;
+}
+
+export function createOpenSpeech({ clock, guardMs }: OpenSpeechParts): OpenSpeech {
+  /** When the first sign since the last final prompt came in. */
+  let firstSignAt: number | null = null;
+  /** When the flow last said that speech starts afresh. */
+  let moment: number | null = null;
+  /** Whether a final prompt has come in since then. */
+  let finalSince = false;
 
   return Object.freeze({
     sign(): void {
-      open = true;
+      firstSignAt ??= clock.now();
     },
     startsAfresh(): void {
-      if (open) begunBefore = true;
+      moment = clock.now();
+      finalSince = false;
     },
-    ended(): boolean {
-      const was = begunBefore;
-      open = false;
-      begunBefore = false;
-      return was;
+    ended(words: string): boolean {
+      const after =
+        moment === null ||
+        certainlyBeganAfter({
+          moment,
+          guardMs,
+          finalSince,
+          firstSignAt,
+          wordsAt: clock.now(),
+          words,
+        });
+      firstSignAt = null;
+      finalSince = true;
+      return !after;
     },
   });
 }

@@ -21,6 +21,8 @@ import {
   recordsOf,
   settle,
   startListening,
+  types,
+  typesTwice,
   type LiveWorld,
   type Terminal,
 } from './test-support.js';
@@ -102,7 +104,7 @@ describe('[F10] the end of a typed call', () => {
       const before = world.scheduler.pendingCount();
       const { terminal, lane } = await linkedCall(world, 'Lane A');
       // In the middle of a readback, so the gate and the draft have timers of their own.
-      terminal.say(ASK_ONE_COFFEE);
+      await typesTwice(world, terminal, ASK_ONE_COFFEE);
       await settle(world, terminal);
       expect(terminal.fresh()).toEqual([WORDS.coffeeReadback]);
       terminal.shown(terminal.numberOf(WORDS.coffeeReadback));
@@ -184,7 +186,7 @@ describe('[F10] the end of a typed call', () => {
   it('[T15] nothing that comes after an unreadable frame is handled', async () => {
     const world = await startListening();
     const { terminal, lane } = await linkedCall(world, 'Lane A');
-    terminal.say(ASK_ONE_COFFEE);
+    await types(world, terminal, ASK_ONE_COFFEE);
     await settle(world, terminal);
     terminal.shown(terminal.numberOf(WORDS.coffeeReadback));
     await pass(world, GUARD_MS, terminal);
@@ -222,7 +224,7 @@ describe('[F10] two typed calls side by side', () => {
     );
 
     // Both are read a request; only the second terminal reports it as shown.
-    for (const { terminal } of [one, two]) terminal.say(ASK_ONE_COFFEE);
+    for (const { terminal } of [one, two]) await types(world, terminal, ASK_ONE_COFFEE);
     await settle(world, one.terminal, two.terminal);
     const readback = two.terminal.numberOf(WORDS.coffeeReadback);
     expect(one.terminal.numberOf(WORDS.coffeeReadback)).toBe(readback);

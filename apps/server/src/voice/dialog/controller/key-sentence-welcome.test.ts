@@ -42,7 +42,7 @@ import {
   sendHeard,
   statusNow,
 } from './menu-repeat-support.js';
-import { conversationHarness, type ConversationHarness } from './test-support.js';
+import { LONG_SINCE_MS, conversationHarness, type ConversationHarness } from './test-support.js';
 import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './words.js';
 
 /*
@@ -109,11 +109,15 @@ function startOf(mode: CallMode): 'unpaired' | 'linked' {
 
 /**
  * A new call whose speech goes to a test resolver, with nothing sent yet: the welcome waits to be.
- * `mode` is the mode its choice will take up.
+ * `mode` is the mode its choice will take up. Words that come before its first line is sent are used.
  */
 function newCall(mode: CallMode, start = startOf(mode)): Call {
   const resolver = wordsResolver();
-  const h = conversationHarness({ start, parts: (real) => ({ ...real, resolver }) });
+  const h = conversationHarness({
+    start,
+    parts: (real) => ({ ...real, resolver }),
+    reachedBasketAgoMs: LONG_SINCE_MS,
+  });
   callsOfThisTest.push(h);
   return { h, resolver, mode };
 }

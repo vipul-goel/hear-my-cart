@@ -258,7 +258,10 @@ async function openCall({ env = {}, silentPlatform = false }: CallOptions = {}):
     },
     sync: () => h.settle(),
   });
-  if (!silentPlatform) await player.playOut({ pass });
+  // The first words after the link are used only when they surely began after it, so some time passes
+  // before the caller speaks. A silent platform reports nothing in it: only the clock moves.
+  if (silentPlatform) await pass(GUARD_MS);
+  else await player.playOut({ pass });
   expect(h.fresh().at(-1), 'the call is linked').toMatch(/^Connected\./);
   const model = scriptModel(h);
   model.answer(HELLO, UNSUPPORTED);

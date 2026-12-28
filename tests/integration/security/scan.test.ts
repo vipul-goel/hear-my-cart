@@ -481,8 +481,14 @@ describe('[T15] the log of a call', () => {
     const call = await caller.connect();
     await flush(call, testApp.scheduler);
     for (const key of `1${CODE}#`) call.press(key);
-    call.say(`my code is ${[...CODE].join(' ')}`);
+    // As on a phone, and begun after the demo has started, so that the call works the words out.
+    const pass = (ms: number) => flush(call, testApp.scheduler, ms);
+    await pass(testApp.config.timing.consentGuardMs);
+    const linesBefore = call.utterances().length;
+    await call.speak(`my code is ${[...CODE].join(' ')}`, { pass });
     await flush(call, testApp.scheduler, 1_000);
+    expect(call.utterances().length, 'the words were answered').toBeGreaterThan(linesBefore);
+    expect(call.heard('I did not catch that. Please say it again.'), 'they were used').toBe(0);
     expect(testApp.capture.lines.length).toBeGreaterThan(5);
 
     const root = await makeFolder({ 'server.log': testApp.capture.lines.join('') });

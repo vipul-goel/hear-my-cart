@@ -400,14 +400,22 @@ export async function press(
 
 /**
  * The caller speaks; once all calls have settled, resolves with every line the call heard since
- * the test last observed its lines (`heard`).
+ * the test last observed its lines (`heard`). Before the link the words come at once. After it they
+ * come as on a phone, because the call uses only words that it can tell began after the link: once
+ * the guard window has passed the platform reports that the caller began to speak, the time it takes
+ * to speak passes, and the words come after it.
  */
 export async function say(
   world: StaffedWorld,
   staffed: StaffedCall,
   text: string,
 ): Promise<string[]> {
-  staffed.call.say(text);
+  if (staffed.call.utterances().includes(CONNECTED)) {
+    await advance(world, world.testApp.config.timing.consentGuardMs);
+    await staffed.call.speak(text, { pass: (ms) => advance(world, ms) });
+  } else {
+    staffed.call.say(text);
+  }
   await settle(world);
   return heard(staffed);
 }

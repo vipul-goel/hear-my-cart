@@ -481,15 +481,38 @@ export async function drain(conversation: Conversation): Promise<void> {
   await wait(conversation, drainMs(conversation.timing));
 }
 
-/** One complete caller utterance: a final prompt, after any partial prompts given. */
+/** The conversations whose caller has said something since the basket was reached (`startSolo`). */
+const haveSpoken = new WeakSet<Conversation>();
+
+/** The words of an utterance: a final prompt, after any partial prompts given. */
+async function sayWords(
+  conversation: Conversation,
+  text: string,
+  options: { readonly partials?: readonly string[] } = {},
+): Promise<void> {
+  haveSpoken.add(conversation);
+  conversation.said.push(text);
+  conversation.call.say(text, options);
+  await flush(conversation.call, conversation.app.scheduler);
+}
+
+/**
+ * One complete caller utterance: a final prompt, after any partial prompts given. The first words of a
+ * call, and the first on a new basket, come as on a phone: the platform reports that the caller began to
+ * speak, and the words come `UTTERANCE_MS` later. On a new basket the call uses them only when it can
+ * tell that they began on it. Any other words come at once, so that a test can count the time from them.
+ */
 export async function say(
   conversation: Conversation,
   text: string,
   options: { readonly partials?: readonly string[] } = {},
 ): Promise<void> {
-  conversation.said.push(text);
-  conversation.call.say(text, options);
-  await flush(conversation.call, conversation.app.scheduler);
+  if (!haveSpoken.has(conversation)) {
+    conversation.call.sendInfo({ name: 'clientSpeaking', value: 'on' });
+    await wait(conversation, UTTERANCE_MS);
+    conversation.call.sendInfo({ name: 'clientSpeaking', value: 'off' });
+  }
+  await sayWords(conversation, text, options);
 }
 
 /**
@@ -512,7 +535,7 @@ export function bargeIn(conversation: Conversation): void {
 export async function sayOver(conversation: Conversation, text: string): Promise<void> {
   bargeIn(conversation);
   await wait(conversation, UTTERANCE_MS);
-  await say(conversation, text);
+  await sayWords(conversation, text);
 }
 
 /** Keypresses, one `dtmf` message each. */
@@ -561,6 +584,7 @@ export async function startSolo(conversation: Conversation): Promise<void> {
     callsOf(conversation.fake, 'session.startSolo').map((call) => call.result.ok),
     'the solo demo started',
   ).toEqual([true]);
+  haveSpoken.delete(conversation);
 }
 
 /** Every `config` message the server sent on the call, in order. */

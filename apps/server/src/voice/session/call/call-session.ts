@@ -64,8 +64,9 @@ import { createUnheardSpeech } from './unheard.js';
  * told its words, so that it knows a line of its own from any other.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
- * reaches its basket. A caller utterance that was open then is handed to the flow marked as begun
- * before (`SpeechTurn.begunBefore`, open-speech.ts).
+ * reaches its basket. The first caller utterance that ends after that is handed to the flow marked
+ * (`SpeechTurn.begunBefore`), unless it certainly began after it (open-speech.ts, and
+ * certainly-after.ts for the rule).
  *
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
@@ -218,8 +219,8 @@ export const createCallSession: CreateCallSession = (deps) => {
   const keyCuts = createKeyCuts(clock);
   /** What the caller's voice cut off before any of it was heard. */
   const unheard = createUnheardSpeech();
-  /** Whether a caller utterance was open as the flow said that speech starts afresh. */
-  const openSpeech = createOpenSpeech();
+  /** Whether a caller utterance may have begun before the flow said that speech starts afresh. */
+  const openSpeech = createOpenSpeech({ clock, guardMs: deps.timing.consentGuardMs });
 
   /**
    * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
@@ -499,9 +500,9 @@ export const createCallSession: CreateCallSession = (deps) => {
 
   const handlePrompt = (prompt: RelayPrompt): void => {
     // A partial prompt is a sign of an utterance that is open, and a final prompt ends it, paused
-    // or not. One that was open as the flow said that speech starts afresh began before that.
+    // or not. One that may have begun before the flow said that speech starts afresh is marked.
     let begunBefore = false;
-    if (prompt.final) begunBefore = openSpeech.ended();
+    if (prompt.final) begunBefore = openSpeech.ended(prompt.text);
     else openSpeech.sign();
     // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
     // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is

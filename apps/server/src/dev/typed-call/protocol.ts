@@ -7,10 +7,10 @@ import { DTMF_KEYS } from '../../voice/twilio/types.js';
  * each other over one WebSocket. One socket is one typed call: opening it is dialling, and closing
  * it, from either side and for any reason, is hanging up.
  *
- * The terminal stands in for the phone and the speech platform. It says what a person typed, and
- * when it has shown a line to its end. It can name nothing else: no event of the platform, no call,
- * no lane and no account. The server turns what was typed into the platform's own messages before
- * the call session sees it.
+ * The terminal stands in for the phone and the speech platform. It says that a person began to type a
+ * sentence, what a person typed, and when it has shown a line to its end. It can name nothing else:
+ * no event of the platform, no call, no lane and no account. The server turns what was typed into the
+ * platform's own messages before the call session sees it.
  *
  * Every message is one JSON text frame, read strictly: an unknown type, an unknown or missing
  * field, or a value out of range makes the whole frame unreadable.
@@ -32,6 +32,8 @@ export const MAX_TYPED_KEYS = 32;
 const LineNumberSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 
 const TerminalMessageSchema = z.discriminatedUnion('type', [
+  /** A person has begun to type a sentence. Nothing of it is told: not a letter, nor how many. */
+  z.strictObject({ type: z.literal('typing') }),
   /** One typed sentence, as final speech. */
   z.strictObject({
     type: z.literal('speech'),

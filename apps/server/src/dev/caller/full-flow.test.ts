@@ -17,7 +17,7 @@ import {
   startTerminal,
   type RunningTerminal,
 } from './real-server/test-support.js';
-import { keyboard, labelled } from './test-support.js';
+import { TYPING_MS, isSentence, keyboard, labelled } from './test-support.js';
 
 /*
  * Whole typed calls with the default settings: the terminal's own client dials the real server,
@@ -82,7 +82,8 @@ function recordsOf(server: TestApp, message: string): Record<string, unknown>[] 
 async function atKeyboard() {
   const server = await createTestApp();
   const typing = keyboard();
-  const terminal = await startTerminal(server, { lines: typing.lines, atKeyboard: true });
+  const { lines, onTyping } = typing;
+  const terminal = await startTerminal(server, { lines, onTyping, atKeyboard: true });
   let taken = 0;
   /** What was printed since this was last asked. */
   const fresh = (): string[] => {
@@ -97,8 +98,15 @@ async function atKeyboard() {
     await terminal.until(() => heard().length >= lines.length, `"${lines.at(-1) ?? ''}"`);
     expect(fresh()).toEqual(lines);
   };
-  /** Types a line and lets the server read it, with no time passing. */
+  /**
+   * Types a line and lets the server read it. A sentence takes the time to type it, from its first
+   * character on. For a line of keys or a command no time passes.
+   */
   const type = async (line: string): Promise<void> => {
+    if (isSentence(line)) {
+      typing.begin();
+      await terminal.pass(TYPING_MS);
+    }
     typing.type(line);
     await terminal.settle();
   };

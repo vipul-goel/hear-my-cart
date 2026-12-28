@@ -31,9 +31,35 @@ const WORDS = 'how many marmalade jars';
 const PARTIAL = prompt('how many', false);
 const FINAL = prompt(WORDS);
 
+/** The guard window, as the default configuration gives it. */
+const GUARD_MS = 300;
+/** How long the call goes on after the flow says that speech starts afresh, before anything comes. */
+const PAUSE_MS = 1_000;
+/** How long the words of an utterance take to come, after whatever came before them. */
+const SPEAKING_MS = 5_000;
+
+/** The signs of a call with a clock, on which time passes as it does when a caller speaks. */
+function openSpeechOfCall() {
+  const clock = createFakeScheduler(1_000_000);
+  const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
+  return {
+    sign: (): void => {
+      open.sign();
+    },
+    startsAfresh: (): void => {
+      open.startsAfresh();
+      clock.advanceBy(PAUSE_MS);
+    },
+    ended: (): boolean => {
+      clock.advanceBy(SPEAKING_MS);
+      return open.ended(WORDS);
+    },
+  };
+}
+
 describe('[T15] the signs of an utterance that is open', () => {
   it('[T15] an utterance with a sign of it before the flow says that speech starts afresh began before; one with none did not', () => {
-    const open = createOpenSpeech();
+    const open = openSpeechOfCall();
     expect(open.ended(), 'nothing was marked').toBe(false);
     open.sign();
     open.startsAfresh();
@@ -47,7 +73,7 @@ describe('[T15] the signs of an utterance that is open', () => {
   });
 
   it('[T15] only the utterance that was open is marked: the one after it starts from nothing', () => {
-    const open = createOpenSpeech();
+    const open = openSpeechOfCall();
     open.sign();
     open.sign();
     open.startsAfresh();
@@ -59,7 +85,7 @@ describe('[T15] the signs of an utterance that is open', () => {
   });
 
   it('[T15] a final prompt ends the utterance before the mark: the next one did not begin before', () => {
-    const open = createOpenSpeech();
+    const open = openSpeechOfCall();
     open.sign();
     expect(open.ended()).toBe(false);
     open.startsAfresh();
@@ -77,8 +103,9 @@ interface Call {
   readonly capture: LineCapture;
   /** What the flow does as it is handed a final utterance. */
   onSpeech: () => void;
+  /** Messages arrive one after another, a final prompt once its words have been spoken. */
   hear(...wires: readonly Wire[]): void;
-  /** The flow says that speech starts afresh, as from a step of its own. */
+  /** The flow says that speech starts afresh, as from a step of its own, and a moment passes. */
   startsAfresh(): void;
 }
 
@@ -117,7 +144,7 @@ function call(track: Track): Call {
     clock: scheduler,
     scheduler,
     logger,
-    timing: { consentGuardMs: 300, alertQuietMs: 1_500, coalesceMs: 750 },
+    timing: { consentGuardMs: GUARD_MS, alertQuietMs: 1_500, coalesceMs: 750 },
     tracker: track(scheduler, logger),
     flow,
   });
@@ -128,11 +155,15 @@ function call(track: Track): Call {
     capture,
     onSpeech: () => undefined,
     hear: (...wires) => {
-      for (const wire of wires) session.onMessage(inbound(wire));
+      for (const wire of wires) {
+        if (wire === FINAL) scheduler.advanceBy(SPEAKING_MS);
+        session.onMessage(inbound(wire));
+      }
     },
     startsAfresh: () => {
       expect(typeof session.input.speechStartsAfresh, 'the session takes it').toBe('function');
       session.input.speechStartsAfresh?.();
+      scheduler.advanceBy(PAUSE_MS);
     },
   };
   session.start();
@@ -167,7 +198,7 @@ describe.each(TRACKERS)('[T15] a call with $name', ({ track }) => {
     },
   );
 
-  it('[T15] signs that come after it, also just before the words, mark nothing', () => {
+  it('[T15] signs that come well after it, and well before the words, mark nothing', () => {
     const c = call(track);
     c.startsAfresh();
     c.hear(CALLER_ON, INTERRUPT, PARTIAL, CALLER_OFF, FINAL);

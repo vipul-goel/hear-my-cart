@@ -14,6 +14,7 @@ import {
   type RelayCall,
 } from '../../../support/mock-relay-caller/index.js';
 import { LOCAL_VALUES, PUBLIC_BASE_URL } from '../../voice/voice-call.js';
+import { CONNECTED } from './words.js';
 
 /*
  * A shopper on the phone: the signed webhook of an incoming call, the signed relay socket, keys and
@@ -89,6 +90,8 @@ export class Caller {
   readonly #spoken: string[] = [];
   readonly #keys: string[] = [];
   #observed = 0;
+  /** How many lines the call had said when the caller last said something. */
+  #linesAtSpeech = 0;
   /** Without a tracker: how many lines have had their time to play. */
   #played = 0;
   #hungUp = false;
@@ -189,12 +192,22 @@ export class Caller {
     });
   }
 
-  /** Says something and gives the lines heard since last asked, once everything has settled. */
+  /**
+   * Says something and gives the lines heard since last asked, once everything has settled. The first
+   * words after "Connected." come as on a phone, because the call uses them only when it can tell that
+   * they began after the link: the platform reports that the caller began to speak, the time it takes
+   * to speak passes, and the words come after it. Any other words come at once, so that a test can
+   * count the time from them. `relay.say` always sends the words alone, with no time passing.
+   */
   say(text: string): Promise<string[]> {
-    return this.#send(1, () => {
-      this.relay.say(text);
+    const linkedSince = this.relay.utterances().lastIndexOf(CONNECTED) >= this.#linesAtSpeech;
+    const speak = async (): Promise<void> => {
       this.#spoken.push(text);
-    });
+      if (linkedSince) await this.relay.speak(text, { pass: (ms) => this.#host.pass(ms) });
+      else this.relay.say(text);
+      this.#linesAtSpeech = this.relay.utterances().length;
+    };
+    return this.#send(linkedSince ? 3 : 1, speak);
   }
 
   /** A transcript the platform has not finished: never an utterance. */
@@ -212,9 +225,9 @@ export class Caller {
    * On a call that closes meanwhile `sync` ends with the socket, and the count below tells what was
    * lost.
    */
-  async #send(messages: number, send: () => void): Promise<string[]> {
+  async #send(messages: number, send: () => Promise<void> | void): Promise<string[]> {
     const before = this.#received();
-    send();
+    await send();
     if (messages > 1) await this.relay.sync();
     await this.#host.settle();
     if (this.#received() - before < messages) {
@@ -382,6 +395,8 @@ function openOnly(relay: RelayCall, onKeys: (keys: string) => void): RelayCall {
     sendRaw(frame) {
       open().sendRaw(frame);
     },
+    // Async, so that a call that is closed rejects and does not throw.
+    speak: async (text, options) => open().speak(text, options),
   };
 }
 

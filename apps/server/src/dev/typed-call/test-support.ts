@@ -51,6 +51,7 @@ export const WORDS = Object.freeze({
   codePrompt: 'Please say the six-digit code from the cashier.',
   waiting: 'Waiting for the cashier to accept.',
   connected: 'Connected. Ask about your bill or press 0 for help.',
+  sayAgain: 'I did not catch that. Please say it again.',
   coffeeReadback: `Instant coffee, 200 g packet. Ask the cashier to change two packets to one? ${SEND_KEYS}`,
   tooEarly: 'That key came before the message finished, so it did not count. Nothing was sent.',
   sending: 'Sending your request.',
@@ -249,6 +250,34 @@ export async function pass(world: World, ms: number, ...calls: readonly Terminal
   await settle(world, ...calls);
   await advance(world, ms);
   await settle(world, ...calls);
+}
+
+/** How long a person here takes to type a sentence, in milliseconds. */
+const TYPING_MS = 500;
+
+/**
+ * A person types a sentence, as at a real keyboard: once the guard window has passed the terminal
+ * tells that a sentence was begun, the time it takes to type it passes, and the sentence comes after
+ * it. The first words after a link must come so, since the call uses only words that it can tell
+ * began after it. `say` sends the sentence alone, with no time passing.
+ */
+export async function types(world: World, terminal: Terminal, text: string): Promise<void> {
+  await pass(world, GUARD_MS, terminal);
+  terminal.send({ type: 'typing' });
+  await pass(world, TYPING_MS, terminal);
+  terminal.say(text);
+}
+
+/**
+ * A person types a sentence in the very moment of the link, for a test that counts the time from
+ * before it. The call cannot tell that it began after the link, so it asks to say it again; the same
+ * sentence once more certainly did, and is used. No time passes.
+ */
+export async function typesTwice(world: World, terminal: Terminal, text: string): Promise<void> {
+  terminal.say(text);
+  await settle(world, terminal);
+  expect(terminal.fresh()).toEqual([WORDS.sayAgain]);
+  terminal.say(text);
 }
 
 /** Resolves once the app has written a line with this message, which a lost socket does late. */

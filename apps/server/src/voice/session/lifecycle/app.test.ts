@@ -121,6 +121,12 @@ async function flush(call: RelayCall, scheduler: FakeScheduler, ms = 0): Promise
   await call.sync();
 }
 
+/** The caller speaks as on a phone: a moment later, for as long as the words take to say. */
+async function speak(call: RelayCall, scheduler: FakeScheduler, words: string): Promise<void> {
+  await flush(call, scheduler, 300);
+  await call.speak(words, { pass: (ms) => scheduler.advanceByAsync(ms) });
+}
+
 function linesWith(testApp: TestApp, message: string): Record<string, unknown>[] {
   return testApp.capture.records().filter((record) => record.msg === message);
 }
@@ -252,7 +258,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
       await flush(call, testApp.scheduler);
     }
     for (const words of ['what is the total', 'how many packets of rice are on my bill']) {
-      call.say(words);
+      await speak(call, testApp.scheduler, words);
       await flush(call, testApp.scheduler);
     }
     await flush(call, testApp.scheduler, 45_000);

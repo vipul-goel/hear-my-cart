@@ -1,4 +1,5 @@
 import { CallHandleSchema, CallSidSchema, type InputMode } from '@hear-my-cart/contracts';
+import type { Clock } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, expect } from 'vitest';
 
@@ -40,6 +41,7 @@ import {
   type Utterance,
   type UtteranceId,
 } from '../../session/index.js';
+import { CALLER_OFF, CALLER_ON } from '../../session/playback/test-support.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
@@ -72,6 +74,15 @@ const ITEM_WORDS =
 export const GUARD_MS = 300;
 /** The quiet window after caller speech, as the default configuration gives it. */
 export const QUIET_MS = 1_500;
+/**
+ * So long after the call reached its basket, any words the caller says certainly began after it
+ * (session/call/certainly-after.ts).
+ */
+export const LONG_SINCE_MS = 60_000;
+/** How long a caller waits before speaking when the call has only just reached its basket. */
+const BEFORE_SPEECH_MS = GUARD_MS;
+/** How long that caller speaks: the shortest time from the first sign to the words on a live call. */
+const SPEECH_MS = 500;
 /** The silence before the welcome choices are said again, as the default configuration gives it. */
 export const WELCOME_SILENCE_MS = 8_000;
 
@@ -122,6 +133,14 @@ export interface ConversationHarnessOptions {
    * that call throw, and the session is not told. Default: every call reaches the session.
    */
   readonly afreshThrows?: () => boolean;
+  /**
+   * How long before now the session is to take it that the call reached its basket, when it does.
+   * With `LONG_SINCE_MS` the first words after it are used even when no time has passed since, as in
+   * a test whose words come before the first line of the basket is sent. No phone call is like that:
+   * what a call does with words that come so soon is in words-soon-after-link.test.ts. Nothing but
+   * that one time is changed, and only for the session. Default: 0, the time as it is.
+   */
+  readonly reachedBasketAgoMs?: number;
 }
 
 interface FakePort extends RelaySocketPort {
@@ -161,7 +180,11 @@ export interface ConversationHarness {
   /** The calls into dialog modules since the previous call of `freshCalls`, outermost only. */
   freshCalls(): string[];
   press(keys: string): void;
-  /** Caller speech: a final prompt, or a partial one. */
+  /**
+   * Caller speech: a final prompt, or a partial one. The first words after the call reached its
+   * basket are spoken as on a phone: a moment after it, the platform's event that the caller began
+   * to speak, and the words once they have been spoken. All others come at once, with no time passing.
+   */
   speak(text: string, final?: boolean): void;
   /** The platform reports that the caller cut into the speech. */
   interrupt(): void;
@@ -281,26 +304,25 @@ export function outermost(trace: readonly string[]): string[] {
 /**
  * The flow's view of the session, recording every utterance queued and every turn worked out. Its
  * `end` throws, without asking the session, whenever `endThrows` says so, and so does its
- * `input.speechStartsAfresh` whenever `afreshThrows` is given and says so.
+ * `input.speechStartsAfresh` whenever `afreshThrows` says so. Otherwise `startsAfresh` is handed
+ * what tells the session, and calls it.
  */
 function recordingView(
   inner: FlowSession,
   queued: Utterance[],
   understood: Turn[],
   endThrows: () => boolean,
-  afreshThrows: (() => boolean) | undefined,
+  afreshThrows: () => boolean,
+  startsAfresh: (tellSession: () => void) => void,
 ): FlowSession {
   const { sayAside } = inner.speech;
-  const input: FlowSession['input'] =
-    afreshThrows === undefined
-      ? inner.input
-      : Object.freeze({
-          ...inner.input,
-          speechStartsAfresh: () => {
-            if (afreshThrows()) throw new Error('The session could not be told.');
-            inner.input.speechStartsAfresh?.();
-          },
-        });
+  const input: FlowSession['input'] = Object.freeze({
+    ...inner.input,
+    speechStartsAfresh: () => {
+      if (afreshThrows()) throw new Error('The session could not be told.');
+      startsAfresh(() => inner.input.speechStartsAfresh?.());
+    },
+  });
   const speech: FlowSpeechQueue = Object.freeze({
     say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
       queued.push(utterance);
@@ -449,6 +471,11 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
   const queued: Utterance[] = [];
   const understood: Turn[] = [];
   const turns: SpeechTurn[] = [];
+  /** The session's clock: the call's own, but for the time at which the call reached its basket. */
+  let agoMs = 0;
+  const sessionClock: Clock = { now: () => scheduler.now() - agoMs };
+  /** When the call reached its basket, as the session has it, until the caller has said a sentence. */
+  let reachedBasketAt: number | null = null;
   let recorded: FlowSession | null = null;
   const viewOf = (inner: FlowSession): FlowSession => {
     recorded ??= recordingView(
@@ -456,7 +483,16 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       queued,
       understood,
       options.endThrows ?? (() => false),
-      options.afreshThrows,
+      options.afreshThrows ?? (() => false),
+      (tellSession) => {
+        agoMs = options.reachedBasketAgoMs ?? 0;
+        reachedBasketAt = sessionClock.now();
+        try {
+          tellSession();
+        } finally {
+          agoMs = 0;
+        }
+      },
     );
     return recorded;
   };
@@ -515,7 +551,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     call: { handle, callSid: CallSidSchema.parse('CA' + 'e'.repeat(32)) },
     port,
     messages: relayMessages,
-    clock: scheduler,
+    clock: sessionClock,
     scheduler,
     logger,
     timing: config.timing,
@@ -568,6 +604,15 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       for (const key of keys) deliver({ type: 'dtmf', digit: key });
     },
     speak(text, final = true) {
+      const justReached =
+        reachedBasketAt !== null && scheduler.now() - reachedBasketAt < LONG_SINCE_MS;
+      if (final && justReached && !callSession.paused()) {
+        scheduler.advanceBy(BEFORE_SPEECH_MS);
+        deliver(CALLER_ON);
+        scheduler.advanceBy(SPEECH_MS);
+        deliver(CALLER_OFF);
+      }
+      if (final) reachedBasketAt = null;
       deliver({ type: 'prompt', voicePrompt: text, last: final });
     },
     interrupt() {
@@ -602,22 +647,32 @@ function forget(h: ConversationHarness): ConversationHarness {
   return h;
 }
 
-/** A call of a solo demo: the welcome, then 1, with every line sent. */
+/**
+ * A call of a solo demo: the welcome, then 1, with every line sent. The session takes it that the
+ * demo began long since, so a test can speak, or cut into a line, with no time passing.
+ */
 export async function soloCall(
   options: Omit<ConversationHarnessOptions, 'start'> = {},
 ): Promise<ConversationHarness> {
-  const h = conversationHarness(options);
+  const h = conversationHarness({ reachedBasketAgoMs: LONG_SINCE_MS, ...options });
   await h.settle();
   h.press('1');
   await h.settle();
   return forget(h);
 }
 
-/** A staffed call whose facades are linked to the lane: the welcome, then 2, which connects it. */
+/**
+ * A staffed call whose facades are linked to the lane: the welcome, then 2, which connects it. The
+ * session takes it that it was connected long since, as for `soloCall`.
+ */
 export async function staffedCall(
   options: Omit<ConversationHarnessOptions, 'start'> = {},
 ): Promise<ConversationHarness> {
-  const h = conversationHarness({ ...options, start: 'linked' });
+  const h = conversationHarness({
+    reachedBasketAgoMs: LONG_SINCE_MS,
+    ...options,
+    start: 'linked',
+  });
   await h.settle();
   h.press('2');
   await h.settle();

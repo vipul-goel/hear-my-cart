@@ -6,6 +6,7 @@ import {
   type Interface,
 } from 'node:readline';
 
+import { KEY_MARKER } from './input.js';
 import { MOCK_CALL_LABEL, type TextSink } from './label.js';
 
 /*
@@ -17,7 +18,8 @@ import { MOCK_CALL_LABEL, type TextSink } from './label.js';
  *   while a person is typing goes above the prompt, and what they have typed so far is drawn
  *   again. Ctrl-C, and Ctrl-D on an empty line, end the input. When the window is resized while
  *   typed text covers several rows, nothing here follows how the window wraps those rows again, so
- *   parts of them may stay on the screen or be drawn over until the line is entered.
+ *   parts of them may stay on the screen or be drawn over until the line is entered. Only this kind
+ *   sees the keys as they are typed, so only it can tell that a sentence was begun.
  */
 
 /** What stands before the typed text at a keyboard. */
@@ -30,6 +32,15 @@ export interface CallerTerminal {
   readonly out: TextSink;
   /** Stops reading. At a keyboard the prompt goes too. Idempotent. */
   close(): void;
+}
+
+export interface KeyboardTerminal extends CallerTerminal {
+  /**
+   * Calls `begun` each time a person has begun to type a sentence: once for a line, at the first
+   * character that makes it one. A blank line, and a line of keys or a command, is no sentence.
+   * Returns what stops the calls.
+   */
+  readonly onTyping: (begun: () => void) => () => void;
 }
 
 /** Lines that open their reader when the first one is asked for. */
@@ -87,24 +98,45 @@ function draw(reader: Interface, output: NodeJS.WritableStream): void {
 export function keyboardTerminal(
   input: NodeJS.ReadableStream,
   output: NodeJS.WritableStream,
-): CallerTerminal {
+): KeyboardTerminal {
   /** The reader while its prompt is on the screen. */
   let reader: Interface | null = null;
+  const listeners = new Set<() => void>();
+  /** Whether the line being typed was told as a sentence that was begun. */
+  let told = false;
+
+  /** A key was typed, and the reader has taken it. */
+  const keyTyped = (): void => {
+    const text = reader?.line.trimStart() ?? '';
+    if (told || text.length === 0 || text.startsWith(KEY_MARKER)) return;
+    told = true;
+    for (const begun of listeners) begun();
+  };
 
   return Object.freeze({
     lines: linesFrom(() => {
       const opened = createInterface({ input, output, prompt: PROMPT, terminal: true });
       reader = opened;
       opened.on('line', () => {
+        told = false;
         if (reader !== null) opened.prompt();
       });
       opened.once('close', () => {
+        input.off('keypress', keyTyped);
         erase(opened, output);
         reader = null;
       });
+      // After the reader's own listener, which is there since it was opened.
+      input.on('keypress', keyTyped);
       opened.prompt();
       return opened;
     }),
+    onTyping(begun: () => void): () => void {
+      listeners.add(begun);
+      return () => {
+        listeners.delete(begun);
+      };
+    },
     out: {
       write(text: string): void {
         if (reader !== null) erase(reader, output);

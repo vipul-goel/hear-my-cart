@@ -3,7 +3,7 @@ import process from 'node:process';
 import { readProcessEnv } from '../../config/index.js';
 import { isEntryScript } from './entry.js';
 import { printLabelled } from './label.js';
-import { runTypedCaller } from './run.js';
+import { PIPED_SENTENCE_MS, runTypedCaller } from './run.js';
 import { keyboardTerminal, plainTerminal } from './terminal.js';
 import { createTerminalClock, createTerminalScheduler } from './time.js';
 
@@ -36,6 +36,7 @@ export {
   ANSWER_GRACE_MS,
   MIN_QUIET_MS,
   NOT_FINISHED_NOTE,
+  PIPED_SENTENCE_MS,
   PRODUCTION_REFUSAL,
   QUIET_MARGIN_MS,
   QUIET_POLL_MS,
@@ -45,7 +46,7 @@ export {
 } from './run.js';
 export type { TypedCallerOptions, TypedCallerServices } from './run.js';
 export { PROMPT, keyboardTerminal, plainTerminal } from './terminal.js';
-export type { CallerTerminal } from './terminal.js';
+export type { CallerTerminal, KeyboardTerminal } from './terminal.js';
 
 /**
  * How long after the call an interrupt still does nothing, in milliseconds. `npm run` may pass a
@@ -66,8 +67,8 @@ function onInterrupt(hangUp: () => void): () => void {
 if (isEntryScript(process.argv[1], import.meta.url)) {
   const { stdin, stdout, stderr } = process;
   // Without a screen to draw on there is no prompt, even when the lines come from a keyboard.
-  const terminal =
-    stdin.isTTY && stdout.isTTY ? keyboardTerminal(stdin, stdout) : plainTerminal(stdin, stdout);
+  const keyboard = stdin.isTTY && stdout.isTTY ? keyboardTerminal(stdin, stdout) : null;
+  const terminal = keyboard ?? plainTerminal(stdin, stdout);
   try {
     process.exitCode = await runTypedCaller({
       env: readProcessEnv(),
@@ -75,6 +76,8 @@ if (isEntryScript(process.argv[1], import.meta.url)) {
       out: terminal.out,
       err: stderr,
       atKeyboard: Boolean(stdin.isTTY),
+      ...(keyboard === null ? {} : { onTyping: keyboard.onTyping }),
+      sentenceTakesMs: PIPED_SENTENCE_MS,
       services: { clock: createTerminalClock(), scheduler: createTerminalScheduler() },
       onInterrupt,
     });

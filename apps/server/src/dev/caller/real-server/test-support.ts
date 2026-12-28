@@ -5,7 +5,7 @@ import { WebSocket } from 'ws';
 
 import type { TestApp } from '../../../../../../tests/support/harness.js';
 import { MORE_MARK } from '../pace.js';
-import { bannerLines, runTypedCaller } from '../run.js';
+import { PIPED_SENTENCE_MS, bannerLines, runTypedCaller, type TypedCallerOptions } from '../run.js';
 import { agentLine, textCapture, typedInput, type TextCapture } from '../test-support.js';
 
 /*
@@ -97,7 +97,7 @@ function roundTrip(socket: WebSocket): Promise<void> {
   });
 }
 
-export interface TerminalOptions {
+export interface TerminalOptions extends Pick<TypedCallerOptions, 'onTyping'> {
   readonly lines: AsyncIterable<string>;
   readonly atKeyboard: boolean;
   readonly out?: TextCapture;
@@ -123,7 +123,10 @@ export interface RunningTerminal {
   finish(): Promise<number>;
 }
 
-/** Starts the typed caller with its real client, and returns once it is connected or has failed. */
+/**
+ * Starts the typed caller with its real client, and returns once it is connected or has failed. As
+ * the command does, it tells the server a little before each piped sentence that it has begun.
+ */
 export async function startTerminal(
   server: TestApp,
   options: TerminalOptions,
@@ -139,6 +142,8 @@ export async function startTerminal(
     out: out.sink,
     err: err.sink,
     atKeyboard,
+    onTyping: options.onTyping,
+    sentenceTakesMs: PIPED_SENTENCE_MS,
     services: { clock: scheduler, scheduler: timers.scheduler },
   }).then(
     (code) => {

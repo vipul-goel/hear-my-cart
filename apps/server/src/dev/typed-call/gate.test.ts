@@ -12,6 +12,7 @@ import {
   pass,
   settle,
   startListening,
+  types,
   type LiveWorld,
   type Terminal,
 } from './test-support.js';
@@ -38,7 +39,7 @@ async function askedForOne(): Promise<Asked> {
   const world = await startListening();
   const { terminal, lane } = await linkedCall(world, 'Lane A');
   // An answer first, so that there is an earlier line that was never reported.
-  terminal.say(ASK_COFFEES);
+  await types(world, terminal, ASK_COFFEES);
   await settle(world, terminal);
   terminal.say(ASK_ONE_COFFEE);
   await settle(world, terminal);
