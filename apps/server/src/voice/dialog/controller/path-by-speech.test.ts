@@ -13,6 +13,7 @@ import {
   codePrompt,
 } from '../../templates/pairing/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
+import { DROP_AT_LATEST_MS, SO_FAR_AT_LATEST_MS } from '../pairing/index.js';
 import {
   CODE,
   LANE,
@@ -63,6 +64,8 @@ const NUMBER_WORDS =
   /\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|double|triple)\b/i;
 /** Every word of a store or a lane. */
 const PLACE_WORDS = /\b(?:lane|store|demo)\b/i;
+/** The session's own notice after three platform errors in a row. */
+const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 /** Speech that chooses, enters and answers nothing. */
 const CHATTER = 'marmalade with gherkins';
 const CHATTER_WORDS = /marmalade|gherkins/i;
@@ -102,6 +105,15 @@ async function heard(h: ConversationHarness, ms = 0): Promise<string[]> {
 function says(h: ConversationHarness, words: string): Promise<string[]> {
   h.speak(words);
   return heard(h);
+}
+
+/** The platform's event that the caller began to speak. */
+function callerSpeaks(h: ConversationHarness): void {
+  const event = relayMessages.parseInbound(
+    JSON.stringify({ type: 'info', name: 'clientSpeaking', value: 'on' }),
+  );
+  if (event.type === 'setup') throw new Error('not a call message');
+  h.callSession.onMessage(event);
 }
 
 /** Nothing is said up to 1 ms before `ms` from now, and `lines` exactly then. */
@@ -285,6 +297,23 @@ describe('[T01][F01] typed and spoken digits never make one code', () => {
     expect(await heard(h)).toEqual([QUESTION]);
   });
 
+  it.each([
+    ['No, wait.', `${NOT_UNDERSTOOD} ${codePrompt()}`],
+    ['Sorry.', `${NOT_UNDERSTOOD} ${codePrompt()}`],
+    ['Pardon?', codePrompt()],
+    ['Say that again.', codePrompt()],
+  ] as const)(
+    '[T01][F01] "%s" with no digit said before leaves what was typed: the rest of the code, typed after it, completes it',
+    async (words, answer) => {
+      const h = await inCodeEntry();
+      h.press(CODE.slice(0, 4));
+      expect(await says(h, words)).toEqual([answer]);
+      h.press(CODE.slice(4));
+      expect(await heard(h), 'said for the last two typed digits').toEqual([QUESTION]);
+      expect(steps(h)).toEqual([`enterCode ${CODE}`]);
+    },
+  );
+
   it('[T01][F01] a typed part and spoken digits left alone run out together, with one line', async () => {
     const h = await inCodeEntry();
     expect(await says(h, 'Five zero')).toEqual([]);
@@ -412,6 +441,28 @@ describe('[T01][F01] digits held in the code entry, and time', () => {
     expect(await says(h, 'three eight one')).toEqual([QUESTION]);
   });
 
+  it.each([
+    ['partial prompts', (h: ConversationHarness) => h.speak('and', false)],
+    ['interruptions', (h: ConversationHarness) => h.interrupt()],
+    ['events that the caller is speaking', callerSpeaks],
+  ] as const)(
+    '[T01][F01] %s that never end put neither time off for ever: the count is said 10 seconds after the last digits, and 30 seconds after them they are dropped and all six asked for',
+    async (_name, sign) => {
+      const h = await inCodeEntry();
+      expect(await says(h, 'Five zero seven')).toEqual([]);
+      const noise = (): void => {
+        sign(h);
+        h.scheduler.schedule(1_300, noise);
+      };
+      noise();
+      await saidAt(h, SO_FAR_AT_LATEST_MS, ['I heard three digits so far.']);
+      await saidAt(h, DROP_AT_LATEST_MS - SO_FAR_AT_LATEST_MS, [allSixPrompt()]);
+      expect(await heard(h, 60_000), 'nothing more is said of them').toEqual([]);
+      expect(await says(h, 'three eight one')).toEqual([]);
+      expect(steps(h), 'the two halves are no code').toEqual([]);
+    },
+  );
+
   it('[T01][F01] a typed digit, which completes nothing, puts them off too', async () => {
     const h = await inCodeEntry();
     expect(await says(h, 'Five zero seven')).toEqual([]);
@@ -493,8 +544,29 @@ describe('[T01][F01] a yes counts only for a question the caller was asked', () 
     failing = true;
     expect(await says(h, SPOKEN_CODE), 'the question is lost').toEqual([]);
     failing = false;
-    expect(await says(h, YES)).toEqual([QUESTION]);
+    expect(await says(h, YES)).toEqual([`${NOT_UNDERSTOOD} ${QUESTION}`]);
     expect(steps(h)).toEqual([`enterCode ${CODE}`]);
+    expect(await says(h, YES)).toEqual([WAITING_FOR_CASHIER]);
+  });
+
+  it('[T01][F01] a question that could not be sent is not taken as asked when a notice of the call itself goes out after it', async () => {
+    let failing = false;
+    const h = await inCodeEntry({ sendThrows: () => failing });
+    failing = true;
+    expect(await says(h, SPOKEN_CODE), 'the question is lost').toEqual([]);
+    failing = false;
+    // Three platform errors in a row: the session says its notice, which is no line of the
+    // conversation, and the line sent last before the lost one again.
+    for (let count = 0; count < 3; count += 1) {
+      const error = relayMessages.parseInbound(JSON.stringify({ type: 'error' }));
+      if (error.type === 'setup') throw new Error('not a call message');
+      h.callSession.onMessage(error);
+    }
+    expect(await heard(h)).toEqual([FEED_LOSS, codePrompt()]);
+    expect(await says(h, YES), 'the yes answers a question nobody heard').toEqual([
+      `${NOT_UNDERSTOOD} ${QUESTION}`,
+    ]);
+    expect(steps(h), 'nothing is confirmed').toEqual([`enterCode ${CODE}`]);
     expect(await says(h, YES)).toEqual([WAITING_FOR_CASHIER]);
   });
 
@@ -510,7 +582,7 @@ describe('[T01][F01] a yes counts only for a question the caller was asked', () 
     speaking('off');
     expect(await says(h, SPOKEN_CODE)).toEqual([QUESTION]);
     h.interrupt();
-    expect(await says(h, YES)).toEqual([QUESTION]);
+    expect(await says(h, YES)).toEqual([`${NOT_UNDERSTOOD} ${QUESTION}`]);
     expect(steps(h)).toEqual([`enterCode ${CODE}`]);
     speaking('on');
     expect(await says(h, YES)).toEqual([WAITING_FOR_CASHIER]);

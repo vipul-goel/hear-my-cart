@@ -117,6 +117,11 @@ export interface ConversationHarnessOptions {
    * Default: every line is sent.
    */
   readonly sendThrows?: () => boolean;
+  /**
+   * Asked each time the flow tells its view of the session that speech starts afresh: true makes
+   * that call throw, and the session is not told. Default: every call reaches the session.
+   */
+  readonly afreshThrows?: () => boolean;
 }
 
 interface FakePort extends RelaySocketPort {
@@ -275,15 +280,27 @@ export function outermost(trace: readonly string[]): string[] {
 
 /**
  * The flow's view of the session, recording every utterance queued and every turn worked out. Its
- * `end` throws, without asking the session, whenever `endThrows` says so.
+ * `end` throws, without asking the session, whenever `endThrows` says so, and so does its
+ * `input.speechStartsAfresh` whenever `afreshThrows` is given and says so.
  */
 function recordingView(
   inner: FlowSession,
   queued: Utterance[],
   understood: Turn[],
   endThrows: () => boolean,
+  afreshThrows: (() => boolean) | undefined,
 ): FlowSession {
   const { sayAside } = inner.speech;
+  const input: FlowSession['input'] =
+    afreshThrows === undefined
+      ? inner.input
+      : Object.freeze({
+          ...inner.input,
+          speechStartsAfresh: () => {
+            if (afreshThrows()) throw new Error('The session could not be told.');
+            inner.input.speechStartsAfresh?.();
+          },
+        });
   const speech: FlowSpeechQueue = Object.freeze({
     say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
       queued.push(utterance);
@@ -315,7 +332,7 @@ function recordingView(
   return Object.freeze({
     handle: inner.handle,
     turns: inner.turns,
-    input: inner.input,
+    input,
     speech,
     playback: inner.playback,
     gate,
@@ -434,7 +451,13 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
   const turns: SpeechTurn[] = [];
   let recorded: FlowSession | null = null;
   const viewOf = (inner: FlowSession): FlowSession => {
-    recorded ??= recordingView(inner, queued, understood, options.endThrows ?? (() => false));
+    recorded ??= recordingView(
+      inner,
+      queued,
+      understood,
+      options.endThrows ?? (() => false),
+      options.afreshThrows,
+    );
     return recorded;
   };
 
@@ -479,7 +502,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     callerActive(target) {
       inner.callerActive?.(viewOf(target));
     },
-    lineSent: () => inner.lineSent?.() ?? (() => undefined),
+    lineSent: (words) => inner.lineSent?.(words) ?? (() => undefined),
     ended(source, target) {
       inner.ended(source, viewOf(target));
     },

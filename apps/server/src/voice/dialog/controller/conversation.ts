@@ -84,6 +84,7 @@ import { nothingPending, startWaitingLine } from './waiting-line.js';
 import { watchSessions, type RenderedLine, type SentAnswer } from './watched-session.js';
 import {
   CASHIER_FINISHES,
+  SAY_AGAIN,
   SOLO_NOT_STARTED,
   keypadMenuSpeech,
   linkedLine,
@@ -189,6 +190,19 @@ import {
  * resolver's own words. Help and a repeat asked for while a confirmation is pending, or while the
  * gate cannot be read in the context of one, are said here instead, as one line worded as it is
  * sent (below).
+ *
+ * Words begun before the basket. As the call enters the linked call, on the cashier's accept or as
+ * its solo demo starts, the session is told that speech starts afresh
+ * (`InputModes.speechStartsAfresh`). An utterance that the caller had begun by then was for the
+ * welcome or the staffed path, and the session hands it over marked (`SpeechTurn.begunBefore`). It
+ * goes by any sign of the caller's speech since the final words before, so a sound that was no
+ * speech can mark the first words after the link too. A marked turn is routed nowhere, in whatever
+ * context it arrives: no closed list and no dialog reads its words, the resolver is not asked, and
+ * "I'm finished." in it finishes nothing. The caller hears one fixed line that asks for it again
+ * and names no key, and the gate is told at once that the turn was worked out. Only the first words
+ * after the link can be marked. When the session fails as it is told, the next words are treated
+ * the same, since it is not known whether they were begun before; a session that has no such step
+ * marks nothing.
  *
  * A caller who is finished. A short whole sentence that says so ("I'm finished.", `callCommand`) is
  * read here before the resolver is asked, so that it works while the model is down; the resolver
@@ -1118,6 +1132,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** True while the solo dialog hears of a request's outcome (see "The solo dialog"). */
   let soloHearsOutcome = false;
   /**
+   * True when the session failed as it was told that speech starts afresh, until the next words:
+   * whether they were begun before is then not known, and they are not used (see "Words begun before
+   * the basket").
+   */
+  let afreshUnknown = false;
+  /**
    * The clock time by which every line said so far through the view of the session has been spoken:
    * by the estimate of `estimatedSpeakingMs`, counted from the last line reported as finished where
    * one was (see "When the lines said have been spoken").
@@ -1672,6 +1692,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
+    // Words that the caller has begun by now were for the welcome or the staffed path: the session
+    // marks them as it hands them over (see "Words begun before the basket").
+    try {
+      target.input.speechStartsAfresh?.();
+    } catch {
+      failed('speechStartsAfresh');
+      afreshUnknown = true;
+    }
     guard('welcome', () => {
       welcome.stop();
     });
@@ -2834,6 +2862,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const routeSpeech = (target: FlowSession, turn: SpeechTurn, arrival: Arrival): boolean => {
     syncFromGate(target);
+    const begunBefore = turn.begunBefore === true || afreshUnknown;
+    afreshUnknown = false;
+    if (begunBefore) {
+      // Begun before the call reached its basket: the words were for the welcome or the staffed
+      // path. None of them is read here, by a closed list or by the model, and nothing is done for
+      // them: the caller is asked to say it again.
+      log({ event: 'speechBegunBefore' }, 'words begun before the basket were not used');
+      say(target, () => SAY_AGAIN);
+      return false;
+    }
     if (PAIRING_CONTEXTS.has(context)) {
       // The staffed path before the link: the pairing dialog's answer. The speech never reaches the
       // model, and the dialog gets only what the closed lists read in it.
@@ -3421,12 +3459,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     /**
      * An utterance was sent: the pairing dialog is told the words of the line it is, and its place
      * among the lines said is kept for the report that it has finished (`lineFinished`). Neither is
-     * an input, so neither is run inside `places.during`.
+     * an input, so neither is run inside `places.during`. The pairing dialog is told only when the
+     * words sent, as the session gives them, are those of the line rendered last: a line whose send
+     * failed is not taken as sent when another utterance, such as a notice of the session, goes out
+     * after it. A session that gives no words tells the pairing dialog nothing.
      */
-    lineSent(): () => void {
+    lineSent(sent?: string): () => void {
       const words = unsentWords;
       unsentWords = null;
-      if (words !== null) {
+      if (words !== null && sent === words) {
         guard('pairing', () => {
           pairing.lineSent(words);
         });

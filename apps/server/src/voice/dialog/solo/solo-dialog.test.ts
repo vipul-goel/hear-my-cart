@@ -551,12 +551,66 @@ describe('[F06] the review that begins by itself', () => {
     },
   );
 
-  it('[T02][F06] the simulated cashier cannot be asked: logged once in fixed words, and the call goes on', async () => {
+  it('[T02][F06] the simulated cashier cannot be asked: it is asked again every 5 seconds while the request still waits, logged once in fixed words, and the review begins once it can be', async () => {
     const w = await waiting();
+    const answers = w.world.signal;
     w.world.signal = broken;
+    await w.to(18_000);
+    expect(w.given9()).toEqual([5_000, 10_000, 15_000]);
+    expect(w.events()).toEqual(['soloReviewFailed']);
+    expect(w.timers(), 'the next look').toBe(1);
+    w.world.signal = answers;
+    await w.to(HOUR);
+    expect(w.given9()).toEqual([5_000, 10_000, 15_000, 20_000]);
+    expect(w.events()).toEqual(['soloReviewFailed', 'soloReviewBegan']);
+    expect(w.given).toEqual([]);
+    expect(w.timers()).toBe(0);
+  });
+
+  it.each(GONE)(
+    '[T02][F06] $name after a signal that failed: it is not given again, and no timer is left',
+    async ({ happens }) => {
+      const w = await waiting();
+      w.world.signal = broken;
+      await w.to(7_000);
+      expect(w.given9()).toEqual([5_000]);
+      happens(w);
+      await w.to(10_000);
+      expect(w.timers()).toBe(0);
+      w.dialog.input();
+      w.dialog.lineFinished?.();
+      await w.to(HOUR);
+      expect(w.given9()).toEqual([5_000]);
+      expect(w.events()).toEqual(['soloReviewFailed']);
+    },
+  );
+
+  it('[T02][F06] a signal that failed after the simulated cashier had decided is not given again', async () => {
+    const w = await waiting();
+    // The decision is heard inside the signal, which then fails.
+    w.world.signal = () => {
+      w.world.open = () => ({ ...w.request, status: 'APPROVED_PENDING' });
+      w.dialog.heard(status(w.request, 'APPROVED_PENDING'));
+      return broken();
+    };
     await w.to(HOUR);
     expect(w.given9()).toEqual([5_000]);
     expect(w.events()).toEqual(['soloReviewFailed']);
+    expect(w.timers()).toBe(0);
+  });
+
+  it('[T02][F06] a failure is logged once for each request', async () => {
+    const w = await waiting();
+    w.world.signal = broken;
+    await w.to(12_000);
+    expect(w.events()).toEqual(['soloReviewFailed']);
+    // The first request closes, and another one is received.
+    w.dialog.heard(status(w.request, 'WITHDRAWN'));
+    const next = { ...w.request, requestId: 'another', status: 'DELIVERED' } as Request;
+    w.world.open = () => next;
+    w.dialog.heard({ kind: 'requestStatus', request: next });
+    await w.to(HOUR);
+    expect(w.events()).toEqual(['soloReviewFailed', 'soloReviewFailed']);
   });
 
   it.each([

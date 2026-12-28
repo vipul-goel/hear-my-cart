@@ -264,7 +264,7 @@ describe('[F01] a readback already sent is not said again for the 1', () => {
     expect(await heard(call)).toEqual([WAITING]);
   });
 
-  it('[F01] a yes before the readback was sent, and no 1: the readback with its question, once, and the call is not connected', async () => {
+  it('[F01] words that are no plain yes, said before the readback was sent, and no 1: the readback with its question, once, and the call is not connected', async () => {
     const call = await inCodeEntry();
     call.h.press(CODE);
     call.h.speak('Yes, that one.');

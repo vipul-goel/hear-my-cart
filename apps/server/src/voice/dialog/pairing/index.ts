@@ -89,18 +89,27 @@ export type {
  *   utterance is not certain (a digit may be missing in the middle, or the caller may have begun
  *   again), and when nothing was added for the idle time of the code entry. An utterance without a
  *   digit leaves the digits held.
- * - A caller who begins again without saying so is noticed only by a longer group that repeats the
- *   digits held, two or more, and goes on (`mayBeginAgain`). One who begins again in any other way is
- *   not: the digits add up, and a wrong code made of both can be entered, which uses an attempt.
+ * - A caller who begins again without saying so is noticed by a group of two digits or more that
+ *   begins with all that is held: the same group once more, or a longer one that goes on from it
+ *   (`mayBeginAgain`). It is taken as speech that was not understood. A single digit always adds
+ *   up, so that a code with a doubled digit can be said one digit at a time. One who begins again in
+ *   any other way is not noticed: the digits add up, and a wrong code made of both can be entered,
+ *   which uses an attempt.
  * - Star takes back what was said as words do (`restarted`), since it starts the entry again. With no
  *   digit held it says nothing: what was typed is gone, and the caller who types goes on.
  * - Fewer than six get no answer at once: after `SO_FAR_AFTER_MS` in which the caller does nothing,
  *   the call says once how many it has heard. Anything the caller does starts both times again
- *   (`callerActive`), so that nobody is cut short.
+ *   (`callerActive`), so that nobody is cut short. A noisy place must not put them off for ever, so
+ *   each has a latest time, counted from the last digits said and moved by nothing else, not by an
+ *   utterance without a digit either: the call says how many it has heard `SO_FAR_AT_LATEST_MS`
+ *   after them at the latest, and drops them and asks for all six `DROP_AT_LATEST_MS` after them at
+ *   the latest.
  * - Typed and spoken digits never make one code. A code typed in full, and a partial one cleared
  *   after its idle time, drop what was said. A spoken code that is entered, and every line that asks
  *   for the whole code, empty what was typed too (the step `code`), but for the line to speech that
- *   was not understood: a voice beside the caller must not undo what the caller types.
+ *   was not understood: a voice beside the caller must not undo what the caller types. Nor must it
+ *   while no spoken digit is held: words that take something back are then answered as speech that
+ *   was not understood, and words that ask for the prompt get the prompt, and what was typed stays.
  * - Failures are counted from the start of the code entry: a refused code, speech not understood, a
  *   wrong number of digits, and digits dropped. From the second on, each line that asks for the code
  *   also offers typing (`FAILURES_TO_OFFER_TYPING`). No other line of the code entry names a key,
@@ -109,10 +118,11 @@ export type {
  * The spoken answer (`spokenAnswer`). A yes counts only once the platform has taken the question
  * asked last, and not when the session is certain that the caller's voice cut that question off
  * before any of it was heard (`FlowSpeechQueue.cutUnheard`); a no always counts. After any other
- * answer the question is asked again, also after a yes that does not count, unless it is still
- * waiting to be sent, which answers the caller too. It names 1 and 2 to a caller who asks for the
- * keys, and from the second time in a row that the answer was not understood. A question whose send
- * failed was not taken, whatever other line of the call is sent after it.
+ * answer the question is asked again, unless it is still waiting to be sent, which answers the
+ * caller too. A yes that does not count is an answer that was not understood: the question asked
+ * again for it begins with a short line that says so. The question names 1 and 2 to a caller who
+ * asks for the keys, and from the second time in a row that the answer was not understood. A
+ * question whose send failed was not taken, whatever other line of the call is sent after it.
  *
  * What is said. Every line is a template of `templates/pairing`, queued at once as an answer on the
  * session the method was handed. A line for the code entry or the readback is queued for the place
@@ -142,6 +152,12 @@ export type {
 
 /** Without a sign of the caller for this long, the call says how many digits it has heard. */
 export const SO_FAR_AFTER_MS = 3_000;
+
+/** However active the caller is, the call says so at the latest this long after the last digits. */
+export const SO_FAR_AT_LATEST_MS = 10_000;
+
+/** However active the caller is, digits held are dropped at the latest this long after the last. */
+export const DROP_AT_LATEST_MS = 30_000;
 
 /** From this failure of the code entry on, the call offers typing as well. */
 const FAILURES_TO_OFFER_TYPING = 2;
@@ -304,7 +320,10 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   let toldSoFar = false;
   /** The failures since the code entry began. */
   let failures = 0;
+  /** The times that anything the caller does starts again. */
   const timers: TimerHandle[] = [];
+  /** The latest times, which count from the last digits said and are never put off. */
+  const latest: TimerHandle[] = [];
   let byTimer: NonNullable<PairingStart['byTimer']> = (work) => {
     work();
   };
@@ -369,14 +388,23 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   };
 
   /**
-   * Asks the store and lane question, or says the store and the lane alone once the dialog has left
-   * the readback as the line is sent.
+   * Asks the store and lane question, after `lead` when there is one, or says the store and the
+   * lane alone once the dialog has left the readback as the line is sent.
    */
-  const askToConnect = (session: FlowSession, at: ReadbackPlace, withKeys = false): void => {
+  const askToConnect = (
+    session: FlowSession,
+    at: ReadbackPlace,
+    withKeys = false,
+    lead: string | null = null,
+  ): void => {
     const question: AskedQuestion = { id: null, withKeys, words: null, sent: false };
     asked = question;
     question.id = say(session, () => {
-      question.words = phase === 'readback' ? laneReadback(at, question.withKeys) : laneAlone(at);
+      if (phase !== 'readback') question.words = laneAlone(at);
+      else {
+        const words = laneReadback(at, question.withKeys);
+        question.words = lead === null ? words : `${lead} ${words}`;
+      }
       return question.words;
     });
   };
@@ -406,8 +434,8 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
    * would tell that a part of a code was held.
    */
 
-  const stopTimers = (): void => {
-    for (const timer of timers.splice(0)) {
+  const cancelAll = (set: TimerHandle[]): void => {
+    for (const timer of set.splice(0)) {
       try {
         timer.cancel();
       } catch {
@@ -420,11 +448,12 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   const dropHeld = (): void => {
     held = '';
     toldSoFar = false;
-    stopTimers();
+    cancelAll(timers);
+    cancelAll(latest);
   };
 
-  /** Takes one step after a time, unless its timer is stopped before. */
-  const after = (delayMs: number, work: () => PairingStep): void => {
+  /** Takes one step after a time, unless its timer, kept in `set`, is stopped before. */
+  const after = (set: TimerHandle[], delayMs: number, work: () => PairingStep): void => {
     try {
       const timer = deps.scheduler.schedule(delayMs, () => {
         try {
@@ -433,10 +462,30 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
           // Passed by.
         }
       });
-      timers.push(timer);
+      set.push(timer);
     } catch {
       // Passed by: the digits stay held until the caller says more.
     }
+  };
+
+  /**
+   * Says once how many digits are held. It counts as told from here on, so that the two times that
+   * lead here never say it twice.
+   */
+  const saySoFar = (session: FlowSession): PairingStep => {
+    if (!toldSoFar) {
+      toldSoFar = true;
+      askForCode(session, null);
+    }
+    return STAY;
+  };
+
+  /** Drops the digits held after too long a time, and asks for all six. */
+  const dropAfterTime = (session: FlowSession): PairingStep => {
+    failures += 1;
+    dropHeld();
+    askForCode(session, null, allSixPrompt);
+    return CODE;
   };
 
   /**
@@ -444,21 +493,21 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
    * unless it has said so, and until it drops them and asks for all six.
    */
   const waitForMore = (session: FlowSession): void => {
-    stopTimers();
+    cancelAll(timers);
     if (held === '') return;
     heldOn = session;
-    if (!toldSoFar) {
-      after(SO_FAR_AFTER_MS, () => {
-        if (!toldSoFar) askForCode(session, null);
-        return STAY;
-      });
-    }
-    after(deps.config.timing.codeEntryIdleMs, () => {
-      failures += 1;
-      dropHeld();
-      askForCode(session, null, allSixPrompt);
-      return CODE;
-    });
+    if (!toldSoFar) after(timers, SO_FAR_AFTER_MS, () => saySoFar(session));
+    after(timers, deps.config.timing.codeEntryIdleMs, () => dropAfterTime(session));
+  };
+
+  /**
+   * Starts the two latest times, from digits just said. Nothing but more digits starts them again,
+   * so a caller in a noisy place hears where the call stands, and is asked again, all the same.
+   */
+  const waitAtLatest = (session: FlowSession): void => {
+    cancelAll(latest);
+    after(latest, SO_FAR_AT_LATEST_MS, () => saySoFar(session));
+    after(latest, DROP_AT_LATEST_MS, () => dropAfterTime(session));
   };
 
   /* Where a step leads. */
@@ -601,12 +650,14 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   };
 
   /**
-   * Whether a group of digits may be the code begun again: longer than what is held, and beginning
-   * with exactly that. One digit held is too few to tell, and six digits are a code of their own.
+   * Whether a group of digits may be the code begun again: two digits or more that begin with all
+   * that is held, so the same group once more, or a longer one that goes on from it. A single digit
+   * is never one, so that a code with a doubled digit can be said one digit at a time, and six
+   * digits are a code of their own.
    */
   const mayBeginAgain = (digits: string): boolean =>
-    held.length >= 2 &&
-    digits.length > held.length &&
+    held !== '' &&
+    digits.length >= 2 &&
     digits.length < SPOKEN_CODE_LENGTH &&
     digits.startsWith(held);
 
@@ -618,6 +669,7 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
       held = code;
       toldSoFar = false;
       waitForMore(session);
+      waitAtLatest(session);
       return STAY;
     }
     if (code.length === SPOKEN_CODE_LENGTH) return enter(session, asSpoken(code));
@@ -638,12 +690,19 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     }
   };
 
-  /** Asks the store and lane question again. One still waiting to be sent is that question. */
-  const askAgain = (session: FlowSession, withKeys: boolean): PairingStep => {
+  /**
+   * Asks the store and lane question again, after `lead` when there is one. One still waiting to be
+   * sent is that question, as it is.
+   */
+  const askAgain = (
+    session: FlowSession,
+    withKeys: boolean,
+    lead: string | null = null,
+  ): PairingStep => {
     if (asked !== null && asked.id !== null && asked.words === null) {
       asked.withKeys ||= withKeys;
     } else if (place !== null) {
-      askToConnect(session, place, withKeys);
+      askToConnect(session, place, withKeys, lead);
     }
     return STAY;
   };
@@ -720,8 +779,13 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
         case 'unclear':
           return notUnderstood(session);
         case 'correction':
-          return takenBack(session);
+          // With nothing said to take back, the words may be another voice's: what was typed stays.
+          return held === '' ? notUnderstood(session) : takenBack(session);
         case 'repeat':
+          if (held === '') {
+            askForCode(session, null);
+            return STAY;
+          }
           dropHeld();
           askForCode(session, null);
           return CODE;
@@ -738,7 +802,10 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
           return reject();
         case 'yes':
           if (questionHeard(session)) return connect(session);
-          return askAgain(session, unclear >= UNCLEAR_TO_NAME_KEYS);
+          // A yes to a question that the caller may not have heard is an answer that does not
+          // count: a short line says so before the question, and it counts as not understood.
+          unclear += 1;
+          return askAgain(session, unclear >= UNCLEAR_TO_NAME_KEYS, NOT_UNDERSTOOD);
         case 'unclear':
           unclear += 1;
           return askAgain(session, unclear >= UNCLEAR_TO_NAME_KEYS);

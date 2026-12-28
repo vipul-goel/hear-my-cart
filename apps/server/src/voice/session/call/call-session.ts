@@ -39,6 +39,7 @@ import type {
   UtteranceId,
 } from '../types.js';
 import { createKeyCuts } from './key-cut.js';
+import { createOpenSpeech } from './open-speech.js';
 import { createSerialRunner } from './serial.js';
 import { createUnheardSpeech } from './unheard.js';
 
@@ -59,7 +60,12 @@ import { createUnheardSpeech } from './unheard.js';
  * utterance has finished. The flow is told it once, after the queue and the gate have heard the
  * change from the tracker themselves, and it is a report only: it does nothing to the gate, the
  * turns, the queue or the log. On a phone call only the event tracker gives that answer; the
- * fail-closed tracker, the default, never does.
+ * fail-closed tracker, the default, never does. As the socket takes an utterance, such a flow is
+ * told its words, so that it knows a line of its own from any other.
+ *
+ * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
+ * reaches its basket. A caller utterance that was open then is handed to the flow marked as begun
+ * before (`SpeechTurn.begunBefore`, open-speech.ts).
  *
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
@@ -166,10 +172,13 @@ export const createCallSession: CreateCallSession = (deps) => {
   /** What to call once each utterance has finished (`CallFlow.lineSent`), the oldest send first. */
   const awaited = new Map<UtteranceId, () => void>();
 
-  /** Asks the flow what to call once this utterance, which the socket has just taken, has finished. */
-  const awaitFinish = (id: UtteranceId): void => {
+  /**
+   * Asks the flow what to call once this utterance, which the socket has just taken, has finished,
+   * and tells it the words that were sent.
+   */
+  const awaitFinish = (id: UtteranceId, words: string): void => {
     try {
-      const finished = flow.lineSent?.();
+      const finished = flow.lineSent?.(words);
       if (finished === undefined) return;
       awaited.set(id, finished);
       for (const oldest of awaited.keys()) {
@@ -209,6 +218,8 @@ export const createCallSession: CreateCallSession = (deps) => {
   const keyCuts = createKeyCuts(clock);
   /** What the caller's voice cut off before any of it was heard. */
   const unheard = createUnheardSpeech();
+  /** Whether a caller utterance was open as the flow said that speech starts afresh. */
+  const openSpeech = createOpenSpeech();
 
   /**
    * The call's tracker as the speech queue is handed it: the tracker itself in every part, but that
@@ -217,7 +228,7 @@ export const createCallSession: CreateCallSession = (deps) => {
   const queueTracker: PlaybackTracker = Object.freeze({
     variant: tracker.variant,
     utteranceSent(utterance: SentUtterance): void {
-      awaitFinish(utterance.id);
+      awaitFinish(utterance.id, utterance.text);
       keyCuts.utteranceSent(utterance.id);
       unheard.utteranceSent(utterance.id, utterance.priority);
       tracker.utteranceSent(utterance);
@@ -403,6 +414,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     collect: (collection: DigitCollection) => {
       digits.collect(collection);
     },
+    speechStartsAfresh: () => {
+      openSpeech.startsAfresh();
+    },
   });
 
   const sendInterruptibility = (): void => {
@@ -484,6 +498,11 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   const handlePrompt = (prompt: RelayPrompt): void => {
+    // A partial prompt is a sign of an utterance that is open, and a final prompt ends it, paused
+    // or not. One that was open as the flow said that speech starts afresh began before that.
+    let begunBefore = false;
+    if (prompt.final) begunBefore = openSpeech.ended();
+    else openSpeech.sign();
     // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
     // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is
     // active.
@@ -508,7 +527,12 @@ export const createCallSession: CreateCallSession = (deps) => {
     // The flow has not worked out these words yet: a pending confirmation is held by this turn
     // until the flow says it has, so a 1 pressed meanwhile sends nothing.
     gate.heard(turn);
-    const spoken: SpeechTurn = Object.freeze({ turn, text: prompt.text, mode: digits.mode() });
+    const spoken: SpeechTurn = Object.freeze({
+      turn,
+      text: prompt.text,
+      mode: digits.mode(),
+      ...(begunBefore ? { begunBefore } : {}),
+    });
     toFlow('speech', (target) => {
       queue.inAnswerTo(answered, () => {
         flow.speech(spoken, target);
@@ -530,6 +554,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       return;
     }
     // The caller has started to speak, paused or not; the end of the utterance is not known yet.
+    openSpeech.sign();
     unheard.cutByVoice();
     gate.interrupted('speaking');
     turns.invalidate('interruption');
@@ -603,8 +628,12 @@ export const createCallSession: CreateCallSession = (deps) => {
         return;
       case 'info':
         // Evidence for the playback tracker and for what a key cut off, which have had it by now. The
-        // platform's event about the caller's speech also tells the flow that the caller is active.
-        if (isCallerSpeakingEvent(message)) reportCallerActive();
+        // platform's event about the caller's speech is also a sign of an utterance that is open,
+        // whatever it says, and tells the flow that the caller is active.
+        if (isCallerSpeakingEvent(message)) {
+          openSpeech.sign();
+          reportCallerActive();
+        }
         return;
       default:
         // `observed` is evidence for the playback tracker only.

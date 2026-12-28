@@ -110,7 +110,10 @@ export interface PairingDialog {
   spokenAnswer(reply: LaneReply, session: FlowSession): PairingStep;
   /** Speech in the wait for the cashier: a fixed answer, whatever was said. */
   speech(session: FlowSession): PairingStep;
-  /** The caller did something, whatever it was: the times that run in the code entry start again. */
+  /**
+   * The caller did something, whatever it was: the times that run in the code entry start again,
+   * but for the latest times, which count from the last digits said.
+   */
   callerActive(): void;
   /**
    * The platform took a line of the call, with these words (`CallFlow.lineSent`). Called from inside

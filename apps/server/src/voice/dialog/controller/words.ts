@@ -53,6 +53,12 @@ export const DEMO_CHECKOUT_CLOSED = 'The demo checkout is closed.';
 /** A caller on a staffed call says that they are finished. Nothing changes for it. */
 export const CASHIER_FINISHES = 'The cashier finishes the checkout.';
 
+/**
+ * Said to words that the caller began before the call reached its basket: they were for the part
+ * of the call before, so none of them is used. It names no key.
+ */
+export const SAY_AGAIN = 'I did not catch that. Please say it again.';
+
 /** Said to caller speech in the keypad menu, before the menu's keys. */
 export const USE_THE_KEYS = 'In the keypad menu, please use the keys.';
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { CallStanding } from '../../../services/facade.js';
 import { PAIRING_UNAVAILABLE, TOO_MANY_CODES } from '../../templates/pairing/index.js';
-import { SO_FAR_AFTER_MS } from './index.js';
+import { DROP_AT_LATEST_MS, SO_FAR_AFTER_MS, SO_FAR_AT_LATEST_MS } from './index.js';
 import {
   ALL_SIX,
   ALL_SIX_OR_TYPE,
@@ -159,7 +159,8 @@ describe('[T01] fewer than six digits are held', () => {
   it('[T01][F01] anything the caller does starts both times again, and more digits have the count said again', () => {
     const rig = atCodeEntry();
     rig.says('Five zero.');
-    for (let step = 0; step < 10; step += 1) {
+    // Twice, so that the count still comes before its latest time.
+    for (let step = 0; step < 2; step += 1) {
       expect(after(rig, SO_FAR_AFTER_MS - 1)).toEqual([]);
       rig.dialog.callerActive();
     }
@@ -171,6 +172,59 @@ describe('[T01] fewer than six digits are held', () => {
     rig.says('Seven.');
     expect(after(rig, SO_FAR_AFTER_MS)).toEqual(['I heard three digits so far.']);
     expect(after(rig, IDLE_MS - SO_FAR_AFTER_MS)).toEqual([ALL_SIX]);
+  });
+
+  it('[T01][F01] however active the caller is, the count is said ten seconds after the last digits at the latest, and thirty seconds after them they are dropped and all six asked for', () => {
+    expect(SO_FAR_AT_LATEST_MS).toBe(10_000);
+    expect(DROP_AT_LATEST_MS).toBe(30_000);
+    const rig = atCodeEntry();
+    rig.says('Five zero.');
+    // A sign of the caller every second, for a minute: no quiet is ever long enough.
+    const said: [number, string][] = [];
+    for (let second = 1; second <= 60; second += 1) {
+      for (const line of after(rig, 1_000)) said.push([second, line]);
+      rig.dialog.callerActive();
+    }
+    expect(said).toEqual([
+      [10, 'I heard two digits so far.'],
+      [30, ALL_SIX],
+    ]);
+    expect(rig.timed).toEqual([STAY, CODE_STEP]);
+    expect(rig.scheduler.pendingCount(), 'timers').toBe(0);
+    // Nothing of them is left, and it was a failure of the code entry.
+    expect(rig.says('Seven three eight one.')).toEqual(STAY);
+    expect(rig.calls()).toEqual([]);
+    rig.says('Four apples and eight.');
+    expect(rig.heard()).toEqual([`${MISSED} ${ALL_SIX_OR_TYPE}`]);
+    expect(rig.misuse).toEqual([]);
+  });
+
+  it('[T01][F01] speech without a digit does not move the latest times; more digits start them again', () => {
+    const rig = atCodeEntry();
+    rig.says('Five zero.');
+    const said: [number, string][] = [];
+    // Something said every two seconds, so that no quiet is long enough for the count.
+    for (let second = 2; second <= 30; second += 2) {
+      for (const line of after(rig, 2_000)) said.push([second, line]);
+      if (second < 30) expect(rig.says('Um.'), `after ${second} seconds`).toEqual(STAY);
+    }
+    expect(said).toEqual([
+      [10, 'I heard two digits so far.'],
+      [30, ALL_SIX],
+    ]);
+
+    const more = atCodeEntry();
+    more.says('Five zero.');
+    const later: [number, string][] = [];
+    for (let second = 1; second <= 45; second += 1) {
+      for (const line of after(more, 1_000)) later.push([second, line]);
+      if (second === 9) expect(more.says('Seven.')).toEqual(STAY);
+      else more.dialog.callerActive();
+    }
+    expect(later).toEqual([
+      [19, 'I heard three digits so far.'],
+      [39, ALL_SIX],
+    ]);
   });
 
   it('[T01][F01] speech without a digit leaves them held and gets no line of its own; the count follows', () => {
@@ -205,7 +259,8 @@ describe('[T01] fewer than six digits are held', () => {
     for (const [name, leave] of ways) {
       const rig = atCodeEntry();
       rig.says('Four eight two.');
-      expect(rig.scheduler.pendingCount(), name).toBe(2);
+      // The two times that the caller puts off, and the latest time of each.
+      expect(rig.scheduler.pendingCount(), name).toBe(4);
       leave(rig);
       rig.heard();
       expect(rig.scheduler.pendingCount(), name).toBe(0);
@@ -307,11 +362,40 @@ describe('[T01] digits taken back, and speech that is not understood', () => {
     }
   });
 
-  it('[T01][F01] equal groups, one digit held, and a longer group that begins otherwise add up', () => {
+  it('[T01][F01] the same group once more, and a longer group that goes on from a single digit held, may be the code begun again too: nothing is entered and no attempt is used', () => {
+    for (const groups of [
+      // The same group of two or more, which would make a code of both.
+      ['Four eight two.', 'Four eight two.'],
+      ['Four eight.', 'Four eight.'],
+      ['Four.', 'Four.', 'Four four.'],
+      // One digit held, and a longer group that begins with it.
+      ['Four.', 'Four eight two one five.'],
+      ['Four.', 'Four eight.'],
+    ]) {
+      const name = groups.join(' ');
+      const rig = atCodeEntry();
+      for (const group of groups.slice(0, -1)) rig.says(group);
+      expect(rig.heard(), name).toEqual([]);
+      expect(rig.says(groups.at(-1) ?? ''), name).toEqual(STAY);
+      expect(rig.heard(), name).toEqual([`${MISSED} ${ALL_SIX}`]);
+      expect(rig.scheduler.pendingCount(), name).toBe(0);
+      expect(rig.calls(), name).toEqual([]);
+      expect(rig.codes, name).toEqual([]);
+      expect(rig.fakes.session.standing(), name).toEqual(unpaired(0));
+      // Nothing of it is left: three more digits are three, and the whole code is the code.
+      expect(rig.says('Five zero seven.'), name).toEqual(STAY);
+      expect(rig.calls(), name).toEqual([]);
+      expect(rig.says('Three eight one.'), name).toEqual(READBACK_STEP);
+      expect(rig.codes, name).toEqual([CODE]);
+    }
+  });
+
+  it('[T01][F01] the same single digit once more, and a group that begins otherwise, add up', () => {
     for (const [groups, code] of [
-      [['Four eight.', 'Four eight.', 'Two one.'], '484821'],
-      [['Four eight two.', 'Four eight two.'], '482482'],
-      [['Four.', 'Four eight two one five.'], '448215'],
+      // A code with a doubled or a tripled digit, said one digit at a time.
+      [['Four.', 'Four.', 'Eight two one five.'], '448215'],
+      [['Five.', 'Five.', 'Five.', 'Zero seven three.'], '555073'],
+      [['Four.', 'Four.', 'Eight.', 'Two.', 'One.', 'Five.'], '448215'],
       [['Four eight.', 'Four two one five.'], '484215'],
       [['Four eight two one.', 'Four eight.'], '482148'],
     ] as const) {
@@ -331,6 +415,34 @@ describe('[T01] digits taken back, and speech that is not understood', () => {
       expect(rig.says(SPOKEN_CODE), part).toEqual(READBACK_STEP);
       expect(rig.codes, part).toEqual([CODE]);
       expect(rig.heard(), part).toEqual([QUESTION]);
+    }
+  });
+
+  it('[T01][F01] with no spoken digit held, words that take something back are speech not understood, and words that ask again get the prompt: neither empties what was typed', () => {
+    for (const words of ['No, wait.', 'Sorry.', 'Actually, start over.']) {
+      const rig = atCodeEntry();
+      expect(rig.says(words), words).toEqual(STAY);
+      expect(rig.heard(), words).toEqual([`${MISSED} ${CODE_PROMPT}`]);
+      // It was a failure, as speech not understood is: the next line offers typing.
+      expect(rig.says(words), words).toEqual(STAY);
+      expect(rig.heard(), words).toEqual([`${MISSED} ${CODE_PROMPT_OR_TYPE}`]);
+      expect(rig.calls(), words).toEqual([]);
+    }
+    for (const words of ['Say that again.', 'Pardon?']) {
+      const rig = atCodeEntry();
+      expect(rig.says(words), words).toEqual(STAY);
+      expect(rig.heard(), words).toEqual([CODE_PROMPT]);
+      expect(rig.calls(), words).toEqual([]);
+    }
+    // With spoken digits held both begin the code entry afresh, as before.
+    for (const [words, line] of [
+      ['No, wait.', `Let us start again. ${ALL_SIX}`],
+      ['Pardon?', CODE_PROMPT],
+    ] as const) {
+      const rig = atCodeEntry();
+      rig.says('Four eight two.');
+      expect(rig.says(words), words).toEqual(CODE_STEP);
+      expect(rig.heard(), words).toEqual([line]);
     }
   });
 
@@ -476,7 +588,8 @@ describe('[T01] typing is offered from the second failure on', () => {
   it('[T01][F01] asking for the prompt or for the keys is no failure', () => {
     const rig = atCodeEntry();
     for (let time = 0; time < 3; time += 1) {
-      expect(rig.says('Say that again.')).toEqual(CODE_STEP);
+      // With no spoken digit held the call stays as it is: what was typed is not emptied.
+      expect(rig.says('Say that again.')).toEqual(STAY);
       expect(rig.heard()).toEqual([CODE_PROMPT]);
       for (const words of ['Which keys can I use?', 'Help.']) {
         expect(rig.says(words)).toEqual(STAY);

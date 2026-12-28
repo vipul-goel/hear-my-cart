@@ -31,7 +31,9 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * begun it (`reviewBegan`), or once the dialog was stopped. The simulated cashier judges the signal
  * again as it takes it, and may refuse it: the caller asked for nothing, so nothing is said and
  * nothing is logged for that. When it cannot be told whether the review may begin, because a read
- * failed, the dialog looks again after another `REVIEW_AFTER_MS`.
+ * failed, the dialog looks again after another `REVIEW_AFTER_MS`. It does the same when the signal
+ * itself fails, for as long as the request still waits, since the caller was told that the request
+ * is being checked; each of the two failures is logged once for a request.
  *
  * After a resolved request, however it closed, one line follows the request's outcome: "Ask about
  * another item, or say, I'm finished." While speech is paused, when whatever the caller says is
@@ -199,6 +201,8 @@ interface Received {
   offerWaited: boolean;
   /** True once a failure to tell whether the review may begin was logged. */
   failed: boolean;
+  /** True once a signal that failed was logged. */
+  signalFailed: boolean;
 }
 
 /** The solo dialog of one call. */
@@ -362,6 +366,16 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
     return OFFER_ANSWERED_MS;
   };
 
+  /**
+   * A request whose signal failed may still wait for its review: it is looked at again, unless the
+   * dialog was stopped or another request has taken its place meanwhile.
+   */
+  const lookAfterFailure = (request: Received): void => {
+    if (call === null || received !== null) return;
+    received = request;
+    lookIn(REVIEW_AFTER_MS);
+  };
+
   /** Gives the signal once nothing holds the review back any more. Never throws. */
   function look(): void {
     nextLook = null;
@@ -393,13 +407,20 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
       lookIn(REVIEW_AFTER_MS);
       return;
     }
+    // The request is let go before the signal, since what the simulated cashier does with it is
+    // heard inside the signal, and may bring the next request.
+    const request = received;
     dropReview();
     try {
       if (facades.session.soloSignal('advance').ok) {
         log('info', 'soloReviewBegan', 'the simulated cashier begins its review by itself');
       }
     } catch {
-      log('warn', 'soloReviewFailed', 'the simulated cashier could not be asked for its review');
+      if (!request.signalFailed) {
+        log('warn', 'soloReviewFailed', 'the simulated cashier could not be asked for its review');
+      }
+      request.signalFailed = true;
+      lookAfterFailure(request);
     }
   }
 
@@ -410,7 +431,14 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
     }
     if (requestId === begunByKey || requestId === received?.requestId) return;
     const at = clock.now();
-    received = { requestId, at, quietSince: at, offerWaited: false, failed: false };
+    received = {
+      requestId,
+      at,
+      quietSince: at,
+      offerWaited: false,
+      failed: false,
+      signalFailed: false,
+    };
     lookIn(REVIEW_AFTER_MS);
   };
 

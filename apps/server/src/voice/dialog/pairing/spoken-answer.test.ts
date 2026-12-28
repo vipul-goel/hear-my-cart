@@ -32,6 +32,9 @@ import {
 
 const UNCLEAR = 'Which shop is that?';
 
+/** The short line before a question asked again for a yes that did not count. */
+const MISSED = 'I did not catch that.';
+
 /** A rig at the readback whose question still waits in the speech queue. */
 function beforeTheQuestion(): PairingRig {
   const rig = atCodeEntry();
@@ -86,7 +89,8 @@ describe('[T01] a yes counts only once the question was asked', () => {
     expect(rig.answers('Yes.')).toEqual(STAY);
     expect(rig.answers('Yes.')).toEqual(STAY);
     expect(rig.calls()).toEqual([]);
-    expect(rig.heard()).toEqual([QUESTION]);
+    // Each yes that did not count is an answer not understood: after two, the keys are named.
+    expect(rig.heard()).toEqual([QUESTION_WITH_KEYS]);
     expect(rig.fakes.session.standing().state).toBe('reserved');
     // Asked now: the next yes counts.
     expect(rig.answers('Yes.')).toEqual(WAIT_STEP);
@@ -102,7 +106,7 @@ describe('[T01] a yes counts only once the question was asked', () => {
     rig.dialog.lineSent('That key does nothing here.');
     expect(rig.answers('Yes.')).toEqual(STAY);
     expect(rig.calls()).toEqual([]);
-    expect(rig.heard()).toEqual([QUESTION]);
+    expect(rig.heard()).toEqual([`${MISSED} ${QUESTION}`]);
     expect(rig.answers('Yes.')).toEqual(WAIT_STEP);
   });
 
@@ -114,7 +118,7 @@ describe('[T01] a yes counts only once the question was asked', () => {
     rig.calls();
     expect(rig.answers('Yes.')).toEqual(STAY);
     expect(rig.calls()).toEqual([]);
-    expect(rig.heard()).toEqual([QUESTION]);
+    expect(rig.heard()).toEqual([`${MISSED} ${QUESTION}`]);
   });
 
   it('[T01][F01] a question certainly cut off before any of it was heard is asked again', () => {
@@ -122,9 +126,44 @@ describe('[T01] a yes counts only once the question was asked', () => {
     rig.cutUnheard = true;
     expect(rig.answers('Yes.')).toEqual(STAY);
     expect(rig.calls()).toEqual([]);
-    expect(rig.heard()).toEqual([QUESTION]);
+    expect(rig.heard()).toEqual([`${MISSED} ${QUESTION}`]);
     rig.cutUnheard = false;
     expect(rig.answers('Yes.')).toEqual(WAIT_STEP);
+  });
+
+  it('[T01][F01] a yes that does not count gets a short line before the question, and counts as not understood: from the second in a row the question names 1 and 2', () => {
+    const rig = atReadback();
+    rig.cutUnheard = true;
+    for (const line of [QUESTION, QUESTION_WITH_KEYS, QUESTION_WITH_KEYS]) {
+      expect(rig.answers('Yes.')).toEqual(STAY);
+      expect(rig.heard()).toEqual([`${MISSED} ${line}`]);
+    }
+    expect(rig.calls(), 'nothing is confirmed').toEqual([]);
+    expect(rig.fakes.session.standing().state).toBe('reserved');
+
+    // It counts with the answers that were not understood, either way round.
+    const mixed = atReadback();
+    mixed.answers(UNCLEAR);
+    expect(mixed.heard()).toEqual([QUESTION]);
+    mixed.cutUnheard = true;
+    expect(mixed.answers('Yes.')).toEqual(STAY);
+    expect(mixed.heard()).toEqual([`${MISSED} ${QUESTION_WITH_KEYS}`]);
+    const other = atReadback();
+    other.cutUnheard = true;
+    other.answers('Yes.');
+    other.heard();
+    other.cutUnheard = false;
+    other.answers(UNCLEAR);
+    expect(other.heard()).toEqual([QUESTION_WITH_KEYS]);
+  });
+
+  it('[T01][F01] the short line goes with the question only: once the call has confirmed by key, the store and the lane are said alone', () => {
+    const rig = atReadback();
+    rig.cutUnheard = true;
+    rig.queueHolds = true;
+    expect(rig.answers('Yes.')).toEqual(STAY);
+    expect(rig.dialog.act(CONNECT, rig.session)).toEqual(WAIT_STEP);
+    expect(rig.heard()).toEqual([LANE_ALONE, WAITING_FOR_CASHIER]);
   });
 
   it('[T01][F01] with the question asked again, a yes counts for the question asked last', () => {
