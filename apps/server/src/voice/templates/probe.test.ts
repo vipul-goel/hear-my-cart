@@ -93,6 +93,13 @@ describe('probe prompts', () => {
     expect(lines.size).toBe(PROBE_CONSENT_RESULTS.length);
   });
 
+  it('[F10] the line for an early key does not say that the message was still playing', () => {
+    // The message may have finished already: a key in the guard window after it gets this line too.
+    expect(probeConsentResult('early')).toBe(
+      'Your key came too soon, so it did not count. Nothing was sent.',
+    );
+  });
+
   it('[F10] the goodbye and the full-flow line are fixed', () => {
     expect(probeGoodbye()).toBe('That is the end of the test. Goodbye.');
     expect(fullFlowUnavailable()).toContain('automated AI assistant');

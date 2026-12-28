@@ -39,7 +39,7 @@ export type ProbeConsentResult = (typeof PROBE_CONSENT_RESULTS)[number];
 const CONSENT_RESULT_LINES: Readonly<Record<ProbeConsentResult, string>> = {
   fresh:
     'Your key arrived after the message finished. That is what a valid confirmation looks like. Nothing was sent.',
-  early: 'Your key arrived before the message finished, so it was ignored. Nothing was sent.',
+  early: 'Your key came too soon, so it did not count. Nothing was sent.',
   interrupted: 'The message was interrupted, so the key did not count. Nothing was sent.',
   uncertain:
     'I could not confirm that the message finished playing, so the key did not count. Nothing was sent.',
