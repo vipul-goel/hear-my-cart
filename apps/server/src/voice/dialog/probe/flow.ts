@@ -16,6 +16,8 @@ import type {
   ConsumedKeyResult,
   FlowSession,
   SpeechTurn,
+  Turn,
+  UtteranceId,
 } from '../../session/types.js';
 import {
   fullFlowUnavailable,
@@ -30,7 +32,9 @@ import {
   sessionPrompts,
   type ProbeConsentResult,
 } from '../../templates/index.js';
+import { probeAskAgain } from '../../templates/probe.js';
 import { startWaitingLine } from '../controller/waiting-line.js';
+import { createWordlessSound } from '../controller/wordless-sound.js';
 import { sampleCandidates, sampleTotalLine } from './sample.js';
 
 /*
@@ -61,6 +65,13 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  * (`controller/waiting-line.ts`). The question comes before the keypad test, so no confirmation is
  * pending then. An answer that the caller's voice cut off is not said again here: the readback of
  * the keypad test follows it at once, and the consent gate reads that again by itself.
+ *
+ * A sound of the caller, such as a cough, that the platform reports as an interruption ends a
+ * question that is still being worked out, and its answer is dropped. When no words follow, the caller
+ * is asked once to ask again, after the wait of `controller/wordless-sound.ts`, so that the call and
+ * the caller do not wait for each other. Words, a key and the end of the call each end that wait, and
+ * nothing is said for it while speech is paused. It belongs to the question alone: in the keypad test
+ * no such wait runs and no such line is said.
  *
  * The star key pauses and resumes speech interpretation while the caller may ask the question or
  * try the keypad test, so that pause mode can be observed on a live call. Pausing ends a pending
@@ -117,6 +128,29 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
   let stage: ProbeStage = 'waiting';
   let wentOn = false;
   let finished = false;
+  /** The question sent to the language service last, until the caller does something else. */
+  let asked: Turn | null = null;
+  /** The line that asks for the question again, as it was queued last. */
+  let askAgain: UtteranceId | null = null;
+  /** The call's session, once it has started. */
+  let ofCall: FlowSession | null = null;
+
+  /** Runs when a sound has ended the question and no words have come. */
+  const wordlessSound = createWordlessSound(scheduler, () => {
+    if (ofCall === null || stage !== 'question' || ofCall.paused()) return;
+    askAgain = ofCall.speech.say({ priority: 'answer', render: probeAskAgain });
+  });
+
+  /**
+   * Words or a key came, the call goes on to the keypad test, or it is over: no words are awaited
+   * any more, and the line that asks for the question again is taken back if it was not sent yet.
+   */
+  const stopAwaitingWords = (session: FlowSession): void => {
+    asked = null;
+    wordlessSound.stop();
+    if (askAgain !== null) session.speech.cancel(askAgain);
+    askAgain = null;
+  };
 
   const log = (fields: object, message: string): void => {
     safeLog(logger, fields, message);
@@ -172,6 +206,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
   const goOn = (session: FlowSession): void => {
     if (wentOn) return;
     wentOn = true;
+    stopAwaitingWords(session);
     enter('consent');
     session.input.setMode('menu');
     say(session, () => sampleTotalLine(basket));
@@ -225,6 +260,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       pendingClarification: null,
     });
     log({ event: 'probeQuestion' }, 'probe question sent to the language service');
+    asked = turn.turn;
     const failed = (): void => {
       answer(turn, { ok: false, failure: UNAVAILABLE_FAILURE }, session);
     };
@@ -252,6 +288,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     prompts: sessionPrompts,
 
     started(session) {
+      ofCall = session;
       session.input.setMode('conversation');
       enter('question');
       say(session, probeGreeting);
@@ -260,6 +297,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     key(key, session) {
       // The key itself is caller input: only the stage is logged.
       log({ event: 'probeKey', stage }, 'a key reached the probe flow');
+      stopAwaitingWords(session);
       // Star pauses or resumes, and does nothing else, while there is a question or a keypad test.
       if (key === '*') {
         if (stage === 'question' || stage === 'consent') togglePause(session);
@@ -275,7 +313,21 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
       // The probe never collects digits.
     },
 
+    /**
+     * The caller is speaking, without words so far. The session ends the question's turn just before
+     * it says this of a sound that ended it. A turn that words or a key ended is not taken for one:
+     * `speech` and `key` have let go of it by now. An answer dropped later plays no part in this.
+     */
+    callerActive() {
+      if (stage !== 'question') return;
+      if (asked?.isCurrent() === false) {
+        asked = null;
+        wordlessSound.questionEnded();
+      } else wordlessSound.sign();
+    },
+
     speech(turn, session) {
+      stopAwaitingWords(session);
       // One question per call, and only speech heard in conversation mode goes to the model.
       if (stage !== 'question' || turn.mode !== 'conversation') {
         // Nothing is worked out of these words: a keypad test they held is released at once.
@@ -324,6 +376,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
     },
 
     ended(_source, session) {
+      stopAwaitingWords(session);
       enter('done');
       // The configured trackers record the shapes of event messages; this is where they are logged.
       for (const shape of session.playback.observedShapes()) {

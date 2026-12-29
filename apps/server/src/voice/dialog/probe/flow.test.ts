@@ -1,8 +1,17 @@
-import { INTENT_FAILURES, CallHandleSchema, CallSidSchema } from '@hear-my-cart/contracts';
+import {
+  INTENT_FAILURES,
+  CallHandleSchema,
+  CallSidSchema,
+  type IntentProposal,
+} from '@hear-my-cart/contracts';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createFakeIntentProvider, type FakeIntentProvider } from '../../../ai/index.js';
+import {
+  createFakeIntentProvider,
+  type FakeIntentProvider,
+  type IntentProvider,
+} from '../../../ai/index.js';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
 import {
   KEYPAD_CHARACTER,
@@ -23,6 +32,7 @@ import {
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
 } from '../../session/index.js';
+import { CALLER_ON } from '../../session/playback/test-support.js';
 import {
   fullFlowUnavailable,
   probeConsentReadback,
@@ -35,10 +45,14 @@ import {
   probeUnderstood,
   sessionPrompts,
 } from '../../templates/index.js';
+import { probeAskAgain } from '../../templates/probe.js';
+import { oneMoment } from '../../templates/waiting.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import { WORDS_AWAITED_MS } from '../controller/wordless-sound.js';
 import { createCallFlow } from './index.js';
 import { PROBE_DRAFT_LIFE_MS } from './flow.js';
+import { watchTimers } from './test-support.js';
 
 /* ------------------------------------------------------------------------------------------ *
  * The strict keypad check of every log line
@@ -134,12 +148,16 @@ interface Harness {
   settle(ms?: number): Promise<void>;
   /** How many consents were logged. */
   consents(): number;
+  /** The delays of the timers that the flow itself has set and that are still to fire. */
+  flowTimers(): number[];
 }
 
 function harness(
   options: {
     readonly tracker?: 'scripted' | 'fail-closed';
     readonly env?: Record<string, string>;
+    /** Works out the questions in place of the fake provider. */
+    readonly provider?: IntentProvider;
   } = {},
 ): Harness {
   const scheduler = createFakeScheduler(1_000_000);
@@ -159,13 +177,14 @@ function harness(
     logger,
     timeoutMs: config.timing.modelTimeoutMs,
   });
+  const timersOfFlow = watchTimers(scheduler);
   const flow = createCallFlow({
     call: handle,
     config,
     logger,
     clock: scheduler,
-    scheduler,
-    intents,
+    scheduler: timersOfFlow,
+    intents: options.provider ?? intents,
   });
   const session = createCallSession({
     // Built at run time: a well-formed identifier, never a real one.
@@ -216,6 +235,7 @@ function harness(
       if (ms > 0) await scheduler.advanceByAsync(ms);
     },
     consents: () => capture.records().filter((record) => record.msg === CONSENT_LOG).length,
+    flowTimers: () => timersOfFlow.live(),
   };
   session.start();
   return h;
@@ -477,6 +497,270 @@ describe('[F10] the probe flow', () => {
     expect(events).toContain('probeModelOutcome');
     expect(events).toContain('probeGateKey');
     expect(events).toContain('probeKey');
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * A question that a sound of the caller ended
+ * ------------------------------------------------------------------------------------------ */
+
+const ASK_AGAIN = probeAskAgain();
+/** A question that is still being worked out when the caller makes a sound. */
+const SLOW_TOTAL = {
+  kind: 'intent',
+  intent: { kind: 'query', field: 'total' },
+  delayMs: 1_000,
+} as const;
+
+/** The caller asks, and a sound of theirs ends the question at once. */
+async function askAndCutOff(h: Harness): Promise<void> {
+  h.intents.script(QUESTION, SLOW_TOTAL);
+  h.speak(QUESTION);
+  await h.settle();
+  h.interrupt();
+  await h.settle();
+}
+
+/** The call has begun, and the caller's first question has just been ended by a sound. */
+async function questionCutOff(h: Harness): Promise<void> {
+  await h.settle();
+  await askAndCutOff(h);
+  expect(h.spoken()).toEqual([probeGreeting()]);
+}
+
+interface LateProvider extends IntentProvider {
+  /** What gives each question its answer, in the order they were asked. */
+  readonly answers: ((proposal: IntentProposal) => void)[];
+}
+
+/** A provider that answers only when the test says so, even a question that is over by then. */
+function lateProvider(): LateProvider {
+  const answers: ((proposal: IntentProposal) => void)[] = [];
+  return {
+    provider: 'fake',
+    propose: () =>
+      new Promise((resolve) => {
+        answers.push(resolve);
+      }),
+    answers,
+  };
+}
+
+describe('[F10] a sound of the caller ends the question and no words follow', () => {
+  it('[F10] the caller is asked to ask again, once, as the wait for words runs out and not before', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    expect(h.spoken()).toEqual([probeGreeting()]);
+    await h.settle(1);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+    await h.settle(WORDS_AWAITED_MS * 10);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+    expect(h.flowTimers()).toEqual([]);
+    expect(h.session.gate.pending()).toBeNull();
+    expect(h.session.input.mode()).toBe('conversation');
+  });
+
+  it.each([
+    ['an unfinished prompt', { type: 'prompt', voicePrompt: 'what is', last: false }],
+    ['the report that the caller speaks', CALLER_ON],
+    ['another interrupt', { type: 'interrupt' }],
+  ])('[F10] %s starts the wait again', async (_name, sign) => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    h.deliver(sign);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    expect(h.spoken()).toEqual([probeGreeting()]);
+    await h.settle(1);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+  });
+
+  it('[F10] words in time are answered, and the line is not said', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    h.intents.script('help me', { kind: 'intent', intent: { kind: 'help' }, delayMs: 2_000 });
+    await h.settle(WORDS_AWAITED_MS - 1);
+    h.speak('help me');
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([
+      probeGreeting(),
+      oneMoment(),
+      probeUnderstood('help'),
+      TOTAL_LINE,
+      READBACK,
+    ]);
+    expect(h.flowTimers()).toEqual([]);
+  });
+
+  it('[F10] a key goes on to the keypad test, and the line is not said', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    h.press('5');
+    await h.settle();
+    expect(h.flowTimers()).toEqual([]);
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting(), TOTAL_LINE, READBACK]);
+  });
+
+  it('[F10] star ends the wait for good, also when a second star resumes speech in time', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    h.press('*');
+    await h.settle();
+    expect(h.flowTimers()).toEqual([]);
+    h.press('*');
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED, RESUMED]);
+  });
+
+  it('[F10] the line is not said while speech is paused as the wait runs out, nor once it is resumed', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    // Paused without a key, so that nothing but the pause itself can keep the line from being said.
+    h.session.setPaused(true);
+    await h.settle(WORDS_AWAITED_MS);
+    expect(h.spoken()).toEqual([probeGreeting()]);
+    h.session.setPaused(false);
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting()]);
+  });
+
+  it('[F10] the end of the call ends the wait', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    h.session.onClosed('socket');
+    await h.settle();
+    expect(h.scheduler.pendingCount()).toBe(0);
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting()]);
+  });
+
+  it('[F10] a key that comes just before the line is sent takes it back', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    // Due in the same millisecond: first the wait runs out, then the key comes, then speech is sent.
+    h.scheduler.schedule(WORDS_AWAITED_MS, () => {
+      h.press('5');
+    });
+    await h.settle(WORDS_AWAITED_MS);
+    expect(h.spoken()).toEqual([probeGreeting(), TOTAL_LINE, READBACK]);
+  });
+
+  it('[F10] the question asked again after the line is answered as usual', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS);
+    h.intents.script(QUESTION, { kind: 'intent', intent: { kind: 'query', field: 'total' } });
+    h.speak(QUESTION);
+    await h.settle();
+    const said = [probeGreeting(), ASK_AGAIN, probeUnderstood('query'), TOTAL_LINE, READBACK];
+    expect(h.spoken()).toEqual(said);
+    expect(h.session.gate.pending()?.state).toBe('reading');
+    await h.settle(WORDS_AWAITED_MS);
+    expect(h.spoken()).toEqual(said);
+  });
+
+  it('[F10] a second sound after the line gives nothing more, and the next question that a sound ends gives the line again', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await h.settle(WORDS_AWAITED_MS);
+    h.interrupt();
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+
+    await askAndCutOff(h);
+    await h.settle(WORDS_AWAITED_MS - 1);
+    expect(h.count(ASK_AGAIN)).toBe(1);
+    await h.settle(1);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN, ASK_AGAIN]);
+  });
+
+  it.each([
+    ['that a sound ended', true],
+    ['that the new one replaced', false],
+  ])(
+    '[F10] the late answer to an earlier question %s starts no wait while the new one is worked out',
+    async (_name, sound) => {
+      const provider = lateProvider();
+      const h = harness({ provider });
+      await h.settle();
+      h.speak(QUESTION);
+      await h.settle();
+      if (sound) h.interrupt();
+      h.speak('help me');
+      await h.settle();
+      expect(provider.answers).toHaveLength(2);
+      provider.answers[0]?.({ ok: true, intent: { kind: 'query', field: 'total' } });
+      await h.settle(WORDS_AWAITED_MS * 2);
+      expect(h.spoken()).toEqual([probeGreeting(), oneMoment()]);
+      provider.answers[1]?.({ ok: true, intent: { kind: 'help' } });
+      await h.settle();
+      expect(h.spoken()).toEqual([
+        probeGreeting(),
+        oneMoment(),
+        probeUnderstood('help'),
+        TOTAL_LINE,
+        READBACK,
+      ]);
+    },
+  );
+
+  it('[F10] the wait counts from the sound, however late the dropped answer comes', async () => {
+    const provider = lateProvider();
+    const h = harness({ provider });
+    await h.settle();
+    h.speak(QUESTION);
+    await h.settle();
+    h.interrupt();
+    await h.settle(WORDS_AWAITED_MS - 1);
+    provider.answers[0]?.({ ok: true, intent: { kind: 'query', field: 'total' } });
+    await h.settle(1);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting(), ASK_AGAIN]);
+  });
+
+  it('[F10] a question that star ended starts no wait, whatever sound or late answer follows', async () => {
+    const provider = lateProvider();
+    const h = harness({ provider });
+    await h.settle();
+    h.speak(QUESTION);
+    await h.settle();
+    h.press('*');
+    await h.settle();
+    h.interrupt();
+    h.press('*');
+    await h.settle();
+    h.interrupt();
+    provider.answers[0]?.({ ok: true, intent: { kind: 'query', field: 'total' } });
+    await h.settle();
+    expect(h.flowTimers()).toEqual([]);
+    await h.settle(WORDS_AWAITED_MS * 2);
+    expect(h.spoken()).toEqual([probeGreeting(), PAUSED, RESUMED]);
+  });
+
+  it('[F10] in the keypad test after it, six pairs of a 5 and words, each with an interrupt, give no line and set no timer of the flow', async () => {
+    const h = harness();
+    await questionCutOff(h);
+    await toArmed(h);
+    const before = h.spoken();
+    for (let pair = 0; pair < 6; pair += 1) {
+      h.press('5');
+      await h.settle(300);
+      h.interrupt();
+      h.speak('wait', false);
+      expect(h.flowTimers()).toEqual([]);
+      await h.settle(1_000);
+      h.speak('wait a moment');
+      expect(h.flowTimers()).toEqual([]);
+      await h.settle(WORDS_AWAITED_MS + 1);
+    }
+    expect(h.spoken()).toEqual(before);
+    expect(h.session.gate.pending()?.state).toBe('armed');
   });
 });
 

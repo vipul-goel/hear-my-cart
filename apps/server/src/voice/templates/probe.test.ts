@@ -6,6 +6,7 @@ import {
   PROBE_CONSENT_RESULTS,
   fullFlowUnavailable,
   probeAmountUnavailable,
+  probeAskAgain,
   probeConsentReadback,
   probeConsentResult,
   probeGoodbye,
@@ -66,6 +67,10 @@ describe('probe prompts', () => {
   it('[F10] the failure lines are all different', () => {
     const lines = new Set(INTENT_FAILURES.map((failure) => probeNotUnderstood(failure)));
     expect(lines.size).toBe(INTENT_FAILURES.length);
+  });
+
+  it('[F10] the line that asks for the question again is fixed', () => {
+    expect(probeAskAgain()).toBe('I did not catch that. Please ask your question again.');
   });
 
   it('[F10] the sample total speaks 114000 paise in words', () => {

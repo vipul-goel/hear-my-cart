@@ -66,6 +66,11 @@ export function probeNotUnderstood(failure: IntentFailure): string {
   return `${NOT_UNDERSTOOD_SENTENCES[failure]} Nothing was changed.`;
 }
 
+/** Said when a sound of the caller has ended the question and no words have followed. */
+export function probeAskAgain(): string {
+  return 'I did not catch that. Please ask your question again.';
+}
+
 /** The total of the sample bill. */
 export function probeSampleTotal(total: Paise): string {
   return `The sample bill total is ${amountInWords(total)}.`;

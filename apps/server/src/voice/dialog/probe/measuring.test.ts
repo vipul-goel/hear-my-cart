@@ -9,8 +9,12 @@ import { createCallSession, createPlaybackTracker } from '../../session/index.js
 import {
   CALLER_OFF,
   CALLER_ON,
+  SPEECH_ON,
+  cutOff,
   keyPress,
+  piece,
   playedOut,
+  sentencesOf,
   type Wire,
 } from '../../session/playback/test-support.js';
 import {
@@ -23,6 +27,7 @@ import {
 import { relayMessages, traceViewOf } from '../../twilio/messages/index.js';
 import type { RelayCallMessage, RelayTurnState } from '../../twilio/types.js';
 import { createCallFlow } from './index.js';
+import { watchTimers } from './test-support.js';
 
 /*
  * Measuring on the keypad test how early the platform reports that a caller has begun to speak: a
@@ -85,6 +90,7 @@ function measuringCall() {
     timeoutMs: config.timing.modelTimeoutMs,
   });
   intents.script(QUESTION, { kind: 'intent', intent: { kind: 'query', field: 'total' } });
+  const timersOfFlow = watchTimers(scheduler);
   const spoken: string[] = [];
   const types: string[] = [];
   const session = createCallSession({
@@ -105,7 +111,14 @@ function measuringCall() {
     logger,
     timing: config.timing,
     tracker: createPlaybackTracker(config.playbackTracker, { clock: scheduler, logger }),
-    flow: createCallFlow({ call: handle, config, logger, clock: scheduler, scheduler, intents }),
+    flow: createCallFlow({
+      call: handle,
+      config,
+      logger,
+      clock: scheduler,
+      scheduler: timersOfFlow,
+      intents,
+    }),
   });
   session.start();
   return {
@@ -115,6 +128,8 @@ function measuringCall() {
     spoken,
     types,
     now: () => scheduler.now(),
+    /** The delays of the timers that the flow itself has set and that are still to fire. */
+    flowTimers: () => timersOfFlow.live(),
     /** Time passes, on the logger's clock too. */
     async pass(ms: number) {
       await scheduler.advanceByAsync(ms);
@@ -235,6 +250,57 @@ describe('[F08] measuring on the keypad test when speech is first reported', () 
       const text = call.capture.textWithoutLoggerNumbers();
       expect(text).not.toContain('Marker');
       expect(text).not.toMatch(KEYPAD_CHARACTER);
+    },
+  );
+
+  it.each(SPACINGS)(
+    '[F08] the question said over the greeting, six pairs of a 5 and words, %s, and then a 1: the keypad test adds no line before the 1, and the flow has no timer there',
+    async (_name, gaps) => {
+      const call = measuringCall();
+      await call.pass(0);
+      const [opening = '', cut = ''] = sentencesOf(probeGreeting());
+      call.hear(SPEECH_ON, piece(opening));
+      await call.pass(4_000);
+      // The caller speaks over the greeting, which is cut off.
+      call.hear(CALLER_ON, promptOf('what', false, 'start'), ...cutOff(cut));
+      await call.pass(600);
+      call.hear(promptOf('what is the', false, 'interim'));
+      await call.pass(500);
+      call.hear(CALLER_OFF, promptOf(QUESTION, true, 'end'));
+      await call.pass(0);
+      const openedAt = call.now();
+      const lines = [probeUnderstood('query'), TOTAL_LINE, READBACK];
+      const saidBefore = [probeGreeting(), ...lines];
+      expect(call.spoken).toEqual(saidBefore);
+      expect(call.flowTimers()).toEqual([]);
+
+      await call.pass(HEARD_OUT_MS);
+      call.hear(...playedOut(...lines));
+      await call.pass(FIRST_KEY_MS);
+      expect(call.session.gate.pending()).toMatchObject({ state: 'armed', interruptions: 0 });
+
+      for (const [index, gap] of gaps.entries()) {
+        const signAfter = SIGN_AFTER_MS[index] ?? 0;
+        const wordsAfter = WORDS_AFTER_MS[index] ?? 0;
+        call.hear(keyPress('5'));
+        expect(call.flowTimers()).toEqual([]);
+        await call.pass(signAfter);
+        call.hear(CALLER_ON, promptOf('Marker', false, 'start'));
+        expect(call.flowTimers()).toEqual([]);
+        await call.pass(wordsAfter - signAfter);
+        call.hear(CALLER_OFF, promptOf(WORD, true, 'end'));
+        expect(call.flowTimers()).toEqual([]);
+        await call.pass(gap - wordsAfter);
+        expect(call.spoken).toEqual(saidBefore);
+        expect(call.session.gate.pending()?.state).toBe('armed');
+      }
+      expect(call.now() - openedAt).toBeLessThan(120_000);
+
+      call.hear(keyPress('1'));
+      await call.pass(0);
+      expect(call.spoken).toEqual([...saidBefore, probeConsentResult('fresh'), probeGoodbye()]);
+      expect(call.types.at(-1)).toBe('end');
+      expect(call.flowTimers()).toEqual([]);
     },
   );
 
