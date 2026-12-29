@@ -55,7 +55,7 @@ What a phone call can and cannot do today is in [section 5](#5-what-can-be-shown
 **Rules for the caller**
 
 - Wait for each prompt to finish before you answer or press a key. A key pressed early sends nothing. A clear "no", or a 2, while a request or a withdraw offer is being read back cancels it, and nothing is sent.
-- You can speak at every step of the path below. No key is needed.
+- Every step of the path below can be done by speaking; the keys in it are another way. Whether a spoken "yes" is taken on a phone call has not been measured yet ([section 11](#11-open-points)).
 - After a readback, wait about three seconds before you say "yes". A "yes" said straight after the question is not taken, and the call asks again. The 1 key has no such wait: press it once the readback has finished. The "yes" to the lane question needs no such wait either.
 - A "yes" with other words, apart from a few polite ones such as "please" or "thank you", does not count. Neither does one that the call finds began too early, one whose beginning it cannot tell, or one that came after the call had said something else. Nothing is sent then.
 - Withdrawing a request works the same way.
