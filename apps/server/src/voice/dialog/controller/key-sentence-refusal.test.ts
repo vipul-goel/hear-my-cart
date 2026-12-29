@@ -55,14 +55,14 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  *   (the hash key at once with the 1): the hash key into the keypad menu, where 6 has no action, or
  *   a spoken change that opens a readback once the request has closed. So does leaving and coming
  *   back. The other sentence is always said.
- * - Once a later request was sent, 7 or a repeat asked for in speech says that request's status
- *   while it is the last thing said. Once a line of another kind came after it (here why the
- *   cashier's Ready was refused), they say the refusal again in the linked call, also in place of a
- *   line of the keypad menu, and it is said whole.
+ * - While the request is still open, 7 or a repeat asked for in speech says the refusal again in the
+ *   linked call, also in place of a line of the keypad menu, and it is said whole. Once the request
+ *   has closed or a later one was sent, they say the status of the latest request in its place, also
+ *   once a line of another kind came after that status (here why the cashier's Ready was refused).
  * - A version that moved on before the 1 is found by the consent gate at that 1: the offer ends,
- *   nothing is asked of the request book, and the line that the status changed and nothing was
- *   sent, which names 6 too, is said for the 1; whole for that 1 alone, and without "Press 6 for its
- *   status." when the hash key comes at once with it.
+ *   nothing is asked of the request book, and the line that the status changed, so the request was
+ *   not withdrawn, which names 6 too, is said for the 1; whole for that 1 alone, and without
+ *   "Press 6 for its status." when the hash key comes at once with it.
  *
  * The request moves on with no word to the call: the fake request book raises its version and
  * keeps its status, and announces nothing. For the first refusal the draft dialog's request facade
@@ -144,7 +144,7 @@ const STATUS_CHANGED_REFUSED = 'The status of your request changed, so it was no
 /** The refusal for a withdrawal that failed with no reason: the sentence always said. */
 const NOT_WITHDRAWN_REFUSED = 'Your request was not withdrawn.';
 
-/** The line that the status changed and nothing was sent, whole. */
+/** The line that the status changed, so the request was not withdrawn, whole. */
 const STATUS_CHANGED_WHOLE = `${STATUS_CHANGED_ENDED} ${STATUS_KEY_SENTENCE}`;
 
 /** The menu at its first item, as the hash key opens it. */
@@ -360,10 +360,10 @@ for (const refusal of REFUSALS) {
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
 
-    it(`${ids(refusal, t, [])} ${spokenAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+    it(`${ids(refusal, t, [])} ${spokenAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the new request, not the refusal, whose request is closed; 6 then gives the status`, async () => {
       const c = await sentBySpeech();
       await readyRefused(c.h);
-      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([wholeAgain]);
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
 
@@ -373,9 +373,17 @@ for (const refusal of REFUSALS) {
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
 
-    it(`${ids(refusal, t, [])} ${menuAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again in place of the menu's line, whole, as the call is in the linked call; 6 then gives the status`, async () => {
+    it(`${ids(refusal, t, [])} ${menuAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the new request in place of the menu's line, not the refusal, whose request is closed; 6 then gives the status`, async () => {
       const c = await sentByMenu();
       await readyRefused(c.h);
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
+      expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
+    });
+
+    it(`${ids(refusal, t, ['F04'])} staffed call, the offer to withdraw armed: 1, ${refusal.what}; the answer arrives, then the hash key, so the refusal is said without "Press 6 for its status."; 0 leaves the menu: ${repeat.by} says the refusal again in place of the menu's lines, whole, as the call is in the linked call and that request is still open; 6 then gives the status`, async () => {
+      const c = await offerArmed(refusal.answer);
+      await refusedThenMenu(c, refusal);
+      expect(await pressKey(c.h, '0'), '0 leaves the menu').toEqual([MENU_LEFT]);
       expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([wholeAgain]);
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
@@ -386,7 +394,7 @@ for (const refusal of REFUSALS) {
  * A version that moved on before the 1
  * ------------------------------------------------------------------------------------------ */
 
-it("[T06][F05] staffed call, the offer to withdraw armed: the request's version moves on with no word to the call, then 1: the consent gate finds the request no longer as offered and ends the offer, nothing is asked of the request book, and the line that the status changed and nothing was sent is said whole, as the end of the offer is the 1's own move; 6 then gives the status", async () => {
+it("[T06][F05] staffed call, the offer to withdraw armed: the request's version moves on with no word to the call, then 1: the consent gate finds the request no longer as offered and ends the offer, nothing is asked of the request book, and the line that the status changed, so it was not withdrawn, is said whole, as the end of the offer is the 1's own move; 6 then gives the status", async () => {
   const { h } = await offerArmed('asked');
   versionMovesOn(h);
   h.press('1');
@@ -398,7 +406,7 @@ it("[T06][F05] staffed call, the offer to withdraw armed: the request's version 
   expect(await pressKey(h, '6'), '6 in the linked call').toEqual(statusThenOffer(h));
 });
 
-it('[T06][F04][F05] staffed call, the offer to withdraw armed: the request\'s version moves on with no word to the call, then 1 and the hash key at once: the 1 ends the offer, and the hash key opens the keypad menu before its line is sent, so the line that the status changed and nothing was sent is said without "Press 6 for its status.", then the item line; 6 in the item list has no action', async () => {
+it('[T06][F04][F05] staffed call, the offer to withdraw armed: the request\'s version moves on with no word to the call, then 1 and the hash key at once: the 1 ends the offer, and the hash key opens the keypad menu before its line is sent, so the line that the status changed, so it was not withdrawn, is said without "Press 6 for its status.", then the item line; 6 in the item list has no action', async () => {
   const { h } = await offerArmed('asked');
   versionMovesOn(h);
   h.press('1#');

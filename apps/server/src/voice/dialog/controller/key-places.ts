@@ -139,7 +139,8 @@ interface Mark {
  * whichever form the dialog worded it. A fault in that gives the line without the sentence. Every
  * line is handed on with all else it was queued with, and with what its caller asked for beside it
  * (`FlowSayOptions`). What an answer states (`Utterance.states`) holds with that sentence, in either
- * form, and without it, as it states no fact about the bill.
+ * form, and without it, as it states no fact about the bill. An aside, such as the line that names a
+ * request another one replaced, is handed on as it is, since no such line has that sentence.
  */
 function statusKeyChecked(
   session: FlowSession,
@@ -148,6 +149,7 @@ function statusKeyChecked(
 ): FlowSession {
   const handOn = (utterance: Utterance, options: FlowSayOptions | undefined): UtteranceId =>
     options === undefined ? session.speech.say(utterance) : session.speech.say(utterance, options);
+  const { sayAside } = session.speech;
   const speech: FlowSpeechQueue = Object.freeze({
     say(utterance: Utterance, options?: FlowSayOptions): UtteranceId {
       if (utterance.priority !== 'answer') return handOn(utterance, options);
@@ -182,6 +184,7 @@ function statusKeyChecked(
     repeat: (): UtteranceId | null => session.speech.repeat(),
     cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
     waiting: (): number => session.speech.waiting(),
+    ...(sayAside === undefined ? {} : { sayAside }),
   });
   return Object.freeze({
     handle: session.handle,

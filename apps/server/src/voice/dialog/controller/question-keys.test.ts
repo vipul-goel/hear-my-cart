@@ -57,8 +57,6 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
 
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 const KEYS_ALONE = ' Press 1 for yes, 2 for no.';
-const UNCERTAIN =
-  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
 const CANNOT_HELP = "I can't help with that.";
 const SORRY = "Sorry, I didn't catch that.";
 
@@ -76,6 +74,8 @@ interface Waits {
   readonly question: string;
   /** Said before the question for a yes that did not count. */
   readonly notCounted: string;
+  /** Said before the question when it cannot be told whether it was heard. */
+  readonly uncertain: string;
   /** Said once nothing can come of any answer. */
   readonly cannotTell: string;
   readonly cancelled: string;
@@ -94,6 +94,8 @@ const DRAFT: Waits = {
   question:
     'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
   notCounted: 'Nothing was sent yet. Let me ask again.',
+  uncertain:
+    'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
   cannotTell:
     'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.',
   cancelled: 'Request cancelled. Nothing was sent.',
@@ -111,10 +113,12 @@ const WITHDRAWAL: Waits = {
   key: '6',
   question: 'Do you want to withdraw your request for instant coffee?',
   notCounted: 'Your request was not withdrawn yet. Let me ask again.',
+  uncertain:
+    'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
   cannotTell:
     'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.',
-  cancelled: 'Nothing was sent. Your request was not withdrawn and is still open.',
-  timedOut: 'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+  cancelled: 'Your request was not withdrawn and is still open.',
+  timedOut: 'The offer to withdraw timed out. Your request was not withdrawn.',
   step: 'facade request.withdraw',
 };
 
@@ -416,7 +420,7 @@ describe('[T06] answers in a row that came to nothing', () => {
       const uncertain: Failure = {
         failure: 'a yes after it',
         happens: (talk) => answer(talk, 'Yes.'),
-        line: () => UNCERTAIN,
+        line: () => waits.uncertain,
       };
       for (const first of [YES_OVER_IT, uncertain]) {
         for (const second of [YES_OVER_IT, uncertain]) {
@@ -666,7 +670,7 @@ describe('[T06] a caller who says nothing, on a call that is told nothing of wha
       expect(readings).toBeGreaterThan(0);
       expect(readings).toBeLessThanOrEqual(2);
       expect(lines).toEqual([
-        ...Array.from({ length: readings }, () => [UNCERTAIN, waits.question]).flat(),
+        ...Array.from({ length: readings }, () => [waits.uncertain, waits.question]).flat(),
         waits.timedOut,
       ]);
       expect(talk.h.callSession.gate.pending()).toBeNull();
@@ -1177,7 +1181,7 @@ describe('[T06][T12] words the call cannot take up once it has said that it stil
         await talk.h.settle(1_000);
         lines.push(...talk.h.fresh());
       }
-      expect(lines).toEqual([UNCERTAIN, waits.question, UNCERTAIN, waits.question]);
+      expect(lines).toEqual([waits.uncertain, waits.question, waits.uncertain, waits.question]);
       expect(await answer(talk, 'Yes.')).toEqual([waits.cannotTell]);
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
     },
@@ -1498,7 +1502,7 @@ describe('[T06] an answer once the call has said that it still cannot tell', () 
         expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
         await nothingMore(talk, waits);
       }
-      expect(await pressKey(talk.h, '1')).toEqual([UNCERTAIN, waits.question + WITH_KEYS]);
+      expect(await pressKey(talk.h, '1')).toEqual([waits.uncertain, waits.question + WITH_KEYS]);
       expect(acts(talk, waits)).toBe(0);
       await answerAs(talk, TIMEOUT);
       await nothingMore(talk, waits);

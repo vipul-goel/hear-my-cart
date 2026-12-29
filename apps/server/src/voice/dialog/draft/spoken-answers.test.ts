@@ -36,7 +36,7 @@ const OFFER = 'Do you want to withdraw your request for instant coffee?';
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 /** The dialog by itself says how to hear the status in words: the key form is the conversation's. */
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 const HOW_MANY = 'How many should remain?';
 
 interface Rig {
@@ -575,9 +575,7 @@ describe('[T06] a no after a question that the call asked back names the request
     askBack(r);
     await r.h.settle();
     r.h.fresh();
-    expect(await r.says('No.')).toEqual([
-      'Nothing was sent. Your request was not withdrawn and is still open.',
-    ]);
+    expect(await r.says('No.')).toEqual(['Your request was not withdrawn and is still open.']);
     expect(r.acted()).toBe(1);
   });
 
@@ -636,9 +634,7 @@ describe('[T06] an offer whose request was approved, before the call heard of it
     const r = await opened(WITHDRAWAL);
     await r.hear();
     r.approve();
-    expect(await r.says('No.')).toEqual([
-      'Nothing was sent. Your request was not withdrawn and is still open.',
-    ]);
+    expect(await r.says('No.')).toEqual(['Your request was not withdrawn and is still open.']);
     expect(r.answers).toEqual(['cancelled']);
     expect(r.acted()).toBe(1);
   });

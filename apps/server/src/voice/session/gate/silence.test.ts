@@ -258,7 +258,7 @@ describe('[T06] a silence when it cannot be told whether the question was heard'
       const h = doubtful(subject);
       for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
         h.silent();
-        expect(h.fresh()).toEqual([UNCERTAIN, QUESTION[subject]]);
+        expect(h.fresh()).toEqual([sessionPrompts.consentUncertain(subject), QUESTION[subject]]);
         h.report('unknown');
       }
       h.silent();

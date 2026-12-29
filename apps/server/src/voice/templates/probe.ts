@@ -86,6 +86,14 @@ export function probeConsentReadback(): string {
   return 'This is a keypad test. Nothing will be sent. When this message has finished, press 1.';
 }
 
+/**
+ * Said once the keypad test message has been interrupted three times and is not read again by itself.
+ * The test call has no keypad menu, so it names none.
+ */
+export function probeReadbackStopped(): string {
+  return 'The message was interrupted three times, so nothing was sent. Press 7 to hear the message again, or 2 to cancel the keypad test.';
+}
+
 /** What happened to the key in the keypad test. */
 export function probeConsentResult(result: ProbeConsentResult): string {
   return CONSENT_RESULT_LINES[result];

@@ -36,9 +36,10 @@ const TURN_MS = 5_000;
 
 const CANNOT_CHECK = 'I cannot check the bill right now.';
 const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
-const OFFER_FAILED =
-  'I could not offer to withdraw your request. Nothing was sent. Your request was not withdrawn.';
+const OFFER_FAILED = 'I could not offer to withdraw your request. Your request was not withdrawn.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 const DRAFT_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
@@ -335,7 +336,7 @@ describe('[T06] a failure the draft dialog catches fails only the words handled 
 
     const mark = consents(h).length;
     expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([
-      TOO_EARLY,
+      OFFER_TOO_EARLY,
     ]);
     expect(consents(h).slice(mark), 'withdrawn by that 1').toEqual([]);
     await h.armReadback();

@@ -13,6 +13,7 @@ import {
   probeGreeting,
   probeNotUnderstood,
   probePaused,
+  probeReadbackStopped,
   probeResumed,
   probeSampleTotal,
   probeUnderstood,
@@ -102,6 +103,12 @@ describe('probe prompts', () => {
     // The message may have finished already: a key in the guard window after it gets this line too.
     expect(probeConsentResult('early')).toBe(
       'Your key came too soon, so it did not count. Nothing was sent.',
+    );
+  });
+
+  it('[T06][F10] the line after three interrupted readings names the two keys that act and no keypad menu, word for word', () => {
+    expect(probeReadbackStopped()).toBe(
+      'The message was interrupted three times, so nothing was sent. Press 7 to hear the message again, or 2 to cancel the keypad test.',
     );
   });
 

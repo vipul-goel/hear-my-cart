@@ -123,6 +123,14 @@ export interface Utterance {
    */
   readonly asksBack?: boolean;
   /**
+   * On a line that is not to be said again once what it told is over, such as "Your request was not
+   * withdrawn.": whether it may still be said, as things stand now. Always true until the line has
+   * been worded once, and false when that cannot be told. The conversation's view of the queue asks
+   * it each time the line is rendered, and says how the request stands in its place when it gives
+   * false (`dialog/controller/watched-session.ts`). The speech queue never asks it.
+   */
+  readonly stillTrue?: () => boolean;
+  /**
    * On the line that tells of a verified request: the clock time at which the request was settled as
    * verified. The speech queue takes the `correction` latency from it once the socket has taken the
    * line (`metrics/types.ts`). It changes nothing about when or whether the line is said.
@@ -207,9 +215,10 @@ export interface FlowSpeechQueue extends SpeechQueue {
   /**
    * Optional: without it such a line is not said. Queues a line at the `answer` priority that is said
    * beside the conversation and is no part of it, such as "One moment." while a question is worked
-   * out. It is never the last answer that `repeat` says again, is not the reply that the reply
-   * latency measures, and is not said again after a platform error. While speech is paused, or once
-   * the end of the call was asked, it is not queued.
+   * out, or the line that an earlier request was cancelled before the readback of a new one. It is
+   * never the last answer that `repeat` says again, is not the reply that the reply latency
+   * measures, and is not said again after a platform error. While speech is paused, or once the end
+   * of the call was asked, it is not queued.
    */
   readonly sayAside?: (render: () => string) => UtteranceId;
   /**
@@ -543,16 +552,16 @@ export const GATE_KEY_RESULTS = [
  *   7 and `#` included, until the speech queue has rendered the reading that the held 1 brought: such
  *   a key changes nothing at all, and no line is said for it, since the question is on its way.
  * - `reprompted`: the key did nothing and never counts later, and because it is not certain that the
- *   readback finished, the caller is told that nothing was sent and the readback is read again at
- *   once. This is the answer to every key except `*` and 2, 1, 7 and `#` included, in two cases:
- *   before arming, while the tracker's answer for the readback in flight is `unknown`, but for a key
- *   after a `held` 1 that is `discarded` as above; and once the gate had armed, when its answer for
- *   the readback that armed it is no longer `finished`, whatever it is instead. In the second case
- *   the confirmation is `reading` again, also when the target's version had changed before the key.
- *   It is also the answer to such a key with no readback in flight once the gate has given up
- *   reading of its own accord (`MAX_UNCERTAIN_READINGS`), since no replay comes then: but once the
- *   replays have stopped `#` is released and 7 repeats, as ever, and 7 repeats while the
- *   confirmation is marked. Not an interruption.
+ *   readback finished, the caller is told that nothing was sent, or withdrawn, and the readback is
+ *   read again at once. This is the answer to every key except `*` and 2, 1, 7 and `#` included, in
+ *   two cases: before arming, while the tracker's answer for the readback in flight is `unknown`,
+ *   but for a key after a `held` 1 that is `discarded` as above; and once the gate had armed, when
+ *   its answer for the readback that armed it is no longer `finished`, whatever it is instead. In
+ *   the second case the confirmation is `reading` again, also when the target's version had changed
+ *   before the key. It is also the answer to such a key with no readback in flight once the gate
+ *   has given up reading of its own accord (`MAX_UNCERTAIN_READINGS`), since no replay comes then:
+ *   but once the replays have stopped `#` is released and 7 repeats, as ever, and 7 repeats while
+ *   the confirmation is marked. Not an interruption.
  * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
  *   hotkey.
  * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once. The
@@ -637,10 +646,10 @@ export type PendingAnswerResult = Exclude<GateAnswerResult, 'not-pending'>;
 /** The lines the session itself speaks. The call flow supplies the wording from its templates. */
 export interface SessionPrompts {
   /**
-   * It cannot be told whether the readback finished playing, so nothing was sent. Said before
-   * the readback is read again.
+   * It cannot be told whether the readback finished playing, so nothing was sent, or the request was
+   * not withdrawn, as the subject has it. Said before the readback is read again.
    */
-  consentUncertain(): string;
+  consentUncertain(subject: ConfirmationSubject['kind']): string;
   /**
    * A clear yes did not count, for any reason but that one, or a 1 did not because words of the
    * caller or a question back were open (`held`): nothing was sent yet, or nothing was withdrawn
@@ -661,13 +670,14 @@ export interface SessionPrompts {
    */
   stillUncertain?(subject: ConfirmationSubject['kind']): string;
   /**
-   * The readback was interrupted for the third time: nothing was sent; 7 reads the request
-   * again, 2 cancels it, and the keypad menu is available. While factual replies are withheld, the
-   * offer for 7 is to try again. That is so for a draft; an offer to withdraw keeps its words. A
-   * flow that takes a spoken repeat and a spoken no may say those words before the keys, and word
-   * the line by what waits, as the conversation flow does while speech is not paused.
+   * The readback was interrupted for the third time: nothing was sent, or the request was not
+   * withdrawn, as the subject has it; 7 reads it again, 2 cancels the request or keeps it, and the
+   * keypad menu is available, on a flow that has one. While factual replies are withheld, the offer
+   * for 7 is to try again. That is so for a draft; an offer to withdraw keeps its words. A flow that
+   * takes a spoken repeat and a spoken no may say those words before the keys, as the conversation
+   * flow does while speech is not paused.
    */
-  readbackStopped(): string;
+  readbackStopped(subject: ConfirmationSubject['kind']): string;
   /** The feed-loss notice, after three platform errors in a row. */
   feedLoss(): string;
 }
@@ -891,12 +901,12 @@ export interface ConsentGate {
    *   after it when that is longer.
    * - `utteranceEnded`: the wait ends `quietMs` after this call.
    * When the wait ends the readback is read again, or, at the limit of interrupted readbacks, the
-   * caller is told that nothing was sent; while the confirmation is marked it is read again at
-   * that limit too. So one caller utterance that the platform reports as an `interrupt` and, when
-   * it is complete, as a final prompt is one interrupted readback when that final prompt arrives
-   * within the hold limit (the wait that follows `speaking`) and nothing was read in between.
-   * Until that wait ends the gate reads nothing of its own accord; only a 7 pressed after the
-   * readbacks have stopped or while the confirmation is marked, or a new confirmation, reads
+   * caller is told that nothing was sent, or withdrawn; while the confirmation is marked it is read
+   * again at that limit too. So one caller utterance that the platform reports as an `interrupt`
+   * and, when it is complete, as a final prompt is one interrupted readback when that final prompt
+   * arrives within the hold limit (the wait that follows `speaking`) and nothing was read in
+   * between. Until that wait ends the gate reads nothing of its own accord; only a 7 pressed after
+   * the readbacks have stopped or while the confirmation is marked, or a new confirmation, reads
    * sooner. The wait ends as described above even if the utterance has not ended. When it has then
    * read the readback again, the next signal the gate is given for that utterance cuts into that
    * reading, and counts as another interrupted readback unless that reading has armed the
@@ -1269,9 +1279,10 @@ export interface CallFlow {
  *   word in it ends, paused or not. When the first of them came is kept, and whether it reports that
  *   the caller began to speak, as only two do: that `info` with the value `on`, and a partial prompt
  *   with the turn state `start`. A final prompt is no sign, whatever its turn state. When the last one
- *   with a word in it came is kept too; one without a word changes none of this. From these it is judged whether an utterance began after the flow said that speech starts
- *   afresh (`InputModes.speechStartsAfresh`), and whether a yes began after the pending confirmation
- *   armed (`SpokenReply.began`).
+ *   with a word in it came is kept too; one without a word changes none of this. From these it is
+ *   judged whether an utterance began after the flow said that speech starts afresh
+ *   (`InputModes.speechStartsAfresh`), and whether a yes began after the pending confirmation armed
+ *   (`SpokenReply.began`).
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
  *   readback again itself when that was the text sent last; three in a row give the feed-loss
  *   notice.

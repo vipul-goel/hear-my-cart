@@ -88,6 +88,8 @@ const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 
 const NOTHING_SENT = 'Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
+/** Said ahead of a new request read back in place of the one about the coffee. */
+const COFFEE_GONE = 'Your request for instant coffee was cancelled. Nothing was sent.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 const COFFEE_CHANGED =
@@ -109,11 +111,12 @@ const NOT_WITHDRAWN_YET = 'Your request was not withdrawn yet. Let me ask again.
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const READBACK_FAILED = 'I could not read that request back. Nothing was sent.';
-const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
-const OFFER_TIMED_OUT =
-  'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.';
+const KEPT = 'Your request was not withdrawn and is still open.';
+const OFFER_TIMED_OUT = 'The offer to withdraw timed out. Your request was not withdrawn.';
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
+/** For a key while the offer to withdraw is read. */
+const OFFER_EARLY = 'That key came too early, so it did not count. Your request was not withdrawn.';
 const WITHDRAW_REFUSED =
   'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 const WITHDRAW_FAILED = 'Your request was not withdrawn. You can ask for its status.';
@@ -513,7 +516,7 @@ describe('[T06] a draft becomes a request only by one fresh 1 after its readback
     r.press('1');
     r.press('2');
     await r.settle(r.config.timing.coalesceMs * 2);
-    expect(r.spoken()).toEqual([COFFEE_TO_ONE, EARLY, RICE_REMOVAL, CANCELLED]);
+    expect(r.spoken()).toEqual([COFFEE_TO_ONE, EARLY, COFFEE_GONE, RICE_REMOVAL, CANCELLED]);
     expect(r.calls('request.submit')).toEqual([]);
   });
 
@@ -659,7 +662,7 @@ describe('[T06] how a draft ends without consent', () => {
     expect(r.calls('request.submit')).toEqual([]);
   });
 
-  it('[T06] a new draft replaces it without a word, and only the new draft can be sent', async () => {
+  it('[T06] a new draft for another item replaces it: the call says which request is gone, then reads the new one, and only the new draft can be sent', async () => {
     const r = rig();
     await r.settle();
     r.propose('COF-I', toOne);
@@ -667,7 +670,7 @@ describe('[T06] how a draft ends without consent', () => {
     await r.arm(COFFEE_TO_ONE);
     const second = draftOf(r.propose('RIC', { kind: 'remove' }));
     await r.settle();
-    expect(r.spoken()).toEqual([COFFEE_TO_ONE, RICE_REMOVAL]);
+    expect(r.spoken()).toEqual([COFFEE_TO_ONE, COFFEE_GONE, RICE_REMOVAL]);
     expect(r.calls('draft.discard')).toEqual([]);
     expect(r.pending()).toMatchObject({
       subject: { kind: 'draft', draftId: second.draft.draftId },
@@ -1200,7 +1203,7 @@ describe('[T06] withdrawal goes through the same gate', () => {
 
     r.press('1');
     await r.settle(r.config.timing.coalesceMs);
-    expect(r.spoken().at(-1)).toBe(EARLY);
+    expect(r.spoken().at(-1)).toBe(OFFER_EARLY);
     expect(r.calls('request.withdraw')).toEqual([]);
 
     await r.arm(COFFEE_OFFER);
@@ -1215,7 +1218,7 @@ describe('[T06] withdrawal goes through the same gate', () => {
     });
     expect(withdrawals[0]?.result.ok).toBe(true);
     expect(r.fakes.requests.sent()[0]?.status).toBe('WITHDRAWN');
-    expect(r.spoken()).toEqual([COFFEE_TO_ONE, COFFEE_OFFER, EARLY]);
+    expect(r.spoken()).toEqual([COFFEE_TO_ONE, COFFEE_OFFER, OFFER_EARLY]);
 
     r.press('1');
     await r.settle();
@@ -1668,7 +1671,7 @@ describe('[T06] a 1 while the call works out what the caller said', () => {
       expect(r.pending()).toMatchObject({ state: 'reading', interruptions: 0 });
       r.press('1');
       await r.settle(r.config.timing.coalesceMs);
-      expect(r.spoken().slice(before)).toEqual([...again, EARLY]);
+      expect(r.spoken().slice(before)).toEqual([...again, offer ? OFFER_EARLY : EARLY]);
       expect(r.calls(offer ? 'request.withdraw' : 'request.submit')).toEqual([]);
       expect(r.dialog.failures?.count).toBe(0);
     },

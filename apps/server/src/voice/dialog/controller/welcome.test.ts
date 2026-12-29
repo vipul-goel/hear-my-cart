@@ -53,9 +53,10 @@ describe('[T01][F01] the welcome of a call', () => {
       'the feed-loss line is the session prompts’ own',
     ).toBe(true);
     // The line that stops the replays is the conversation's own: what to say, then the key.
-    expect(h.flow.prompts.readbackStopped(), 'the stopped-readback line at the welcome').toBe(
-      STOPPED_REQUEST,
-    );
+    expect(
+      h.flow.prompts.readbackStopped('draft'),
+      'the stopped-readback line at the welcome',
+    ).toBe(STOPPED_REQUEST);
     expect(h.intents.calls).toBe(0);
   });
 

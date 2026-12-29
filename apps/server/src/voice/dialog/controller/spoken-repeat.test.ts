@@ -56,6 +56,8 @@ const DRAFT_QUESTION =
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 /** For a key, or a yes, that came before the question was heard to its end. */
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 
 /** A staffed call whose resolver answers every utterance with what the test sets, with no model. */
 async function scriptedCall(): Promise<{ h: ConversationHarness; resolver: ScriptedResolver }> {
@@ -332,12 +334,14 @@ describe('[T06][F03] a spoken repeat while a request waits for its answer does w
   it.each([
     {
       ...READBACK_ARMED,
+      forOne: TOO_EARLY,
       sentInside: ['draft.consented'],
       withdrawnInside: [],
       statusesAfter: ['QUEUED'],
     },
     {
       ...OFFER_ARMED,
+      forOne: OFFER_TOO_EARLY,
       sentInside: [],
       withdrawnInside: ['draft.consented'],
       statusesAfter: ['WITHDRAWN'],
@@ -355,7 +359,7 @@ describe('[T06][F03] a spoken repeat while a request waits for its answer does w
           state.question,
         ]);
         expect(tooEarly.workedOut, 'the turn is reported to the gate').toBe(true);
-        expect(tooEarly.one, 'what the 1 gets').toEqual([TOO_EARLY]);
+        expect(tooEarly.one, 'what the 1 gets').toEqual([state.forOne]);
         expect(
           [...tooEarly.sentInside, ...tooEarly.withdrawnInside],
           'sent and withdrawn by a 1 right after the words',

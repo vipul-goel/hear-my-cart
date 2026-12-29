@@ -24,24 +24,46 @@ const STILL_UNCERTAIN: Readonly<Record<Subject, string>> = {
 };
 
 /**
- * The first sentence of the line that stops the replays of a readback. What follows it says what
- * acts from then on: the keys alone here, and in a full conversation what to say and the keys.
+ * Said when it cannot be told whether the message finished playing, before it is read again. Of an
+ * offer to withdraw it says that the request was not withdrawn, since that request was sent.
  */
-export const READBACK_STOPPED = 'The message was interrupted three times, so nothing was sent.';
+const UNCERTAIN: Readonly<Record<Subject, string>> = {
+  draft:
+    'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+  withdrawal:
+    'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
+};
+
+/**
+ * The first sentence of the line that stops the replays of a readback, by what waits: nothing was
+ * sent, or the request was not withdrawn. What follows it says what acts from then on: the keys
+ * alone here, and in a full conversation what to say and the keys.
+ */
+export const READBACK_STOPPED: Readonly<Record<Subject, string>> = {
+  draft: 'The message was interrupted three times, so nothing was sent.',
+  withdrawal: 'The message was interrupted three times, so your request was not withdrawn.',
+};
+
+const STOPPED_KEYS: Readonly<Record<Subject, string>> = {
+  draft: 'Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
+  withdrawal:
+    'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+};
 
 /**
  * The lines the call session speaks itself: the consent gate's, and the feed-loss notice. The line
- * that stops the replays names the keys alone: so the keypad test flow says it, which takes no
- * spoken repeat and no spoken no, and so a full conversation says it while speech is paused.
+ * that stops the replays names the keys alone: so a full conversation says it while speech is
+ * paused. The keypad test flow has no keypad menu, and says a line of its own in its place
+ * (`probeReadbackStopped` in `./probe.ts`). With no subject given, a line is worded for a request
+ * that waits to be sent.
  */
 export const sessionPrompts = {
-  consentUncertain: () =>
-    'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+  consentUncertain: (subject: Subject = 'draft') => UNCERTAIN[subject],
   answerNotCounted: (subject: Subject) => NOT_COUNTED[subject],
   yesOrNo: () => 'Please say yes or no.',
   stillUncertain: (subject: Subject) => STILL_UNCERTAIN[subject],
-  readbackStopped: () =>
-    `${READBACK_STOPPED} Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.`,
+  readbackStopped: (subject: Subject = 'draft') =>
+    `${READBACK_STOPPED[subject]} ${STOPPED_KEYS[subject]}`,
   feedLoss: () => 'There is a connection problem. I cannot give current bill details right now.',
 } satisfies SessionPrompts;
 
@@ -53,4 +75,4 @@ export const sessionPrompts = {
  * paused; while speech is on it words its own line, with what to say before the keys.
  */
 export const readbackStoppedTryAgain = (): string =>
-  `${READBACK_STOPPED} Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.`;
+  `${READBACK_STOPPED.draft} Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.`;

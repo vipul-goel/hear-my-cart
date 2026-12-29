@@ -268,14 +268,16 @@ export function stoppedLine(h: Pick<KeyLinesCall, 'callSession' | 'fakes'>): str
   const offer = h.callSession.gate.pending()?.subject.kind === 'withdrawal';
   const checkable = h.fakes.query.view().available;
   if (h.callSession.paused()) {
-    if (offer) return `${NOTHING_SENT_AFTER_THREE} ${OFFER_KEYS_ALONE}`;
-    return checkable ? sessionPrompts.readbackStopped() : readbackStoppedTryAgain();
+    if (offer) return `${NOT_WITHDRAWN_AFTER_THREE} ${OFFER_KEYS_ALONE}`;
+    return checkable ? sessionPrompts.readbackStopped('draft') : readbackStoppedTryAgain();
   }
   if (offer) return STOPPED_OFFER;
   return checkable ? STOPPED_REQUEST : STOPPED_REQUEST_UNCHECKED;
 }
 
 const NOTHING_SENT_AFTER_THREE = 'The message was interrupted three times, so nothing was sent.';
+const NOT_WITHDRAWN_AFTER_THREE =
+  'The message was interrupted three times, so your request was not withdrawn.';
 const OFFER_KEYS_ALONE =
   'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 
@@ -286,14 +288,14 @@ const OFFER_KEYS_ALONE =
  */
 export const STOPPED_REQUEST = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.`;
 export const STOPPED_REQUEST_UNCHECKED = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to try again, say no or press 2 to cancel it, or press the hash key for the keypad menu.`;
-export const STOPPED_OFFER = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.`;
+export const STOPPED_OFFER = `${NOT_WITHDRAWN_AFTER_THREE} Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.`;
 
 /**
  * The line the gate says when a key comes while it cannot tell whether the reading in flight
- * finished, before it reads it again.
+ * finished, before it reads it again, for a request or for an offer to withdraw.
  */
-export function repromptLine(): string {
-  return sessionPrompts.consentUncertain();
+export function repromptLine(subject: 'draft' | 'withdrawal' = 'draft'): string {
+  return sessionPrompts.consentUncertain(subject);
 }
 
 /** What the call says once the question of an armed confirmation has been followed by silence. */

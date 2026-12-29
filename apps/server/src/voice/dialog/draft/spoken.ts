@@ -24,16 +24,17 @@ import {
  * controller.
  *
  * Every line here is fixed words around catalog names. None ever says a request was sent or
- * withdrawn: success is told by the request's status, which the controller speaks. Every line
- * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
- * sent." The refusal of a change is worded the same whether another confirmation waits for its answer
- * or not. Where a line names 7 for a draft still waiting, its words follow whether the call can check
- * the bill as the line is sent, which the caller passes (`canCheckBill`, true when left out): "7 to
- * try again" while it cannot, as the words in place of a readback say (the rule is in
- * `./waiting.ts`). The line for a key while a request waits unread follows it too (`unreadKeyText`):
- * it says that the bill cannot be checked only while that is so. The words in place of a readback
- * name no key to a caller who has not asked for the keys and whose answers have not failed twice in a
- * row (`readbackWithheld`).
+ * withdrawn: success is told by the request's status, which the controller speaks. Every line about a
+ * request that waited to be sent and ended without consent, or about a key that did not count for it,
+ * says "Nothing was sent.". Every such line about an offer to withdraw says that the request was not
+ * withdrawn instead, and never "Nothing was sent.", since the request itself was sent. The refusal of
+ * a change is worded the same whether another confirmation waits for its answer or not. Where a line
+ * names 7 for a draft still waiting, its words follow whether the call can check the bill as the line
+ * is sent, which the caller passes (`canCheckBill`, true when left out): "7 to try again" while it
+ * cannot, as the words in place of a readback say (the rule is in `./waiting.ts`). The line for a key
+ * while a request waits unread follows it too (`unreadKeyText`): it says that the bill cannot be
+ * checked only while that is so. The words in place of a readback name no key to a caller who has not
+ * asked for the keys and whose answers have not failed twice in a row (`readbackWithheld`).
  *
  * The refusal of a change or of a send while a request is open, the refusals of a withdrawal and the
  * ends of an offer to withdraw that point to the status end with "Press 6 for its status." as they
@@ -50,7 +51,7 @@ import {
 export const NOTHING_SENT = 'Nothing was sent.';
 
 const NOT_WITHDRAWN = 'Your request was not withdrawn.';
-const KEPT_OPEN = `${NOTHING_SENT} Your request was not withdrawn and is still open.`;
+const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 /** How to hear a request's status, for a line that answers a key or is said while speech is paused. */
 export const STATUS_KEY = 'Press 6 for its status.';
 /** The same for a line that answers speech, or that the call says by itself. It names no key. */
@@ -116,7 +117,7 @@ export function unreadKeyText(canCheckBill: boolean, paused: boolean): string {
 }
 
 /** Said when the withdraw offer could not be opened. */
-export const OFFER_FAILED = `I could not offer to withdraw your request. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+export const OFFER_FAILED = `I could not offer to withdraw your request. ${NOT_WITHDRAWN}`;
 
 function sentenceStart(text: string): string {
   return `${text.charAt(0).toLocaleUpperCase('en')}${text.slice(1)}`;
@@ -243,8 +244,9 @@ export function withoutStatusKey(line: string): string {
 
 /**
  * How a draft's confirmation ended without consent, or null when the dialog says nothing: a pause
- * (the pause line is the pause dialog's), a replacement (the new readback follows), the end of the
- * call or of the lane (the lane's announcement is the controller's).
+ * (the pause line is the pause dialog's), a replacement (the dialog itself says, where another
+ * request takes its place, which one is gone: `namedCancelText`), the end of the call or of the lane
+ * (the lane's announcement is the controller's).
  */
 export function draftEndedText(
   reason: ConfirmationEndReason,
@@ -263,9 +265,11 @@ export function draftEndedText(
 }
 
 /**
- * A draft cancelled by a spoken no that came after the call had asked something else, such as "Do you
- * mean instant coffee?": "Your request for tea was cancelled. Nothing was sent.". It names the
- * request that is gone, since the caller may have meant the no for that other question.
+ * "Your request for tea was cancelled. Nothing was sent.", which names the request that is gone:
+ * - for a draft cancelled by a spoken no that came after the call had asked something else, such as
+ *   "Do you mean instant coffee?", since the caller may have meant the no for that other question;
+ * - for a draft that waited for its answer when another request took its place, said before the
+ *   readback of the new one, since that readback alone does not tell that the first is gone.
  */
 export function namedCancelText(item: SpokenItem | null): string {
   return `Your ${requestFor(item)} was cancelled. ${NOTHING_SENT}`;
@@ -274,7 +278,8 @@ export function namedCancelText(item: SpokenItem | null): string {
 /**
  * How a withdraw offer ended without consent, or null when the dialog says nothing: a
  * replacement, the end of the call or of the lane. `stillOpen` is whether the request is the open
- * request now, read when the words are said.
+ * request now, read when the words are said. Each line says that the request was not withdrawn, and
+ * none says "Nothing was sent.", since the request was.
  */
 export function withdrawalEndedText(
   reason: ConfirmationEndReason,
@@ -282,13 +287,13 @@ export function withdrawalEndedText(
 ): string | null {
   switch (reason) {
     case 'cancelled':
-      return stillOpen ? KEPT_OPEN : `${NOTHING_SENT} ${NOT_WITHDRAWN} ${STATUS_KEY}`;
+      return stillOpen ? KEPT_OPEN : `${NOT_WITHDRAWN} ${STATUS_KEY}`;
     case 'expired':
-      return `The offer to withdraw timed out. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+      return `The offer to withdraw timed out. ${NOT_WITHDRAWN}`;
     case 'paused':
-      return `${NOTHING_SENT} ${NOT_WITHDRAWN}`;
+      return NOT_WITHDRAWN;
     case 'targetChanged':
-      return `${STATUS_CHANGED} ${NOTHING_SENT} ${STATUS_KEY}`;
+      return `${STATUS_CHANGED} ${STATUS_KEY}`;
     default:
       return null;
   }
@@ -314,20 +319,22 @@ export const KEY_LINES = ['early', 'interrupted', 'lost', 'stopped'] as const;
 export type KeyLine = (typeof KEY_LINES)[number];
 
 /**
- * The line for a key that did not count, for a draft's readback or a withdraw offer. `stopped` is
- * "That key did not count. Nothing was sent.", then the keys once the replays have stopped, which
- * for a draft while the bill cannot be checked as the line is sent (`canCheckBill` false) say "7 to
- * try again". The other lines name no key.
+ * The line for a key that did not count, for a draft's readback or a withdraw offer: that nothing was
+ * sent, or for an offer that the request was not withdrawn. `stopped` is "That key did not count."
+ * and that sentence, then the keys once the replays have stopped, which for a draft while the bill
+ * cannot be checked as the line is sent (`canCheckBill` false) say "7 to try again". The other lines
+ * name no key.
  */
 export function keyResultText(line: KeyLine, subject: WaitingSubject, canCheckBill = true): string {
+  const came = subject === 'draft' ? NOTHING_SENT : NOT_WITHDRAWN;
   switch (line) {
     case 'early':
-      return `${TOO_EARLY} ${NOTHING_SENT}`;
+      return `${TOO_EARLY} ${came}`;
     case 'interrupted':
-      return `${INTERRUPTED} ${NOTHING_SENT}`;
+      return `${INTERRUPTED} ${came}`;
     case 'lost':
-      return KEY_CHANGED_NOTHING;
+      return `${DID_NOT_COUNT} ${came}`;
     case 'stopped':
-      return `${KEY_CHANGED_NOTHING} ${stoppedKeys(subject, canCheckBill)}`;
+      return `${DID_NOT_COUNT} ${came} ${stoppedKeys(subject, canCheckBill)}`;
   }
 }

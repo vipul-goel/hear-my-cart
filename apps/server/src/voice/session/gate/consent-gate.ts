@@ -778,7 +778,7 @@ export function createGate(
   /** Says that the replays have stopped. A platform error can have it said once more. */
   const sayStopped = (p: Pending): void => {
     const wasRefused = p.stoppedLine === 'refused';
-    const render = (): string => deps.prompts.readbackStopped();
+    const render = (): string => deps.prompts.readbackStopped(p.subject.kind);
     p.stoppedLine = 'said';
     const id = say(p, render);
     p.line = wasRefused ? null : { id, render };
@@ -864,7 +864,7 @@ export function createGate(
    * (`finishTakenBack`): say so, and read it again. However often, since each time a key asked.
    */
   const reprompt = (p: Pending): void => {
-    askAgain(p, () => deps.prompts.consentUncertain());
+    askAgain(p, () => deps.prompts.consentUncertain(p.subject.kind));
   };
 
   /**
@@ -900,7 +900,7 @@ export function createGate(
 
   /** As `reprompt`, when no key asked for it, and within that limit. */
   const readForDoubt = (p: Pending): void => {
-    readWithinLimit(p, () => deps.prompts.consentUncertain());
+    readWithinLimit(p, () => deps.prompts.consentUncertain(p.subject.kind));
   };
 
   /**

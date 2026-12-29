@@ -74,12 +74,11 @@ export const SOLO_RECEIVED = 'The simulated cashier received your request and is
 /** The receipt sent once the request is no longer with the simulated cashier. */
 export const SOLO_RECEIVED_ALONE = 'The simulated cashier received your request.';
 
-/** The end of an offer to withdraw once the request's status changed: the sentences always said. */
-export const STATUS_CHANGED_ENDED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent.';
+/** The end of an offer to withdraw once the request's status changed: the sentence always said. */
+export const STATUS_CHANGED_ENDED = 'The status of your request changed, so it was not withdrawn.';
 
-/** The end of an offer to withdraw cancelled once the request had closed: the sentences always said. */
-export const CANCELLED_CLOSED = 'Nothing was sent. Your request was not withdrawn.';
+/** The end of an offer to withdraw cancelled once the request had closed: the sentence always said. */
+export const CANCELLED_CLOSED = 'Your request was not withdrawn.';
 
 /** The sentence of the draft dialog's lines that names 6: in answer to a key, and while paused. */
 export const STATUS_KEY_SENTENCE = 'Press 6 for its status.';

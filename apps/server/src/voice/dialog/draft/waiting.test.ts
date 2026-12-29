@@ -127,11 +127,17 @@ describe('[T06] the keys that a line names for a waiting confirmation', () => {
     expect(stoppedKeys('withdrawal', false)).toBe(OFFER_STOPPED);
   });
 
-  it('[T06] the line for a key after the replays stopped says that it did not count and that nothing was sent, and then those keys', () => {
+  /** What every line about a key says came of it. */
+  const CAME_OF_IT = {
+    draft: 'Nothing was sent.',
+    withdrawal: 'Your request was not withdrawn.',
+  } as const;
+
+  it('[T06] the line for a key after the replays stopped says that it did not count and that nothing was sent, or of an offer that the request was not withdrawn, and then those keys', () => {
     for (const subject of SUBJECTS) {
       for (const canCheckBill of [true, false]) {
         expect(keyResultText('stopped', subject, canCheckBill), subject).toBe(
-          `That key did not count. Nothing was sent. ${stoppedKeys(subject, canCheckBill)}`,
+          `That key did not count. ${CAME_OF_IT[subject]} ${stoppedKeys(subject, canCheckBill)}`,
         );
       }
     }
@@ -142,8 +148,11 @@ describe('[T06] the keys that a line names for a waiting confirmation', () => {
       for (const subject of SUBJECTS) {
         for (const canCheckBill of [true, false]) {
           const words = keyResultText(line, subject, canCheckBill);
-          expect(words, line).toMatch(/did not count\. Nothing was sent\.$/u);
-          expect(words, line).not.toMatch(/\d|hash key|\bpress\b|your request|offer/iu);
+          const end = `did not count. ${CAME_OF_IT[subject]}`;
+          expect(words.endsWith(end), `${line}, ${subject}: ${words}`).toBe(true);
+          expect(words.slice(0, -end.length), line).not.toMatch(
+            /\d|hash key|\bpress\b|your request|offer/iu,
+          );
         }
       }
     }
@@ -157,8 +166,10 @@ describe('[T06] the keys that a line names for a waiting confirmation', () => {
           const what = `${line}, ${subject}`;
           expect(words, what).not.toMatch(/\b[01]\b/u);
           expect(words, what).not.toMatch(/still waiting|just spoken/iu);
-          expect(words.replaceAll('Nothing was sent.', ''), what).not.toMatch(/\bsent\b/iu);
-          expect(words, what).not.toMatch(/\bwithdrawn\b/iu);
+          // Only that nothing was sent, or that the request was not withdrawn, each of its own kind.
+          expect(words.replaceAll(CAME_OF_IT[subject], ''), what).not.toMatch(
+            /\bsent\b|\bwithdrawn\b/iu,
+          );
         }
       }
     }

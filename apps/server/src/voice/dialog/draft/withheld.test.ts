@@ -98,6 +98,8 @@ const UNCERTAIN =
 const STOPPED_LINE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
+/** Said ahead of a new request read back in place of the one about the coffee. */
+const COFFEE_GONE = 'Your request for instant coffee was cancelled. Nothing was sent.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 const COFFEE_CHANGED =
@@ -512,7 +514,7 @@ const ENDINGS: readonly Ending[] = [
       r.view(null);
       r.propose('RIC', { kind: 'remove' });
     },
-    said: [RICE_REMOVAL],
+    said: [COFFEE_GONE, RICE_REMOVAL],
     discarded: [],
   },
   {
@@ -661,7 +663,7 @@ describe('[T13] a line about the request that is still waiting is dropped when a
     expect(still.spoken()).toEqual([WITHHELD, WITHHELD]);
   });
 
-  it('[T13] [T06] a line about a key still waiting when the request ends is never said: only the line that ends it, after 2 and after the end of its time, and only the new readback after a new draft', async () => {
+  it('[T13] [T06] a line about a key still waiting when the request ends is never said: only the line that ends it, after 2 and after the end of its time, and only which request is gone and the new readback after a new draft', async () => {
     const cancelled = rig();
     await coffeeWithheld(cancelled);
     cancelled.press('5');
@@ -685,7 +687,7 @@ describe('[T13] a line about the request that is still waiting is dropped when a
     await replaced.settle();
     replaced.propose('RIC', { kind: 'remove' });
     await replaced.settle(TURN_MS);
-    expect(replaced.spoken()).toEqual([WITHHELD, RICE_REMOVAL]);
+    expect(replaced.spoken()).toEqual([WITHHELD, COFFEE_GONE, RICE_REMOVAL]);
   });
 });
 

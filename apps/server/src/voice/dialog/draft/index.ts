@@ -124,29 +124,29 @@ import {
  *   stands as offered, as above, and says nothing about the key. Otherwise, a 1 the gate held, since
  *   words of the caller or a question back of the call were open, counts as an answer that came to
  *   nothing, as a yes that did not count does, and gets no line here: the gate has said that nothing
- *   was sent, and reads the question again, which is worded after this. Until that reading is sent, a
- *   key the gate did not act on gets no line either, whichever it is: the question is on its way, and
- *   answers that key too. This dialog words the reading itself as it is sent, so it knows by
- *   that when the time is over (`Asking.forHeldOne`). A key the gate did not act on while the draft's
- *   reading was not read, as above, with no reading read since and none in flight, is answered for
- *   every such key, by the bill as the line is sent (`unreadKeyText`): with the words in place of the
- *   reading again while the call still cannot check it, and once it can, that the key did not count
- *   and how to hear the request again; either names the keys. A reading the gate lost to the caller's
- *   speech in that time was never sent, and the gate counts no interrupted readback for it, so after
- *   such a loss the request still waits unread. A key that came too early, or while an interrupted
- *   readback waits to be read again, or after the replays stopped, is answered as well, once per
- *   reading of the readback. Should the gate's count of interrupted readbacks move while nothing has
- *   been read since those words, which the gate as built never does, a reading would have been
- *   counted that was never sent: below the limit, a key then gets a line that gives no reason and
- *   names no key, once per reading as well, never the line for a key that came too early or for an
- *   interrupted message. Every such line shares one coalescing key, so a burst of keys gives one
- *   line. A line still waiting is dropped once the confirmation ends, and one for a request that
- *   waits unread once a key or words of the caller start a later reading; as that line is sent, it
- *   is said only if the request still waits unread, with no reading in flight. For a draft, the line
- *   after the replays stopped names 7 by what a 7 does as the line is sent: while the call cannot
- *   check the bill then, a 7 gets the words in place of a reading, so it says "7 to try again" in
- *   place of the words for hearing the request again. An offer's lines read no view, and their words
- *   do not change.
+ *   was sent, or that the request was not withdrawn, and reads the question again, which is worded
+ *   after this. Until that reading is sent, a key the gate did not act on gets no line either,
+ *   whichever it is: the question is on its way, and answers that key too. This dialog words the
+ *   reading itself as it is sent, so it knows by that when the time is over (`Asking.forHeldOne`).
+ *   A key the gate did not act on while the draft's reading was not read, as above, with no reading
+ *   read since and none in flight, is answered for every such key, by the bill as the line is sent
+ *   (`unreadKeyText`): with the words in place of the reading again while the call still cannot
+ *   check it, and once it can, that the key did not count and how to hear the request again; either
+ *   names the keys. A reading the gate lost to the caller's speech in that time was never sent, and
+ *   the gate counts no interrupted readback for it, so after such a loss the request still waits
+ *   unread. A key that came too early, or while an interrupted readback waits to be read again, or
+ *   after the replays stopped, is answered as well, once per reading of the readback. Should the
+ *   gate's count of interrupted readbacks move while nothing has been read since those words, which
+ *   the gate as built never does, a reading would have been counted that was never sent: below the
+ *   limit, a key then gets a line that gives no reason and names no key, once per reading as well,
+ *   never the line for a key that came too early or for an interrupted message. Every such line
+ *   shares one coalescing key, so a burst of keys gives one line. A line still waiting is dropped
+ *   once the confirmation ends, and one for a request that waits unread once a key or words of the
+ *   caller start a later reading; as that line is sent, it is said only if the request still waits
+ *   unread, with no reading in flight. For a draft, the line after the replays stopped names 7 by
+ *   what a 7 does as the line is sent: while the call cannot check the bill then, a 7 gets the words
+ *   in place of a reading, so it says "7 to try again" in place of the words for hearing the request
+ *   again. An offer's lines read no view, and their words do not change.
  * - `gateAnswer` is a report as well, of a clear yes or no, and never consent. For a yes that did not
  *   count it ends a withdraw offer that no longer stands, as above, and otherwise counts the answer
  *   as one that came to nothing. It says nothing: the gate has said so, and reads the question again,
@@ -164,9 +164,17 @@ import {
  * - It says only: why a draft was refused, the same whether a confirmation waits or not, since the
  *   conversation decides whether the question of one that waits is read again after it (`propose`);
  *   why a send or a withdrawal was refused (never a word of success: the request's status is the
- *   controller's to say); how a confirmation ended without consent; and what happened to a key.
- *   The readback, the withdraw offer and what is said for a yes or a held 1 that did not count are
- *   the gate's.
+ *   controller's to say); how a confirmation ended without consent; which request a new one was read
+ *   back in place of (next point); and what happened to a key. The readback, the withdraw offer
+ *   and what is said for a yes or a held 1 that did not count are the gate's.
+ * - A draft that ends as `replaced`, since a new one is read back in its place, is named as cancelled
+ *   ahead of the first reading of the new one, in a line of its own that is said once and never again
+ *   (`sayGone`). Not when the new one corrects it: the same line of the bill, with the quantity or
+ *   the removal changed, or the same kind of review (`corrects`). The gate waits on the reading
+ *   alone, so an answer during that line comes too early, as one during the reading does.
+ * - A line that says that a request was not withdrawn never says "Nothing was sent.", since that
+ *   request was sent. Each is queued with a say on whether it still holds (`notWithdrawn`): it is
+ *   said again only while that request is open and unapproved.
  * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
  *   read that fails on its own (of the view, the open request, the current draft or the gate's
  *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
@@ -216,6 +224,14 @@ const TARGET_REFUSALS: ReadonlySet<SubmitRefusal> = new Set<SubmitRefusal>([
   'lineNotActive',
   'lineNotFound',
   'staleVersion',
+]);
+
+type ProposalKind = ProposedChange['proposal']['kind'];
+
+/** The changes of which one can correct the other: how many of an item are left, none included. */
+const CHANGES_QUANTITY: ReadonlySet<ProposalKind> = new Set<ProposalKind>([
+  'setQuantity',
+  'remove',
 ]);
 
 /** What the dialog knows of the readings of a draft's readback. */
@@ -272,6 +288,8 @@ interface DraftRecord {
   readonly lineId: LineId;
   readonly lineVersion: Version;
   readonly item: SpokenItem;
+  /** What it asks for: another quantity, the removal, or a review of the price or the discount. */
+  readonly asks: ProposalKind;
   readonly readings: DraftReadings;
   readonly asking: Asking;
 }
@@ -287,6 +305,32 @@ interface WithdrawalRecord {
 
 type Opened = DraftRecord | WithdrawalRecord;
 
+/** A confirmation being opened, while the gate's `begin` runs. */
+interface Opening {
+  readonly record: Opened;
+  /** True once the gate has reported its end from inside `begin`. */
+  claimed: boolean;
+}
+
+/** A line queued to name the request that a new one takes the place of (`sayGone`). */
+interface GoneLine {
+  readonly gone: DraftRecord;
+  /** True once the gate has reported that request's confirmation as ended by the new one. */
+  replaced: boolean;
+}
+
+/**
+ * True when a new request corrects the one that waited, or asks for the same once more: both are
+ * about the same line of the bill, and both change its quantity or remove it, or both ask for the
+ * same kind of review. It is told by the two drafts, never by the caller's words.
+ */
+function corrects(next: DraftRecord, gone: DraftRecord): boolean {
+  if (next.lineId !== gone.lineId) return false;
+  return (
+    next.asks === gone.asks || (CHANGES_QUANTITY.has(next.asks) && CHANGES_QUANTITY.has(gone.asks))
+  );
+}
+
 /** True when the subject is the one the record was opened for. */
 function names(record: Opened, subject: ConfirmationSubject): boolean {
   if (record.kind === 'draft')
@@ -300,7 +344,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   /** Every confirmation this dialog opened that has not been reported consented or ended. */
   const opened = new Map<ConfirmationId, Opened>();
   /** The confirmation being opened, while `begin` runs: it may report its end before it returns. */
-  let opening: { readonly record: Opened; claimed: boolean } | null = null;
+  let opening: Opening | null = null;
   /**
    * The session the dialog was last handed, read for its gate only: one view of the session for
    * the whole call, or, for a consent or the end of a confirmation, another view of it, which
@@ -319,6 +363,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
    * key or the answer that ended it: whether it names the request that is gone.
    */
   let cancelledLine: { named: boolean } | null = null;
+  /** The line queued last to name a request that a new one takes the place of. */
+  let goneLine: GoneLine | null = null;
   /** How many failures this dialog has logged (`draftDialogFailed`, `DraftDialog.failures`). */
   let failuresLogged = 0;
 
@@ -417,7 +463,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const say = (
     session: FlowSession,
     render: () => string,
-    states?: Utterance['states'],
+    { states, stillTrue }: Pick<Utterance, 'states' | 'stillTrue'> = {},
     byKeys = false,
   ): void => {
     try {
@@ -425,18 +471,57 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         priority: 'answer',
         render: () => inOwnForm(session, render(), byKeys),
         ...(states === undefined ? {} : { states }),
+        ...(stillTrue === undefined ? {} : { stillTrue }),
       });
     } catch {
       failed('say');
     }
   };
 
+  /**
+   * One line that says that this request was not withdrawn: its words, and whether it may still be
+   * said (`Utterance.stillTrue`). It is said once, however the request stands by then. It is said
+   * again only while that request is the open one and unapproved: not once it has been withdrawn,
+   * approved or closed, not once another request was sent, of which the words would then be taken to
+   * speak, and not while the request cannot be read.
+   */
+  const notWithdrawn = (
+    requestId: RequestId,
+    words: () => string,
+  ): Required<Pick<Utterance, 'render' | 'stillTrue'>> => {
+    let worded = false;
+    return {
+      render: () => {
+        worded = true;
+        return words();
+      },
+      stillTrue: () => {
+        if (!worded) return true;
+        const open = openRequest();
+        return open?.requestId === requestId && UNAPPROVED.has(open.status);
+      },
+    };
+  };
+
+  /** Queues a line that says that this request was not withdrawn (`notWithdrawn`). */
+  const sayNotWithdrawn = (
+    session: FlowSession,
+    requestId: RequestId,
+    words: () => string,
+  ): void => {
+    const { render, stillTrue } = notWithdrawn(requestId, words);
+    say(session, render, { stillTrue });
+  };
+
   /** Says a key-result line; its id, or null when it could not be queued. */
-  const sayKeyLine = (session: FlowSession, render: () => string): UtteranceId | null => {
+  const sayKeyLine = (
+    session: FlowSession,
+    line: Pick<Utterance, 'render' | 'stillTrue'>,
+  ): UtteranceId | null => {
     try {
       keyLine = session.speech.say({
+        ...line,
         priority: 'answer',
-        render,
         coalesceKey: KEY_RESULT_COALESCE_KEY,
       });
       return keyLine;
@@ -515,6 +600,43 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   /**
+   * A new request is about to be opened. When one of this dialog's waits for its answer, the new one
+   * takes its place, and a line of its own says that the old one is gone. It is queued before the
+   * gate is asked to open the new one, so that it goes ahead of the first reading, which the gate
+   * queues as it opens. It is an aside, no part of what the gate waits on: it is said once, and
+   * nothing says it again, neither a repeat, a platform error nor the caller's voice cutting it off.
+   *
+   * It has words only once the gate has reported that the old one ended by being replaced, which it
+   * does before the line is sent, and only while the new request waits and can be read back, looked
+   * at as it is sent. A request that the new one corrects is not named (`corrects`). Gives what takes
+   * the line back, for a new request that did not open.
+   */
+  const sayGone = (session: FlowSession, next: Opened): (() => void) => {
+    const gone = pendingRecord();
+    const nothing = (): void => undefined;
+    if (next.kind !== 'draft' || gone?.kind !== 'draft' || corrects(next, gone)) return nothing;
+    const line: GoneLine = { gone, replaced: false };
+    let id: UtteranceId | undefined;
+    try {
+      id = session.speech.sayAside?.(() =>
+        line.replaced && billCheckable() && keeps(next) ? namedCancelText(gone.item) : '',
+      );
+    } catch {
+      failed('say');
+    }
+    if (id === undefined) return nothing;
+    const queued = id;
+    goneLine = line;
+    return () => {
+      try {
+        session.speech.cancel(queued);
+      } catch {
+        failed('cancel');
+      }
+    };
+  };
+
+  /**
    * Opens a confirmation at the gate and keeps its ID; null when the gate refused the request. An
    * ending the gate reports from inside `begin`, before its ID is known, is claimed by subject.
    */
@@ -524,7 +646,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     request: ConfirmationRequest,
   ): Confirmation | null => {
     const outer = opening;
-    const slot = { record, claimed: false };
+    const slot: Opening = { record, claimed: false };
+    const takeBackGoneLine = sayGone(session, record);
     opening = slot;
     let confirmation: Confirmation | null;
     try {
@@ -533,6 +656,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       confirmation = null;
     }
     opening = outer;
+    // With no reading of the new request to come, the one it was to replace is not named.
+    if (confirmation?.state !== 'reading') takeBackGoneLine();
     if (confirmation === null) {
       endUnkept(session, record);
       return null;
@@ -698,11 +823,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
    */
   const withdraw = (
     consent: Confirmation,
+    { requestId }: WithdrawalRecord,
     session: FlowSession,
     withdrawn: (went: boolean) => void,
   ): void => {
     const refused = (reason: WithdrawRefusal | null): void => {
-      say(session, () => withdrawRefusalText(reason));
+      sayNotWithdrawn(session, requestId, () => withdrawRefusalText(reason));
       withdrawn(false);
     };
     let answer: Promise<Result<Request, WithdrawRefusal>>;
@@ -747,6 +873,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         // A new draft has already replaced this one. Anything else that replaced the readback
         // leaves a draft no key can send: it ends too.
         if (currentDraftId() === record.draftId) discard(record.draftId, 'cancelled');
+        if (goneLine?.gone === record) goneLine.replaced = true;
         break;
       default:
         // `expired`: the book's own deadline ends the draft. `callEnded`, `laneReset`: the book
@@ -771,7 +898,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     session: FlowSession,
   ): void => {
     if (withdrawalEndedText(reason, true) === null) return;
-    say(session, () => {
+    sayNotWithdrawn(session, record.requestId, () => {
       const stillOpen = openRequest()?.requestId === record.requestId;
       return withdrawalEndedText(reason, stillOpen) ?? '';
     });
@@ -952,7 +1079,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
           shown = viewNow() ?? NO_VIEW;
           return draftRefusalText(shown, reason, item);
         },
-        () => statedByRefusal(shown, reason, item),
+        { states: () => statedByRefusal(shown, reason, item) },
         askedByKeys(session),
       );
       return made;
@@ -966,6 +1093,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       lineId,
       lineVersion,
       item: facts.line.item,
+      asks: change.proposal.kind,
       readings: { withheldAt: null, withheldUncounted: false },
       asking: nothingAnswered(),
     };
@@ -1039,7 +1167,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       return;
     }
     failed('offer');
-    say(session, () => OFFER_FAILED);
+    sayNotWithdrawn(session, requestId, () => OFFER_FAILED);
   };
 
   /**
@@ -1116,7 +1244,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         }
         asked = true;
         if (record.kind === 'draft') send(confirmation, record, session);
-        else withdraw(confirmation, session, withdrawn);
+        else withdraw(confirmation, record, session, withdrawn);
       } catch {
         failed('consent');
       } finally {
@@ -1164,7 +1292,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         const record = opened.get(pending.id);
         if (record === undefined) return;
         if (result === 'held') {
-          // The gate says that nothing was sent, and reads the question again, worded after this.
+          // The gate says that it did not count, and reads the question again, worded after this.
           answerFailed(record);
           record.asking.forHeldOne = pending.utteranceId;
           return;
@@ -1190,10 +1318,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         if (record.kind === 'draft' && withheldNow(record, pending)) {
           const draft = record;
           const { id } = pending;
-          withheldLine = sayKeyLine(session, () => {
-            const checkable = billCheckable();
-            if (!stillWithheld(session, id, draft)) return '';
-            return unreadKeyText(checkable, pausedNow(session));
+          withheldLine = sayKeyLine(session, {
+            render: () => {
+              const checkable = billCheckable();
+              if (!stillWithheld(session, id, draft)) return '';
+              return unreadKeyText(checkable, pausedNow(session));
+            },
           });
           return;
         }
@@ -1205,7 +1335,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         // Of these lines only the one after the replays stopped names 7. For a draft, the bill as
         // it is sent decides its words for 7; the other lines, and an offer's, read no view.
         const namesSeven = line === 'stopped' && record.kind === 'draft';
-        sayKeyLine(session, () => keyResultText(line, record.kind, !namesSeven || billCheckable()));
+        const words = (): string =>
+          keyResultText(line, record.kind, !namesSeven || billCheckable());
+        sayKeyLine(
+          session,
+          record.kind === 'draft' ? { render: words } : notWithdrawn(record.requestId, words),
+        );
       } catch {
         failed('key');
       }

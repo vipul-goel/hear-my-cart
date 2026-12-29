@@ -24,7 +24,7 @@ import { soloCall, type ConversationHarness } from './test-support.js';
  */
 
 const RECEIVED = 'The simulated cashier received your request and is checking it.';
-const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT = 'Your request was not withdrawn and is still open.';
 
 const failed = (): never => {
   throw new Error('The key places failed.');

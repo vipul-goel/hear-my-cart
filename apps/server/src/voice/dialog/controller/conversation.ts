@@ -40,7 +40,6 @@ import type { DtmfKey } from '../../twilio/types.js';
 import { NOTHING_SENT, draftRefusalText, statusSentence } from '../draft/spoken.js';
 import {
   stoppedChoices,
-  stoppedKeys,
   waitingChoices,
   waitingKeys,
   type WaitingSubject,
@@ -98,7 +97,12 @@ import {
 } from './key-places.js';
 import type { NoticeListener } from './notice-listeners.js';
 import { confirmationPending, nothingPending, startWaitingLine } from './waiting-line.js';
-import { watchSessions, type RenderedLine, type SentAnswer } from './watched-session.js';
+import {
+  watchSessions,
+  type InPlace,
+  type RenderedLine,
+  type SentAnswer,
+} from './watched-session.js';
 import { createWordlessSound } from './wordless-sound.js';
 import {
   ALREADY_SENT,
@@ -134,9 +138,10 @@ import {
  * - The hash key reaches the call while a confirmation is pending only once the readback's replays
  *   have stopped (the gate keeps it until then). The confirmation is then ended as cancelled through
  *   the gate first, and the guided menu opens only when that end has been reported, after the draft
- *   dialog has said that nothing was sent: the menu's own line is the last thing the caller hears
- *   before pressing a key (docs/FEATURES.md, section 6.1: each menu says its keys aloud). Nothing can
- *   act on the ended draft in between: the end is reported before any later key is taken.
+ *   dialog has said that nothing was sent, or withdrawn: the menu's own line is the last thing the
+ *   caller hears before pressing a key (docs/FEATURES.md, section 6.1: each menu says its keys
+ *   aloud). Nothing can act on the ended draft in between: the end is reported before any later key
+ *   is taken.
  * - 6: first any outcome that was interrupted and kept is said again (docs/TRD.md, section 9.2: an
  *   interrupted outcome is replayed "on keys 6 and 7"); the speech queue releases kept outcomes only
  *   through `repeat`, which also queues the last answer again, so that answer is taken back at once
@@ -168,8 +173,13 @@ import {
  * repeat asked for in speech with nothing pending say the request's status in place of the last
  * answer, or of "There is nothing to repeat yet." (`repeatLast`, `statusAgain`). They also say it,
  * whatever was said last, in place of an answer that said "Nothing was sent." as it was last said,
- * when a request was sent after it was said (`WatchedSessions.sentSinceNothingSent`, `consented`).
- * Any other answer is said again as ever, also when a request was sent since.
+ * when a request was sent after it was said (`WatchedSessions.sentSinceNothingSent`, `consented`),
+ * and in place of an answer that said that a request was not withdrawn, once that request is no
+ * longer the open one, was approved, or cannot be read (`WatchedSessions.noLongerTrue`). That is
+ * asked again each time such a line is worded, a copy sent after a platform error included: the
+ * status is then said in its place, or nothing when the request cannot be read or its outcome was
+ * said last (`statusInPlace`). Any other answer is said again as ever, also when a request was sent
+ * since.
  * - The last line said is the last one, of any priority, whose rendering through the view of the
  *   session gave words, leaving out the lines of the keypad menu, the line that it was left among
  *   them (`WatchedSessions.lastSaid`): after an alert, a safety line or another answer said since, a
@@ -179,8 +189,8 @@ import {
  *   request is said after that, the same one said again included.
  * - The line is said only while the latest request can be read, so that it never says that no
  *   request was sent: when it cannot be read as the input comes, the repeat is as ever, but for an
- *   answer that said "Nothing was sent." before a send, which is not said again; and when it cannot
- *   be read as the line is worded, the line says nothing.
+ *   answer that said "Nothing was sent." before a send, or that a request was not withdrawn, which is
+ *   not said again; and when it cannot be read as the line is worded, the line says nothing.
  * - The outcomes the queue kept are said first, as for 6. Then comes one answer, the status line of
  *   6, worded as it is sent, with no offer to withdraw. When a request's outcome said between the
  *   input and that line, one released by it or another, had the same words, alone or followed by
@@ -458,10 +468,11 @@ import {
  * whether the consent sent a request. Nothing is sent, withdrawn or cancelled for any of them.
  * A no after a no, or after a 2, gets the line that told of the cancelling again (`sayCancelAgain`)
  * when the session is certain that nobody heard any of it, nothing is pending, and it is still the
- * last answer sent. It is the same line, worded as it is sent, so the request of an offer is said to
- * be open only if it is open then. That holds for each such no, for as long after the cancelling as
- * for any answer: the line said again does not make that time longer. In any doubt, or once a part of
- * the line was heard, such a no gets no words.
+ * last answer sent. It is the same line, worded as it is sent. That of an offer to withdraw is said
+ * only while its request is still open and unapproved; otherwise the status of the latest request is
+ * said in its place (`statusInPlace`). That holds for each such no, for as long after the
+ * cancelling as for any answer: the line said again does not make that time longer. In any doubt,
+ * or once a part of the line was heard, such a no gets no words.
  *
  * Lines that name keys. The speech queue renders a line only when it sends it, and keys and speech
  * handled before then can move the call: open the keypad menu, start or end a confirmation, take
@@ -994,7 +1005,7 @@ function nothingToTakeUp(resolution: Resolution): boolean {
 
 /** What a line has beside its words and what they state, for the queue to go by (`Utterance`). */
 type LineExtras = {
-  readonly [Extra in 'priority' | 'coalesceKey' | 'verifiedAt' | 'asksBack']?:
+  readonly [Extra in 'priority' | 'coalesceKey' | 'verifiedAt' | 'asksBack' | 'stillTrue']?:
     Utterance[Extra] | undefined;
 };
 
@@ -1167,14 +1178,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * lines a dialog queued while the conversation watched, whether an answer queued earlier may
    * still be waiting to be sent, and whether the last answer sent is a line of the keypad menu,
    * with the last answer sent from outside the menu, which line was said last, of any priority,
-   * leaving out the lines of the menu, and whether a request was sent since the answer a repeat
-   * would say told that nothing was (`repeatLast`), but for a line whose call to the speech queue
-   * threw, which gives back no id, and a line whose send failed or was refused, which the view
-   * takes for sent (see "Lines that name keys"). It reads whether the menu is open, by the keypad
-   * context, as each answer is queued. Once the end of the call was asked through it, it drops each
-   * line that would be said after the words that end the call, and each such line leaves one log line
-   * of fixed words, with its priority (see "The end of the call"). It tells of each line as it is
-   * rendered to words, for the listeners that take them (`tellSaid`).
+   * leaving out the lines of the menu, whether a request was sent since the answer a repeat would
+   * say told that nothing was, and whether what that answer told of a request no longer holds
+   * (`repeatLast`; `statusInPlace` words what is said in its place), but for a line whose call to
+   * the speech queue threw, which gives back no id, and a line whose send failed or was refused,
+   * which the view takes for sent (see "Lines that name keys"). It reads whether the menu is open,
+   * by the keypad context, as each answer is queued. Once the end of the call was asked through it,
+   * it drops each line that would be said after the words that end the call, and each such line
+   * leaves one log line of fixed words, with its priority (see "The end of the call"). It tells of
+   * each line as it is rendered to words, for the listeners that take them (`tellSaid`).
    */
   const watched = watchSessions(
     () => GUIDED_CONTEXTS.has(context),
@@ -1191,6 +1203,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     (line) => {
       tellSaid(line);
     },
+    () => statusInPlace(),
   );
   /**
    * The lines that name keys and may not have been sent yet, each with what it holds for: each is
@@ -1635,7 +1648,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     target: FlowSession,
     render: () => string,
     states?: Utterance['states'],
-    { priority = 'answer', coalesceKey, verifiedAt, asksBack }: LineExtras = {},
+    { priority = 'answer', coalesceKey, verifiedAt, asksBack, stillTrue }: LineExtras = {},
   ): UtteranceId | null => {
     try {
       const id = target.speech.say({
@@ -1644,6 +1657,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         ...(coalesceKey === undefined ? {} : { coalesceKey }),
         ...(states === undefined ? {} : { states }),
         ...(asksBack === true ? { asksBack } : {}),
+        ...(stillTrue === undefined ? {} : { stillTrue }),
         ...(verifiedAt === undefined ? {} : { verifiedAt }),
       });
       return typeof id === 'string' ? id : null;
@@ -2676,15 +2690,31 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * What is said in place of a line that says that a request was not withdrawn, when that no longer
+   * holds as the line is said again (`Utterance.stillTrue`): the status of the latest request, as it
+   * is then. Nothing when that request cannot be read, or when the last line said is a request's
+   * outcome, which has just told how it stands. Asked while the line is rendered.
+   */
+  const statusInPlace = (): InPlace => {
+    const request = latestRequest();
+    if (request === null || held === null || saidOutcomeLast(held)) return { words: '' };
+    const view = viewNow();
+    return {
+      words: requestStatusAnswer(request, view),
+      states: () => statedByStatus(request, view),
+    };
+  };
+
+  /**
    * 7, or a repeat asked for in speech, after a request's outcome, or in place of an answer that
-   * told, before a request was sent, that nothing was: the outcomes the queue kept, as for 6, then
-   * the status of the latest request as it is when the line is sent, in place of the last answer
-   * (see "The repeat after a request's outcome"). The line makes no offer, opens no
-   * confirmation and takes no step through a facade. When a request's outcome said between this
-   * input and the line had the same words, with or without the total it owed, or the latest request
-   * cannot be read as the line is worded, the line says nothing (`sayStatus`). It holds for the
-   * context, as the last answer said again does, and is taken back by a 6 that comes before it is
-   * sent (`requestStatus`).
+   * told, before a request was sent, that nothing was, or that told of a request that was not
+   * withdrawn what no longer holds: the outcomes the queue kept, as for 6, then the status of the
+   * latest request as it is when the line is sent, in place of the last answer (see "The repeat
+   * after a request's outcome"). The line makes no offer, opens no confirmation and takes no step
+   * through a facade. When a request's outcome said between this input and the line had the same
+   * words, with or without the total it owed, or the latest request cannot be read as the line is
+   * worded, the line says nothing (`sayStatus`). It holds for the context, as the last answer said
+   * again does, and is taken back by a 6 that comes before it is sent (`requestStatus`).
    */
   const statusAgain = (target: FlowSession): void => {
     const heard: SaidOutcome[] = [];
@@ -2705,8 +2735,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), and the
    *   last line said is a request's outcome (`saidOutcomeLast`) and the latest request can be read
    *   now, or the answer it would say told that nothing was sent before a request was sent
-   *   (`WatchedSessions.sentSinceNothingSent`), the request's status in place of that answer
-   *   (`statusAgain`). In every other case:
+   *   (`WatchedSessions.sentSinceNothingSent`), or told that a request was not withdrawn that is no
+   *   longer the open, unapproved one (`WatchedSessions.noLongerTrue`), the request's status in
+   *   place of that answer (`statusAgain`). In every other case:
    * - When every answer queued before it has been sent (`WatchedSessions.answerWaiting`), the line
    *   said again holds for the context it was asked for in, whatever it repeats, and is withdrawn
    *   once the call leaves that context; "There is nothing to repeat yet." names no key and stays.
@@ -2742,6 +2773,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (
       !behind &&
       (watched.sentSinceNothingSent(target) ||
+        watched.noLongerTrue(target) ||
         (saidOutcomeLast(target) && latestRequest() !== null))
     ) {
       statusAgain(target);
@@ -2778,8 +2810,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       say(target, () => NOTHING_TO_REPEAT);
       return;
     }
-    const { render, states, asksBack } = earlier;
-    placeOne(say(target, render, states, { asksBack }), 'context');
+    const { render, states, asksBack, stillTrue } = earlier;
+    placeOne(say(target, render, states, { asksBack, stillTrue }), 'context');
   };
 
   /**
@@ -3069,7 +3101,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       }
       return words;
     };
-    const id = say(target, worded, unheard.states);
+    const id = say(target, worded, unheard.states, { stillTrue: unheard.stillTrue });
     placeOne(id, 'context');
     if (id !== null) settledAnswer = id;
   };
@@ -3331,7 +3363,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       log({ event: 'unheardLineSaidAgain' }, 'a line that nobody heard is said again');
       return unheard.render();
     };
-    cancelLine = say(target, worded, unheard.states);
+    cancelLine = say(target, worded, unheard.states, { stillTrue: unheard.stillTrue });
   };
 
   /**
@@ -3816,58 +3848,40 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * What waits for its answer as the line that stops the replays is sent: the gate's pending
-   * confirmation, read here without a log, since this read is no step of any turn; null when none
-   * is pending. When the gate cannot be read, the keypad context stands in for it, as it names the
-   * confirmation last known to be pending: a draft's confirmation context counts as a draft, an
-   * offer's as an offer, and any other as none.
-   */
-  const stoppedSubject = (): WaitingSubject | null => {
-    const target = held;
-    if (target === null) return null;
-    try {
-      const pending = target.gate.pending();
-      return pending === null ? null : pending.subject.kind;
-    } catch {
-      if (!CONFIRMATION_CONTEXTS.has(context)) return null;
-      return context === 'draftConfirmation' ? 'draft' : 'withdrawal';
-    }
-  };
-
-  /**
    * The line that stops the replays after three interrupted readings, worded as the gate sends it
-   * (the session reads it from `prompts` then): that nothing was sent, and then what acts from then
-   * on, by what waits (`stoppedSubject`; a draft when nothing does), by whether the call can check
-   * the bill, and by whether speech is paused, each as the line is sent.
+   * (the session reads it from `prompts` then): that nothing was sent, or for an offer that the
+   * request was not withdrawn, and then what acts from then on, by what waits, as the gate names it
+   * (`subject`), by whether the call can check the bill, and by whether speech is paused, each as the
+   * line is sent.
    * - Speech on: what to say and the key, for hearing it again and for a no, and the hash key
    *   (`stoppedChoices`). The caller's speech may be what cut the readings off, so both ways are
    *   named, whatever the line answers.
    * - Speech paused: the keys alone, the words of the session prompts (`sessionPrompts`,
-   *   `readbackStoppedTryAgain`, `stoppedKeys`), since nothing said would be taken up.
+   *   `readbackStoppedTryAgain`), since nothing said would be taken up.
    * For a draft while the bill cannot be checked, a repeat or a 7 gets the words said in place of a
    * reading, so the line says "to try again" there. An offer's line is the same either way. The
-   * view is read first, since reading it can end the confirmation, then what waits.
+   * view is read first, since reading it can end the confirmation: with nothing pending, no bill is
+   * waited for.
    */
-  const stoppedLine = (): string => {
+  const stoppedLine = (subject: WaitingSubject): string => {
     const checkable = billCheckable();
-    const subject = stoppedSubject();
     const target = held;
-    const tryAgain = subject === 'draft' && !checkable;
+    const tryAgain =
+      target !== null && subject === 'draft' && !checkable && !nothingPending(target);
     if (target === null || pausedNow(target)) {
-      if (subject === 'withdrawal') return `${READBACK_STOPPED} ${stoppedKeys('withdrawal')}`;
-      return tryAgain ? readbackStoppedTryAgain() : sessionPrompts.readbackStopped();
+      return tryAgain ? readbackStoppedTryAgain() : sessionPrompts.readbackStopped(subject);
     }
-    return `${READBACK_STOPPED} ${stoppedChoices(subject ?? 'draft', !tryAgain)}`;
+    return `${READBACK_STOPPED[subject]} ${stoppedChoices(subject, !tryAgain)}`;
   };
 
   /**
    * The session prompts of this call: the session prompts' own lines, except the line that stops
    * the replays, which is worded as it is sent (`stoppedLine`). One object for the whole call. The
-   * keypad test flow hands the session the prompts as they are (`probe/`).
+   * keypad test flow has a line of its own there (`probe/`).
    */
   const prompts: SessionPrompts = Object.freeze({
     ...sessionPrompts,
-    readbackStopped: (): string => stoppedLine(),
+    readbackStopped: (subject: WaitingSubject): string => stoppedLine(subject),
   });
 
   /**

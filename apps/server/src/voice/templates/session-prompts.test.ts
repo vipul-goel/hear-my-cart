@@ -7,13 +7,15 @@ describe('sessionPrompts', () => {
   it('[F05] satisfies the session prompt interface with every line', () => {
     const prompts: SessionPrompts = sessionPrompts;
     for (const line of [
-      prompts.consentUncertain(),
+      prompts.consentUncertain('draft'),
+      prompts.consentUncertain('withdrawal'),
       prompts.answerNotCounted('draft'),
       prompts.answerNotCounted('withdrawal'),
       prompts.yesOrNo?.() ?? '',
       prompts.stillUncertain?.('draft') ?? '',
       prompts.stillUncertain?.('withdrawal') ?? '',
-      prompts.readbackStopped(),
+      prompts.readbackStopped('draft'),
+      prompts.readbackStopped('withdrawal'),
       prompts.feedLoss(),
     ]) {
       expect(line.length).toBeGreaterThan(0);
@@ -57,6 +59,27 @@ describe('sessionPrompts', () => {
     expect(text).toContain('Press 7 to hear the request again');
     expect(text).toContain('2 to cancel it');
     expect(text).toContain('hash key');
+  });
+
+  it('[T06][F05] of an offer to withdraw both lines say that the request was not withdrawn, never that nothing was sent, word for word; of a request they keep their words', () => {
+    expect(sessionPrompts.consentUncertain('withdrawal')).toBe(
+      'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
+    );
+    expect(sessionPrompts.readbackStopped('withdrawal')).toBe(
+      'The message was interrupted three times, so your request was not withdrawn. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+    );
+    expect(sessionPrompts.consentUncertain('draft')).toBe(
+      'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+    );
+    expect(sessionPrompts.readbackStopped('draft')).toBe(
+      'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
+    );
+    expect(sessionPrompts.consentUncertain(), 'with no subject').toBe(
+      sessionPrompts.consentUncertain('draft'),
+    );
+    expect(sessionPrompts.readbackStopped(), 'with no subject').toBe(
+      sessionPrompts.readbackStopped('draft'),
+    );
   });
 
   it('[F05] the feed-loss line gives no bill details', () => {

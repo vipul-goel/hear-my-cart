@@ -83,7 +83,6 @@ const CANNOT_HELP_FIRST = `${CANNOT_HELP} Say help to hear what you can ask.`;
 const SORRY = "Sorry, I didn't catch that.";
 const HOW_MANY = 'How many should remain?';
 const SAY_AGAIN = 'I did not catch that. Please say it again.';
-const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 /** Said by itself when a second loaf is scanned, once repeat alerts are on. */
@@ -109,6 +108,8 @@ interface Waits {
   readonly question: string;
   /** Said before the question for a yes that did not count. */
   readonly notCounted: string;
+  /** Said for a key while the question is read. */
+  readonly tooEarly: string;
   /** Said for a no. */
   readonly cancelled: string;
   /** The step that a consent takes, once. */
@@ -124,6 +125,7 @@ const DRAFT: Waits = {
   },
   question: REMOVAL,
   notCounted: 'Nothing was sent yet. Let me ask again.',
+  tooEarly: 'That key came too early, so it did not count. Nothing was sent.',
   cancelled: 'Request cancelled. Nothing was sent.',
   step: 'facade request.submit',
   after: 'QUEUED',
@@ -137,7 +139,8 @@ const WITHDRAWAL: Waits = {
   },
   question: OFFER,
   notCounted: 'Your request was not withdrawn yet. Let me ask again.',
-  cancelled: 'Nothing was sent. Your request was not withdrawn and is still open.',
+  tooEarly: 'That key came too early, so it did not count. Your request was not withdrawn.',
+  cancelled: 'Your request was not withdrawn and is still open.',
   step: 'facade request.withdraw',
   after: 'WITHDRAWN',
 };
@@ -319,10 +322,10 @@ const STATES: readonly State[] = [
   },
   {
     state: 'being read, after a 1 that came too early',
-    reach: async (h) => {
+    reach: async (h, waits) => {
       h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([waits.tooEarly]);
       expect(stageOf(h)).toBe('reading');
     },
   },
@@ -546,7 +549,7 @@ describe('[T06] after an answer the question comes again, and only what follows 
       expect(stageOf(h)).toBe('reading');
       h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([DRAFT.tooEarly]);
       expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
       expect(answersLogged(h).at(-1)).toEqual({ answer: 'yes', result: 'not-armed' });
       actedOn(h, DRAFT, 0);
@@ -841,7 +844,7 @@ describe('[T06] the caller answers a question that the call asked back', () => {
     },
   );
 
-  it('[T06][F05] what the yes completes is a new request, with its own question and its own yes', async () => {
+  it('[T06][F05] what the yes completes is a new request, with its own question and its own yes, after the line that the first is gone', async () => {
     const { h, resolver } = await askedBack(DRAFT);
     resolver.next = {
       kind: 'change',
@@ -849,7 +852,10 @@ describe('[T06] the caller answers a question that the call asked back', () => {
     };
     const rice =
       'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
-    expect(await answer(h, 'Yes.')).toEqual([rice]);
+    expect(await answer(h, 'Yes.')).toEqual([
+      'Your request for instant coffee was cancelled. Nothing was sent.',
+      rice,
+    ]);
     actedOn(h, DRAFT, 0);
     await hearToTheEnd(h);
     await answer(h, 'Yes.');
@@ -1066,7 +1072,7 @@ describe('[T06] a caller who falls silent after words that nobody worked out', (
       expect(h.fresh()).toEqual([
         waits === DRAFT
           ? TIMED_OUT
-          : 'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+          : 'The offer to withdraw timed out. Your request was not withdrawn.',
       ]);
       actedOn(h, waits, 0);
       expect(h.fakes.requests.sent().map(({ status }) => status)).toEqual(sent);
@@ -1138,7 +1144,7 @@ async function askedAgainForOne(
   expect(stageOf(h), 'the question is read again').toBe('reading');
   h.press('1');
   await h.settle(coalesceMs(h));
-  expect(h.fresh()).toEqual([TOO_EARLY]);
+  expect(h.fresh()).toEqual([waits.tooEarly]);
   actedOn(h, waits, 0);
 
   await hearToTheEnd(h);
@@ -1316,7 +1322,7 @@ describe('[T06] a question back that is said again after a platform error', () =
 
       h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([waits.tooEarly]);
       actedOn(h, waits, 0);
       expect(stageOf(h)).toBe('reading');
 
@@ -1365,7 +1371,7 @@ describe('[T06] a question back that is said again after a platform error', () =
       expect(stageOf(h)).toBe('reading');
       h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([waits.tooEarly]);
       actedOn(h, waits, 0);
 
       await hearToTheEnd(h);
@@ -1829,7 +1835,8 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     '[T06][F05] $what, after $by: nothing when a part of it was heard, or when the call has never reported its own speech',
     async ({ waits, cancel }) => {
       const partly = await cancelled(await opened(waits), waits, cancel);
-      expect(await over(partly, 'No.', 'Nothing')).toEqual([]);
+      const firstWord = waits.cancelled.split(' ')[0];
+      expect(await over(partly, 'No.', firstWord)).toEqual([]);
       expect(await over(partly, 'No.')).toEqual([]);
 
       const silent = await opened(waits);
@@ -1886,7 +1893,7 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     },
   );
 
-  it('[T06][F05] it is worded as it is sent: a request that is no longer open is never said to be', async () => {
+  it('[T06][F05] it is worded as it is sent: a request that is no longer open is never said to be, and its status is said in place of the line', async () => {
     let decided = false;
     const h = await staffedCall({
       parts: (real, deps) => {
@@ -1901,9 +1908,7 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     await cancelled(h, WITHDRAWAL, (call) => call.utter('No.'));
     decided = true;
     for (let no = 0; no < 2; no += 1) {
-      expect(await over(h, 'No.')).toEqual([
-        'Nothing was sent. Your request was not withdrawn. You can ask for its status.',
-      ]);
+      expect(await over(h, 'No.')).toEqual([statusOf(h)]);
     }
   });
 

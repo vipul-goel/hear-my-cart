@@ -1958,7 +1958,10 @@ for (const subject of SUBJECTS) {
       h.press('3');
       loseTrack();
       h.press('7');
-      expect(await saidWithin(h, AFTER_MS), 'the lines sent').toEqual([repromptLine(), words]);
+      expect(await saidWithin(h, AFTER_MS), 'the lines sent').toEqual([
+        repromptLine(subject),
+        words,
+      ]);
       regainTrack();
       await keyDoesAsItSays(h, subject, key, words);
     });

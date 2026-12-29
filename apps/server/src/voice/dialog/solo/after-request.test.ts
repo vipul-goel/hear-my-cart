@@ -170,7 +170,7 @@ describe('[F06] after a resolved request', () => {
     expect(h.fresh()).toEqual([
       EXPIRED,
       GUIDANCE,
-      'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.',
+      'The status of your request changed, so it was not withdrawn. You can ask for its status.',
     ]);
     h.press('6');
     await h.settle(5_000);

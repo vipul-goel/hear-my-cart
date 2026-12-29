@@ -15,6 +15,7 @@ import type {
   ConfirmationEndReason,
   ConsumedKeyResult,
   FlowSession,
+  SessionPrompts,
   SpeechTurn,
   Turn,
   UtteranceId,
@@ -32,7 +33,7 @@ import {
   sessionPrompts,
   type ProbeConsentResult,
 } from '../../templates/index.js';
-import { probeAskAgain } from '../../templates/probe.js';
+import { probeAskAgain, probeReadbackStopped } from '../../templates/probe.js';
 import { startWaitingLine } from '../controller/waiting-line.js';
 import { createWordlessSound } from '../controller/wordless-sound.js';
 import { sampleCandidates, sampleTotalLine } from './sample.js';
@@ -48,7 +49,9 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  *
  * A key 2 at any time during the keypad test, before the gate armed too, ends it as cancelled:
  * the caller hears so, then goodbye, and the call ends. With the fail-closed tracker this is the
- * way to end the keypad test early.
+ * way to end the keypad test early. After three interrupted readings the consent gate stops reading
+ * the message by itself, and the line for that names the two keys that act, 7 and 2, and no keypad
+ * menu, since this call has none.
  *
  * The keypad test also shows how early the platform reports that a caller has begun to speak. Once
  * the gate is armed, a key other than 1, 2, 7 and star is ignored and gets no line, and words get
@@ -99,6 +102,15 @@ export const PROBE_DRAFT_ID = DraftIdSchema.parse('probe-keypad-test');
 
 /** The target version the keypad test's readback is bound to. It never changes. */
 export const PROBE_TARGET_VERSION = VersionSchema.parse(1);
+
+/**
+ * What the session says in the keypad test: the session prompts, but for the line that stops the
+ * replays, which names no keypad menu here, as the test call has none.
+ */
+const PROBE_PROMPTS: SessionPrompts = Object.freeze({
+  ...sessionPrompts,
+  readbackStopped: probeReadbackStopped,
+});
 
 /** One coalescing key for the lines about an ignored key, so a burst of keys gives one line. */
 export const PROBE_KEY_RESULT_COALESCE_KEY = 'probeKeyResult';
@@ -285,7 +297,7 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
   };
 
   return {
-    prompts: sessionPrompts,
+    prompts: PROBE_PROMPTS,
 
     started(session) {
       ofCall = session;

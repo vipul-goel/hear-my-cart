@@ -35,6 +35,9 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * - the consent gate's lines: the readback of a draft, which states the quantity the draft was made
  *   from, the offer to withdraw, the words said in place of a reading, and the gate's two prompts
  *   (`SessionPrompts.consentUncertain` and `readbackStopped`);
+ * - the lines said beside the conversation (`FlowSpeechQueue.sayAside`): "One moment.", and the line
+ *   that an earlier request was cancelled, said before the readback of a new one. Neither states a
+ *   fact about the bill;
  * - the call session's own feed-loss notice, after platform errors in a row;
  * - what the platform says outside the relay session, as when the connection to it is lost.
  *

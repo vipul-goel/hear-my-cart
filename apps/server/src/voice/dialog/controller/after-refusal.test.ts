@@ -57,6 +57,8 @@ const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffe
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 const ONE_AT_A_TIME = 'Please ask for one thing at a time.';
 /** The question of the removal, as the gate reads it. */
 const REMOVAL_QUESTION =
@@ -410,7 +412,9 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
 
       h.press('1');
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what a 1 gets while it is read').toEqual([TOO_EARLY]);
+      expect(h.fresh(), 'what a 1 gets while it is read').toEqual([
+        line.one === 'request.withdraw' ? OFFER_TOO_EARLY : TOO_EARLY,
+      ]);
       expect(sendsAndWithdrawals(h, mark), 'what that 1 did').toEqual([]);
 
       await h.armReadback();
@@ -671,7 +675,7 @@ const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 /** Said when an offer ends whose request changed since it was offered, here in answer to speech. */
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 
 /** How long the gate waits after the caller cut in or spoke before it reads the request again. */
 function replayWaitMs(h: ConversationHarness): number {

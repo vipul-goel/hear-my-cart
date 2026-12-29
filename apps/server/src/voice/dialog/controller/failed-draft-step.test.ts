@@ -65,12 +65,15 @@ const CANNOT_CHECK = 'I cannot check the bill right now.';
 const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
-const OFFER_FAILED =
-  'I could not offer to withdraw your request. Nothing was sent. Your request was not withdrawn.';
+const OFFER_FAILED = 'I could not offer to withdraw your request. Your request was not withdrawn.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
-const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT = 'Your request was not withdrawn and is still open.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 const INTERRUPTED = 'The message was interrupted, so that key did not count. Nothing was sent.';
+const OFFER_INTERRUPTED =
+  'The message was interrupted, so that key did not count. Your request was not withdrawn.';
 
 /** For a 1 that did not count, as words of the caller were open: the question follows. */
 const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
@@ -491,6 +494,10 @@ interface Waiting {
   readonly reach: (h: ConversationHarness) => Promise<string>;
   /** What the caller is told for a 1 that did not count, before the question is read again. */
   readonly notCounted: string;
+  /** What a key gets while the question is read. */
+  readonly tooEarly: string;
+  /** What a key gets between a reading that was cut off and the next. */
+  readonly interrupted: string;
   /** What 2 gets. */
   readonly ended: string;
   /** The step through the request facade that a 1 that counts makes. */
@@ -507,6 +514,8 @@ const DRAFT: Waiting = {
   two: 'cancels it',
   reach: removalArmed,
   notCounted: NOT_SENT,
+  tooEarly: TOO_EARLY,
+  interrupted: INTERRUPTED,
   ended: CANCELLED,
   step: 'facade request.submit',
   requestsBefore: [],
@@ -519,6 +528,8 @@ const OFFER: Waiting = {
   two: 'keeps the request',
   reach: offerArmed,
   notCounted: NOT_WITHDRAWN,
+  tooEarly: OFFER_TOO_EARLY,
+  interrupted: OFFER_INTERRUPTED,
   ended: KEPT,
   step: 'facade request.withdraw',
   requestsBefore: ['instant coffee: remove, QUEUED'],
@@ -558,7 +569,9 @@ async function expectOnceWhenHeard(
   waiting: Waiting,
   mark: number,
 ): Promise<void> {
-  expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([TOO_EARLY]);
+  expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([
+    waiting.tooEarly,
+  ]);
   expect(consents(h).slice(mark), 'sent or withdrawn before the question was heard').toEqual([]);
   expect(requests(h), 'the requests until then').toEqual(waiting.requestsBefore);
   await h.armReadback();
@@ -1135,7 +1148,7 @@ describe('[T06] a refusal in answer to an earlier turn is said alone, also once 
       expect(
         { sentOrWithdrawn: consents(h).slice(mark), said: early },
         'what the first 1 sent or withdrew, and what the caller heard',
-      ).toEqual({ sentOrWithdrawn: [], said: [INTERRUPTED, reading] });
+      ).toEqual({ sentOrWithdrawn: [], said: [waiting.interrupted, reading] });
       expect(requests(h), 'the requests after the first 1').toEqual(waiting.requestsBefore);
       await expectOnceWhenHeard(h, waiting, mark);
       expectNothingFailed(h, counts);

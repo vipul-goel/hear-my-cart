@@ -69,15 +69,15 @@ function everyLine(): string[] {
 }
 
 describe('[T06] the words of the draft dialog', () => {
-  it('[T06] every line for a confirmation that ended without consent says "Nothing was sent."', () => {
+  it('[T06] every line for a request that ended without consent says "Nothing was sent.", and every one for an offer to withdraw that the request was not withdrawn instead', () => {
     for (const reason of CONFIRMATION_END_REASONS) {
       const draft = draftEndedText(reason, COFFEE);
       if (draft !== null) expect(draft).toContain(NOTHING_SENT);
       for (const stillOpen of [true, false]) {
         const withdrawal = withdrawalEndedText(reason, stillOpen);
         if (withdrawal === null) continue;
-        expect(withdrawal).toContain(NOTHING_SENT);
         expect(withdrawal).toContain('not withdrawn');
+        expect(withdrawal).not.toMatch(/\bsent\b/u);
       }
     }
   });
@@ -89,17 +89,51 @@ describe('[T06] the words of the draft dialog', () => {
     for (const reason of ['replaced', 'callEnded', 'laneReset'] as const) {
       expect(withdrawalEndedText(reason, true)).toBeNull();
     }
-    expect(withdrawalEndedText('paused', true)).toBe(
-      'Nothing was sent. Your request was not withdrawn.',
+    expect(withdrawalEndedText('paused', true)).toBe('Your request was not withdrawn.');
+  });
+
+  it('[T06][F05] the lines of an offer to withdraw, word for word', () => {
+    expect(withdrawalEndedText('expired', true)).toBe(
+      'The offer to withdraw timed out. Your request was not withdrawn.',
+    );
+    for (const stillOpen of [true, false]) {
+      expect(withdrawalEndedText('targetChanged', stillOpen)).toBe(
+        'The status of your request changed, so it was not withdrawn. Press 6 for its status.',
+      );
+    }
+    expect(OFFER_FAILED).toBe(
+      'I could not offer to withdraw your request. Your request was not withdrawn.',
+    );
+    expect(keyResultText('early', 'withdrawal')).toBe(
+      'That key came too early, so it did not count. Your request was not withdrawn.',
+    );
+    expect(keyResultText('interrupted', 'withdrawal')).toBe(
+      'The message was interrupted, so that key did not count. Your request was not withdrawn.',
+    );
+    expect(keyResultText('stopped', 'withdrawal')).toBe(
+      'That key did not count. Your request was not withdrawn. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+    );
+  });
+
+  it('[T06][F05] the lines of a key for a request that waits to be sent, word for word', () => {
+    expect(keyResultText('early', 'draft')).toBe(
+      'That key came too early, so it did not count. Nothing was sent.',
+    );
+    expect(keyResultText('interrupted', 'draft')).toBe(
+      'The message was interrupted, so that key did not count. Nothing was sent.',
+    );
+    expect(keyResultText('lost', 'draft')).toBe('That key did not count. Nothing was sent.');
+    expect(keyResultText('stopped', 'draft')).toBe(
+      'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
     );
   });
 
   it('[T06] a 2 over the withdraw offer says the request is kept, and still open when it is', () => {
     expect(withdrawalEndedText('cancelled', true)).toBe(
-      'Nothing was sent. Your request was not withdrawn and is still open.',
+      'Your request was not withdrawn and is still open.',
     );
     expect(withdrawalEndedText('cancelled', false)).toBe(
-      'Nothing was sent. Your request was not withdrawn. Press 6 for its status.',
+      'Your request was not withdrawn. Press 6 for its status.',
     );
     // While the request is still open no reason names 9: the simulated cashier reviews by itself.
     for (const reason of CONFIRMATION_END_REASONS) {
@@ -125,13 +159,15 @@ describe('[T06] the words of the draft dialog', () => {
     );
   });
 
-  it('[T06] every line about a key that did not count says so, and "Nothing was sent."', () => {
+  it('[T06] every line about a key that did not count says so, and "Nothing was sent.", or for an offer to withdraw that the request was not withdrawn', () => {
     for (const line of KEY_LINES) {
-      for (const subject of ['draft', 'withdrawal'] as const) {
-        const words = keyResultText(line, subject);
-        expect(words).toContain('did not count');
-        expect(words).toContain(NOTHING_SENT);
-      }
+      const draft = keyResultText(line, 'draft');
+      expect(draft).toContain('did not count');
+      expect(draft).toContain(NOTHING_SENT);
+      const offer = keyResultText(line, 'withdrawal');
+      expect(offer).toContain('did not count');
+      expect(offer).toContain('Your request was not withdrawn.');
+      expect(offer).not.toMatch(/\bsent\b/u);
     }
   });
 

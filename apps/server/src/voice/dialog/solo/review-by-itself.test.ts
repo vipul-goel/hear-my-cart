@@ -29,7 +29,7 @@ import { HOUR, fromPlatform, heardAll, loggedAs, openRequest } from './test-supp
  */
 
 const RECEIVED = 'The simulated cashier received your request and is checking it.';
-const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT = 'Your request was not withdrawn and is still open.';
 const RECEIPT_MS = estimatedSpeakingMs(RECEIVED);
 const AFTER = 5_000;
 const LATEST = 30_000;

@@ -16,7 +16,8 @@ import { yesNo } from '../spoken/index.js';
  * - after a consent that came to nothing, a yes is answered as a no is: that nothing was sent, or how
  *   the request stands that was not withdrawn;
  * - after a no that cancelled, or a 2, the line that told of it is said again to a no, when nobody has
- *   heard any of it. That is known to the conversation, not here (`conversation.ts`, "Right after an
+ *   heard any of it; or how the request stands, when the line said that it was not withdrawn and that
+ *   no longer holds. That is known to the conversation, not here (`conversation.ts`, "Right after an
  *   answer").
  *
  * It holds for `JUST_ANSWERED_MS` after that answer, given by key or in speech, and only until the

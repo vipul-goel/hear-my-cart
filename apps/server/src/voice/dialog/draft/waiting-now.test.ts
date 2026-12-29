@@ -82,6 +82,8 @@ const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change t
 const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 const STOPPED_LINE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+const OFFER_STOPPED_LINE =
+  'The message was interrupted three times, so your request was not withdrawn. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 
 const toOne: Proposal = { kind: 'setQuantity', quantity: 1 };
 
@@ -390,7 +392,7 @@ async function replaysStop(r: Rig, reading: string): Promise<void> {
   expect(r.spoken().slice(mark), 'the replays, then the stopped line').toEqual([
     reading,
     reading,
-    STOPPED_LINE,
+    reading === COFFEE_OFFER ? OFFER_STOPPED_LINE : STOPPED_LINE,
   ]);
   expect(r.pending(), 'the confirmation').toMatchObject({
     state: 'reading',

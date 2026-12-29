@@ -117,8 +117,8 @@ async function receiptSent(): Promise<ConversationHarness> {
 
 /**
  * A staffed call with the removal sent; while the offer to withdraw it is read, the request reaches
- * the cashier's screen, which ends the offer: its status, then that the status changed and nothing
- * was sent, whole.
+ * the cashier's screen, which ends the offer: its status, then that the status changed, so it was
+ * not withdrawn, whole.
  */
 async function offerEndedSent(): Promise<ConversationHarness> {
   const h = await linkedCall('staffed');

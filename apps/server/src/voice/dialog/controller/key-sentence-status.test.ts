@@ -77,12 +77,12 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  *
  * A receipt that the caller cut into is kept and said again: by 7 or a repeat asked for in speech
  * in the linked call, with nothing after it, also once the keypad menu was opened and left; and in
- * the keypad menu once the hash key has opened it. The line that the status changed and nothing was
- * sent, said again by 7 or by a repeat asked for in speech in the linked call, is said whole, with
- * the key for 7 and in words for the spoken repeat, also when it was first said without that
- * sentence. Once a request was sent after that
- * line, a repeat says the status of that request instead, whether the status is the last thing said
- * or why the cashier's Ready was refused was said after it.
+ * the keypad menu once the hash key has opened it. The line that the status changed, so the request
+ * was not withdrawn, said again while that request is open by 7 or by a repeat asked for in speech
+ * in the linked call, is said whole, with the key for 7 and in words for the spoken repeat, also
+ * when it was first said without that sentence. Once a request was sent after that line, a repeat
+ * says the status of that request instead, whether the status is the last thing said or why the
+ * cashier's Ready was refused was said after it.
  *
  * Each burst gives its inputs, and the cashier's steps, with nothing run between them, then checks
  * every line sent, in order, word for word, and what the key the lines name does at that moment.
@@ -440,7 +440,7 @@ for (const repeat of REPEATS) {
  * The draft dialog's lines that name 6: the call leaves the place before they are sent
  * ------------------------------------------------------------------------------------------ */
 
-it("[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key before anything is sent: the status, that the status changed and nothing was sent, without its sentence about the status, then the item line; 6 in the item list has no action", async () => {
+it("[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key before anything is sent: the status, that the status changed and it was not withdrawn, without its sentence about the status, then the item line; 6 in the item list has no action", async () => {
   const { h } = await offerCall();
   const received = receive(h);
   h.press('#');
@@ -464,7 +464,7 @@ it("[F04][F05] staffed call, the offer to withdraw being read: the request reach
   expect(await pressKey(h, '6'), '6 in the linked call').toEqual(statusThenOffer(h));
 });
 
-it('[F05] staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then a spoken change opens a readback before anything is sent: the decline, that the status changed and nothing was sent, without its sentence about the status, then the readback', async () => {
+it('[F05] staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then a spoken change opens a readback before anything is sent: the decline, that the status changed and it was not withdrawn, without its sentence about the status, then the readback', async () => {
   const c = await offerCall();
   const declined = decline(c.h);
   await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
@@ -479,7 +479,7 @@ it('[F05] staffed call, the offer to withdraw being read: the cashier declines t
   ]);
 });
 
-it('[T06][F04][F05] staffed call, the offer to withdraw being read: 2, then the cashier declines the request, then the hash key before anything is sent: the decline, that nothing was sent and the request was not withdrawn, without its sentence about the status, then the item line; 6 in the item list has no action', async () => {
+it('[T06][F04][F05] staffed call, the offer to withdraw being read: 2, then the cashier declines the request, then the hash key before anything is sent: the decline, that the request was not withdrawn, without its sentence about the status, then the item line; 6 in the item list has no action', async () => {
   const { h } = await offerCall();
   h.press('2');
   const declined = decline(h);
@@ -551,7 +551,7 @@ for (const move of MOVES_AFTER_THE_OFFER) {
  * The draft dialog's lines that name 6: the call stays where they were queued
  * ------------------------------------------------------------------------------------------ */
 
-it("[F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer: the status, then that the status changed and nothing was sent, whole; 6 then gives the status", async () => {
+it("[F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer: the status, then that the status changed and it was not withdrawn, whole; 6 then gives the status", async () => {
   const { h } = await offerCall();
   const received = receive(h);
   // The offer ended by itself, so its line says in words how to get the status.
@@ -644,7 +644,7 @@ for (const repeat of REPEATS) {
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
-  it(`${ids} ${bySpeech}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the new request, not the line that the status changed, as that line says nothing was sent and a request was sent after it; 6 then gives the status and the offer to withdraw`, async () => {
+  it(`${ids} ${bySpeech}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the new request, not the line that the status changed, as the request that line is about is no longer the open one; 6 then gives the status and the offer to withdraw`, async () => {
     const c = await sentBySpeech();
     await readyRefused(c.h);
     expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);
@@ -657,7 +657,7 @@ for (const repeat of REPEATS) {
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
-  it(`${ids} ${byMenu}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the removal sent, not the menu's line and not the line that the status changed, as that line says nothing was sent and a request was sent after it; 6 then gives the status and the offer to withdraw`, async () => {
+  it(`${ids} ${byMenu}, and the cashier's Ready refused as it is open: ${repeat.by} says the status of the removal sent, not the menu's line and not the line that the status changed, as the request that line is about is no longer the open one; 6 then gives the status and the offer to withdraw`, async () => {
     const c = await sentByMenu();
     await readyRefused(c.h);
     expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([statusNow(c.h)]);

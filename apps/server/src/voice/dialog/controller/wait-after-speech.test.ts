@@ -61,6 +61,8 @@ const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?
 /** What a question ends with once the caller was not understood twice in a row. */
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 /** The line said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
@@ -248,9 +250,10 @@ async function expectSentByOne(h: ConversationHarness): Promise<void> {
  */
 async function expectReadAgain(h: ConversationHarness): Promise<void> {
   expect(pendingOf(h).state, 'the question is read again').toBe('reading');
+  const subject = pendingOf(h).subject.kind;
   const before = [sends(h), withdrawals(h)];
   expect(await pressed(h, '1'), 'what the caller hears for a 1 while it is read').toEqual([
-    TOO_EARLY,
+    subject === 'draft' ? TOO_EARLY : OFFER_TOO_EARLY,
   ]);
   expect([sends(h), withdrawals(h)], 'sent and withdrawn by that 1').toEqual(before);
   await arm(h);

@@ -307,9 +307,14 @@ describe('[F10] the probe flow', () => {
     expect(h.intents.calls).toBe(0);
   });
 
-  it('[F10] uses the session prompts unchanged', () => {
+  it('[F10] uses the session prompts unchanged, but for the line after three interrupted readings, which names the keys of this test', () => {
     const h = harness();
-    expect(h.flow.prompts).toBe(sessionPrompts);
+    const { prompts } = h.flow;
+    expect({ ...prompts, readbackStopped: sessionPrompts.readbackStopped }).toEqual(sessionPrompts);
+    expect(sessionPrompts.readbackStopped('draft')).toMatch(/hash key for the keypad menu/u);
+    expect(prompts.readbackStopped('draft')).toBe(
+      'The message was interrupted three times, so nothing was sent. Press 7 to hear the message again, or 2 to cancel the keypad test.',
+    );
   });
 
   it('[F10] answers one question through the model, then says the total and starts the keypad test', async () => {
@@ -823,6 +828,37 @@ describe('[T06] the probe keypad test', () => {
     await h.settle(h.config.timing.coalesceMs);
     expect(h.spoken().at(-1)).toBe(probeConsentResult('interrupted'));
     expect(h.consents()).toBe(0);
+  });
+
+  it('[T06][F10] after three interrupted readings the line names 7 and 2 and no keypad menu, and each does what it says', async () => {
+    const stopped =
+      'The message was interrupted three times, so nothing was sent. Press 7 to hear the message again, or 2 to cancel the keypad test.';
+    const stoppedCall = async (): Promise<ReturnType<typeof harness>> => {
+      const h = harness();
+      await toKeypadTest(h);
+      for (let cut = 0; cut < 3; cut += 1) {
+        expect(h.spoken().at(-1)).toBe(READBACK);
+        h.speak('wait a moment');
+        await h.settle(h.config.timing.coalesceMs + h.config.timing.alertQuietMs);
+      }
+      expect(h.spoken().at(-1)).toBe(stopped);
+      expect(h.count(READBACK)).toBe(3);
+      expect(h.consents()).toBe(0);
+      return h;
+    };
+    const again = await stoppedCall();
+    again.press('7');
+    await again.settle();
+    expect(again.spoken().at(-1)).toBe(READBACK);
+
+    const ended = await stoppedCall();
+    ended.press('2');
+    await ended.settle();
+    expect(ended.spoken().slice(-2)).toEqual([probeConsentResult('cancelled'), probeGoodbye()]);
+    for (const h of [again, ended]) {
+      expect(h.count(stopped)).toBe(1);
+      expect(h.consents()).toBe(0);
+    }
   });
 
   it('[T06] a fresh 1 after the readback finished and the guard passed gives the fresh line once, then goodbye and the end', async () => {

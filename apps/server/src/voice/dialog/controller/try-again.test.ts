@@ -239,12 +239,12 @@ const OFFER_STOPPED_KEYS =
   'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 /** Said once three interrupted readings of the offer have stopped its replays. */
 const OFFER_STOPPED_LINE =
-  'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
+  'The message was interrupted three times, so your request was not withdrawn. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
 /** In answer to speech: how to get the status is said in words. */
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 /** The end of an offer whose request the cashier approved, said once the call finds that out. */
 const OFFER_GONE =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 /** The keypad menu's keys, said for words heard in the keypad menu, once the offer waits. */
 const MENU_KEYS_FOR_OFFER =
   'In the keypad menu, please use the keys. Press 1 to withdraw the request, 2 to keep it, 7 to hear the offer again, star to pause speech, or the hash key for the keypad menu.';
@@ -1563,7 +1563,7 @@ it('[T06][F05] an offer to withdraw whose replays stopped, while the bill cannot
   const c = await offerStopped();
   await billUnavailable(c);
   expect(await keyAnswer(c, '5')).toEqual([
-    `That key did not count. Nothing was sent. ${OFFER_STOPPED_KEYS}`,
+    `That key did not count. Your request was not withdrawn. ${OFFER_STOPPED_KEYS}`,
   ]);
   expect(statuses(c), 'the requests').toEqual(['QUEUED']);
   await nothingFollows(c, 'stopped');

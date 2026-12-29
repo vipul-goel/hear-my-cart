@@ -63,7 +63,7 @@ const QUESTION =
 const FOR_KEYS_ALONE = /\? Press 1 for yes, 2 for no\.$/u;
 /** What the caller hears of a question that a no or a 2 cancelled. */
 const CANCELLED =
-  /^(?:Request cancelled\. Nothing was sent\.|Your request for [^.]* was cancelled\. Nothing was sent\.|Nothing was sent\. Your request was not withdrawn(?: and is still open\.|\. Press 6 for its status\.))$/u;
+  /^(?:Request cancelled\. Nothing was sent\.|Your request for [^.]* was cancelled\. Nothing was sent\.|Your request was not withdrawn(?: and is still open\.|\. Press 6 for its status\.))$/u;
 const STILL_OPEN = 'is still open';
 
 const YES = ['Yes.', 'Yes, please.', 'Yeah.', 'Go ahead.'] as const;

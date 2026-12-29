@@ -59,7 +59,10 @@ const REMOVAL =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER = 'Do you want to withdraw your request for instant coffee?';
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
-const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
+const TOO_EARLY: Readonly<Record<WaitingSubject, string>> = {
+  draft: 'That key came too early, so it did not count. Nothing was sent.',
+  withdrawal: 'That key came too early, so it did not count. Your request was not withdrawn.',
+};
 const CANNOT_HELP = "I can't help with that.";
 const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
@@ -357,7 +360,7 @@ describe('[T06] the answer, and then the question again, once', () => {
       });
       expect(pendingOf(h).utteranceId, 'its new reading').not.toBe(before.utteranceId);
 
-      expect(await press1(h)).toEqual([TOO_EARLY]);
+      expect(await press1(h)).toEqual([TOO_EARLY[waits.subject]]);
       // The wait after the caller's words brings no reading of its own.
       await h.settle(holdWaitMs(h) - 1_000);
       expect(h.fresh(), 'a second reading').toEqual([]);
@@ -407,7 +410,7 @@ describe('[T06] the answer, and then the question again, once', () => {
       h.press('1');
       actedOn(h, waits, 0);
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([TOO_EARLY[waits.subject]]);
       expect(stageOf(h)).toBe('armed');
       await press1(h);
       actedOn(h, waits, 1);
@@ -422,7 +425,7 @@ describe('[T06] the answer, and then the question again, once', () => {
       for (const kind of KIND_OF_EACH.filter((candidate) => candidate.waits === waits)) {
         const { said, expected } = await saysKind(c, kind);
         expect(said, kind.kind).toEqual(expected);
-        expect(await press1(h), kind.kind).toEqual([TOO_EARLY]);
+        expect(await press1(h), kind.kind).toEqual([TOO_EARLY[waits.subject]]);
       }
       actedOn(h, waits, 0);
       await hearToTheEnd(h);
@@ -462,7 +465,7 @@ describe('[T06] an answer that says why a fact cannot be given', () => {
     await hearToTheEnd(c.h);
     await registerSilent(c.h);
     expect(await answered(c, TOTAL)).toEqual([WHY, OFFER]);
-    expect(await press1(c.h)).toEqual([TOO_EARLY]);
+    expect(await press1(c.h)).toEqual([TOO_EARLY.withdrawal]);
     actedOn(c.h, WITHDRAWAL, 0);
     await hearToTheEnd(c.h);
     await press1(c.h);
@@ -518,12 +521,12 @@ describe('[T06] no reading for these', () => {
       expect(h.reasons.at(-1), 'the reason the turn was reported with').toBe('repeat');
       h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(h.fresh()).toEqual([TOO_EARLY[waits.subject]]);
       actedOn(h, waits, 0);
     },
   );
 
-  it('[T06][F05] a new request in place of the one that waited: its own question, once', async () => {
+  it('[T06][F05] a new request in place of the one that waited: which one is gone, then its own question, once', async () => {
     const c = await openedWith(DRAFT);
     await hearToTheEnd(c.h);
     const before = pendingOf(c.h);
@@ -533,7 +536,10 @@ describe('[T06] no reading for these', () => {
     });
     const facts = c.h.fakes.draft.current();
     if (facts === null) throw new Error('expected a draft');
-    expect(said).toEqual([draftReadback(facts)]);
+    expect(said).toEqual([
+      'Your request for instant coffee was cancelled. Nothing was sent.',
+      draftReadback(facts),
+    ]);
     expect(pendingOf(c.h).id).not.toBe(before.id);
     await c.h.settle(holdWaitMs(c.h));
     expect(c.h.fresh()).toEqual([]);
@@ -607,14 +613,18 @@ const CONSENT_REFUSED: Readonly<Record<NoCheckout, Readonly<Record<WaitingSubjec
   },
 };
 
-const INTERRUPTED = 'The message was interrupted, so that key did not count. Nothing was sent.';
+const INTERRUPTED: Readonly<Record<WaitingSubject, string>> = {
+  draft: 'The message was interrupted, so that key did not count. Nothing was sent.',
+  withdrawal:
+    'The message was interrupted, so that key did not count. Your request was not withdrawn.',
+};
 
 /** What a key gets once the question is not read again by itself. */
 const STOPPED: Readonly<Record<WaitingSubject, string>> = {
   draft:
     'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
   withdrawal:
-    'That key did not count. Nothing was sent. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+    'That key did not count. Your request was not withdrawn. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
 };
 
 /** A call as `openedWith` brings it about, whose checkout can go away. */
@@ -681,7 +691,11 @@ describe('[T06] a change that finds no open checkout while something waits: the 
   }
 
   const THEN: Readonly<Record<StateName, Then>> = {
-    'being read': { armed: false, one: () => INTERRUPTED, replayed: true },
+    'being read': {
+      armed: false,
+      one: (_reason, subject) => INTERRUPTED[subject],
+      replayed: true,
+    },
     'heard to its end': {
       armed: true,
       one: (reason, subject) => CONSENT_REFUSED[reason][subject],
@@ -689,7 +703,7 @@ describe('[T06] a change that finds no open checkout while something waits: the 
     },
     'interrupted, and about to be read again': {
       armed: false,
-      one: () => INTERRUPTED,
+      one: (_reason, subject) => INTERRUPTED[subject],
       replayed: true,
     },
     'interrupted so often that it is not read again by itself': {

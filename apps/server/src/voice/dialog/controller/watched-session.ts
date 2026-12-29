@@ -21,9 +21,9 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * from outside the menu, so that 7 and a spoken repeat say that one in its place once the menu has
  * closed; which line, of any priority, was said last, leaving out the lines of the menu, so that 7
  * and a spoken repeat after a request's outcome say the request's status; and whether the answer
- * that a repeat would say told that nothing was sent before a request was sent, so that they say the
- * status then too. It is also told of each line as it is rendered to words, for the call's record of
- * spoken facts (`session/facts/types.ts`).
+ * that a repeat would say told that nothing was sent before a request was sent, or told something of
+ * a request that no longer holds, so that they say the status then too. It is also told of each line
+ * as it is rendered to words, for the call's record of spoken facts (`session/facts/types.ts`).
  *
  * The view is the session in every part but its speech queue. The gate, the turns, the input and
  * the playback view are the session's own objects; `ended` is read from the session when asked;
@@ -38,11 +38,11 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * words. Anything that is no well-formed line is handed on as it is, for the queue to refuse. What
  * a caller asks for beside the line (`FlowSayOptions`) is handed on with it as it is, for the
  * session to read; nothing is noted of it. An aside (`FlowSpeechQueue.sayAside`), such as "One
- * moment.", is handed on as it is, and the view notes nothing of the line itself. It is not watched,
- * never counts as waiting, as the last answer sent or as the last line said, and is not told to
- * `rendered`. Once the end of the call was asked, the session does not queue it. What the session
- * says of the lines it has sent (`cutUnheard`, `askedBackLast`) is asked of it each time; where it
- * does not say it, the answer is no.
+ * moment." or the line that names a request another one replaced, is handed on as it is, and the view
+ * notes nothing of the line itself. It is not watched, never counts as waiting, as the last answer
+ * sent or as the last line said, and is not told to `rendered`. Once the end of the call was asked,
+ * the session does not queue it. What the session says of the lines it has sent (`cutUnheard`,
+ * `askedBackLast`) is asked of it each time; where it does not say it, the answer is no.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -116,8 +116,8 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  *   review total, queued while a menu was open, does not.
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent, and with it what the line states (`states`), so
- * that the line said again states it too, and whether it is a question asked back (`asksBack`), so
- * that it is asked back again.
+ * that the line said again states it too, whether it still holds (`stillTrue`), and whether it is a
+ * question asked back (`asksBack`), so that it is asked back again.
  *
  * What the last answer was sent as (`lastAnswer`). With the last answer sent, when it is from outside
  * the menu, the view gives the id the queue sent it under: its own for the first rendering, and for
@@ -136,6 +136,19 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * words it last gave say "Nothing was sent.", and how many requests had been sent when it was first
  * said: a copy that the queue sends again after a platform error does not make it newer. A line
  * queued before a send and first said after it counts as said after it.
+ *
+ * Whether an answer still holds (`noLongerTrue`). A line that says that a request was not withdrawn
+ * does not say "Nothing was sent.", and is untrue once that request has been withdrawn, approved or
+ * closed, or taken for another one once a new request was sent. So the dialog that queues such a line
+ * hands it over with a say on that (`Utterance.stillTrue`), and the view asks for it:
+ * - as a repeat is asked for, for the answer that it would say, so that the conversation says the
+ *   status of the latest request in its place;
+ * - each time the line is rendered, since things can change after it was asked for, and since a copy
+ *   that the queue sends again after a platform error, and a line said again because nobody heard it,
+ *   ask nobody first. When the line no longer holds, its words are not said: what `inPlace` gives is
+ *   said in their place, with what those words state, or nothing. That counts as the line being said.
+ * A line that is queued again is queued with that say, so that it holds for the line said again too.
+ * The first time a line is said, the dialog's say on it is always yes. One that throws counts as no.
  *
  * What is told of each rendering (`rendered`). Each time a line of any priority that counts as said
  * is rendered, the first time or a later one, `rendered` is told its priority, its words, whether it
@@ -181,14 +194,21 @@ export interface RenderedLine {
 }
 
 /** An answer sent through a view: its own render function, what it states, and the id it had. */
-export interface SentAnswer extends Pick<Utterance, 'render' | 'states'> {
+export interface SentAnswer extends Pick<Utterance, 'render' | 'states' | 'stillTrue'> {
   readonly id: UtteranceId;
   /** True for the answer to a request to follow a line of the bill (`markWatchLines`). */
   readonly aboutWatch: boolean;
 }
 
 /** An answer that was sent, as the conversation queues it again. */
-export type AnswerAgain = Pick<Utterance, 'render' | 'states' | 'asksBack'>;
+export type AnswerAgain = Pick<Utterance, 'render' | 'states' | 'asksBack' | 'stillTrue'>;
+
+/** What is said in place of an answer that is no longer true: its words, and what they state. */
+export interface InPlace {
+  /** Empty when there is nothing to say: then nothing is said for the answer. */
+  readonly words: string;
+  readonly states?: Utterance['states'];
+}
 
 /** The ids that came back for the lines queued through a view while the conversation watched. */
 export interface Queued {
@@ -287,6 +307,11 @@ export interface WatchedSessions {
    */
   sentSinceNothingSent(view: FlowSession): boolean;
   /**
+   * True when that same answer was queued with a say on whether it still holds
+   * (`Utterance.stillTrue`), and no longer does (see the header). False for a session never viewed.
+   */
+  noLongerTrue(view: FlowSession): boolean;
+  /**
    * Asks the session of a view to end the call once the words just queued for that end have been
    * said, given by their priorities (`closing`): from then on the view hands the queue only the
    * lines it sends before those words (see the header, "The end of the call"). What the session's
@@ -309,6 +334,8 @@ interface Line {
   readonly render: () => string;
   /** What the line was queued with to say what its words state, if anything. */
   readonly states?: Utterance['states'];
+  /** What the line was queued with to say whether it still holds, if anything. */
+  readonly stillTrue?: Utterance['stillTrue'];
   /** True for a question that the call asked back (`Utterance.asksBack`). */
   readonly asksBack: boolean;
   /** The id it was last sent under; null while that is not known. */
@@ -376,6 +403,8 @@ function rankOf(priority: unknown): number {
 
 const ANSWER_RANK = rankOf('answer');
 
+const NOTHING_IN_PLACE: InPlace = Object.freeze({ words: '' });
+
 /**
  * The rank from which a line queued once the end is asked would be said after the words that end
  * the call: the least urgent of those words, alerts aside; an answer when there are none.
@@ -406,6 +435,15 @@ function askEnd(track: Track, from: number): void {
   }
 }
 
+/** True when a line says of itself that it no longer holds; so it is when that cannot be told. */
+function isOver({ stillTrue }: Line): boolean {
+  try {
+    return stillTrue !== undefined && !stillTrue();
+  } catch {
+    return true;
+  }
+}
+
 /** True for an id the queue could have given: a string. */
 function isId(id: unknown): id is UtteranceId {
   return typeof id === 'string';
@@ -417,11 +455,14 @@ function isId(id: unknown): id is UtteranceId {
  * is not taken for one from outside the menu unless the conversation marks it as closing the menu.
  * `dropped` is told of each line dropped because the end of the call was asked, and `rendered` of
  * each line each time it is rendered to words (see the header); one that throws is passed by.
+ * `inPlace` gives what is said in place of an answer that no longer holds (see the header); without
+ * it, or when it throws, nothing is said for such an answer.
  */
 export function watchSessions(
   menuOpen: () => boolean,
   dropped: (priority: SpeechPriority) => void = () => undefined,
   rendered: (line: RenderedLine) => void = () => undefined,
+  inPlace: () => InPlace = () => NOTHING_IN_PLACE,
 ): WatchedSessions {
   /** Each viewed session, under the session and under its view. */
   const known = new WeakMap<FlowSession, Viewed>();
@@ -504,7 +545,11 @@ export function watchSessions(
       return true;
     };
     /** Tells `rendered` of a line that counts as said, once every note of it is made. */
-    const tell = ({ priority, coalesceKey, states }: Utterance, words: string): void => {
+    const tell = (
+      { priority, coalesceKey }: Utterance,
+      words: string,
+      states: Utterance['states'],
+    ): void => {
       try {
         rendered({ priority, words, keyed: coalesceKey !== undefined, states });
       } catch {
@@ -534,7 +579,7 @@ export function watchSessions(
             const words = render();
             if (isWords(words)) {
               noteSaid(render);
-              tell(utterance, words);
+              tell(utterance, words, utterance.states);
             }
             return words;
           },
@@ -542,15 +587,25 @@ export function watchSessions(
         options,
       );
 
+    /** What is said in place of an answer that no longer holds. */
+    const inItsPlace = (): InPlace => {
+      try {
+        return inPlace();
+      } catch {
+        return NOTHING_IN_PLACE;
+      }
+    };
+
     const sayAnswer = (
       utterance: Utterance,
       render: () => string,
       options: FlowSayOptions | undefined,
     ): UtteranceId => {
-      const { coalesceKey: key, states } = utterance;
+      const { coalesceKey: key, states, stillTrue } = utterance;
       const line: Line = {
         render,
         states,
+        stillTrue,
         asksBack: utterance.asksBack === true,
         sentAs: null,
         menuLine: false,
@@ -573,9 +628,13 @@ export function watchSessions(
                 line.sentAs = answer.id;
                 leftThrough(answer);
               }
-              const words = render();
-              if (noteRendering(line, words)) tell(utterance, words);
-              return words;
+              // Asked before the line is worded, which is what makes a later wording a later one.
+              const over = isOver(line);
+              const own = render();
+              const said: InPlace =
+                over && isWords(own) ? inItsPlace() : { words: own, states: utterance.states };
+              if (noteRendering(line, said.words)) tell(utterance, said.words, said.states);
+              return said.words;
             },
           },
           options,
@@ -729,8 +788,8 @@ export function watchSessions(
   const lastAnswer = (view: FlowSession): SentAnswer | null => {
     const last = known.get(view)?.track.last ?? null;
     if (last === null || last.menuLine || last.inMenu || last.sentAs === null) return null;
-    const { render, states, sentAs: id, aboutWatch } = last;
-    return { render, states, id, aboutWatch };
+    const { render, states, stillTrue, sentAs: id, aboutWatch } = last;
+    return { render, states, stillTrue, id, aboutWatch };
   };
 
   const lastSaid = (view: FlowSession): (() => string) | null =>
@@ -743,12 +802,22 @@ export function watchSessions(
     if (track !== undefined) track.requestsSent += 1;
   };
 
+  /** The answer that a repeat would say outside the keypad menu; null when there is none. */
+  const toRepeat = ({ last, outside }: Track): Line | null =>
+    last?.menuLine === true ? outside : last;
+
   const sentSinceNothingSent = (view: FlowSession): boolean => {
     const track = known.get(view)?.track;
     if (track === undefined) return false;
-    const line = track.last?.menuLine === true ? track.outside : track.last;
+    const line = toRepeat(track);
     if (line === null || !line.nothingSent) return false;
     return line.firstSaidAfter !== null && line.firstSaidAfter < track.requestsSent;
+  };
+
+  const noLongerTrue = (view: FlowSession): boolean => {
+    const track = known.get(view)?.track;
+    const line = track === undefined ? null : toRepeat(track);
+    return line !== null && isOver(line);
   };
 
   const endAfter = (view: FlowSession, closing: readonly SpeechPriority[]): void => {
@@ -774,6 +843,7 @@ export function watchSessions(
     saidCount,
     requestSent,
     sentSinceNothingSent,
+    noLongerTrue,
     endAfter,
   });
 }

@@ -208,7 +208,7 @@ const STATES: readonly State[] = [
         h.gate.interrupted('utteranceEnded');
         h.scheduler.advanceBy(QUIET_MS);
       }
-      expect(say()).toEqual([sessionPrompts.readbackStopped()]);
+      expect(say()).toEqual([sessionPrompts.readbackStopped(h.subject)]);
     },
   },
   {
@@ -276,7 +276,7 @@ function expected(state: State, one: GateKeyResult, hold: HoldName, subject: Sub
   const question = QUESTION[subject];
   const again = { state: 'reading', reading: 'a new one', held: false } as const;
   if (one === 'reprompted') {
-    return { result: one, says: [sessionPrompts.consentUncertain(), question], ...again };
+    return { result: one, says: [sessionPrompts.consentUncertain(subject), question], ...again };
   }
   if (one === 'consented') {
     if (hold === 'nothing held') {

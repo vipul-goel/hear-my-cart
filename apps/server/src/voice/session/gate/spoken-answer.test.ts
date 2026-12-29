@@ -55,7 +55,7 @@ function armed(subject: Subject): GateHarness {
 /** The line for a yes that did not count, by its result. */
 const notCountedLine = (result: GateAnswerResult, subject: Subject): string =>
   result === 'uncertain'
-    ? sessionPrompts.consentUncertain()
+    ? sessionPrompts.consentUncertain(subject)
     : sessionPrompts.answerNotCounted(subject);
 
 /**
@@ -158,7 +158,7 @@ const STATES: readonly {
         h.gate.interrupted('utteranceEnded');
         h.scheduler.advanceBy(QUIET_MS);
       }
-      expect(h.fresh()).toEqual([sessionPrompts.readbackStopped()]);
+      expect(h.fresh()).toEqual([sessionPrompts.readbackStopped(h.subject)]);
     },
     yes: 'not-armed',
   },
@@ -611,7 +611,7 @@ describe('[T06] a yes when it cannot be told whether the question was heard', ()
       h.report('unknown');
       for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
         expect(h.reply('yes')).toBe('uncertain');
-        expect(h.fresh()).toEqual([UNCERTAIN, QUESTION[subject]]);
+        expect(h.fresh()).toEqual([sessionPrompts.consentUncertain(subject), QUESTION[subject]]);
         h.report('unknown');
       }
       for (let more = 0; more < 4; more += 1) {

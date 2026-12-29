@@ -62,9 +62,10 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * - A line that says nothing was sent, as it was said, is never said again once a request was sent
  *   after it: the repeat says the status of the latest request instead, as it stands then, in the
  *   words key 6 gives and without 6's offer to withdraw. So it is for a 1 that came before the
- *   readback finished, a 1 while the bill could not be checked, a request cancelled or timed out, a
- *   change refused and an offer to withdraw turned down, whatever the call said after the request's
- *   outcome: why Ready was refused, an alert, or nothing more.
+ *   readback finished, a 1 while the bill could not be checked, a request cancelled or timed out and
+ *   a change refused, whatever the call said after the request's outcome: why Ready was refused, an
+ *   alert, or nothing more. The line for an offer to withdraw turned down does not hold those words;
+ *   it is not said again either, as the request it is about is no longer the open one.
  * - The line for a 1 right after the caller spoke, "Nothing was sent yet. Let me ask again.", comes
  *   from the consent gate, as the question that follows it does. It is no answer, and no repeat says
  *   it: the last answer is the one before it.
@@ -96,7 +97,7 @@ const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
-const NOT_WITHDRAWN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const NOT_WITHDRAWN = 'Your request was not withdrawn and is still open.';
 
 const SENDING = 'Sending your request.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
