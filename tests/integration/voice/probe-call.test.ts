@@ -45,7 +45,9 @@ import {
 const READBACK = probeConsentReadback();
 const UNCERTAIN = sessionPrompts.consentUncertain();
 const TOTAL_WORDS = 'one thousand one hundred forty rupees';
-const DRAFT_LIFE_MS = 45_000;
+/** How long the keypad test waits for its key, and how long a request waits for its answer. */
+const TEST_LIFE_MS = 120_000;
+const REQUEST_LIFE_MS = 45_000;
 
 /*
  * What 1 at the welcome says as it starts a solo demo, and what 9 says there with no request sent.
@@ -121,7 +123,7 @@ describe('[F10] the probe call through the real app', () => {
 });
 
 describe('[T06] the probe keypad test through the real app with the fail-closed tracker', () => {
-  it('[T06] a 1 gets the uncertain line and the readback again, nothing consents, and the test expires after 45 seconds', async () => {
+  it('[T06] a 1 gets the uncertain line and the readback again, nothing consents, and the test expires after 120 seconds and not after 45', async () => {
     const testApp = await voiceTestApp({ env: localVoiceEnv() });
     const caller = callerFor(testApp.origin, LOCAL_VALUES, { callSid: DIGIT_CALL_SID });
     const answer = await caller.dial();
@@ -131,6 +133,7 @@ describe('[T06] the probe keypad test through the real app with the fail-closed 
     await flush(call, testApp.scheduler);
     expect(call.heard(new RegExp(TOTAL_WORDS))).toBe(1);
     expect(call.utterances().at(-1)).toBe(READBACK);
+    const askedAt = testApp.scheduler.now();
 
     call.press('1');
     await flush(call, testApp.scheduler);
@@ -146,7 +149,15 @@ describe('[T06] the probe keypad test through the real app with the fail-closed 
     expect(linesWith(testApp.capture, 'consent was given')).toBe(0);
     expect(call.heard(probeConsentResult('fresh'))).toBe(0);
 
-    await flush(call, testApp.scheduler, DRAFT_LIFE_MS);
+    // The time counts from the first reading. That of a request, 45 seconds, does not end this one,
+    // and neither does the last millisecond before its own time.
+    const until = (ms: number): number => askedAt + ms - testApp.scheduler.now();
+    for (const ms of [REQUEST_LIFE_MS + 1_000, TEST_LIFE_MS - 1]) {
+      await flush(call, testApp.scheduler, until(ms));
+      expect(call.heard(probeConsentResult('expired')), `after ${String(ms)} ms`).toBe(0);
+      expect(call.endReceived()).toBe(false);
+    }
+    await flush(call, testApp.scheduler, until(TEST_LIFE_MS));
     expect(call.utterances().slice(-2)).toEqual([probeConsentResult('expired'), probeGoodbye()]);
     expect(call.endReceived()).toBe(true);
     expect(call.messages().at(-1)).toEqual({ type: 'end' });
@@ -306,7 +317,7 @@ describe('[F10] a call when the full conversation is configured', () => {
       await flush(call, testApp.scheduler);
       call.press('2');
       call.say('yes');
-      await flush(call, testApp.scheduler, DRAFT_LIFE_MS);
+      await flush(call, testApp.scheduler, REQUEST_LIFE_MS);
       expect(call.utterances()).toEqual([
         welcome(),
         SPEECH_AT_WELCOME,

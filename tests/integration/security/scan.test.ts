@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../support/harness.js';
+import { waitToSpeakMs } from '../../support/mock-relay-caller/index.js';
 import {
   LOCAL_VALUES,
   callerFor,
@@ -483,9 +484,10 @@ describe('[T15] the log of a call', () => {
     for (const key of `1${CODE}#`) call.press(key);
     // As on a phone, and begun after the demo has started, so that the call works the words out.
     const pass = (ms: number) => flush(call, testApp.scheduler, ms);
-    await pass(testApp.config.timing.consentGuardMs);
+    const words = `my code is ${[...CODE].join(' ')}`;
+    await pass(waitToSpeakMs(words));
     const linesBefore = call.utterances().length;
-    await call.speak(`my code is ${[...CODE].join(' ')}`, { pass });
+    await call.speak(words, { pass });
     await flush(call, testApp.scheduler, 1_000);
     expect(call.utterances().length, 'the words were answered').toBeGreaterThan(linesBefore);
     expect(call.heard('I did not catch that. Please say it again.'), 'they were used').toBe(0);

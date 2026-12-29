@@ -1,4 +1,4 @@
-import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
+import { waitToSpeakMs } from '../../support/mock-relay-caller/index.js';
 import {
   BREAD_READBACK,
   CARD_STATUS,
@@ -164,7 +164,7 @@ test('[T06] a spoken yes that begins after the readback and its guard window put
   const { revision } = shop.bill(lane);
   await askForOneCoffee(shop, call);
   await call.hearReadbackOut();
-  await shop.pass(WINDOW_AT_LEAST_MS);
+  await shop.pass(waitToSpeakMs('Yes.'));
   expect(call.heard()).toEqual([]);
   await expect(reg.cards()).toHaveCount(0);
 

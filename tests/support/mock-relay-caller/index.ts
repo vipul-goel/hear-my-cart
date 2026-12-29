@@ -24,10 +24,11 @@ export {
   fillPlaceholders,
   relayFrame,
   relayFrameTemplate,
+  turnPrompt,
 } from './frames.js';
 export type { RelayFrameName } from './frames.js';
 export { signHandshake, signWebhook } from './signing.js';
-export { SPEECH_SPACING_MS, sentencesOf } from './speech.js';
+export { SPEECH_SPACING_MS, lateEnoughMs, sentencesOf, waitToSpeakMs } from './speech.js';
 export type {
   CallerSpeechOptions,
   CutWithKeyOptions,

@@ -50,10 +50,13 @@ export interface AtLane {
  * What the caller does
  * ------------------------------------------------------------------------------------------ */
 
-/** One whole sentence, and every line since the last that was asked for, with no time passing. */
+/**
+ * One whole sentence, and every line since the last that was asked for. No time passes, but for the
+ * first sentence after the link or the start of a demo, which comes as on a phone (`Caller.say`).
+ */
 export async function speak(world: World, caller: Caller, text: string): Promise<string[]> {
   const before = received(world, caller, 'prompt');
-  caller.relay.say(text);
+  await caller.sendWords(text);
   await world.settle();
   expect(received(world, caller, 'prompt'), 'the server got the words').toBe(before + 1);
   return caller.heard();

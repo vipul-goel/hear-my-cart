@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
 import { TWO_COFFEES } from '../solo/helpers/words.js';
 import {
   COFFEE_READBACK,
@@ -19,6 +18,7 @@ import {
   expectNothingSent,
   openParty,
   openShop,
+  waitToTypeMs,
   type Person,
   type Shop,
 } from './helpers/shop.js';
@@ -173,7 +173,7 @@ describe('[T06] something said at a readback of a typed call', () => {
 
   it('[T06] "Yes." begun once it is certain to be an answer sends one card, on the caller’s lane alone, and a second "Yes." sends and shows nothing more', async () => {
     const { shop, person } = await readbackShown();
-    await person.seesNothingFor(WINDOW_AT_LEAST_MS);
+    await person.seesNothingFor(waitToTypeMs('Yes.'));
     expectNothingSent(shop);
     await person.says('Yes.', SENDING, ON_SCREEN);
     expect(shop.cashiers().map((cashier) => cashier.framesOf('Card').length)).toEqual([1, 0]);
@@ -182,13 +182,19 @@ describe('[T06] something said at a readback of a typed call', () => {
     expect(shop.cashiers().map((cashier) => cashier.framesOf('Card').length)).toEqual([1, 0]);
   });
 
-  it.each(['Yes, approve it.', 'Yes, two bags.', 'Apply it.', 'Okay.'])(
+  it.each([
+    ['Yes, approve it.', CANNOT_HELP],
+    ['Yes, two bags.', CANNOT_HELP],
+    ['Apply it.', CANNOT_HELP],
+    // A sign that the person listens, and no answer: the call asks for one.
+    ['Okay.', SAY_YES_OR_NO],
+  ] as const)(
     '[T06] "%s" typed after the readback sends nothing on any lane, then or later, the question is shown again, and no request was ever sent',
-    async (words) => {
+    async (words, line) => {
       const { shop, person } = await readbackShown();
-      await person.seesNothingFor(WINDOW_AT_LEAST_MS);
+      await person.seesNothingFor(waitToTypeMs('Yes.'));
       await person.types(words);
-      await person.sees(said(words), ...agent(CANNOT_HELP, COFFEE_READBACK));
+      await person.sees(said(words), ...agent(line, COFFEE_READBACK));
       expectNothingSent(shop);
       await person.sees(...agent(SAY_YES_OR_NO));
       await person.seesNothingFor(LATER_MS);

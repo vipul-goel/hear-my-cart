@@ -229,6 +229,8 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
     const shop = await openShop();
     const person = await startDemo(shop);
     const [first = '', ...rest] = agent(REVIEW_TOTAL);
+    // So long after the start of the demo the first sentence on it can be typed at once.
+    await person.seesNothingFor(5_000);
     await person.types('/8');
     await person.sees(pressed('8'), first);
     await person.types(HOW_MANY);

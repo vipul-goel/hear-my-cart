@@ -38,6 +38,7 @@ import {
   listen,
   scriptOtherWords,
   speakUp,
+  waitToAnswerMs,
   type Kind,
 } from './t06-spoken-support.js';
 
@@ -378,6 +379,8 @@ describe('[T06] the cashier approves in the instant of the yes to an offer to wi
       const { cashier, caller } = party;
       if (open === null) throw new Error('No request is open.');
       await caller.hearReadbackOut();
+      // The caller takes the time to answer that lets the yes count.
+      await world.pass(waitToAnswerMs('Yes.'));
       // A slow scan holds the lane's queue, so that the approval and the withdrawal wait behind it.
       world.setCommitFault(cashier, { kind: 'delay', delayMs: 2_000 });
       const tea = cashier.post(cashier.commands.scan(ITEMS.tea));
@@ -385,7 +388,7 @@ describe('[T06] the cashier approves in the instant of the yes to an offer to wi
       world.clearFaults(cashier);
       const approval = cashier.post(cashier.commands.applyRequest(open));
       await cashier.sync();
-      expect(await answer(world, caller, 'Yes.')).toEqual([]);
+      expect(await speakUp(world, caller, 'Yes.')).toEqual([]);
       expect([tea.result(), approval.result()], 'neither has happened yet').toEqual([null, null]);
 
       const questions = world.model.asked().length;

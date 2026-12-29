@@ -215,7 +215,8 @@ async function expectReplacedThenSent(
 ): Promise<void> {
   const { h } = asked;
   const earlier = pendingOf(h);
-  h.speak(words);
+  // As on a phone, with the report that the caller begins: a yes answers the question only with it.
+  await h.utter(words);
   await h.settle();
   const now = pendingOf(h);
   expect(now.subject.kind, 'the new request is read back').toBe('draft');

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { FakeIntentStep, IntentContext } from '../../../../src/ai/index.js';
 import {
+  AFTER_WORDS_MS,
   CANNOT_CONFIRM,
   FIRST_START_MS,
   GUARD_MS,
@@ -18,23 +19,20 @@ import {
   type QuestionCall,
   type Setting,
 } from './spoken-consent-support.js';
-import {
-  UNKNOWN_START_BASE_MS,
-  UNKNOWN_START_PER_WORD_MS,
-} from '../../../../src/voice/session/call/certainly-after.js';
 
 /*
  * A yes and a no when the call has asked a question back while a confirmation waits
  * (docs/FEATURES.md, sections 6.5 and 6.8; docs/TEST_PLAN.md, T06). The caller was asked about the
  * coffee, spoke of the tea instead, and the call asked "Do you mean tea?".
  *
- * A yes that was certainly begun after that question was sent answers it, and never the request that
- * waits: what it completes is read back and needs a yes of its own. Any other yes answers neither.
- * A no ends the request that waits, and the caller hears which one is gone.
+ * A yes whose beginning was reported after that question was sent, and whose words came late enough,
+ * answers it, and not the request that waits: what it completes is read back and needs a yes of its
+ * own. Any other yes answers neither. A no ends the request that waits, and the caller hears which one
+ * is gone.
  */
 
-/** One word whose beginning nobody reported was certainly begun late enough when it comes now. */
-const ONE_WORD_UNSIGNED_MS = UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS;
+/** How long after the question back a yes with no sign of its beginning comes. No time is enough. */
+const UNSIGNED_MS = [2_599, 2_600, 4_900] as const;
 
 const DO_YOU_MEAN_TEA = 'Do you mean tea?';
 const TEA_READBACK =
@@ -115,8 +113,8 @@ async function askedBack(setting: Setting): Promise<QuestionCall> {
  */
 function expectAnsweredBack(call: QuestionCall): void {
   call.expectNothing('a yes to the question back');
-  expect(call.asked.filter((words) => words === 'Yes.')).toHaveLength(1);
   expect(call.heard()).toEqual(call.kind === 'draft' ? [TEA_READBACK] : [TEA_PRICE, call.question]);
+  expect(call.asked.filter((words) => words === 'Yes.')).toHaveLength(1);
 }
 
 /** The yes answered the question back, and brings nothing about later either. */
@@ -145,49 +143,82 @@ const YES_AFTER: readonly (readonly [string, (call: QuestionCall) => Promise<voi
     'over it, cutting it off',
     async (call) => {
       await call.player.startPlaying({ pass: call.pass });
-      await call.pass(FIRST_START_MS);
+      await call.untilBeginningCounts('Yes.');
       await call.player.cutByVoice('Yes.', { pass: call.pass });
       await call.pass(0);
     },
   ],
 ];
 
+/** The settings whose tracker never knows whether a line has ended. */
+const KNOWS_NO_END = EVERY_TRACKER.filter(({ tracker }) => tracker === 'fail-closed');
+
+// Where no end is ever known, the question about the coffee comes again by itself sooner than a
+// beginning counts after the caller's words. So a yes is too late to answer the question back, and it
+// sends nothing for the coffee either.
+describe.each(titledSettings(KNOWS_NO_END))('[T06] %s: a yes to a question back', (_t, setting) => {
+  it.each(YES_AFTER)(
+    '[T06] %s answers neither: nothing is sent or withdrawn, then or later, and the model does not see it',
+    async (_how, say) => {
+      const call = await askedBack(setting);
+      await say(call);
+      call.expectNothing('a yes to the question back');
+      const [again, why = '', last, ...more] = call.heard();
+      expect([again, last, ...more]).toEqual([call.question, call.question]);
+      // The reading that came by itself waits for its end, or it was cut off by the yes.
+      expect([CANNOT_CONFIRM, NOT_COUNTED[setting.kind]]).toContain(why);
+      await call.silence(70_000);
+      call.expectNothing('all the silence after it');
+      expect(call.asked).not.toContain('Yes.');
+      expect(call.gate()).toBe('none');
+    },
+  );
+});
+
+describe.each(titledSettings())('[T06] %s: a yes to a question back', (_t, setting) => {
+  it.each(YES_AFTER)(
+    '[T06] %s answers that question and never the one heard before it: nothing is sent or withdrawn, then or later',
+    async (_how, say) => {
+      const call = await askedBack(setting);
+      await say(call);
+      await expectOnlyAnsweredBack(call);
+    },
+  );
+
+  it('[T06] a yes to it is no failure: the question about the coffee, or what took its place, still comes without the keys', async () => {
+    const call = await askedBack(setting);
+    await call.answer('Yes.');
+    call.heard();
+    await call.words('Yes.');
+    const said = call.heard();
+    call.expectNothing();
+    expect(said).toHaveLength(2);
+    expect(said.at(-1)).toBe(setting.kind === 'draft' ? TEA_READBACK : call.question);
+  });
+});
+
 describe.each(titledSettings(EVERY_TRACKER))(
-  '[T06] %s: a yes to a question back',
+  '[T06] %s: a yes to a question back, with the question before it cut off',
   (_t, setting) => {
-    it.each(YES_AFTER)(
-      '[T06] %s answers that question and never the one heard before it: nothing is sent or withdrawn, then or later',
-      async (_how, say) => {
-        const call = await askedBack(setting);
-        await say(call);
-        await expectOnlyAnsweredBack(call);
+    // That question comes again by itself sooner than a beginning counts after the caller's words. So
+    // no yes in between certainly answers the question back, and one after it is too late for that.
+    it.each([FIRST_START_MS, AFTER_WORDS_MS])(
+      '[T06] a yes begun %i ms after it, while the question about the coffee was cut off and waits to be read again, sends nothing either, and answers neither',
+      async (ms) => {
+        const call = await asking(setting);
+        script(call);
+        await call.player.startPlaying({ pass: call.pass });
+        await call.player.cutByVoice(ABOUT_TEA[setting.kind], { pass: call.pass });
+        await call.pass(0);
+        expect(call.heard()).toEqual([DO_YOU_MEAN_TEA]);
+        await call.pass(ms);
+        await call.speak('Yes.');
+        call.expectNothing();
+        expect(call.asked).not.toContain('Yes.');
+        await call.silence(3_000);
+        call.expectNothing();
       },
     );
-
-    it('[T06] a yes to it is no failure: the question about the coffee, or what took its place, still comes without the keys', async () => {
-      const call = await askedBack(setting);
-      await call.answer('Yes.');
-      call.heard();
-      await call.words('Yes.');
-      const said = call.heard();
-      call.expectNothing();
-      expect(said).toHaveLength(2);
-      expect(said.at(-1)).toBe(setting.kind === 'draft' ? TEA_READBACK : call.question);
-    });
-
-    it('[T06] a yes to it while the question about the coffee was cut off and waits to be read again sends nothing either', async () => {
-      const call = await asking(setting);
-      script(call);
-      await call.player.startPlaying({ pass: call.pass });
-      await call.player.cutByVoice(ABOUT_TEA[setting.kind], { pass: call.pass });
-      await call.pass(0);
-      expect(call.heard()).toEqual([DO_YOU_MEAN_TEA]);
-      await call.answer('Yes.');
-      call.expectNothing();
-      expect(call.asked).toContain('Yes.');
-      await call.silence(3_000);
-      call.expectNothing();
-    });
   },
 );
 
@@ -199,19 +230,24 @@ describe.each(titledSettings())('[T06] %s: a question back heard to its end', (_
     await expectOnlyAnsweredBack(call);
   });
 
-  it('[T06] a yes with no sign of its beginning answers it once it comes so late that it cannot have begun before it, and not a moment sooner', async () => {
-    const late = await askedBack(setting);
-    await late.pass(ONE_WORD_UNSIGNED_MS);
-    await late.words('Yes.');
-    await expectOnlyAnsweredBack(late);
-
-    const sooner = await askedBack(setting);
-    await sooner.pass(ONE_WORD_UNSIGNED_MS - 1);
-    await sooner.words('Yes.');
-    sooner.expectNothing();
-    expect(sooner.asked).not.toContain('Yes.');
-    expect(sooner.heard()).toEqual([NOT_COUNTED[setting.kind], sooner.question]);
-  });
+  it.each(UNSIGNED_MS)(
+    '[T06] a yes with no sign of its beginning, %i ms after it, answers neither question: nothing is sent, the model does not see it, and the question about the coffee comes again',
+    async (ms) => {
+      const call = await askedBack(setting);
+      await call.pass(ms);
+      await call.words('Yes.');
+      call.expectNothing();
+      expect(call.asked).not.toContain('Yes.');
+      expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+      await call.silence(2_000);
+      call.expectNothing('a moment later');
+      // A yes of its own to the question that was read again is needed, and is enough.
+      await call.untilArmed();
+      await call.answer('Yes.');
+      await call.silence(2_000);
+      call.expectOnce();
+    },
+  );
 
   it('[T06] a no after it ends what waits, with the line that says so, and the model does not see it', async () => {
     const call = await askedBack(setting);
@@ -221,7 +257,7 @@ describe.each(titledSettings())('[T06] %s: a question back heard to its end', (_
   });
 });
 
-describe.each(titledSettings(EVERY_TRACKER.filter(({ tracker }) => tracker === 'fail-closed')))(
+describe.each(titledSettings(KNOWS_NO_END))(
   '[T06] %s: a question back heard to its end',
   (_title, setting) => {
     /** The question about the coffee, which was spoken over, has come again by itself. */
@@ -612,7 +648,8 @@ const NO_ANSWER: readonly NoAnswer[] = [
     act: async (call) => {
       script(call, 3_000);
       await call.answer(ABOUT_TEA[call.kind]);
-      await call.answer('Yes.');
+      await call.pass(FIRST_START_MS);
+      await call.speak('Yes.');
       expect(call.lines()).not.toContain(DO_YOU_MEAN_TEA);
     },
   },
@@ -621,6 +658,14 @@ const NO_ANSWER: readonly NoAnswer[] = [
     title: 'begun just before a beginning counts',
     act: sentThen(async (call) => {
       await call.pass(FIRST_START_MS - 1);
+      await call.speak('Yes.');
+    }),
+  },
+  {
+    title: 'whose beginning is reported so soon after the words before it that it can be theirs',
+    readAgainBefore: true,
+    act: sentThen(async (call) => {
+      await call.pass(AFTER_WORDS_MS - 1);
       await call.speak('Yes.');
     }),
   },

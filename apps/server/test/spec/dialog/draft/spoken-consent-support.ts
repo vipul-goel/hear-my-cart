@@ -12,6 +12,7 @@ import {
 } from '../../../../../../tests/support/mock-relay-caller/frames.js';
 import {
   createSpeechPlayer,
+  lateEnoughMs,
   type SpeechPlayer,
 } from '../../../../../../tests/support/mock-relay-caller/speech.js';
 import {
@@ -28,10 +29,6 @@ import {
 } from '../../../../src/logging/index.js';
 import { createCallFlow } from '../../../../src/voice/dialog/index.js';
 import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
-import {
-  KNOWN_START_LEAD_MS,
-  WINDOW_AT_LEAST_MS,
-} from '../../../../src/voice/session/call/certainly-after.js';
 import {
   createCallSession,
   createEventPlaybackTracker,
@@ -173,11 +170,12 @@ const lookup = (text: string): string =>
 
 /** The guard window of the configuration these calls have. */
 export const GUARD_MS = configuration().timing.consentGuardMs;
-/** How long the caller speaks: longer than a sign has to come before the words to show a start. */
-export const SPOKEN_MS = KNOWN_START_LEAD_MS + 700;
+/** How long the caller speaks: longer than the 50 ms a sign has to come before the words to count. */
+export const SPOKEN_MS = 750;
 /** From the arming of the gate on: a beginning counts from here. */
-export const FIRST_START_MS = WINDOW_AT_LEAST_MS;
-
+export const FIRST_START_MS = 300;
+/** So long after other words a report of a beginning counts. Sooner it can belong to those words. */
+export const AFTER_WORDS_MS = 2_500;
 function configuration(modelTimeoutMs?: number): AppConfig {
   const env = modelTimeoutMs === undefined ? {} : { MODEL_TIMEOUT_MS: String(modelTimeoutMs) };
   // Built at run time: a well-formed session secret, never a real one.
@@ -208,6 +206,8 @@ export class WholeCall {
   readonly #sentAt: number[] = [];
   readonly #scripted: ScriptedPlaybackTracker | null;
   #finished = 0;
+  /** When the last finished words came. */
+  #wordsAt = Number.NEGATIVE_INFINITY;
   #seen = 0;
   /** The next frame of the player with this type is followed by a platform error at once. */
   #errorAfter: 'dtmf' | 'interrupt' | null = null;
@@ -281,6 +281,7 @@ export class WholeCall {
   #deliver(frame: Readonly<Record<string, unknown>>): void {
     const message = relayMessages.parseInbound(JSON.stringify(frame));
     if (message.type === 'setup') throw new Error('A set-up message never reaches a session.');
+    if (message.type === 'prompt' && message.final) this.#wordsAt = this.now();
     this.session.onMessage(message);
   }
 
@@ -361,10 +362,15 @@ export class WholeCall {
 
   /** The caller speaks in silence: the event that speech begins, a while, and the words. */
   async speak(text: string): Promise<void> {
+    await this.speaksUpToWords();
+    await this.words(text);
+  }
+
+  /** The same up to the words, which are still to come. */
+  async speaksUpToWords(): Promise<void> {
     await this.frame('callerSpeaking', { state: 'on' });
     await this.pass(SPOKEN_MS);
     await this.frame('callerSpeaking', { state: 'off' });
-    await this.words(text);
   }
 
   /** Everything said so far is played to its end, with what comes meanwhile. */
@@ -417,9 +423,25 @@ export class WholeCall {
     throw new Error(`The gate did not arm. Said last: ${this.#lines.slice(-3).join(' | ')}`);
   }
 
-  /** The caller answers as soon as a beginning counts. The gate has just armed. */
+  /**
+   * Time passes until these words can be begun so that they count. The gate has armed or the line was
+   * sent just now: a yes has to come late enough after that, and the report of its beginning not too
+   * soon after the caller's last words. The first words on a bill have to come late enough too. Other
+   * words are taken up whenever they were begun.
+   */
+  async untilBeginningCounts(text: string): Promise<void> {
+    const first = this.#wordsAt === Number.NEGATIVE_INFINITY;
+    if (!first && yesNo(text, 'draft') !== 'yes') {
+      await this.pass(FIRST_START_MS);
+      return;
+    }
+    const afterLast = this.#wordsAt + AFTER_WORDS_MS - this.now();
+    await this.pass(Math.max(FIRST_START_MS, afterLast, lateEnoughMs(text) - SPOKEN_MS));
+  }
+
+  /** The caller answers as soon as an answer can count. */
   async answer(text: string): Promise<void> {
-    await this.pass(FIRST_START_MS);
+    await this.untilBeginningCounts(text);
     await this.speak(text);
   }
 

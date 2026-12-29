@@ -1,7 +1,7 @@
 import { PLAYBACK_TRACKERS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
+import { waitToSpeakMs } from '../../support/mock-relay-caller/index.js';
 import { sentencesInLog } from '../typed-caller/helpers/log.js';
 import {
   ONE_COFFEE,
@@ -360,7 +360,7 @@ describe.each(PLAYBACK_TRACKERS)(
       const { world, party, pass } = asked;
       const { caller } = party;
       await caller.relay.playOut({ pass });
-      await pass(world.config.timing.consentGuardMs + WINDOW_AT_LEAST_MS);
+      await pass(world.config.timing.consentGuardMs + waitToSpeakMs(SPOKEN_YES));
       expect(caller.heard()).toEqual([]);
       expectNoCardAnywhere(world, 'a readback heard to its end');
       await caller.relay.speak(SPOKEN_YES, { pass });
@@ -389,7 +389,7 @@ describe.each(PLAYBACK_TRACKERS)(
         ['Yes, marmalade.', again],
       ] as const) {
         await caller.relay.playOut({ pass });
-        await pass(world.config.timing.consentGuardMs + WINDOW_AT_LEAST_MS);
+        await pass(world.config.timing.consentGuardMs + waitToSpeakMs(words));
         expect(caller.heard(), 'before the words').toEqual([]);
         await caller.relay.speak(words, { pass });
         await world.settle();

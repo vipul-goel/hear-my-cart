@@ -150,7 +150,8 @@ describe.each(titledSettings(EVERY_TRACKER))('[T06] %s: a second no', (_title, s
       const asked = call.asked.length;
       await cancel(call);
       expect(call.heard()).toEqual([line]);
-      await call.words('No.');
+      // These can be the first words of the call: the platform reports when the caller begins them.
+      await call.speak('No.');
       expect(call.heard()).toEqual([]);
       expectOnlyWords(call, asked);
     });

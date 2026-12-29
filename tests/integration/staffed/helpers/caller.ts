@@ -7,6 +7,7 @@ import {
   HandshakeRefusedError,
   createMockRelayCaller,
   relayFrame,
+  waitToSpeakMs,
   type CloseInfo,
   type ConnectTwiml,
   type HttpAnswer,
@@ -31,6 +32,8 @@ export interface PhoneHost {
   trackers(): readonly ScriptedPlaybackTracker[] | null;
   waitFor(done: () => boolean, awaited: string): Promise<void>;
   settle(): Promise<void>;
+  /** The server's time, in epoch milliseconds. */
+  now(): number;
   pass(ms: number): Promise<void>;
 }
 
@@ -67,6 +70,12 @@ const DROPPED_STATUS = { SessionStatus: 'failed', CallStatus: 'in-progress' } as
 /** What the platform reports of a line the caller cut off. */
 export const SPOKEN_SO_FAR = 'the part that was heard';
 
+/** The line that starts a demo, and no other, says this. */
+const DEMO_STARTED = /\bcashier is simulated\b/i;
+
+/** True for the line that says the call is linked to a lane, and for the one that starts a demo. */
+const opensABill = (line: string): boolean => line === CONNECTED || DEMO_STARTED.test(line);
+
 /** One phone call, from the caller's side. */
 export class Caller {
   readonly number: string;
@@ -92,6 +101,8 @@ export class Caller {
   #observed = 0;
   /** How many lines the call had said when the caller last said something. */
   #linesAtSpeech = 0;
+  /** When the caller last heard that the call has a bill: the link or the start of a demo, or later. */
+  #billAt: number | null = null;
   /** Without a tracker: how many lines have had their time to play. */
   #played = 0;
   #hungUp = false;
@@ -152,6 +163,7 @@ export class Caller {
   heard(): string[] {
     const lines = this.relay.utterances().slice(this.#observed);
     this.#observed += lines.length;
+    if (lines.some(opensABill)) this.#billAt = this.#host.now();
     return lines;
   }
 
@@ -194,20 +206,35 @@ export class Caller {
 
   /**
    * Says something and gives the lines heard since last asked, once everything has settled. The first
-   * words after "Connected." come as on a phone, because the call uses them only when it can tell that
-   * they began after the link: the platform reports that the caller began to speak, the time it takes
-   * to speak passes, and the words come after it. Any other words come at once, so that a test can
-   * count the time from them. `relay.say` always sends the words alone, with no time passing.
+   * words after "Connected.", and the first in a demo, come as on a phone, because the call uses them
+   * only when it can tell that they began after the link or the start of the demo: the caller waits as
+   * long after that as `waitToSpeakMs` says for these words, the platform reports that the caller
+   * began to speak, the time it takes to speak passes, and the words come after it. Any other words
+   * come at once, so that a test can count the time from them. `relay.say` always sends the words
+   * alone, with no time passing.
    */
   say(text: string): Promise<string[]> {
-    const linkedSince = this.relay.utterances().lastIndexOf(CONNECTED) >= this.#linesAtSpeech;
-    const speak = async (): Promise<void> => {
+    return this.#send(this.#linkedSinceSpeech() ? 3 : 1, () => {
       this.#spoken.push(text);
-      if (linkedSince) await this.relay.speak(text, { pass: (ms) => this.#host.pass(ms) });
-      else this.relay.say(text);
-      this.#linesAtSpeech = this.relay.utterances().length;
-    };
-    return this.#send(linkedSince ? 3 : 1, speak);
+      return this.sendWords(text);
+    });
+  }
+
+  /** Sends the words as `say` does, and nothing more: what the call answers is still to settle. */
+  async sendWords(text: string): Promise<void> {
+    if (this.#linkedSinceSpeech()) {
+      const now = this.#host.now();
+      await this.#host.pass(Math.max(0, (this.#billAt ?? now) + waitToSpeakMs(text) - now));
+      await this.relay.speak(text, { pass: (ms) => this.#host.pass(ms) });
+    } else {
+      this.relay.say(text);
+    }
+    this.#linesAtSpeech = this.relay.utterances().length;
+  }
+
+  /** True when the call was linked, or its demo started, since the caller last said something. */
+  #linkedSinceSpeech(): boolean {
+    return this.relay.utterances().slice(this.#linesAtSpeech).some(opensABill);
   }
 
   /** A transcript the platform has not finished: never an utterance. */

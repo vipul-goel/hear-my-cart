@@ -1,7 +1,7 @@
 import type { DraftId } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../../src/voice/session/call/certainly-after.js';
+import { waitToSpeakMs } from '../../../../../../tests/support/mock-relay-caller/speech.js';
 import type { ScriptedPlaybackTracker } from '../../../../src/voice/session/index.js';
 import {
   DRAFT_LIFETIME_MS,
@@ -46,8 +46,8 @@ import {
  * The consent rules of docs/FEATURES.md (F05, section 6.5) and docs/TEST_PLAN.md (T06), through the
  * draft dialog's entry points and the real consent gate, with the scripted playback tracker: the
  * test says when a readback finished playing. Nothing is ever sent without a fresh 1, or a clear yes
- * that certainly began after a finished readback and the guard window. A clear no cancels. No other
- * speech sends, cancels or ends anything.
+ * whose beginning was reported after a finished readback and the guard window and whose words came
+ * late enough. A clear no cancels. No other speech sends, cancels or ends anything.
  */
 
 /** The line before the question is asked again for a yes that did not count. */
@@ -158,7 +158,7 @@ describe('[T06] of all speech, only a clear yes to a question heard to its end c
     (yes) => {
       const h = coffeeToOne();
       arm(h);
-      wait(h, WINDOW_AT_LEAST_MS);
+      wait(h, waitToSpeakMs(yes));
       expectNothingSent(h, 'the caller has not answered yet');
       speakUp(h, yes);
       expectCoffeeToOneSent(h);
@@ -225,7 +225,7 @@ describe('[T06] of all speech, only a clear yes to a question heard to its end c
     const h = coffeeToOne();
     const draftId = currentDraftId(h.fake);
     arm(h);
-    wait(h, WINDOW_AT_LEAST_MS);
+    wait(h, waitToSpeakMs('yes but not yet'));
     for (const words of [
       'approve it',
       'yes approve it',

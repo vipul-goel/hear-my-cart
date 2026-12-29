@@ -53,6 +53,8 @@ describe('[T01] two typed calls on two lanes at once', () => {
     expect(a.cashier.lane).not.toBe(b.cashier.lane);
     expect(a.person.call).not.toBe(b.person.call);
 
+    // So long after the link the first sentence of each can be typed at once.
+    await shop.pass(7_000);
     // Both type, then both confirm, with no time between the two.
     await a.person.says(HOW_MANY, TWO_COFFEES);
     await a.person.types(MAKE_IT_ONE);

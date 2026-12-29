@@ -52,6 +52,7 @@ const FROM_THE_LIST: Asked = {
   title: 'from the closed list',
   words: 'What can I say?',
   withKeys: async (call, keys) => {
+    await call.speaksUpToWords();
     await call.together(
       ['promptFinal', { text: FROM_THE_LIST.words }],
       ...[...keys].map((digit) => ['dtmf', { digit }] as const),
@@ -63,7 +64,7 @@ const FROM_THE_MODEL: Asked = {
   words: 'I am a bit lost here, what now?',
   withKeys: async (call, keys) => {
     call.reply(FROM_THE_MODEL.words, answerWith({ kind: 'help' }, MODEL_MS));
-    await call.words(FROM_THE_MODEL.words);
+    await call.speak(FROM_THE_MODEL.words);
     expect(call.heard(), 'the model is still at it').toEqual([]);
     for (const digit of keys) call.later(MODEL_MS, 'dtmf', { digit });
     await call.pass(MODEL_MS);
@@ -137,6 +138,7 @@ describe.each(MODES)(
 
     it('[T12][F05] it is dropped when a request comes to wait before it goes out', async () => {
       const call = await onCall();
+      await call.speaksUpToWords();
       await call.together(
         ['promptFinal', { text: FROM_THE_LIST.words }],
         ['promptFinal', { text: ASK_FOR_ONE }],
@@ -148,6 +150,7 @@ describe.each(MODES)(
 
       // It is the request that drops it, not any other words.
       const other = await onCall();
+      await other.speaksUpToWords();
       await other.together(
         ['promptFinal', { text: FROM_THE_LIST.words }],
         ['promptFinal', { text: TOTAL_QUESTION }],

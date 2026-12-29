@@ -9,13 +9,8 @@ import {
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
 } from '../../../src/voice/session/index.js';
-import {
-  KNOWN_START_LEAD_MS,
-  UNKNOWN_START_BASE_MS,
-  UNKNOWN_START_PER_WORD_MS,
-  WINDOW_AT_LEAST_MS,
-  countSpokenWords,
-} from '../../../src/voice/session/call/certainly-after.js';
+import { turnPrompt } from '../../../../../tests/support/mock-relay-caller/frames.js';
+import { lateEnoughMs } from '../../../../../tests/support/mock-relay-caller/speech.js';
 import {
   GUARD_MS,
   NOT_COUNTED_LINES,
@@ -41,7 +36,8 @@ import {
  * What the tests of a spoken yes or no at the consent gate share. Each call is a real session and a
  * real consent gate whose session reads answers with the list the server uses, with a flow that only
  * records. Every message comes as a frame of the relay socket. Times are counted from the moment the
- * gate armed, and the numbers of the rule about when an utterance began are the rule's own.
+ * gate armed. The numbers of the rule about when an utterance began are written out here, so that
+ * another value in the server fails these tests.
  */
 
 export type Kind = 'draft' | 'withdrawal';
@@ -114,8 +110,14 @@ export function armed(kind: Kind): Armed {
   return armNow(askScripted(kind));
 }
 
-/** The signs of a caller who speaks. Only `speaking` can show when an utterance began. */
+/**
+ * The signs of a caller who speaks. Only `speaking` and `turnStart` can show when an utterance began.
+ */
 export const SIGN_FRAMES = {
+  turnStart: turnPrompt('ye', { last: false, turnState: 'start' }),
+  turnInterim: turnPrompt('ye', { last: false, turnState: 'interim' }),
+  turnEnd: turnPrompt('ye', { last: false, turnState: 'end' }),
+  turnUnknown: turnPrompt('ye', { last: false, turnState: 'started' }),
   speaking: callerSpeaks('on'),
   stopped: callerSpeaks('off'),
   unreadable: callerSpeaks('started'),
@@ -148,21 +150,39 @@ export function say(call: Armed, { text = 'Yes.', wordsAt, signs = [] }: Said): 
   receive(call.h, wordsFrame(text));
 }
 
+/** A report of a beginning tells nothing when it comes closer to the words than this. */
+export const KNOWN_LEAD_MS = 50;
 /** How long a caller speaks here: longer than a sign must come before the words to show a start. */
-export const SPOKEN_MS = KNOWN_START_LEAD_MS + 500;
+export const SPOKEN_MS = 550;
 
 /** The first instant, after the gate armed, at which a report of a beginning counts. */
-export const FIRST_START_MS = WINDOW_AT_LEAST_MS;
+export const FIRST_START_MS = 300;
 
-/** After the gate armed: how long until words with an unknown beginning must be new. */
-export function surelyNewAfterMs(text: string): number {
-  return UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS * countSpokenWords(text);
+/** So long after the gate armed, an earlier final prompt shows that the next words began after it. */
+export const HANDED_OVER_MS = 2_500;
+
+/**
+ * So long after the gate armed, a "yes" counts at the earliest: the time of `HANDED_OVER_MS`, and 600
+ * milliseconds for the one word. A report of its beginning in time is needed besides.
+ */
+export const YES_COUNTS_MS = 3_100;
+
+/** The first instant from now on at which these words can be begun so that they count. */
+function firstStart(call: Armed, text: string): number {
+  const at = call.h.scheduler.now() - call.armedAt;
+  return Math.max(FIRST_START_MS, at, lateEnoughMs(text) - SPOKEN_MS);
+}
+
+/** The caller begins a "yes" as soon as one can count, or now if that is over, and speaks a while. */
+export function speaksUpToWords(call: Armed): void {
+  moveTo(call, firstStart(call, 'Yes.'));
+  receive(call.h, SIGN_FRAMES.speaking);
+  call.h.scheduler.advanceBy(SPOKEN_MS);
 }
 
 /** An utterance that began as soon as one can count, `later` milliseconds after that instant. */
 export function sayInTime(call: Armed, text = 'Yes.', later = 0): void {
-  const at = call.h.scheduler.now() - call.armedAt;
-  const startsAt = Math.max(FIRST_START_MS, at) + later;
+  const startsAt = firstStart(call, text) + later;
   say(call, {
     text,
     signs: [{ sign: 'speaking', at: startsAt }],

@@ -264,7 +264,13 @@ export function expectedTrace(call: string): Record<string, unknown>[] {
     ...fields,
   });
   return [
-    line({ relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] }),
+    line({
+      relayType: 'prompt',
+      part: 'final',
+      // The platform said nothing of the turn.
+      turnState: 'none',
+      fieldNames: ['lang', 'last', 'type', 'voicePrompt'],
+    }),
     line({ relayType: 'dtmf', fieldNames: ['digit', 'type'] }),
     line({
       relayType: 'interrupt',

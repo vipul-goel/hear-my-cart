@@ -4,9 +4,12 @@ import { expectModelNeverAsked } from '../voice/spoken-support.js';
 import {
   BEGUN_BEFORE,
   GUARD_MS,
+  HANDED_OVER_MS,
   SAY_AGAIN,
   SENTENCE,
+  SENTENCE_COUNTS_MS,
   SIGN_NAMES,
+  TOTAL_COUNTS_MS,
   TOTAL_QUESTION,
   expectBothKeptOut,
   expectNotLogged,
@@ -36,7 +39,7 @@ import {
  */
 
 const SIGNS: readonly (readonly [name: string, sign: Sign])[] = (
-  ['speaking', 'stopped', 'unreadable', 'partial', 'interrupt'] as const
+  ['speaking', 'turnStart', 'turnInterim', 'stopped', 'unreadable', 'partial', 'interrupt'] as const
 ).map((sign) => [SIGN_NAMES[sign], sign]);
 
 /** All that the lane holds, and what was sent to its register. */
@@ -83,9 +86,20 @@ describe('[T01] a sign of speech in the wait for the cashier', () => {
     const call = await at.link();
     await call.expectUsed({
       text: TOTAL_QUESTION,
-      wordsAt: 1_000,
+      wordsAt: TOTAL_COUNTS_MS,
       signs: [{ sign: 'speaking', at: GUARD_MS }],
     });
+  });
+
+  it('[T01][T15][F01] a question begun in the wait, whose beginning is reported 400 ms after the link, with its words soon after: it is not used, and one begun later is', async () => {
+    const call = await (await inWait()).link();
+    await call.expectNotUsed({
+      text: TOTAL_QUESTION,
+      wordsAt: 1_000,
+      signs: [{ sign: 'speaking', at: 400 }],
+    });
+    expectModelNeverAsked(call.world);
+    await call.expectLaterAnswered();
   });
 
   it('[T01][T15][F01] words that ended in the wait are not the first after the link: quick words with no sign after it are still not used', async () => {
@@ -100,15 +114,18 @@ describe('[T01] a sign of speech in the wait for the cashier', () => {
     await call.expectLaterAnswered();
   });
 
-  it('[T01][T15][F01] words that ended in the wait and words as the guard window ends: these are not used, and the next, at once, are', async () => {
-    const at = await inWait();
-    const { world, caller } = at;
-    expect(await sendWords(world, caller, 'hello')).toEqual([WAITING_FOR_CASHIER]);
-    await caller.hearEverythingOut();
-    const call = await at.link();
-    await call.expectNotUsed({ text: SENTENCE, wordsAt: GUARD_MS });
-    await call.expectNextAnswered();
-  });
+  it.each([GUARD_MS, HANDED_OVER_MS - 1, HANDED_OVER_MS])(
+    '[T01][T15][F01] words that ended in the wait and words %i ms after the link: these are not used, and the next, at once, are only when these came 2,500 ms after it',
+    async (wordsAt) => {
+      const at = await inWait();
+      const { world, caller } = at;
+      expect(await sendWords(world, caller, 'hello')).toEqual([WAITING_FOR_CASHIER]);
+      await caller.hearEverythingOut();
+      const call = await at.link();
+      await call.expectNotUsed({ text: SENTENCE, wordsAt });
+      await call.expectNextJudged(wordsAt);
+    },
+  );
 
   it.each(BEGUN_BEFORE)(
     '[T01][T15][F01] two sentences begun in the wait, with their words $firstAt and $secondAt ms after the link: the model is given neither, the log holds neither, the caller is asked each time, and a question begun later is answered',
@@ -117,12 +134,24 @@ describe('[T01] a sign of speech in the wait for the cashier', () => {
     },
   );
 
-  it('[T01][T15][F01] a sentence begun in the wait, with its words as the guard window ends: it is not used, and the next words, 50 ms later, are', async () => {
+  it('[T01][T15][F01] a sentence begun in the wait, with its words as the guard window ends: it is not used, nor are the next words, 50 ms later', async () => {
     const call = await linkedWhileSpeaking(await inWait());
     await call.expectNotUsed({ text: SENTENCE, wordsAt: GUARD_MS, openingMayWait: true });
-    await call.expectUsed({
+    await call.expectNotUsed({
       text: TOTAL_QUESTION,
       wordsAt: GUARD_MS + 50,
+      openingMayWait: true,
+    });
+    expectModelNeverAsked(call.world);
+    await call.expectLaterAnswered();
+  });
+
+  it('[T01][T15][F01] a sentence begun in the wait, with its words 2,500 ms after the link: it is not used, and the next words, 50 ms later, are', async () => {
+    const call = await linkedWhileSpeaking(await inWait());
+    await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS, openingMayWait: true });
+    await call.expectUsed({
+      text: TOTAL_QUESTION,
+      wordsAt: HANDED_OVER_MS + 50,
       openingMayWait: true,
     });
   });
@@ -148,9 +177,9 @@ describe('[T01] words that may have begun before the accept do nothing at the la
     },
   );
 
-  it('[T01][F05] the request said again inside the guard window is asked for again too, and said once more it is read back', async () => {
+  it('[T01][F05] the request said again inside the guard window is asked for again too, and once it is certainly begun later it is read back', async () => {
     const at = await inWait();
-    const { world, caller, cashier } = at;
+    const { world, cashier } = at;
     const call = await at.link();
     await call.at(100);
     const before = laneOf(cashier);
@@ -158,19 +187,22 @@ describe('[T01] words that may have begun before the accept do nothing at the la
     await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: 200 });
     expect(laneOf(cashier), 'the lane').toBe(before);
     await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: GUARD_MS });
-    world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
-    expect(await sendWords(world, caller, NO_BREAD.words)).toEqual([NO_BREAD.readback]);
+    await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: GUARD_MS });
+    expectModelNeverAsked(world);
+    expect(await call.utter(call.begunLater(NO_BREAD.words), NO_BREAD.answer)).toEqual([
+      NO_BREAD.readback,
+    ]);
     expect(world.model.asked()).toEqual([NO_BREAD.words]);
     expect(cashier.cards(), 'nothing is sent without a yes').toEqual([]);
   });
 
-  it('[T01][F05] the request said again after unused words as the guard window ends is read back: the first time changed nothing for it', async () => {
+  it('[T01][F05] the request said again after unused words 2,500 ms after the link is read back: the first time changed nothing for it', async () => {
     const at = await inWait();
     const { world, caller, cashier } = at;
     const call = await at.link();
-    await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: GUARD_MS });
+    await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: HANDED_OVER_MS });
     world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
-    await call.at(GUARD_MS + 100);
+    await call.at(HANDED_OVER_MS + 100);
     expect(await sendWords(world, caller, NO_BREAD.words)).toEqual([NO_BREAD.readback]);
     expect(world.model.asked()).toEqual([NO_BREAD.words]);
     expect(cashier.cards(), 'nothing is sent without a yes').toEqual([]);
@@ -184,7 +216,7 @@ describe('[T01] two calls, each with its own link', () => {
     const a = await first.link();
     await a.expectUsed({
       text: SENTENCE,
-      wordsAt: 1_000,
+      wordsAt: SENTENCE_COUNTS_MS,
       signs: [{ sign: 'speaking', at: GUARD_MS }],
     });
     return { a, second: await inWait({ shop: first.shop, number: NUMBER_B }) };
@@ -207,6 +239,16 @@ describe('[T01] two calls, each with its own link', () => {
     await b.at(GUARD_MS);
     await a.expectUsed({ text: 'and the trombone', wordsAt: a.now() });
     await b.expectNotUsed({ text: 'is it marmalade', wordsAt: GUARD_MS + 50 });
+    await b.expectNextJudged(GUARD_MS + 50);
+    expect(a.caller.lines()).not.toContain(SAY_AGAIN);
+  });
+
+  it('[T01][T15][F01] nor do words of the first call 2,500 ms after the second’s link: its own next words are not used, and those after them are', async () => {
+    const { a, second } = await oneLinkedOneWaiting();
+    const b = await second.link();
+    await b.at(HANDED_OVER_MS);
+    await a.expectUsed({ text: 'and the trombone', wordsAt: a.now() });
+    await b.expectNotUsed({ text: 'is it marmalade', wordsAt: HANDED_OVER_MS + 50 });
     await b.expectNextAnswered();
     expect(a.caller.lines()).not.toContain(SAY_AGAIN);
   });
@@ -218,7 +260,7 @@ describe('[T01] two calls, each with its own link', () => {
     const b = await second.link();
     await b.expectUsed({
       text: TOTAL_QUESTION,
-      wordsAt: 1_000,
+      wordsAt: TOTAL_COUNTS_MS,
       signs: [{ sign: 'speaking', at: GUARD_MS }],
     });
   });
@@ -236,7 +278,7 @@ describe('[T01] on the server’s own app', () => {
   it('[T01][T15][F01] words that began after the guard window: they get an answer, and not that one', async () => {
     const world = await openWorld({ app: 'failClosed' });
     const { caller } = await world.pair(await world.openLane(), await world.dial(NUMBER_A));
-    await world.pass(GUARD_MS);
+    await world.pass(TOTAL_COUNTS_MS - 700);
     await giveSign(world, caller, 'speaking');
     await world.pass(700);
     const lines = await sendWords(world, caller, TOTAL_QUESTION);

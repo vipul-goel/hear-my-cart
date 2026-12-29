@@ -173,6 +173,14 @@ describe('[T01] a staffed call linked by speech alone', () => {
     }
     await hearOut();
 
+    // The first words after the link: the platform reports that both callers begin to speak.
+    await world.pass(3_000);
+    for (const { caller } of both) {
+      caller.relay.sendInfo({ name: 'clientSpeaking', value: 'on' });
+    }
+    await world.settle();
+    await world.pass(800);
+
     world.model.whenAsked(TOTAL_QUESTION, plainAnswer({ kind: 'query', field: 'total' }));
     expect(await together(() => TOTAL_QUESTION)).toEqual([
       [totalLine(TOTAL_A)],

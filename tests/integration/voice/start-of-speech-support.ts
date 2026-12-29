@@ -1,4 +1,4 @@
-import { relayFrame } from '../../support/mock-relay-caller/index.js';
+import { lateEnoughMs, relayFrame, turnPrompt } from '../../support/mock-relay-caller/index.js';
 import { expect } from 'vitest';
 
 import { expectDemoStarted, openShop, type Shop } from '../solo/helpers/index.js';
@@ -29,8 +29,12 @@ import { wordsIn } from './spoken-support.js';
 
 /*
  * What the tests of the first words after a link share. The moment of the link is the cashier's
- * accept, or the start of a demo. Words that come after it are used only when they certainly began
- * after it, until some have come at least the guard window after it. So every sign of speech and every
+ * accept, or the start of a demo. Words that come after it are used only when a report of their
+ * beginning, as the first sign, came the guard window or more after it and 2,500 ms or more after any
+ * other words, and the words themselves came 2,500 ms and 600 ms for each of them after it; or when
+ * earlier words came 2,500 ms or more after it. A digit counts as two words, and a final prompt with
+ * no word in it as no words at all. The rule rests on an assumption: that from the beginning of an
+ * utterance to its words the platform needs no longer than that. So every sign of speech and every
  * word here is sent at a time the test chooses, counted in milliseconds from that moment. Nothing but
  * `at` moves the time once a call is linked, and it checks that the clock stands where the test says.
  */
@@ -47,18 +51,34 @@ const asksAgain = (line: string | undefined): boolean =>
 export const GUARD_MS = 300;
 /** The event that the caller began to speak tells nothing when it is closer to the words than this. */
 export const KNOWN_START_MS = 50;
+/**
+ * Words that come so long after the moment show that the next words began after it. A report that the
+ * caller began shows nothing when other words came less than this before it.
+ */
+export const HANDED_OVER_MS = 2_500;
 
-/** With an unknown start: how long after the moment so many words are certain to be new. */
-export function certainAfterMs(words: number): number {
+/** Longer than anybody needs to say so many words, counted from the moment. It shows nothing. */
+export function longEnoughMs(words: number): number {
   return 2_000 + 600 * words;
+}
+
+/**
+ * The words of an utterance whose beginning was reported in time are used from here on, counted from
+ * the moment. Before it they came too soon for as many as they are, and the report shows nothing.
+ */
+export function countsFromMs(words: number): number {
+  return 2_500 + 600 * words;
 }
 
 /** Seven words. The unusual ones are in no fixed line of the log. */
 export const SENTENCE = 'is the marmalade next to the trombone';
-export const SENTENCE_CERTAIN_MS = certainAfterMs(7);
+export const SENTENCE_LONG_MS = longEnoughMs(7);
+export const SENTENCE_COUNTS_MS = 6_700;
 /** What a caller says right after the sentence. */
 export const SECOND_SENTENCE = 'and the trombone costs more';
+/** Four words. */
 export const TOTAL_QUESTION = 'What is my total?';
+export const TOTAL_COUNTS_MS = 4_900;
 
 /** Longer than any line waits for the caller to be quiet. */
 const QUIET_MS = 5_000;
@@ -75,10 +95,25 @@ const ANY_DIGIT =
 /** What the model makes of every utterance here: a question about the total. */
 const TOTAL_ANSWER = plainAnswer({ kind: 'query', field: 'total' });
 
-/** The signs that a caller is speaking. Only `speaking` can show when an utterance began. */
-export type Sign = 'speaking' | 'stopped' | 'unreadable' | 'partial' | 'interrupt';
+/** The signs of a prompt that is not final and says where in the caller's turn it stands. */
+type TurnSign = 'turnStart' | 'turnInterim' | 'turnEnd' | 'turnUnknown';
+
+/** The signs that a caller is speaking. Only `speaking` and `turnStart` can show a beginning. */
+export type Sign = 'speaking' | 'stopped' | 'unreadable' | 'partial' | 'interrupt' | TurnSign;
+
+/** What the platform says of the turn in each of them. The last is a word it is not known to say. */
+const TURN_STATES: Readonly<Record<TurnSign, string>> = {
+  turnStart: 'start',
+  turnInterim: 'interim',
+  turnEnd: 'end',
+  turnUnknown: 'started',
+};
 
 export const SIGN_NAMES: Readonly<Record<Sign, string>> = {
+  turnStart: 'a partial prompt that starts the turn',
+  turnInterim: 'a partial prompt in the middle of the turn',
+  turnEnd: 'a partial prompt that ends the turn',
+  turnUnknown: 'a partial prompt with a turn state nobody knows',
   speaking: 'the event that the caller began to speak',
   stopped: 'the event that the caller stopped speaking',
   unreadable: 'the event of the caller’s speech with a value nobody knows',
@@ -100,6 +135,14 @@ export async function giveSign(world: World, caller: Caller, sign: Sign): Promis
       break;
     case 'partial':
       caller.relay.sendFrame(relayFrame('promptPartial', { text: 'is the marmalade' }));
+      break;
+    case 'turnStart':
+    case 'turnInterim':
+    case 'turnEnd':
+    case 'turnUnknown':
+      caller.relay.sendFrame(
+        turnPrompt('is the marmalade', { last: false, turnState: TURN_STATES[sign] }),
+      );
       break;
     case 'interrupt':
       expect(await caller.interrupt()).toEqual([]);
@@ -303,10 +346,26 @@ export class LinkedCall {
 
   /**
    * The next question, straight away and with no sign, is answered as any other. That holds once
-   * words have come at least the guard window after the link.
+   * words have come 2,500 ms or more after the link.
    */
   async expectNextAnswered(): Promise<void> {
     await this.expectUsed({ text: TOTAL_QUESTION, wordsAt: this.now() });
+  }
+
+  /**
+   * The next question, straight away and with no sign, after unused words that came at this time:
+   * answered when they came 2,500 ms or more after the link. When they came sooner it is not used
+   * either, and one that is certainly begun later is answered. Gives how often the caller was asked
+   * to say something again meanwhile.
+   */
+  async expectNextJudged(wordsAt: number): Promise<number> {
+    if (wordsAt >= HANDED_OVER_MS) {
+      await this.expectNextAnswered();
+      return 0;
+    }
+    await this.expectNextNotUsed();
+    await this.expectLaterAnswered();
+    return 1;
   }
 
   /** The next question, straight away and with no sign, is not used either: it is asked for too. */
@@ -314,14 +373,19 @@ export class LinkedCall {
     await this.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: this.now() });
   }
 
+  /** Words that the caller certainly begins after the link, as live. */
+  begunLater(text: string): Utterance {
+    const { consentGuardMs } = this.world.config.timing;
+    // The caller hears the line out first, and begins longer after the last words than a late report
+    // of theirs could come. The words come late enough for as many as they are.
+    const from = Math.max(this.now() + HANDED_OVER_MS, GUARD_MS, consentGuardMs) + 500;
+    const wordsAt = Math.max(from + 700, lateEnoughMs(text));
+    return { text, wordsAt, signs: [{ sign: 'speaking', at: wordsAt - 700 }] };
+  }
+
   /** A question that the caller certainly begins after the link, as live, is answered. */
   async expectLaterAnswered(): Promise<void> {
-    const from = Math.max(this.now(), GUARD_MS) + 500;
-    await this.expectUsed({
-      text: TOTAL_QUESTION,
-      wordsAt: from + 700,
-      signs: [{ sign: 'speaking', at: from }],
-    });
+    await this.expectUsed(this.begunLater(TOTAL_QUESTION));
   }
 
   /** Nothing more is said by itself, and the caller was asked to say it again so many times. */
@@ -478,6 +542,8 @@ export async function inWait({
   await world.pass(1_000);
   expect(await sayAsLive(world, caller, 'Yes.')).toEqual([WAITING_FOR_CASHIER]);
   await caller.hearEverythingOut();
+  // The cashier takes a moment, so that these words are long over at the link.
+  await world.pass(HANDED_OVER_MS);
   expect(caller.heard()).toEqual([]);
   return {
     shop,
@@ -539,7 +605,17 @@ export async function atWelcome(
 }
 
 /** The signs that show that somebody speaks, and not since when. */
-export const NO_STARTS: readonly Sign[] = ['partial', 'interrupt', 'stopped', 'unreadable'];
+export const NO_STARTS: readonly Sign[] = [
+  'partial',
+  'turnInterim',
+  'turnEnd',
+  'turnUnknown',
+  'interrupt',
+  'stopped',
+  'unreadable',
+];
+/** The two reports that the caller began to speak. */
+export const REPORTS: readonly Sign[] = ['speaking', 'turnStart'];
 
 /** Every way in which a call comes to its bill. */
 export const STARTS: readonly {
@@ -551,23 +627,40 @@ export const STARTS: readonly {
    * what depends on its being one is not tested there.
    */
   readonly sureSigns: readonly Sign[];
+  /**
+   * From when on a report shows a beginning: from the end of the guard window. Where words made the
+   * start, they came at that very moment, and a report shows nothing until 2,500 ms after them.
+   */
+  readonly reportsFromMs: number;
 }[] = [
   {
     start: 'a staffed call, from the cashier’s accept',
     open: (settings) => inWait(settings),
     sureSigns: NO_STARTS,
+    reportsFromMs: GUARD_MS,
   },
   {
     start: 'a solo demo, from the 1 that starts it',
     open: (settings) => atWelcome('key', settings),
     sureSigns: NO_STARTS.filter((sign) => sign !== 'interrupt'),
+    reportsFromMs: GUARD_MS,
   },
   {
     start: 'a solo demo, from the words that start it',
     open: (settings) => atWelcome('words', settings),
     sureSigns: NO_STARTS,
+    reportsFromMs: HANDED_OVER_MS,
   },
 ];
+
+/** The same utterance, begun and said so much later. */
+export function later(utterance: Utterance, byMs: number): Utterance {
+  return {
+    ...utterance,
+    wordsAt: utterance.wordsAt + byMs,
+    signs: (utterance.signs ?? []).map(({ sign, at }) => ({ sign, at: at + byMs })),
+  };
+}
 
 /** Opens a call and links it. */
 export async function linked(

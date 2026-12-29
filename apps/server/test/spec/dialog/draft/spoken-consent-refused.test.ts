@@ -75,8 +75,8 @@ async function refused(setting: Setting, { before, status }: Refusal) {
     return withdraw(consent);
   };
   const sent = call.sent();
-  const answeredAt = call.now();
   await call.answer('Yes.');
+  const answeredAt = call.now();
   await call.hearOut();
   expect(attempts, 'the yes counted').toBe(1);
   expect(call.heard().join(' '), 'the caller is told that it was not withdrawn').toMatch(

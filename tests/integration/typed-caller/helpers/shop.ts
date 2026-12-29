@@ -14,6 +14,7 @@ import {
   keyboard,
 } from '../../../../apps/server/src/dev/caller/test-support.js';
 import { createTestApp, type TestApp } from '../../../support/harness.js';
+import { waitToSpeakMs } from '../../../support/mock-relay-caller/index.js';
 import { Cashier, type RegisterHost } from '../../staffed/helpers/cashier.js';
 import { Pump } from '../../staffed/helpers/pump.js';
 import {
@@ -25,7 +26,7 @@ import {
 } from '../../staffed/helpers/words.js';
 import { expectCleanLog } from '../../voice/voice-call.js';
 import { sentencesInLog } from './log.js';
-import { LABEL, agent, pressed, said } from './screen-words.js';
+import { LABEL, SOLO_STARTED, agent, pressed, said } from './screen-words.js';
 
 /*
  * One shop: the real server with its default settings, cashiers on the real register socket, and
@@ -44,6 +45,9 @@ export const SAMPLE_TOTAL = 114_000;
 /** The guard window after a readback, in milliseconds: the default of docs/FEATURES.md, 7.5. */
 export const GUARD_MS = 300;
 
+/** So long after a moment a person begins to type these words, so that they come late enough to count. */
+export const waitToTypeMs = (words: string): number => waitToSpeakMs(words, TYPING_MS);
+
 /** A settle that has not come to rest after this many rounds is a loop. */
 const MOST_ROUNDS = 100;
 /** The real-time limit of a wait that lets the clock run. */
@@ -51,6 +55,12 @@ const DEADLINE_MS = 4_000;
 
 /** What the server logs once for the end of a typed call: the last two also for a phone call. */
 const ENDS = ['typed call ended', 'the call session ended', 'call torn down'];
+
+/** The last sentence of the line that opens the bill: of the link to a lane, and of a demo. */
+const OPENS_A_BILL: ReadonlySet<string> = new Set([
+  ...agent(CONNECTED).slice(-1),
+  ...agent(SOLO_STARTED).slice(-1),
+]);
 
 type Input = 'keyboard' | 'pipe';
 
@@ -247,6 +257,8 @@ export class Person {
   readonly #socket: WebSocket;
   readonly #typed: string[] = [];
   #taken = 0;
+  /** When the line that opened the bill was seen, until a sentence is typed on it. */
+  #billAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     shop: Shop,
@@ -276,11 +288,15 @@ export class Person {
   /**
    * Types a line and Enter, and the server has read it. At a keyboard a sentence takes the time to
    * type it, from its first character on. For a line of keys or a command, and for any line of a
-   * pipe, no time passes.
+   * pipe, no time passes. The first sentence on a bill is typed so late after the line that opened it
+   * that the call can tell that it was begun on it: the call uses it only then.
    */
   async types(line: string): Promise<void> {
     this.#typed.push(line);
     if (this.#input === 'keyboard' && isSentence(line)) {
+      const until = this.#billAt + waitToTypeMs(line);
+      this.#billAt = Number.NEGATIVE_INFINITY;
+      if (until > this.#shop.now()) await this.#shop.pass(until - this.#shop.now());
       this.#typing.begin();
       await this.#shop.pass(TYPING_MS);
     }
@@ -297,6 +313,7 @@ export class Person {
     const seen = this.unread();
     this.#taken += seen.length;
     expect(seen).toEqual(lines);
+    if (seen.some((line) => OPENS_A_BILL.has(line))) this.#billAt = this.#shop.now();
   }
 
   /** This much time passes, nothing is printed, and no line has come that is still to be. */

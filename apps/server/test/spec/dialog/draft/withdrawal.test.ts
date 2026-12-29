@@ -1,7 +1,7 @@
 import type { Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../../src/voice/session/call/certainly-after.js';
+import { waitToSpeakMs } from '../../../../../../tests/support/mock-relay-caller/speech.js';
 import type { ScriptedPlaybackTracker } from '../../../../src/voice/session/index.js';
 import {
   SPEECH_DRAIN_MS,
@@ -24,8 +24,8 @@ import {
 /*
  * Withdrawal uses the same consent gate as a draft (docs/FEATURES.md, sections 6.2 and 6.5): 6
  * gives the status of an unapproved request and an explicit offer to withdraw it. A fresh 1 after
- * the offer has finished, or a clear yes that certainly began after it, withdraws it once. 2 and a
- * clear no keep it.
+ * the offer has finished, or a clear yes whose beginning was reported after it and whose words came
+ * late enough, withdraws it once. 2 and a clear no keep it.
  */
 
 /** The line before the offer is made again for a yes that did not count. */
@@ -105,7 +105,7 @@ describe('[T06] withdrawal through the consent gate', () => {
     async (yes) => {
       const { h } = withdrawOffered();
       arm(h);
-      wait(h, WINDOW_AT_LEAST_MS);
+      wait(h, waitToSpeakMs(yes));
       expect(withdrawCalls(h.fake), 'the caller has not answered yet').toEqual([]);
       speakUp(h, yes);
       await settleWithdrawal(h);
@@ -170,7 +170,7 @@ describe('[T06] withdrawal through the consent gate', () => {
   it('[T06] spoken approve, apply, close, cancel and send phrases, a yes with other words and a partial yes at the withdraw offer withdraw nothing', async () => {
     const { h, request } = withdrawOffered();
     arm(h);
-    wait(h, WINDOW_AT_LEAST_MS);
+    wait(h, waitToSpeakMs('yes but not yet'));
     for (const words of [
       'approve it',
       'apply it',

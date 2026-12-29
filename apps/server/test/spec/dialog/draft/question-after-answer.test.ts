@@ -308,6 +308,15 @@ describe.each(titledSettings(CANNOT_TELL))('[T06] %s', (_title, setting) => {
   );
 });
 
+/**
+ * All that was read so far is heard to its end, in sentences of one second at most. It is a lot, and
+ * the request waits for its answer for 45 seconds in all.
+ */
+async function hearOutQuickly(call: QuestionCall): Promise<void> {
+  await call.player.playOut({ pass: (ms) => call.pass(Math.min(ms, 1_000)) });
+  await call.pass(0);
+}
+
 describe.each(titledSettings(ON_EVENTS))('[T06] %s', (_title, setting) => {
   describe.each(AGAIN)(
     '[T06] once it has said that it still cannot tell, and the question asked for with %s was heard to its end',
@@ -316,7 +325,7 @@ describe.each(titledSettings(ON_EVENTS))('[T06] %s', (_title, setting) => {
         '[T06][F08] %s: it offers yes and no again, the question follows, and one yes to it counts once',
         async (_which, help) => {
           const call = await askingInVain(setting);
-          await call.hearOut();
+          await hearOutQuickly(call);
           await again(call);
           await call.untilArmed();
           call.expectNothing('hearing the question');

@@ -1,10 +1,6 @@
-import {
-  UNKNOWN_START_BASE_MS,
-  UNKNOWN_START_PER_WORD_MS,
-  WINDOW_AT_LEAST_MS,
-} from '../../../apps/server/src/voice/session/call/certainly-after.js';
 import { describe, expect, it } from 'vitest';
 
+import { waitToSpeakMs } from '../../support/mock-relay-caller/index.js';
 import {
   ON_SCREEN,
   SENDING,
@@ -26,9 +22,8 @@ import { NOT_COUNTED, QUESTIONS, REFUSED, askToWithdraw, asksAgain } from './t06
  * and with the platform's messages in the order live calls have shown (docs/TEST_PLAN.md, T06;
  * docs/FEATURES.md, sections 6.5 and 6.8). With the event tracker one yes begun after the question
  * was heard to its end sends one card. With the tracker a server has when nothing is set, none ever
- * does, and the call says so. That the platform's speaking events say `on` and `off` is assumed.
+ * does, and the call says so.
  */
-
 /** The question for the new quantity in the keypad menu. As built. */
 const NEW_QUANTITY = 'Enter the new quantity for instant coffee, then press the hash key.';
 /** What the call says once two readings of its own did not help. */
@@ -73,14 +68,14 @@ async function playToTheEnd({ world, party: { caller }, pass }: Call): Promise<v
   await pass(world.config.timing.consentGuardMs);
 }
 
-/** The caller speaks once a beginning counts, and gives the lines. */
+/** The caller speaks so that the words come late enough to count, and gives the lines. */
 async function answerLate(call: Call, text: string, reportedLate = false): Promise<string[]> {
   const {
     world,
     party: { caller },
     pass,
   } = call;
-  await pass(WINDOW_AT_LEAST_MS);
+  await pass(waitToSpeakMs(text));
   await caller.relay.speak(text, { pass, reportedLate });
   await world.settle();
   return caller.heard();
@@ -124,16 +119,27 @@ describe('[T06] spoken answers in the order of live calls, with the event tracke
     expectUntouched(bystander, party);
   });
 
-  it('[T06] a yes whose beginning is reported together with its words does not count soon after the question, and does once it must be new', async () => {
+  it('[T06] a yes whose beginning is reported together with its words does not count, soon after the question or 8 seconds after it; one whose beginning is reported in time does', async () => {
     const call = await openCall('event');
     const { party, bystander, pass } = call;
     await ask(call);
     await playToTheEnd(call);
     expect(await answerLate(call, 'Yes.', true)).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
     expectNoCard(call, 'a beginning that is not known');
+    // The request waits for its answer for 45 seconds in all.
+    for (const waitedMs of [2_600, 8_000]) {
+      await playToTheEnd(call);
+      await pass(waitedMs);
+      await party.caller.relay.speak('Yes.', { pass, reportedLate: true });
+      await call.world.settle();
+      const said = party.caller.heard();
+      expect(asksAgain(said, 'draft'), `after ${String(waitedMs)} ms: ${String(said.at(-1))}`).toBe(
+        true,
+      );
+      expectNoCard(call, `a beginning that is not known, after ${String(waitedMs)} ms`);
+    }
     await playToTheEnd(call);
-    await pass(UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS);
-    expect(await answerLate(call, 'Yes.', true)).toEqual([SENDING, ON_SCREEN]);
+    expect(await answerLate(call, 'Yes.')).toEqual([SENDING, ON_SCREEN]);
     expectOneCard(call);
     expectUntouched(bystander, party);
   });

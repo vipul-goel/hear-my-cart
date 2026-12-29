@@ -4,6 +4,7 @@ import { expectModelNeverAsked } from '../voice/spoken-support.js';
 import {
   BEGUN_BEFORE,
   GUARD_MS,
+  HANDED_OVER_MS,
   SAY_AGAIN,
   SENTENCE,
   SIGN_NAMES,
@@ -35,7 +36,7 @@ import {
  */
 
 const SIGNS: readonly (readonly [name: string, sign: Sign])[] = (
-  ['speaking', 'stopped', 'unreadable', 'partial', 'interrupt'] as const
+  ['speaking', 'turnStart', 'turnInterim', 'stopped', 'unreadable', 'partial', 'interrupt'] as const
 ).map((sign) => [SIGN_NAMES[sign], sign]);
 
 const FINISHED = "I'm finished";
@@ -84,12 +85,24 @@ describe('[T15] a sign of speech at the welcome, before the 1 that starts a demo
     },
   );
 
-  it('[T15][F01] a sentence begun at the welcome, with its words as the guard window ends: it is not used, and the next words, 50 ms later, are', async () => {
+  it('[T15][F01] a sentence begun at the welcome, with its words as the guard window ends: it is not used, nor are the next words, 50 ms later', async () => {
     const call = await linkedWhileSpeaking(await atWelcome('key'));
     await call.expectNotUsed({ text: SENTENCE, wordsAt: GUARD_MS, openingMayWait: true });
-    await call.expectUsed({
+    await call.expectNotUsed({
       text: TOTAL_QUESTION,
       wordsAt: GUARD_MS + 50,
+      openingMayWait: true,
+    });
+    expectModelNeverAsked(call.world);
+    await call.expectLaterAnswered();
+  });
+
+  it('[T15][F01] a sentence begun at the welcome, with its words 2,500 ms after the start: it is not used, and the next words, 50 ms later, are', async () => {
+    const call = await linkedWhileSpeaking(await atWelcome('key'));
+    await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS, openingMayWait: true });
+    await call.expectUsed({
+      text: TOTAL_QUESTION,
+      wordsAt: HANDED_OVER_MS + 50,
       openingMayWait: true,
     });
   });
@@ -109,11 +122,25 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
   );
 
   it.each(['key', 'words'] as const)(
-    '[T15][F06] a demo started by %s: "I\'m finished" with an unknown start as the guard window ends marks nothing ready; said again, at once, it does',
+    '[T15][F06] a demo started by %s: "I\'m finished" with an unknown start as the guard window ends marks nothing ready, nor does it said again at once; begun certainly later, it does',
     async (by) => {
       const at = await atWelcome(by);
       const call = await at.link();
       await call.expectNotUsed({ text: FINISHED, wordsAt: GUARD_MS });
+      await call.expectNotUsed({ text: FINISHED, wordsAt: GUARD_MS });
+      expectUnchanged(at);
+      expect(await call.utter(call.begunLater(FINISHED))).toEqual([reviewTotal(SAMPLE)]);
+      expect(at.shop.demoOf(at.caller).bill()?.state).toBe('READY');
+      expectModelNeverAsked(at.world);
+    },
+  );
+
+  it.each(['key', 'words'] as const)(
+    '[T15][F06] a demo started by %s: "I\'m finished" with an unknown start 2,500 ms after it marks nothing ready; said again, at once, it does',
+    async (by) => {
+      const at = await atWelcome(by);
+      const call = await at.link();
+      await call.expectNotUsed({ text: FINISHED, wordsAt: HANDED_OVER_MS });
       expectUnchanged(at);
       expect(await sendWords(at.world, at.caller, FINISHED)).toEqual([reviewTotal(SAMPLE)]);
       expect(at.shop.demoOf(at.caller).bill()?.state).toBe('READY');
@@ -155,13 +182,13 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
     expectModelNeverAsked(at.world);
   });
 
-  it('[T15][F05] the request said again after unused words as the guard window ends is read back: the first time changed nothing for it', async () => {
+  it('[T15][F05] the request said again after unused words 2,500 ms after the start is read back: the first time changed nothing for it', async () => {
     const at = await atWelcome('key');
     const { world, caller } = at;
     const call = await at.link();
-    await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: GUARD_MS });
+    await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: HANDED_OVER_MS });
     world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
-    await call.at(GUARD_MS + 100);
+    await call.at(HANDED_OVER_MS + 100);
     expect(await sendWords(world, caller, NO_BREAD.words)).toEqual([NO_BREAD.readback]);
     expect(world.model.asked()).toEqual([NO_BREAD.words]);
     expectUnchanged(at);
@@ -182,7 +209,8 @@ describe('[T15] on the server’s own app', () => {
     const world = await openRealShop();
     const caller = await world.dial(NUMBER_A);
     expectDemoStarted(await caller.press('1'));
-    await world.pass(GUARD_MS);
+    // Two words are used from 3,700 ms after the start on.
+    await world.pass(3_000);
     await giveSign(world, caller, 'speaking');
     await world.pass(700);
     expect(await sendWords(world, caller, FINISHED)).toEqual([reviewTotal(SAMPLE)]);

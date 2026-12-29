@@ -36,8 +36,12 @@ const SAY_AGAIN_WITH_KEYS =
 /** Four words, as many as the total question has. No fixed line of a log holds the unusual ones. */
 const CHATTER = 'marmalade with two gherkins';
 const TOTAL_QUESTION = 'What is my total?';
-/** How long after the link four words are used that came with no early sign of speech. */
-const CERTAIN_MS = 4_400;
+/** Longer than anybody needs to say four words. It shows nothing of when they were begun. */
+const LONG_MS = 4_400;
+/** Words that came so long after the link show that the next words began after it. */
+const HANDED_OVER_MS = 2_500;
+/** Four words whose beginning was reported in time are used from here on: 2,500 and 4 times 600 ms. */
+const COUNTS_MS = 4_900;
 /** The guard window as it is by default. */
 const GUARD_MS = 300;
 
@@ -117,63 +121,80 @@ function expectAnswered({ world }: JustLinked, lines: readonly string[]): void {
 }
 
 describe('[T15] the first words after the link, on the server as it runs', () => {
-  it('[T15][F01] with no sign of speech: not used 1 ms before they are certain to be new, and answered from then on', async () => {
-    const soon = await justLinked();
-    expectNotUsed(soon, await soon.says(CERTAIN_MS - 1, CHATTER));
-
-    const late = await justLinked();
-    expectAnswered(late, await late.says(CERTAIN_MS, TOTAL_QUESTION));
-    expect(linesWith(late.world.capture, NOT_USED)).toBe(0);
+  it('[T15][F01] with no sign of speech: not used 4,399 ms after the link, nor 4,400 ms, nor a minute after it', async () => {
+    for (const ms of [LONG_MS - 1, LONG_MS, 60_000]) {
+      const on = await justLinked();
+      expectNotUsed(on, await on.says(ms, CHATTER));
+      // They came late enough to show that the next words, at once, are new.
+      expectAnswered(on, await on.says(ms, TOTAL_QUESTION));
+    }
   });
 
   it('[T15][F01] with a first sign: not used when it came inside the guard window, and answered when it came at its end', async () => {
     const inside = await justLinked();
     await inside.beginsToSpeak(GUARD_MS - 1);
-    expectNotUsed(inside, await inside.says(1_100, CHATTER));
+    expectNotUsed(inside, await inside.says(COUNTS_MS, CHATTER));
 
     const after = await justLinked();
     await after.beginsToSpeak(GUARD_MS);
-    expectAnswered(after, await after.says(1_100, TOTAL_QUESTION));
+    expectAnswered(after, await after.says(COUNTS_MS, TOTAL_QUESTION));
     expect(linesWith(after.world.capture, NOT_USED)).toBe(0);
   });
 
-  it('[T15][F01] with the first sign together with the words: not used, and the same caller’s next question is answered at once', async () => {
-    const on = await justLinked();
-    await on.beginsToSpeak(1_098);
-    expectNotUsed(on, await on.says(1_100, CHATTER));
-    expectAnswered(on, await on.says(1_100, TOTAL_QUESTION));
-    expect(linesWith(on.world.capture, NOT_USED)).toBe(1);
+  it('[T15][F01] with a first sign at the end of the guard window, and four words 1.1 s after the link or a millisecond before 4.9 s: not used', async () => {
+    for (const ms of [1_100, COUNTS_MS - 1]) {
+      const on = await justLinked();
+      await on.beginsToSpeak(GUARD_MS);
+      expectNotUsed(on, await on.says(ms, CHATTER));
+    }
+  });
+
+  it('[T15][F01] with the first sign together with the words: not used, and the same caller’s next question is answered at once only when these came 2,500 ms or more after the link', async () => {
+    const soon = await justLinked();
+    await soon.beginsToSpeak(1_098);
+    expectNotUsed(soon, await soon.says(1_100, CHATTER));
+    expectNotUsed(soon, await soon.says(1_100, TOTAL_QUESTION), 2);
+
+    const late = await justLinked();
+    await late.beginsToSpeak(HANDED_OVER_MS - 2);
+    expectNotUsed(late, await late.says(HANDED_OVER_MS, CHATTER));
+    expectAnswered(late, await late.says(HANDED_OVER_MS, TOTAL_QUESTION));
+    expect(linesWith(late.world.capture, NOT_USED)).toBe(1);
   });
 
   it('[T15][F01] two sentences whose words both come inside the guard window: neither is used, the caller is asked for each, and the next question is answered', async () => {
     const on = await justLinked();
     expectNotUsed(on, await on.says(100, CHATTER));
     expectNotUsed(on, await on.says(GUARD_MS - 1, CHATTER), 2);
-    await on.beginsToSpeak(1_000);
-    expectAnswered(on, await on.says(1_800, TOTAL_QUESTION));
+    // The caller hears the line out, and begins 2,500 ms or more after the words before.
+    await on.beginsToSpeak(3_000);
+    expectAnswered(on, await on.says(COUNTS_MS, TOTAL_QUESTION));
     expect(linesWith(on.world.capture, NOT_USED)).toBe(2);
   });
 
   it('[T15][F01] with CONSENT_GUARD_MS set to 1: judged as with the 300 ms of the default', async () => {
     const inside = await justLinked(1);
     await inside.beginsToSpeak(GUARD_MS - 1);
-    expectNotUsed(inside, await inside.says(1_100, CHATTER));
+    expectNotUsed(inside, await inside.says(COUNTS_MS, CHATTER));
 
     const after = await justLinked(1);
     await after.beginsToSpeak(GUARD_MS);
-    expectAnswered(after, await after.says(1_100, TOTAL_QUESTION));
+    expectAnswered(after, await after.says(COUNTS_MS, TOTAL_QUESTION));
   });
 });
 
 describe('[T15] the first words after the demo starts, on the server as it runs in production', () => {
-  it('[T15][F06] words that come with no early sign are not used until they are certain to be new: the model is not asked, and then it is', async () => {
+  it('[T15][F06] words that come with no early sign are not used however late they come: the model is not asked; with a report that the caller began in time, it is', async () => {
     const values = {
       accountSid: PRODUCTION_VALUES.accountSid,
       signingSecret: PRODUCTION_VALUES.authToken,
     };
-    for (const [ms, asked] of [
-      [CERTAIN_MS - 1, 0],
-      [CERTAIN_MS, 1],
+    for (const [ms, reported, asked] of [
+      [LONG_MS - 1, false, 0],
+      [LONG_MS, false, 0],
+      [60_000, false, 0],
+      [COUNTS_MS - 1, true, 0],
+      [COUNTS_MS, true, 1],
     ] as const) {
       const { origin, config, capture, scheduler } = await voiceTestApp({
         env: productionSource(),
@@ -188,7 +209,9 @@ describe('[T15] the first words after the demo starts, on the server as it runs 
       const before = call.utterances().length;
       expect(before, 'the welcome and the start of the demo').toBe(2);
 
-      await flush(call, scheduler, ms);
+      await flush(call, scheduler, ms - 1_000);
+      if (reported) call.sendInfo({ name: 'clientSpeaking', value: 'on' });
+      await flush(call, scheduler, 1_000);
       call.say(CHATTER);
       // Long enough for a question to the model to come to its end: tests reach no network.
       await flush(call, scheduler, 10_000);

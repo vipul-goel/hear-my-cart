@@ -1,9 +1,6 @@
-import {
-  KNOWN_START_LEAD_MS,
-  WINDOW_AT_LEAST_MS,
-} from '../../../apps/server/src/voice/session/call/certainly-after.js';
 import { expect } from 'vitest';
 
+import { waitToSpeakMs } from '../../support/mock-relay-caller/index.js';
 import { ONE_COFFEE, plainAnswer, type Caller, type World } from './helpers/index.js';
 
 /*
@@ -92,9 +89,24 @@ export async function speakUp(world: World, caller: Caller, text: string): Promi
   return caller.heard();
 }
 
-/** The same, begun as soon as a beginning counts. The guard window has just passed. */
+/**
+ * Nobody waits longer than this to answer: after some 5 seconds of silence the call asks for the
+ * answer by itself. It is enough for a yes of three words. A longer sentence is no plain yes, and the
+ * call takes it up whenever it was begun.
+ */
+const LONGEST_ANSWER_WAIT_MS = 3_600;
+
+/** How long the caller waits to answer the question just heard, once its guard window has passed. */
+export function waitToAnswerMs(text: string): number {
+  return Math.min(waitToSpeakMs(text), LONGEST_ANSWER_WAIT_MS);
+}
+
+/**
+ * The same, begun so that it counts soon after it can: the words come late enough for as many as they
+ * are, 2,500 ms and 600 ms more for each. The guard window has just passed.
+ */
 export async function answer(world: World, caller: Caller, text: string): Promise<string[]> {
-  await world.pass(WINDOW_AT_LEAST_MS);
+  await world.pass(waitToAnswerMs(text));
   return speakUp(world, caller, text);
 }
 
@@ -145,7 +157,8 @@ export const WRONG_ANSWERS: readonly WrongAnswer[] = [
     title: 'a yes with no sign of when it began',
     give: async (world, caller) => {
       await heardOut(caller);
-      await world.pass(WINDOW_AT_LEAST_MS + KNOWN_START_LEAD_MS);
+      // Longer than the word takes to say, and still nothing shows when it was begun.
+      await world.pass(5_000);
       return caller.say('Yes.');
     },
   },

@@ -11,6 +11,7 @@ import {
   relayFrameTemplate,
   signHandshake,
   signWebhook,
+  turnPrompt,
   type RelayFrameName,
 } from './index.js';
 
@@ -104,6 +105,26 @@ describe('[F10] the relay fixture frames', () => {
     );
     expect(final).toMatchObject({ type: 'prompt', text: 'what is the total', final: true });
     expect(partial).toMatchObject({ type: 'prompt', text: 'what is the total', final: false });
+  });
+
+  it('[F10] a prompt with a turn state is the prompt of the platform and that one field more, and the server reads the three values it knows', () => {
+    const read = (frame: Record<string, unknown>) =>
+      messages.relayMessages.parseInbound(JSON.stringify(frame));
+    for (const [last, turnState] of [
+      [false, 'start'],
+      [false, 'interim'],
+      [true, 'end'],
+    ] as const) {
+      const frame = turnPrompt('what is the total', { last, turnState });
+      expect(frame).toEqual({
+        ...relayFrame(last ? 'promptFinal' : 'promptPartial', FILLS),
+        turnState,
+      });
+      expect(read(frame)).toMatchObject({ type: 'prompt', final: last, turnState });
+    }
+    const plain = turnPrompt('what is the total', { last: false });
+    expect(plain).toEqual(relayFrame('promptPartial', FILLS));
+    expect(read(plain)).not.toHaveProperty('turnState');
   });
 
   it('[F10] the dtmf frame carries the key', () => {

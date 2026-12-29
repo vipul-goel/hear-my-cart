@@ -99,7 +99,10 @@ describe('[F06][T15] the log of a solo call', () => {
       expect(received(world, caller, 'dtmf') - keysBefore, 'each key was noted').toBe(keys.length);
       expect(received(world, caller, 'prompt'), 'so was each piece of speech').toBe(3);
       expect(received(world, caller, 'interrupt')).toBe(1);
-      expect(received(world, caller, 'info')).toBe(1);
+      expect(
+        received(world, caller, 'info'),
+        'the start and the end of the first sentence, and the event over a line',
+      ).toBe(3);
       expectCleanLog(world.capture, [...WORDS, WHOLE, BEGUN, WHILE_PAUSED, OVER_A_LINE]);
     },
   );

@@ -21,6 +21,34 @@ export const SPEECH_SPACING_MS = Object.freeze({
   callerSpeech: 800,
 });
 
+/** A run of letters: one word that a caller says. */
+const WRITTEN_WORD = /\p{L}[\p{L}\p{M}'’]*/gu;
+const DIGIT = /\p{N}/gu;
+
+/**
+ * How long after a moment of the call the words of an answer have to come at the earliest, so that
+ * the call can tell that they were begun after it: 2,500 ms, and 600 ms more for each spoken word. A
+ * digit counts as two words, because a number is written shorter than it is said: "121" is "one
+ * hundred and twenty one". The report that the caller began to speak has to come in time besides.
+ */
+export function lateEnoughMs(text: string): number {
+  const words = text.match(WRITTEN_WORD)?.length ?? 0;
+  const digits = text.match(DIGIT)?.length ?? 0;
+  return 2_500 + 600 * (words + 2 * digits);
+}
+
+/**
+ * How long a caller waits after the moment before speaking, so that the words come late enough and
+ * the report does not come within 2,500 ms of the caller's words before it. `speakingMs` is how long
+ * the caller then speaks: at least as long as `SpeechPlayer.speak` takes, when nothing is given.
+ */
+export function waitToSpeakMs(
+  text: string,
+  speakingMs: number = SPEECH_SPACING_MS.callerSpeech,
+): number {
+  return Math.max(2_500, lateEnoughMs(text) - speakingMs);
+}
+
 export interface PlayOptions {
   /**
    * Lets this much time pass on the server's clock, and the server send what is due. With it the

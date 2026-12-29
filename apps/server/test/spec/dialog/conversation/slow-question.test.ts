@@ -7,6 +7,7 @@ import { relayFrame } from '../../../../../../tests/support/mock-relay-caller/fr
 import {
   SPEECH_SPACING_MS,
   createSpeechPlayer,
+  waitToSpeakMs,
   type SpeechPlayer,
 } from '../../../../../../tests/support/mock-relay-caller/speech.js';
 import { createFakeIntentProvider } from '../../../../src/ai/index.js';
@@ -1143,6 +1144,8 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
 
   it('[T12] it does not come back on a call that has reported no speech yet', async () => {
     const call = await openCall({ silentPlatform: true });
+    // The first words come late enough after the bill, so that the next, right after them, are new too.
+    await call.pass(waitToSpeakMs(TOTAL));
     expect(await ask(call, TOTAL)).toEqual([TOTAL_1140]);
     expect(await cutOff(call, HELLO)).toEqual([CANNOT_HELP]);
   });

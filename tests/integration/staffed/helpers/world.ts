@@ -268,6 +268,10 @@ export class World implements RegisterHost, PhoneHost {
     throw new Error('The world does not settle: every round brought something new.');
   }
 
+  now(): number {
+    return this.#pump.now();
+  }
+
   /**
    * Settles, moves the clock on by exactly `ms` and settles. On the way every cashier with heartbeats
    * sends one at least every heartbeat interval, so no lane goes out of date by accident. The last

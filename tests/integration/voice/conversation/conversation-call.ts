@@ -28,6 +28,7 @@ import {
 } from '../../../support/fake-facade/index.js';
 import {
   createScriptedVoiceApp,
+  waitToSpeakMs,
   type RelayCall,
   type ScriptedVoiceApp,
 } from '../../../support/mock-relay-caller/index.js';
@@ -508,14 +509,18 @@ async function sayWords(
  * One complete caller utterance: a final prompt, after any partial prompts given. The first words of a
  * call, and the first on a new basket, come as on a phone: the platform reports that the caller began to
  * speak, and the words come `UTTERANCE_MS` later. On a new basket the call uses them only when it can
- * tell that they began on it. Any other words come at once, so that a test can count the time from them.
+ * tell that they began on it, so the caller waits first until they come late enough. Any other words
+ * come at once, so that a test can count the time from them.
  */
 export async function say(
   conversation: Conversation,
   text: string,
   options: { readonly partials?: readonly string[] } = {},
 ): Promise<void> {
-  if (!haveSpoken.has(conversation)) await reportSpeaking(conversation);
+  if (!haveSpoken.has(conversation)) {
+    await wait(conversation, waitToSpeakMs(text, UTTERANCE_MS));
+    await reportSpeaking(conversation);
+  }
   await sayWords(conversation, text, options);
 }
 

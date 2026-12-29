@@ -2,7 +2,7 @@ import { DRAFT_EXPIRY_MS } from '@hear-my-cart/domain/requests';
 import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../../apps/server/src/voice/session/call/certainly-after.js';
+import { waitToSpeakMs } from '../../../support/mock-relay-caller/index.js';
 import {
   COFFEE,
   MAKE_COFFEE_ONE,
@@ -43,10 +43,10 @@ import {
  * The consent gate in a whole call (docs/FEATURES.md, F05 and section 6.5; docs/TRD.md, section
  * 9.4; docs/TEST_PLAN.md, T06; docs/EDGE_CASES.md, EC-CONS): a card is sent only by a fresh 1, a
  * 1 pressed after the readback has played to the end and the guard window has passed, or by a clear
- * yes that certainly began after that. An early, buffered or held 1 sends nothing, and neither does
- * a yes that may have begun too early; no other words confirm, withdraw or approve; an interrupted
- * readback is read again with the draft kept; a draft expires after 45 seconds; 2 and a clear no
- * cancel; and one consent sends one card.
+ * yes whose beginning was reported after that and whose words came late enough. An early, buffered or
+ * held 1 sends nothing, and neither does a yes with no such report; no other words confirm, withdraw
+ * or approve; an interrupted readback is read again with the draft kept; a draft expires after 45
+ * seconds; 2 and a clear no cancel; and one consent sends one card.
  *
  * "No card" means the fake request facade accepted no submit. Each call asks to make the coffee
  * one on the sample basket, where the coffee is at two.
@@ -74,7 +74,7 @@ describe('[T06] the consent gate in a whole call', () => {
     async (yes) => {
       const conversation = await coffeeReadback();
       await armReadback(conversation, COFFEE);
-      await wait(conversation, WINDOW_AT_LEAST_MS);
+      await wait(conversation, waitToSpeakMs(yes));
       expectNoCard(conversation, 'the caller has not answered yet');
       await speakUp(conversation, yes);
       const request = expectCoffeeCard(conversation);

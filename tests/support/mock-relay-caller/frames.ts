@@ -84,3 +84,17 @@ export function relayFrame(
   }
   return filled as Record<string, unknown>;
 }
+
+/**
+ * A prompt as the platform sends it once it was asked for the caller's turn: with a `turnState`. It
+ * says `start` and `interim` on prompts that are not final, and `end` on the final one. Any other
+ * value, of any type, can be given, to see what the server makes of it; without one the prompt has
+ * no such field.
+ */
+export function turnPrompt(
+  text: string,
+  { last, turnState }: { readonly last: boolean; readonly turnState?: unknown },
+): Record<string, unknown> {
+  const prompt = relayFrame(last ? 'promptFinal' : 'promptPartial', { text });
+  return turnState === undefined ? prompt : { ...prompt, turnState };
+}

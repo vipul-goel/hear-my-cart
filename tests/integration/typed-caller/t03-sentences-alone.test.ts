@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
 import { ITEMS } from '../../e2e/register/demo-data.js';
 import { ASK_ANOTHER, RECEIVED, TWO_COFFEES } from '../solo/helpers/words.js';
 import {
@@ -40,6 +39,7 @@ import {
   SAMPLE_TOTAL,
   expectNothingSent,
   openShop,
+  waitToTypeMs,
   type Person,
 } from './helpers/shop.js';
 
@@ -59,16 +59,14 @@ const NO_SUCH_THING = 'Sing me a song.';
 const NO_BREAD = 'Ask them to remove the bread.';
 const ONE_LOAF_SHOWN = 'One loaf is on the register.';
 
-/** A question was shown to its end. The answer is begun after its guard window, and is typed. */
+/** A question was shown to its end. The answer is typed so late after its guard window that it counts. */
 async function answers(person: Person, words: string, ...lines: readonly string[]): Promise<void> {
-  await person.seesNothingFor(GUARD_MS + WINDOW_AT_LEAST_MS);
+  await person.seesNothingFor(GUARD_MS + waitToTypeMs(words));
   await person.says(words, ...lines);
 }
 
 /** The first sentences of both calls: the total, again, something nobody can do, and a question back. */
 async function asksAround(person: Person): Promise<void> {
-  // The first words after the link are used once they can no longer have been begun before it.
-  await person.seesNothingFor(1_000);
   await person.says(TOTAL, totalLine(SAMPLE_TOTAL));
   await person.says('Repeat.', totalLine(SAMPLE_TOTAL));
   await person.says(NO_SUCH_THING, CANNOT_HELP);

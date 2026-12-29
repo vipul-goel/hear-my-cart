@@ -204,6 +204,8 @@ describe('[T02] the closing quiet of a solo call', () => {
     const caller = await startDemo(shop, NUMBER_A);
     const line = await pressForReview(caller, '8', SAMPLE);
     await world.pass(2_000);
+    // As on a phone: the platform reports that the caller begins, and then that this cut the line off.
+    expect(await clientSpeaking('on')(caller, shop)).toEqual([]);
     expect(await caller.interrupt()).toEqual([]);
     expect(await caller.say(HOW_MANY_COFFEES)).toEqual([TWO_COFFEES]);
     await caller.hearOut();

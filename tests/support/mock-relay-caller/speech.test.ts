@@ -15,7 +15,9 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   SPEECH_SPACING_MS,
   createMockRelayCaller,
+  lateEnoughMs,
   sentencesOf,
+  waitToSpeakMs,
   type MockRelayCaller,
   type RelayCall,
 } from './index.js';
@@ -167,6 +169,35 @@ const withoutRepeats = (kinds: readonly string[]): string[] =>
   kinds.filter((kind, index) => kind !== 'tokensPlayed' || kinds[index - 1] !== kind);
 
 const MENU = 'This is a made-up menu. It goes on for a while. It ends here.';
+
+describe('[T06] when a caller speaks so that the call can tell that the words are new', () => {
+  it.each([
+    ['Yes.', 3_100],
+    ['Yes, please.', 3_700],
+    ["I'm finished.", 3_700],
+    ['What is my total?', 4_900],
+    ['482 156', 9_700],
+    ['482156', 9_700],
+    ['It is 121', 7_300],
+    ['It is one hundred and twenty one', 6_700],
+    ['7', 3_700],
+    ['four eight two', 4_300],
+    ['...', 2_500],
+    ['', 2_500],
+  ] as const)('[T06] the words of "%s" come %i ms after the moment', (text, ms) => {
+    expect(lateEnoughMs(text)).toBe(ms);
+  });
+
+  it('[T06] the caller waits that long without the time it takes to speak, and 2,500 ms at the least', () => {
+    expect(waitToSpeakMs('Yes.')).toBe(2_500);
+    expect(waitToSpeakMs('What is my total?')).toBe(4_900 - SPEECH_SPACING_MS.callerSpeech);
+    expect(waitToSpeakMs('Yes.', 100)).toBe(3_000);
+    for (const text of ['Yes.', 'Yes, please.', 'What is my total?']) {
+      const wordsAt = waitToSpeakMs(text) + SPEECH_SPACING_MS.callerSpeech;
+      expect(wordsAt, text).toBeGreaterThanOrEqual(lateEnoughMs(text));
+    }
+  });
+});
 
 describe('[F10] the mock caller plays speech as the platform reports it', () => {
   type Play = (h: StandIn) => Promise<void>;
