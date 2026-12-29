@@ -17,7 +17,7 @@ So on a phone call with the default settings, do steps 1 to 4 of the first list 
 The quoted answers are what the call says when it takes your words as meant.
 
 1. Call, and listen to the welcome.
-2. Say "demo", or press 1. You hear: "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help." The total is ₹1,140.
+2. Say "demo", or press 1. You hear: "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees." The total is ₹1,140.
 3. Say "How many coffees?" The answer: "Instant coffee. Two packets are on the register."
 4. Say "Ask them to make it one." The readback: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one?" Nothing has been sent.
 5. Tests only: when the readback has ended, say "yes", or press 1. You hear "Sending your request." and then "The simulated cashier received your request and is checking it." The total is still ₹1,140.
@@ -25,7 +25,7 @@ The quoted answers are what the call says when it takes your words as meant.
 7. Tests only, as it follows step 6: say "Ask them to check the discount on the rice." The readback begins: "Rice, 5 kg bag. Ask the cashier for a discount review of this item?"
 8. Tests only: when the readback has ended, say "yes", or press 1, and wait for the same two lines as in step 5.
 9. Tests only: wait again. You hear: "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." Then: "Ask about another item, or say, I'm finished." The total is ₹860.
-10. Tests only with this total: say "I'm finished", or press 8. You hear: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." Then stay quiet, and the call says goodbye and ends.
+10. Tests only with this total: say "I'm finished", or press 8. You hear: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again." Then stay quiet, and the call says goodbye and ends.
 
 ## Rice first: ₹1,140, ₹1,100, ₹860
 
@@ -46,7 +46,7 @@ The keypad leads to the same readbacks, without speaking. For one coffee, press 
 - The call cannot tell who spoke. A clear "yes" from someone near you, after the question has ended, counts as yours. The cashier still decides.
 - If you may have begun to speak before the demo started, the call says "I did not catch that. Please say it again." This can also happen to a sentence that was new. Say it again.
 - Tests only: the simulated cashier begins its review about 5 seconds after the call has said that the request was received. A key or speech in that time starts the 5 seconds again. 9 starts the review at once.
-- Tests only: while a request is open, "I'm finished" and 8 do nothing to the checkout. The call says: "A request is still open, so the review total cannot start yet. Press 6 for its status."
+- Tests only: while a request is open, "I'm finished" and 8 do nothing to the checkout. After "I'm finished" the call says: "A request is still open, so the review total cannot start yet. You can ask for its status." After 8 the last sentence is "Press 6 for its status."
 - After the review total, about 10 seconds of quiet end the call. A key or speech keeps it going.
 - Tests only: 6 gives the status of an open request, then offers to withdraw it. While the simulated cashier has received the request and not reviewed it, the status is "The simulated cashier received your request and is checking it." While the offer waits, the review does not begin, and 9 does not start it. Say "yes", or press 1, to withdraw the request. Say "no", or press 2, to keep it: the call then says "Nothing was sent. Your request was not withdrawn and is still open.", and the review begins by itself.
 

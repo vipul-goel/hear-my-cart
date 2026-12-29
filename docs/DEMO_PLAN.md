@@ -60,8 +60,8 @@ What a phone call can and cannot do today is in [section 5](#5-what-can-be-shown
 - Withdrawing a request works the same way.
 - The call cannot tell who spoke. A clear "yes" from someone nearby, after the question has ended, counts as yours. The cashier still decides.
 - Other speech during a readback cancels the pending confirmation. The readback plays again and nothing is sent.
-- If you say something after a readback has finished, a 1 pressed straight after it may not count. The call then says that nothing was sent. Press 1 again to send.
-- If the call says "I did not catch that. Please say it again.", say it again. It says this when your first words may have begun before the demo started, and it can ask this of a new sentence too. It also says this about 5 seconds after a sound of yours, such as a cough, has cut off a question that it was still working out.
+- If you say something after a readback has finished, a 1 pressed straight after it may not count. The call then says "Nothing was sent yet. Let me ask again." and reads the question again. Answer after that.
+- If the call says "I did not catch that. Please say it again.", say it again. It says this when your first words may have begun before the demo started, and it can ask this of a new sentence too. It also says this about 5 seconds after a sound of yours, such as a cough, has cut off a question that it was still working out. The second time in a row it names the keypad instead.
 - If you lose your place, press 0 for help or 7 to hear the last message again.
 - A readback that is not confirmed within 45 seconds expires. Ask again.
 
@@ -70,7 +70,7 @@ What a phone call can and cannot do today is in [section 5](#5-what-can-be-shown
 | Step | The caller does | Expected speech | Basket state and total |
 |---|---|---|---|
 | 1 | Dial. Listen to the welcome. | "Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. Please do not say personal or payment details on this call. To try the demo, say demo. If you have a code from the cashier, say code." No items are named. | Nothing disclosed yet. |
-| 2 | Say "demo", or press 1. | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help." | Instant coffee ×2, rice ×1, bread ×1, tea ×1. **₹1,140** |
+| 2 | Say "demo", or press 1. | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees." | Instant coffee ×2, rice ×1, bread ×1, tea ×1. **₹1,140** |
 | 3 | Say: "How many coffees?" | A short answer from the register: "Instant coffee. Two packets are on the register." The register is never described as having a mistake. | Unchanged. **₹1,140** |
 | 4 | Say: "Ask them to make it one." | A readback of the exact item, the current quantity and the new quantity: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one?" | Unchanged. Coffee still ×2. **₹1,140** |
 | 5 | Wait for the readback to finish. Say "yes", or press **1**. | "Sending your request." Then: "The simulated cashier received your request and is checking it." This is the acknowledgement. The bill has not changed. | Coffee still ×2. **₹1,140** |
@@ -78,11 +78,11 @@ What a phone call can and cannot do today is in [section 5](#5-what-can-be-shown
 | 7 | Say that you want the rice discount reviewed, for example "Ask them to check the rice discount." | A readback of the exact review type: "Rice, 5 kg bag. Ask the cashier for a discount review of this item?" | Unchanged. **₹900** |
 | 8 | Wait for the readback to finish. Say "yes", or press **1**. | "Sending your request." Then: "The simulated cashier received your request and is checking it." | Unchanged. **₹900** |
 | 9 | Wait. | The simulated cashier applies the ₹40 rice offer by itself. Once the register shows it: "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." Then: "Ask about another item, or say, I'm finished." | Rice line has a ₹40 discount. **₹860** |
-| 10 | Say "I'm finished", or press **8**. | The review total is read from the register: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." After that and about 10 seconds of quiet, the call says "The solo demo is finished, so this call will end now. Thank you, and goodbye." and ends. Nothing says paid. Any speech or keypress during the quiet returns to the conversation. | Ready for review. **₹860** |
+| 10 | Say "I'm finished", or press **8**. | The review total is read from the register: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again." After that and about 10 seconds of quiet, the call says "The solo demo is finished, so this call will end now. Thank you, and goodbye." and ends. Nothing says paid. Any speech or keypress during the quiet returns to the conversation. | Ready for review. **₹860** |
 
 The total spoken at each step is read from the register. It is not a fixed phrase, so a different total means the register differs.
 
-The review begins about 5 seconds after the call has said that the request was received. If you speak or press a key in that time, the 5 seconds start again. You can press 9 to start it at once, but you do not need to. With nothing waiting, 9 gets "Nothing is waiting for the simulated cashier." "I'm finished" and key 8 give the review total only when no request is open. While one is open, the call says "A request is still open, so the review total cannot start yet. Press 6 for its status."
+The review begins about 5 seconds after the call has said that the request was received. If you speak or press a key in that time, the 5 seconds start again. You can press 9 to start it at once, but you do not need to. With nothing waiting, 9 gets "Nothing is waiting for the simulated cashier." "I'm finished" and key 8 give the review total only when no request is open. While one is open, the call answers "I'm finished" with "A request is still open, so the review total cannot start yet. You can ask for its status." After key 8 the last sentence is "Press 6 for its status."
 
 ### Reverse order
 
@@ -110,7 +110,8 @@ These show that the call is not a fixed script. They change nothing unless state
 | "What changed?" or press 4 | The last changes, up to three, since the call began. |
 | "Remove the bread." Then say "no", or press 2, at the readback. | A readback. The no or the 2 cancels it. No request is sent. The bill is unchanged. |
 | "Make the coffee two." | The quantity is already two, so no card is sent. |
-| Say something other than "yes" or "no" while a readback is playing. | The readback plays again. Nothing is sent. After three interrupted readbacks the call stops replaying, says that nothing was sent, and offers 7, 2 or the keypad menu. |
+| Ask "What is the total?" while a readback is playing. | The total, then the request read again. Nothing is sent. |
+| At a new readback, cut it off with a sound without words, such as a cough. Do the same at the next two readings. | After the first and the second sound the readback plays again. After the third the call stops replaying, says that nothing was sent, and offers "repeat" or 7, "no" or 2, or the keypad menu. If the phone platform takes a sound for words, the call says that it did not catch them or cannot help, and reads the request again. |
 | Cut in while a reply is speaking. | The reply stops. Your new speech is handled. |
 | "Ask them to check the price of the tea." | A readback. Once the request is sent, the simulated cashier closes the review by itself, with no change: "The cashier reviewed the price of tea and made no change. The unit price of tea is one hundred sixty rupees, for one box." This does not change the checkpoints. |
 
@@ -136,14 +137,14 @@ Keep the register page visible during a call: no other tab in front of it, and i
 | 4 | | Say "code", or press **2**. | "Please say the six-digit code from the cashier." | Not disclosed. |
 | 5 | | Say the six digits, or type them. | The code is submitted on the sixth digit. `*` clears the entry. The call says the lane and the store: "That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you?" The number is the one in the lane label that the console shows. | Not disclosed. |
 | 6 | | Say "yes", or press **1**. | "Waiting for the cashier to accept." The console shows a pending caller on the matching lane. | Not disclosed. |
-| 7 | Click **Accept caller**. | | "Connected. Ask about your bill or press 0 for help." The console shows the lane as paired. | **₹1,140** |
+| 7 | Click **Accept caller**. | | "Connected. Ask about your bill, for example, what is my total." The console shows the lane as paired. | **₹1,140** |
 | 8 | | Say: "How many coffees?" | "Instant coffee. Two packets are on the register." | **₹1,140** |
 | 9 | | Say: "Ask them to make it one." | "Instant coffee, 200 g packet. Ask the cashier to change two packets to one?" | Coffee ×2. **₹1,140** |
 | 10 | | Wait for the readback to finish. Say "yes", or press **1**. | Caller hears "Sending your request." The console shows a request card without taking keyboard focus: instant coffee, 200 g, unit price, 2 changing to 1, status, and the actions Change to 1, Check with shopper and Decline. There is an optional chime and an accessible live announcement. When the console reports the card as rendered, the caller hears: "Your request is on the cashier’s screen." | Coffee still ×2. **₹1,140** |
 | 11 | Click **Change to 1**. | Listen. | If the register takes more than 2 seconds the caller hears "Approved. I’m waiting for the register." Once the register shows the change: "Your bill now shows one packet. Your current total is nine hundred rupees." | Coffee ×1. **₹900** |
 | 12 | | Ask for the rice discount review. Wait for the readback to finish. Say "yes", or press **1**. | "Sending your request." A card appears: check rice discount, with Apply ₹40.00 Rice discount, Reviewed, no change, Check with shopper and Decline. | **₹900** |
 | 13 | Review the card. Click **Apply ₹40.00 Rice discount**. | Listen. | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." The card closes as verified. | Rice discount ₹40. **₹860** |
-| 14 | Click **Ready for review**. | Listen. | Ready is blocked while any request is open. With none open: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." Nothing says paid. | **₹860** |
+| 14 | Click **Ready for review**. | Listen. | Ready is blocked while any request is open. With none open: "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again." Nothing says paid. | **₹860** |
 | 15 | Click **End: complete the simulated checkout**. | Listen. | "The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye." Then the call ends. | **₹860** |
 
 Reverse order works in staffed mode too. Request the rice review first (₹1,140 to ₹1,100), then the coffee change (₹1,100 to ₹860).
@@ -163,7 +164,7 @@ Shows that the register, not the card, decides what is true. Run steps 1 to 10 f
 |---|---|---|
 | Check with shopper | "The cashier would like to check the item with you." | The request stays open. The 120-second pre-approval clock is not reset. |
 | Decline | "The cashier declined your request for instant coffee. Two packets are on the register." | Quantity is reported only if it is fresh. |
-| Ready while a request is open | "Your basket cannot be marked ready yet, because your request for rice is still open. Press 6 for its status." | Said once for a request. The basket stays in scanning. |
+| Ready while a request is open | "Your basket cannot be marked ready yet, because your request for rice is still open. You can ask for its status." While speech is paused, the last sentence is "Press 6 for its status." | Said once for a request. The basket stays in scanning. |
 | The caller sends a request while the basket is Ready | The normal request speech. | The basket stays Ready. End is blocked while the request is open. If the cashier applies a change, the basket returns to scanning and the review total is withdrawn. |
 | Edit the basket after Ready | "Your basket changed after it was marked ready, so the earlier review total no longer stands.", then the current total. When the edit is an approved request, the total comes at the end of that request's outcome instead. | The basket returns to scanning. A 7 after the edit, when no request's outcome followed, says "Your basket is no longer marked ready.", then the current total. |
 | Do nothing for 120 seconds | "Your request for instant coffee expired before the cashier acted on it. You can make a new request." | Expired cards cannot be used. |
@@ -226,7 +227,7 @@ Keep the register page visible: the call says that a card is on the cashier's sc
 | 5 | | `/2` | "Please say the six-digit code from the cashier." | ₹1,140 |
 | 6 | | `/` and the six digits, without spaces or with them | The call says the lane and the store, then "Shall I connect you?" | ₹1,140 |
 | 7 | | `/1` | "Waiting for the cashier to accept." | ₹1,140 |
-| 8 | Click **Accept caller** within 30 seconds. | | "Connected. Ask about your bill or press 0 for help." | ₹1,140 |
+| 8 | Click **Accept caller** within 30 seconds. | | "Connected. Ask about your bill, for example, what is my total." | ₹1,140 |
 | 9 | | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
 | 10 | | `Ask them to make it one.` | The readback: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one?" | ₹1,140 |
 | 11 | | `/1` or `yes` after the readback | "Sending your request." A card appears on the page. Then: "Your request is on the cashier’s screen." | ₹1,140 |
@@ -234,7 +235,7 @@ Keep the register page visible: the call says that a card is on the cashier's sc
 | 13 | | `Ask them to check the rice discount.` | The readback: "Rice, 5 kg bag. Ask the cashier for a discount review of this item?" | ₹900 |
 | 14 | | `/1` or `yes` after the readback | A second card appears on the page, and the call says the same lines as in step 11. | ₹900 |
 | 15 | Click **Apply ₹40.00 Rice discount** on the card. | | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." | ₹860 |
-| 16 | Click **Ready for review**. | | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." | ₹860 |
+| 16 | Click **Ready for review**. | | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again." | ₹860 |
 | 17 | Click **End: complete the simulated checkout**. | | "The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye." The call ends and the command exits. | ₹860 |
 
 **Limit on codes.** All typed calls of a server together can enter five codes in 10 minutes (the default), and a correct code counts too. After that the call says "Too many codes have been tried. Please try again later." Wait, or stop the server and start it again, which ends every lane.
@@ -245,7 +246,7 @@ With `npm run dev:mock` running, run `npm run dev:caller` in a second terminal. 
 
 | Step | Type | What the call says | Total |
 |---|---|---|---|
-| 1 | `/1` after the welcome | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help." | ₹1,140 |
+| 1 | `/1` after the welcome | "This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees." | ₹1,140 |
 | 2 | `How many coffees?` | "Instant coffee. Two packets are on the register." | ₹1,140 |
 | 3 | `Ask them to make it one.` | The same coffee readback as in the staffed run. | ₹1,140 |
 | 4 | `/1` or `yes` after the readback | "Sending your request." Then: "The simulated cashier received your request and is checking it." | ₹1,140 |
@@ -253,7 +254,7 @@ With `npm run dev:mock` running, run `npm run dev:caller` in a second terminal. 
 | 6 | `Ask them to check the rice discount.` | The same rice readback as in the staffed run. | ₹900 |
 | 7 | `/1` or `yes` after the readback | The same two lines as in step 4. | ₹900 |
 | 8 | As in step 5 | "Your bill now shows a discount of forty rupees on rice. Your current total is eight hundred sixty rupees." Then the same last line as in step 5. | ₹860 |
-| 9 | `I'm finished`, or `/8` | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Press 7 to hear it again." | ₹860 |
+| 9 | `I'm finished`, or `/8` | "Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again." | ₹860 |
 | 10 | Nothing | About 10 seconds of quiet after the terminal has shown the review total to its end, the call says "The solo demo is finished, so this call will end now. Thank you, and goodbye." and ends. | ₹860 |
 
 For the reverse order, type the rice request first, then `/1` or `yes`, and wait for the review (₹1,100). Then type the two coffee sentences and `/1` or `yes`, and wait again (₹860).
@@ -262,7 +263,7 @@ For the reverse order, type the rice request first, then `/1` or `yes`, and wait
 
 The mock provider follows keyword rules, so it does not take every sentence that the live model is meant to take.
 
-- "And the whole line?", "Why are there two coffees?", "What changed?" and "What size is the rice?" get "I can't help with that. Press 0 for help." For the latest changes, press 4.
+- "And the whole line?", "Why are there two coffees?", "What changed?" and "What size is the rice?" get "I can't help with that. Say help to hear what you can ask.", and from the second time in a row "I can't help with that. Press 0 for help." For the latest changes, press 4.
 - "Turn on alerts." and "Watch the rice." get the same answer. Only speech turns on alerts or follows an item, and no key does, so neither can be shown with the mock provider.
 - "Ask them to make it one." needs an item to refer to. As the first sentence of a call it gets "Which item do you mean?"
 - "How much is the bread?" gets the line price. "What is the unit price of the bread?" gets the unit price.
@@ -356,11 +357,11 @@ A result is never faked. Do not type a total, edit the register to match a spoke
 | Failure | What the product does | What the presenter does |
 |---|---|---|
 | Telephony outage | No call connects. The console and health endpoint may still work. | Check the telephony provider's status and the number. Say that calls are unavailable. Show the local mock demo (section 4), labelled "Not a real call". Show earlier footage of a real call only if it exists, labelled with the date it was recorded. |
-| Language-model timeout or outage | After a configurable timeout (starting at 3 seconds), invalid output or repeated ambiguity, the caller gets a short recovery prompt and keypad options. Keys, totals, request status, alerts and confirmations do not use the model. Help and repeat work without it. | Say that the model is slow or unavailable. Use the keypad: 3 for the total, 6 for status, `#` for the guided request menu. Finish the correction by keypad and hear the fresh total. Do not rephrase repeatedly to hide the fault. |
+| Language-model timeout or outage | After a configurable timeout (starting at 3 seconds) or invalid output, the caller hears "Sorry, I didn't catch that. Please say it again." From the second failure in a row on, and after repeated ambiguity, the call names the keypad. Keys, totals, request status, alerts and confirmations do not use the model. Help and repeat work without it. | Say that the model is slow or unavailable. Use the keypad: 3 for the total, 6 for status, `#` for the guided request menu. Finish the correction by keypad and hear the fresh total. Do not rephrase repeatedly to hide the fault. |
 | Service restart during a call | A restart ends every session. In-memory state is gone. Nothing carries into a new basket. If the call is still up and a running server answers the platform's callback about the lost connection, the caller is told to call again and ask the cashier for a new code. | Say that the session ended. Hang up. Call again. The cashier creates a new lane and a new code. Do not try to resume. |
 | Noisy line or misrecognition | Unclear speech gets a clarification. After two in a row on the same task, the keypad menu is offered. A request is read back in full, so a mishearing is caught. Only a clear "yes" or a fresh 1 after the readback sends. | Say the phrase again, more slowly, or move somewhere quieter. Say "no" or press 2 to cancel a wrong readback. Use the keypad menu. Do not say "yes" or press 1 on a readback that is wrong. |
 | Cashier console disconnect | The console reconnects, and the server sends the current state and any open cards again, with the same card ID. After about 15 seconds with no heartbeat the register source shows as stale, and the caller is not given a current total until it resynchronises. A card not seen within 5 seconds is reported to the caller as awaiting acknowledgement. A request not approved within 120 seconds expires. | Reload the console page. Check that the card is there once. If the request expired, make a fresh one. If the lane was reset, issue a new code on it, call again and pair. If the service restarted, create a new lane first. Say what happened. |
-| A "yes" or the consent key does not register | A press is discarded. After a "yes" that does not count, the call says so and asks again. No card is sent. The readback expires after 45 seconds. | Wait for the readback to end. Say only "yes", or press 1 once. If nothing happens, press 7 to hear the readback again, then press 1. Do not send the request any other way. If it still fails, say so and move to the local demo, labelled as not a call. |
+| A "yes" or the consent key does not register | An early press is discarded. After a "yes" that does not count, or a 1 pressed while the call is still working out your words, the call says so and asks again. No card is sent. The readback expires after 45 seconds. | Wait for the readback to end. Say only "yes", or press 1 once. If nothing happens, press 7 to hear the readback again, then press 1. Do not send the request any other way. If it still fails, say so and move to the local demo, labelled as not a call. |
 
 Other unresolved states are spoken honestly. After approval, "Approved. I’m waiting for the register." means the register has not changed yet. After 10 seconds without a verified change, the caller hears "I can’t confirm the change yet. Please check with the cashier." Do not click the card again. A possibly applied change is never retried blindly. Check the register total and wait for the result.
 

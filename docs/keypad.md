@@ -41,7 +41,7 @@ Only a staffed call has this part. The call says: "Please say the six-digit code
 - **0 to 9**: A digit of the code. The sixth digit submits the code, with no other key to press.
 - **Star (\*)**: Clears the digits typed so far, without a word. Type the code from its first digit. If the call holds digits that you said, it drops them and says: "Let us start again. Please say all six digits of the code."
 
-Here 0 is a digit, so it gives no help. Hash does not submit the code: it has no use, and the digits typed so far stay. If you stop part of the way for 10 seconds, the call clears the digits and asks for the code again. That does not count as a try.
+Here 0 is a digit, so it gives no help. Saying "help" does: "Say the six-digit code from the cashier, or say, go back. To hear the keys, say, which keys." If you have no code, say "go back" or "I have no code": the call says "Going back." and the welcome's choices, and no try is used. No key goes back. Hash does not submit the code: it has no use, and the digits typed so far stay. If you stop part of the way for 10 seconds, the call clears the digits and asks for the code again. That does not count as a try.
 
 You can say the six digits together or in groups. If you stop after a group, the call says how many digits it has, for example "I heard three digits so far." If you say nothing more for 10 seconds, it drops them and asks for all six again. If a group of two to five digits begins with all the digits you have said so far, the call takes it as a new start and asks for all six. Digits that you say and digits that you type never make one code together.
 
@@ -57,7 +57,7 @@ After a correct code the call says the lane and the store, for example: "That is
 - **2**: Does not connect. The call goes back to the welcome, and you need a new code to try again.
 - **8 and 9**: The call says nothing.
 
-0 has no use here. "Yes" does what 1 does, and "no" does what 2 does. A yes said before the question has gone out does not count, and the call asks again. This yes only asks for the connection: it sends no request, and the cashier must still accept you.
+0 has no use here. "Yes" does what 1 does, and "no" does what 2 does. A yes said before the question has gone out does not count, and the call asks again. If you say nothing for about 5 seconds after the question, the call says "Please say yes or no.", once each time it has asked. This yes only asks for the connection: it sends no request, and the cashier must still accept you.
 
 ## Waiting for the cashier
 
@@ -67,25 +67,27 @@ The call says "Waiting for the cashier to accept." No key does anything until th
 
 - **8 and 9**: The call says nothing.
 
-When the cashier accepts, you hear: "Connected. Ask about your bill or press 0 for help." If the cashier rejects the call, or does not accept within 30 seconds, the call says that pairing did not complete and goes back to the welcome.
+When the cashier accepts, you hear: "Connected. Ask about your bill, for example, what is my total." If the cashier rejects the call, or does not accept within 30 seconds, the call says that pairing did not complete and goes back to the welcome.
 
 ## Asking about the bill
 
 <!-- keypad: linked -->
 
-This is the main part of both kinds of call. You can speak or use these keys. If you may have begun to speak before the call was connected or the demo started, the call does not use those words and says: "I did not catch that. Please say it again." This can also happen to a sentence that was new.
+This is the main part of both kinds of call. You can speak or use these keys. If you may have begun to speak before the call was connected or the demo started, the call does not use those words and says: "I did not catch that. Please say it again." This can also happen to a sentence that was new. If the call then fails to understand you a second time in a row, it names the keypad: "Press the hash key for the keypad menu, or 0 for help."
 
-- **0**: Help. Says the keys of this part of the call.
+- **0**: Help. Says the keys of this part of the call. Saying "which keys" does the same.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
 - **5**: Says the discounts on the bill.
 - **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the simulated cashier has your request and has not reviewed it, the status is "The simulated cashier received your request and is checking it." Asking for the status in speech does the same.
 - **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since.
-- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8.
+- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8, but while a request is open the last sentence is then "You can ask for its status."
 - **9** (solo demo): Has the simulated cashier review the request you sent at once. You do not need it: the review begins by itself about 5 seconds after the call has said that the request was received, if you do nothing in that time. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call with the default settings it always says that.
 - **8 and 9** (staffed call): The call says nothing. Only the cashier can do these things.
 - **Star (\*)**: Pauses speech, so that what you say is not acted on. The microphone may still send audio to the speech providers. Keys still work. Press it again to turn speech back on.
 - **Hash (#)**: Opens the keypad menu, where you can ask for a change without speaking.
+
+You can say "repeat" for 7, "the status" for 6 and "stop listening" to pause speech. "Help" or "What can I say?" gives examples of what to say. All of these work without the language model. [Section 6.2 of the features](FEATURES.md#62-key-map) has the list.
 
 1 and 2 have no use here. A 1 in this part of the call never sends a request. In a staffed call, "I'm finished" changes nothing, and the call says: "The cashier finishes the checkout."
 
@@ -143,20 +145,20 @@ Say yes to send it or no to cancel it, or use a key. The message does not name t
 
 Wait for the end of the message. These are the keys once the call knows that the message has finished:
 
-- **1**: Sends the request. If you have just spoken and the call is still working out your words, this 1 does not count. The call says so, and the next 1 sends.
+- **1**: Sends the request. If the call is still working out something you said, or has just asked you something back, this 1 does not count. The call says "Nothing was sent yet. Let me ask again." and reads the question again. Until that reading begins, only 2 and star do anything, and other keys get no line. Press 1 once more when the question has ended.
 - **2**: Cancels the request. It works at any time, also before the message has finished.
 - **7**: Reads the request again.
 - **0, 3, 4, 5, 6, 8 and 9**: The call says nothing, and the request still waits.
 - **Star (\*)**: Cancels the request and pauses speech. It works at any time. If speech was already paused, it turns speech on again and the request still waits.
 - **Hash (#)**: Does nothing while the request waits, unless the message has been interrupted three times and the call has stopped reading it. It then cancels the request and opens the keypad menu.
 
-A key other than 2 and star, pressed before the message has finished, does not count. The call says, once for each reading: "That key came before the message finished, so it did not count. Nothing was sent."
+A key other than 2 and star, pressed before the message has finished, does not count. The call says, once for each reading: "That key came too early, so it did not count. Nothing was sent."
 
 On a phone call with the default settings the call never knows that the message has finished. 2 and star work as above. Any other key, during the reading or after it, makes the call say this and then read the request again: "I could not confirm that the message finished playing, so nothing was sent. I will read it again." The one exception is a reading that you spoke over: see the next paragraph. With `PLAYBACK_TRACKER=event`, a key other than 2 and star, pressed while the message is still playing, gets these same words, and the request is read again. So does such a key pressed after the message has ended, when something the platform reported since has put that end in doubt.
 
 A clear "yes" does what 1 does, and a clear "no" does what 2 does, at any time. A yes counts only if you begin it after the message has ended, and if the call has said nothing since the message but "Please say yes or no." A yes with other words, apart from a few polite ones such as "please" or "thank you", does not count. If a yes does not count, the call says "Nothing was sent yet. Let me ask again." and asks again. When it cannot tell whether the message finished, as on every phone call with the default settings, it says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." There too, a yes that cut the message off gets "Nothing was sent yet. Let me ask again." On such a call it reads the message again at most twice in a row, unless you press a key. After that it says: "I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill." [Section 6.5 of the features](FEATURES.md#65-confirmation-discipline) has the whole rule.
 
-If you say nothing for about 5 seconds after the message has finished, the call says: "Please say yes or no." If it has not worked out something you said before, it reads the message again instead. While it is still working on those words, it waits longer, until about 15 seconds after you said them. When it cannot tell whether the message finished, it says so instead and reads the message again. If you speak over the message, other than with a clear no, the call reads it again. A key other than 2 and star, pressed between the interrupted reading and the next one, does not count, and the call says so. After three interrupted readings it stops and says: "The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu." A request that is not sent within 45 seconds is dropped, and the call says so.
+If you say nothing for about 5 seconds after the message has finished, the call says: "Please say yes or no." If it has not worked out something you said before, it reads the message again instead. While it is still working on those words, it waits longer, until about 15 seconds after you said them. When it cannot tell whether the message finished, it says so instead and reads the message again. If you speak over the message, other than with a clear no, the call reads it again. A key other than 2 and star, pressed between the interrupted reading and the next one, does not count, and the call says so. After three interrupted readings it stops and says: "The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu." While speech is paused, it names only the keys. If you ask something about the bill instead of answering, the call answers and then reads the request again. It also reads it again when it says why it cannot do what you asked, that it cannot help, or that it did not catch your words. All of this holds after three interrupted readings too, but a sound without words, such as a cough, then brings no new reading. A request that is not sent within 45 seconds is dropped, and the call says so.
 
 ## After the offer to withdraw a request
 
@@ -166,7 +168,7 @@ If you say nothing for about 5 seconds after the message has finished, the call 
 
 Say yes or no, or use a key. The same rules hold as after a readback, also for when the call names the keys. Once the message has finished:
 
-- **1**: Withdraws the request. A 1 pressed while the call is still working out what you said does not count, as above.
+- **1**: Withdraws the request. A 1 pressed while the call is still working out what you said does not count, as above: the call says "Your request was not withdrawn yet. Let me ask again." and reads the offer again.
 - **2**: Keeps the request. It works at any time, also before the message has finished. In a solo demo the call then says: "Nothing was sent. Your request was not withdrawn and is still open."
 - **7**: Says the offer again.
 - **0, 3, 4, 5, 6, 8 and 9**: The call says nothing, and the offer still waits.

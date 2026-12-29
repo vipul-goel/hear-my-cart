@@ -136,7 +136,7 @@ The shopper does not look at any screen, the phone's included, once the call is 
 |---|---|---|---|---|
 | N1 | Calls and listens to the welcome. | The welcome, which says it is an automated AI assistant and that the store is a simulation, and asks the caller to say "demo" or "code". | Not performed yet | |
 | N2 | Says "code", then says the six digits. If the call does not understand, presses 2 or types the digits. | The store and lane are read back, then "Shall I connect you?" | Not performed yet | |
-| N3 | Says "yes", or presses 1. The cashier accepts. | "Waiting for the cashier to accept.", then "Connected. Ask about your bill or press 0 for help." | Not performed yet | |
+| N3 | Says "yes", or presses 1. The cashier accepts. | "Waiting for the cashier to accept.", then "Connected. Ask about your bill, for example, what is my total." | Not performed yet | |
 | N4 | Asks how many coffees there are, over the talking. | "Instant coffee. Two packets are on the register." | Not performed yet | |
 | N5 | Asks to have the instant coffee made one. | The readback, ending with its question: "Ask the cashier to change two packets to one?" It names no key. | Not performed yet | |
 | N6 | Says and presses nothing for a minute while the second person goes on talking. | No request card appears at the register. Note what the call says. | Not performed yet | |

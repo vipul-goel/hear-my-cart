@@ -67,7 +67,7 @@ It follows keyword rules:
 - a new quantity or a removal: `Remove the bread.`, or `Ask them to make it one.` right after a question about the coffee;
 - a price or discount review: `Ask them to check the rice discount.`
 
-To most other sentences the call answers "I can't help with that. Press 0 for help." It cannot turn on alerts or follow an item, and no key does.
+To most other sentences the call answers "I can't help with that. Say help to hear what you can ask.", and from the second time in a row "I can't help with that. Press 0 for help." It cannot turn on alerts or follow an item, and no key does.
 
 ### The built page
 
@@ -113,7 +113,7 @@ The model never:
 - chooses a lane or a call;
 - receives the code when the caller says or types it to pair, or the caller's number. At the welcome and during pairing the server reads speech itself, from fixed lists of words. It also removes long runs of digits from what the caller says before the model gets it.
 
-Keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call offers the keypad, and a correction can be prepared by keys alone.
+Keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call asks the caller to say it again, and names the keypad from the second failure in a row on. A correction can be prepared by keys alone.
 
 The chosen model is `claude-opus-5-5`. In one comparison run it read all 97 scripted sentences it was given as meant, with a median of 1106 ms. [Section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures for the three models compared. They are times for typed text, not for a phone call.
 
