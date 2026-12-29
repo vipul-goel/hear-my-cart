@@ -88,5 +88,5 @@ describe('[T06][F05] a sentence that only shows that the caller listens', () => 
   it('[T06][F05] a very long sentence is read without trouble, and is not on the list', () => {
     expect(showsListening('okay '.repeat(20_000))).toBe(false);
     expect(showsListening(`okay${' '.repeat(100_000)}sure`)).toBe(false);
-  });
+  }, 5_000);
 });

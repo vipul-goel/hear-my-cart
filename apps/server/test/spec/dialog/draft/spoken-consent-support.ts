@@ -629,7 +629,8 @@ export async function armed(setting: Setting): Promise<QuestionCall> {
 }
 
 /**
- * A call that has just said that it still cannot tell, after a yes to each of three readings. The
+ * A call that has just said that it still cannot tell, after a yes to each of three readings. None of
+ * them counted, so from the second on the question has its keys. The
  * default tracker knows the end of none. The one that goes by the platform's events loses it here to
  * a platform error in the middle of each reading, and can tell the end of the next one.
  */
@@ -647,7 +648,8 @@ export async function askingInVain(setting: Setting): Promise<QuestionCall> {
     await call.speak('Yes.');
     // An error may have the line that it hit said again before the yes.
     const said = call.heard();
-    if (reading < 3) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.question]);
+    if (reading === 1) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.question]);
+    else if (reading === 2) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.withKeys]);
     else expect(said.at(-1)).toBe(STILL_CANNOT_TELL[setting.kind]);
   }
   call.expectNothing('three yeses');

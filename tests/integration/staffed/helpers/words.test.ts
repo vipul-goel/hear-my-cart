@@ -31,6 +31,7 @@ import {
   PAIRING_NOT_COMPLETED,
   READBACK_STOPPED,
   READBACK_WITHHELD,
+  READBACK_WITHHELD_WITH_KEYS,
   READY_TOTAL_STALE,
   REQUEST_ALREADY_OPEN,
   REQUEST_CANCELLED,
@@ -193,6 +194,24 @@ describe('[T06] the sentences of a readback', () => {
     expect(caller.heard()).toEqual([SAY_YES_OR_NO, FEED_LOST]);
     await caller.hearOut();
     expect(await caller.press('7')).toEqual([READBACK_WITHHELD]);
+  });
+
+  it('[T06] a 1 for a request that could not be read, because the bill cannot be checked', async () => {
+    const { world, a } = await openTwoLanes();
+    const { caller, cashier } = a;
+    // The bill is lost early in the readback, so that the request still waits when the 1 comes.
+    cashier.stopHeartbeats();
+    await world.pass(world.config.timing.staleAfterMs - 5_000);
+    await askFor(world, a, NO_BREAD);
+    await world.pass(5_000);
+    expect(caller.heard()).toEqual([FEED_LOST]);
+    await caller.hearReadbackOut();
+    expect(await caller.press('7')).toEqual([READBACK_WITHHELD]);
+    await caller.hearOut();
+    const told = await caller.press('1');
+    await world.pass(world.config.timing.alertQuietMs);
+    expect([...told, ...caller.heard()]).toEqual([READBACK_WITHHELD_WITH_KEYS]);
+    expect(cashier.cards()).toEqual([]);
   });
 });
 

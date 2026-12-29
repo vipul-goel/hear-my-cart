@@ -56,7 +56,7 @@ import {
  *
  * While the view of the bill is stale, or has a gap in the register's events, no reading of a
  * request is said. In its place the caller hears one fixed line, word for word. That line is not a
- * reading: a 1 after it sends no card and gets the line again. Once the view is whole, 7 reads the
+ * reading: a 1 after it sends no card and gets the line with the keys. Once the view is whole, 7 reads the
  * request in full, and one fresh 1 after that reading sends exactly one card. Each test pins the
  * whole list of what the caller heard while the view was not available: when the source turned
  * stale, it starts with the feed-loss notice, which the call says by itself; for a gap it has none.
@@ -67,8 +67,13 @@ import {
  * what the caller said or any other value of the call.
  */
 
-/** The line said in place of a reading while the bill cannot be checked, word for word. */
+/**
+ * The line said in place of a reading while the bill cannot be checked, word for word, and as it is
+ * in answer to a key that did nothing.
+ */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** Said by itself, once, as the register's source turns stale, word for word. */
@@ -221,7 +226,7 @@ function heardSince(conversation: Conversation, mark: number): string[] {
 
 describe('[T13] no readback while the call cannot check the bill, in a whole staffed call', () => {
   it.each(UNAVAILABLE_REASONS)(
-    '[T13] [T06] after the readback is heard to the end the view of the bill is %s: 7 gives only the line that the request cannot be read back, a 1 after that line sends no card and gets the line again, and once the view is whole 7 reads the request in full and one fresh 1 sends one card',
+    '[T13] [T06] after the readback is heard to the end the view of the bill is %s: 7 gives only the line that the request cannot be read back, a 1 after that line sends no card and gets the line with the keys, and once the view is whole 7 reads the request in full and one fresh 1 sends one card',
     async (reason) => {
       const conversation = await staffedConversation();
       conversation.model.answer(
@@ -247,11 +252,11 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
       await wait(conversation, conversation.timing.consentGuardMs);
       const forOne = await spokenAfter(conversation, () => press(conversation, '1'));
       expectNoCard(conversation, 'a 1 after the line sends no card');
-      expect(forOne, 'what the 1 gets').toEqual([WITHHELD]);
+      expect(forOne, 'what the 1 gets').toEqual([WITHHELD_WITH_KEYS]);
       expect(
         heardSince(conversation, mark),
         'everything heard while the bill could not be checked',
-      ).toEqual([...notice, WITHHELD, WITHHELD]);
+      ).toEqual([...notice, WITHHELD, WITHHELD_WITH_KEYS]);
 
       const reread = await spokenAfter(conversation, async () => {
         conversation.fake.register.setAvailability(null);
@@ -265,7 +270,7 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
     },
   );
 
-  it('[T13] [T06] a removal chosen in the keypad menu, with the view of the bill gone stale before its readback is sent: the line takes the place of the first reading, a 1 sends no card and gets the line again, and once the view is whole 7 reads the removal in full and one fresh 1 sends one card', async () => {
+  it('[T13] [T06] a removal chosen in the keypad menu, with the view of the bill gone stale before its readback is sent: the line takes the place of the first reading, a 1 sends no card and gets the line with the keys, and once the view is whole 7 reads the removal in full and one fresh 1 sends one card', async () => {
     const conversation = await staffedConversation();
     await press(conversation, '#');
     await drain(conversation);
@@ -288,11 +293,11 @@ describe('[T13] no readback while the call cannot check the bill, in a whole sta
 
     const forOne = await spokenAfter(conversation, () => press(conversation, '1'));
     expectNoCard(conversation, 'a 1 after the line sends no card');
-    expect(forOne, 'what the 1 gets').toEqual([WITHHELD]);
+    expect(forOne, 'what the 1 gets').toEqual([WITHHELD_WITH_KEYS]);
     expect(
       heardSince(conversation, mark),
       'everything heard while the bill could not be checked',
-    ).toEqual([FEED_LOSS, WITHHELD, WITHHELD]);
+    ).toEqual([FEED_LOSS, WITHHELD, WITHHELD_WITH_KEYS]);
 
     const reread = await spokenAfter(conversation, async () => {
       conversation.fake.register.setAvailability(null);

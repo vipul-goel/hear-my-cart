@@ -46,9 +46,9 @@ const REMOVE_THEM = 'Actually, remove them.';
 const LEAVE_IT = 'Wait, leave it.';
 const TOTAL = 'What is the total?';
 
-/** Said in place of the readback while the bill cannot be checked, also in answer to a key. */
+/** Said in place of the readback while the bill cannot be checked, after the first 1 that did not count. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 
 /** The offer to withdraw the removal of instant coffee, as it is read. */
 const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';

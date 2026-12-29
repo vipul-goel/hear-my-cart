@@ -53,14 +53,14 @@ describe('[T12] the recovery prompt and the line after two questions back', () =
     }
   });
 
-  it('[T12] from the second failure in a row on, with no confirmation waiting: the keypad menu and help, which is also the form when none is given', () => {
+  it('[T06][T12] from the second failure in a row on, with no confirmation waiting: the keypad menu and help, which is also the form when none is given', () => {
     for (const failure of INTENT_FAILURES) {
       expect(recoveryText(failure, 'later'), failure).toBe(LATER_RECOVERY);
       expect(recoveryText(failure), failure).toBe(LATER_RECOVERY);
     }
   });
 
-  it('[T12] the line after two questions back names the keypad menu and help with no confirmation waiting, whatever came before it', () => {
+  it('[T06][T12] the line after two questions back names the keypad menu and help with no confirmation waiting, whatever came before it', () => {
     expect(recoveryText('clarificationLimit', 'first')).toBe(NOTHING_WAITING_KEYPAD);
     expect(recoveryText('clarificationLimit', 'later')).toBe(NOTHING_WAITING_KEYPAD);
     expect(recoveryText('clarificationLimit')).toBe(NOTHING_WAITING_KEYPAD);

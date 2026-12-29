@@ -381,12 +381,11 @@ describe.each(PLAYBACK_TRACKERS)(
       const asked = await askedByKeypad();
       const { world, party, pass } = asked;
       const { caller } = party;
-      // The question names the keys from the second failure in a row, but never on a call that cannot
-      // tell whether it was heard, where no key would count either.
-      const again = consents ? `${ONE_COFFEE.readback}${KEYS_OF_ANSWER}` : ONE_COFFEE.readback;
+      // The question names the keys from the second failure in a row on, whatever the call can tell of
+      // what was heard.
       for (const [words, question] of [
         ['Yes, approve it.', ONE_COFFEE.readback],
-        ['Yes, marmalade.', again],
+        ['Yes, marmalade.', `${ONE_COFFEE.readback}${KEYS_OF_ANSWER}`],
       ] as const) {
         await caller.relay.playOut({ pass });
         await pass(world.config.timing.consentGuardMs + waitToSpeakMs(words));

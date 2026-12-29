@@ -27,8 +27,24 @@ const PAUSED =
 const STOPPED =
   'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
-/** The same two as they are while speech is paused, and only then. */
+/** From this line on the call reads the question no more by itself. */
+const GIVES_UP =
+  'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
+const GIVES_UP_OFFER =
+  'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.';
+const CANNOT_CONFIRM =
+  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+/** What the caller can do then with the question that waits. */
+const HEAR_REQUEST =
+  'Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.';
+const HEAR_OFFER =
+  'Say repeat or press 7 to hear the offer again, or say no or press 2 to keep your request.';
+const TRY_AGAIN = 'Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+const TOTAL = 'Your current total is nine hundred rupees.';
+/** STOPPED and WITHHELD as they are while speech is paused, and only then. */
 const STOPPED_KEYS_ALONE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 const WITHHELD_KEYS_ALONE =
@@ -38,6 +54,8 @@ const IN_MENU = 'In the keypad menu, please use the keys. Press 0 to leave it.';
 /** The events of a record, one second apart. */
 type Step =
   | readonly ['speech', string]
+  /** The same over a reading, as far as the call can tell. */
+  | readonly ['over', string]
   | readonly ['key', string]
   | readonly ['cut']
   | readonly ['bill', boolean]
@@ -49,6 +67,8 @@ const record = (...steps: readonly Step[]): CallEvent[] =>
     switch (step[0]) {
       case 'speech':
         return { at, kind: 'speech', words: step[1] };
+      case 'over':
+        return { at, kind: 'speech', words: step[1], over: true };
       case 'key':
         return { at, kind: 'key', key: step[1] };
       case 'cut':
@@ -72,6 +92,24 @@ const keyed = (key: string, ...lines: readonly string[]): Step[] => [
   ['key', key],
   ...lines.map((line) => ['line', line, 'key'] as const),
 ];
+/** The call gives up on a question that nobody answered. No answer has failed. */
+const givenUpInSilence = (question = QUESTION, line = GIVES_UP): Step[] => [
+  ...answered('Make the coffee one.', question),
+  ['line', CANNOT_CONFIRM, 'nothing'],
+  ['line', question, 'nothing'],
+  // A 1 whose reading was not heard to its end is no failed answer either.
+  ...keyed('1', CANNOT_CONFIRM, question),
+  ['line', line, 'nothing'],
+];
+/** The same after three yeses that did not count. */
+const givenUpByVoice = (): Step[] => [
+  ...answered('Make the coffee one.', QUESTION),
+  ...answered('Yes.', CANNOT_CONFIRM, QUESTION),
+  ...answered('Yes.', CANNOT_CONFIRM, WITH_KEYS),
+  ...answered('Yes.', GIVES_UP),
+];
+const DID_NOT_CATCH = "Sorry, I didn't catch that.";
+const FIRST_FAILURE = `${DID_NOT_CATCH} Please say it again.`;
 
 describe('[T12][F08] what counts as naming a key', () => {
   it.each([
@@ -221,6 +259,13 @@ describe('[T12][F08] lines the check must find', () => {
       ...keyed('1', 'Nothing was sent yet. Let me ask again.', WITH_KEYS),
     ],
     [
+      'the question with its keys after one failure and a question back',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('sing a song', "I can't help with that.", QUESTION),
+      ...answered('that one', 'Do you mean instant coffee?', WITH_KEYS),
+    ],
+    [
       'the keypad offered for two questions back, when nothing was asked back',
       `You can use the keypad instead. ${HASH_OR_HELP}`,
       ...answered('that one', `You can use the keypad instead. ${HASH_OR_HELP}`),
@@ -258,6 +303,203 @@ describe('[T12][F08] lines the check must find', () => {
       ...keyed('*', PAUSED),
       ['bill', false],
       ...keyed('7', WITHHELD),
+    ],
+    [
+      'words and keys in place of a question while speech is paused',
+      WITHHELD_WITH_KEYS,
+      ...keyed('*', PAUSED),
+      ['bill', false],
+      ...keyed('1', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the keys in place of a question the first time, in answer to speech',
+      WITHHELD_WITH_KEYS,
+      ['bill', false],
+      ...answered('Make the coffee one.', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same by itself, when the reading is tried again',
+      WITHHELD_WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['bill', false],
+      ['cut'],
+      ['line', WITHHELD_WITH_KEYS, 'nothing'],
+    ],
+    [
+      'the same after 7, which asks for the reading',
+      WITHHELD_WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['bill', false],
+      ...keyed('7', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same after the key of the menu that made the request',
+      WITHHELD_WITH_KEYS,
+      ...keyed('#', 'Keypad menu. Bread, one loaf. Press 1 to choose it, or 2 for the next item.'),
+      ['bill', false],
+      ...keyed('2', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same after one failed answer',
+      WITHHELD_WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['bill', false],
+      ...answered('Okay.', "I can't help with that.", WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same after one 1 that did not count',
+      WITHHELD_WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['bill', false],
+      ...keyed('1', 'Nothing was sent yet. Let me ask again.', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same after an answer between two that failed',
+      WITHHELD_WITH_KEYS,
+      ['bill', false],
+      ...answered('Make the coffee one.', WITHHELD),
+      ...answered('Okay.', "I can't help with that.", WITHHELD),
+      ...answered('What is my total?', 'I cannot check the bill right now.', WITHHELD),
+      ...answered('Okay.', "I can't help with that.", WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the same for a new request, though the keys were asked for at the one before',
+      WITHHELD_WITH_KEYS,
+      ['bill', false],
+      ...answered('Make the coffee one.', WITHHELD),
+      ...answered('Which keys?', WITHHELD_WITH_KEYS),
+      ...answered('No.', 'Request cancelled. Nothing was sent.'),
+      ...answered('Make the coffee one.', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the words in place of a question, though the bill can be checked',
+      WITHHELD,
+      ...answered('Make the coffee one.', WITHHELD),
+    ],
+    [
+      'the words in place of a question, though the bill can be checked again',
+      WITHHELD,
+      ['bill', false],
+      ['bill', true],
+      ...answered('Make the coffee one.', WITHHELD),
+    ],
+    [
+      'the words with the keys when the bill can be checked',
+      WITHHELD_WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('Which keys?', WITH_KEYS),
+      ['bill', false],
+      ['bill', true],
+      ...answered('Repeat.', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the question with its keys after a reminder in a silence and one "okay"',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['line', 'Please say yes or no.', 'nothing'],
+      ...answered('Okay.', 'Please say yes or no.', WITH_KEYS),
+    ],
+    [
+      'the question with its keys after two silences and one failed answer',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ['line', CANNOT_CONFIRM, 'nothing'],
+      ['line', QUESTION, 'nothing'],
+      ['line', CANNOT_CONFIRM, 'nothing'],
+      ['line', QUESTION, 'nothing'],
+      ...answered('Okay.', "I can't help with that.", WITH_KEYS),
+    ],
+    [
+      'the keys of the menu, when a question waits that is not read again',
+      `Sorry, I didn't catch that. ${HASH_OR_HELP}`,
+      ...givenUpByVoice(),
+      ...answered('hello there', `Sorry, I didn't catch that. ${HASH_OR_HELP}`),
+    ],
+    [
+      'the line for three interruptions after two of them and a yes over the question, which is none',
+      STOPPED,
+      ...answered('Make the coffee one.', QUESTION),
+      ['over', 'What is my total?'],
+      ['line', TOTAL, 'speech'],
+      ['line', QUESTION, 'speech'],
+      ['over', 'What is my total?'],
+      ['line', TOTAL, 'speech'],
+      ['line', QUESTION, 'speech'],
+      ['over', 'Yes.'],
+      ['line', 'Nothing was sent yet. Let me ask again.', 'speech'],
+      ['line', STOPPED, 'speech'],
+    ],
+    [
+      'the question with its keys after the offer of the keypad alone, which is one failure',
+      WITH_KEYS,
+      ...givenUpInSilence(),
+      ...answered('that one', 'Do you mean instant coffee or filter coffee?'),
+      ...answered('the other', `You can use the keypad instead. ${HEAR_REQUEST}`),
+      ...answered('Repeat.', WITH_KEYS),
+    ],
+    [
+      'the keypad offered with the ways to go on, when help was given after the one question back',
+      `You can use the keypad instead. ${HEAR_REQUEST}`,
+      ...givenUpInSilence(),
+      ...answered('that one', 'Do you mean instant coffee or filter coffee?'),
+      ...answered('Help.', 'You can say no to cancel your request, or ask about your bill.'),
+      ...answered('that one', `You can use the keypad instead. ${HEAR_REQUEST}`),
+    ],
+    [
+      'the keypad offered with nothing waiting, when something the call cannot do came after the one question back',
+      `You can use the keypad instead. ${HASH_OR_HELP}`,
+      ...answered('that one', 'Do you mean tea?'),
+      ...answered('sing a song', "I can't help with that. Say help to hear what you can ask."),
+      ...answered('that one', `You can use the keypad instead. ${HASH_OR_HELP}`),
+    ],
+    [
+      'the question with its keys, read by itself after one failure and a sound that was not caught',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('sing a song', "I can't help with that.", QUESTION),
+      ['line', 'I did not catch that.', 'nothing'],
+      ['line', WITH_KEYS, 'nothing'],
+    ],
+    [
+      'the ways to go on at the first failure after a sound that was not caught',
+      `${DID_NOT_CATCH} ${HEAR_REQUEST}`,
+      ...givenUpInSilence(),
+      ['line', 'I did not catch that. Please say it again.', 'nothing'],
+      ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+    ],
+    [
+      'the question with its keys after one failure and "repeat", which is none',
+      WITH_KEYS,
+      ...givenUpInSilence(),
+      ...answered('hello there', FIRST_FAILURE),
+      ...answered('Repeat.', CANNOT_CONFIRM, WITH_KEYS),
+    ],
+    [
+      'the keys in place of the question of a new request, asked for right after a sound cut in',
+      WITHHELD_WITH_KEYS,
+      ['bill', false],
+      ...answered('Make the coffee one.', WITHHELD),
+      ...answered('hello there', DID_NOT_CATCH, WITHHELD),
+      ...answered('hello there', DID_NOT_CATCH, WITHHELD_WITH_KEYS),
+      ['cut'],
+      ...answered('Remove the tea.', WITHHELD_WITH_KEYS),
+    ],
+    [
+      'the question with its keys, when the same request is asked for anew after two failures',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('hello there', DID_NOT_CATCH, QUESTION),
+      ...answered('hello there', DID_NOT_CATCH, WITH_KEYS),
+      ...answered('Make the coffee one.', WITH_KEYS),
+    ],
+    [
+      'the same right after a sound cut in',
+      WITH_KEYS,
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('hello there', DID_NOT_CATCH, QUESTION),
+      ...answered('hello there', DID_NOT_CATCH, WITH_KEYS),
+      ['cut'],
+      ...answered('Make the coffee one.', WITH_KEYS),
     ],
     [
       'words to say after three interruptions while speech is paused',
@@ -299,6 +541,33 @@ describe('[T12][F08] the same lines where they belong', () => {
       ...answered('hello there', `Sorry, I didn't catch that. ${HASH_OR_HELP}`),
     ],
     [
+      'three interruptions by words over the readings, where the call cannot tell that they were over',
+      ...answered('Make the coffee one.', QUESTION),
+      ['over', 'What is my total?'],
+      ['line', TOTAL, 'speech'],
+      ['line', QUESTION, 'speech'],
+      ['over', 'What is my total?'],
+      ['line', TOTAL, 'speech'],
+      ['line', QUESTION, 'speech'],
+      ['over', 'that one'],
+      ['line', 'Do you mean instant coffee?', 'speech'],
+      ['line', STOPPED, 'speech'],
+    ],
+    [
+      'the question with its keys after two failures and a question back, which is no answer',
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('sing a song', "I can't help with that.", QUESTION),
+      ...answered('sing a song', "I can't help with that.", WITH_KEYS),
+      ...answered('that one', 'Do you mean instant coffee?', WITH_KEYS),
+    ],
+    [
+      'the question with its keys after "okay" twice, with a reminder in a silence between the two',
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('Okay.', 'Please say yes or no.', QUESTION),
+      ['line', 'Please say yes or no.', 'nothing'],
+      ...answered('Right.', 'Please say yes or no.', WITH_KEYS),
+    ],
+    [
       'a key with no action between two failures',
       ...answered('hello there', "Sorry, I didn't catch that. Please say it again."),
       ...keyed('1', NO_KEY_HERE),
@@ -318,6 +587,25 @@ describe('[T12][F08] the same lines where they belong', () => {
       ...answered('hello there', `Sorry, I didn't catch that. ${HASH_OR_HELP}`),
     ],
     [
+      'the keypad at the second question back, with words that were not caught between the two',
+      ...answered('that one', 'Do you mean tea?'),
+      ...answered('hello there', FIRST_FAILURE),
+      ...answered('that one', `You can use the keypad instead. ${HASH_OR_HELP}`),
+    ],
+    [
+      'the line for three interruptions, with a yes over the question between the second and the third',
+      ...answered('Make the coffee one.', QUESTION),
+      ['cut'],
+      ['line', QUESTION, 'nothing'],
+      ['cut'],
+      ['line', QUESTION, 'nothing'],
+      ['over', 'Yes.'],
+      ['line', 'Nothing was sent yet. Let me ask again.', 'speech'],
+      ['line', QUESTION, 'speech'],
+      ['cut'],
+      ['line', STOPPED, 'nothing'],
+    ],
+    [
       'everything while speech is paused',
       ...keyed('*', PAUSED),
       ['line', 'A request is already open. Press 6 for its status.', 'nothing'],
@@ -334,14 +622,42 @@ describe('[T12][F08] the same lines where they belong', () => {
       ['line', STOPPED_KEYS_ALONE, 'nothing'],
     ],
     [
-      'the words and then the keys in place of a question, in answer to a key',
+      'the words in place of a question in answer to 7, and the keys after them for a key in vain',
+      ...answered('Make the coffee one.', QUESTION),
       ['bill', false],
+      ...keyed('7', WITHHELD),
+      ...keyed('1', WITHHELD_WITH_KEYS),
+      ...keyed('5', WITHHELD_WITH_KEYS),
       ...keyed('7', WITHHELD),
       ['cut'],
       ['cut'],
       ['key', '7'],
       ['cut'],
       ['line', STOPPED, 'key'],
+    ],
+    [
+      'the keys in place of a question once they were asked for, also by itself and after 7',
+      ['bill', false],
+      ...answered('Make the coffee one.', WITHHELD),
+      ...answered('Which keys?', WITHHELD_WITH_KEYS),
+      ...answered('What is my total?', 'I cannot check the bill right now.', WITHHELD_WITH_KEYS),
+      ...keyed('7', WITHHELD_WITH_KEYS),
+      ['cut'],
+      ['line', WITHHELD_WITH_KEYS, 'nothing'],
+      ['bill', true],
+      ...answered('Repeat.', WITH_KEYS),
+    ],
+    [
+      'the keys in place of a question from the second failed answer in a row on, whichever came first',
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('Okay.', "I can't help with that.", QUESTION),
+      ['bill', false],
+      ...answered('Yes.', 'Nothing was sent yet. Let me ask again.', WITHHELD_WITH_KEYS),
+      ...answered('Okay.', "I can't help with that.", WITHHELD_WITH_KEYS),
+      ...answered('What is my total?', 'I cannot check the bill right now.', WITHHELD),
+      ...answered('Okay.', "I can't help with that.", WITHHELD),
+      ['bill', true],
+      ...answered('Okay.', "I can't help with that.", WITH_KEYS),
     ],
     [
       'the word forms in answer to speech and by itself',
@@ -392,6 +708,14 @@ const EXCEPTED: Readonly<
     not: [
       [['cut'], ['cut'], ['line', STOPPED, 'nothing']],
       answered('What is my total?', STOPPED),
+      // Words over two readings only.
+      [
+        ...answered('Make the coffee one.', QUESTION),
+        ['over', 'What is my total?'],
+        ['line', QUESTION, 'speech'],
+        ['over', 'What is my total?'],
+        ['line', STOPPED, 'speech'],
+      ],
       // The third reading was cut off by words, which have their own answer.
       [
         ...answered('Make the coffee one.', QUESTION),
@@ -432,12 +756,69 @@ const EXCEPTED: Readonly<
       ],
     ],
   },
-  withheldReading: {
-    line: WITHHELD,
-    applies: [['bill', false], ...answered('Make the coffee one.', WITHHELD)],
+  questionGivenUp: {
+    line: `${DID_NOT_CATCH} ${HEAR_REQUEST}`,
+    applies: [
+      // The failures before the call gave up count too.
+      ...givenUpByVoice(),
+      ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ...answered('What is my total?', TOTAL),
+      ...answered('hello there', FIRST_FAILURE),
+      ...answered('sing a song', `I can't help with that. ${HEAR_REQUEST}`),
+      ['bill', false],
+      ...answered('hello there', `${DID_NOT_CATCH} ${TRY_AGAIN}`),
+      ['bill', true],
+      ...answered('What is my total?', TOTAL),
+      // Two questions back bring them, whatever failed before.
+      ...answered('that one', 'Do you mean instant coffee or filter coffee?'),
+      ...answered('the other', `You can use the keypad instead. ${HEAR_REQUEST}`),
+      ...answered('No.', 'Request cancelled. Nothing was sent.'),
+      ...givenUpInSilence(OFFER, GIVES_UP_OFFER),
+      ...answered('hello there', FIRST_FAILURE),
+      ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_OFFER}`),
+      ['bill', false],
+      ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_OFFER}`),
+    ],
     not: [
-      answered('Make the coffee one.', WITHHELD),
-      [['bill', false], ['bill', true], ...answered('Make the coffee one.', WITHHELD)],
+      // The first failure: the silence before it, and a 1 that could not count, are none.
+      [...givenUpInSilence(), ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`)],
+      // The first one after a turn that was understood.
+      [
+        ...givenUpByVoice(),
+        ...answered('What is my total?', TOTAL),
+        ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ],
+      // The question is still read again by itself.
+      [
+        ...answered('Make the coffee one.', QUESTION),
+        ...answered('Okay.', "I can't help with that.", QUESTION),
+        ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ],
+      // Nothing waits any more.
+      [
+        ...givenUpByVoice(),
+        ...answered('No.', 'Request cancelled. Nothing was sent.'),
+        ...answered('hello there', FIRST_FAILURE),
+        ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ],
+      // The ways on of another question, or of a bill in another state.
+      [...givenUpByVoice(), ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_OFFER}`)],
+      [...givenUpByVoice(), ...answered('hello there', `${DID_NOT_CATCH} ${TRY_AGAIN}`)],
+      [
+        ...givenUpByVoice(),
+        ['bill', false],
+        ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ],
+      [
+        ...givenUpInSilence(OFFER, GIVES_UP_OFFER),
+        ...answered('hello there', FIRST_FAILURE),
+        ...answered('hello there', `${DID_NOT_CATCH} ${HEAR_REQUEST}`),
+      ],
+      // The keypad is offered, and the call asked nothing back.
+      [
+        ...givenUpByVoice(),
+        ...answered('that one', `You can use the keypad instead. ${HEAR_REQUEST}`),
+      ],
     ],
   },
   keypadMenu: {

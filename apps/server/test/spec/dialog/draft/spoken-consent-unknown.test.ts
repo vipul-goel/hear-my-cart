@@ -18,9 +18,10 @@ import {
 /*
  * The default playback tracker, which never knows whether a line has finished (docs/FEATURES.md,
  * section 6.5; docs/TEST_PLAN.md, T06). On such a call no yes and no 1 can count. The call must say
- * so in plain words, after at most two readings of its own, and must not offer a key that would not
- * work either. An open request that could be withdrawn cannot be sent on such a call, so the offer
- * to withdraw is met here with a request that is already on the screen.
+ * so in plain words, after at most two readings of its own. Until then the question has its keys for
+ * the same reasons as on any other call: from the second failed answer in a row on, or when they were
+ * asked for. An open request that could be withdrawn cannot be sent on such a call, so the offer to
+ * withdraw is met here with a request that is already on the screen.
  *
  * The last part is about a sound that ends a question and brings no words.
  */
@@ -32,13 +33,13 @@ const unknown = (kind: Kind): Promise<QuestionCall> =>
 const KINDS: readonly Kind[] = ['draft', 'withdrawal'];
 
 describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind) => {
-  it('[T06] a yes, however late, sends and withdraws nothing: two more readings, then the plain words once for each yes', async () => {
+  it('[T06] a yes, however late, sends and withdraws nothing: two more readings, the second with the keys, then the plain words once for each yes', async () => {
     const call = await unknown(kind);
-    for (let reading = 0; reading < 2; reading += 1) {
+    for (const question of [call.question, call.withKeys]) {
       await call.hearOut();
       await call.pass(2_000);
       await call.speak('Yes.');
-      expect(call.heard()).toEqual([CANNOT_CONFIRM, call.question]);
+      expect(call.heard()).toEqual([CANNOT_CONFIRM, question]);
     }
     for (let more = 0; more < 2; more += 1) {
       await call.hearOut();
@@ -97,7 +98,7 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
     call.expectNothing();
   });
 
-  it('[T06] a yes over each reading: after two readings more the plain words come in place of a third, and no key is named', async () => {
+  it('[T06] a yes over each reading: after two readings more, the second with the keys, the plain words come in place of a third', async () => {
     const call = await unknown(kind);
     const sayOver = async (): Promise<string[]> => {
       await call.player.startPlaying({ pass: call.pass });
@@ -105,26 +106,32 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
       await call.pass(0);
       return call.heard();
     };
-    for (let reading = 0; reading < 2; reading += 1) {
-      expect(await sayOver()).toEqual([NOT_COUNTED[kind], call.question]);
+    for (const question of [call.question, call.withKeys]) {
+      expect(await sayOver()).toEqual([NOT_COUNTED[kind], question]);
     }
     expect(await sayOver(), 'no third reading').toEqual([STILL_CANNOT_TELL[kind]]);
     call.expectNothing();
     await call.silence(60_000);
-    expect(call.heard()).not.toContain(call.question);
+    const after = call.heard();
+    expect(after).not.toContain(call.question);
+    expect(after).not.toContain(call.withKeys);
     call.expectNothing('all the silence after it');
   });
 
-  it('[T06] failures in a row never bring keys that could not work, and "Which keys?" does, for every reading after it', async () => {
+  it('[T06] the second failure in a row and every one after it brings the question with its keys, and "Which keys?" does, for every reading after it', async () => {
     const call = await unknown(kind);
-    for (const words of ['Okay.', 'Yes.', 'Okay.']) {
+    for (const [words, question] of [
+      ['Okay.', call.question],
+      ['Yes.', call.withKeys],
+      ['Okay.', call.withKeys],
+    ] as const) {
       await call.hearOut();
       await call.pass(1_000);
       await call.speak(words);
       await call.pass(0);
       const said = call.heard();
       expect(said, words).toHaveLength(2);
-      expect(said[1], words).toBe(call.question);
+      expect(said[1], words).toBe(question);
       expect(said[0], words).not.toMatch(NAMES_A_KEY);
     }
     for (const words of ['Which keys?', 'Repeat that.']) {

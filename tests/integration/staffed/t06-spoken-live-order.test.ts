@@ -15,7 +15,14 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
-import { NOT_COUNTED, QUESTIONS, REFUSED, askToWithdraw, asksAgain } from './t06-spoken-support.js';
+import {
+  KEYS_OF_ANSWER,
+  NOT_COUNTED,
+  QUESTIONS,
+  REFUSED,
+  askToWithdraw,
+  asksAgain,
+} from './t06-spoken-support.js';
 
 /*
  * Spoken answers on the app the server runs, with its own composition and its own playback trackers,
@@ -214,14 +221,19 @@ describe.each(['event', 'default'] as const)(
 );
 
 describe('[T06] spoken answers with no tracker set', () => {
-  it('[T06] a yes after the end of the question never sends: two more readings, then the call says that it cannot, and names no key', async () => {
+  it('[T06] a yes after the end of the question never sends: two more readings, then the call says that it cannot, in a line that names no key', async () => {
     const call = await openCall('default');
     const { party, bystander } = call;
     await ask(call);
-    for (const time of ['first', 'second']) {
+    // The second failed answer in a row brings the question with its keys, on this call too.
+    for (const [time, question] of [
+      ['first', QUESTIONS.draft],
+      ['second', `${QUESTIONS.draft}${KEYS_OF_ANSWER}`],
+    ] as const) {
       await playToTheEnd(call);
       const said = await answerLate(call, 'Yes.');
       expect(asksAgain(said, 'draft'), `the ${time} yes: ${String(said.at(-1))}`).toBe(true);
+      expect(said.at(-1), `the ${time} yes`).toBe(question);
       expectNoCard(call, `the ${time} yes`);
     }
     for (const time of ['third', 'fourth']) {

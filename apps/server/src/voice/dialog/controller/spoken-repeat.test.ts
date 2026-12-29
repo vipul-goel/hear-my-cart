@@ -117,6 +117,21 @@ function pendingOf(h: ConversationHarness): Confirmation {
   return pending;
 }
 
+/**
+ * Fails unless the same confirmation is being read again: it is as it was `before` in everything but
+ * its state and the reading, which is a new one. No interruption more was counted.
+ */
+function expectReadAgain(h: ConversationHarness, before: Confirmation): void {
+  const now = pendingOf(h);
+  expect(now, 'the same confirmation, being read').toEqual({
+    ...before,
+    state: 'reading',
+    utteranceId: now.utteranceId,
+  });
+  expect(now.utteranceId, 'a reading is on its way').not.toBeNull();
+  expect(now.utteranceId, 'the reading is a new one').not.toBe(before.utteranceId);
+}
+
 /** Opens the readback of a removal through the keypad menu. */
 async function readbackPending(h: ConversationHarness): Promise<void> {
   h.press('#');
@@ -282,10 +297,7 @@ describe('[T06][F03] a spoken repeat while a request waits for its answer does w
       if (turn === undefined) throw new Error('expected the turn of the words');
       expect(h.understood, 'the turns reported to the gate').toContain(turn.turn);
       expect(h.reasons.at(-1), 'why the question is read again').toBe('repeat');
-      expect(pendingOf(h), 'the same confirmation, being read').toMatchObject({
-        id: before.id,
-        state: 'reading',
-      });
+      expectReadAgain(h, before);
 
       // Nothing more is said or done until the reading was heard.
       await h.settle(AFTER_MS);
@@ -299,6 +311,12 @@ describe('[T06][F03] a spoken repeat while a request waits for its answer does w
       if (state.stopped) await stopReplays(h);
       else await heardToTheEnd(h);
       h.fresh();
+      // Where the replays had stopped, one more reading cut off stops them again: after that nothing is
+      // being read, so the other cuts count for nothing.
+      const beforeHelp = { ...pendingOf(h) };
+      expect(beforeHelp.interruptions, 'interruptions before the help').toBe(
+        before.interruptions + (state.stopped ? 1 : 0),
+      );
       const help = await speak(h, resolver, HELP, ASK_FOR_HELP);
       expect(help.said, 'what the caller heard for spoken help').toEqual([
         WAITING_HELP,
@@ -306,10 +324,7 @@ describe('[T06][F03] a spoken repeat while a request waits for its answer does w
       ]);
       expect(help.calls, 'the dialog modules spoken help reached').toEqual(['resolver.resolve']);
       expect(h.reasons.at(-1), 'why the gate was told of spoken help').toBe('answered');
-      expect(pendingOf(h), 'the same confirmation, being read').toMatchObject({
-        id: before.id,
-        state: 'reading',
-      });
+      expectReadAgain(h, beforeHelp);
       expect(requestSteps(h), 'requests sent or withdrawn').toEqual(stepsBefore);
     },
   );

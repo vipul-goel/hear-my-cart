@@ -2,13 +2,14 @@
  * When a line of a call may name a key (docs/FEATURES.md, sections 6.1, 6.5, 6.7 and 6.8), as one
  * check over the record of a call from its link on.
  *
- * - In answer to a key a line names keys as it always did. The two lines in place of a question that
- *   is not read name the words before the keys there too, and the question itself has its keys only for
- *   the reasons that it has them after speech.
+ * - In answer to a key a line names keys as it always did. The question itself, and the line in its
+ *   place while the bill cannot be checked, have their keys there only for the reasons that they have
+ *   them after speech. That line has one reason more: the key did nothing.
  * - In answer to speech, and when the call speaks by itself, it names none: the caller hears words
  *   that they can say. A few lines are excepted, each by its own name below, and each only where it
  *   applies. A failure of the language model is not one of them.
- * - From the second time in a row on that the call did not get what was said, it names the keys.
+ * - From the second time in a row on that the call did not get what was said, it names the keys. While
+ *   a question waits that the call no longer reads by itself, they are the keys of that question.
  * - While speech is paused every line names keys, because only they work.
  *
  * The check is pure: it is given what happened and what was said, and gives the lines that break this.
@@ -18,7 +19,13 @@
 export type Before = 'speech' | 'key' | 'nothing';
 
 export type CallEvent =
-  | { readonly at: number; readonly kind: 'speech'; readonly words: string }
+  | {
+      readonly at: number;
+      readonly kind: 'speech';
+      readonly words: string;
+      /** A question was read, and the call cannot tell that it was over: the words cut it off. */
+      readonly over?: boolean;
+    }
   | { readonly at: number; readonly kind: 'key'; readonly key: string }
   /** The caller cut off a question that was being read. */
   | { readonly at: number; readonly kind: 'cut' }
@@ -48,10 +55,17 @@ const KEY_FORMS = ['Press 6 for its status.', 'Press 7 to hear it again.'] as co
 const WORD_FORMS = ['You can ask for its status.', 'Say repeat to hear it again.'] as const;
 
 /*
- * The two lines in place of a question that is not read give the words first and then the keys, also
- * in answer to a key. Only while speech is paused they, and the question itself, give the keys alone.
+ * The lines about a question that is not read give the words, and where they have the keys, those come
+ * after the words, also in answer to a key. Only while speech is paused they, and the question itself,
+ * give the keys alone.
  */
 const WORDS_THEN_KEYS = 'Say repeat or press 7';
+const NOT_READ =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent.';
+/** In place of a question that cannot be read, because the bill cannot be checked. */
+const WITHHELD = `${NOT_READ} Say repeat to try again, or say no to cancel it.`;
+const WITHHELD_WITH_KEYS = `${NOT_READ} ${WORDS_THEN_KEYS} to try again, or say no or press 2 to cancel it.`;
+const isWithheld = (text: string): boolean => text === WITHHELD || text === WITHHELD_WITH_KEYS;
 const KEYS_ALONE =
   /^(?:The message was interrupted three times, so nothing was sent\.|I cannot check the bill right now, so I cannot read your request back\. Nothing was sent\.) Press 7 |\? Press 1 for yes, 2 for no\.$/;
 
@@ -70,6 +84,8 @@ const LATER_FAILURES: ReadonlySet<string> = new Set([
   "I can't help with that. Press 0 for help.",
   'I did not catch that. Press the hash key for the keypad menu, or 0 for help.',
 ]);
+/** The call did not catch the words, in every form of that line. */
+const NOT_CAUGHT = /^(?:Sorry, I didn't catch that\.|I did not catch that\.)/;
 /** After two questions back on one task: it counts as the second failure, whatever was before. */
 const TWO_QUESTIONS_BACK =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
@@ -84,16 +100,32 @@ const CONFIRMATION_OVER =
   /^(?:Sending your request\.|Request cancelled\.|Your request for .+ was cancelled\. Nothing was sent\.|You withdrew your request\b|Nothing was sent\. Your request was not withdrawn\b|That request timed out\.|The offer to withdraw timed out\.|The status of your request changed, so it was not withdrawn\.|.+ changed on the bill\. Nothing was sent\.|Speech is paused\.)/;
 /** An answer to a question about the bill: it states an amount. The walks ask for nothing else. */
 const STATES_A_FACT = /\brupees?\b/;
+/** Said for a yes, for a 1 and by itself. Only the yes was an answer in words that came to nothing. */
+const CANNOT_CONFIRM =
+  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+/** From here on the call does not read the question again by itself. */
+const GIVES_UP = /^I still cannot tell whether you heard the whole question, so I cannot /;
+/** The failure to take up some words from then on, with the ways to go on with that question. */
+const KEYS_OF_GIVEN_UP =
+  /^(Sorry, I didn't catch that\.|I can't help with that\.|I did not catch that\.|You can use the keypad instead\.) (Say repeat or press 7 to .+)$/;
+const OFFERS_KEYPAD = 'You can use the keypad instead.';
+const WAYS_ON = {
+  request: 'Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.',
+  offer:
+    'Say repeat or press 7 to hear the offer again, or say no or press 2 to keep your request.',
+  notRead: 'Say repeat or press 7 to try again, or say no or press 2 to cancel it.',
+} as const;
 const FAILED_ANSWERS: ReadonlySet<string> = new Set([
   'Nothing was sent yet. Let me ask again.',
   'Your request was not withdrawn yet. Let me ask again.',
-  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+  CANNOT_CONFIRM,
   "Sorry, I didn't catch that.",
   "I can't help with that.",
   'I did not catch that.',
-  'You can use the keypad instead.',
+  OFFERS_KEYPAD,
 ]);
-const MAKES_NO_DIFFERENCE: ReadonlySet<string> = new Set(['One moment.', 'Please say yes or no.']);
+/** Said for "okay" and the like, which are failed answers too, and also after a silence, which is none. */
+const SAY_YES_OR_NO = 'Please say yes or no.';
 /** Keys with no action, and keys that came too early, change no count. */
 const NO_ACTION =
   /^That key (?:does nothing here|came too early)|^The message was interrupted, so that key did not count\./;
@@ -128,18 +160,69 @@ interface State {
   /** The last thing that happened to the call was that the caller cut a question off. */
   cutLast: boolean;
   /**
-   * The call asked back, and since then it neither answered a question about the bill nor offered the
-   * keypad for two questions back.
+   * The call asked back, and took up nothing else since: words that it did not catch are on no task, so
+   * they change nothing here. The keypad is offered in place of the second question back in a row, so
+   * one before it is enough.
    */
   askedBack: boolean;
   /** The question that waits for its answer, without its keys. */
   question: string | null;
+  /** A request waits whose question was never read: the bill could not be checked from its start. */
+  unread: boolean;
+  /** The line at hand is the first one about a request or an offer. */
+  opensNow: boolean;
+  /** The call has said that it does not read the question that waits again by itself. */
+  gaveUp: boolean;
+  /** What the line at hand answers. */
+  before: Before;
+  /** The last key that was pressed. */
+  lastKey: string | null;
   /** The caller asked to hear it again, or which keys there are, or has just cut the question off. */
   saidAgain: boolean;
+  /** The last thing the caller did was to say something else than "repeat" or "which keys". */
+  newWords: boolean;
   /** The last answer to speech or to a key, which a repeat gives again. */
   lastAnswer: string;
   /** The line before this one, when both answer the same thing. */
   previous: string | null;
+}
+
+/** The line said just before the question, in answer to the same thing, was about an answer in vain. */
+function cameToNothing({ previous, before, newWords }: State): boolean {
+  // Read by itself, the question answers nothing: not even a sound that the call did not catch.
+  if (previous === null || before === 'nothing') return false;
+  // Said for a yes, and also for a key, or before the reading that "repeat" and "which keys" bring.
+  if (previous === CANNOT_CONFIRM || previous === SAY_YES_OR_NO) {
+    return before === 'speech' && newWords;
+  }
+  return FAILED_ANSWERS.has(previous);
+}
+
+/** The question has its keys: after two answers in a row that came to nothing, or when asked for. */
+function keysAreDue(state: State): boolean {
+  const { askedForKeys, before, failedAnswers, previous } = state;
+  if (askedForKeys) return true;
+  if (cameToNothing(state)) return failedAnswers + 1 >= 2;
+  return (before === 'nothing' || changesNoCount(previous)) && failedAnswers >= 2;
+}
+
+/**
+ * What was said before the question without being an answer: nothing, the line for a 1 whose reading
+ * was not heard, or a question that the call asked back.
+ */
+const changesNoCount = (previous: string | null): boolean =>
+  previous === null ||
+  previous === CANNOT_CONFIRM ||
+  (previous.endsWith('?') && !QUESTION.test(previous));
+
+/** A key that did nothing to a request that waits. 7 asks for the reading, and the menu makes a new one. */
+const keyDidNothing = ({ before, previous, lastKey, inMenu, opensNow }: State): boolean =>
+  before === 'key' && previous === null && lastKey !== '7' && !inMenu && !opensNow;
+
+/** How the caller can go on with the question that waits and is not read again. */
+function wayOn({ question, billReadable }: State): string {
+  if (question?.startsWith('Do you want to withdraw ') === true) return WAYS_ON.offer;
+  return billReadable ? WAYS_ON.request : WAYS_ON.notRead;
 }
 
 /**
@@ -154,20 +237,27 @@ export const EXCEPTIONS = {
     /^The message was interrupted three times, so nothing was sent\. Say repeat or press 7 to (?:hear the request again|hear the offer again|try again), say no or press 2 to (?:cancel it|keep your request), or press the hash key for the keypad menu\.$/.test(
       text,
     ),
-  /** In place of a question that cannot be read, because the bill cannot be checked. */
-  withheldReading: (text: string, { billReadable }: State): boolean =>
-    !billReadable &&
-    text ===
-      'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.',
   /** Speech in the keypad menu, which takes only keys. */
   keypadMenu: (text: string, { inMenu }: State): boolean =>
     inMenu && /^In the keypad menu, please use the keys\./.test(text),
-  /** The question with its keys: after two answers in a row that came to nothing, or when asked for. */
-  questionWithKeys: (text: string, { failedAnswers, askedForKeys, previous }: State): boolean => {
-    if (!WITH_KEYS.test(text) || !QUESTION.test(text)) return false;
-    if (askedForKeys) return true;
-    if (previous === null) return failedAnswers >= 2;
-    return FAILED_ANSWERS.has(previous) && failedAnswers + 1 >= 2;
+  /**
+   * The question with its keys: after two answers in a row that came to nothing, or when asked for. The
+   * line in its place, while the bill cannot be checked, for the same reasons or after a key in vain.
+   */
+  questionWithKeys: (text: string, state: State): boolean => {
+    if (text === WITHHELD_WITH_KEYS) {
+      return !state.billReadable && (keysAreDue(state) || keyDidNothing(state));
+    }
+    return WITH_KEYS.test(text) && QUESTION.test(text) && keysAreDue(state);
+  },
+  /**
+   * The call does not read the question again by itself, and for the second time in a row it did not
+   * get what was said, or it has asked back twice: the ways to go on with that very question.
+   */
+  questionGivenUp: (text: string, state: State): boolean => {
+    const [, failure, way] = KEYS_OF_GIVEN_UP.exec(text) ?? [];
+    if (failure === undefined || !state.gaveUp || way !== wayOn(state)) return false;
+    return failure === OFFERS_KEYPAD ? state.askedBack : state.failedAnswers + 1 >= 2;
   },
   /** The caller stopped the call from listening, so only a key can start it again. */
   pausedJustNow: (text: string): boolean =>
@@ -186,6 +276,7 @@ export const EXCEPTIONS = {
 } as const satisfies Readonly<Record<string, (text: string, state: State) => boolean>>;
 
 const WHICH_KEYS = /^(?:um )?(?:please )?which keys(?: are there)?(?: please)?$/;
+const YES = /^(?:um )?(?:yes|yeah|yep)(?: please)?$/;
 const REPEAT = /^(?:um )?(?:please )?(?:repeat|repeat that|say that again|again)(?: please)?$/;
 const plain = (words: string): string =>
   words
@@ -195,21 +286,28 @@ const plain = (words: string): string =>
 
 /** Why this line may not be said like that here, or null when it may. */
 function wrong(text: string, before: Before, state: State): string | null {
+  if (isWithheld(text) && state.billReadable) {
+    return 'in place of a question, though the bill can be checked';
+  }
   if (state.paused) {
-    return [...WORD_FORMS, WORDS_THEN_KEYS].some((form) => text.includes(form))
+    return text === WITHHELD || [...WORD_FORMS, WORDS_THEN_KEYS].some((form) => text.includes(form))
       ? 'speech is paused, and the line names words to say'
       : null;
   }
   if (KEYS_ALONE.test(text)) return 'the keys alone, though speech is on';
   const own = BY_ITSELF.test(text);
   if (before === 'key' && !own) {
-    // A question names its keys for the same reasons after a key as after speech.
-    if (WITH_KEYS.test(text) && !EXCEPTIONS.questionWithKeys(text, state)) {
+    // A question, and the line in its place, name the keys for the same reasons as after speech.
+    const keyed = WITH_KEYS.test(text) || text === WITHHELD_WITH_KEYS;
+    if (keyed && !EXCEPTIONS.questionWithKeys(text, state)) {
       return 'the question names its keys after a key, without a reason';
     }
     return text.includes(WORD_FORMS[0]) ? 'the answer to a key names words to say' : null;
   }
   if (!namesAKey(text)) return null;
+  if (state.gaveUp && (LATER_FAILURES.has(text) || text === TWO_QUESTIONS_BACK)) {
+    return 'a question waits, and the keys are those of a call with none';
+  }
   if (LATER_FAILURES.has(text)) {
     return state.failures >= 1 ? null : 'the first failure names a key';
   }
@@ -226,8 +324,27 @@ function wrong(text: string, before: Before, state: State): string | null {
  * of which no reading was cut off.
  */
 function opening(text: string, state: State): void {
-  if (!QUESTION.test(text) || bare(text) === state.question) return;
-  state.question = bare(text);
+  state.opensNow = false;
+  const withheld = isWithheld(text);
+  if (!withheld && !QUESTION.test(text)) return;
+  const waits = state.question !== null || state.unread;
+  // Said alone, for words that did not ask to hear it again or for a key of the menu, it is a new one,
+  // also when a sound cut the one before it off just before those words, and in the same words.
+  const alone = state.previous === null;
+  const anew =
+    (state.before === 'speech' && alone && state.newWords) ||
+    (state.before === 'key' && alone && state.inMenu);
+  if ((withheld ? waits : bare(text) === state.question) && !anew) return;
+  if (!withheld && state.unread && !anew) {
+    // The request that waited unread is read for the first time.
+    state.question = bare(text);
+    state.unread = false;
+    return;
+  }
+  state.question = withheld ? null : bare(text);
+  state.unread = withheld;
+  state.opensNow = true;
+  state.gaveUp = false;
   state.askedForKeys = false;
   state.failedAnswers = 0;
   state.cuts = 0;
@@ -243,34 +360,60 @@ function after(text: string, before: Before, state: State): void {
     state.cuts = 0;
     state.stopped = true;
   }
-  if (MAKES_NO_DIFFERENCE.has(text)) return;
+  if (text === 'One moment.') return;
+  if (text === SAY_YES_OR_NO) {
+    // The question that follows it in answer to the same words tells one from the other.
+    if (before === 'speech') state.previous = text;
+    return;
+  }
   if (before !== 'nothing') state.lastAnswer = text;
-  if (text === TWO_QUESTIONS_BACK) state.askedBack = false;
-  else if (before === 'speech' && /\?$/.test(text) && !QUESTION.test(text)) state.askedBack = true;
+  const asksBack = before === 'speech' && /\?$/.test(text) && !QUESTION.test(text);
+  const givenUp = KEYS_OF_GIVEN_UP.exec(text);
+  const answers = before === 'speech' || (before === 'key' && !NO_ACTION.test(text));
+  if (asksBack) state.askedBack = true;
+  else if (answers && !NOT_CAUGHT.test(text) && !QUESTION.test(text) && !isWithheld(text)) {
+    state.askedBack = false;
+  }
 
-  if (QUESTION.test(text)) {
-    if (state.previous !== null) {
+  if (QUESTION.test(text) || isWithheld(text)) {
+    if (cameToNothing(state)) {
       // An answer that came to nothing has its line before the question, and so has any other answer.
-      state.failedAnswers = FAILED_ANSWERS.has(state.previous) ? state.failedAnswers + 1 : 0;
-    } else if (before !== 'nothing' && !state.saidAgain) {
+      state.failedAnswers += 1;
+    } else if (state.previous !== null) {
+      // Read again by itself it is no answer.
+      if (before !== 'nothing' && !changesNoCount(state.previous)) state.failedAnswers = 0;
+    } else if (before !== 'nothing' && !state.saidAgain && !isWithheld(text)) {
       // The question alone is a new one, unless it was asked for again or cut off just before.
       state.failedAnswers = 0;
       state.askedForKeys = false;
     }
     state.failures = 0;
+  } else if (GIVES_UP.test(text)) {
+    state.gaveUp = true;
+    // A yes that did not count, once more. A 1 there is no answer in words.
+    if (before === 'speech') state.failedAnswers += 1;
+    state.failures = 0;
+  } else if (
+    state.gaveUp &&
+    (givenUp !== null || FIRST_FAILURES.has(text) || LATER_FAILURES.has(text))
+  ) {
+    // The offer of the keypad is one failure too, though it always names the keys. A sound of which no
+    // words came is none.
+    if (before !== 'nothing') state.failedAnswers += 1;
   } else if (FIRST_FAILURES.has(text) || LATER_FAILURES.has(text)) {
     state.failures += 1;
   } else if (text === TWO_QUESTIONS_BACK) {
     state.failures = Math.max(2, state.failures + 1);
   } else if (before === 'speech' || (before === 'key' && !NO_ACTION.test(text))) {
     state.failures = 0;
-    if (before === 'speech' && STATES_A_FACT.test(text)) {
-      state.askedForKeys = false;
-      state.askedBack = false;
-    }
+    // No question follows by itself any more, so the answer alone shows that the turn was understood.
+    if (state.gaveUp && !asksBack && !FAILED_ANSWERS.has(text)) state.failedAnswers = 0;
+    if (before === 'speech' && STATES_A_FACT.test(text)) state.askedForKeys = false;
   }
   if (CONFIRMATION_OVER.test(text)) {
     state.question = null;
+    state.unread = false;
+    state.gaveUp = false;
     state.askedForKeys = false;
   }
   state.previous = text;
@@ -292,7 +435,13 @@ export function wrongKeyNaming(record: readonly CallEvent[]): Breach[] {
     cutLast: false,
     askedBack: false,
     question: null,
+    unread: false,
+    opensNow: false,
+    gaveUp: false,
+    before: 'nothing',
+    lastKey: null,
     saidAgain: false,
+    newWords: false,
     lastAnswer: '',
     previous: null,
   };
@@ -307,16 +456,21 @@ export function wrongKeyNaming(record: readonly CallEvent[]): Breach[] {
         state.askedForKeys ||= forKeys;
         state.asksForKeys = forKeys;
         state.asksToRepeat = REPEAT.test(words);
-        state.cutLast = false;
+        // A yes over the question is a failed answer, not an interruption.
+        state.cutLast = event.over === true && !YES.test(words);
+        if (state.cutLast) state.cuts += 1;
+        state.newWords = !forKeys && !state.asksToRepeat;
         state.saidAgain = forKeys || state.asksToRepeat || cutJustNow;
         cutJustNow = false;
         break;
       }
       case 'key':
+        state.lastKey = event.key;
         state.previous = null;
         state.asksForKeys = false;
         state.asksToRepeat = false;
         state.cutLast = false;
+        state.newWords = false;
         state.saidAgain = event.key === '7' || cutJustNow;
         cutJustNow = false;
         break;
@@ -327,12 +481,14 @@ export function wrongKeyNaming(record: readonly CallEvent[]): Breach[] {
         // The question is read again for the sound, as it was, and not in answer to the line before.
         state.previous = null;
         state.saidAgain = true;
+        state.newWords = false;
         break;
       case 'bill':
         state.billReadable = event.readable;
         break;
       case 'line': {
         const { at, text, before } = event;
+        state.before = before;
         opening(text, state);
         // The line that says speech is paused is itself said as it is paused.
         const why = wrong(text, before, state);

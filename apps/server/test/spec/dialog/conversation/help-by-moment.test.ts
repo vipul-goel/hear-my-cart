@@ -166,9 +166,9 @@ describe.each(MODES)(
  * ------------------------------------------------------------------------------------------ */
 
 const HELP_WITHHELD = 'You can say no to cancel your request. To hear the keys, say, which keys.';
-/** The line in place of the question. */
+/** The line in place of the question, after words that were understood. */
 const IN_PLACE_OF_QUESTION =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 
 const REASONS = ['stale', 'gap'] as const;
 const CANNOT_TELL: readonly Setting[] = (['staffed', 'solo'] as const).map((mode) => ({

@@ -1022,7 +1022,7 @@ describe('[T06] what is no answer', () => {
 });
 
 describe('[T06] the log of a spoken answer', () => {
-  it('[T06] holds fixed words for the answer and the result, never what was said, how it began or when', () => {
+  it('[T06] holds fixed words for the answer and the result and no other field of its own, never what was said', () => {
     // Words of the closed list that no fixed line of the log holds.
     const RESULTS: readonly (readonly [string, (call: Armed) => void])[] = [
       ['consented', (call) => sayInTime(call, 'Yeah, go ahead.')],

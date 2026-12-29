@@ -77,7 +77,7 @@ const STILL_WAITING = 'still waiting';
 
 /** Said in place of a readback while the bill cannot be checked, in answer to 7 and to speech alike. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 
 /* The refusals and the other lines, word for word. */
 
@@ -325,13 +325,17 @@ function expectHeard(heard: readonly string[], ...texts: readonly string[]): voi
   expect.soft(heard, 'what the caller hears for the words').toEqual(texts);
 }
 
-/** Fails unless the same confirmation is being read again, after no interruption more. */
+/**
+ * Fails unless the same confirmation is being read again: it is as it was `before` in everything but
+ * its state and the reading, so no interruption more was counted either.
+ */
 function expectReadAgain(h: ConversationHarness, before: Confirmation): void {
   const now = pendingNow(h);
-  expect(
-    { id: now.id, state: now.state, interruptions: now.interruptions },
-    'the confirmation, read again',
-  ).toEqual({ id: before.id, state: 'reading', interruptions: before.interruptions });
+  expect(now, 'the confirmation, read again').toEqual({
+    ...before,
+    state: 'reading',
+    utteranceId: now.utteranceId,
+  });
   expect(now.utteranceId, 'the new reading').not.toBeNull();
   expect(now.utteranceId, 'the new reading').not.toBe(before.utteranceId);
 }

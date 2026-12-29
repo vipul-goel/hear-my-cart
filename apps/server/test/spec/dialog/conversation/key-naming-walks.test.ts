@@ -70,9 +70,17 @@ class RecordedCall {
     }
   }
 
+  /** The caller speaks. A call that never knows an end takes the words for words over its reading. */
+  #hears(words: string): void {
+    const reading = this.call.session.gate.pending();
+    const over =
+      this.call.knowsNoEnd && reading?.state === 'reading' && reading.utteranceId !== null;
+    this.record.push({ at: this.call.now(), kind: 'speech', words, over });
+  }
+
   async says(words: string): Promise<void> {
     this.told.push(`says "${words}"`);
-    this.record.push({ at: this.call.now(), kind: 'speech', words });
+    this.#hears(words);
     const had = this.#taken;
     await this.call.answer(words);
     await this.call.pass(0);
@@ -117,7 +125,7 @@ class RecordedCall {
   async cutsOff(): Promise<void> {
     if (this.call.gate() === 'none') return;
     this.told.push('has the question repeated and cuts it off');
-    this.record.push({ at: this.call.now(), kind: 'speech', words: 'Repeat.' });
+    this.#hears('Repeat.');
     await this.call.answer('Repeat.');
     await this.call.pass(0);
     this.#take('speech');
@@ -279,17 +287,99 @@ async function walk(mode: Mode, tracker: Tracker, seed: number): Promise<Recorde
   return on;
 }
 
+/** Every kind of breach once, with the events of the call that led to it, and what was done in all. */
+function expectNoBreach({ record, told }: RecordedCall): void {
+  const breaches = wrongKeyNaming(record);
+  const kinds = [...new Set(breaches.map(({ text, why }) => `${why}: ${text}`))];
+  const [first] = breaches;
+  const until = record.findIndex((event) => event.kind === 'line' && event.at === first?.at);
+  const leading = record.slice(Math.max(0, until - 20), until + 3).map((event) => {
+    const { at, kind, ...rest } = event;
+    return `${String(at)} ${kind} ${Object.values(rest).join(' | ')}`;
+  });
+  expect(firstFew(kinds), [told.join(', '), ...(first ? leading : [])].join('\n')).toEqual([]);
+}
+
+/** What a caller says or presses once the call reads the question no more by itself. */
+const AFTER_GIVING_UP: readonly Move[] = [
+  (on) => on.says('Sing me a song.'),
+  (on) => on.says('It is out of reach.'),
+  (on) => on.says('It is out of reach.'),
+  (on) => on.says('Okay.'),
+  (on) => on.says('What about that one?'),
+  (on) => on.says('What about that one?'),
+  (on) => on.says(TOTAL_QUESTION),
+  (on) => on.says('Help.'),
+  (on) => on.says('Yes.'),
+  (on) => on.presses('1'),
+  (on) => on.presses('5'),
+];
+
+/**
+ * A call that cannot tell what was heard. The caller answers one request after the other with yeses, or
+ * says nothing, until the call says that it gives up on it, and goes on with other things.
+ */
+async function givenUpWalk(mode: Mode, seed: number): Promise<RecordedCall> {
+  const choices = seeded(seed * 6_007);
+  const on = new RecordedCall(mode, 'fail-closed');
+  for (const [words, reply] of REPLIES) on.call.reply(words, reply);
+  await on.linked();
+  for (let request = 0; request < 4; request += 1) {
+    const { register } = on.call.fakes;
+    await on.says(ASK_FOR_ONE);
+    const silent = choices.below(3);
+    for (let answer = 0; answer < 3; answer += 1) {
+      await (answer < silent ? on.waits(7_000) : on.says('Yes.'));
+    }
+    const lost = choices.below(3) === 0;
+    if (lost) {
+      await on.happens('the register stops', () => register.setAvailability('stale'), false);
+    }
+    for (let more = 0; more < 4; more += 1) await choices.pick(AFTER_GIVING_UP)(on, choices);
+    if (lost) await on.happens('the register is back', () => register.setAvailability(null), true);
+    await on.says('No.');
+  }
+  return on;
+}
+
+describe.each(['staffed', 'solo'] as const)(
+  '[T12][F05] a %s call that cannot tell what was heard',
+  (mode) => {
+    it.each(SEEDS)(
+      '[T12][F05] walk %i: once the call reads the question no more by itself, a line names its keys from the second failure in a row on and not before',
+      async (seed) => {
+        expectNoBreach(await givenUpWalk(mode, seed));
+      },
+    );
+
+    it('[T12][F05] together the walks come to the giving up, to a first failure after it, and to one that names the keys of the request', async () => {
+      const lines: string[] = [];
+      for (const seed of SEEDS) {
+        const { record } = await givenUpWalk(mode, seed);
+        for (const event of record) if (event.kind === 'line') lines.push(event.text);
+      }
+      const said = lines.join('\n');
+      for (const kind of [
+        /^I still cannot tell whether you heard the whole question, so I cannot send this request\./m,
+        /^(?:Sorry, I didn't catch that\. Please say it again\.|I can't help with that\. Say help to hear what you can ask\.)$/m,
+        / Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it\.$/m,
+        /^(?:Sorry, I didn't catch that|I can't help with that|You can use the keypad instead)\. Say repeat or press 7 to try again, or say no or press 2 to cancel it\.$/m,
+      ]) {
+        expect(kind.test(said), String(kind)).toBe(true);
+      }
+    });
+  },
+);
+
 describe.each(
   (['staffed', 'solo'] as const).flatMap((mode) =>
-    (['event', 'scripted'] as const).map((tracker) => [mode, tracker] as const),
+    (['event', 'scripted', 'fail-closed'] as const).map((tracker) => [mode, tracker] as const),
   ),
 )('[T12][F08] a %s call, %s tracker', (mode, tracker) => {
   it.each(SEEDS)(
     '[T12][F08] walk %i: no line in answer to speech, and none that the call says by itself, names a key where only words are asked for',
     async (seed) => {
-      const { record, told } = await walk(mode, tracker, seed);
-      const breaches = wrongKeyNaming(record).map(({ text, why }) => `${why}: ${text}`);
-      expect(firstFew([...new Set(breaches)]), told.join(', ')).toEqual([]);
+      expectNoBreach(await walk(mode, tracker, seed));
     },
   );
 });

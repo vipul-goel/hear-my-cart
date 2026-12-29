@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { reviewTotalWords } from '../../templates/outcomes/index.js';
 import { ANSWER_KEYS, ANSWER_KEYS_ALONE } from '../../templates/readback/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
-import { READBACK_WITHHELD, STATUS_KEY, STATUS_WORDS } from '../draft/spoken.js';
+import {
+  READBACK_WITHHELD,
+  READBACK_WITHHELD_WORDS,
+  STATUS_KEY,
+  STATUS_WORDS,
+} from '../draft/spoken.js';
 import { SPOKEN_HELP, helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
@@ -44,10 +49,12 @@ import {
  * A caller who never touches the keypad is told no key (docs/FEATURES.md, F08 and section 6.2;
  * docs/TEST_PLAN.md, T12). Every line that answers speech, or that the call says by itself, says
  * what to say and names no key, until the call has failed to understand twice in a row, the caller
- * asks for the keys, or speech is paused. The only other lines that name a key to such a caller
- * are the line after three interrupted readings and the line in place of a reading while the bill
- * cannot be checked, which say the words first and then the keys, and the question of a
- * confirmation from the second answer in a row that came to nothing.
+ * asks for the keys, or speech is paused. So the question of a confirmation has its keys from the
+ * second answer in a row that came to nothing, or once they were asked for. The line in place of a
+ * reading while the bill cannot be checked is judged like any other: it gives the words alone, and
+ * the keys beside them only for those same reasons, or in answer to a key that did nothing. The
+ * only other line that names a key to such a caller is the one after three interrupted readings,
+ * which says the words first and then the keys.
  *
  * The walks below take a staffed call and a solo demo through everything the dialog modules say
  * after the link, with no key pressed: the start, questions, help, a repeat, the status, alerts, a
@@ -209,6 +216,51 @@ async function walkWhileAQuestionWaits(
   expect(w.h.callSession.gate.pending(), `${where}: a question waits`).not.toBeNull();
 }
 
+/* The line in place of a reading while the bill cannot be checked, word for word. */
+const NOT_READ =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent.';
+const WITHHELD = `${NOT_READ} Say repeat to try again, or say no to cancel it.`;
+const WITHHELD_WITH_KEYS = `${NOT_READ} Say repeat or press 7 to try again, or say no or press 2 to cancel it.`;
+
+/** What has happened to the request that waits, as far as it can bring the keys. */
+interface Reasons {
+  /** The caller asked which keys there are. */
+  readonly keysAsked?: boolean;
+  /** Answers in a row that came to nothing, with the one that the line answers. */
+  readonly failed?: number;
+  /** The line answers a key that did nothing. */
+  readonly keyInVain?: boolean;
+}
+
+/**
+ * The lines of one step while the bill cannot be checked name no key, but for the line in place of
+ * a reading, and that one only for a reason.
+ */
+function keysForAReason(
+  w: Walk,
+  step: string,
+  lines: readonly string[],
+  { keysAsked = false, failed = 0, keyInVain = false }: Reasons,
+): void {
+  const due = keysAsked || failed >= 2 || keyInVain;
+  const keyed = lines.filter((line) => due && line === WITHHELD_WITH_KEYS);
+  expect(lines, `${step}: something is said`).not.toEqual([]);
+  keyless(
+    w,
+    step,
+    lines.filter((line) => !keyed.includes(line)),
+    false,
+  );
+  for (const line of keyed) w.seen.push({ step, line });
+}
+
+/** A request is read back, and from then on the bill cannot be checked. */
+async function requestThenNoBill(w: Walk): Promise<void> {
+  keyless(w, 'the readback', await says(w, coffeeRemoval(w.h)));
+  w.h.fakes.register.setAvailability('stale');
+  keyless(w, 'the bill is lost', await saidWithin(w.h, 0), false);
+}
+
 /** The lines of a step that may name keys by a rule of its own are these, and no other. */
 function exactly(
   w: Walk,
@@ -250,8 +302,27 @@ describe('[T12][F08] the check itself', () => {
       CASHIER_FINISHES,
       'You can use the keypad instead.',
       'To hear the keys, say, which keys.',
+      READBACK_WITHHELD_WORDS,
     ];
     for (const line of wordForms) expect(line, line).not.toMatch(NAMES_A_KEY);
+  });
+
+  it('[T12][F08] fails the line in place of a reading when it has its keys without a reason, and any other line with keys whatever the reason', async () => {
+    const w = await start('staffed');
+    const judge = (line: string, reasons: Reasons) => (): void => {
+      keysForAReason(w, 'the line', [line], reasons);
+    };
+    for (const reasons of [{}, { failed: 1 }]) {
+      expect(judge(WITHHELD_WITH_KEYS, reasons)).toThrow('a line names a key');
+      expect(judge(WITHHELD, reasons)).not.toThrow();
+    }
+    expect(() => {
+      keyless(w, 'the line', [WITHHELD_WITH_KEYS]);
+    }).toThrow('a line names a key');
+    for (const reasons of [{ keysAsked: true }, { failed: 2 }, { keyInVain: true }]) {
+      expect(judge(WITHHELD_WITH_KEYS, reasons)).not.toThrow();
+      expect(judge(STOPPED_REQUEST, reasons)).toThrow('a line names a key');
+    }
   });
 });
 
@@ -343,11 +414,68 @@ describe('[T12][F08] a caller who presses no key is told no key', () => {
       expect(w.h.callSession.gate.pending(), 'the request was cancelled').toBeNull();
       expect(w.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
     });
+
+    it(`[T12][F08] ${mode} call: a request that waits while the bill cannot be checked: after a repeat, a question, help and a first failure the line in place of the readback gives the words alone, and a no then works by voice`, async () => {
+      const w = await start(mode);
+      await requestThenNoBill(w);
+      const [, timeout] = FIRST_FAILURES[0] ?? ['', TOTAL];
+      for (const [name, step] of [
+        ['"Repeat."', () => commands(w, 'Repeat.')],
+        ['a question', () => says(w, TOTAL)],
+        ['"Help."', () => commands(w, 'Help.')],
+        ['a first failure', () => says(w, timeout)],
+      ] as const) {
+        const lines = await step();
+        keyless(w, name, lines);
+        expect(lines.at(-1), name).toBe(WITHHELD);
+      }
+      keyless(w, 'a no', await commands(w, 'No.'));
+      expect(w.h.callSession.gate.pending(), 'the request was cancelled').toBeNull();
+      expect(w.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
+    });
   }
 });
 
 describe('[T12][F08] the exceptions, each by its rule', () => {
   for (const mode of MODES) {
+    it(`[T12][F08] ${mode} call: while the bill cannot be checked, the line in place of the readback has its keys from the second answer in a row that came to nothing, and once they were asked for`, async () => {
+      const w = await start(mode);
+      await requestThenNoBill(w);
+      const [, timeout] = FIRST_FAILURES[0] ?? ['', TOTAL];
+      for (const [name, step, reasons, expected] of [
+        ['the first failure', () => says(w, timeout), { failed: 1 }, WITHHELD],
+        ['the second failure', () => says(w, timeout), { failed: 2 }, WITHHELD_WITH_KEYS],
+        ['a question', () => says(w, TOTAL), {}, WITHHELD],
+        [
+          '"Which keys?"',
+          () => commands(w, 'Which keys?'),
+          { keysAsked: true },
+          WITHHELD_WITH_KEYS,
+        ],
+      ] as const) {
+        const lines = await step();
+        keysForAReason(w, name, lines, reasons);
+        expect(lines.at(-1), name).toBe(expected);
+      }
+      expect(w.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
+    });
+
+    it(`[T12][F08] ${mode} call: while the bill cannot be checked, a key that did nothing gets the line with its keys, and a repeat after it the words alone`, async () => {
+      const w = await start(mode);
+      await requestThenNoBill(w);
+      const first = await commands(w, 'Repeat.');
+      keysForAReason(w, 'a repeat', first, {});
+      expect(first.at(-1)).toBe(WITHHELD);
+      w.h.press('5');
+      const forKey = await saidWithin(w.h, AFTER_MS);
+      keysForAReason(w, 'the 5', forKey, { keyInVain: true });
+      expect(forKey).toEqual([WITHHELD_WITH_KEYS]);
+      const again = await commands(w, 'Repeat.');
+      keysForAReason(w, 'a repeat after it', again, {});
+      expect(again.at(-1)).toBe(WITHHELD);
+      expect(w.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
+    });
+
     it(`[T12][F08] ${mode} call: the second failure in a row names the keypad options, and "which keys" lists the keys`, async () => {
       const w = await start(mode);
       const [, timeout] = FIRST_FAILURES[0] ?? ['', TOTAL];
@@ -437,6 +565,9 @@ describe('[T12][F08] the templates that have a form for speech name no key in it
         /Say repeat or press 7 .*, say no or press 2 .*, or press the hash key/u,
       );
     }
-    expect(READBACK_WITHHELD).toMatch(/Say repeat or press 7 to try again, or say no or press 2/u);
+    // The line in place of a reading names no key; where the keys are due, they stand after the words.
+    expect(READBACK_WITHHELD_WORDS).toBe(WITHHELD);
+    expect(READBACK_WITHHELD_WORDS).not.toMatch(NAMES_A_KEY);
+    expect(READBACK_WITHHELD).toBe(WITHHELD_WITH_KEYS);
   });
 });

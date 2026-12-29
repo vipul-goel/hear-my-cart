@@ -8,14 +8,20 @@ import { FEED_LOSS, TURN_MS, callsSince } from './call-support.js';
 
 /*
  * A key for a request that waits unread (docs/FEATURES.md, sections 6.5 and 6.8; docs/TEST_PLAN.md,
- * T06 and T13). The bill was lost, so the request could not be read back. A key that does nothing to
- * it gets a line, chosen as it is said: while the bill still cannot be checked the line in place of
- * the readback, and once it can be checked again a line that says what the caller can do now. The
- * first line would then say something untrue. Only 7, or "repeat", has the request read, and only a
- * fresh yes or 1 after that reading sends it, once.
+ * T06 and T13). The bill was lost, so the request could not be read back. A 7 gets the line in place
+ * of the readback, which names the words to say. A key that does nothing to the request gets a line
+ * that names the keys too, chosen as it is said: while the bill still cannot be checked the line in
+ * place of the readback, and once it can be checked again a line that says what the caller can do
+ * now. The first line would then say something untrue. Only 7, or "repeat", has the request read, and
+ * only a fresh yes or 1 after that reading sends it, once.
  */
 
 /** The lines word for word, with speech on and with speech paused. */
+const NOT_READ = {
+  on: 'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.',
+  paused:
+    'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.',
+} as const;
 const BILL_LOST = {
   on: 'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.',
   paused:
@@ -72,7 +78,7 @@ async function waitsUnread(
   h.fakes.register.setAvailability(reason);
   await h.settle();
   expect(h.fresh()).toEqual(reason === 'stale' ? [FEED_LOSS] : []);
-  expect(await press(h, '7'), 'the request cannot be read').toEqual([BILL_LOST[speech]]);
+  expect(await press(h, '7'), 'the request cannot be read').toEqual([NOT_READ[speech]]);
   expect(h.callSession.gate.pending()?.state, 'it waits').toBe('reading');
   return { h, readback };
 }
@@ -101,7 +107,7 @@ describe.each(SPEECH)('[T06] a key for a request that waits unread, with speech 
     },
   );
 
-  it('[T06] [T13] while the bill is still lost: the line in place of the readback, as before', async () => {
+  it('[T06] [T13] while the bill is still lost: the line in place of the readback, with the keys', async () => {
     const { h } = await waitsUnread(speech);
     const mark = h.fakes.calls.length;
     for (const key of ['1', '5']) {

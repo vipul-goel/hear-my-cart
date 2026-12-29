@@ -140,8 +140,11 @@ export const READBACK_STOPPED =
   'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
 export const OFFER_STOPPED =
   'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
-/** In place of a readback while the bill cannot be checked, in answer to speech and to a key alike. */
+/** In place of a readback while the bill cannot be checked, in answer to speech and to 7 alike. */
 export const READBACK_WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same in answer to a key that did nothing: the keys stand beside the words. */
+export const READBACK_WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** The offer to withdraw the open request, as built: "Do you want to withdraw your request ...". */

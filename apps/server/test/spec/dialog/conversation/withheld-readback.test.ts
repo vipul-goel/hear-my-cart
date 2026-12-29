@@ -33,18 +33,19 @@ import {
  * readback states facts of the bill: the item, the quantity the bill shows and the change. So no
  * reading of a request is said then, of any kind, however the reading starts: the first reading, 7,
  * the replay after the caller cut in, or the reading after the line that playback could not be
- * confirmed. In its place the caller hears one fixed line, word for word, in answer to a key as in
+ * confirmed. In its place the caller hears one fixed line, word for word, in answer to 7 as in
  * answer to speech or by itself:
  *
  *   "I cannot check the bill right now, so I cannot read your request back. Nothing was sent.
- *   Say repeat or press 7 to try again, or say no or press 2 to cancel it."
+ *   Say repeat to try again, or say no to cancel it."
  *
- * Only while speech is paused its last sentence gives the keys alone. The line after three
- * interrupted readings has its two forms by the same rule.
+ * In answer to a key that did nothing its last sentence names the keys beside the words. Only while
+ * speech is paused it gives the keys alone. The line after three interrupted readings names the words
+ * and the keys, and while speech is paused the keys alone.
  *
  * That line is not a reading. The gate never arms on it, a 1 after it sends nothing, and a 1 or any
- * other digit the gate takes without acting on it gets the line again, never the line for an early
- * key or for an interrupted message. 7 tries the reading again. Caller speech then is not an
+ * other digit the gate takes without acting on it gets the line with the keys, never the line for an
+ * early key or for an interrupted message. 7 tries the reading again. Caller speech then is not an
  * interrupted readback: after it the reading is tried again by itself. The request and its
  * confirmation stay, and end only as they always do. Once the view is whole again and the line of
  * the request is unchanged, 7 reads the request in full, the gate arms after that reading, and one
@@ -64,10 +65,12 @@ import {
  */
 
 /**
- * The line said in place of a reading while the bill cannot be checked, word for word, and as it is
- * while speech is paused.
+ * The line said in place of a reading while the bill cannot be checked, word for word; as it is in
+ * answer to a key that did nothing; and as it is while speech is paused.
  */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const WITHHELD_WHILE_PAUSED =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
@@ -348,7 +351,7 @@ function confirmablePlayback(): ConfirmablePlayback {
 
 describe('[T13] no readback is said while the call cannot check the bill', () => {
   it.each(UNAVAILABLE_REASONS)(
-    '[T13] [T06] a readback heard to the end, then the view of the bill is %s: 7 gives only the line that the request cannot be read back, the gate does not arm on that line, a 1 after it sends nothing and gets the line again, and once the view is whole 7 reads the request in full and one fresh 1 sends one request',
+    '[T13] [T06] a readback heard to the end, then the view of the bill is %s: 7 gives only the line that the request cannot be read back, the gate does not arm on that line, a 1 after it sends nothing and gets the line with the keys, and once the view is whole 7 reads the request in full and one fresh 1 sends one request',
     async (reason) => {
       const h = await staffedCall();
       const model = scriptModel(h);
@@ -379,14 +382,14 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
         ...notice,
         WITHHELD,
-        WITHHELD,
+        WITHHELD_WITH_KEYS,
       ]);
 
       await readInFullOnceBack(h, readback, COFFEE_TO_ONE);
     },
   );
 
-  it('[T13] [T06] a first reading whose words would be sent after the view of the bill went stale is not said: the line takes its place, a 1 and any other digit get the line again and send nothing, 7 tries again and gets the line, and once the view is whole 7 reads the removal in full and one fresh 1 sends it', async () => {
+  it('[T13] [T06] a first reading whose words would be sent after the view of the bill went stale is not said: the line takes its place, a 1 and any other digit get the line with the keys and send nothing, 7 tries again and gets the line with none, and once the view is whole 7 reads the removal in full and one fresh 1 sends it', async () => {
     const readback = await menuReadbackOnLiveCall(REMOVAL);
     const h = await staffedCall();
     await coffeeChosenInMenu(h);
@@ -403,12 +406,16 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
 
     const beforeKeys = h.fakes.calls.length;
     await pressAndWait(h, '1');
-    expect(saidSince(h, mark), 'with what the 1 gets').toEqual([FEED_LOSS, WITHHELD, WITHHELD]);
+    expect(saidSince(h, mark), 'with what the 1 gets').toEqual([
+      FEED_LOSS,
+      WITHHELD,
+      WITHHELD_WITH_KEYS,
+    ]);
     await pressAndWait(h, '7');
     expect(saidSince(h, mark), 'with what 7 gets').toEqual([
       FEED_LOSS,
       WITHHELD,
-      WITHHELD,
+      WITHHELD_WITH_KEYS,
       WITHHELD,
     ]);
     await pressAndWait(h, '4');
@@ -416,9 +423,9 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
       FEED_LOSS,
       WITHHELD,
+      WITHHELD_WITH_KEYS,
       WITHHELD,
-      WITHHELD,
-      WITHHELD,
+      WITHHELD_WITH_KEYS,
     ]);
 
     await readInFullOnceBack(h, readback, REMOVAL);
@@ -497,7 +504,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       NOT_CONFIRMED,
       WITHHELD,
       WITHHELD,
-      WITHHELD,
+      WITHHELD_WITH_KEYS,
     ]);
 
     // Playback can be confirmed again, so a reading heard to the end can arm the gate.
@@ -506,7 +513,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
   });
 
   it.each([PRICE_REVIEW, DISCOUNT_REVIEW, REMOVAL])(
-    '[T13] [T06] $what chosen in the keypad menu and heard to the end, then the view of the bill goes stale: 7 gives only the line, a 1 after it sends nothing and gets the line again, and once the view is whole 7 reads the request in full and one fresh 1 sends it',
+    '[T13] [T06] $what chosen in the keypad menu and heard to the end, then the view of the bill goes stale: 7 gives only the line, a 1 after it sends nothing and gets the line with the keys, and once the view is whole 7 reads the request in full and one fresh 1 sends it',
     async (change) => {
       const h = await staffedCall();
       await coffeeChosenInMenu(h);
@@ -529,7 +536,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
       expect(saidSince(h, mark), 'everything said while the bill could not be checked').toEqual([
         FEED_LOSS,
         WITHHELD,
-        WITHHELD,
+        WITHHELD_WITH_KEYS,
       ]);
 
       await readInFullOnceBack(h, readback, change);
