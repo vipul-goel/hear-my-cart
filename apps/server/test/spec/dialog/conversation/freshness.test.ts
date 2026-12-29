@@ -957,7 +957,7 @@ describe('[T13] a correction never repeats what another line told, and never tak
       ],
     ]);
     expect(heard()).toEqual([
-      [0, `Your basket is marked ready for checkout. ${TOTAL_1140} Press 7 to hear it again.`],
+      [0, `Your basket is marked ready for checkout. ${TOTAL_1140} Say repeat to hear it again.`],
       [
         1_000,
         `Your basket changed after it was marked ready, so the earlier review total no longer stands. ${TOTAL_1240}`,

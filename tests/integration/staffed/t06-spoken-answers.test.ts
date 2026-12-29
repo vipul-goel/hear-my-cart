@@ -394,7 +394,7 @@ describe('[T06] the cashier approves in the instant of the yes to an offer to wi
       await world.pass(world.config.timing.coalesceMs);
       expect(caller.heard()).toEqual([
         OUTCOME,
-        'The status of your request changed, so it was not withdrawn. Press 6 for its status.',
+        'The status of your request changed, so it was not withdrawn. You can ask for its status.',
       ]);
       expect(await speakUp(world, caller, again)).toEqual([OUTCOME]);
       expect(world.model.asked(), 'questions to the model').toHaveLength(questions);

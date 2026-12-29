@@ -35,7 +35,9 @@ endConversationsAfterEach();
 const QUESTION = 'what is the total';
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_WITH_ONE_COFFEE = 'Your current total is nine hundred rupees.';
-const RECOVERY =
+/** At the first failure, and from the second in a row on, whatever the first was. */
+const RECOVERY = "Sorry, I didn't catch that. Please say it again.";
+const RECOVERY_WITH_KEYS =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
 const USE_THE_KEYPAD =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
@@ -88,34 +90,43 @@ async function totalSent(): Promise<Conversation> {
   return conversation;
 }
 
-const CANNOT_HELP = "I can't help with that. Press 0 for help.";
+const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP_WITH_KEY = "I can't help with that. Press 0 for help.";
 const WHICH_ITEM = 'Which item do you mean?';
 
-/** Each way the caller's new words can be no new question, and the line they get. */
+/**
+ * Each way the caller's new words can be no new question, the line they get, and the line they get
+ * when the words before them came to nothing either.
+ */
 const NOTHING_NEW: readonly {
   readonly what: string;
   readonly reply: ModelReply;
   readonly line: string;
+  readonly second: string;
 }[] = [
   {
     what: 'an unsupported request',
     reply: replyWith({ kind: 'unsupported' }),
     line: CANNOT_HELP,
+    second: CANNOT_HELP_WITH_KEY,
   },
   {
     what: 'a question back about no item',
     reply: replyWith({ kind: 'clarify' }),
     line: WHICH_ITEM,
+    second: WHICH_ITEM,
   },
   {
     what: 'a reply that cannot be used',
     reply: () => ({ kind: 'raw', value: { kind: 'nonsense' } }),
     line: RECOVERY,
+    second: RECOVERY_WITH_KEYS,
   },
   {
     what: 'a failure',
     reply: () => ({ kind: 'failure', failure: 'unavailable' }),
     line: RECOVERY,
+    second: RECOVERY_WITH_KEYS,
   },
 ];
 
@@ -134,27 +145,27 @@ describe('[F08] an answer cut off before any of it was heard', () => {
   );
 
   it.each(NOTHING_NEW)(
-    '[F08] $what after a recovery prompt that nobody heard: each line is said once',
-    async ({ reply, line }) => {
+    '[F08] $what after a recovery prompt that nobody heard: each line is said once, and that of a second failure in a row names the keys',
+    async ({ reply, second }) => {
       const conversation = await soloCall();
       conversation.model.answer(QUESTION, () => ({ kind: 'failure', failure: 'unavailable' }));
       conversation.model.answer(UNCLEAR, reply);
       expect(await speak(conversation, QUESTION)).toEqual([RECOVERY]);
       expect(await speakOver(conversation, UNCLEAR)).toEqual(
-        line === RECOVERY ? [RECOVERY] : [RECOVERY, line],
+        second === RECOVERY_WITH_KEYS ? [second] : [RECOVERY, second],
       );
     },
   );
 
   it.each(NOTHING_NEW)(
-    '[F08] $what after a refusal that nobody heard: each line is said once',
-    async ({ reply, line }) => {
+    '[F08] $what after a refusal that nobody heard: each line is said once, and that of a second failure in a row names the keys',
+    async ({ reply, second }) => {
       const conversation = await soloCall();
       conversation.model.answer('sing me a song', replyWith({ kind: 'unsupported' }));
       conversation.model.answer(UNCLEAR, reply);
       expect(await speak(conversation, 'sing me a song')).toEqual([CANNOT_HELP]);
       expect(await speakOver(conversation, UNCLEAR)).toEqual(
-        line === CANNOT_HELP ? [CANNOT_HELP] : [CANNOT_HELP, line],
+        second === CANNOT_HELP_WITH_KEY ? [second] : [CANNOT_HELP, second],
       );
     },
   );
@@ -182,7 +193,7 @@ describe('[F08] an answer cut off before any of it was heard', () => {
     expect(conversation.call.utterances().at(-1)).toBe(RECOVERY);
     expect(await speakOver(conversation, UNCLEAR, conversation.timing.modelTimeoutMs)).toEqual([
       ONE_MOMENT,
-      RECOVERY,
+      RECOVERY_WITH_KEYS,
     ]);
   });
 
@@ -200,7 +211,7 @@ describe('[F08] an answer cut off before any of it was heard', () => {
     const conversation = await totalSent();
     conversation.model.answer(UNCLEAR, () => ({ kind: 'failure', failure: 'unavailable' }));
     expect(await speakOver(conversation, UNCLEAR)).toEqual([TOTAL, RECOVERY]);
-    expect(await speakOver(conversation, UNCLEAR)).toEqual([RECOVERY]);
+    expect(await speakOver(conversation, UNCLEAR)).toEqual([RECOVERY_WITH_KEYS]);
   });
 
   it('[F03] 7 after it was said again says the line that followed it, as after any two lines', async () => {
@@ -272,7 +283,7 @@ async function speakOverWhile(
   return conversation.call.utterances().slice(before);
 }
 
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 /** The outcome of the coffee request, and the line of the solo demo that follows it. */
 const OUTCOME = `Your bill now shows one packet. ${TOTAL_WITH_ONE_COFFEE}`;
 const WHAT_NEXT = "Ask about another item, or say, I'm finished.";
@@ -381,7 +392,7 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     conversation.model.answer(UNCLEAR, replyWith({ kind: 'unsupported' }));
     expect(await speak(conversation, STATUS)).toEqual([NO_REQUEST]);
     expect(await speakOver(conversation, UNCLEAR)).toEqual([NO_REQUEST, CANNOT_HELP]);
-    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP]);
+    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP_WITH_KEY]);
     expect(
       linesOf(conversation.app.capture, 'a line that nobody heard is said again'),
     ).toHaveLength(1);
@@ -395,8 +406,8 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     await hearOut(conversation);
     expect(await speak(conversation, STATUS)).toEqual([OUTCOME]);
     expect(await speakOver(conversation, UNCLEAR)).toEqual([OUTCOME, CANNOT_HELP]);
-    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP]);
-    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP]);
+    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP_WITH_KEY]);
+    expect(await speakOver(conversation, UNCLEAR)).toEqual([CANNOT_HELP_WITH_KEY]);
     expect(
       linesOf(conversation.app.capture, 'a line that nobody heard is said again'),
     ).toHaveLength(1);
@@ -538,7 +549,8 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     expect(said.filter((line) => line.includes(TOTAL_WITH_ONE_COFFEE))).toHaveLength(1);
     expect(said).not.toContain(CANNOT_HELP);
     expect(said).toHaveLength(3);
-    expect(said.at(-1)).toBe(RECOVERY);
+    // The second failure in a row, though of another kind.
+    expect(said.at(-1)).toBe(RECOVERY_WITH_KEYS);
   });
 
   it('[F09] a lost answer is dropped when a safety line has been said since', async () => {
@@ -618,16 +630,14 @@ describe('[F08] every other case is as before', () => {
     expect(await speak(conversation, UNCLEAR)).toEqual([RECOVERY]);
   });
 
-  it('[T06] while a confirmation is pending the call says what it said before, and the readback is read again', async () => {
+  it('[T06] while a confirmation is pending the readback follows the answer and the line alike, and a lost answer is not said again', async () => {
     const conversation = await coffeeReadback();
     await hearOut(conversation);
     conversation.model.answer(QUESTION, TOTAL_QUERY);
     conversation.model.answer(UNCLEAR, () => ({ kind: 'failure', failure: 'unavailable' }));
-    expect(await speak(conversation, QUESTION)).toEqual([TOTAL]);
+    const readback = latestReadback(conversation, COFFEE).text;
+    expect(await speak(conversation, QUESTION)).toEqual([TOTAL, readback]);
     const said = await speakOver(conversation, UNCLEAR, conversation.timing.alertQuietMs);
-    expect(said).toEqual([
-      "Sorry, I didn't catch that.",
-      latestReadback(conversation, COFFEE).text,
-    ]);
+    expect(said).toEqual(["Sorry, I didn't catch that.", readback]);
   });
 });

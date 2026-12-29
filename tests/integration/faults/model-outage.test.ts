@@ -20,6 +20,7 @@ import {
   ONE_COFFEE,
   ON_SCREEN,
   RECOVERY_PROMPT,
+  RECOVERY_PROMPT_WITH_KEYS,
   SENDING,
   billNowShows,
   expectOutcomeOnce,
@@ -113,7 +114,8 @@ describe('[T12] the language model is out of reach', () => {
     expect(cashier.card().status, 'words change nothing').toBe('DELIVERED');
     expect(await cashier.approve()).toEqual(APPLIED);
     await expectOutcomeOnce(world, a, billNowShows('one packet', 90_000));
-    expect(await caller.say(WORDS.afterwards)).toEqual([RECOVERY_PROMPT]);
+    // Nothing the caller did has worked since the last failure: the second in a row names the keys.
+    expect(await caller.say(WORDS.afterwards)).toEqual([RECOVERY_PROMPT_WITH_KEYS]);
     await caller.hearOut();
     expect(await caller.press('3')).toEqual([totalLine(90_000)]);
     await caller.hearOut();
@@ -145,7 +147,9 @@ describe('[T12] the language model is out of reach', () => {
     await world.pass(world.config.timing.modelTimeoutMs - ONE_MOMENT_AFTER_MS - 1);
     expect(caller.heard()).toEqual([]);
     await world.pass(1);
-    expect(caller.heard()).toEqual([RECOVERY_PROMPT]);
+    expect(caller.heard(), 'the second in a row, though of another kind').toEqual([
+      RECOVERY_PROMPT_WITH_KEYS,
+    ]);
     await caller.hearOut();
     await world.pass(20_000);
     expect(caller.heard(), 'nothing more is said').toEqual([]);

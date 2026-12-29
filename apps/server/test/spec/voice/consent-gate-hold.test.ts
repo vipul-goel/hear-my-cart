@@ -9,6 +9,7 @@ import type {
 import {
   GUARD_MS,
   HOLD_WAIT_MS,
+  NOT_COUNTED_LINES,
   QUESTION,
   QUIET_MS,
   READBACK_A,
@@ -35,10 +36,12 @@ import {
  * A 1 while the call is still working out what the caller has just said. Once a confirmation is
  * pending, a caller utterance the platform reports as complete (a final prompt) holds it until the
  * flow has worked out the words and says so (`understood`, with the turn the utterance came in).
- * While it is held a 1 sends nothing; the first 1 pressed in that wait ends it, so the next fresh 1
- * sends. A key that has the readback read again, or the end of the confirmation, also ends the
- * wait; the replay after an interruption does not. The caller may be taking the request back, so
- * the gate fails closed, at the cost of a second press of 1.
+ * While it is held a 1 sends nothing. The first 1 pressed in that wait is an answer that did not
+ * count, as a yes is: the caller is told so and hears the readback again, and only a 1 pressed once
+ * that new reading has been heard to its end, and the guard window has passed, sends. A key that has
+ * the readback read again for another reason, or the end of the confirmation, also ends the wait; the
+ * replay after an interruption does not. The caller may be taking the request back, so the gate fails
+ * closed, at the cost of a second reading.
  */
 
 type Scripted = Harness<ScriptedPlaybackTracker>;
@@ -58,16 +61,51 @@ function understandAtOnce(h: Scripted): void {
   };
 }
 
-/** Presses 1 and expects it to be held: nothing sent or ended, and the confirmation still armed. */
+/** What is read back in these tests for each kind of question. */
+const QUESTIONS = { draft: READBACK_A, withdrawal: WITHDRAW_OFFER } as const;
+
+/**
+ * Presses 1 and expects it to be held: nothing sent or ended, the caller told that it did not count,
+ * and the same question read again, once, as a new reading that alone can arm the gate.
+ */
 function expectHeldOne(h: Scripted, opened: Confirmation): void {
+  const { kind } = opened.subject;
+  const before = pendingOf(h);
   const results = h.flow.gateKeys.length;
+  const from = h.port.messages.length;
   press(h, '1');
   expect(h.flow.consents).toEqual([]);
   expect(h.flow.endings).toEqual([]);
   expect(h.flow.gateKeys.slice(results)).toEqual(['held']);
+  expect(h.port.texts(from)).toEqual([NOT_COUNTED_LINES[kind], QUESTIONS[kind]]);
   const pending = pendingOf(h);
-  expect(pending.id).toBe(opened.id);
-  expect(pending.state).toBe('armed');
+  expect(pending).toMatchObject({
+    id: opened.id,
+    state: 'reading',
+    interruptions: before.interruptions,
+    targetVersion: opened.targetVersion,
+    expiresAt: opened.expiresAt,
+  });
+  expect(pending.utteranceId, 'a new reading').not.toBe(before.utteranceId);
+}
+
+/**
+ * After a held 1: a 1 while the question is read again, one as it ends and one at the last instant of
+ * the guard window send nothing and add no line. Then the gate is armed.
+ */
+function hearAgain(h: Scripted): void {
+  const results = h.flow.gateKeys.length;
+  const from = h.port.messages.length;
+  press(h, '1');
+  finishReadback(h);
+  press(h, '1');
+  h.scheduler.advanceBy(GUARD_MS - 1);
+  press(h, '1');
+  expect(h.flow.gateKeys.slice(results)).toEqual(['discarded', 'discarded', 'discarded']);
+  expect(h.flow.consents).toEqual([]);
+  expect(h.port.texts(from)).toEqual([]);
+  h.scheduler.advanceBy(1);
+  expect(pendingOf(h).state).toBe('armed');
 }
 
 /** Presses 1 and expects it to consent, once, to the given confirmation. */
@@ -81,7 +119,7 @@ function expectConsentingOne(h: Scripted, opened: Confirmation): void {
 }
 
 describe('[T06] consent gate: a 1 while the call is still working out what the caller just said', () => {
-  it('[T06] after an armed readback a final utterance holds the confirmation: the first 1 sends nothing and is answered held, and the next 1 consents once', () => {
+  it('[T06] after an armed readback a final utterance holds the confirmation: the first 1 sends nothing, is answered held and has the readback read again, and a 1 after that reading consents once', () => {
     const h = scriptedHarness();
     const opened = openDraftA(h);
     arm(h);
@@ -95,19 +133,17 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     // Hearing the words ends, re-reads and arms nothing.
     expect(pendingOf(h).state).toBe('armed');
     expect(h.port.count(READBACK_A)).toBe(1);
-    const before = h.port.messages.length;
 
     expectHeldOne(h, opened);
     expect(h.flow.keys).toEqual([]);
-    // The flow is told, with the confirmation as it stands: still pending and armed.
+    // The flow is told, with the confirmation as it stands: still pending, and being read again.
     expect(handed).toHaveLength(1);
     expect(handed[0]?.id).toBe(opened.id);
-    expect(handed[0]?.state).toBe('armed');
-    // The gate says nothing itself.
-    expect(h.port.texts(before)).toEqual([]);
+    expect(handed[0]?.state).toBe('reading');
 
+    hearAgain(h);
     expectConsentingOne(h, opened);
-    expect(h.flow.gateKeys).toEqual(['held', 'consented']);
+    expect(h.flow.gateKeys).toEqual(['held', 'discarded', 'discarded', 'discarded', 'consented']);
   });
 
   it('[T06] when the flow has worked out the words and calls understood with their turn, a 1 consents at once', () => {
@@ -139,7 +175,7 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     expectConsentingOne(h, opened);
   });
 
-  it('[T06] a 1 before the call has worked out the words sends nothing and ends the wait, so the next fresh 1 consents', () => {
+  it('[T06] a 1 before the call has worked out the words sends nothing and ends the wait, so a fresh 1 after the new reading consents', () => {
     const h = scriptedHarness();
     h.flow.onSpeech = (_text, session) => {
       const kept = latestTurn(h);
@@ -157,6 +193,8 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     expectHeldOne(h, opened);
     // The key ended the turn, so the answer that would have come now cannot act.
     h.scheduler.advanceBy(500);
+    expect(pendingOf(h).state).toBe('reading');
+    arm(h);
     expectConsentingOne(h, opened);
     expect(h.flow.gateKeys).toEqual(['held', 'consented']);
   });
@@ -180,7 +218,10 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
       expect(latest.turn.isCurrent()).toBe(true);
 
       h.session.gate.understood(given === 'the older turn' ? older.turn : latest.turn);
-      if (given === 'the older turn') expectHeldOne(h, opened);
+      if (given === 'the older turn') {
+        expectHeldOne(h, opened);
+        hearAgain(h);
+      }
       expectConsentingOne(h, opened);
     });
   }
@@ -199,6 +240,7 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     h.session.gate.understood(kept.turn);
 
     expectHeldOne(h, opened);
+    arm(h);
     expectConsentingOne(h, opened);
     expect(h.flow.gateKeys).toEqual(['ignored', 'held', 'consented']);
   });
@@ -214,6 +256,7 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     expect(h.flow.gateKeys).toEqual(keys.map(() => 'ignored'));
     expect(h.flow.keys).toEqual([]);
     expectHeldOne(h, opened);
+    hearAgain(h);
     expectConsentingOne(h, opened);
   });
 
@@ -237,6 +280,7 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
     }
 
     expectHeldOne(h, opened);
+    arm(h);
     expectConsentingOne(h, opened);
     // Nothing is held or pending any more: understood with the turn that held it does nothing.
     expect(() => {
@@ -307,7 +351,7 @@ describe('[T06] consent gate: a 1 while the call is still working out what the c
 });
 
 describe('[T06] consent gate: the hold and a readback that caller speech cut into', () => {
-  it('[T06] an utterance over the readback keeps the hold through the replay: the first fresh 1 after the replay sends nothing, and the next consents once', () => {
+  it('[T06] an utterance over the readback keeps the hold through the replay: the first fresh 1 after the replay sends nothing and has it read once more, and a 1 after that reading consents once', () => {
     const h = scriptedHarness();
     const opened = openDraftA(h);
     h.scheduler.advanceBy(500);
@@ -319,6 +363,7 @@ describe('[T06] consent gate: the hold and a readback that caller speech cut int
     arm(h);
 
     expectHeldOne(h, opened);
+    arm(h);
     expectConsentingOne(h, opened);
     expect(h.flow.gateKeys).toEqual(['held', 'consented']);
   });
@@ -463,7 +508,7 @@ describe('[T06] consent gate: 7 and 2 while held', () => {
 });
 
 describe('[T06] consent gate: a withdraw offer is held the same way', () => {
-  it('[T06] after an armed withdraw offer a final utterance holds it: the first 1 withdraws nothing, and the next 1 withdraws once', () => {
+  it('[T06] after an armed withdraw offer a final utterance holds it: the first 1 withdraws nothing and has the offer read again, and a 1 after that reading withdraws once', () => {
     const h = scriptedHarness();
     const opened = openConfirmation(h, (clock) =>
       withdrawalRequest(clock, { readback: WITHDRAW_OFFER }),
@@ -472,6 +517,7 @@ describe('[T06] consent gate: a withdraw offer is held the same way', () => {
 
     speak(h, 'hold on', true);
     expectHeldOne(h, opened);
+    hearAgain(h);
     expectConsentingOne(h, opened);
     expect(h.flow.consents[0]?.subject).toEqual({ kind: 'withdrawal', requestId: 'requestA' });
   });

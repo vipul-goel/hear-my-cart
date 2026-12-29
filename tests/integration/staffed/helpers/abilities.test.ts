@@ -22,6 +22,7 @@ import {
   PLAYBACK_UNCERTAIN,
   RECEIPT_OUTSTANDING,
   RECOVERY_PROMPT,
+  RECOVERY_PROMPT_WITH_KEYS,
   RICE_DISCOUNT,
   SENDING,
   TOTAL_A,
@@ -289,7 +290,7 @@ describe('[T12] the language model', () => {
     ]) {
       await a.caller.hearOut();
       world.model.whenAsked(remove, answer);
-      expect(await a.caller.say(remove)).toEqual([RECOVERY_PROMPT]);
+      expect(await a.caller.say(remove)).toEqual([RECOVERY_PROMPT_WITH_KEYS]);
     }
     expect(world.model.asked()).toHaveLength(4);
     expect(a.cashier.cards()).toEqual([]);

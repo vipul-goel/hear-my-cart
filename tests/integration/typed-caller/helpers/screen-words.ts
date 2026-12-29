@@ -47,7 +47,7 @@ export const CHECK_RICE = 'Ask them to check the rice discount.';
 
 /** The sentence that starts a solo demo (docs/DEMO_PLAN.md, section 2, step 2). */
 export const SOLO_STARTED =
-  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.';
+  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.';
 /** The closing words of a solo demo (docs/DEMO_PLAN.md, section 2, step 10). */
 export const SOLO_FINISHED =
   'The solo demo is finished, so this call will end now. Thank you, and goodbye.';

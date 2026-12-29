@@ -200,12 +200,13 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
   it('[T06] an answered question about the bill between two failures sets their count back', async () => {
     const call = await armed(setting);
     await call.words('Yes.');
+    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
     await call.untilArmed();
     await call.answer(TOTAL_QUESTION);
     await call.pass(1_000);
-    expect(call.heard().at(-1)).toMatch(/^Your current total is/);
-    await call.hearOut();
-    await call.answer('Yes.');
+    expect(call.heard()).toEqual([expect.stringMatching(/^Your current total is/), call.question]);
+    await call.untilArmed();
+    await call.words('Yes.');
     expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
     call.expectNothing();
   });
@@ -424,17 +425,38 @@ describe.each(titledSettings())('[T06] %s: a no', (_title, setting) => {
   });
 });
 
-describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, setting) => {
-  interface Between {
+/** The item whose changes an alert tells of. Asked for by voice, while the question waits. */
+async function followTheTea(call: QuestionCall): Promise<void> {
+  call.reply('Follow the tea.', (context) => {
+    const tea = context.candidates.find(({ label }) => /\btea\b/i.test(label));
+    return answerWith(tea === undefined ? { kind: 'clarify' } : { kind: 'watch', ref: tea.ref });
+  });
+  await call.answer('Follow the tea.');
+}
+
+/** An alert was sent just now: a line the call says by itself while the question waits. */
+async function alertSaid(setting: Setting): Promise<QuestionCall> {
+  const call = await armed(setting);
+  await followTheTea(call);
+  await call.untilArmed();
+  call.heard();
+  call.fakes.register.setQuantity('TEA', 2);
+  await call.pass(1_000);
+  expect(call.heard(), 'the alert alone').toEqual([expect.stringMatching(/\btea\b/i)]);
+  return call;
+}
+
+describe.each(titledSettings())('[T06] %s: after an answer to the caller', (_title, setting) => {
+  interface Answered {
     readonly title: string;
     readonly act: (call: QuestionCall) => Promise<void>;
-    readonly lines: readonly RegExp[];
+    readonly line: RegExp;
   }
-  const BETWEEN: readonly Between[] = [
+  const ANSWERED: readonly Answered[] = [
     {
       title: 'an answered total',
       act: (call) => call.answer(TOTAL_QUESTION),
-      lines: [/^Your current total is/],
+      line: /^Your current total is/,
     },
     // With an offer to withdraw the status ends with that offer, which has a test of its own.
     ...(setting.kind === 'draft'
@@ -442,52 +464,80 @@ describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, s
           {
             title: 'the status of the request',
             act: (call: QuestionCall) => call.answer(STATUS_QUESTION),
-            lines: [/./],
+            line: /./,
           },
         ]
       : []),
-    { title: 'help', act: (call) => call.answer('Help.'), lines: [/./] },
+    {
+      title: 'help',
+      act: (call) => call.answer('Help.'),
+      line: /^You can say yes or no, or ask about your bill\. To hear the keys, say, which keys\.$/,
+    },
+    { title: 'the start of a watch', act: followTheTea, line: /\btea\b/i },
+  ];
+
+  it.each(ANSWERED.map((answered) => [answered.title, answered] as const))(
+    '[T06] %s: the question comes next, once and with nothing before it, and one yes or one 1 to that reading counts once',
+    async (_what, { act, line }) => {
+      for (const way of ['voice', 'key'] as const) {
+        const call = await armed(setting);
+        await act(call);
+        await call.pass(2_000);
+        expect(call.heard()).toEqual([expect.stringMatching(line), call.question]);
+        call.expectNothing();
+        await call.untilArmed();
+        call.expectNothing('hearing the question again');
+        expect(call.heard(), 'once').toEqual([]);
+        if (way === 'voice') await call.answer('Yes.');
+        else await call.press('1');
+        await call.silence(2_000);
+        call.expectOnce();
+      }
+    },
+  );
+});
+
+describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, setting) => {
+  interface Between {
+    readonly title: string;
+    readonly act: (call: QuestionCall) => Promise<void>;
+    readonly lines: (call: QuestionCall) => readonly unknown[];
+  }
+  const BETWEEN: readonly Between[] = [
     {
       title: 'an alert about an item the caller follows',
       act: async (call) => {
-        call.reply('Follow the tea.', (context) => {
-          const tea = context.candidates.find(({ label }) => /\btea\b/i.test(label));
-          return answerWith(
-            tea === undefined ? { kind: 'clarify' } : { kind: 'watch', ref: tea.ref },
-          );
-        });
-        await call.answer('Follow the tea.');
-        await call.hearOut();
+        await followTheTea(call);
+        await call.untilArmed();
         call.heard();
         call.fakes.register.setQuantity('TEA', 2);
       },
-      lines: [/\btea\b/i],
+      lines: (): readonly unknown[] => [expect.stringMatching(/\btea\b/i)],
     },
     {
       title: 'the total and then its correction',
       act: async (call) => {
         await call.answer(TOTAL_QUESTION);
         await call.pass(0);
-        await call.hearOut();
+        // The bill changes while the call says the total. The question was sent right after it.
+        await call.player.startPlaying({ pass: call.pass });
         call.fakes.register.setQuantity('TEA', 2);
       },
-      lines: [
-        /^Your current total is one thousand one hundred forty rupees\.$/,
-        /^Your current total is one thousand three hundred rupees\.$/,
+      lines: (call) => [
+        'Your current total is one thousand one hundred forty rupees.',
+        call.question,
+        'Your current total is one thousand three hundred rupees.',
       ],
     },
   ];
 
-  /** The line in between is said and heard, and nothing else is said after it. */
+  /** The line in between is said and heard, the guard window is over, and nothing else is said. */
   async function afterLine(between: Between): Promise<QuestionCall> {
     const call = await armed(setting);
     await between.act(call);
     await call.pass(2_000);
-    await call.hearOut();
-    const said = call.heard();
-    expect(said, 'what was said in between').toEqual(
-      between.lines.map((line): unknown => expect.stringMatching(line)),
-    );
+    await call.untilArmed();
+    expect(call.heard(), 'what was said in between').toEqual(between.lines(call));
     call.expectNothing();
     return call;
   }
@@ -558,12 +608,23 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     expect(call.heard()).toEqual([]);
   });
 
-  it('[T06] silence after another line has the question itself read again once, then "Please say yes or no." once', async () => {
+  it('[T06] silence after an answer brings no further reading: "Please say yes or no." once, and then the time is up', async () => {
     const call = await armed(setting);
     await call.answer(TOTAL_QUESTION);
     await call.pass(500);
+    expect(call.heard()).toEqual([expect.stringMatching(/^Your current total is/), call.question]);
+    await call.untilArmed();
+    await call.silence(7_000);
+    expect(call.heard()).toEqual([SAY_YES_OR_NO]);
+    await call.silence(50_000);
+    expect(call.heard()).toEqual([TIME_IS_UP[setting.kind]]);
+    call.expectNothing();
+    expect(call.gate()).toBe('none');
+  });
+
+  it('[T06] silence after a line the call said by itself has the question itself read again once, then "Please say yes or no." once', async () => {
+    const call = await alertSaid(setting);
     await call.hearOut();
-    expect(call.heard()).toHaveLength(1);
     await call.pass(3_500);
     expect(call.heard()).toEqual([]);
     await call.pass(3_000);
@@ -577,17 +638,15 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     expect(call.gate()).toBe('none');
   });
 
-  it('[T06] the silence after another line begins when that line has ended: the question never comes while it still plays', async () => {
-    const call = await armed(setting);
-    await call.answer(TOTAL_QUESTION);
-    await call.pass(500);
-    expect(call.heard()).toHaveLength(1);
+  it('[T06] the silence after such a line begins when that line has ended: the question never comes while it still plays', async () => {
+    const call = await alertSaid(setting);
+    // Longer than the alert takes, and longer than the silence.
     await call.player.startPlaying({ pass: call.pass });
-    await call.pass(8_000);
-    expect(call.heard(), 'while the answer plays').toEqual([]);
+    await call.pass(6_000);
+    expect(call.heard(), 'while the alert plays').toEqual([]);
     await call.hearOut();
     await call.pass(3_500);
-    expect(call.heard(), 'soon after the answer').toEqual([]);
+    expect(call.heard(), 'soon after the alert').toEqual([]);
     await call.pass(3_000);
     expect(call.heard()).toEqual([call.question]);
     call.expectNothing();
@@ -629,9 +688,9 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     await call.untilArmed();
     await call.answer(TOTAL_QUESTION);
     await call.pass(1_000);
-    expect(call.heard().at(-1)).toMatch(/^Your current total is/);
-    await call.hearOut();
-    await call.answer('Yes.');
+    expect(call.heard()).toEqual([expect.stringMatching(/^Your current total is/), call.question]);
+    await call.untilArmed();
+    await call.words('Yes.');
     expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
     call.expectNothing();
   });

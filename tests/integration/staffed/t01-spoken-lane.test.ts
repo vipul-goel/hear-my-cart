@@ -26,6 +26,7 @@ import {
   sayYesAndLink,
   speak,
 } from './spoken-support.js';
+import { SAY_YES_OR_NO } from './t06-spoken-support.js';
 
 /*
  * The question whether to connect to the store and lane, answered by speech (docs/TEST_PLAN.md, T01;
@@ -170,7 +171,10 @@ describe('[T01] a yes before the question', () => {
       await caller.hearEverythingOut();
       await world.pass(5_000);
       expectUnanswered(world, cashier, caller);
-      expect(caller.heard()).toEqual([]);
+      expect(caller.heard(), 'the question waits, and the call says so once').toEqual([
+        SAY_YES_OR_NO,
+      ]);
+      await caller.hearEverythingOut();
       await sayYesAndLink(at);
     },
   );

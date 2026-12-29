@@ -17,10 +17,8 @@ import {
   TWO_COFFEES,
   breadOfferArmed,
   breadRequestOpen,
-  expectNothingWithdrawn,
-  expectWithdrawnOnce,
+  expectHeldThenWithdrawn,
   pendingOf,
-  pressed,
   removal,
 } from './question-back-support.js';
 
@@ -36,11 +34,11 @@ import {
  * question back, whatever verbs they use: a verb of a change said in another sense ("Add up the
  * coffees.", "Set a reminder for the coffee."), or a request form with more words after it
  * ("Remove the coffee I was tracking."). No answer to such a question drafts a change. While the
- * offer to withdraw the open request waits for its key, the question is still asked, with nothing
+ * offer to withdraw the open request waits for its answer, the question is still asked, with nothing
  * after it, and a 1 pressed after it is held as after any question back (docs/TRD.md, section 9.4;
- * docs/TEST_PLAN.md, T06): it withdraws nothing, the caller hears that the offer is still waiting,
- * and the next fresh 1 withdraws the request once. With no request open, every question back is
- * asked as before.
+ * docs/TEST_PLAN.md, T06): it withdraws nothing, the caller hears that the request was not withdrawn
+ * yet and the offer again, and the first fresh 1 after that reading withdraws the request once. With
+ * no request open, every question back is asked as before.
  *
  * Each call is a staffed call with the real call session and consent gate, the real resolver and a
  * scripted model, on a bill with both coffees. The open request is a removal of the bread, sent
@@ -50,22 +48,11 @@ import {
 /** The question which coffee is meant, word for word: the coffees in the order of the bill. */
 const WHICH_COFFEE = 'Which coffee do you mean: instant coffee or filter coffee?';
 
-/** The line when a new change is asked for while a request is open, word for word. */
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
-
-/** Said after the line, in the same text, while the offer to withdraw the bread request is armed. */
-const BREAD_OFFER_WAITING =
-  'The offer to withdraw your request for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
-
-/** The first two sentences of the line for a 1 the call does not count. */
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
-
-/** The line for a 1 the call does not count while the offer to withdraw the bread request waits. */
-const BREAD_OFFER_HELD = `${JUST_SPOKEN} ${BREAD_OFFER_WAITING}`;
+/** The line when a new change is asked for by voice while a request is open, word for word. */
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 
 /** The recovery prompt with nothing waiting for a key. */
-const RECOVERY =
-  "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+const RECOVERY = "Sorry, I didn't catch that. Please say it again.";
 
 /* Words that use a verb of a change in another sense, and take no request form. */
 const ADD_UP = 'Add up the coffees.';
@@ -118,6 +105,12 @@ interface Scene {
   readonly request: Request;
 }
 
+/** The same, with the offer to withdraw that request heard to the end. */
+interface OfferScene extends Scene {
+  /** The words of the offer. */
+  readonly text: string;
+}
+
 /**
  * A staffed call on the bill with both coffees: the removal of the bread is sent through the keypad
  * menu, then put in the open state given. What was said until then is forgotten.
@@ -138,11 +131,10 @@ async function requestOpenIn(status: OpenState): Promise<Scene> {
 }
 
 /** A staffed call on the bill with both coffees, the offer to withdraw the bread request armed. */
-async function offerArmed(): Promise<Scene> {
+async function offerArmed(): Promise<OfferScene> {
   const h = await staffedCall({ lines: TWO_COFFEES });
   const model = scriptModel(h);
-  const { request } = await breadOfferArmed(h);
-  return { h, model, request };
+  return { h, model, ...(await breadOfferArmed(h)) };
 }
 
 /** What one utterance led to. */
@@ -166,27 +158,12 @@ async function turn(h: ConversationHarness, words: string): Promise<TurnResult> 
  * Fails unless the caller heard exactly `heard` for the words, and the words drafted, sent and
  * withdrew nothing: the open request is as it was.
  */
-function expectOnly(scene: Scene, result: TurnResult, heard: string): void {
+function expectOnly(scene: Scene, result: TurnResult, ...heard: readonly string[]): void {
   const { h, request } = scene;
-  expect(result.said, 'what the caller heard for the words').toEqual([heard]);
+  expect(result.said, 'what the caller heard for the words').toEqual(heard);
   expect(result.calls, 'drafts, cards and withdrawals').toEqual([]);
   expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
   expect(h.fakes.request.open(), 'the open request is as it was').toEqual(request);
-}
-
-/**
- * The first 1 withdraws nothing, and the caller hears exactly the line for a held 1, with the offer
- * still waiting and its keys; the offer still waits, armed. The next fresh 1 withdraws the request
- * once.
- */
-async function expectFirstOneHeld(h: ConversationHarness, request: Request): Promise<void> {
-  const mark = h.fakes.calls.length;
-  const told = await pressed(h, '1');
-  expectNothingWithdrawn(h, mark, request, 'what the first 1 withdraws');
-  expect(told, 'what the caller hears for the first 1').toEqual([BREAD_OFFER_HELD]);
-  expect(pendingOf(h).state, 'the offer still waits, armed').toBe('armed');
-  await pressed(h, '1');
-  expectWithdrawnOnce(h, mark, request);
 }
 
 describe('[F05] while a request is open, words in no request form keep their question back', () => {
@@ -218,13 +195,13 @@ describe('[F05] while a request is open, words in no request form keep their que
     },
   );
 
-  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Add up the coffees." gets the question which coffee; a 1 withdraws nothing and the caller hears that the offer to withdraw the request for bread is still waiting; the next fresh 1 withdraws the request once', async () => {
+  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Add up the coffees." gets the question which coffee; a 1 withdraws nothing and brings the offer again; the first fresh 1 after that reading withdraws the request once', async () => {
     const scene = await offerArmed();
-    const { h, model, request } = scene;
+    const { h, model } = scene;
     model.answer(ADD_UP, CLARIFY);
 
     expectOnly(scene, await turn(h, ADD_UP), WHICH_COFFEE);
-    await expectFirstOneHeld(h, request);
+    await expectHeldThenWithdrawn(h, scene);
   });
 });
 
@@ -244,16 +221,16 @@ describe('[F05] while a request is open, words in a request form still get the o
   );
 
   it.each(IN_A_REQUEST_FORM)(
-    '[F05] with the offer to withdraw the bread request heard to the end, "%s" with a clarification gets exactly the open-request line, followed in the same text by the offer still waiting with its keys; nothing is withdrawn, and the offer still waits, armed',
+    '[F05] with the offer to withdraw the bread request heard to the end, "%s" with a clarification gets exactly the open-request line and then the offer itself, once; nothing is withdrawn, and the same offer is being read again',
     async (words) => {
       const scene = await offerArmed();
       const { h, model } = scene;
       const offer = pendingOf(h);
       model.answer(words, CLARIFY);
 
-      expectOnly(scene, await turn(h, words), `${REQUEST_OPEN} ${BREAD_OFFER_WAITING}`);
+      expectOnly(scene, await turn(h, words), REQUEST_OPEN, scene.text);
       expect(pendingOf(h).id, 'the offer still waiting').toBe(offer.id);
-      expect(pendingOf(h).state, 'its state').toBe('armed');
+      expect(pendingOf(h).state, 'its state').toBe('reading');
     },
   );
 });
@@ -288,13 +265,13 @@ describe('[F05] while a request is open, a request form with more words after it
     },
   );
 
-  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Remove the coffee I was tracking." gets its question back; a 1 withdraws nothing and the caller hears that the offer to withdraw the request for bread is still waiting; the next fresh 1 withdraws the request once', async () => {
+  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Remove the coffee I was tracking." gets its question back; a 1 withdraws nothing and brings the offer again; the first fresh 1 after that reading withdraws the request once', async () => {
     const scene = await offerArmed();
-    const { h, model, request } = scene;
+    const { h, model } = scene;
     model.answer(TRACKED, CLARIFY);
 
     expectOnly(scene, await turn(h, TRACKED), WHICH_COFFEE);
-    await expectFirstOneHeld(h, request);
+    await expectHeldThenWithdrawn(h, scene);
   });
 });
 

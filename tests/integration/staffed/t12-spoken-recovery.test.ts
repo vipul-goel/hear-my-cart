@@ -34,6 +34,7 @@ import {
   speak,
   type AtLane,
 } from './spoken-support.js';
+import { SAY_YES_OR_NO } from './t06-spoken-support.js';
 
 /*
  * A call before the link that is led by speech, without the language model and with speech that is
@@ -389,7 +390,7 @@ describe('[T12] every key before the link', () => {
       expect(await caller.press(key)).toEqual([]);
       await caller.hearEverythingOut();
       await world.pass(PROMPT_ONCE_MS);
-      expect(caller.heard()).toEqual([]);
+      expect(caller.heard(), 'the question still waits: said once').toEqual([SAY_YES_OR_NO]);
       expect(await caller.press(key)).toEqual([NOTHING_HERE_ALONE]);
       expectUnanswered(world, cashier, caller);
     },

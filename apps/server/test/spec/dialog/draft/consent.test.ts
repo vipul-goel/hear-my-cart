@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { WINDOW_AT_LEAST_MS } from '../../../../src/voice/session/call/certainly-after.js';
 import type { ScriptedPlaybackTracker } from '../../../../src/voice/session/index.js';
-import { sessionPrompts } from '../../../../src/voice/templates/index.js';
 import {
   DRAFT_LIFETIME_MS,
   GUARD_MS,
@@ -22,7 +21,6 @@ import {
   expectReadback,
   finishReadback,
   interruptCall,
-  keyNamed,
   lineOf,
   pendingOf,
   press,
@@ -54,6 +52,13 @@ import {
 
 /** The line before the question is asked again for a yes that did not count. */
 const NOT_SENT_YET = 'Nothing was sent yet. Let me ask again.';
+/**
+ * After the third interrupted readback, in the words of the session itself, which the stand-in flow
+ * here and the keypad test flow use. The words of a whole call are held in
+ * `conversation/withheld-readback.test.ts`.
+ */
+const READBACK_STOPPED =
+  'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 
 type Call = DialogHarness<ScriptedPlaybackTracker>;
 
@@ -247,22 +252,29 @@ describe('[T06] of all speech, only a clear yes to a question heard to its end c
     expectCoffeeToOneSent(h);
   });
 
-  it('[T06] a 1 pressed after the caller spoke, before the words were worked out, sends nothing and the caller hears "Nothing was sent."; the next fresh 1 sends (EC-CONS-25)', () => {
+  it('[T06] a 1 pressed after the caller spoke, before the words were worked out, sends nothing: the caller hears that nothing was sent yet and the question once more, and only a fresh 1 after that reading sends, once (EC-CONS-25)', () => {
     const h = coffeeToOne();
+    const question = readbackText(h);
     arm(h);
     h.flow.deferUnderstanding = true;
+    const first = readbackInFlight(h);
     say(h, 'wait the filter one');
 
-    const spoken = spokenAfter(h, () => {
-      press(h, '1');
-    });
+    const mark = h.port.mark();
+    press(h, '1');
     expectNothingSent(h);
     expect(h.flow.gateKeys.at(-1)?.result).toBe('held');
-    expect(spoken, 'the caller is told that nothing was sent').toContain('Nothing was sent.');
-    expect(pendingOf(h).state, 'the confirmation is still pending and armed').toBe('armed');
+    expect(h.port.texts(mark), 'what the caller hears').toEqual([NOT_SENT_YET, question]);
+    expect(readbackInFlight(h), 'a new reading').not.toBe(first);
+    expect(pendingOf(h).state, 'the confirmation waits for that reading').toBe('reading');
 
     press(h, '1');
+    expectNothingSent(h, 'a 1 while the question is read again');
+    arm(h);
+    expectNothingSent(h, 'neither 1 counts later');
+    press(h, '1');
     expectCoffeeToOneSent(h);
+    expect(submitCalls(h.fake), 'one submit').toHaveLength(1);
   });
 
   it('[T06] once the words have been worked out, a fresh 1 sends (EC-CONS-25)', () => {
@@ -435,7 +447,7 @@ describe('[T06] interruptions', () => {
     expect(stopped.utteranceId).toBeNull();
     expect(stopped.interruptions).toBe(3);
     expect(
-      h.port.texts(mark).filter((text) => text === sessionPrompts.readbackStopped()),
+      h.port.texts(mark).filter((text) => text === READBACK_STOPPED),
       'the stopped line is said once',
     ).toHaveLength(1);
     wait(h, 10_000);
@@ -573,7 +585,7 @@ describe('[T06] how a draft ends', () => {
 });
 
 describe('[T06] requests that give no draft', () => {
-  it('[T06] while a request is open, a new change request gives no draft and the caller hears that 6 gives its status', () => {
+  it('[T06] while a request is open, a new change request by voice gives no draft, and the caller hears that they can ask for its status, with no key', () => {
     const h = coffeeToOne();
     arm(h);
     press(h, '1');
@@ -583,13 +595,14 @@ describe('[T06] requests that give no draft', () => {
     });
     const drafts = draftsMade(h.fake).length;
 
-    const spoken = spokenAfter(h, () => {
-      say(h, 'take the bread off');
-    });
+    const mark = h.port.mark();
+    say(h, 'take the bread off');
     expect(h.flow.proposals.at(-1)?.ok, 'the change is refused').toBe(false);
     expect(draftsMade(h.fake), 'no draft is made').toHaveLength(drafts);
     expect(h.session.gate.pending(), 'nothing is read back').toBeNull();
-    expect(spoken, 'the caller is told that 6 gives the status').toMatch(keyNamed('6'));
+    expect(h.port.texts(mark), 'the caller is told what to ask').toEqual([
+      'A request is already open. You can ask for its status.',
+    ]);
     press(h, '1');
     wait(h, SPEECH_DRAIN_MS);
     expect(h.fake.requests.sent(), 'still one request').toHaveLength(1);

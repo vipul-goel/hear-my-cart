@@ -69,7 +69,7 @@ import {
 
 /** The line said in place of a reading while the bill cannot be checked, word for word. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** Said by itself, once, as the register's source turns stale, word for word. */
 const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';

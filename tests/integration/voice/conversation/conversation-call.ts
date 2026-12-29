@@ -105,9 +105,6 @@ export const CLARIFYING = /\?|\bwhich\b/i;
 const QUESTION_AT_THE_END =
   /(?:^|[.?!] )(?:Ask the cashier (?:to change [^.?!]+ to [^.?!]+|to remove this item from the bill|for a (?:price|discount) review of this item)|Do you want to withdraw your request(?: for [^.?!]+)?)\?(?: Say yes or no, or press 1 for yes, 2 for no\.)?$/;
 
-/** Any key, named as the call names keys. */
-const ANY_KEY = /(?<![\p{L}\p{N}])[0-9](?![\p{L}\p{N}])|\b(?:star|hash|pound)\b/iu;
-
 /* ------------------------------------------------------------------------------------------ *
  * Words
  * ------------------------------------------------------------------------------------------ */
@@ -191,16 +188,25 @@ export function expectReadback(
   expect(text, 'the readback ends with its question').toMatch(QUESTION_AT_THE_END);
 }
 
+/** What the call says when words came to nothing, word for word: the keys only the second time. */
+const RECOVERY_PROMPTS = {
+  first: "Sorry, I didn't catch that. Please say it again.",
+  'second in a row':
+    "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.",
+} as const;
+
 /**
- * Fails unless what was said is a short recovery prompt that offers the keypad: something is
- * said, it names a key, and it states no amount.
+ * Fails unless what was said is the recovery prompt of a first failure, or of a second one in a row,
+ * and nothing else. "One moment." may come before it.
  */
-export function expectRecoveryPrompt(spoken: readonly string[]): void {
-  const text = spoken.join(' ');
-  expect(text.trim(), 'the caller hears a recovery prompt').not.toBe('');
-  expect(text, 'the recovery prompt offers the keypad').toMatch(/\b(?:press|keypad|keys?)\b/i);
-  expect(text, 'the recovery prompt names a key').toMatch(ANY_KEY);
-  expect(text, 'the recovery prompt states no amount').not.toMatch(MONEY);
+export function expectRecoveryPrompt(
+  spoken: readonly string[],
+  time: keyof typeof RECOVERY_PROMPTS,
+): void {
+  expect(
+    spoken.filter((line) => line !== 'One moment.'),
+    'the recovery prompt',
+  ).toEqual([RECOVERY_PROMPTS[time]]);
 }
 
 /** Negations and words for changing a setting, for the pause message. */

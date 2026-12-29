@@ -44,7 +44,8 @@ import {
  * is still playing, is the shopper's confirmation: the call says it waits for the cashier. 2 there
  * links nothing and leads back to the welcome, with the reason and the choices. In the wait no key
  * acts. The link is live only once the cashier accepts: then, and not before, the call says
- * "Connected. Ask about your bill or press 0 for help." and the basket is there to ask about. When
+ * "Connected. Ask about your bill, for example, what is my total." and the basket is there to ask
+ * about. A caller who says nothing after the readback is asked once to say yes or no. When
  * the pairing ends without the accept (the cashier rejects, or 30 seconds pass), the call says
  * pairing did not complete and goes back to the welcome. At the readback and in the wait 8 and 9
  * say nothing; any other key with no action gets "That key does nothing here." and nothing more.
@@ -55,7 +56,7 @@ import {
 const LINKED_TOTAL = { field: 'total' } as const;
 
 describe('[T01][F01] the store and lane readback', () => {
-  it('[T01][F01] a correct code is read back, store and lane, and nothing else is said; the lane is reserved, not linked, and the call is in the menu input', async () => {
+  it('[T01][F01] a correct code is read back, store and lane, and in the silence after it the call asks once to say yes or no and says nothing else; the lane is reserved, not linked, and the call is in the menu input', async () => {
     const call = await inCodeEntry();
     const { h } = call;
 
@@ -76,7 +77,9 @@ describe('[T01][F01] the store and lane readback', () => {
     expect(h.inputMode(), 'the input').toBe('menu');
 
     await h.settle(LONG_MS);
-    expect(h.fresh(), 'what follows the readback by itself').toEqual([]);
+    expect(h.fresh(), 'what follows the readback by itself').toEqual(['Please say yes or no.']);
+    await h.settle(LONG_MS);
+    expect(h.fresh(), 'what follows after that').toEqual([]);
     expect(callsOf(call.fakes), 'the pairing calls').toEqual([lookup(CODE, 'ok')]);
     expect(h.intents.calls, 'the model calls').toBe(0);
     expectNothingAboutBasket(call, h.said());
@@ -165,7 +168,7 @@ describe('[T01][F01] the wait for the cashier', () => {
     await h.settle();
     expect(h.fresh(), 'what the accept gets').toEqual([CONNECTED]);
     expect(CONNECTED, 'the connected line').toBe(
-      'Connected. Ask about your bill or press 0 for help.',
+      'Connected. Ask about your bill, for example, what is my total.',
     );
     expect(h.inputMode(), 'the input once linked').toBe('conversation');
 

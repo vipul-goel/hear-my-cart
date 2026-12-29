@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   APPLIED,
+  CANNOT_HELP,
+  CANNOT_HELP_WITH_KEY,
   ITEMS,
   LANE_RESET,
   NOTHING_HERE,
@@ -52,7 +54,6 @@ const RICE_COSTS = 'The unit price of rice is four hundred rupees, for one bag.'
 const WHAT_TOTAL = 'What does it all come to?';
 /** Words that ask for nothing the call can do. */
 const HELLO = 'Hello, are you there?';
-const CANNOT_HELP = "I can't help with that. Press 0 for help.";
 
 /** Longer than the bound, shorter than the model's time limit. */
 const SLOW_MS = 2_500;
@@ -269,7 +270,7 @@ describe('[T06] [T12] a slow model and a request', () => {
     expectUntouched(other, a);
   });
 
-  it('[T06] [T12] a slow question over a readback adds no line: the readback is read again, a 1 before its end sends nothing, and one fresh 1 after it puts exactly one card on the lane', async () => {
+  it('[T06] [T12] a slow question over a readback adds no "One moment.": the readback is read again, and once more after the answer; a 1 before its end sends nothing, and one fresh 1 after it puts exactly one card on the lane', async () => {
     const { world, a, other } = await openCheckout();
     const { cashier, caller } = a;
     const { alertQuietMs } = world.config.timing;
@@ -277,7 +278,7 @@ describe('[T06] [T12] a slow model and a request', () => {
     expect(await caller.interrupt()).toEqual([]);
     expect(await caller.say(WHAT_TOTAL)).toEqual([]);
     await expectAfter(world, a, alertQuietMs, [ONE_COFFEE.readback]);
-    await expectAfter(world, a, SLOW_MS - alertQuietMs, [TOTAL_1140]);
+    await expectAfter(world, a, SLOW_MS - alertQuietMs, [TOTAL_1140, ONE_COFFEE.readback]);
     expect(await caller.press('1'), 'a 1 while it is read').toEqual([]);
     expect(cashier.cards()).toEqual([]);
     await world.pass(world.config.timing.coalesceMs);
@@ -313,12 +314,12 @@ describe('[T12] an answer cut off by the caller’s voice before any of it was h
     await expectSilence(world, a);
     await caller.relay.playOut({ pass });
 
-    // Heard this time: the same words get their own line alone.
-    expect(await caller.say(HELLO)).toEqual([CANNOT_HELP]);
+    // Heard this time: the same words get their own line alone, which is the second in a row.
+    expect(await caller.say(HELLO)).toEqual([CANNOT_HELP_WITH_KEY]);
     expectUntouched(other, a);
   });
 
-  it('[T12] when the model runs out of time for a new question, the lost answer is said again at the limit and the recovery prompt with the keypad options follows it [EC-MODEL-01]', async () => {
+  it('[T12] when the model runs out of time for a new question, the lost answer is said again at the limit and the recovery prompt follows it, which names no key at the first failure [EC-MODEL-01]', async () => {
     const { world, a, other } = await openCheckout();
     const { caller } = a;
     const pass = (ms: number): Promise<void> => world.pass(ms);

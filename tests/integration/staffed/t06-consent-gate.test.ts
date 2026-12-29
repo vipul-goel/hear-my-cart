@@ -5,7 +5,6 @@ import {
   APPLIED,
   DRAFT_TIMED_OUT,
   ITEMS,
-  JUST_SPOKEN,
   KEY_AFTER_INTERRUPTION,
   NOTHING_HERE,
   NO_BREAD,
@@ -13,6 +12,7 @@ import {
   ONE_FILTER_COFFEE,
   ON_SCREEN,
   RECOVERY_PROMPT,
+  RECOVERY_PROMPT_WITH_KEYS,
   REQUEST_CANCELLED,
   SENDING,
   TOO_EARLY,
@@ -193,9 +193,12 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
     await askFor(world, a, ONE_COFFEE);
     expect(await caller.interrupt()).toEqual([]);
     world.model.whenAsked("What's the total?", TOTAL_ASKED);
-    expect(await caller.say("What's the total?")).toEqual([totalLine(TOTAL_A)]);
+    expect(await caller.say("What's the total?")).toEqual([
+      totalLine(TOTAL_A),
+      ONE_COFFEE.readback,
+    ]);
     await world.pass(READ_AGAIN_MS);
-    expect(caller.heard()).toEqual([ONE_COFFEE.readback]);
+    expect(caller.heard(), 'read again once').toEqual([]);
     expectNoCardAnywhere(world, 'speech over the readback');
 
     await caller.hearReadbackOut();
@@ -213,7 +216,7 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
     expectUntouched(bystander, a);
   });
 
-  it('[T06] a 1 while words of the caller are still being worked out sends and withdraws nothing, and the call says what is still waiting; the next fresh 1 sends the one card, or withdraws it once (EC-CONS-25)', async () => {
+  it('[T06] a 1 while words of the caller are still being worked out sends and withdraws nothing, and the question is read again; the first 1 after that reading sends the one card, or withdraws it once (EC-CONS-25)', async () => {
     const { world, a, b } = await openTwoLanes();
     const bystander = markLane(world, b);
     const { caller, cashier } = a;
@@ -223,11 +226,11 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
     await askFor(world, a, ONE_COFFEE);
     await caller.hearReadbackOut();
     expect(await caller.say("What's the total?")).toEqual([]);
-    expect(await pressAndWait(world, a, '1')).toEqual([
-      `${JUST_SPOKEN} Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.`,
-    ]);
+    expect(await pressAndWait(world, a, '1')).toEqual([NOT_COUNTED.draft, ONE_COFFEE.readback]);
     expectNoCardAnywhere(world, 'a 1 while the words are worked out');
-    await caller.hearOut();
+    await caller.hearReadbackOut();
+    expect(caller.heard(), 'the words get no answer after the 1').toEqual([]);
+    expectNoCardAnywhere(world, 'that 1 does not count later');
     expect(await caller.press('1')).toEqual([SENDING, ON_SCREEN]);
     const card = cashier.card();
     expectOnlyCard(world, a, card);
@@ -237,10 +240,13 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
     await caller.hearReadbackOut();
     expect(await caller.say("What's the total?")).toEqual([]);
     expect(await pressAndWait(world, a, '1')).toEqual([
-      `${JUST_SPOKEN} The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.`,
+      NOT_COUNTED.withdrawal,
+      withdrawOffer('instant coffee'),
     ]);
     expectOnlyCard(world, a, card);
-    await caller.hearOut();
+    await caller.hearReadbackOut();
+    expect(caller.heard(), 'the words get no answer after the 1').toEqual([]);
+    expectOnlyCard(world, a, card);
     expect(await caller.press('1')).toEqual([withdrawn('instant coffee', TWO_PACKETS_SHOWN)]);
     expect(cashier.cardFrames(card.requestId)).toEqual({ cards: 1, updates: 2 });
     expectUntouched(bystander, a);
@@ -311,7 +317,11 @@ describe('[T06] no terminal action by voice', () => {
         expectOnlyCard(world, a, card);
         expect(cashier.bill()).toEqual(bill);
       }
-      expect(said).toEqual(Array.from({ length: 5 }, () => RECOVERY_PROMPT));
+      // The keys are named from the second failure in a row on.
+      expect(said).toEqual([
+        RECOVERY_PROMPT,
+        ...Array.from({ length: 4 }, () => RECOVERY_PROMPT_WITH_KEYS),
+      ]);
       expect(cashier.writes()).toHaveLength(writes);
       expectUntouched(bystander, a);
     },

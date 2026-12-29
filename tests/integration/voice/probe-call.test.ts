@@ -53,7 +53,7 @@ const DRAFT_LIFE_MS = 45_000;
  * which the server package does not export, so they are written out here.
  */
 const SOLO_STARTED =
-  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.';
+  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.';
 const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 // Written out in the same way: the prompt with which 2 at the welcome opens the code entry, and the
 // line for speech there that holds no code (apps/server/src/voice/templates/pairing/index.ts).
@@ -344,7 +344,7 @@ describe('[F10] a call when the full conversation is configured', () => {
         SOLO_STARTED,
         `Your current total is ${TOTAL_WORDS}.`,
         NOTHING_WAITING,
-        `Your basket is marked ready for checkout. Your current total is ${TOTAL_WORDS}. Press 7 to hear it again.`,
+        `Your basket is marked ready for checkout. Your current total is ${TOTAL_WORDS}. Say repeat to hear it again.`,
       ]);
       expect(call.endReceived()).toBe(false);
       expect(call.closeInfo()).toBeNull();

@@ -15,8 +15,8 @@ import {
   KEPT_OPEN,
   NOTHING_WAITING,
   NUMBER_A,
+  OFFER_STOPPED,
   ONE_COFFEE,
-  READBACK_STOPPED,
   RECEIVED,
   SENDING,
   SPEECH_PAUSED,
@@ -214,7 +214,7 @@ const WAYS: readonly Way[] = [
     how: 'the offer interrupted three times',
     ids: '[F06][T06]',
     keep: async (call) => [...(await interruptThreeTimes(call)), ...(await call.caller.press('2'))],
-    before: [RECEIVED, OFFER, OFFER, OFFER, READBACK_STOPPED],
+    before: [RECEIVED, OFFER, OFFER, OFFER, OFFER_STOPPED],
     next: ASK_ANOTHER,
   },
   {
@@ -532,13 +532,7 @@ describe('[F06] an offer to withdraw that ends without a 2: the request is revie
   it('[F06][T06] the hash key after three interrupted offers, more than 30 seconds after the receipt: the request is kept and the keypad menu opens, and only then the review begins by itself, once', async () => {
     const call = await withRequestWaiting();
     const { shop, caller } = call;
-    expect(await interruptThreeTimes(call)).toEqual([
-      RECEIVED,
-      OFFER,
-      OFFER,
-      OFFER,
-      READBACK_STOPPED,
-    ]);
+    expect(await interruptThreeTimes(call)).toEqual([RECEIVED, OFFER, OFFER, OFFER, OFFER_STOPPED]);
     expectWaiting(call);
     expect(await caller.press('#')).toEqual([KEPT_OPEN, MENU]);
     expectWaiting(call);

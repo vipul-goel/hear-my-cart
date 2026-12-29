@@ -336,7 +336,7 @@ describe('[T06] a flow cannot consent through anything it is handed', () => {
     // flow tries (understood called with the key 1 among them) lifts that hold.
     const held = source === 'its speech handler';
     const then = held
-      ? 'the speech holds the confirmation, so the first key 1 from the socket sends nothing and the second consents once'
+      ? 'the speech holds the confirmation, so the first key 1 from the socket sends nothing and has the readback read again, and one after that reading consents once'
       : 'one key 1 from the socket then consents once';
     it(`[T06] with an armed confirmation, a flow that tries every route from ${source} consents nothing; ${then}`, () => {
       const h = scriptedHarness();
@@ -370,7 +370,9 @@ describe('[T06] a flow cannot consent through anything it is handed', () => {
         expect(h.flow.consents).toEqual([]);
         expect(h.flow.gateKeys).toEqual(['held']);
         expect(h.flow.endings).toEqual([]);
-        expect(pendingOf(h).state).toBe('armed');
+        expect(pendingOf(h).state).toBe('reading');
+        expect(h.port.count(READBACK_A)).toBe(2);
+        arm(h);
       }
       h.session.onMessage({ type: 'dtmf', digit: '1' });
       settle(h);

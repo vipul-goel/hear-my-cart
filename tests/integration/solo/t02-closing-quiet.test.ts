@@ -118,8 +118,13 @@ async function timeOfAQuietEnd(shop: Shop): Promise<number> {
 }
 
 /** 8, the review total heard out, and the quiet after it up to its last moment. */
-async function toTheLastMoment({ world }: Shop, caller: Caller, end: number): Promise<string> {
-  const line = await pressForReview(caller, '8', SAMPLE);
+async function toTheLastMoment(
+  { world }: Shop,
+  caller: Caller,
+  end: number,
+  speech: 'on' | 'paused' = 'on',
+): Promise<string> {
+  const line = await pressForReview(caller, '8', SAMPLE, speech);
   await caller.hearOut();
   await world.pass(end - STEP_MS - playingMs(line));
   expect(caller.ended(), 'the last moment before the end').toBe(false);
@@ -159,9 +164,10 @@ describe('[T02] the closing quiet of a solo call', () => {
       scriptCoffeeQuestion(world);
       const caller = await startDemo(shop, NUMBER_A);
       await before?.(caller);
+      const speech = before === pause ? 'paused' : 'on';
       const end = await timeOfAQuietEnd(shop);
 
-      const line = await toTheLastMoment(shop, caller, end);
+      const line = await toTheLastMoment(shop, caller, end, speech);
       expect(await act(caller, shop), 'what the call says to it').toEqual(answers);
       await expectNoEnd(world, caller, line);
       expect(caller.heard(), 'nothing more in the long silence after it').toEqual([]);
@@ -171,7 +177,7 @@ describe('[T02] the closing quiet of a solo call', () => {
       await expectNoEnd(world, caller, line);
       expect(caller.heard()).toEqual([]);
 
-      const again = await pressForReview(caller, '8', SAMPLE);
+      const again = await pressForReview(caller, '8', SAMPLE, speech);
       await expectQuietEnd(world, caller, again);
       await expectClosingWords(world, caller);
     },

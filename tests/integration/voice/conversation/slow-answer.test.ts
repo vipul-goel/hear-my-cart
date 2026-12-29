@@ -38,8 +38,8 @@ const ONE_MOMENT = 'One moment.';
 const AFTER_MS = 1_500;
 const QUESTION = 'what is the total';
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
-const RECOVERY =
-  "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+/** At the first failure: from the second in a row on, the line names the keys. */
+const RECOVERY = "Sorry, I didn't catch that. Please say it again.";
 const SLOW_MS = 2_500;
 
 /** A solo call on the sample basket. The model answers the question after `delayMs`. */
@@ -255,13 +255,13 @@ describe('[T06] a slow question while a confirmation waits for its key', () => {
     await wait(conversation, 1);
     expect(heard(), 'the readback alone, after the quiet window').toEqual([first.text]);
     await wait(conversation, SLOW_MS - conversation.timing.alertQuietMs);
-    expect(heard()).toEqual([TOTAL]);
+    expect(heard(), 'the answer, and the question that waits again').toEqual([TOTAL, first.text]);
     await armReadback(conversation, COFFEE);
     await press(conversation, '1');
     expect(cardsSent(conversation.fake)).toHaveLength(1);
   });
 
-  it('[T06] asked while the confirmation is armed, it gets no "One moment." and no new reading, and a 1 after its answer sends', async () => {
+  it('[T06] asked while the confirmation is armed, it gets no "One moment."; after its answer the readback is read again, a 1 before that reading was heard sends nothing, and a fresh 1 after it sends one card', async () => {
     const conversation = await coffeeReadback();
     conversation.model.answer(
       QUESTION,
@@ -271,8 +271,12 @@ describe('[T06] a slow question while a confirmation waits for its key', () => {
     const heard = listener(conversation);
     await say(conversation, QUESTION);
     await wait(conversation, SLOW_MS);
-    expect(heard()).toEqual([TOTAL]);
-    expect(readbacksOf(conversation, COFFEE)).toHaveLength(1);
+    const readback = latestReadback(conversation, COFFEE).text;
+    expect(heard()).toEqual([TOTAL, readback]);
+    expect(readbacksOf(conversation, COFFEE)).toHaveLength(2);
+    await press(conversation, '1');
+    expect(cardsSent(conversation.fake), 'before it was heard').toEqual([]);
+    await armReadback(conversation, COFFEE);
     await press(conversation, '1');
     expect(cardsSent(conversation.fake)).toHaveLength(1);
   });

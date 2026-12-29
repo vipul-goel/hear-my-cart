@@ -23,9 +23,11 @@ export const ASK_ANOTHER_PAUSED =
   'Speech is paused. Press star to resume, or 8 for the review total.';
 /** 9 with nothing waiting. The sentence is as built. */
 export const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
-/** 8 while a request is open. As built. */
+/** The review total asked for while a request is open: with 8, and with "I'm finished". */
 export const REVIEW_TOTAL_WAITS =
   'A request is still open, so the review total cannot start yet. Press 6 for its status.';
+export const REVIEW_TOTAL_WAITS_FOR_SPEECH =
+  'A request is still open, so the review total cannot start yet. You can ask for its status.';
 
 /** Approved: five packets. No other test says this amount, 186000 paise. */
 export const FIVE_PACKETS =

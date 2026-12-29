@@ -28,7 +28,7 @@ import {
 
 const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 const WAITING = 'Waiting for the cashier to accept.';
-const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
 const NOT_CONNECTED = 'Not connected. Ask the cashier for a new code to try again.';
 const NOT_COMPLETED = 'Pairing did not complete. Ask the cashier for a new code to try again.';
 const CHOICES = 'To try the demo, say demo. If you have a code from the cashier, say code.';

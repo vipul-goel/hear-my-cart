@@ -21,8 +21,10 @@ import {
   KEYPAD_WITH_NOTHING_PENDING,
   LEAVE_IT,
   MAKE_IT_THREE,
+  NOT_COUNTED,
   ONE_COFFEE,
   ONE_FEWER,
+  RECOVERY_SECOND_IN_A_ROW,
   RECOVERY_WITH_NOTHING_PENDING,
   REMOVE_COFFEE,
   REMOVE_THE_COFFEE,
@@ -83,11 +85,13 @@ import {
  * with that 1. After the recovery prompt, which follows a failure of the model, and after the line
  * for two questions back in a row, the request itself is read again: the wait is over, a 1 before the
  * end of that reading does not count, and the first 1 after it does. In the wait the first 1 sends
- * nothing, the caller hears which request is still waiting, and the next fresh 1 sends. Apart from
- * that 1, the wait ends only when 7 reads the request again, when the confirmation ends, or when
- * later words are worked out: the caller's answer to the question is such words, and a new request
- * in it replaces the earlier one (EC-CONS-08). A replay after an interruption leaves the wait as it
- * is. A yes to "Do you mean ...?" answers that question, and never the waiting request.
+ * nothing: the caller hears that nothing was sent yet, and the request is read again as a new
+ * reading. Only a 1 after the end of that reading sends. Apart from that 1, the wait ends only when
+ * 7 reads the request again, when the confirmation ends, or when later words are worked out: the
+ * caller's answer to the question is such words, and a new request in it replaces the earlier one
+ * (EC-CONS-08). After an answer about the bill the request is read again too, and a 1 counts after
+ * that. A replay after an interruption leaves the wait as it is. A yes to "Do you mean ...?" answers
+ * that question, and never the waiting request.
  *
  * While a confirmation is pending, neither line names a key: the request follows it. With nothing
  * pending, both lines and the questions are as they always were.
@@ -225,24 +229,43 @@ async function expectReplacedThenSent(
   expectSentOnce(h, mark, expected);
 }
 
-/** A question about the total gets its answer, and a fresh 1 after it sends `expected` once. */
+/**
+ * A question about the total gets its answer, and then the request again, once. A 1 over that
+ * reading sends nothing, and a fresh 1 after it sends `expected` once.
+ */
 async function expectAnsweredThenSent(asked: Asked, expected: SentRequest): Promise<void> {
-  const { h, model } = asked;
+  const { h, model, reading } = asked;
   model.answer(TOTAL, theTotal());
-  expect(await turn(h, TOTAL), 'the answer').toEqual([totalNow(h)]);
+  expect(await turn(h, TOTAL), 'the answer, and the request').toEqual([totalNow(h), reading]);
   const mark = h.fakes.calls.length;
+  await pressed(h, '1', 0);
+  expectNothingSent(h, mark, 'what a 1 over the reading sends');
+  await arm(h);
+  expectNothingSent(h, mark, 'what that 1 sends later');
   await pressed(h, '1');
   expectSentOnce(h, mark, expected);
 }
 
-/** A question about the total gets its answer, and a fresh 1 after it withdraws the request once. */
-async function expectAnsweredThenWithdrawn(asked: OfferAsked): Promise<void> {
-  const { h, model, offer } = asked;
-  model.answer(TOTAL, theTotal());
-  expect(await turn(h, TOTAL), 'the answer').toEqual([totalNow(h)]);
+/** The answer has been given: the offer is being read again, and a fresh 1 after it acts once. */
+async function expectReadThenWithdrawn({ h, offer }: OfferAsked): Promise<void> {
   const mark = h.fakes.calls.length;
+  await pressed(h, '1', 0);
+  expectNothingWithdrawn(h, mark, offer.request, 'what a 1 over the reading withdraws');
+  await arm(h);
+  expectNothingWithdrawn(h, mark, offer.request, 'what that 1 withdraws later');
   await pressed(h, '1');
   expectWithdrawnOnce(h, mark, offer.request);
+}
+
+/**
+ * A question about the total gets its answer, and then the offer again, once. A fresh 1 after that
+ * reading withdraws the request once.
+ */
+async function expectAnsweredThenWithdrawn(asked: OfferAsked): Promise<void> {
+  const { h, model, reading } = asked;
+  model.answer(TOTAL, theTotal());
+  expect(await turn(h, TOTAL), 'the answer, and the offer').toEqual([totalNow(h), reading]);
+  await expectReadThenWithdrawn(asked);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -261,9 +284,9 @@ async function howManyAsked(): Promise<Asked> {
 }
 
 describe('[T06] after "How many should remain?", a 1 waits for the answer', () => {
-  it('[T06] the tea removal heard to the end; "Take some of the coffee off." gets "How many should remain?"; a 1 sends nothing and the caller hears that the request for tea is still waiting; the next fresh 1 sends the tea removal once', async () => {
-    const { h } = await howManyAsked();
-    await expectHeldThenSent(h, 'tea', TEA_REMOVAL);
+  it('[T06] the tea removal heard to the end; "Take some of the coffee off." gets "How many should remain?"; a 1 sends nothing and brings the request for tea again; the first fresh 1 after that reading sends the tea removal once', async () => {
+    const { h, reading } = await howManyAsked();
+    await expectHeldThenSent(h, reading, TEA_REMOVAL);
   });
 
   it('[T06] after "How many should remain?", "One." completes a new request: its readback replaces the tea removal, a 1 while it is read sends nothing, and a fresh 1 after it sends instant coffee from two to one, never the tea', async () => {
@@ -272,7 +295,7 @@ describe('[T06] after "How many should remain?", a 1 waits for the answer', () =
     await expectReplacedThenSent(asked, ONE, COFFEE_TO_ONE, /\binstant coffee\b/i);
   });
 
-  it('[T06] after "How many should remain?", a question about the total is answered from the bill, and a fresh 1 after the answer sends the tea removal once', async () => {
+  it('[T06] after "How many should remain?", a question about the total is answered from the bill and the request is read again, and a fresh 1 after that reading sends the tea removal once', async () => {
     await expectAnsweredThenSent(await howManyAsked(), TEA_REMOVAL);
   });
 
@@ -304,21 +327,16 @@ describe('[T06] after "How many should remain?", a 1 waits for the answer', () =
     },
   );
 
-  it('[T06] with the offer to withdraw the bread request heard to the end, "Take some of the coffee off." asks no question: the open-request line comes first, and a fresh 1 after it withdraws the request once', async () => {
+  it('[T06] with the offer to withdraw the bread request heard to the end, "Take some of the coffee off." asks no question: the open-request line comes, then the offer again, and a fresh 1 after that reading withdraws the request once', async () => {
     const h = await staffedCall({ lines: ONE_COFFEE });
     const model = scriptModel(h);
-    const { request } = await breadOfferArmed(h);
+    const offer = await breadOfferArmed(h);
     model.answer(TAKE_SOME_OFF, ONE_FEWER);
 
     const heard = await turn(h, TAKE_SOME_OFF);
-    expect((heard[0] ?? '').startsWith(REQUEST_OPEN), 'the open-request line comes first').toBe(
-      true,
-    );
-    expect(heard.join(' '), 'no question is asked').not.toContain(HOW_MANY);
-    expect(pendingOf(h).state, 'the offer still waits, armed').toBe('armed');
-    const mark = h.fakes.calls.length;
-    await pressed(h, '1');
-    expectWithdrawnOnce(h, mark, request);
+    expect(heard, 'the open-request line, and the offer').toEqual([REQUEST_OPEN, offer.text]);
+    expect(pendingOf(h).state, 'the offer is being read again').toBe('reading');
+    await expectReadThenWithdrawn({ h, model, reading: offer.text, heard, offer });
   });
 });
 
@@ -338,9 +356,9 @@ async function doYouMeanAsked(): Promise<Asked> {
 }
 
 describe('[T06] after "Do you mean ...?", a 1 waits for the answer', () => {
-  it('[T06] the tea removal heard to the end; "Remove the coffee." gets "Do you mean instant coffee?"; a 1 sends nothing and the caller hears that the request for tea is still waiting; the next fresh 1 sends the tea removal once', async () => {
-    const { h } = await doYouMeanAsked();
-    await expectHeldThenSent(h, 'tea', TEA_REMOVAL);
+  it('[T06] the tea removal heard to the end; "Remove the coffee." gets "Do you mean instant coffee?"; a 1 sends nothing and brings the request for tea again; the first fresh 1 after that reading sends the tea removal once', async () => {
+    const { h, reading } = await doYouMeanAsked();
+    await expectHeldThenSent(h, reading, TEA_REMOVAL);
   });
 
   it('[T06] after "Do you mean instant coffee?", "Instant coffee." completes a new request: its readback replaces the tea removal, and a fresh 1 after it sends the removal of instant coffee, never the tea', async () => {
@@ -355,7 +373,7 @@ describe('[T06] after "Do you mean ...?", a 1 waits for the answer', () => {
     await expectReplacedThenSent(asked, YES, COFFEE_REMOVAL, /\binstant coffee\b/i);
   });
 
-  it('[T06] after "Do you mean instant coffee?", a question about the total is answered, and a fresh 1 after the answer sends the tea removal once', async () => {
+  it('[T06] after "Do you mean instant coffee?", a question about the total is answered and the request is read again, and a fresh 1 after that reading sends the tea removal once', async () => {
     await expectAnsweredThenSent(await doYouMeanAsked(), TEA_REMOVAL);
   });
 
@@ -386,9 +404,9 @@ async function whichCoffeeAsked(): Promise<Asked> {
 }
 
 describe('[T06] after "Which coffee do you mean ...?" while a request read back waits, a 1 waits for the answer', () => {
-  it('[T06] the tea removal heard to the end; "Remove coffee." with both coffees on the bill gets the question which coffee; a 1 sends nothing and the caller hears that the request for tea is still waiting; the next fresh 1 sends the tea removal once', async () => {
-    const { h } = await whichCoffeeAsked();
-    await expectHeldThenSent(h, 'tea', TEA_REMOVAL);
+  it('[T06] the tea removal heard to the end; "Remove coffee." with both coffees on the bill gets the question which coffee; a 1 sends nothing and brings the request for tea again; the first fresh 1 after that reading sends the tea removal once', async () => {
+    const { h, reading } = await whichCoffeeAsked();
+    await expectHeldThenSent(h, reading, TEA_REMOVAL);
   });
 
   it('[T06] after the question which coffee, "The filter one." completes a new request: its readback replaces the tea removal, and a fresh 1 after it sends the removal of filter coffee, never the tea', async () => {
@@ -397,7 +415,7 @@ describe('[T06] after "Which coffee do you mean ...?" while a request read back 
     await expectReplacedThenSent(asked, FILTER_ONE, FILTER_COFFEE_REMOVAL, /\bfilter coffee\b/i);
   });
 
-  it('[T06] after the question which coffee, a question about the total is answered, and a fresh 1 after the answer sends the tea removal once', async () => {
+  it('[T06] after the question which coffee, a question about the total is answered and the request is read again, and a fresh 1 after that reading sends the tea removal once', async () => {
     await expectAnsweredThenSent(await whichCoffeeAsked(), TEA_REMOVAL);
   });
 
@@ -446,23 +464,23 @@ async function offerWhichCoffeeAsked(): Promise<OfferAsked> {
 }
 
 describe('[T06] after "Which coffee do you mean ...?" while a withdraw offer waits, a 1 waits for the answer', () => {
-  it('[T06] the offer to withdraw the bread request heard to the end; "How much is the coffee?" gets the question which coffee; a 1 withdraws nothing and the caller hears that the offer to withdraw the request for bread is still waiting; the next fresh 1 withdraws the request once', async () => {
+  it('[T06] the offer to withdraw the bread request heard to the end; "How much is the coffee?" gets the question which coffee; a 1 withdraws nothing and brings the offer again; the first fresh 1 after that reading withdraws the request once', async () => {
     const { h, offer } = await offerWhichCoffeeAsked();
-    await expectHeldThenWithdrawn(h, offer.request);
+    await expectHeldThenWithdrawn(h, offer);
   });
 
-  it('[T06] after the question which coffee, "The instant one." is answered with the price from the bill, and a fresh 1 after the answer withdraws the request once', async () => {
-    const { h, model, offer } = await offerWhichCoffeeAsked();
+  it('[T06] after the question which coffee, "The instant one." is answered with the price from the bill and the offer is read again, and a fresh 1 after that reading withdraws the request once', async () => {
+    const asked = await offerWhichCoffeeAsked();
+    const { h, model, reading } = asked;
     model.answer(INSTANT_ONE, priceOf('instant coffee'));
-    expect(await turn(h, INSTANT_ONE), 'the answer').toEqual([
+    expect(await turn(h, INSTANT_ONE), 'the answer, and the offer').toEqual([
       queryAnswer(h.fakes.query.view(), {
         field: 'linePrice',
         lineId: lineOf(h, 'COF-I').lineId,
       }),
+      reading,
     ]);
-    const mark = h.fakes.calls.length;
-    await pressed(h, '1');
-    expectWithdrawnOnce(h, mark, offer.request);
+    await expectReadThenWithdrawn(asked);
   });
 
   it('[T06] after the question which coffee, 7 reads the offer again, and a fresh 1 after that reading withdraws the request once', async () => {
@@ -512,7 +530,7 @@ describe('[T06] after the recovery prompt while a request read back waits, the r
     await expectReplacedThenSent(asked, MAKE_COFFEE_THREE, COFFEE_TO_THREE, /\bthree\b/i);
   });
 
-  it('[T06] after the recovery prompt and the new reading, a question about the total is answered, and a fresh 1 after the answer sends coffee two to one once', async () => {
+  it('[T06] after the recovery prompt and the new reading, a question about the total is answered and the request is read again, and a fresh 1 after that reading sends coffee two to one once', async () => {
     const asked = await coffeeRecovered('is unavailable');
     await arm(asked.h);
     await expectAnsweredThenSent(asked, COFFEE_TO_ONE);
@@ -556,7 +574,7 @@ describe('[T06] after the recovery prompt while a withdraw offer waits, the offe
     },
   );
 
-  it('[T06] after the recovery prompt and the new reading, a question about the total is answered, and a fresh 1 after the answer withdraws the request once', async () => {
+  it('[T06] after the recovery prompt and the new reading, a question about the total is answered and the offer is read again, and a fresh 1 after that reading withdraws the request once', async () => {
     const asked = await offerRecovered('is unavailable');
     await arm(asked.h);
     await expectAnsweredThenWithdrawn(asked);
@@ -617,7 +635,7 @@ describe('[T06] after the line after two questions back while a request read bac
     await expectReplacedThenSent(asked, REMOVE_RICE, RICE_REMOVAL, /\brice\b/i);
   });
 
-  it('[T06] after the line after two questions back and the new reading, a question about the total is answered, and a fresh 1 after the answer sends the tea removal once', async () => {
+  it('[T06] after the line after two questions back and the new reading, a question about the total is answered and the request is read again, and a fresh 1 after that reading sends the tea removal once', async () => {
     const asked = await teaKeypadLine();
     await arm(asked.h);
     await expectAnsweredThenSent(asked, TEA_REMOVAL);
@@ -657,7 +675,7 @@ describe('[T06] after the line after two questions back while a withdraw offer w
     expectWithdrawnOnce(h, mark, offer.request);
   });
 
-  it('[T06] after the line after two questions back and the new reading, a question about the total is answered, and a fresh 1 after the answer withdraws the request once', async () => {
+  it('[T06] after the line after two questions back and the new reading, a question about the total is answered and the offer is read again, and a fresh 1 after that reading withdraws the request once', async () => {
     const asked = await offerKeypadLine();
     await arm(asked.h);
     await expectAnsweredThenWithdrawn(asked);
@@ -904,7 +922,8 @@ describe('[T06] while a confirmation waits, in any state, the recovery prompt an
       const told = h.fresh();
       for (const text of told) {
         expect(text, 'what the early 1 says').toMatch(/\bdid not count\b/);
-        expect(text, 'what the early 1 says').not.toMatch(/\bbecause you had just spoken\b/);
+        expect(text, 'what the early 1 says').not.toBe(NOT_COUNTED[subject]);
+        expect(text, 'no second reading for it').not.toBe(scene.reading);
       }
       await arm(h);
       expect(callsSince(h, mark), 'what the early 1 did later').toEqual([]);
@@ -948,7 +967,7 @@ describe('[T06] with no confirmation pending, the questions and both lines are a
   });
 
   it.each(FAILURES)(
-    '[T06] nothing pending: when the model %s, the recovery prompt is exactly as before',
+    '[T06] nothing pending: when the model %s, the recovery prompt asks to say it again and names no key, and the second one in a row gives the keypad options',
     async (how) => {
       const h = await staffedCall({ lines: ONE_COFFEE });
       const model = scriptModel(h);
@@ -966,9 +985,16 @@ describe('[T06] with no confirmation pending, the questions and both lines are a
         expect(h.fresh(), 'at the time limit').toEqual([RECOVERY_WITH_NOTHING_PENDING]);
         await h.settle(TURN_MS);
         expect(h.fresh(), 'after it').toEqual([]);
+        expect(await turn(h, MAKE_IT_THREE), 'the second in a row').toEqual([
+          'One moment.',
+          RECOVERY_SECOND_IN_A_ROW,
+        ]);
         return;
       }
       expect(await turn(h, MAKE_IT_THREE)).toEqual([RECOVERY_WITH_NOTHING_PENDING]);
+      expect(await turn(h, MAKE_IT_THREE), 'the second in a row').toEqual([
+        RECOVERY_SECOND_IN_A_ROW,
+      ]);
     },
   );
 
@@ -987,7 +1013,7 @@ describe('[T06] with no confirmation pending, the questions and both lines are a
     expect(await turn(h, ONE_MOMENT)).toEqual([KEYPAD_WITH_NOTHING_PENDING]);
   });
 
-  it('[T06] a request open and no offer to withdraw it waiting: the recovery prompt and the line after two questions back are exactly as before', async () => {
+  it('[T06] a request open and no offer to withdraw it waiting: the recovery prompt asks to say it again, and the line after two questions back is exactly as before', async () => {
     const h = await staffedCall({ lines: TWO_COFFEES });
     const model = scriptModel(h);
     await breadRequestOpen(h);
@@ -997,7 +1023,7 @@ describe('[T06] with no confirmation pending, the questions and both lines are a
     expect(await twoQuestionsBack(h, model)).toEqual([KEYPAD_WITH_NOTHING_PENDING]);
   });
 
-  it('[T06] once 2 has cancelled the request read back, the recovery prompt is exactly as before', async () => {
+  it('[T06] once 2 has cancelled the request read back, the recovery prompt is that of a first failure', async () => {
     const h = await staffedCall({ lines: ONE_COFFEE });
     const model = scriptModel(h);
     await coffeeDraftArmed(h, model);
@@ -1021,28 +1047,28 @@ async function totalAskedNotAnswered(h: ConversationHarness, model: CallModel): 
   expect(h.fresh(), 'what the caller has heard so far').toEqual([]);
 }
 
-describe('[T06] every 1 the call holds, after any words, names the request still waiting', () => {
-  it('[T06] the tea removal heard to the end; a question about the total, and a 1 before the model has answered: nothing is sent and the caller hears that the request for tea is still waiting; the next fresh 1 sends the tea removal once', async () => {
+describe('[T06] every 1 the call holds, after any words, brings the waiting request again', () => {
+  it('[T06] the tea removal heard to the end; a question about the total, and a 1 before the model has answered: nothing is sent and the caller hears the request for tea again; the first fresh 1 after that reading sends the tea removal once', async () => {
     const h = await staffedCall({ lines: ONE_COFFEE });
     const model = scriptModel(h);
-    await teaRemovalArmed(h, model);
+    const reading = await teaRemovalArmed(h, model);
     await totalAskedNotAnswered(h, model);
-    await expectHeldThenSent(h, 'tea', TEA_REMOVAL);
+    await expectHeldThenSent(h, reading, TEA_REMOVAL);
   });
 
-  it('[T06] instant coffee from two to one heard to the end; a question about the total, and a 1 before the model has answered: nothing is sent and the caller hears that the request for instant coffee is still waiting; the next fresh 1 sends it once', async () => {
+  it('[T06] instant coffee from two to one heard to the end; a question about the total, and a 1 before the model has answered: nothing is sent and the caller hears the request for instant coffee again; the first fresh 1 after that reading sends it once', async () => {
     const h = await staffedCall({ lines: ONE_COFFEE });
     const model = scriptModel(h);
-    await coffeeDraftArmed(h, model);
+    const reading = await coffeeDraftArmed(h, model);
     await totalAskedNotAnswered(h, model);
-    await expectHeldThenSent(h, 'instant coffee', COFFEE_TO_ONE);
+    await expectHeldThenSent(h, reading, COFFEE_TO_ONE);
   });
 
-  it('[T06] the offer to withdraw the bread request heard to the end; a question about the total, and a 1 before the model has answered: nothing is withdrawn and the caller hears that the offer to withdraw the request for bread is still waiting; the next fresh 1 withdraws the request once', async () => {
+  it('[T06] the offer to withdraw the bread request heard to the end; a question about the total, and a 1 before the model has answered: nothing is withdrawn and the caller hears the offer again; the first fresh 1 after that reading withdraws the request once', async () => {
     const h = await staffedCall({ lines: TWO_COFFEES });
     const model = scriptModel(h);
-    const { request } = await breadOfferArmed(h);
+    const offer = await breadOfferArmed(h);
     await totalAskedNotAnswered(h, model);
-    await expectHeldThenWithdrawn(h, request);
+    await expectHeldThenWithdrawn(h, offer);
   });
 });

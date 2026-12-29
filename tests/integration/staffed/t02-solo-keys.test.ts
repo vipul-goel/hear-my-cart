@@ -39,6 +39,7 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
+import { SAY_YES_OR_NO } from './t06-spoken-support.js';
 
 /*
  * 8 and 9 on a staffed call (docs/TEST_PLAN.md, T02; docs/FEATURES.md, sections 6.2 and 6.3;
@@ -122,6 +123,12 @@ describe('[T02] 8 and 9 on a staffed call', () => {
     expect(caller.heard(), 'they were a code that was not finished').toEqual([CODE_PROMPT]);
     await caller.hearOut();
     expect(await caller.press(cashier.code())).toEqual([laneReadback(cashier.lane)]);
+    await caller.hearOut();
+    expect(await caller.press('8'), 'right after the question').toEqual([]);
+    await world.pass(5_000);
+    expect(caller.heard(), 'the question waits: said once, and not for a key').toEqual([
+      SAY_YES_OR_NO,
+    ]);
     await caller.hearOut();
     await expectKeysIgnored(world, party);
 

@@ -49,6 +49,8 @@ import {
   HOLD_WAIT_MS,
   KEYPAD_WITH_NOTHING_PENDING,
   MAKE_COFFEE_ONE,
+  NOT_COUNTED,
+  RECOVERY_SECOND_IN_A_ROW,
   RECOVERY_WITH_NOTHING_PENDING,
   REMOVE_TEA,
   REQUEST_OPEN,
@@ -57,8 +59,6 @@ import {
   expectNothingWithdrawn,
   expectSentOnce,
   expectWithdrawnOnce,
-  heldDraft,
-  heldOffer,
   modelFails,
   pendingOf,
   removal,
@@ -72,7 +72,8 @@ import {
  * docs/FEATURES.md, sections 6.5 and 6.8; docs/TEST_PLAN.md, T06 and T12).
  *
  * A caller who has had no answer 1.5 seconds after a question was handed on hears "One moment.",
- * once for that question, and only while the question is open and no confirmation waits for its key.
+ * once for that question, and only while the question is open and no confirmation waits. While one
+ * waits, its question comes again right after the answer.
  * An answer or a failure line that the caller's voice cut off before any of it was heard is said
  * again first, once, when the new words are nothing new; the line for those words follows it. The
  * lost line is dropped when the call has said an outcome, a safety line, a correction, or one of its
@@ -92,8 +93,10 @@ const ONE_MOMENT = 'One moment.';
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
 const NOTHING_HERE = 'That key does nothing here. Press 0 for help.';
-const CANNOT_HELP = "I can't help with that. Press 0 for help.";
-/** The same while a reading is about to be read again: the reading gives the keys. */
+const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+/** The same from the second failure in a row on. */
+const CANNOT_HELP_AGAIN = "I can't help with that. Press 0 for help.";
+/** The same while a confirmation waits: its question comes right after it. */
 const CANNOT_HELP_WHILE_READING = "I can't help with that.";
 const WHICH_ITEM = 'Which item do you mean?';
 const NOT_CONFIRMED =
@@ -107,7 +110,7 @@ const ONE_PACKET_NOW = `Your bill now shows one packet. ${TOTAL_900}`;
 const ONE_PACKET_ALERT = 'One packet of instant coffee is on the register.';
 /**
  * A line that a yes or a 1 could answer: a readback or a withdraw offer, which ends with its
- * question, or a line that offers the key 1, as a reminder does.
+ * question, or a line that offers the key 1.
  */
 const OFFERS_ONE =
   /\bpress 1\b|\bAsk the cashier (?:to|for) [^?]*\?$|^Do you want to withdraw [^?]*\?$/i;
@@ -409,9 +412,9 @@ const SPEEDS = [
 ] as const;
 const EACH_WAIT = SUBJECTS.flatMap((subject) => SPEEDS.map((speed) => ({ ...subject, ...speed })));
 
-describe('[T06] [T12] a slow question while a confirmation waits for its key', () => {
+describe('[T06] [T12] a slow question while a confirmation waits for its answer', () => {
   it.each(EACH_WAIT)(
-    '[T06] [T12] asked over the reading of $what and answered $speed: the reading comes again after the quiet window, no "One moment." is said, a 1 over it does nothing, it arms after its end, and one fresh 1 $once',
+    '[T06] [T12] asked over the reading of $what and answered $speed: the reading comes right after the answer, and before it only when the quiet window ended first; no "One moment." is said, a 1 over it does nothing, it arms after its end, and one fresh 1 $once',
     async ({ subject, delayMs }) => {
       const call = await waitingFor(subject);
       const { h, model, player, pass, reading } = call;
@@ -419,10 +422,12 @@ describe('[T06] [T12] a slow question while a confirmation waits for its key', (
       await player.startPlaying({ pass, sentences: 1 });
       await player.cutByVoice(TOTAL, { pass });
 
-      const answer: Said = [delayMs, TOTAL_1140];
-      const again: Said = [QUIET_MS, reading];
+      const answered: readonly Said[] = [
+        [delayMs, TOTAL_1140],
+        [delayMs, reading],
+      ];
       expect(await watch(call, TURN_MS), 'everything said, and when').toEqual(
-        delayMs < QUIET_MS ? [answer, again] : [again, answer],
+        delayMs < QUIET_MS ? answered : [[QUIET_MS, reading], ...answered],
       );
       expect(pendingOf(h).state).toBe('reading');
       call.expectNothing('words over the reading');
@@ -445,19 +450,22 @@ describe('[T06] [T12] a slow question while a confirmation waits for its key', (
   );
 
   it.each(EACH_WAIT)(
-    '[T06] [T12] asked after the reading of $what was heard and answered $speed: no "One moment." is said, it stays armed, and one fresh 1 after the answer $once',
+    '[T06] [T12] asked after the reading of $what was heard and answered $speed: no "One moment." is said, the reading comes again right after the answer, and one fresh 1 after it $once',
     async ({ subject, delayMs }) => {
       const call = await waitingFor(subject);
-      const { h, model } = call;
+      const { h, model, reading } = call;
       await hearOut(call);
       await expectArming(call);
       model.answer(TOTAL, theTotal(delayMs));
       await call.player.speak(TOTAL, { pass: call.pass });
       expect(await watch(call, TURN_MS), 'everything said, and when').toEqual([
         [delayMs, TOTAL_1140],
+        [delayMs, reading],
       ]);
-      expect(pendingOf(h).state).toBe('armed');
       call.expectNothing('the question');
+      await hearOut(call);
+      await expectArming(call);
+      call.expectNothing('the end of the new reading');
       await press(call, '1');
       await press(call, '1');
       await h.settle(TURN_MS);
@@ -467,20 +475,26 @@ describe('[T06] [T12] a slow question while a confirmation waits for its key', (
   );
 
   it.each(SUBJECTS)(
-    '[T06] [T12] a 1 after the bound, while a question asked after the reading of $what is still open, does nothing and is told so, with no "One moment." before or after it; the next fresh 1 $once',
+    '[T06] [T12] a 1 after the bound, while a question asked after the reading of $what is still open, does nothing, is told so and brings the reading again, with no "One moment." before or after it; one fresh 1 after that reading $once',
     async ({ subject }) => {
       const call = await waitingFor(subject);
-      const { h, model } = call;
+      const { h, model, reading } = call;
       await hearOut(call);
       await expectArming(call);
       model.answer(TOTAL, theTotal(SLOW_MS));
       expect(await ask(call, TOTAL)).toEqual([]);
       expect(await after(call, WAITING_LINE_AFTER_MS + 100), 'past the bound').toEqual([]);
-      const held = subject === 'draft' ? heldDraft('instant coffee') : heldOffer('instant coffee');
       const told = await press(call, '1');
       call.expectNothing('the held 1');
       told.push(...(await after(call, TURN_MS)));
-      expect(told, 'what the held 1 gets, and nothing after it').toEqual([held]);
+      expect(told, 'what the held 1 gets, and nothing after it').toEqual([
+        NOT_COUNTED[subject],
+        reading,
+      ]);
+      await hearOut(call);
+      await expectArming(call);
+      call.expectNothing('the held 1, once the new reading was heard');
+      await press(call, '1');
       await press(call, '1');
       await h.settle(TURN_MS);
       call.expectOnce();
@@ -829,7 +843,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
   });
 
   it.each([HELLO, TEA_PRICE])(
-    '[T12] when the model runs out of time for the new words "%s", "One moment." is said for them at the bound, and at the time limit the answer comes back and the recovery prompt with the keypad options follows it',
+    '[T12] when the model runs out of time for the new words "%s", "One moment." is said for them at the bound, and at the time limit the answer comes back and the recovery prompt of a first failure follows it',
     async (words) => {
       const call = await openCall();
       call.model.answer(words, modelFails(call.h, 'times out'));
@@ -880,7 +894,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
     const { h, model } = call;
     model.answer(RICE_PRICE, modelFails(h, 'is unavailable'));
     expect(await ask(call, RICE_PRICE)).toEqual([RECOVERY_WITH_NOTHING_PENDING]);
-    expect(await cutOff(call, HELLO)).toEqual([RECOVERY_WITH_NOTHING_PENDING, CANNOT_HELP]);
+    expect(await cutOff(call, HELLO)).toEqual([RECOVERY_WITH_NOTHING_PENDING, CANNOT_HELP_AGAIN]);
   });
 
   it('[T12] a failure line that the new words get too is said once, not twice', async () => {
@@ -894,14 +908,15 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
         how === 'times out'
           ? [
               [WAITING_LINE_AFTER_MS, ONE_MOMENT],
-              [h.config.timing.modelTimeoutMs, RECOVERY_WITH_NOTHING_PENDING],
+              [h.config.timing.modelTimeoutMs, RECOVERY_SECOND_IN_A_ROW],
             ]
-          : [[0, RECOVERY_WITH_NOTHING_PENDING]],
+          : [[0, RECOVERY_SECOND_IN_A_ROW]],
       );
     }
     const refused = await openCall();
     expect(await ask(refused, HELLO)).toEqual([CANNOT_HELP]);
-    expect(await cutOff(refused, HELLO), 'a refusal').toEqual([CANNOT_HELP]);
+    // The second failure in a row: its own form of the line, and the lost one does not come as well.
+    expect(await cutOff(refused, HELLO), 'a refusal').toEqual([CANNOT_HELP_AGAIN]);
   });
 
   it('[T12] lost together with "One moment.", the answer comes back without it', async () => {
@@ -1051,7 +1066,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
     expect(await ask(call, TOTAL)).toEqual([TOTAL_1140]);
     await player.cutByVoice(HELLO, { pass });
     expect(h.fresh()).toEqual([TOTAL_1140, CANNOT_HELP]);
-    expect(await cutOff(call, HELLO)).toEqual([CANNOT_HELP]);
+    expect(await cutOff(call, HELLO)).toEqual([CANNOT_HELP_AGAIN]);
   });
 
   it('[T12] a question back asked after the answer came back counts: the next one in a row leads to the keypad', async () => {
@@ -1140,17 +1155,14 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
   });
 
   it.each(SUBJECTS)(
-    '[T06] [T12] it does not come back while $what waits: the new words get their own line, and one fresh 1 after the reading $once',
+    '[T06] [T12] it does not come back while $what waits: the new words get their own line and then the reading, and one fresh 1 after it $once',
     async ({ subject }) => {
       const call = await waitingFor(subject);
-      const { h } = call;
+      const { h, reading } = call;
       await hearOut(call);
       await expectArming(call);
-      expect(await ask(call, TOTAL)).toEqual([TOTAL_1140]);
-      const said = await cutOff(call, HELLO);
-      expect(said.length, 'something is said to the words').toBeGreaterThan(0);
-      expect(said[0]?.startsWith("I can't help with that."), said[0]).toBe(true);
-      expect(said).not.toContain(TOTAL_1140);
+      expect(await ask(call, TOTAL)).toEqual([TOTAL_1140, reading]);
+      expect(await cutOff(call, HELLO)).toEqual([CANNOT_HELP_WHILE_READING, reading]);
       call.expectNothing('the words');
       await hearOut(call);
       await h.settle(GUARD_MS);

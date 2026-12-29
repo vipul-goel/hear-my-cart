@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { keypad } from '../../../../src/voice/dialog/keypad/index.js';
+import { callCommand } from '../../../../src/voice/dialog/spoken/index.js';
 import {
   KEYPAD_CONTEXTS,
   NO_ACTION_PROMPT_INTERVAL_MS,
@@ -39,9 +40,10 @@ interface KeyMapRow {
   readonly action: string;
 }
 
-/** The rows of the key map table, in document order. */
-function keyMapRows(section: string): readonly KeyMapRow[] {
-  const table = section.split('\n').filter((line) => line.trim().startsWith('|'));
+/** The tables of the section, each as its header cells and its rows, in document order. */
+function tablesOf(
+  section: string,
+): readonly { readonly columns: string; readonly body: string[][] }[] {
   const cells = (line: string): string[] =>
     line
       .trim()
@@ -49,21 +51,48 @@ function keyMapRows(section: string): readonly KeyMapRow[] {
       .replace(/\|$/, '')
       .split('|')
       .map((cell) => cell.trim());
-  const [header, separator, ...body] = table;
-  if (header === undefined || separator === undefined) {
-    throw new Error('The key map has no table.');
+  const blocks: string[][] = [];
+  let open = false;
+  for (const line of section.split('\n')) {
+    const isRow = line.trim().startsWith('|');
+    if (isRow && !open) blocks.push([]);
+    if (isRow) blocks.at(-1)?.push(line);
+    open = isRow;
   }
-  if (cells(header).join(' / ') !== 'Context / Key / Action') {
-    throw new Error(`The key map table has other columns: ${header}`);
-  }
-  return body.map((line) => {
-    const [context = '', key = '', action = ''] = cells(line);
-    return { context, key, action };
-  });
+  return blocks.map(([header = '', , ...body]) => ({
+    columns: cells(header).join(' / '),
+    body: body.map(cells),
+  }));
 }
 
 const SECTION = keyMapSection();
-const ROWS = keyMapRows(SECTION);
+const [KEY_TABLE, SENTENCE_TABLE, ...OTHER_TABLES] = tablesOf(SECTION);
+
+/** The rows of the key map table, in document order. */
+const ROWS: readonly KeyMapRow[] = (KEY_TABLE?.body ?? []).map(
+  ([context = '', key = '', action = '']) => ({ context, key, action }),
+);
+
+/** The sentences the call takes without the language model, by the first cell of their row. */
+const SENTENCES: ReadonlyMap<string, readonly (readonly [string, string])[]> = new Map([
+  [
+    '“Help”, “What can I say?”',
+    [
+      ['Help', 'help'],
+      ['What can I say?', 'help'],
+    ],
+  ],
+  ['“Which keys”', [['Which keys', 'keys']]],
+  ['“Repeat”', [['Repeat', 'repeat']]],
+  [
+    '“The status”, “What is the status of my request?”',
+    [
+      ['The status', 'status'],
+      ['What is the status of my request?', 'status'],
+    ],
+  ],
+  ['“Stop listening”', [['Stop listening', 'stopListening']]],
+]);
 
 const rowKey = (row: Pick<KeyMapRow, 'context' | 'key'>): string => `${row.context} | ${row.key}`;
 
@@ -291,6 +320,22 @@ const ROW_CASES: readonly (readonly [string, KeyMapRow])[] = ROWS.map((keyRow) =
 ]);
 
 describe('[T12] the key tables hold every row of the key map in docs/FEATURES.md', () => {
+  it('[T12] the section has the key map and the table of sentences, with the columns this test reads, and no other table', () => {
+    expect(KEY_TABLE?.columns).toBe('Context / Key / Action');
+    expect(SENTENCE_TABLE?.columns).toBe(
+      'The caller says / What the call does / While a request or an offer waits',
+    );
+    expect(OTHER_TABLES).toEqual([]);
+  });
+
+  it('[T12] every sentence of the table is on the closed list of the call, with the command its row names', () => {
+    const documented = (SENTENCE_TABLE?.body ?? []).map(([said = '']) => said);
+    expect(documented).toEqual([...SENTENCES.keys()]);
+    for (const [said, command] of [...SENTENCES.values()].flat()) {
+      expect(callCommand(said), said).toBe(command);
+    }
+  });
+
   it('[T12] the key map has rows, and this test checks exactly those rows', () => {
     const documented = ROWS.map(rowKey);
     expect(documented.length).toBeGreaterThan(0);

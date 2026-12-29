@@ -11,6 +11,7 @@ import type { DtmfKey } from '../../../src/voice/twilio/types.js';
 import {
   GUARD_MS,
   HOLD_WAIT_MS,
+  NOT_COUNTED_LINES,
   UNCERTAIN_LINE,
   buildWith,
   callSpeaks,
@@ -298,15 +299,20 @@ describe('[T06] the caller’s words are not worked out yet as the 1 comes', () 
   }
 
   it.each(KINDS)(
-    '[T06] a $kind, the end of the reading not taken back: the first 1 does not count, and the next one consents once (EC-CONS-25)',
+    '[T06] a $kind, the end of the reading not taken back: the first 1 does not count and has it read again, and the first fresh 1 after that reading consents once (EC-CONS-25)',
     ({ kind }) => {
-      const { h } = armedCall(kind);
+      const { h, words } = armedCall(kind);
       const from = h.port.messages.length;
       sayWords(h);
       press(h, '1');
       expect(h.flow.gateKeys).toEqual(['held']);
       expect(h.flow.consents).toEqual([]);
-      expect(h.port.texts(from)).toEqual([]);
+      expect(h.port.texts(from)).toEqual([NOT_COUNTED_LINES[kind], words]);
+      press(h, '1');
+      expect(h.flow.consents, 'before the new reading has begun to play').toEqual([]);
+      // It was sent, and nothing says yet how much of it was heard: it is read once more.
+      expect(h.port.texts(from)).toEqual([NOT_COUNTED_LINES[kind], words, UNCERTAIN_LINE, words]);
+      hearOut(h, from);
       expectOneConsents(h);
       expect(h.flow.consents[0]?.subject.kind).toBe(kind);
     },

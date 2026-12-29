@@ -97,11 +97,11 @@ const REQUEST_OPEN: CommandResult = { outcome: 'rejected', reason: 'requestOpen'
 
 /* The review total as the call says it, each total written out by hand. */
 const REVIEW_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
 const REVIEW_900 =
-  'Your basket is marked ready for checkout. Your current total is nine hundred rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is nine hundred rupees. Say repeat to hear it again.';
 const REVIEW_1240 =
-  'Your basket is marked ready for checkout. Your current total is one thousand two hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand two hundred forty rupees. Say repeat to hear it again.';
 
 describe('[T11] Ready while a request is open', () => {
   it('[T11] Ready is refused while a request is open and its reason is told once; once the request has closed, Ready works and the review total is the total of the bill, and 7 says it again [EC-READY-01, EC-READY-02, EC-READY-04]', async () => {
@@ -238,7 +238,7 @@ describe('[T11] an edit after Ready', () => {
     ]);
     await expectSilence(world, a);
     expect(await caller.press('7')).toEqual([
-      'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Press 7 to hear it again.',
+      'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Say repeat to hear it again.',
     ]);
     await expectSilence(world, a);
 
@@ -322,7 +322,9 @@ describe('[T11] End', () => {
     expect(caller.heard()).toEqual([REVIEW_1140]);
     await caller.hearOut();
     world.model.whenAsked('Have I paid?', plainAnswer({ kind: 'unsupported' }));
-    expect(await caller.say('Have I paid?')).toEqual(["I can't help with that. Press 0 for help."]);
+    expect(await caller.say('Have I paid?')).toEqual([
+      "I can't help with that. Say help to hear what you can ask.",
+    ]);
     await caller.hearOut();
 
     expect(await cashier.end()).toEqual(APPLIED);

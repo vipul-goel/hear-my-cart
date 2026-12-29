@@ -18,14 +18,16 @@ import {
   type CallModel,
   type ModelReply,
 } from './call-support.js';
+import { NOT_COUNTED } from './question-back-support.js';
 
 /*
  * The wait after speech (docs/TRD.md, section 9.4; docs/EDGE_CASES.md, EC-CONS-25; docs/TEST_PLAN.md,
  * T06). Once a readback has played to the end, a caller utterance heard in full starts a wait:
  * while the call is still working out the words, a 1 sends nothing. The first 1 pressed in the wait
- * ends it, so the next fresh 1 sends. Apart from that 1, the wait ends only when the call has worked
- * out the words, when 7 reads the readback again, or when the confirmation ends. The same wait
- * applies to a withdraw offer. The reason: the caller may be taking the request back.
+ * ends it: the caller hears that nothing was sent yet, and the readback once more, and only a fresh 1
+ * after that reading sends. Apart from that 1, the wait ends only when the call has worked out the
+ * words, when 7 reads the readback again, or when the confirmation ends. The same wait applies to a
+ * withdraw offer. The reason: the caller may be taking the request back.
  *
  * Here the call never works the words out. The view of the bill goes stale or comes back while the
  * model answers, and the call drops the words without a word about them; as the view goes stale it
@@ -44,17 +46,12 @@ const REMOVE_THEM = 'Actually, remove them.';
 const LEAVE_IT = 'Wait, leave it.';
 const TOTAL = 'What is the total?';
 
-/** The line for a held 1 while the draft of instant coffee from two to one waits, armed. */
-const HELD_DRAFT =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+/** Said in place of the readback while the bill cannot be checked, also in answer to a key. */
+const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
-/** The same, as said while the bill cannot be checked: 7 then tries the readback again. */
-const HELD_DRAFT_UNCHECKED =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to try again.';
-
-/** The line for a held 1 while the offer to withdraw the instant coffee removal waits, armed. */
-const HELD_OFFER =
-  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** The offer to withdraw the removal of instant coffee, as it is read. */
+const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 
 /** The two ways the view of the bill changes while the model answers. */
 const VIEW_CHANGES = ['stale, then live', 'live, then stale'] as const;
@@ -168,24 +165,31 @@ function expectCoffeeSentOnce(h: ConversationHarness, mark: number): void {
 }
 
 describe('[T06] words the call dropped while the model answered do not end the wait after a readback', () => {
-  it('[T06] a draft heard to the end; the view of the bill goes stale, the caller speaks, and the view comes back while the model answers: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request', async () => {
+  it('[T06] a draft heard to the end; the view of the bill goes stale, the caller speaks, and the view comes back while the model answers: the first 1 sends nothing and brings the readback once more, a 1 over that sends nothing either, and the first fresh 1 after it sends one request', async () => {
     const h = await staffedCall();
     const model = scriptModel(h);
-    await coffeeDraftArmed(h, model);
+    const readback = await coffeeDraftArmed(h, model);
     await wordsDropped(h, model, REMOVE_THEM, removeTheCoffee, 'stale, then live');
 
     const mark = h.fakes.calls.length;
     h.press('1');
     await h.settle(TURN_MS);
     expect(callsOf(h, mark, 'request.submit'), 'what the first 1 sends').toEqual([]);
-    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT]);
+    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
+      NOT_COUNTED.draft,
+      readback,
+    ]);
+    h.press('1');
+    await h.settle();
+    await h.armReadback();
+    expect(callsOf(h, mark, 'request.submit'), 'what a 1 over the readback sends').toEqual([]);
 
     h.press('1');
     await h.settle(TURN_MS);
     expectCoffeeSentOnce(h, mark);
   });
 
-  it('[T06] a draft heard to the end; the caller speaks, and the view of the bill goes stale while the model answers: the first 1 sends nothing and gets the line for a held 1', async () => {
+  it('[T06] a draft heard to the end; the caller speaks, and the view of the bill goes stale while the model answers: the first 1 sends nothing, and the caller hears so and that the request cannot be read back now; a second 1 sends nothing either', async () => {
     const h = await staffedCall();
     const model = scriptModel(h);
     await coffeeDraftArmed(h, model);
@@ -195,11 +199,17 @@ describe('[T06] words the call dropped while the model answered do not end the w
     h.press('1');
     await h.settle(TURN_MS);
     expect(callsOf(h, mark, 'request.submit'), 'what the first 1 sends').toEqual([]);
-    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_DRAFT_UNCHECKED]);
+    expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
+      NOT_COUNTED.draft,
+      WITHHELD,
+    ]);
+    h.press('1');
+    await h.settle(TURN_MS);
+    expect(callsOf(h, mark, 'request.submit'), 'what a second 1 sends').toEqual([]);
   });
 
   it.each(VIEW_CHANGES)(
-    "[T06] a withdraw offer heard to the end; the caller speaks, and the view of the bill goes %s while the model answers: the first 1 withdraws nothing and gets the offer's line for a held 1, and with the view whole the next fresh 1 withdraws once",
+    '[T06] a withdraw offer heard to the end; the caller speaks, and the view of the bill goes %s while the model answers: the first 1 withdraws nothing and brings the offer once more, and with the view whole the first fresh 1 after that reading withdraws once',
     async (change) => {
       const h = await staffedCall();
       const model = scriptModel(h);
@@ -210,13 +220,18 @@ describe('[T06] words the call dropped while the model answered do not end the w
       h.press('1');
       await h.settle(TURN_MS);
       expect(callsOf(h, mark, 'request.withdraw'), 'what the first 1 withdraws').toEqual([]);
-      expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD_OFFER]);
+      expect(h.fresh(), 'what the caller hears for the first 1').toEqual([
+        NOT_COUNTED.offer,
+        COFFEE_OFFER,
+      ]);
       expect(h.fakes.request.open()?.requestId, 'the request is still open').toBe(open.requestId);
 
       if (change === 'live, then stale') {
         h.fakes.register.setAvailability(null);
         await h.settle();
       }
+      await h.armReadback();
+      expect(callsOf(h, mark, 'request.withdraw'), 'before a fresh 1').toEqual([]);
       h.press('1');
       await h.settle(TURN_MS);
       expect(callsOf(h, mark, 'request.withdraw'), 'withdrawals').toEqual(['request.withdraw']);
@@ -245,10 +260,10 @@ describe('[T06] words the call dropped while the model answered do not end the w
     expectCoffeeSentOnce(h, mark);
   });
 
-  it('[T06] after the dropped words, a later question about the total is answered, and a fresh 1 after the answer sends one request', async () => {
+  it('[T06] after the dropped words, a later question about the total is answered and the readback comes once more; a fresh 1 after that reading sends one request', async () => {
     const h = await staffedCall();
     const model = scriptModel(h);
-    await coffeeDraftArmed(h, model);
+    const readback = await coffeeDraftArmed(h, model);
     const dropped = await wordsDropped(h, model, REMOVE_THEM, removeTheCoffee, 'stale, then live');
     // The call has not worked out the words: the wait is still on when the question comes.
     expect(h.understood.includes(dropped), 'the dropped words were reported as worked out').toBe(
@@ -258,9 +273,11 @@ describe('[T06] words the call dropped while the model answered do not end the w
     model.answer(TOTAL, replyWith({ kind: 'query', field: 'total' }));
     h.speak(TOTAL);
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'the answer').toEqual([
+    expect(h.fresh(), 'the answer, and the readback').toEqual([
       queryAnswer(h.fakes.query.view(), { field: 'total' }),
+      readback,
     ]);
+    await h.armReadback();
     const mark = h.fakes.calls.length;
     h.press('1');
     await h.settle(TURN_MS);

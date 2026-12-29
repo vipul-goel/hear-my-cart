@@ -9,7 +9,7 @@ import {
   NUMBER_A,
   ONE_COFFEE,
   RECEIVED,
-  REVIEW_TOTAL_WAITS,
+  REVIEW_TOTAL_WAITS_FOR_SPEECH,
   SPEECH_PAUSED,
   SPEECH_RESUMED,
   billNowShows,
@@ -27,6 +27,7 @@ import {
   type Shop,
   type WatchedDemo,
 } from './helpers/index.js';
+import { reviewTotalPaused } from '../staffed/helpers/words.js';
 
 /*
  * A solo demo in which the caller presses no 8 and no 9, over whole calls (docs/FEATURES.md, F06
@@ -116,10 +117,10 @@ describe('[T02][F06] a solo demo without 8 and 9', () => {
     await untilSilent(world, caller);
   });
 
-  it('[T02][F06] "I\'m finished." while the request waits is answered as 8 is: it still waits, and its review then begins by itself', async () => {
+  it('[T02][F06] "I\'m finished." while the request waits is answered as 8 is, but that the line names no key: it still waits, and its review then begins by itself', async () => {
     const call = await atTheReceipt();
     const { shop, caller, demo } = call;
-    expect(await caller.say(FINISHED)).toEqual([REVIEW_TOTAL_WAITS]);
+    expect(await caller.say(FINISHED)).toEqual([REVIEW_TOTAL_WAITS_FOR_SPEECH]);
     expectWaiting(call);
     expect(demo.bill()?.state).toBe('SCANNING');
     await caller.hearOut();
@@ -188,6 +189,8 @@ describe('[T02][F06] a solo demo without 8 and 9', () => {
     {
       how: '8',
       finish: ({ caller }: Call) => caller.press('8'),
+      // Speech is still paused, so the line names the key.
+      total: reviewTotalPaused(90_000),
     },
     {
       how: 'star, which turns speech on again, and then "I\'m finished."',
@@ -196,10 +199,11 @@ describe('[T02][F06] a solo demo without 8 and 9', () => {
         await caller.hearEverythingOut();
         return caller.say(FINISHED);
       },
+      total: reviewTotal(90_000),
     },
   ])(
     '[T02][F06] with speech paused the review begins by itself too, and the line after its outcome names star and 8; $how gives the review total',
-    async ({ finish }) => {
+    async ({ finish, total }) => {
       const call = await atTheReceipt();
       const { shop, caller, demo } = call;
       expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
@@ -210,7 +214,7 @@ describe('[T02][F06] a solo demo without 8 and 9', () => {
         ASK_ANOTHER_PAUSED,
       ]);
       expectApplied(call);
-      expect(await finish(call)).toEqual([reviewTotal(90_000)]);
+      expect(await finish(call)).toEqual([total]);
       expect(demo.bill()?.state).toBe('READY');
       await caller.hearEverythingOut();
     },

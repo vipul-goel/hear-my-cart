@@ -120,7 +120,7 @@ const ONE_PACKET = billNowShows('one packet', 90_000);
 const OFFER_LIFE_MS = 45_000;
 /** The request closed while an offer to withdraw it waited for its key. As built. */
 const OFFER_OVERTAKEN =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
 
 const MOMENTS: readonly Moment[] = [
   {

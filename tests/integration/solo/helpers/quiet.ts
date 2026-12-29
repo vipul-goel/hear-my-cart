@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 
 import { playingMs, type Caller } from '../../staffed/helpers/caller.js';
-import { reviewTotal } from '../../staffed/helpers/words.js';
+import { reviewTotal, reviewTotalPaused } from '../../staffed/helpers/words.js';
 import type { World } from '../../staffed/helpers/world.js';
 
 /*
@@ -39,13 +39,17 @@ export function latestEndMs(world: World, line: string): number {
   return spoken + world.config.timing.soloEndQuietMs;
 }
 
-/** Presses 8 or 7 and gives the one line said for it: the review total with its repeat offer. */
+/**
+ * Presses 8 or 7 and gives the one line said for it: the review total with its repeat offer, which
+ * names the key only while speech is paused.
+ */
 export async function pressForReview(
   caller: Caller,
   key: '7' | '8',
   totalPaise: number,
+  speech: 'on' | 'paused' = 'on',
 ): Promise<string> {
-  const line = reviewTotal(totalPaise);
+  const line = speech === 'paused' ? reviewTotalPaused(totalPaise) : reviewTotal(totalPaise);
   expect(await caller.press(key), `the review total for ${key}`).toEqual([line]);
   return line;
 }

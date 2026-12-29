@@ -2,7 +2,7 @@ import { isPaise } from '@hear-my-cart/domain/money';
 import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { describe, expect, it } from 'vitest';
 
-import { SAY_YES_OR_NO } from '../t06-spoken-support.js';
+import { NOT_COUNTED, SAY_YES_OR_NO } from '../t06-spoken-support.js';
 import {
   APPLIED,
   BREAD_PRICE,
@@ -16,7 +16,6 @@ import {
   DRAFT_TIMED_OUT,
   FEED_LOST,
   ITEMS,
-  JUST_SPOKEN,
   KEY_AFTER_INTERRUPTION,
   LANE_CANCELLED,
   LANE_RESET,
@@ -178,10 +177,9 @@ describe('[T06] the sentences of a readback', () => {
     await caller.hearReadbackOut();
     world.model.timesOutWhenAsked('Hold on a moment.');
     expect(await caller.say('Hold on a moment.')).toEqual([]);
-    expect(await caller.press('1')).toEqual([]);
+    const told = await caller.press('1');
     await world.pass(world.config.timing.alertQuietMs);
-    const [line] = caller.heard();
-    expect(line?.startsWith(JUST_SPOKEN), line).toBe(true);
+    expect([...told, ...caller.heard()]).toEqual([NOT_COUNTED.draft, NO_BREAD.readback]);
     expect(cashier.cards()).toEqual([]);
     expect(await caller.press('2')).toEqual([REQUEST_CANCELLED]);
     await world.pass(world.config.timing.modelTimeoutMs);

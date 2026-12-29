@@ -31,6 +31,8 @@ import {
  */
 
 const SAY_AGAIN = 'I did not catch that. Please say it again.';
+const SAY_AGAIN_WITH_KEYS =
+  'I did not catch that. Press the hash key for the keypad menu, or 0 for help.';
 /** Four words, as many as the total question has. No fixed line of a log holds the unusual ones. */
 const CHATTER = 'marmalade with two gherkins';
 const TOTAL_QUESTION = 'What is my total?';
@@ -98,11 +100,11 @@ async function justLinked(guardMs?: number): Promise<JustLinked> {
 }
 
 /**
- * The caller was asked to say it again, for the first time on the call or for the one given, and the
- * words went neither to the model nor to the log.
+ * The caller was asked to say it again, or heard of the keypad when it was not the first time in a
+ * row, and the words went neither to the model nor to the log.
  */
 function expectNotUsed({ world }: JustLinked, lines: readonly string[], times = 1): void {
-  expect(lines).toEqual([SAY_AGAIN]);
+  expect(lines).toEqual([times === 1 ? SAY_AGAIN : SAY_AGAIN_WITH_KEYS]);
   expect(linesWith(world.capture, ASKED), 'questions to the model').toBe(0);
   expect(linesWith(world.capture, NOT_USED)).toBe(times);
   expect(world.capture.lines.join('')).not.toMatch(/marmalade|gherkins/i);

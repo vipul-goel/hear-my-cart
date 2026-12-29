@@ -196,7 +196,9 @@ describe('[T01] the shopper’s 1 and the cashier’s accept, in whole calls thr
     // The code is issued and read back at the same moment, so its 90 seconds start at the readback.
     const { lane, staffed } = await atReadback(world);
     await advance(world, CODE_VALIDITY_MS - 1);
-    expect(heard(staffed)).toEqual([]);
+    expect(heard(staffed), 'once, for the silence after the question').toEqual([
+      'Please say yes or no.',
+    ]);
     expect(pairingOf(world, lane).status).toBe('reserved');
     await advance(world, 1);
     expect(heard(staffed)).toEqual([]);

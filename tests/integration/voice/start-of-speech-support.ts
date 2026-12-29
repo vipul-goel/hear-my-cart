@@ -35,8 +35,13 @@ import { wordsIn } from './spoken-support.js';
  * `at` moves the time once a call is linked, and it checks that the clock stands where the test says.
  */
 
-/** What the caller hears in place of an answer. */
+/** What the caller hears in place of an answer: the first time, and from the second in a row on. */
 export const SAY_AGAIN = 'I did not catch that. Please say it again.';
+export const SAY_AGAIN_WITH_KEYS =
+  'I did not catch that. Press the hash key for the keypad menu, or 0 for help.';
+
+const asksAgain = (line: string | undefined): boolean =>
+  line === SAY_AGAIN || line === SAY_AGAIN_WITH_KEYS;
 
 /** The guard window after the moment, by default. No setting makes it shorter for this rule. */
 export const GUARD_MS = 300;
@@ -143,6 +148,8 @@ export class LinkedCall {
   readonly #linkedAt: number;
   readonly #expectOpening: (lines: readonly string[]) => void;
   #opened = false;
+  /** How many utterances in a row were not used. */
+  #notUsed = 0;
 
   constructor(
     world: World,
@@ -221,7 +228,7 @@ export class LinkedCall {
     }
     expect(this.now(), 'the words come at their time').toBe(wordsAt);
     const lines = await sendWords(this.world, this.caller, text);
-    if (this.#opened || lines[0] === SAY_AGAIN) return lines;
+    if (this.#opened || asksAgain(lines[0])) return lines;
     this.#expectOpening(lines.slice(0, 1));
     this.#opened = true;
     return lines.slice(1);
@@ -231,6 +238,7 @@ export class LinkedCall {
   async expectUsed(utterance: Utterance): Promise<void> {
     const asked = this.world.model.asked();
     expect(await this.utter(utterance)).toEqual([totalLine(this.totalPaise)]);
+    this.#notUsed = 0;
     expect(this.world.model.asked(), 'what the model was given').toEqual([
       ...asked,
       utterance.text,
@@ -253,7 +261,7 @@ export class LinkedCall {
     model.whenAsked(redacted, noted);
     const lines = await this.utter(utterance, noted);
     expect(lines, 'one answer').toHaveLength(1);
-    expect(lines, 'the words were used').not.toContain(SAY_AGAIN);
+    expect(lines.filter(asksAgain), 'the words were used').toEqual([]);
     const given = model.asked().slice(before);
     expect(given.length, 'the model was asked at most once').toBeLessThanOrEqual(1);
     if (given.length === 1) expect(lines).toEqual([totalLine(this.totalPaise)]);
@@ -261,6 +269,7 @@ export class LinkedCall {
 
     const next = { text: TOTAL_QUESTION, wordsAt: this.now() };
     expect(await this.utter(next, noted)).toEqual([totalLine(this.totalPaise)]);
+    this.#notUsed = 0;
     expect(contexts, 'every question was noted').toHaveLength(given.length + 1);
     for (const context of contexts) {
       const together = context.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -269,14 +278,27 @@ export class LinkedCall {
     }
   }
 
-  /** The words were not used: the caller is asked to say it again, and nothing else came of them. */
+  /**
+   * The words were not used: the caller is asked to say it again, or, when that has just happened to
+   * the words before them too, hears of the keypad. Nothing else came of them.
+   */
   async expectNotUsed(utterance: Utterance): Promise<void> {
     const asked = this.world.model.asked();
     const lines = await this.utter(utterance);
-    expect(lines).toEqual([SAY_AGAIN]);
-    expectNoKey(lines);
+    if (this.#notUsed === 0) {
+      expect(lines).toEqual([SAY_AGAIN]);
+      expectNoKey(lines);
+    } else {
+      expect(lines, 'the second in a row and each after it').toEqual([SAY_AGAIN_WITH_KEYS]);
+    }
+    this.#notUsed += 1;
     expect(this.world.model.asked(), 'the model is given nothing').toEqual(asked);
     expectNotLogged(this.world, utterance.text);
+  }
+
+  /** The caller pressed a key that did something: the next unused words are the first in a row again. */
+  keyActed(): void {
+    this.#notUsed = 0;
   }
 
   /**
@@ -307,7 +329,7 @@ export class LinkedCall {
     await this.caller.hearEverythingOut();
     await this.world.pass(QUIET_MS);
     expect(this.caller.heard(), 'nothing more is said by itself').toEqual([]);
-    const times = this.caller.lines().filter((line) => line === SAY_AGAIN).length;
+    const times = this.caller.lines().filter(asksAgain).length;
     expect(times, 'times the caller was asked to say it again').toBe(askedAgain);
   }
 }

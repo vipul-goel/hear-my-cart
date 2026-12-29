@@ -105,6 +105,19 @@ export const STILL_CANNOT_TELL: Readonly<Record<Kind, string>> = {
   withdrawal:
     'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.',
 };
+/** Help, asked for in speech, while the question can be answered. */
+export const HELP_WITH_YES =
+  'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.';
+/**
+ * The same once the call has said that it still cannot tell. No yes can count there, so none is
+ * offered: only what the caller can still do.
+ */
+export const HELP_IN_VAIN: Readonly<Record<Kind, string>> = {
+  draft:
+    'You can say no to cancel your request, or ask about your bill. To hear the keys, say, which keys.',
+  withdrawal:
+    'You can say no to keep your request, or ask about your bill. To hear the keys, say, which keys.',
+};
 export const SAY_YES_OR_NO = 'Please say yes or no.';
 export const SAY_AGAIN = 'I did not catch that. Please say it again.';
 export const ALREADY_SENT = 'Your request was already sent. To withdraw it, ask for its status.';
@@ -192,6 +205,7 @@ export class WholeCall {
   readonly asked: string[] = [];
   readonly #replies = new Map<string, (context: IntentContext) => FakeIntentStep>();
   readonly #lines: string[] = [];
+  readonly #sentAt: number[] = [];
   readonly #scripted: ScriptedPlaybackTracker | null;
   #finished = 0;
   #seen = 0;
@@ -221,6 +235,7 @@ export class WholeCall {
     this.#scripted = tracker === 'scripted' ? createScriptedPlaybackTracker() : null;
     let open = true;
     const lines = this.#lines;
+    const sentAt = this.#sentAt;
     this.session = createCallSession({
       ...parts,
       // Built at run time: a well-formed identifier, never a real one.
@@ -230,7 +245,10 @@ export class WholeCall {
           return open;
         },
         send(message) {
-          if (open && message.type === 'text') lines.push(message.token);
+          if (open && message.type === 'text') {
+            lines.push(message.token);
+            sentAt.push(scheduler.now());
+          }
           return open;
         },
         close() {
@@ -293,6 +311,11 @@ export class WholeCall {
     return this.#lines;
   }
 
+  /** The same with the time at which each was sent. */
+  timedLines(): readonly { readonly text: string; readonly at: number }[] {
+    return this.#lines.map((text, index) => ({ text, at: this.#sentAt[index] ?? Number.NaN }));
+  }
+
   /** One frame of the platform, now. */
   async frame(name: RelayFrameName, values: Readonly<Record<string, string>> = {}): Promise<void> {
     this.#deliver(relayFrame(name, values));
@@ -305,6 +328,16 @@ export class WholeCall {
   ): Promise<void> {
     for (const [name, values] of frames) this.#deliver(relayFrame(name, values));
     await this.pass(0);
+  }
+
+  /**
+   * One frame that arrives so many milliseconds from now, once time is let pass: after the timers of
+   * the call that were set before for that instant, and before anything they set for it.
+   */
+  later(ms: number, name: RelayFrameName, values: Readonly<Record<string, string>>): void {
+    this.scheduler.schedule(ms, () => {
+      this.#deliver(relayFrame(name, values));
+    });
   }
 
   async press(keys: string): Promise<void> {
@@ -570,6 +603,32 @@ export async function armed(setting: Setting): Promise<QuestionCall> {
   const call = await asking(setting);
   await call.untilArmed();
   expect(call.heard()).toEqual([]);
+  return call;
+}
+
+/**
+ * A call that has just said that it still cannot tell, after a yes to each of three readings. The
+ * default tracker knows the end of none. The one that goes by the platform's events loses it here to
+ * a platform error in the middle of each reading, and can tell the end of the next one.
+ */
+export async function askingInVain(setting: Setting): Promise<QuestionCall> {
+  const call = await asking(setting);
+  for (let reading = 1; reading <= 3; reading += 1) {
+    if (setting.tracker === 'fail-closed') {
+      await call.hearOut();
+      await call.pass(2_000);
+    } else {
+      // No longer than it takes: the request waits for its answer for 45 seconds in all.
+      await call.player.startPlaying({ pass: call.pass });
+      await call.frame('error', { description: 'made up' });
+    }
+    await call.speak('Yes.');
+    // An error may have the line that it hit said again before the yes.
+    const said = call.heard();
+    if (reading < 3) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.question]);
+    else expect(said.at(-1)).toBe(STILL_CANNOT_TELL[setting.kind]);
+  }
+  call.expectNothing('three yeses');
   return call;
 }
 

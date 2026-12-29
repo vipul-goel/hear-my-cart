@@ -81,13 +81,17 @@ describe('[T06] consent gate: spoken words are never consent', () => {
     expect(pending.state).toBe('armed');
     expect(h.port.count(READBACK_A)).toBe(1);
 
-    // The flow never worked out those words, so the first 1 is held: it sends nothing, the
-    // confirmation stays armed, and that 1 ends the hold.
+    // The flow never worked out those words, so the first 1 is held: it sends nothing, and the
+    // readback is read again. Only a 1 after that reading counts.
     press(h, '1');
     expect(h.flow.consents).toEqual([]);
     expect(h.flow.gateKeys).toEqual(['held']);
     expect(h.flow.endings).toEqual([]);
-    expect(pendingOf(h).state).toBe('armed');
+    expect(pendingOf(h).state).toBe('reading');
+    expect(h.port.count(READBACK_A)).toBe(2);
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    arm(h);
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
   });
@@ -1210,13 +1214,16 @@ describe('[T06] consent gate: the call ending and a lane reset', () => {
     expect(pending.id).toBe(opened.id);
     expect(pending.state).toBe('armed');
 
-    // The flow never worked out the words, so the first 1 is held: it sends nothing and ends the
-    // hold; the speech still ended nothing.
+    // The flow never worked out the words, so the first 1 is held: it sends nothing and has the
+    // readback read again; the speech still ended nothing. Only a 1 after that reading counts.
     press(h, '1');
     expect(h.flow.consents).toEqual([]);
     expect(h.flow.gateKeys).toEqual(['held']);
     expect(h.flow.endings).toEqual([]);
-    expect(pendingOf(h).state).toBe('armed');
+    expect(pendingOf(h).state).toBe('reading');
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    arm(h);
     press(h, '1');
     expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
   });

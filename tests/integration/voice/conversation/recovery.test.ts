@@ -20,6 +20,7 @@ import {
   expectPauseMessage,
   expectReadback,
   expectRecoveryPrompt,
+  finishSpeech,
   latestReadback,
   modelWasAsked,
   outsideRef,
@@ -47,8 +48,9 @@ import {
  * EC-PAUSE, EC-MODEL and EC-SPEECH-13 and -16): an interrupted answer leaves no stale action and
  * the next question is answered from the current bill; `*` pauses speech interpretation while the
  * keys keep working; 7 repeats with amounts from the latest state; a model timeout or a malformed
- * reply gives a short recovery prompt with keypad options and no draft; and the keypad alone
- * takes a correction from `#` through the readback and a fresh 1 to the fresh total on 3.
+ * reply gives a short recovery prompt and no draft, with keypad options from the second in a row on;
+ * and the keypad alone takes a correction from `#` through the readback and a fresh 1 to the fresh
+ * total on 3, also right after a first failure, whose prompt did not name them.
  *
  * On the sample basket the total is 114000 paise; with the coffee at one it is 90000.
  */
@@ -224,18 +226,21 @@ const BAD_REPLIES: readonly BadReply[] = [
 
 describe('[T12] recovery from the model in a whole call', () => {
   it.each(BAD_REPLIES)(
-    '[T12] $what gives a short recovery prompt with keypad options, and no draft (EC-MODEL-01 to EC-MODEL-06, EC-MODEL-08)',
+    '[T12] $what gives a short recovery prompt that names no key, the second in a row gives it with keypad options, and there is no draft (EC-MODEL-01 to EC-MODEL-06, EC-MODEL-08)',
     async ({ reply }) => {
       const conversation = await soloCall();
       expect(conversation.timing.modelTimeoutMs, 'the documented default').toBe(3000);
       conversation.model.answer('take the coffee off', reply(conversation.timing));
 
-      const spoken = await spokenAfter(conversation, () =>
-        say(conversation, 'take the coffee off'),
-      );
-      expect(conversation.model.calls).toBe(1);
-      expectRecoveryPrompt(spoken);
-      await drain(conversation);
+      for (const [index, time] of (['first', 'second in a row'] as const).entries()) {
+        const spoken = await spokenAfter(conversation, () =>
+          say(conversation, 'take the coffee off'),
+        );
+        expect(conversation.model.calls).toBe(index + 1);
+        expectRecoveryPrompt(spoken, time);
+        finishSpeech(conversation);
+        await drain(conversation);
+      }
       expect(draftsMade(conversation.fake), 'no draft').toEqual([]);
       expect(readbacksOf(conversation, COFFEE), 'nothing is read back').toEqual([]);
       expectNoCard(conversation);
@@ -250,7 +255,7 @@ describe('[T12] the keypad path in a whole call', () => {
     const recovery = await spokenAfter(conversation, () =>
       say(conversation, 'make the coffee one'),
     );
-    expectRecoveryPrompt(recovery);
+    expectRecoveryPrompt(recovery, 'first');
     expect(draftsMade(conversation.fake)).toEqual([]);
     const calls = conversation.model.calls;
 

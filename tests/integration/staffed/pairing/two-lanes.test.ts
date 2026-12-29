@@ -237,7 +237,7 @@ describe('[T01] two lanes and two staffed calls at once through the real app', (
     ]);
     const heardB = heard(callB);
     expect(heardB).toEqual([
-      `Your basket is marked ready for checkout. Your current total is ${wordsB2}. Press 7 to hear it again.`,
+      `Your basket is marked ready for checkout. Your current total is ${wordsB2}. Say repeat to hear it again.`,
     ]);
     expect(heardB[0]).not.toContain(wordsA);
     expect(heardB[0]).not.toContain(laneA.lane);

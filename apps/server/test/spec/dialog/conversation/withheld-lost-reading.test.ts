@@ -33,16 +33,16 @@ import {
  *
  * While the call cannot check the bill, a reading of the request is not said: the caller hears,
  * word for word, "I cannot check the bill right now, so I cannot read your request back. Nothing
- * was sent. Press 7 to try again, or 2 to cancel it." From then on, until a reading of that
- * request is said with words, no message has been read to the caller, so none can have been
- * interrupted. The reading the call queues again (when the wait after the caller's speech ends,
- * or for a 7, or after the line that playback could not be confirmed) can still be lost to the
- * caller's next words before it is sent. Such a loss:
+ * was sent.", and how to try again or cancel, with the words to say first and then the keys. From
+ * then on, until a reading of that request is said with words, no message has been read to the
+ * caller, so none can have been interrupted. The reading the call queues again
+ * (when the wait after the caller cut in ends, or for a 7, or after the line that playback could not
+ * be confirmed) can still be lost to the caller's next words before it is sent. Such a loss:
  * - is not an interrupted readback: the gate's count stays where it was, and the call never says
  *   that a message was interrupted;
  * - leaves the request as it was: a dropped digit gets the line again or nothing, 7 reads again
- *   (the line, while the bill cannot be checked), and the reading is tried again when the next
- *   wait ends, however many times it was lost;
+ *   (the line, while the bill cannot be checked), and the reading is tried again right after the
+ *   answer to the words that lost it, or when the next wait ends, however many times it was lost;
  * - and once the bill can be checked, 7 reads the request in full, the gate arms once that reading
  *   has been heard to the end, and one fresh 1 sends exactly one request.
  *
@@ -61,9 +61,9 @@ import {
  * bill; the call's fixed lines are written out word for word.
  */
 
-/** Said in place of a reading while the bill cannot be checked, word for word. */
+/** Said in place of a reading while the bill cannot be checked, word for word, whoever asked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** The answer to a question about the bill while the bill cannot be checked. */
 const CANNOT_CHECK = 'I cannot check the bill right now.';
@@ -308,22 +308,21 @@ const TRACKERS = [
 
 describe('[T13] [T06] a reading lost behind the line for a dropped digit, while the request cannot be read back', () => {
   it.each(TRACKERS)(
-    '[T13] [T06] with $name: four times the caller presses 5 just before the wait after their words ends, and speaks again while the reading waits behind the line for the 5: nothing is said about an interrupted message, the count stays, each 5 gets the line or nothing, 7 gets the line, and once the bill can be checked 7 reads the request in full and one fresh 1 sends it',
+    '[T13] [T06] with $name: four times the caller cuts in, presses 5 just before the wait after that ends, and speaks again while the reading waits behind the line for the 5: nothing is said about an interrupted message, the count stays, each 5 gets the line or nothing, the words get their answer and then the line, 7 gets the line, and once the bill can be checked 7 reads the request in full and one fresh 1 sends it',
     async ({ live }) => {
       const readback = await coffeeReadbackOnLiveCall();
       const playback = confirmablePlayback();
       const { h, mark } = await withheldCoffeeCall(live ? { track: playback.track } : {});
       playback.confirms(false);
-      const quietMs = h.config.timing.alertQuietMs;
       const coalesceMs = h.config.timing.coalesceMs;
       expect(coalesceMs, 'the line for the 5 waits past the caller’s next words').toBeGreaterThan(
         500,
       );
 
-      // The caller speaks once the line has been said.
-      h.speak(TOTAL);
       for (let round = 1; round <= ROUNDS; round += 1) {
-        await h.settle(quietMs - 200);
+        // The caller cuts in once the line has been said.
+        h.interrupt();
+        await h.settle(REPLAY_WAIT_MS - 200);
         h.press('5');
         await h.settle(200);
         const reading = h.callSession.gate.pending()?.utteranceId ?? null;
@@ -345,9 +344,8 @@ describe('[T13] [T06] a reading lost behind the line for a dropped digit, while 
 
       const said = saidSince(h, mark);
       expectNothingInterrupted(h, mark, 'during the rounds');
-      // The feed-loss notice, once; the first reading; then for each utterance its answer, after the
-      // line for the 5 that came before it, or after nothing; then the reading tried again after the
-      // last utterance.
+      // The feed-loss notice, once; the first reading; then for each utterance its answer and the
+      // reading tried again right after it, behind the line for the 5 that came before, or nothing.
       const letterOf = new Map([
         [FEED_LOSS, 'F'],
         [WITHHELD, 'W'],
@@ -355,7 +353,7 @@ describe('[T13] [T06] a reading lost behind the line for a dropped digit, while 
       ]);
       const letters = said.map((text) => letterOf.get(text) ?? '?').join('');
       expect(letters, `everything said, in order: ${JSON.stringify(said)}`).toMatch(
-        /^FWC(?:W?C){4}W$/,
+        /^FW(?:W?CW){4}$/,
       );
       expect(countNow(h), 'the count once the rounds are over').toBe(0);
       expect(h.callSession.gate.pending()?.utteranceId, 'a reading in flight').toBeNull();
@@ -446,32 +444,31 @@ describe('[T13] [T06] a reading lost in the turn that queued it, while the reque
     expectNothingInterrupted(h, mark, 'in the whole call');
   });
 
-  it('[T13] [T06] three times the wait ends and the caller’s next words are handled before the speech queue sends the reading it queued: the count stays, nothing is said about an interrupted message, and each time the reading is tried again when the next wait ends', async () => {
+  it('[T13] [T06] three times the wait after the caller cut in ends and the caller’s next words are handled before the speech queue sends the reading it queued: the count stays, nothing is said about an interrupted message, and each time the reading is tried again once, right after the answer to the words', async () => {
     const readback = await coffeeReadbackOnLiveCall();
     const { h, mark } = await withheldCoffeeCall();
-    const quietMs = h.config.timing.alertQuietMs;
 
-    // The caller cuts in once the line has been said: the first wait is the longer one.
-    h.interrupt();
-    let waitMs = REPLAY_WAIT_MS;
     const lost: UtteranceId[] = [];
     for (let round = 1; round <= MAX_INTERRUPTED_READBACKS; round += 1) {
+      // The caller cuts in once the line has been said.
+      h.interrupt();
       lost.push(
-        await lostAtWaitEnd(h, waitMs, () => {
+        await lostAtWaitEnd(h, REPLAY_WAIT_MS, () => {
           h.speak(TOTAL);
         }),
       );
       expect(countNow(h), `round ${String(round)}: the count after the loss`).toBe(0);
-      waitMs = quietMs;
     }
     expect(new Set(lost).size, 'a new reading each time').toBe(MAX_INTERRUPTED_READBACKS);
-    await h.settle(waitMs);
+    await h.settle(REPLAY_WAIT_MS);
     await h.settle(TURN_MS);
     expect(saidSince(h, mark), 'everything said').toEqual([
       FEED_LOSS,
       WITHHELD,
       CANNOT_CHECK,
+      WITHHELD,
       CANNOT_CHECK,
+      WITHHELD,
       CANNOT_CHECK,
       WITHHELD,
     ]);

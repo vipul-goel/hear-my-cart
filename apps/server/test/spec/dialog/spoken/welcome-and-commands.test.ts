@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { callCommand, welcomeChoice } from '../../../../src/voice/dialog/spoken/index.js';
-import type { CallCommand, WelcomeChoice } from '../../../../src/voice/dialog/spoken/types.js';
+import type { WelcomeChoice } from '../../../../src/voice/dialog/spoken/types.js';
 import { firstFew, joinGroups, randomCode, seeded, spellGroups } from './spoken-support.js';
 
 /*
@@ -203,6 +203,24 @@ describe('[F03][F08] sentences that steer the call', () => {
     ['Which keys.', 'keys'],
     ['cancel', 'cancel'],
     ['Cancel, please.', 'cancel'],
+    ['status', 'status'],
+    ['Status.', 'status'],
+    ['the status', 'status'],
+    ['The status, please.', 'status'],
+    ['its status', 'status'],
+    ['What is its status?', 'status'],
+    ["What's its status?", 'status'],
+    ['What is the status?', 'status'],
+    ["What's the status?", 'status'],
+    ['What’s the status?', 'status'],
+    ['the status of my request', 'status'],
+    ['What is the status of my request?', 'status'],
+    ["What's the status of my request?", 'status'],
+    ['my request status', 'status'],
+    ['Tell me the status.', 'status'],
+    ['Please tell me the status.', 'status'],
+    ['How is my request?', 'status'],
+    ['Um, the status.', 'status'],
   ] as const)('[F03][F08] "%s" is %s', (said, command) => {
     expect(callCommand(said)).toBe(command);
   });
@@ -261,6 +279,17 @@ describe('[F03][F08] sentences that steer the call', () => {
     'do not cancel it',
     'was it cancelled',
     'can I cancel my card',
+    // Near "status".
+    'what is the status of the rice',
+    'the status of the coffee discount',
+    'is the cashier giving you the status',
+    "don't tell me the status",
+    'the statue',
+    'he told me the status',
+    'how is my son',
+    'how is my request for the bread different',
+    'remove the status',
+    'my request',
     // Questions and requests about the bill, and other talk.
     'how many coffees',
     'what is my total',
@@ -292,13 +321,15 @@ describe('[F03][F08] sentences that steer the call', () => {
   });
 
   it('[F03][F08] a command inside a longer sentence, or beside another command, is no command', () => {
-    const commands: readonly (readonly [string, CallCommand])[] = [
+    const commands: readonly (readonly [words: string, command: string])[] = [
       ["I'm finished", 'finished'],
       ['stop listening', 'stopListening'],
       ['repeat', 'repeat'],
       ['help', 'help'],
       ['which keys', 'keys'],
       ['cancel', 'cancel'],
+      ['status', 'status'],
+      ['what is the status of my request', 'status'],
     ];
     const before = ['she said', 'never', 'the coffee', 'two', 'is it true that', 'if', 'mum'];
     const after = ['the coffee', 'two packets', 'for the rice', 'or not', 'said the man', 'later'];

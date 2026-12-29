@@ -31,7 +31,7 @@ export const WELCOME =
   'To try the demo, say demo. If you have a code from the cashier, say code.';
 export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 export const WAITING_FOR_CASHIER = 'Waiting for the cashier to accept.';
-export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+export const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
 
 /** The store and lane read back after a correct code. */
 export function laneReadback(lane: string): string {
@@ -44,8 +44,7 @@ export const BREAD_READBACK =
   'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill?';
 export const RICE_READBACK = 'Rice, 5 kg bag. Ask the cashier for a discount review of this item?';
 
-export const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+export const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 export const SENDING = 'Sending your request.';
 export const ON_SCREEN = 'Your request is on the cashier’s screen.';
 export const APPROVED_WAITING = 'Approved. I’m waiting for the register.';

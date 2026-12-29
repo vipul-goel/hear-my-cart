@@ -402,7 +402,11 @@ export async function linkedBySpeech(
 /** The right code links, with every attempt but `used` still there: what came before cost nothing. */
 export async function expectCodeStillLinks(at: AtLane, used = 0): Promise<void> {
   expectAttempts(at.world, at.caller, used);
-  expectFirstLaneQuestion(await speak(at.world, at.caller, inWords(at.code)), at.cashier.lane);
-  await at.caller.hearEverythingOut();
+  const lines = await speak(at.world, at.caller, inWords(at.code));
+  expectFirstLaneQuestion(lines, at.cashier.lane);
+  // The caller spoke over what was said before, so only the question is still to be heard; were the
+  // lines before it waited for too, the call would take the wait for a silence after its question.
+  await at.world.pass(lines.reduce((ms, line) => ms + playingMs(line), 0));
+  expect(at.caller.heard(), 'nothing is said while the question plays').toEqual([]);
   await sayYesAndLink(at);
 }

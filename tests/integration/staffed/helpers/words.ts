@@ -132,17 +132,17 @@ export const DRAFT_TIMED_OUT =
 /** A key while an interrupted readback waits to be read again. As built. */
 export const KEY_AFTER_INTERRUPTION =
   'The message was interrupted, so that key did not count. Nothing was sent.';
-/** A 1 right after the caller spoke: these two sentences, then what is still waiting. As built. */
-export const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
 /** The fail-closed tracker could not tell that a readback finished. As built. */
 export const PLAYBACK_UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
-/** After the third interrupted readback. As built. */
+/** After the third interrupted readback, and after the third interrupted offer to withdraw. */
 export const READBACK_STOPPED =
-  'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
-/** In place of a readback while the bill cannot be checked. As built. */
+  'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
+export const OFFER_STOPPED =
+  'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
+/** In place of a readback while the bill cannot be checked, in answer to speech and to a key alike. */
 export const READBACK_WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** The offer to withdraw the open request, as built: "Do you want to withdraw your request ...". */
 export function withdrawOffer(item: string): string {
@@ -160,8 +160,9 @@ export function draftLineChanged(itemAtStart: string): string {
 
 /** 6 with no request sent on this call. As built. */
 export const NO_REQUEST_SENT = 'You have not sent a request on this call.';
-/** A second request while one is open. As built. */
-export const REQUEST_ALREADY_OPEN = 'A request is already open. Press 6 for its status.';
+/** A second request while one is open: asked for in speech, and with a key or while paused. */
+export const REQUEST_ALREADY_OPEN = 'A request is already open. You can ask for its status.';
+export const REQUEST_ALREADY_OPEN_FOR_KEY = 'A request is already open. Press 6 for its status.';
 /** Five seconds after a request was sent with no receipt from the screen. As built. */
 export const RECEIPT_OUTSTANDING =
   'The register has not yet confirmed that your request is on the cashier’s screen.';
@@ -276,7 +277,7 @@ export const TOTAL_NOT_LINKED =
 
 /** The cashier pressed Ready while the request is open. */
 export function readyBlocked(item: string): string {
-  return `Your basket cannot be marked ready yet, because your request for ${item} is still open. Press 6 for its status.`;
+  return `Your basket cannot be marked ready yet, because your request for ${item} is still open. You can ask for its status.`;
 }
 
 /**
@@ -284,11 +285,16 @@ export function readyBlocked(item: string): string {
  * cancels the checkout and the request with it.
  */
 export function endBlocked(item: string): string {
-  return `The checkout cannot be finished yet, because your request for ${item} is still open. Press 6 for its status.`;
+  return `The checkout cannot be finished yet, because your request for ${item} is still open. You can ask for its status.`;
 }
 
 /** The review total after Ready. */
 export function reviewTotal(totalPaise: number): string {
+  return `Your basket is marked ready for checkout. ${totalLine(totalPaise)} Say repeat to hear it again.`;
+}
+
+/** The same while speech is paused, when words cannot work. */
+export function reviewTotalPaused(totalPaise: number): string {
   return `Your basket is marked ready for checkout. ${totalLine(totalPaise)} Press 7 to hear it again.`;
 }
 
@@ -303,11 +309,11 @@ export function reviewWithdrawn(totalPaise: number): string {
 
 /** 7 for the review total once the basket is no longer marked ready. */
 export function noLongerReady(totalPaise: number): string {
-  return `Your basket is no longer marked ready. ${totalLine(totalPaise)} Press 7 to hear it again.`;
+  return `Your basket is no longer marked ready. ${totalLine(totalPaise)} Say repeat to hear it again.`;
 }
 
 /** Ready, while the total cannot be given because the register sends nothing. */
-export const READY_TOTAL_STALE = `Your basket was marked ready for checkout. ${TOTAL_STALE} Press 7 to hear it again.`;
+export const READY_TOTAL_STALE = `Your basket was marked ready for checkout. ${TOTAL_STALE} Say repeat to hear it again.`;
 
 /** End on a basket marked ready. The call ends after it. */
 export const CHECKOUT_COMPLETED =
@@ -332,9 +338,18 @@ export const CONNECTION_LOST = `This call lost its connection to the service, so
  * Recovery and pause (F08, section 6.7). As built.
  * ------------------------------------------------------------------------------------------ */
 
-/** After a model timeout, a malformed answer or words nobody could place, with nothing waiting. */
-export const RECOVERY_PROMPT =
+/**
+ * After a model timeout, a malformed answer or words nobody could place, with nothing waiting: as the
+ * first failure, and from the second in a row on, whatever the first was.
+ */
+export const RECOVERY_PROMPT = "Sorry, I didn't catch that. Please say it again.";
+export const RECOVERY_PROMPT_WITH_KEYS =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+/** A sound that ended a question still being worked out, with no words after it. The first failure. */
+export const DID_NOT_CATCH = 'I did not catch that. Please say it again.';
+/** What the call cannot do, with nothing waiting: the same two. */
+export const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+export const CANNOT_HELP_WITH_KEY = "I can't help with that. Press 0 for help.";
 /** After a second question back on the same task. */
 export const USE_THE_KEYPAD =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';

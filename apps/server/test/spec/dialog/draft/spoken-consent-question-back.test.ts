@@ -41,6 +41,7 @@ const TEA_READBACK =
   'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?';
 const TEA_PRICE = 'The line price of tea is one hundred sixty rupees, for one box.';
 const COFFEE_CANCELLED = 'Your request for instant coffee was cancelled. Nothing was sent.';
+const KEY_TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const FEED_LOST = 'There is a connection problem. I cannot give current bill details right now.';
 
 /**
@@ -108,11 +109,14 @@ async function askedBack(setting: Setting): Promise<QuestionCall> {
   return call;
 }
 
-/** The yes reached the model as the answer to the question back, and nothing was sent for it. */
+/**
+ * The yes reached the model as the answer to the question back, and nothing was sent for it. A new
+ * request is read back. After an answer about the bill the question that still waits comes again.
+ */
 function expectAnsweredBack(call: QuestionCall): void {
   call.expectNothing('a yes to the question back');
   expect(call.asked.filter((words) => words === 'Yes.')).toHaveLength(1);
-  expect(call.heard()).toEqual([call.kind === 'draft' ? TEA_READBACK : TEA_PRICE]);
+  expect(call.heard()).toEqual(call.kind === 'draft' ? [TEA_READBACK] : [TEA_PRICE, call.question]);
 }
 
 /** The yes answered the question back, and brings nothing about later either. */
@@ -253,19 +257,10 @@ describe.each(titledSettings())('[T06] %s: after a yes to a question back', (_ti
     const call = await askedBack(setting);
     await call.answer('Yes.');
     expectAnsweredBack(call);
-    if (setting.kind === 'draft') {
-      await call.untilArmed();
-      call.expectNothing('hearing the new question');
-      await call.answer('Yes.');
-    } else {
-      // The offer still waits, and another line was said since: its question comes again first.
-      await call.hearOut();
-      await call.answer('Yes.');
-      call.expectNothing('a yes after the price');
-      expect(call.heard()).toEqual([NOT_COUNTED.withdrawal, call.question]);
-      await call.untilArmed();
-      await call.answer('Yes.');
-    }
+    // The new request was read back, or the offer that still waits was read again after the price.
+    await call.untilArmed();
+    call.expectNothing('hearing the question that waits');
+    await call.answer('Yes.');
     await call.silence(2_000);
     call.expectOnce();
     if (setting.kind === 'draft') {
@@ -278,13 +273,11 @@ describe.each(titledSettings())('[T06] %s: after a yes to a question back', (_ti
   });
 });
 
-/** The line for a 1 that came right after the caller's words, and what still waits. */
-const ONE_HELD: Readonly<Record<Kind, string>> = {
-  draft:
-    'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
-  withdrawal:
-    'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.',
-};
+/**
+ * What the caller hears for a 1 that came while the call was not done with the caller's words: that
+ * it did nothing, and the question about the coffee again, as a new reading.
+ */
+const oneHeld = (call: QuestionCall): string[] => [NOT_COUNTED[call.kind], call.question];
 
 /** Far more than the silence after which the question is read again. */
 const PATIENT_MS = 40_000;
@@ -346,15 +339,21 @@ describe.each(titledSettings())(
           return call;
         }
 
-        it('[T06] the first 1 after it does nothing, and the caller is told so; the next fresh 1 does it once', async () => {
+        it('[T06] the first 1 after it does nothing, and neither does another before the question was heard again; one 1 after that does it once', async () => {
           const call = await askedBackLate();
           await call.untilArmed();
           await call.press('1');
           call.expectNothing('the first 1');
+          expect(call.heard()).toEqual(oneHeld(call));
+          // The new reading was sent, so the second 1 gets what a 1 over a reading always gets.
+          await call.press('1');
           await call.pass(2_000);
-          expect(call.heard()).toEqual([ONE_HELD[setting.kind]]);
-          call.expectNothing('the first 1, a moment later');
+          expect(call.heard(), 'for the second 1').toEqual(
+            setting.tracker === 'event' ? [CANNOT_CONFIRM, call.question] : [KEY_TOO_EARLY],
+          );
+          call.expectNothing('the second 1');
           await call.untilArmed();
+          call.expectNothing('hearing the question again');
           await call.press('1');
           await call.silence(2_000);
           call.expectOnce();
@@ -532,30 +531,24 @@ describe.each(titledSettings())(
       call.expectOnce();
     });
 
-    it.each([
-      ['in the same instant', 0],
-      ['a moment later', 200],
-    ])(
-      '[T06] a 1 that does not count, and an error %s, before its line goes out: the question back comes first and the line about the 1 last, and the next fresh 1 does it once',
-      async (_when, afterMs) => {
-        const call = await askedBack(setting);
-        if (afterMs === 0) await call.together(['dtmf', { digit: '1' }], ERROR);
-        else {
-          await call.press('1');
-          await call.pass(afterMs);
-          expect(call.heard(), 'its line has not gone out').toEqual([]);
-          await call.together(ERROR);
-        }
-        await call.pass(2_000);
-        expect(call.heard()).toEqual([DO_YOU_MEAN_TEA, ONE_HELD[setting.kind]]);
-        call.expectNothing('the first 1');
-        await call.untilArmed();
-        if (errorTakesBackTheEnd) await expectReadAgain(call);
-        await call.press('1');
-        await call.silence(2_000);
-        call.expectOnce();
-      },
-    );
+    it('[T06] a 1 that does not count, and an error in the same instant, before its line goes out: the question back comes first and the new reading last, and the first fresh 1 after it does it once', async () => {
+      const call = await askedBack(setting);
+      await call.together(['dtmf', { digit: '1' }], ERROR);
+      expect(call.heard()).toEqual([DO_YOU_MEAN_TEA, ...oneHeld(call)]);
+      call.expectNothing('the first 1');
+      await expectFirstOneCounts(call);
+    });
+
+    it('[T06] a 1 that does not count, and an error a moment later, when the question was sent again: it is read once more, the question back never comes after it, and the first fresh 1 after it does it once', async () => {
+      const call = await askedBack(setting);
+      await call.press('1');
+      expect(call.heard()).toEqual(oneHeld(call));
+      await call.pass(200);
+      await call.together(ERROR);
+      expect(call.heard(), 'the question alone').toEqual([call.question]);
+      call.expectNothing('the first 1');
+      await expectFirstOneCounts(call);
+    });
 
     it('[T06] an error right after it, with nothing done since: it is said again, and the first 1 after it does nothing', async () => {
       const call = await askedBack(setting);
@@ -569,8 +562,9 @@ describe.each(titledSettings())(
       await call.press('1');
       call.expectNothing('the first 1');
       await call.pass(2_000);
-      expect(call.heard()).toEqual([ONE_HELD[setting.kind]]);
+      expect(call.heard()).toEqual(oneHeld(call));
       call.expectNothing('the first 1, a moment later');
+      await expectFirstOneCounts(call);
     });
   },
 );

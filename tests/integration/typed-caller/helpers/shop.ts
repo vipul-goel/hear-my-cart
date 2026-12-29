@@ -326,6 +326,17 @@ export class Person {
     await this.sees(said(words), ...agent(...lines));
   }
 
+  /** Types a sentence, and sees it and then one line of the agent, which asks something back. */
+  async isAskedBack(words: string): Promise<void> {
+    await this.types(words);
+    await this.#shop.until(() => this.unread().length >= 2, 'a question back');
+    const [echo, question = '', ...more] = this.unread();
+    this.#taken += this.unread().length;
+    expect(echo).toBe(said(words));
+    expect(question, 'the call asks something').toMatch(/^\[mock call\] Agent: .*\?$/);
+    expect(more).toEqual([]);
+  }
+
   /** The input ends, as with Ctrl-D. */
   endInput(): void {
     this.#typing.end();

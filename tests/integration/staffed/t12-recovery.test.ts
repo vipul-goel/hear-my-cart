@@ -10,6 +10,7 @@ import {
   ONE_COFFEE,
   ON_SCREEN,
   RECOVERY_PROMPT,
+  RECOVERY_PROMPT_WITH_KEYS,
   SENDING,
   SPEECH_PAUSED,
   SPEECH_RESUMED,
@@ -215,7 +216,8 @@ describe('[T12] a model that fails', () => {
     ];
     for (const [flaw, answer] of unusable) {
       world.model.whenAsked(words, answer);
-      expect(await caller.say(words), flaw).toEqual([RECOVERY_PROMPT]);
+      // The second failure in a row and each one after it: the line names the keys.
+      expect(await caller.say(words), flaw).toEqual([RECOVERY_PROMPT_WITH_KEYS]);
       await expectSilence(world, a);
     }
     expect(cashier.cards()).toEqual([]);

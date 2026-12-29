@@ -69,6 +69,8 @@ export interface SpeechPlayer {
    * the platform reports no speech that stopped, only the interrupt.
    */
   cutByVoice(text: string, options?: PlayOptions): Promise<void>;
+  /** As `cutByVoice` for a sound, such as a cough: it cuts the lines off, and no words come of it. */
+  cutBySound(options?: PlayOptions): Promise<void>;
   /** The caller speaks, and nothing is cut off. */
   speak(text: string, options?: CallerSpeechOptions): Promise<void>;
 }
@@ -139,6 +141,23 @@ export function createSpeechPlayer({ lines, send, sync }: SpeechPlayerDeps): Spe
     return { part, spokenSoFar };
   };
 
+  /** The caller is heard over the unheard lines, which are cut off, and falls silent again. */
+  const cutByCaller = async (options: PlayOptions): Promise<void> => {
+    await sync();
+    if (unheard().length === 0) throw new Error('There is no speech to cut off.');
+    const playing = played !== null;
+    const { part, spokenSoFar } = cut();
+    send(callerSpeaking('on'));
+    await wait(SPEECH_SPACING_MS.together, options);
+    if (playing) {
+      send(callSpeaking('off'));
+      send(speechPlayed(part));
+    }
+    send(relayFrame('interrupt', { spokenSoFar }));
+    await wait(SPEECH_SPACING_MS.callerSpeech, options);
+    send(callerSpeaking('off'));
+  };
+
   return {
     unheard,
     async startPlaying({ sentences = 0, ...options } = {}) {
@@ -172,21 +191,13 @@ export function createSpeechPlayer({ lines, send, sync }: SpeechPlayerDeps): Spe
       await sync();
     },
     async cutByVoice(text, options = {}) {
-      await sync();
-      if (unheard().length === 0) throw new Error('There is no speech to cut off.');
-      const playing = played !== null;
-      const { part, spokenSoFar } = cut();
-      send(callerSpeaking('on'));
-      await wait(SPEECH_SPACING_MS.together, options);
-      if (playing) {
-        send(callSpeaking('off'));
-        send(speechPlayed(part));
-      }
-      send(relayFrame('interrupt', { spokenSoFar }));
-      await wait(SPEECH_SPACING_MS.callerSpeech, options);
-      send(callerSpeaking('off'));
+      await cutByCaller(options);
       await wait(SPEECH_SPACING_MS.together, options);
       send(relayFrame('promptFinal', { text }));
+      await sync();
+    },
+    async cutBySound(options = {}) {
+      await cutByCaller(options);
       await sync();
     },
     async speak(text, { reportedLate = false, ...options } = {}) {

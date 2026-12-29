@@ -13,6 +13,7 @@ import type { DtmfKey } from '../../../src/voice/twilio/types.js';
 import {
   GUARD_MS,
   HOLD_WAIT_MS,
+  NOT_COUNTED_LINES,
   OPENING_MS,
   QUIET_MS,
   READBACK_A,
@@ -991,10 +992,15 @@ describe('[T06] speech with the event tracker', () => {
       armed.scheduler.advanceBy(HOLD_WAIT_MS);
       expectNothingSent(armed, 'after the readback');
       expect(pendingOf(armed).state).toBe('armed');
-      // The words were never worked out: the first 1 sends nothing, and the next one does (EC-CONS-25).
+      // The words were never worked out: the first 1 sends nothing and has the readback read again,
+      // and one after that reading sends (EC-CONS-25).
+      const from = armed.port.messages.length;
       press(armed, '1');
       expect(armed.flow.gateKeys).toEqual(['held']);
       expectNothingSent(armed, 'the first 1 after the words');
+      expect(armed.port.texts(from)).toEqual([NOT_COUNTED_LINES.draft, READBACK]);
+      expect(pendingOf(armed).state).toBe('reading');
+      hearOut(armed, from);
       expectOneSends(armed);
     },
   );

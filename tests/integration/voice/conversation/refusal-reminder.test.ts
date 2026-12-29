@@ -20,12 +20,12 @@ import {
 } from './conversation-call.js';
 
 /*
- * The reminder after a refusal, in whole calls (docs/TEST_PLAN.md, T06; docs/FEATURES.md, F05). A
- * request waits for its key, heard to the end: a draft's readback, or the offer to withdraw the open
- * request. The caller says something the call refuses, and the refusal leaves the waiting request
- * as it was. In the same text, right after the refusal, the call says that the request is still
- * waiting and which keys act on it. Nothing is sent or withdrawn until a fresh 1, and one fresh 1
- * then sends exactly one request, or withdraws the open request once.
+ * The question after a refusal, in whole calls (docs/TEST_PLAN.md, T06; docs/FEATURES.md, F05). A
+ * request waits for its answer, heard to the end: a draft's readback, or the offer to withdraw the
+ * open request. The caller says something the call refuses, and the refusal leaves the waiting request
+ * as it was. Right after the refusal, with nothing between them, the call reads the question again. A
+ * 1 over that reading does nothing, then or later, and the first 1 after it sends exactly one request,
+ * or withdraws the open request once.
  *
  * Each call is a solo demo on the sample basket. The words of a refusal are checked without
  * stopping the test, so that the rest of the call is checked too.
@@ -34,11 +34,7 @@ import {
 endConversationsAfterEach();
 
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
-const COFFEE_WAITING =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const BREAD_OFFER_WAITING =
-  'The offer to withdraw your request for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 
 const TAKE_THREE_OFF = 'take three coffees off';
 const REMOVE_TEA = 'remove the tea';
@@ -59,10 +55,10 @@ async function breadRequestOpen(): Promise<Conversation> {
   return conversation;
 }
 
-describe('[T06] after a refusal, the call names the request still waiting, in a whole call', () => {
-  it('[T06] the coffee readback heard to the end, then a quantity out of range: the refusal and, in the same text, that the coffee request is still waiting; no card until a fresh 1, which sends exactly the coffee card', async () => {
+describe('[T06] after a refusal, the call reads the question again, in a whole call', () => {
+  it('[T06] the coffee readback heard to the end, then a quantity out of range: the refusal and then the request again; a 1 over that reading sends no card, and the first 1 after it sends exactly the coffee card', async () => {
     const conversation = await coffeeReadback();
-    await armReadback(conversation, COFFEE);
+    const readback = await armReadback(conversation, COFFEE);
     conversation.model.answer(
       TAKE_THREE_OFF,
       aboutItem(COFFEE, (ref) => ({ kind: 'relativeQuantityDraft', ref, delta: -3 })),
@@ -71,15 +67,19 @@ describe('[T06] after a refusal, the call names the request still waiting, in a 
     const heard = await spokenAfter(conversation, () => say(conversation, TAKE_THREE_OFF));
     expect
       .soft(heard, 'what the caller hears for the words')
-      .toEqual([`${OUT_OF_RANGE} ${COFFEE_WAITING}`]);
+      .toEqual([OUT_OF_RANGE, readback.text]);
     expectNoCard(conversation, 'the refused words send nothing');
+    await press(conversation, '1');
+    expectNoCard(conversation, 'a 1 over the new reading sends nothing');
+    await armReadback(conversation, COFFEE);
+    expectNoCard(conversation, 'that 1 does not count later');
 
     await press(conversation, '1');
     await drain(conversation);
     expectCoffeeCard(conversation);
   });
 
-  it('[T06] the offer to withdraw the bread request heard to the end, then a new change: the open-request line and, in the same text, that the offer is still waiting; nothing is withdrawn until a fresh 1, which withdraws the request once', async () => {
+  it('[T06] the offer to withdraw the bread request heard to the end, then a new change: the open-request line and then the offer again; a 1 over that reading withdraws nothing, and the first 1 after it withdraws the request once', async () => {
     const conversation = await breadRequestOpen();
     await press(conversation, '6');
     const offer = await armReadback(conversation, 'bread');
@@ -92,13 +92,17 @@ describe('[T06] after a refusal, the call names the request still waiting, in a 
     );
 
     const heard = await spokenAfter(conversation, () => say(conversation, REMOVE_TEA));
-    expect
-      .soft(heard, 'what the caller hears for the words')
-      .toEqual([`${REQUEST_OPEN} ${BREAD_OFFER_WAITING}`]);
+    expect.soft(heard, 'what the caller hears for the words').toEqual([REQUEST_OPEN, offer.text]);
     expect(callsOf(conversation.fake, 'request.withdraw'), 'withdrawals by the words').toEqual([]);
     expect(conversation.fake.request.open()?.status, 'the bread request is still open').toBe(
       'QUEUED',
     );
+    await press(conversation, '1');
+    await armReadback(conversation, 'bread');
+    expect(
+      callsOf(conversation.fake, 'request.withdraw'),
+      'withdrawals by a 1 over the new reading',
+    ).toEqual([]);
 
     await press(conversation, '1');
     await drain(conversation);

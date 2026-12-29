@@ -28,7 +28,10 @@ export const KEYS_OF_ANSWER = ' Say yes or no, or press 1 for yes, 2 for no.';
 /** The keys, after the question, while speech is paused: nothing said can be an answer then. */
 export const KEYS_ALONE = ' Press 1 for yes, 2 for no.';
 
-/** The line for a yes that did not count, before the question comes again. */
+/**
+ * The line for an answer that did not count, before the question comes again: a yes that is not
+ * certainly one, and a 1 while the caller's words are still open.
+ */
 export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
   draft: 'Nothing was sent yet. Let me ask again.',
   withdrawal: 'Your request was not withdrawn yet. Let me ask again.',

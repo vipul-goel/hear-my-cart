@@ -1,6 +1,5 @@
 import { DRAFT_EXPIRY_MS } from '@hear-my-cart/domain/requests';
 import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
-import { sessionPrompts } from '@hear-my-cart/server/voice/templates';
 import { describe, expect, it } from 'vitest';
 
 import { WINDOW_AT_LEAST_MS } from '../../../../apps/server/src/voice/session/call/certainly-after.js';
@@ -250,7 +249,7 @@ describe('[T06] the consent gate in a whole call', () => {
     expectOneCard(conversation, { sku: 'COF-I', kind: 'remove', proposedQuantity: 0 });
   });
 
-  it('[T06] a 1 pressed after speech, before the call has worked out the words, sends nothing and the caller is told so; a fresh 1 after that sends one card (EC-CONS-25)', async () => {
+  it('[T06] a 1 pressed after speech, before the call has worked out the words, sends nothing: the caller is told so and hears the readback again, a 1 before that was heard sends nothing, and a fresh 1 after it sends one card (EC-CONS-25)', async () => {
     const conversation = await coffeeReadback();
     await armReadback(conversation, COFFEE);
     conversation.model.answer(
@@ -265,9 +264,12 @@ describe('[T06] the consent gate in a whole call', () => {
     ).toBe(true);
     const told = await spokenAfter(conversation, () => press(conversation, '1'));
     expectNoCard(conversation, 'a 1 before the call worked out the words sends nothing');
-    expect(told.join(' '), 'the caller is told that nothing was sent').toMatch(
-      /\bnothing\b[^.?!]*\bsent\b|\bnot\b[^.?!]*\bsent\b/i,
-    );
+    expect(told, 'the caller is told that nothing was sent, and is asked again').toEqual([
+      'Nothing was sent yet. Let me ask again.',
+      latestReadback(conversation, COFFEE).text,
+    ]);
+    await press(conversation, '1');
+    expectNoCard(conversation, 'a 1 before the new readback was heard sends nothing');
 
     await armReadback(conversation, COFFEE);
     await press(conversation, '1');
@@ -367,7 +369,8 @@ describe('[T06] the consent gate in a whole call', () => {
   it('[T06] after three interrupted readbacks of one draft the call stops reading it, says nothing was sent and offers 7, 2 or the keypad menu; the hash key then opens the menu and ends the draft as cancelled, with nothing sent (EC-CONS-23, EC-PAUSE-11)', async () => {
     const conversation = await coffeeReadback();
     const draftId = currentDraftId(conversation.fake);
-    const stopped = sessionPrompts.readbackStopped();
+    const stopped =
+      'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
 
     for (let interruption = 1; interruption <= 3; interruption += 1) {
       const readback = latestReadback(conversation, COFFEE);

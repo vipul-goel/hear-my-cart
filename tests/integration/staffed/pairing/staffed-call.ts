@@ -83,7 +83,7 @@ export function readbackOf(lane: WatchedLane): string {
 }
 
 /** The line when the cashier accepts the pending caller. */
-export const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+export const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
 
 /** The fixed prompt for speech at the welcome that chooses nothing. */
 export const SPEECH_AT_WELCOME =

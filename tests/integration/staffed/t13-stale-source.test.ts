@@ -32,7 +32,7 @@ import {
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
 const REVIEW_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
 
 /** A number said in words or digits: a count, an amount, anything of a bill. */
 const NUMBER_SAID =

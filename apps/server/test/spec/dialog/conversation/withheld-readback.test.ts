@@ -33,10 +33,14 @@ import {
  * readback states facts of the bill: the item, the quantity the bill shows and the change. So no
  * reading of a request is said then, of any kind, however the reading starts: the first reading, 7,
  * the replay after the caller cut in, or the reading after the line that playback could not be
- * confirmed. In its place the caller hears one fixed line, word for word:
+ * confirmed. In its place the caller hears one fixed line, word for word, in answer to a key as in
+ * answer to speech or by itself:
  *
  *   "I cannot check the bill right now, so I cannot read your request back. Nothing was sent.
- *   Press 7 to try again, or 2 to cancel it."
+ *   Say repeat or press 7 to try again, or say no or press 2 to cancel it."
+ *
+ * Only while speech is paused its last sentence gives the keys alone. The line after three
+ * interrupted readings has its two forms by the same rule.
  *
  * That line is not a reading. The gate never arms on it, a 1 after it sends nothing, and a 1 or any
  * other digit the gate takes without acting on it gets the line again, never the line for an early
@@ -59,9 +63,28 @@ import {
  * call's fixed lines are written out word for word.
  */
 
-/** The line said in place of a reading while the bill cannot be checked, word for word. */
+/**
+ * The line said in place of a reading while the bill cannot be checked, word for word, and as it is
+ * while speech is paused.
+ */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+const WITHHELD_WHILE_PAUSED =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+
+/** The line once a reading was interrupted three times, word for word, and as it is while paused. */
+const STOPPED = {
+  draft:
+    'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.',
+  offer:
+    'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.',
+} as const;
+const STOPPED_WHILE_PAUSED = {
+  draft:
+    'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
+  offer:
+    'The message was interrupted three times, so nothing was sent. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+} as const;
 
 /** The call's line when it cannot tell whether a reading finished playing, word for word. */
 const NOT_CONFIRMED =
@@ -529,7 +552,7 @@ describe('[T13] no readback is said while the call cannot check the bill', () =>
     ).toEqual({ interruptions: MAX_INTERRUPTED_READBACKS, inFlight: null });
     const replays = h.fresh();
     expect(replays.slice(0, -1), 'the replays before they stopped').toEqual([readback, readback]);
-    expect(replays.at(-1), 'the line when the replays stop').toMatch(/interrupted three times/);
+    expect(replays.at(-1), 'the line when the replays stop').toBe(STOPPED.draft);
 
     const mark = h.said().length;
     h.fakes.register.setAvailability('stale');
@@ -693,5 +716,119 @@ describe('[T13] what is read as before while the call cannot check the bill, and
     const beforeOne = h.fakes.calls.length;
     await pressAndWait(h, '1');
     expectSentOnce(h, beforeOne, REMOVAL);
+  });
+});
+
+describe('[T06] [F08] the lines in place of a reading name the words first and then the keys, and only while speech is paused the keys alone', () => {
+  /** The question is being read: the removal of the coffee, or the offer to withdraw it. */
+  async function readingOf(h: ConversationHarness, kind: 'draft' | 'offer'): Promise<void> {
+    if (kind === 'draft') {
+      await coffeeChosenInMenu(h);
+      h.press(REMOVAL.key);
+      await h.settle();
+    } else {
+      await removalSent(h);
+      await pressAndWait(h, '6');
+    }
+    const pending = h.callSession.gate.pending();
+    expect(pending?.state, 'the question is being read').toBe('reading');
+    expect(pending?.subject.kind).toBe(kind === 'draft' ? 'draft' : 'withdrawal');
+    h.fresh();
+  }
+
+  /** Every line sent so far but the question was heard to its end, so none of them comes again. */
+  function otherLinesHeard(h: ConversationHarness): void {
+    const question = h.callSession.gate.pending()?.utteranceId;
+    for (const { id } of h.tracker.sent()) if (id !== question) h.tracker.finish(id);
+  }
+
+  /** The reading is cut off, and whatever the call then says by itself is said. */
+  async function cutOff(h: ConversationHarness): Promise<void> {
+    h.interrupt();
+    await h.settle(REPLAY_WAIT_MS);
+  }
+
+  it.each(['draft', 'offer'] as const)(
+    '[T06] [F08] the %s is cut off three times, and a key was the last thing the caller did: the words come first in the line all the same',
+    async (kind) => {
+      const h = await staffedCall();
+      await readingOf(h, kind);
+      otherLinesHeard(h);
+      await cutOff(h);
+      await cutOff(h);
+      // The second replay is heard to its end, and 7 has the question read once more.
+      await h.armReadback();
+      h.press('7');
+      await h.settle();
+      h.fresh();
+      await cutOff(h);
+      expect(h.callSession.gate.pending()?.interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+      expect(h.fresh()).toEqual([STOPPED[kind]]);
+    },
+  );
+
+  it.each(['draft', 'offer'] as const)(
+    '[T06] [F08] the %s is cut off three times while speech is paused: the line gives the keys alone',
+    async (kind) => {
+      const h = await staffedCall();
+      await pressAndWait(h, '*');
+      expect(h.callSession.paused(), 'speech is paused').toBe(true);
+      await readingOf(h, kind);
+      otherLinesHeard(h);
+      await cutOff(h);
+      await cutOff(h);
+      h.fresh();
+      await cutOff(h);
+      expect(h.callSession.gate.pending()?.interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+      expect(h.fresh()).toEqual([STOPPED_WHILE_PAUSED[kind]]);
+    },
+  );
+
+  it.each([
+    [
+      'speech is on',
+      false,
+      'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to try again, say no or press 2 to cancel it, or press the hash key for the keypad menu.',
+    ],
+    [
+      'speech is paused',
+      true,
+      'The message was interrupted three times, so nothing was sent. Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.',
+    ],
+  ] as const)(
+    '[T06] [T13] the third interruption of a request comes as the view of the bill goes stale, and %s: the line offers to try again, in the form of that moment',
+    async (_when, paused, line) => {
+      const h = await staffedCall();
+      if (paused) await pressAndWait(h, '*');
+      expect(h.callSession.paused()).toBe(paused);
+      await readingOf(h, 'draft');
+      otherLinesHeard(h);
+      await cutOff(h);
+      await cutOff(h);
+      h.fresh();
+      h.interrupt();
+      h.fakes.register.setAvailability('stale');
+      await h.settle(REPLAY_WAIT_MS);
+      expect(h.callSession.gate.pending()?.interruptions).toBe(MAX_INTERRUPTED_READBACKS);
+      const said = h.fresh();
+      expect(said.filter((text) => text !== FEED_LOSS)).toEqual([line]);
+      expect(said, 'the notice, once').toHaveLength(2);
+    },
+  );
+
+  it('[T13] [F08] the bill cannot be checked while speech is paused: 7 and a 1 get the line with the keys alone, and nothing is sent', async () => {
+    const h = await staffedCall();
+    await pressAndWait(h, '*');
+    expect(h.callSession.paused(), 'speech is paused').toBe(true);
+    await readingOf(h, 'draft');
+    await h.armReadback();
+    h.fakes.register.setAvailability('stale');
+    await h.settle(TURN_MS);
+    expect(h.fresh()).toEqual([FEED_LOSS]);
+    for (const key of ['7', '1']) {
+      await pressAndWait(h, key);
+      expect(h.fresh(), `the key ${key}`).toEqual([WITHHELD_WHILE_PAUSED]);
+    }
+    expect(h.fakes.requests.sent(), 'requests sent').toEqual([]);
   });
 });

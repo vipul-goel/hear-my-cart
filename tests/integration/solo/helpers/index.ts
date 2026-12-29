@@ -17,7 +17,7 @@
  */
 export { ITEMS } from '../../../e2e/register/demo-data.js';
 export { playingMs, type Caller } from '../../staffed/helpers/caller.js';
-export { aboutItem, plainAnswer } from '../../staffed/helpers/model.js';
+export { aboutItem, plainAnswer, unreachableAnswer } from '../../staffed/helpers/model.js';
 export {
   BREAD_PRICE,
   NO_BREAD,
@@ -61,6 +61,7 @@ export {
   RECEIVED,
   RECEIVED_ALONE,
   REVIEW_TOTAL_WAITS,
+  REVIEW_TOTAL_WAITS_FOR_SPEECH,
   TEA_REVIEWED,
   TWO_COFFEES,
   amountsIn,

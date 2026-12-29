@@ -15,10 +15,9 @@ import {
 } from './resolver-harness.js';
 
 /*
- * When the model fails, the call gives the recovery prompt with the keypad options and drafts
- * nothing: a reply slower than the configured timeout, a reply that is not a valid intent, a
- * failure, and a second clarification in a row on the same task. Time moves only on the fake
- * scheduler.
+ * When the model fails, the call gives the recovery prompt and drafts nothing: a reply slower than
+ * the configured timeout, a reply that is not a valid intent, a failure, and a second clarification
+ * in a row on the same task. Time moves only on the fake scheduler.
  */
 
 describe('[T12] the recovery prompt', () => {

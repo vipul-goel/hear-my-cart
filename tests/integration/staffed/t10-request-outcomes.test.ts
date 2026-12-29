@@ -11,8 +11,10 @@ import {
   NO_BREAD,
   ONE_COFFEE,
   ON_SCREEN,
+  REQUEST_ALREADY_OPEN_FOR_KEY,
   RICE_DISCOUNT,
   RICE_DISCOUNT_ALREADY,
+  SPEECH_PAUSED,
   TEA_DISCOUNT_READBACK,
   TWO_PACKETS_SHOWN,
   aboutItem,
@@ -21,6 +23,9 @@ import {
   expectOutcomeOnce,
   expectUntouched,
   markLane,
+  menuActions,
+  menuItem,
+  menuOpened,
   offerReviewed,
   openTwoLanes,
   plainAnswer,
@@ -425,7 +430,43 @@ describe('[T10] an item without an offer', () => {
 });
 
 describe('[T10] requests that are not drafted', () => {
-  it('[T10] while a request is open, a new change request is not drafted and the caller is told that 6 gives its status, while a question is still answered [EC-INT-21]', async () => {
+  it.each([
+    { speech: 'on', paused: false },
+    { speech: 'paused', paused: true },
+  ])(
+    '[T10] while a request is open, a change chosen with the keys is not drafted and the caller is told that 6 gives its status, speech $speech: no second card, and 3 still gives the total [EC-INT-21]',
+    async ({ paused }) => {
+      const { world, a, bystander } = await openShop();
+      const { cashier, caller } = a;
+      const bill = cashier.bill();
+      const card = await send(world, a, ONE_COFFEE);
+      if (paused) {
+        expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
+        await caller.hearOut();
+      }
+      for (const [key, line] of [
+        ['#', menuOpened('Instant coffee, two packets')],
+        ['2', menuItem('Rice, one bag')],
+        ['1', menuActions('rice')],
+        ['2', REQUEST_ALREADY_OPEN_FOR_KEY],
+      ] as const) {
+        expect(await caller.press(key), `the key ${key}`).toEqual([line]);
+        await caller.hearOut();
+      }
+      await world.pass(world.config.timing.consentGuardMs);
+      expect(await caller.press('1'), 'no draft waits for a 1').toEqual([NOTHING_HERE]);
+      await expectSilence(world, a);
+      expect(await caller.press('3')).toEqual([totalLine(114_000)]);
+      await expectSilence(world, a);
+
+      expect(cashier.framesOf('Card'), 'cards').toHaveLength(1);
+      expect(cashier.cards()).toEqual([card]);
+      expect(cashier.bill()).toEqual(bill);
+      expectUntouched(bystander, a);
+    },
+  );
+
+  it('[T10] while a request is open, a new change request in speech is not drafted and the caller is told that they can ask for its status, while a question is still answered [EC-INT-21]', async () => {
     const { world, a, bystander } = await openShop();
     const { cashier, caller } = a;
     const bill = cashier.bill();
@@ -433,7 +474,7 @@ describe('[T10] requests that are not drafted', () => {
 
     world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
     expect(await caller.say(NO_BREAD.words)).toEqual([
-      'A request is already open. Press 6 for its status.',
+      'A request is already open. You can ask for its status.',
     ]);
     await caller.hearReadbackOut();
     // With no draft waiting, a 1 is a key that does nothing here.

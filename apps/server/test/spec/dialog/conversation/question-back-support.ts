@@ -36,36 +36,17 @@ import {
  * The words the caller hears
  * ------------------------------------------------------------------------------------------ */
 
-/** The first two sentences of the line for a 1 the call did not count. */
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
-
-/** The request read back is still waiting, with its keys: the item's spoken name, if known. */
-export function draftWaiting(item: string | null): string {
-  const request = item === null ? 'Your request' : `Your request for ${item}`;
-  return `${request} is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.`;
-}
-
-/** The offer to withdraw the open request is still waiting, with its keys. */
-export function offerWaiting(item: string | null): string {
-  const offer =
-    item === null
-      ? 'The offer to withdraw your request'
-      : `The offer to withdraw your request for ${item}`;
-  return `${offer} is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.`;
-}
-
-/** The line for a 1 the call did not count while a request read back waits. */
-export function heldDraft(item: string | null): string {
-  return `${JUST_SPOKEN} ${draftWaiting(item)}`;
-}
-
-/** The line for a 1 the call did not count while the offer to withdraw waits. */
-export function heldOffer(item: string | null): string {
-  return `${JUST_SPOKEN} ${offerWaiting(item)}`;
-}
-
-/** What waits for a key: a request read back, or the offer to withdraw the open request. */
+/** What waits for an answer: a request read back, or the offer to withdraw the open request. */
 export type Subject = 'draft' | 'offer';
+
+/**
+ * The line before the question is read again for an answer that did not count: a yes, or a 1 that
+ * came while the call was not done with the caller's words.
+ */
+export const NOT_COUNTED: Readonly<Record<Subject, string>> = {
+  draft: 'Nothing was sent yet. Let me ask again.',
+  offer: 'Your request was not withdrawn yet. Let me ask again.',
+};
 
 /**
  * The state of the waiting confirmation when a line is said: armed (its reading played to the end
@@ -96,8 +77,9 @@ export function expectKeypadThenReading(heard: readonly string[], reading: strin
   ]);
 }
 
-/** The recovery prompt with no confirmation pending. */
-export const RECOVERY_WITH_NOTHING_PENDING = `${SORRY} Press the hash key for the keypad menu, or 0 for help.`;
+/** The recovery prompt with no confirmation pending: at a first failure, and from the second on. */
+export const RECOVERY_WITH_NOTHING_PENDING = `${SORRY} Please say it again.`;
+export const RECOVERY_SECOND_IN_A_ROW = `${SORRY} Press the hash key for the keypad menu, or 0 for help.`;
 
 /** The line after two questions back with no confirmation pending. */
 export const KEYPAD_WITH_NOTHING_PENDING = `${USE_THE_KEYPAD} Press the hash key for the keypad menu, or 0 for help.`;
@@ -114,8 +96,8 @@ export const WHICH_COFFEE: readonly string[] = [
 /** The question about the one coffee on the bill. */
 export const DO_YOU_MEAN_COFFEE = 'Do you mean instant coffee?';
 
-/** The line when words would start a change while a request is open. */
-export const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+/** The line when words, not keys, would start a change while a request is open. */
+export const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 
 /** The line when 2 cancels a request read back. */
 export const REQUEST_CANCELLED = 'Request cancelled. Nothing was sent.';
@@ -536,37 +518,60 @@ export function expectNothingWithdrawn(
 }
 
 /**
- * The first 1 sends nothing, and the caller hears exactly the line for a held 1 with the item of
- * the request read back; the confirmation still waits, armed. The next fresh 1 sends `expected`
- * once.
+ * The first 1 does nothing, and the caller hears exactly that nothing was done yet and then the
+ * request itself, once, as a new reading. Another 1 before the end of that reading does nothing
+ * either, and neither of them counts once it was heard.
+ */
+async function firstOneBringsReading(
+  h: ConversationHarness,
+  subject: Subject,
+  reading: string,
+  expectNothing: (what: string) => void,
+): Promise<void> {
+  const before = pendingOf(h);
+  const { id, utteranceId } = before;
+  const told = await pressed(h, '1');
+  expectNothing('what the first 1 does');
+  expect(told, 'what the caller hears for the first 1').toEqual([NOT_COUNTED[subject], reading]);
+  const now = pendingOf(h);
+  expect(now.id, 'the same request waits').toBe(id);
+  expect(now.state, 'it is being read again').toBe('reading');
+  expect(now.utteranceId, 'a new reading').not.toBe(utteranceId);
+  await pressed(h, '1', 0);
+  expectNothing('what a 1 over the new reading does');
+  await arm(h);
+  expectNothing('what either 1 does later');
+}
+
+/**
+ * The first 1 sends nothing and brings the request again, in the words of its `reading`. The first
+ * fresh 1 after that reading sends `expected` once.
  */
 export async function expectHeldThenSent(
   h: ConversationHarness,
-  item: string,
+  reading: string,
   expected: SentRequest,
 ): Promise<void> {
   const mark = h.fakes.calls.length;
-  const told = await pressed(h, '1');
-  expectNothingSent(h, mark, 'what the first 1 sends');
-  expect(told, 'what the caller hears for the first 1').toEqual([heldDraft(item)]);
-  expect(pendingOf(h).state, 'the request still waits, armed').toBe('armed');
+  await firstOneBringsReading(h, 'draft', reading, (what) => {
+    expectNothingSent(h, mark, what);
+  });
   await pressed(h, '1');
   expectSentOnce(h, mark, expected);
 }
 
 /**
- * The first 1 withdraws nothing, and the caller hears exactly the offer's line for a held 1 with
- * the bread named; the offer still waits, armed. The next fresh 1 withdraws the request once.
+ * The first 1 withdraws nothing and brings the offer again. The first fresh 1 after that reading
+ * withdraws the request once.
  */
 export async function expectHeldThenWithdrawn(
   h: ConversationHarness,
-  request: Request,
+  { request, text }: Offer,
 ): Promise<void> {
   const mark = h.fakes.calls.length;
-  const told = await pressed(h, '1');
-  expectNothingWithdrawn(h, mark, request, 'what the first 1 withdraws');
-  expect(told, 'what the caller hears for the first 1').toEqual([heldOffer('bread')]);
-  expect(pendingOf(h).state, 'the offer still waits, armed').toBe('armed');
+  await firstOneBringsReading(h, 'offer', text, (what) => {
+    expectNothingWithdrawn(h, mark, request, what);
+  });
   await pressed(h, '1');
   expectWithdrawnOnce(h, mark, request);
 }

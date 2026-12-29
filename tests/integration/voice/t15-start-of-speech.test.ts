@@ -494,6 +494,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
       await call.at(wordsAt + 40);
       expect(await caller.press('*')).toEqual([SPEECH_RESUMED]);
+      call.keyActed();
     }
 
     it('[T15][F01] a pause after unused words inside the guard window changes nothing for the next: they are not used either, and the third are', async () => {
