@@ -16,7 +16,11 @@ import {
   registerWebSocketServer,
 } from '../../../app.js';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
-import { installRequestHandling } from '../../../http/index.js';
+import {
+  clientErrorHandlerWith,
+  installRequestHandling,
+  securityHeadersFor,
+} from '../../../http/index.js';
 import {
   KEYPAD_CHARACTER,
   REDACTED,
@@ -197,6 +201,8 @@ async function harness(
   const fastify: FastifyInstance = Fastify({
     loggerInstance,
     logController: new LogController({ disableRequestLogging: true }),
+    // As in the real app.
+    clientErrorHandler: clientErrorHandlerWith(securityHeadersFor(config)),
   });
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {

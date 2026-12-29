@@ -1,3 +1,5 @@
+import { connect } from 'node:net';
+
 import type { EnvSource } from '@hear-my-cart/contracts';
 import { createSeededRandom } from '@hear-my-cart/domain/kernel';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
@@ -11,7 +13,11 @@ import {
 } from '../../../../../../tests/support/mock-relay-caller/index.js';
 import { registerWebSocketServer, requestIdFor } from '../../../app.js';
 import { formatConfigIssues, loadConfig, type AppConfig } from '../../../config/index.js';
-import { installRequestHandling } from '../../../http/index.js';
+import {
+  clientErrorHandlerWith,
+  installRequestHandling,
+  securityHeadersFor,
+} from '../../../http/index.js';
 import { createLineCapture, createLogger, type LineCapture } from '../../../logging/index.js';
 import type { PluginContext } from '../../../plugins.js';
 import { composeApp } from '../../../wiring/index.js';
@@ -101,6 +107,8 @@ async function voiceApp(wire: WireRoot): Promise<VoiceApp> {
   const fastify: FastifyInstance = Fastify({
     loggerInstance,
     logController: new LogController({ disableRequestLogging: true }),
+    // As in the real app, bytes that are no HTTP request are answered and leave no log line.
+    clientErrorHandler: clientErrorHandlerWith(securityHeadersFor(config)),
     // The real app's request identifiers: letters only, so request lines never carry a digit.
     genReqId: () => {
       requestCount += 1;
@@ -138,6 +146,20 @@ async function connectedCall(app: VoiceApp): Promise<RelayCall> {
   return caller.connect();
 }
 
+/** Sends bytes that are no HTTP request to the app, and waits until that connection is over. */
+function sendStrayBytes(origin: string): Promise<void> {
+  return new Promise((resolve) => {
+    const socket = connect(Number(new URL(origin).port), '127.0.0.1', () => {
+      socket.end('\x16\x03\x01', 'latin1');
+    });
+    socket.on('error', () => undefined);
+    socket.on('data', () => undefined);
+    socket.on('close', () => {
+      resolve();
+    });
+  });
+}
+
 /** How many log lines have this message. */
 function linesWith(capture: LineCapture, message: string): number {
   return capture.records().filter((record) => record.msg === message).length;
@@ -169,6 +191,10 @@ describe('[F10] a call that gets no facades, through the voice plugin', () => {
   it('[F10] the composition root, on an app with no register services, gives a call no facades: the caller hears that the full conversation is not available, and the call ends', async () => {
     const app = await voiceApp(composeApp);
     expect(app.config.voiceFlow).toBe('full');
+    // Any other program can reach the port. What it sends is no part of this call or of its log.
+    const lines = app.capture.lines.length;
+    await sendStrayBytes(app.origin);
+    expect(app.capture.lines.length, 'log lines for a stray connection').toBe(lines);
     const call = await connectedCall(app);
     await expectNotAvailableThenEnd(app, call);
     expect(linesWith(app.capture, FACADES_FAILED)).toBe(0);
