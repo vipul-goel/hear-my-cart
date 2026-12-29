@@ -8,7 +8,7 @@ It is an entry for the Twilio Voice AI Hackathon. It uses synthetic data and a s
 
 - **It runs on your own computer today**, without a phone, a key or an account. A typed caller stands in for the phone, and the whole path works: pair with a lane, ask, request a change, have the cashier apply it, hear the new total.
 - **The conversation has not been heard on a phone yet.** Three live calls were made on 28 December 2026, all with the short keypad test call (`VOICE_FLOW=probe`). No request was sent, and the one question asked got no answer in time. The other phone parts have been run only with scripted callers in automated tests.
-- **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one. That value relies on assumptions about the platform's messages and has not been tried on a call.
+- **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a spoken yes or a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one, by voice or by key. That value relies on assumptions about the platform's messages. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 - **No check with a screen reader has been made yet.** Automated accessibility checks run in a browser.
 
 ## Quickstart
@@ -40,9 +40,9 @@ You read the welcome, one sentence at a time. Then type:
 - `/1` for a solo demo with a simulated cashier; no browser is needed;
 - `/2` for a staffed checkout. Click **Issue code** on the register page, type `/` and the six digits, then `/1`, and click **Accept caller**.
 
-You can say these too: `demo`, or `code`, then the six digits, then `yes` at the lane.
+You can say these too: `demo`, or `code`, then the six digits, then `yes` at the lane and `yes` or `no` after a readback.
 
-After that, try `How many coffees?`, then `Ask them to make it one.` When the whole readback has been shown, type `/1` to send the request. In a solo demo, the simulated cashier then reviews it by itself, about 5 seconds after the call says that it was received; `/9` starts the review at once. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
+After that, try `How many coffees?`, then `Ask them to make it one.` When the whole readback has been shown, wait a moment and type `yes`, or `/1`, to send the request. In a solo demo, the simulated cashier then reviews it by itself, about 5 seconds after the call says that it was received; `/9` starts the review at once. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
 
 ### The typed caller
 
@@ -50,7 +50,7 @@ After that, try `How many coffees?`, then `Ask them to make it one.` When the wh
 - **Keys** are a line that starts with `/`. `/1` presses 1, `/*` presses star and `/12#` presses 1, 2 and the hash key. `/help` shows this again.
 - **Hang up** with `/hangup`, Ctrl-C or the end of the input.
 - Every line it prints starts with `[mock call]`. `(more)` at the end of a sentence means that the call has not finished the line.
-- A 1 counts only after the whole readback has been shown, and a moment more (0.3 seconds by default). A 1 typed before that sends nothing, and the call says so.
+- A 1 counts only after the whole readback has been shown, and a moment more (0.3 seconds by default). A 1 typed before that sends nothing, and the call says so. A `yes` counts only if you begin to type it a little later still, and if the call has said nothing since the question but "Please say yes or no." Otherwise the call asks again.
 - Typed lines from a file or a pipe wait until the call is quiet. To see what an early 1 does, type it at the keyboard.
 - If no server is running, it says so and exits. It refuses to start when `APP_MODE` is `production`, or when a setting in its environment is not valid.
 
@@ -83,7 +83,7 @@ The first command builds the register page into `apps/web/dist`. The second star
 - **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and asks for a choice: "demo" for a solo demo, or "code" for a staffed checkout. 1 and 2 do the same.
 - **Pairing.** The caller says or types the six-digit code that the cashier reads out, hears the lane and the store, and says "yes" or presses 1. The cashier then accepts. Until then the call says nothing about the bill.
 - **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
-- **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back, and only a fresh press of 1 after that sends it. A spoken "yes" never does. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
+- **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back as a question. Only a clear "yes" or a fresh press of 1 after that sends it, and a clear "no" or 2 cancels it. The server decides whether a "yes" counts, never the language model: it must be the whole answer, and it must begin after the question has ended. [Section 6.5 of the features](docs/FEATURES.md#65-confirmation-discipline) has the whole rule. The call cannot tell who spoke, so a clear "yes" from someone nearby at that moment counts too; the cashier still decides. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
 - **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
 - **Solo demo.** The caller gets a sample bill of their own. Once a request has been sent, the simulated cashier begins its review without being asked, about 5 seconds after the call says that the request was received. Anything the caller says or presses in that time starts the 5 seconds again, but 9 can start the review at once. "I'm finished" or 8 gives the review total. About 10 seconds of quiet after it end the call.
@@ -94,7 +94,7 @@ Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge
 
 | Part | What it is |
 |---|---|
-| Server | Real: the call logic, the confirmation by key, the life of a request, the comparison with the register and the spoken sentences. |
+| Server | Real: the call logic, the confirmation by voice or key, the life of a request, the comparison with the register and the spoken sentences. |
 | Register page | Real software for a simulated register. It is connected to no till, payment terminal or store system. |
 | Store, items, prices, discounts | Simulated: one fictional store, in [`fixtures/basket.json`](fixtures/basket.json). |
 | Cashier | A person at the register page in a staffed checkout. Simulated in a solo demo. |
@@ -137,9 +137,9 @@ State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE
 
 ## Limitations
 
-- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request. What the events say is still assumed, and this has not been tried on a call, so leave the setting alone until the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. The one exception is the keypad test flow (`VOICE_FLOW=probe`): it sends no request whatever happens, so it may run with `event`, and that is how the values are to be confirmed. Whether the text that the platform reports as played is as assumed shows only in log lines written with `event`. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
-- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said, to time the simulated cashier's review and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
-- **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A 1 after the first reading then sends nothing.
+- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request, by voice or by key. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request. What the events say is still assumed, and neither a spoken yes nor a 1 has been tried on a call for this, so leave the setting alone until the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. The one exception is the keypad test flow (`VOICE_FLOW=probe`): it sends no request whatever happens, so it may run with `event`, and that is how the values are to be confirmed. Whether the text that the platform reports as played is as assumed shows only in log lines written with `event`. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
+- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said, to time the simulated cashier's review, to notice that nobody has answered a readback whose end it cannot tell, and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
+- **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A yes or a 1 after the first reading then sends nothing.
 - **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
 - **Limit on codes.** After three wrong codes a call goes back to the welcome. A caller can enter five codes in 10 minutes by default, and a correct one counts too. All typed calls of one server share those five.
 - **Memory only.** One process holds everything. A restart or deploy ends every call and lane.

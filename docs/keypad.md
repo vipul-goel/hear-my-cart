@@ -1,6 +1,6 @@
 # Keypad guide
 
-This page says what each key does in each part of a call, in the order a caller meets them. It describes the call as it is built now. You can speak instead at the welcome, when you give the code, when the call checks the lane and while you ask about the bill. Sending a request and withdrawing one need the 1 key.
+This page says what each key does in each part of a call, in the order a caller meets them. It describes the call as it is built now. You can speak instead at the welcome, when you give the code, when the call checks the lane, while you ask about the bill, and when the call asks whether to send or withdraw a request.
 
 A call is one of two kinds. In a solo demo the bill is a sample and the cashier is simulated. In a staffed call a person is the cashier, at a simulated register. The [judge guide](judge-guide.md) goes through the solo demo step by step.
 
@@ -8,7 +8,7 @@ A call is one of two kinds. In a solo demo the bill is a sample and the cashier 
 
 The three live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
 
-With the default settings a phone call cannot send a request. The server then never takes its own speech as finished, so it never takes a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can send one, but that relies on assumptions about the phone platform and has not been tried on a call. What follows a sent request, such as the simulated cashier's review, has therefore happened only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
+With the default settings a phone call cannot send or withdraw a request, by voice or by key. The server then never takes its own speech as finished, so it never takes a yes or a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can do both, but that relies on assumptions about the phone platform and has not been tried on a call. What follows a sent request, such as the simulated cashier's review, has therefore happened only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
 
 ## Keys with no use
 
@@ -129,7 +129,7 @@ The call says, for example: "Enter the new quantity for instant coffee, then pre
 - **Hash (#)**: Ends the number. The call then reads the request back.
 - **Star (\*)**: The call says nothing. It clears the digits typed so far, and does not pause speech.
 
-Here 0 is a digit, so it does not go back. 0 and then hash asks to remove the item. To leave without a request, finish the number and press 2 at the readback.
+Here 0 is a digit, so it does not go back. 0 and then hash asks to remove the item. To leave without a request, finish the number, then say no or press 2 at the readback.
 
 If the number is the quantity already on the bill, nothing is read back, and the call says, for example: "Nothing was sent. The bill shows two packets of instant coffee." A number above 99, or one with more than two digits, is not taken: the call says the limit and asks again. Hash with no digits asks again too.
 
@@ -137,7 +137,9 @@ If the number is the quantity already on the bill, nothing is read back, and the
 
 <!-- keypad: draftConfirmation -->
 
-The call reads every request back before it can be sent. For example: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again."
+The call reads every request back before it can be sent. For example: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one?"
+
+Say yes to send it or no to cancel it, or use a key. The message does not name the keys at first. Say "which keys", and the call reads the question again and adds: "Say yes or no, or press 1 for yes, 2 for no." After two failed answers in a row it adds the same by itself, but not on a phone call with the default settings, where no answer can send the request. While speech is paused, only keys can answer, and the message ends with: "Press 1 for yes, 2 for no."
 
 Wait for the end of the message. These are the keys once the call knows that the message has finished:
 
@@ -152,15 +154,17 @@ A key other than 2 and star, pressed before the message has finished, does not c
 
 On a phone call with the default settings the call never knows that the message has finished. 2 and star work as above. Any other key, during the reading or after it, makes the call say this and then read the request again: "I could not confirm that the message finished playing, so nothing was sent. I will read it again." The one exception is a reading that you spoke over: see the next paragraph. With `PLAYBACK_TRACKER=event`, a key other than 2 and star, pressed while the message is still playing, gets these same words, and the request is read again. So does such a key pressed after the message has ended, when something the platform reported since has put that end in doubt.
 
-Saying "yes" never sends a request. If you speak over the message, the call reads it again. A key other than 2 and star, pressed between the interrupted reading and the next one, does not count, and the call says so. After three interrupted readings it stops and says: "The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu." A request that is not sent within 45 seconds is dropped, and the call says so.
+A clear "yes" does what 1 does, and a clear "no" does what 2 does, at any time. A yes counts only if you begin it after the message has ended, and if the call has said nothing since the message but "Please say yes or no." A yes with other words, apart from a few polite ones such as "please" or "thank you", does not count. If a yes does not count, the call says "Nothing was sent yet. Let me ask again." and asks again. When it cannot tell whether the message finished, as on every phone call with the default settings, it says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." There too, a yes that cut the message off gets "Nothing was sent yet. Let me ask again." On such a call it reads the message again at most twice in a row, unless you press a key. After that it says: "I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill." [Section 6.5 of the features](FEATURES.md#65-confirmation-discipline) has the whole rule.
+
+If you say nothing for about 5 seconds after the message has finished, the call says: "Please say yes or no." If it has not worked out something you said before, it reads the message again instead. While it is still working on those words, it waits longer, until about 15 seconds after you said them. When it cannot tell whether the message finished, it says so instead and reads the message again. If you speak over the message, other than with a clear no, the call reads it again. A key other than 2 and star, pressed between the interrupted reading and the next one, does not count, and the call says so. After three interrupted readings it stops and says: "The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu." A request that is not sent within 45 seconds is dropped, and the call says so.
 
 ## After the offer to withdraw a request
 
 <!-- keypad: withdrawalConfirmation -->
 
-6 makes this offer while a request is open and not approved. As no phone call has sent a request yet, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again."
+6 makes this offer while a request is open and not approved. As no phone call has sent a request yet, this part has been reached only in automated tests and in typed calls. For example: "Do you want to withdraw your request for instant coffee?"
 
-The same rules hold as after a readback. Once the message has finished:
+Say yes or no, or use a key. The same rules hold as after a readback, also for when the call names the keys. Once the message has finished:
 
 - **1**: Withdraws the request. A 1 pressed while the call is still working out what you said does not count, as above.
 - **2**: Keeps the request. It works at any time, also before the message has finished. In a solo demo the call then says: "Nothing was sent. Your request was not withdrawn and is still open."
@@ -169,4 +173,4 @@ The same rules hold as after a readback. Once the message has finished:
 - **Star (\*)**: Ends the offer, keeps the request and pauses speech. If speech was already paused, it turns speech on again and the offer still waits.
 - **Hash (#)**: Does nothing while the offer waits, unless the message has been interrupted three times and the call has stopped reading it. It then ends the offer, keeps the request and opens the keypad menu.
 
-Saying "yes" never withdraws a request. An offer with no answer ends after 45 seconds, and the request stays open. In a solo demo the simulated cashier does not begin its review while the offer waits, and 9 does not start it. Press 2 to keep the request: the review then begins by itself, about 5 seconds after the call has said so if you do nothing, or sooner if the request has already waited 30 seconds.
+A clear "yes" does what 1 does, and a clear "no" does what 2 does, at any time. For a yes that does not count the call says "Your request was not withdrawn yet. Let me ask again." and asks again. An offer with no answer ends after 45 seconds, and the request stays open. In a solo demo the simulated cashier does not begin its review while the offer waits, and 9 does not start it. Say no or press 2 to keep the request: the review then begins by itself, about 5 seconds after the call has said so if you do nothing, or sooner if the request has already waited 30 seconds.

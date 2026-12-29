@@ -67,7 +67,7 @@ The price rules apply to this demo only. They are not a general model of real re
 
 | Actor | Can do | Cannot do |
 |---|---|---|
-| Shopper | Query their own bill; set alerts; prepare requests and confirm them by keypad; withdraw a request that is not yet approved | Change the register; approve prices; pay; access another basket |
+| Shopper | Query their own bill; set alerts; prepare requests and confirm them with a clear spoken yes or by keypad; withdraw a request that is not yet approved | Change the register; approve prices; pay; access another basket |
 | Cashier | Edit the synthetic bill; review, decline or apply an exact change; mark the basket ready; end the session | Mark a change verified without a matching register update |
 | AI (the language model) | Interpret spoken requests, context and preferences; propose a structured intent | State facts on its own; write to the bill; confirm a request; choose a session; send any action to a cashier |
 | Application | Validate; authorise; query the current register; route confirmed cards; compare the resulting state; speak templated facts | Infer a shelf price, product eligibility, a shopper's purchases or a separate payment-terminal amount |
@@ -97,7 +97,7 @@ On a phone call with the default settings, this journey stops at step 10: the re
 8. The call says “Connected. Ask about your bill or press 0 for help.” It stays quiet during routine scans. It offers opt-in repeat and discount alerts and watches. On opt-in it briefly mentions any matching quantities already present.
 9. The shopper asks “How many coffees?” and hears the quantity on the register.
 10. The shopper says “Ask them to make it one.” The call reads back the exact item, unit and change.
-11. The shopper presses 1 after the readback has finished. Only this keypad confirmation sends the request.
+11. The shopper says yes, or presses 1, after the readback has finished. Only this confirmation sends the request.
 12. The cashier sees a persistent card without losing keyboard focus. The caller hears “Sending your request.” and then, once the register confirms it rendered the card, “Your request is on the cashier’s screen.”
 13. The cashier chooses Change to 1, Check with shopper or Decline.
 14. Only a matching register update produces “Your bill now shows one.” The correction is announced even if alerts are otherwise off.
@@ -112,15 +112,15 @@ There is no sign-in, pairing, second player or website. On a phone call with the
 1. The judge calls and says “demo”, or presses 1, at the welcome.
 2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
 3. The judge asks about coffee and hears that two packets are on the register.
-4. The judge asks for one. The call reads the request back. The judge presses 1 after the readback finishes.
+4. The judge asks for one. The call reads the request back. The judge says yes, or presses 1, after the readback finishes.
 5. The call says “The simulated cashier received your request and is checking it.”
 6. The judge waits. About 5 seconds later the simulated cashier approves by itself, through the normal approval and commit path. The call reports the verified result with the new total, ₹900.
 7. The call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead.
-8. The judge requests a rice discount review, presses 1 after the readback, hears the receipt line and waits. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
+8. The judge requests a rice discount review, says yes or presses 1 after the readback, hears the receipt line and waits. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
 9. The judge says “I'm finished”, or presses 8. The synthetic checkout is marked ready, the review total is read and a repeat is offered.
 10. The call ends after about 10 seconds of quiet.
 
-The expected path is: say “demo”, ask about coffee, request one, press 1, wait for the outcome, request a rice discount review, press 1, wait for the outcome, say “I'm finished”. The 1 after each readback is the only key that this path needs. 1 at the welcome, 9 for the review at once and 8 for the review total work too. Wait for each prompt before pressing. A 1 pressed before a readback has finished is discarded.
+The expected path is: say “demo”, ask about coffee, request one, say “yes”, wait for the outcome, request a rice discount review, say “yes”, wait for the outcome, say “I'm finished”. This path needs no key. 1 at the welcome and after each readback, 9 for the review at once and 8 for the review total work too. Wait for each question to end before answering. A “yes” that begins before a readback has finished sends nothing, and the question is read again. A 1 pressed before then is discarded.
 
 Unscripted questions, clarification, declines and corrections are supported. Solo rules are in [F06](#f06-request-outcomes).
 
@@ -333,7 +333,8 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A relative change (“one fewer”) has its own intent kind, `relativeQuantityDraft`, carrying the item reference and a non-zero whole-number change (for example -1 for “one fewer”). The language model reports only what the caller said. The application computes the absolute target from the current quantity and checks that it is between 0 and 99. When no count was said, the model returns a clarification and the call asks “How many should remain?”. The readback always states the absolute target.
 - One task is handled at a time. If one utterance contains two tasks, the caller is asked to do one thing at a time and nothing is drafted.
 - After two consecutive clarifications on the same task, the call offers the keypad menu.
-- If the language model times out (starting value 3 seconds), returns invalid output or stays ambiguous, the call gives a short recovery prompt with keypad options. While a readback is being read or is about to be read again, the prompt offers no key to press, and that readback gives the keys.
+- If the language model times out (starting value 3 seconds), returns invalid output or stays ambiguous, the call gives a short recovery prompt with keypad options. While a readback or an offer to withdraw waits for its answer, the prompt names no key, and the question is read again right after it ([section 6.5](#65-confirmation-discipline) has the one exception).
+- The caller's voice ends a question that is still being worked out. If it was only a sound, such as a cough, and no words and no key follow for about 5 seconds, the call says “I did not catch that. Please say it again.” once. It does not say this while a request or an offer to withdraw waits for its answer, or while speech is paused.
 - Request types:
 
 | Type | Proposal | Readback states |
@@ -358,7 +359,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 7. A request for a quantity above 99 produces no draft.
 8. A product that is not in the catalog is never offered as a candidate.
 9. A second clarification on the same task is followed by an offer of the keypad menu.
-10. A model timeout or malformed model output produces a recovery prompt with keypad options and no draft. While a readback is being read or is about to be read again, the prompt names no key, and that readback gives the keys.
+10. A model timeout or malformed model output produces a recovery prompt with keypad options and no draft. While a readback waits for its answer, the prompt names no key, and the question is read again right after it.
 11. A question with no request in it produces an answer and no draft.
 12. Each of the four request types can be prepared by voice and by keypad, and each produces a readback.
 13. With coffee at two, “one fewer” produces a readback stating current quantity two and proposed quantity one.
@@ -370,17 +371,17 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 ### F05 Readback, consent and routing
 
-**Requirement.** Every request needs a readback and a fresh keypad consent, and its card goes only to the paired cashier.
+**Requirement.** Every request needs a readback and a fresh consent, a clear spoken yes or a press of 1, and its card goes only to the paired cashier.
 
 **Behaviour**
 
-- The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with the instruction to press 1 after the prompt.
-- The consent keypress is a fresh press of 1 after the readback has finished playing plus a guard window (default 300 ms). Rules are in [section 6.5](#65-confirmation-discipline).
+- The readback states the exact item and variant, the current and proposed absolute quantity or the exact review type, and ends with its question. It names no key unless the caller needs them.
+- Consent is a clear spoken yes, or a fresh press of 1, after the readback has finished playing plus a guard window (default 300 ms). [Section 6.5](#65-confirmation-discipline) says in full when a yes counts, what the caller hears when it does not, and when the call names the keys.
 - After a finished readback: 1 sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out. 2 cancels, 7 repeats. While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
-- Spoken “yes”, partial transcripts, ambient cashier speech, and stale or early keys never count as consent.
+- An early, partial, mixed or unclear answer never counts as consent, and neither does a stale or early key. The application decides this. The language model never does.
 - A consent is single-use and bound to this call, this draft and the target version.
-- There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
-- A draft ends by consent, by 2, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it. After expiry the shopper can ask for a fresh readback.
+- A clear spoken no cancels the request at any time, as 2 does. Other speech that interrupts a readback cancels the pending confirmation and the readback is replayed; the draft stays. If the speech is a new request, it replaces the draft and the new request is read back. After three interrupted readbacks of the same draft, the call stops replaying (see [section 6.5](#65-confirmation-discipline)).
+- A draft ends by consent, by 2 or a clear spoken no, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. No other speech ends it. After expiry the shopper can ask for a fresh readback.
 - On consent the request becomes QUEUED and the caller hears “Sending your request.”
 - The card goes only to the register of the paired lane and generation. Card delivery uses the authenticated register channel; a browser cannot claim another role, lane or price.
 - Only one request can be open per basket. While a request is open, a new change request is not drafted: the caller is told that a request is already open and that 6 gives its status. Questions still work.
@@ -388,14 +389,14 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Acceptance criteria**
 
-1. Saying “yes” after a finished readback sends nothing.
+1. A clear “yes” that begins after a finished readback and its guard window, and meets the other conditions of [section 6.5](#65-confirmation-discipline), creates exactly one card. An early, partial, mixed or unclear answer sends nothing, and the question is asked again.
 2. A press of 1 before the readback finishes sends nothing, and does not count later.
 3. A press of 1 inside the guard window after the readback finishes sends nothing.
 4. Digits pressed during the readback and delivered after it ends send nothing.
 5. Interrupting the readback cancels it; a later 1 sends nothing until the readback has been replayed in full.
 6. A fresh 1 after a finished readback creates exactly one card, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends.
 7. A second 1 after a valid consent creates no second card.
-8. Pressing 2 after the readback cancels the draft and a later 1 sends nothing.
+8. Pressing 2 after the readback, or saying a clear “no” at any time, cancels the draft, and a later 1 or “yes” sends nothing.
 9. Pressing 7 after the readback replays it, and consent is accepted only after the replay finishes.
 10. Any digit other than 1, 2 or 7 after a finished readback sends nothing.
 11. A draft left for 45 seconds without consent expires, and a later 1 sends nothing.
@@ -405,7 +406,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 15. A webhook or relay connection with an invalid Twilio signature is rejected.
 16. While a request is open, no second request for the same basket can be queued.
 17. While a request is open, a new change request produces the message that a request is already open, with 6 for its status, and no draft; a question is still answered.
-18. Speech that interrupts a readback and is not a new request leaves the draft in place and the readback is replayed.
+18. Speech that interrupts a readback and is neither a clear “no” nor a new request leaves the draft in place and the readback is replayed.
 19. Speech that interrupts a readback with a new request replaces the draft, and the new request is read back.
 20. After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
 21. While a confirmation is pending, a digit other than 1, 2 or 7 (for example 3 for the total) does nothing to the request and triggers no hotkey.
@@ -422,7 +423,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - DELIVERED requires the register to acknowledge that it rendered that specific card on the active lane. A receipt proves rendering, never human attention.
 - If no receipt arrives within 5 seconds, the caller is told the screen acknowledgement is outstanding. On register reconnect the same card ID is sent again.
 - Check with shopper keeps the request open.
-- The shopper can withdraw a request until it is approved: press 6 for status, hear the offer to withdraw, then press a fresh 1 to withdraw or 2 to keep it. The fresh 1 withdraws unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out.
+- The shopper can withdraw a request until it is approved: press 6 for status or ask for it, hear the offer to withdraw, then say yes or press a fresh 1 to withdraw, or say no or press 2 to keep it. A yes counts under the rules of section 6.5. The fresh 1 withdraws unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws. [Section 6.5](#65-confirmation-discipline) says which words count as not worked out.
 - Approval sends one conditional register command. VERIFIED needs a committed, fresh snapshot that meets the request.
 - A review closed with no change is reported as reviewed, and the statement is checked against the bill.
 - Declined, withdrawn, reviewed and verified outcomes are spoken differently.
@@ -437,13 +438,13 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 - After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request and is checking it.”
 - The simulated cashier then begins its review by itself, about 5 seconds after that line and anything said after it are over. Anything the caller does in that time starts the 5 seconds again. The review does not begin while the call is still working out what the caller said, nor while an offer to withdraw waits. From 30 seconds after the receipt only a waiting offer holds it back. A request is reviewed once.
-- While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request and is checking it.” and then offer to withdraw it. When the caller ends that offer with 2, the call says “Nothing was sent. Your request was not withdrawn and is still open.”, and the review can then begin.
+- While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request and is checking it.” and then offer to withdraw it. When the caller ends that offer with a clear no or 2, the call says “Nothing was sent. Your request was not withdrawn and is still open.”, and the review can then begin.
 - 9 starts the review at once, but only after a confirmed submission, and not while an offer to withdraw waits or in the keypad menu. With nothing waiting, 9 says that nothing is waiting for the simulated cashier.
 - It approves valid quantity and removal requests.
 - In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends as reviewed with no change, and the caller hears that in a sentence about the item.
 - It never declines. In solo mode a decline is the shopper's own cancel or withdrawal.
 - After a resolved request the call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead. Neither is said where finishing would not give the review total at that moment.
-- Key 8, or “I'm finished” in speech, marks the synthetic checkout ready only when no request is open. “I'm finished” and a few phrases like it are read from a closed list, so they work without the language model. They never mean payment. While a readback or an offer to withdraw waits for its key, these words do not finish, and they send, cancel and withdraw nothing.
+- Key 8, or “I'm finished” in speech, marks the synthetic checkout ready only when no request is open. “I'm finished” and a few phrases like it are read from a closed list, so they work without the language model. They never mean payment. While a readback or an offer to withdraw waits for its answer, these words do not finish, and they send, cancel and withdraw nothing. The call says “I can't help with that.” and reads its question again.
 - After the review total and a repeat offer, the call ends after about 10 seconds of quiet. Any speech or keypress during that quiet cancels the countdown and returns to the conversation.
 
 **Acceptance criteria**
@@ -453,7 +454,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 3. After the register reconnects, the card is shown once with the same ID, and a second render acknowledgement produces no second announcement.
 4. Check with shopper produces “The cashier would like to check the item with you.” and the request stays open.
 5. Decline produces a message that says the cashier declined, with a quantity only if the data are fresh.
-6. Pressing 6 on an unapproved request gives its status and an offer to withdraw; a fresh 1 after the offer withdraws it, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws; 2 keeps it.
+6. Pressing 6 on an unapproved request gives its status and an offer to withdraw; a clear “yes” after the offer that counts under [section 6.5](#65-confirmation-discipline) withdraws it; a fresh 1 after the offer withdraws it too, unless the call is still working out what the caller said since the offer began: that 1 withdraws nothing, the caller is told so, and the next fresh 1 withdraws; a clear “no” or 2 keeps it.
 7. Once a request is approved, no withdraw offer is made.
 8. With the register commit delayed beyond 2 seconds after approval, the caller hears “Approved. I’m waiting for the register.”
 9. “Your bill now shows one packet.” is spoken only after a fresh committed snapshot shows one packet, and the total spoken with it comes from that snapshot.
@@ -485,7 +486,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - The race and reconciliation rules are in [section 7.7](#77-races-and-reconciliation).
 - In staffed mode the cashier's register is the source of truth. It sends a heartbeat every 5 seconds. Source health turns stale after 15 seconds without one. Solo mode is always live.
 - Freshness depends on the heartbeat, not on time since the last scan. A quiet lane may still be live.
-- While the source is stale, or after a gap in register event sequence numbers, factual replies are withheld until a fresh snapshot arrives. 3, 4 and 5 say why the answer is unavailable; a spoken question about the bill hears only “I cannot check the bill right now.”, which the words for a request that waits for its key can follow.
+- While the source is stale, or after a gap in register event sequence numbers, factual replies are withheld until a fresh snapshot arrives. 3, 4 and 5 say why the answer is unavailable; a spoken question about the bill hears only “I cannot check the bill right now.”, which the words for a request that waits for its answer can follow.
 - A value already spoken that turns out stale is corrected.
 - An older response never overwrites a newer one.
 - Register writes are asynchronous: approval and commit are separate steps. Fault injection (delay, rejection, lost confirmation) exists only in tests and development.
@@ -519,7 +520,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Behaviour**
 
-- Background speech and ambient cashier speech never count as consent.
+- Background speech and the cashier's own speech do not count as consent, with one accepted exception. The call cannot tell who spoke, so a clear yes from someone nearby, said after the question has ended, counts as the caller's ([section 6.5](#65-confirmation-discipline)).
 - An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
 - Earlier model turns are discarded on interruption, pause, new input or reset.
 - On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt and keypad options. The whole correction can be finished by keypad. An answer of the model that arrives after that prompt is dropped.
@@ -527,7 +528,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A request that is APPROVED_PENDING or UNCERTAIN at that moment is not expired. If a command may already have been committed, it is reconciled on the same cashier session without new disclosures to the shopper. It is never applied to a new generation.
 - Call-end handling is the same whichever call-end signal arrives first, and runs once.
 - If the relay socket drops while the phone call is still up, the normal call-end handling runs. When the platform's callback after the relay session reports that the session failed while the call is still in progress, the call hears, in the platform's own voice, “This call lost its connection to the service, so it will end now. To carry on, call again and ask the cashier for a new code.” Then the call ends. This depends on the callback reaching a running server. It is the same for any dropped socket, on unpaired and solo calls too. When a solo call's connection drops, its demo and its bill end with the call.
-- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. A line that was queued again after an error is not queued a second time. A readback is also read again after an error: only the new reading can be confirmed, so if both are heard, a 1 after the first sends nothing. A reading that was itself read again for an error is not read again for another. Three errors in a row produce the feed-loss notice. A key pressed between two errors starts the count again.
+- A platform error message during a call is recorded without values. Speech that could not be sent is queued again. A line that was queued again after an error is not queued a second time. A question that the call asked back is said again before the answers and readings that were queued after it, so a new reading, or the line about a key, still comes after it. A readback is also read again after an error: only the new reading can be confirmed, so if both are heard, a yes or a 1 after the first sends nothing. A reading that was itself read again for an error is not read again for another. Three errors in a row produce the feed-loss notice. A key pressed between two errors starts the count again.
 - Reset starts a new generation on the same lane and invalidates every request. A cancellation is never reported as a successful checkout.
 - A cashier register that disconnects produces the feed-loss notice. Factual replies are withheld once 15 seconds pass without a heartbeat. On reconnect the register shows the same cards once.
 - The caller is told to pair again only when the pairing itself is gone: after a service restart, a Reset, a cancellation, the end of the lane's session, or the loss of the call's own connection to the server. The line for a lost connection is the same on unpaired and solo calls. After a Reset, a cancellation or the end of the lane's session, the call says which it was, tells the caller to call again and ask the cashier for a new code, and then ends.
@@ -575,7 +576,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 3. Each status shown by colour also has a text label.
 4. With the chime disabled or failing, the card is still shown and announced.
 5. A shopper completes a request with no screen, with background speech playing, and no accidental request is sent.
-6. A call to the hosted number in solo mode, using an unscripted paraphrase and one interruption, reaches ₹900 and then ₹860 through valid keypad consent.
+6. A call to the hosted number in solo mode, using an unscripted paraphrase and one interruption, reaches ₹900 and then ₹860 through valid consent, spoken or by keypad.
 
 **Verified by:** T16, T17.
 
@@ -614,7 +615,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - “No item discount is listed” is spoken only with fresh and complete discount data. Unknown data and zero are different.
 - Totals are read from the current snapshot, never hardcoded.
 - Every spoken fact comes from a template filled after validation.
-- The keypad menu, a readback and an offer to withdraw say their keys aloud. The welcome, the code entry and the store and lane readback ask for speech first. They name their keys when the caller asks for them or when speech has failed twice, and the welcome also in its second repeat after silence.
+- The keypad menu says its keys aloud. The welcome, the code entry, the store and lane readback, the readback of a request and the offer to withdraw ask for speech first. They name their keys when the caller asks for them or when speech has failed twice in a row, and the welcome also in its second repeat after silence. For a request and an offer to withdraw, [section 6.5](#65-confirmation-discipline) has the exact rule.
 
 ### 6.2 Key map
 
@@ -658,7 +659,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 The normal-call 1 never sends or withdraws a request.
 
-Speech can take the place of some keys. “Demo” and “code” do what 1 and 2 do at the welcome. The code can be said. “Yes” and “no” do what 1 and 2 do at the pairing readback. In a solo demo “I'm finished” does what 8 does. No words do what 1 does after a readback or an offer to withdraw.
+Speech can take the place of some keys. “Demo” and “code” do what 1 and 2 do at the welcome. The code can be said. “Yes” and “no” do what 1 and 2 do at the pairing readback. In a solo demo “I'm finished” does what 8 does. At a request read back and at an offer to withdraw, a clear yes does what 1 does and a clear no does what 2 does ([section 6.5](#65-confirmation-discipline)).
 
 A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The exceptions are 8 and 9 on a staffed call, which are ignored silently; star while a quantity is typed, which clears the digits without a word; and digits other than 1, 2 and 7 while a request waits, which do not get this prompt.
 
@@ -686,21 +687,89 @@ Quantity entry rules:
 
 ### 6.5 Confirmation discipline
 
-- The readback states the exact item and variant, the current quantity and proposed absolute quantity, or the exact review type. It ends with the instruction to press 1 after the prompt.
+A request is sent, and an open one is withdrawn, only by a clear spoken yes or a fresh press of 1 after the call has asked for it. The application decides whether an answer counts. The language model never decides it, and it is not given a clear yes or no to the question that waits. A yes to a question of the call's own, such as “Do you mean instant coffee?”, is the one exception below.
+
+**On a phone call today.** A spoken yes has not been tried on a phone call yet, and no 1 has sent or withdrawn a request on one either. The values of the platform events that both rest on are assumed. With the default setting no phone call can send or withdraw anything, by voice or by key, and the call says so.
+
+**The readback and the gate**
+
+- The readback states the exact item and variant, the current quantity and proposed absolute quantity, or the exact review type. It ends with its question, for example: “Instant coffee, 200 g packet. Ask the cashier to change two packets to one?” An offer to withdraw is a question too: “Do you want to withdraw your request for instant coffee?” Neither names a key, except as said under “When the keys are named”.
 - While factual replies are withheld, because the source is stale or after a gap in register events, a request is not read back: the caller is told so and that nothing was sent, the request stays, and 7 reads it back once a fresh snapshot has arrived. Meanwhile, a line that names 7 for that request says “7 to try again” instead of offering to hear the request again; the call chooses these words each time it says the line, from the bill at that moment and from what it can tell of the request.
-- The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
+- The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 or a clear spoken no cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
 - A consent is single-use and bound to this call, this draft and the target version.
-- Spoken “yes”, partial transcripts, ambient cashier speech, and stale or pre-entered keys are never consent.
-- A fresh 1 after a finished readback sends, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. Words that the call answers with a question back or with the recovery prompt count as not worked out, so the wait goes on after them: a 1 pressed then sends or withdraws nothing, the caller is told so, and the next fresh 1 acts. The wait ends without that 1 when 7 or a re-prompt reads the readback again, or when the call works out the words the caller says next.
+- Partial transcripts, unclear answers, and stale or pre-entered keys are never consent.
+- A fresh 1 after a finished readback sends, whatever the call has said since, unless the call is still working out what the caller said since the readback began: that 1 sends nothing, the caller is told so, and the next fresh 1 sends. Words that the call answers with a question back count as not worked out, so the wait goes on after them: a 1 pressed then sends or withdraws nothing, the caller is told so, and the next fresh 1 acts. The wait ends without that 1 when 7, a re-prompt, an answer that did not count or a silence has the readback read again, or when the call works out the words the caller says next. A replay after an interruption does not end it. If a silence has had the question read again and the call only then answers the earlier words with a question back, the wait starts again: the first 1 after that does not count. After a recovery prompt the question is read again, so the first 1 after that reading acts.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed.
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
-- If completion is uncertain, the gate stays closed and the caller is prompted again. Until a live call has confirmed what the platform's playback events say, completion is treated as uncertain on a live call: a live call runs with the default setting, `PLAYBACK_TRACKER=fail-closed`, so no request can be sent or withdrawn on it. Pairing, questions and alerts still work. The other value, `event`, judges completion from those events, on values that are still assumed, and would let a request through. That is why it is not to be set before then. The one exception is the keypad test flow (`VOICE_FLOW=probe`), which sends no request whatever happens.
-- In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there. That proves nothing about a phone call.
-- There is no spoken cancel. Speech that interrupts a readback cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
+- If completion is uncertain, the gate stays closed and the question is read again, at most twice in a row unless a key asks for it. Until a live call has confirmed what the platform's playback events say, completion is treated as uncertain on a live call: a live call runs with the default setting, `PLAYBACK_TRACKER=fail-closed`, so no request can be sent or withdrawn on it, by voice or by key. Pairing, questions and alerts still work. The other value, `event`, judges completion from those events, on values that are still assumed, and would let a request through. That is why it is not to be set before then. The one exception is the keypad test flow (`VOICE_FLOW=probe`), which sends no request whatever happens.
+- In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there, by a typed yes or a 1. That proves nothing about a phone call.
+- Speech that interrupts a readback, other than a clear no, cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent, and offers 7 to hear the request again, 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for 7 is to try again.
-- A draft ends by consent, by 2, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. Speech alone never ends it.
+- A draft ends by consent, by 2 or a clear spoken no, by opening the keypad menu once three interrupted readings have stopped the replays, by pause, by expiry after 45 seconds, by being replaced by a new request, when its target line changes, or when the call ends, the lane is reset or cancelled, or the cashier completes the checkout. No other speech ends it.
 - While a confirmation is pending, digits other than 1, 2 and 7 do nothing to the request and are not treated as hotkeys. The call may say that the key did not count, or read the request again.
-- Withdrawal uses the same gate: the fresh 1 counts only after the withdraw offer has finished plus the guard window.
+- Withdrawal uses the same gate: a yes or a fresh 1 counts only after the withdraw offer has finished plus the guard window. What follows holds for a request and for an offer to withdraw.
+
+**When a spoken yes counts.** All of these must hold:
+
+1. The platform handed the words over as a final transcript.
+2. The whole answer is a yes from a closed list, such as “yes”, “yes please”, “okay yes” or “go ahead”. “Send it” is on the list for a request, and “withdraw it” for an offer to withdraw. “Okay”, “sure” or “right” alone is unclear. A yes with other words, apart from a few polite ones such as “please” or “thank you”, does not count. Neither does one that trails off, such as “yes, um”, or a question.
+3. The question had finished playing, the guard window after it had passed, and the caller certainly began the answer after that. [TRD.md](TRD.md#91-input-modes-and-turns) says how the start of speech is judged. In any doubt the yes does not count.
+4. The call has said nothing else since the question, except “Please say yes or no.” An answer, an alert, a status or help in between is enough for a yes not to count.
+5. The call is not still working out something that the caller said before.
+6. The item on the bill, or the request to be withdrawn, is as it was when the question was read.
+7. The 45 seconds are not up.
+
+A fresh 1 needs neither the third condition's check of when an answer began nor the fourth condition. It stays the answer to a question that was heard out.
+
+**When a yes does not count.** Nothing is sent or withdrawn. The call says so and, unless the table says otherwise, reads the question again. Only an answer after the new reading counts.
+
+| Why the yes did not count | For a request | For an offer to withdraw |
+|---|---|---|
+| The question was cut off or had not finished, or its guard window had not passed; the yes began before that, or it is not known when it began; earlier words were still being worked out; or the call had said something else since the question | “Nothing was sent yet. Let me ask again.” | “Your request was not withdrawn yet. Let me ask again.” |
+| The call cannot tell whether the question finished playing | “I could not confirm that the message finished playing, so nothing was sent. I will read it again.” | The same words |
+| The same, once the call has read the question again twice in a row for it. The question is not read again. | “I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.” | “I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.” |
+| The item or the request changed. The question ends. | “Instant coffee changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.” | “The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.” |
+
+A yes that cut the question off gets the words of the first row, with the default setting too. While the call has not been able to tell anything about the playback of this question, as on every phone call with that setting, such a yes counts towards the same two readings.
+
+When the 45 seconds are up, the caller hears it at that moment: “That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.” or “The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.” A yes after that finds nothing waiting.
+
+A sound before a yes could count, such as a cough, belongs to the caller's next words. So does the start of words that the platform never reports as finished. The next yes then counts as begun too early. The caller hears the line and the question, and the yes after that can count.
+
+**A clear no** cancels at any time, also while the question is being read. The caller hears “Request cancelled. Nothing was sent.” or, for an offer to withdraw, “Nothing was sent. Your request was not withdrawn and is still open.”
+
+**A question that the call asks back.** While a request waits, the call can ask something else, such as “Do you mean instant coffee?” A yes that certainly began after that question was sent, with nothing said since, answers that question. It never sends or withdraws anything. If it completes a new request, that request gets a readback and needs a yes of its own. If it completes a question about the bill, the call answers that. A no still cancels the request that waits, and the call names what is gone: “Your request for tea was cancelled. Nothing was sent.” The question back is dropped. For an offer to withdraw, the no keeps the request, in the words above.
+
+**An unclear answer** goes on as ordinary speech:
+
+- A new request replaces the request that waits, and is read back. While an offer to withdraw waits, a new request is refused, because one is still open.
+- A question about the bill is answered, and what waits still waits. If the question had been heard to its end, a 1 still answers it. A yes then has the question read again, because the call has said something else since.
+- When the call cannot help or did not catch the words, it says so, “I can't help with that.” or “Sorry, I didn't catch that.”, and reads the question again. There is one exception. Once the call has said that it still cannot tell whether the caller heard the whole question, it reads nothing more by itself for such words. 7 has the question read again.
+- When it cannot take up a request for another reason, it says why: the item is not on the bill, the caller asked for two things at once, the quantity is out of range, or nothing would change. If the question had been heard to its end, the call adds that the first request still waits, with its keys: “Your request for tea is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.”
+- When the call asks a question back, the first 1 after it does not count. The caller is told so, and the next fresh 1 counts. The same holds when the question back comes late, after a silence has already had the first question read again.
+
+**When the keys are named.** Some lines beside the question name the keys that act at that moment: the one that a request still waits, and the one after three interrupted readings. The question itself names them in three cases:
+
+- After two failures in a row. A failure is a yes that did not count, or words that the call could not help with or did not catch. The question is then followed by “Say yes or no, or press 1 for yes, 2 for no.” The call does this only if it has been able to tell, for some reading of this question, whether it was playing or had finished. With the default setting it never can, so failures do not bring the keys there: they would not work.
+- When the caller asks for them, for example “which keys”. The same words follow. Later readings of the question keep them until the call has answered a question about the bill or the confirmation ends.
+- While speech is paused, for a request prepared by key and for an offer to withdraw. Nothing said can be an answer then, so only “Press 1 for yes, 2 for no.” follows the question.
+
+Saying “repeat” reads the question again, as 7 does. Neither “repeat” nor “which keys” counts as a failure.
+
+**When nobody answers.** About 5 seconds after the question has finished, the call says “Please say yes or no.”, once for each reading. If the call has said something else since the question, it reads the question itself again after about 5 seconds of silence, and then says “Please say yes or no.” once more. It reads the question itself again, too, when words that the caller said before were never worked out: a yes would not count then. If the call has dropped those words, for example because a key ended them, it reads the question after about 5 seconds of silence. If it is still working them out, it waits for the answer to them first, and reads the question only when none has come about 15 seconds after the words. It reads the question for such words only once until the caller does something. If the call cannot tell whether the question finished, it says so after about 5 seconds and reads it again. It does that at most twice in a row, counting the readings after a yes, and then says the last line of the table once. The 45 seconds can be up before that. The caller then hears that the time is up instead. While speech is paused there is no reminder.
+
+**Right after the answer.** For 10 seconds after an answer that settled the question, if the caller does nothing else in between:
+
+- A yes repeated after a yes or a 1 that sent or withdrew a request does nothing, and the call says nothing.
+- A no after a request was sent hears “Your request was already sent. To withdraw it, ask for its status.” while it can still be withdrawn. After that the caller hears how the request stands.
+- A no after a withdrawal hears how the request stands.
+- After a yes or a 1 to an offer to withdraw that was refused or failed, a yes or a no hears how the request stands. If that cannot be told, the call says so. Nothing is withdrawn.
+- A yes or a no after a request that could not be sent hears “Nothing was sent.”
+- A no repeated after a no or a 2 does nothing, and the call says nothing, unless that no surely cut off the line that told of the cancelling before any of it was heard. Then the call says that line again.
+
+**What the log keeps.** One line for each spoken answer to a waiting question, with two fixed words: `answer` (`yes`, `no` or `unclear`) and `result`, what came of it. It never holds the words, how many there were, or when the caller spoke ([TRD.md](TRD.md#16-logging-and-metrics)).
+
+**An accepted risk.** The call cannot tell who spoke. A clear yes from someone nearby, said after the question has ended, can put a request on the cashier's screen. The cashier still decides, and nothing on the bill changes until then. All other background speech must send nothing.
 
 ### 6.6 Announcement queue
 
@@ -750,17 +819,20 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | Store and lane readback | “That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you?” With the keys: “That is Lane 4821 at Hear My Cart Demo Store. Shall I connect you? Say yes or no, or press 1 for yes, 2 for no.” Without the question when 1 came first ([F01](#f01-pairing-and-isolated-baskets)). |
 | Wrong code, spoken | “That code was not accepted. I heard four, eight, two, one, five, six.”, then the prompt for the code |
 | Third wrong code | “That code was not accepted. Pairing is not available on this call.”, then the choices of the welcome. After a spoken code the digits that the call heard come between the two sentences. |
-| Words after the link that may have been begun before it | “I did not catch that. Please say it again.” |
+| Words after the link that may have been begun before it; or a sound of the caller that ended a question still being worked out, with no words and no key for about 5 seconds after it ([F04](#f04-clarification-and-request-types)) | “I did not catch that. Please say it again.” |
 | Key with no action | “That key does nothing here.”, said alone where 0 does nothing. Elsewhere what 0 does follows: “Press 0 for help.”, “Press 0 to hear the choices again.”, “Press 0 to leave the keypad menu.” or “Press 0 to go back to the item list.” |
-| End of a readback | “After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.” |
-| End of a withdraw offer | “After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.” |
-| 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” |
+| Readback of a request | “Instant coffee, 200 g packet. Ask the cashier to change two packets to one?” With the keys: “Say yes or no, or press 1 for yes, 2 for no.” follows. While speech is paused: “Press 1 for yes, 2 for no.” follows. |
+| Offer to withdraw | “Do you want to withdraw your request for instant coffee?” The same words follow with the keys and while speech is paused. |
+| About 5 seconds of silence after either question | “Please say yes or no.”, once for each reading. [Section 6.5](#65-confirmation-discipline) says when the question is read again instead. |
+| An answer to either question that does not count | The lines in [section 6.5](#65-confirmation-discipline) |
+| A clear no or 2 at a readback | “Request cancelled. Nothing was sent.” After a no to a question that the call has asked back: “Your request for tea was cancelled. Nothing was sent.” |
+| A clear no or 2 at a withdraw offer, the request still open | “Nothing was sent. Your request was not withdrawn and is still open.” |
 | Three interrupted readbacks | “The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.” For a request, while factual replies are withheld: “Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.” An offer to withdraw that was interrupted three times gets the first line word for word; there 2 keeps the request. |
 | Request already open | “A request is already open. Press 6 for its status.” |
-| No answer to a spoken question after 1.5 seconds | “One moment.”, once for that question. What follows is the answer, or the recovery prompt, unless a key, an interruption by the caller's voice, new words or a change in whether the bill can be checked end the question first. Not said while a request or an offer to withdraw waits for its key. |
+| No answer to a spoken question after 1.5 seconds | “One moment.”, once for that question. What follows is the answer, or the recovery prompt, unless a key, an interruption by the caller's voice, new words or a change in whether the bill can be checked end the question first. If only a sound of the caller ended it, the line “I did not catch that. Please say it again.” above follows. Not said while a request or an offer to withdraw waits for its answer. |
 | Item not on the bill | “Filter coffee is not on the bill.” |
 | Two tasks in one utterance | “Please ask for one thing at a time.” |
-| Unsupported request | “I can't help with that. Press 0 for help.” |
+| Unsupported request | “I can't help with that. Press 0 for help.” While a request or an offer to withdraw waits for its answer: “I can't help with that.”, then its question again, with the one exception in [section 6.5](#65-confirmation-discipline). |
 | Quantity out of range | “A quantity must be from zero to ninety-nine. Nothing was sent.” |
 | No change | “Nothing was sent. The bill shows two packets of instant coffee.” |
 | No receipt after 5 seconds | “The register has not yet confirmed that your request is on the cashier’s screen.” |
@@ -836,8 +908,8 @@ A status is a claim with evidence.
 
 | State | Entry condition and permitted next action | Shopper message |
 |---|---|---|
-| DRAFT | Item resolved, parameters validated, unsent. Next: cancel (2 or pause), expire, be replaced by a new request, clarify or confirm. | “Ask the cashier to change two packets to one?” |
-| QUEUED | A fresh 1 accepted once. The card is emitted. Next: wait for receipt. | “Sending your request.” |
+| DRAFT | Item resolved, parameters validated, unsent. Next: cancel (a clear no, 2 or pause), expire, be replaced by a new request, clarify or confirm. | “Ask the cashier to change two packets to one?” |
+| QUEUED | A clear yes or a fresh 1 accepted once. The card is emitted. Next: wait for receipt. | “Sending your request.” |
 | DELIVERED | The scoped register acknowledges it rendered this card on the active lane, or the simulated inbox accepts it. | “Your request is on the cashier’s screen.” In solo mode: “The simulated cashier received your request and is checking it.” If the request has moved on when this line is sent: “The simulated cashier received your request.” |
 | DISCUSS | The cashier selects Check with shopper. The request stays open. | “The cashier would like to check the item with you.” |
 | APPROVED_PENDING | The cashier authorises an exact operation. One conditional register command is sent. | After 2 seconds without a result: “Approved. I’m waiting for the register.” |
@@ -855,7 +927,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 
 | Timer | Value | Fixed or configurable | Starts | Effect |
 |---|---|---|---|---|
-| Draft expiry | 45 s | Fixed | Draft open without a consent keypress | Draft expires; the shopper can ask for a fresh readback |
+| Draft expiry | 45 s | Fixed | Draft open without consent | Draft expires; the shopper can ask for a fresh readback |
 | Receipt notice | 5 s | Fixed | QUEUED with no render receipt | Caller told the screen acknowledgement is outstanding; same card ID re-sent on reconnect |
 | Approved notice | 2 s | Fixed | APPROVED_PENDING with no result | “Approved. I’m waiting for the register.” |
 | Uncertain | 10 s | Fixed | APPROVED_PENDING with no verified commit | Moves to UNCERTAIN; reconciled through a fresh snapshot and the command result |
@@ -864,7 +936,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 | Welcome repeat | 8 s of silence | Configurable | Welcome menu spoken with no choice made | Choices repeated; after two unanswered repeats the call says goodbye and ends. Both wait while the caller is speaking, at most until 30 s after the last line |
 | Code-entry clear | 10 s without a digit | Configurable | Last digit of a partial code. For spoken digits, the last thing the caller did, and at the latest 30 s after the last digit | Entry cleared and the code asked for again; not counted as an attempt |
 | Cashier acceptance | 30 s | Configurable | Shopper confirms the store and lane readback | Code void; the caller hears that pairing did not complete |
-| Consent guard window | 300 ms | Configurable | Readback or withdraw offer finished | Consent gate arms. The check of the first words after the link uses the same time, but never less than 300 ms ([F01](#f01-pairing-and-isolated-baskets)) |
+| Consent guard window | 300 ms | Configurable | Readback or withdraw offer finished | Consent gate arms. Whether a yes, or the first words after the link ([F01](#f01-pairing-and-isolated-baskets)), began late enough is judged by the rule in [TRD.md](TRD.md#91-input-modes-and-turns) |
 | Register heartbeat | every 5 s | Configurable | Staffed mode | Keeps source health live |
 | Source stale | 15 s without heartbeat | Configurable | Last heartbeat | Factual replies withheld |
 | Idle cashier session | 30 min, warning 2 min before | Configurable | Last cashier action; does not run while a call is linked to the lane | Session expires |
@@ -950,7 +1022,7 @@ The request deadlines and the pairing code validity are fixed by this specificat
 ### Service safeguards
 
 - Platform signature verification is never disabled, including to work around a proxy mismatch.
-- Only final speech turns are used for proposals. Partial transcripts never are.
+- Only final speech turns are used, for proposals and for a yes or no. Partial transcripts never are.
 - Arbitrary dialling is disabled, and so are shell tools and language-model tools.
 - The service runs as one process with one replica.
 
@@ -996,7 +1068,7 @@ Not part of Hear My Cart:
 
 ## 11. Open points
 
-1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Three live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. What the events say is still assumed, so it is not settled that they reliably show when a message has finished playing ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). Until a live call has confirmed it, the default setting lets no live call send or withdraw a request.
+1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Three live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. What the events say is still assumed, so it is not settled that they reliably show when a message has finished playing ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). Until a live call has confirmed it, the default setting lets no live call send or withdraw a request, by voice or by key. A spoken yes rests on these events and on the platform's report of when the caller begins to speak. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 2. Pause mode on live calls. The platform kept speech from interrupting messages while speech was paused on the live calls made with the keypad test flow. Pause has not been tried on a live call with the conversation.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
 4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.
