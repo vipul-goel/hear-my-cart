@@ -44,15 +44,16 @@ import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import type { DraftDialog } from '../types.js';
 import { createDraftDialog } from './index.js';
-import { READBACK_WITHHELD } from './spoken.js';
+import { READBACK_WITHHELD, READBACK_WITHHELD_WORDS } from './spoken.js';
 
 /*
  * No readback of a draft while the call cannot check the bill. A readback states facts of the
  * bill, so while the call's view of the bill is not available (its source is stale, or its events
  * have a gap) no reading of a draft is said, however the reading starts. The caller hears one
- * fixed line in its place, and the same line again for any key the consent gate does not act on
- * meanwhile. Once the bill can be checked again and the request still waits unread, such a key hears
- * that it did not count, and how to hear the request. The draft and its confirmation stay, and once
+ * fixed line in its place, which says in words how to go on, and the same line again for any key the
+ * consent gate does not act on meanwhile, then with the keys as well, since it answers a key. Once
+ * the bill can be checked again and the request still waits unread, such a key hears that it did not
+ * count, and how to hear the request. The draft and its confirmation stay, and once
  * the view is available again a reading is said in full and the gate arms after it as always.
  *
  * The draft dialog runs on the real call session and consent gate, with a fake port, the fake
@@ -78,8 +79,11 @@ afterEach(() => {
  * What the call says
  * ------------------------------------------------------------------------------------------ */
 
-/** Said in place of a reading while the bill cannot be checked, word for word. */
+/** Said in place of a reading while the bill cannot be checked, word for word: it names no key. */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The line for a key the gate did not act on meanwhile: the same, with the keys. */
+const WITHHELD_FOR_KEY =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
@@ -403,8 +407,8 @@ async function coffeeHeardThenWithheld(): Promise<Rig> {
  * sent: the caller speaks over the line; then, each time, a 5 just before the wait ends holds back
  * the reading the wait starts, and the caller speaks again before that reading is sent. Nothing
  * has been read since the line, so no message was interrupted: the count of interrupted readbacks
- * stays at zero, and the line for each 5 is the line again, said as it is sent, after the reading
- * it held back was lost.
+ * stays at zero, and the line for each 5 is the line again with its keys, said as it is sent, after
+ * the reading it held back was lost.
  */
 async function lostThreeTimes(r: Rig): Promise<void> {
   await coffeeWithheld(r);
@@ -421,9 +425,9 @@ async function lostThreeTimes(r: Rig): Promise<void> {
   expect(r.keyResults).toEqual(['discarded', 'discarded', 'discarded']);
   expect(r.spoken(), 'never that a message was interrupted').toEqual([
     WITHHELD,
-    WITHHELD,
-    WITHHELD,
-    WITHHELD,
+    WITHHELD_FOR_KEY,
+    WITHHELD_FOR_KEY,
+    WITHHELD_FOR_KEY,
   ]);
 }
 
@@ -537,7 +541,8 @@ const ENDINGS: readonly Ending[] = [
 
 describe('[T13] the line said in place of a reading while the bill cannot be checked', () => {
   it('[T13] the line is the one the dialog gives the gate for a reading it cannot read', () => {
-    expect(READBACK_WITHHELD).toBe(WITHHELD);
+    expect(READBACK_WITHHELD_WORDS).toBe(WITHHELD);
+    expect(READBACK_WITHHELD, 'with its keys').toBe(WITHHELD_FOR_KEY);
   });
 
   it('[T13] [T06] the line is not a reading: heard to the end and past the guard window it arms nothing, a 1 after it sends nothing and gets the line again, and the draft and its confirmation stay', async () => {
@@ -553,10 +558,10 @@ describe('[T13] the line said in place of a reading while the bill cannot be che
     await r.settle(TURN_MS);
     expect(r.keyResults).toEqual(['discarded']);
     expect(r.calls('request.submit')).toEqual([]);
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken()).toEqual([WITHHELD, WITHHELD_FOR_KEY]);
 
     // The line again after that 1 arms nothing either.
-    r.finish(WITHHELD);
+    r.finish(WITHHELD_FOR_KEY);
     await r.settle(r.config.timing.consentGuardMs);
     r.press('1');
     await r.settle(TURN_MS);
@@ -604,7 +609,7 @@ describe('[T13] the line said in place of a reading while the bill cannot be che
     r.press('5');
     await r.settle(TURN_MS);
     expect(r.keyResults).toEqual(['reprompted', 'discarded']);
-    expect(r.spoken()).toEqual([COFFEE_TO_ONE, UNCERTAIN, WITHHELD, WITHHELD]);
+    expect(r.spoken()).toEqual([COFFEE_TO_ONE, UNCERTAIN, WITHHELD, WITHHELD_FOR_KEY]);
   });
 
   it.each(OTHER_CHANGES)(
@@ -706,30 +711,30 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     r.press('1');
     await r.settle(LINE_MS);
     expect(r.spoken().slice(mark), 'the line again, never that a message was interrupted').toEqual([
-      WITHHELD,
+      WITHHELD_FOR_KEY,
     ]);
     r.press('7');
     await r.settle(LINE_MS);
     expect(r.keyResults.slice(1)).toEqual(['discarded', 'repeating', 'discarded', 'repeating']);
     expect(r.spoken().slice(mark), 'the 7 reads again, and gets the line').toEqual([
-      WITHHELD,
+      WITHHELD_FOR_KEY,
       WITHHELD,
     ]);
 
     // That 7 ended the wait after the caller spoke: nothing more is said by itself.
     await r.settle(replayWaitMs(r));
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD_FOR_KEY, WITHHELD]);
     r.press('7');
     await r.settle();
     expect(r.keyResults.at(-1)).toBe('repeating');
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD_FOR_KEY, WITHHELD, WITHHELD]);
     expect(r.spoken(), 'never the line that a key did not count').not.toContain(NOT_COUNTED);
 
     r.view(null);
     await r.settle();
     r.press('7');
     await r.settle();
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD, WITHHELD, COFFEE_TO_ONE]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD_FOR_KEY, WITHHELD, WITHHELD, COFFEE_TO_ONE]);
     await r.arm(COFFEE_TO_ONE);
     r.press('1');
     await r.settle(TURN_MS);
@@ -753,11 +758,11 @@ describe('[T13] once a later reading has started, a key gets the line only if th
 
     r.press('1');
     await r.settle(LINE_MS);
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD_FOR_KEY]);
     r.press('7');
     await r.settle();
     expect(r.keyResults.slice(1)).toEqual(['discarded', 'repeating', 'discarded', 'repeating']);
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD_FOR_KEY, WITHHELD]);
   });
 
   it('[T13] [T06] after the caller spoke over the line, a 1 just before the wait ends, then the reading the wait starts lost to the caller’s speech before it is sent: the reading lost is not counted, since nothing was read since the line said in place of the first reading, so the line for the 1 is the line again; the next 1 gets the line again, a 7 after it reads again and gets the line, and once the bill can be checked 7 reads the request in full and one fresh 1 sends it', async () => {
@@ -775,39 +780,38 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     r.interrupt();
     expect(r.pending()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
     await r.settle(LINE_MS);
-    expect(r.spoken(), 'the line for the 1, and no reading').toEqual([WITHHELD, WITHHELD]);
+    const forKeys = [WITHHELD_FOR_KEY, WITHHELD_FOR_KEY];
+    expect(r.spoken(), 'the line for the 1, and no reading').toEqual([WITHHELD, WITHHELD_FOR_KEY]);
 
     r.press('1');
     await r.settle(LINE_MS);
     expect(r.spoken(), 'the line again, never that a message was interrupted').toEqual([
       WITHHELD,
-      WITHHELD,
-      WITHHELD,
+      ...forKeys,
     ]);
     r.press('7');
     await r.settle(LINE_MS);
     expect(r.keyResults).toEqual(['discarded', 'discarded', 'repeating']);
     expect(r.spoken(), 'the 7 reads again, and gets the line').toEqual([
       WITHHELD,
-      WITHHELD,
-      WITHHELD,
+      ...forKeys,
       WITHHELD,
     ]);
 
     // That 7 ended the wait after the caller spoke: nothing more is said by itself.
     await r.settle(replayWaitMs(r));
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD, WITHHELD, WITHHELD]);
+    expect(r.spoken()).toEqual([WITHHELD, ...forKeys, WITHHELD]);
     r.press('7');
     await r.settle();
     expect(r.keyResults.at(-1)).toBe('repeating');
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD, WITHHELD, WITHHELD, WITHHELD]);
+    expect(r.spoken()).toEqual([WITHHELD, ...forKeys, WITHHELD, WITHHELD]);
     expect(r.spoken(), 'never the line that a key did not count').not.toContain(NOT_COUNTED);
 
     r.view(null);
     await r.settle();
     r.press('7');
     await r.settle();
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD, WITHHELD, WITHHELD, WITHHELD, COFFEE_TO_ONE]);
+    expect(r.spoken()).toEqual([WITHHELD, ...forKeys, WITHHELD, WITHHELD, COFFEE_TO_ONE]);
     await r.arm(COFFEE_TO_ONE);
     r.press('1');
     await r.settle(TURN_MS);
@@ -835,7 +839,8 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     await lostThreeTimes(r);
     r.press('5');
     await r.settle(LINE_MS);
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD, WITHHELD, WITHHELD, WITHHELD]);
+    const forKeys = Array.from({ length: 4 }, () => WITHHELD_FOR_KEY);
+    expect(r.spoken()).toEqual([WITHHELD, ...forKeys]);
     r.press('#');
     await r.settle();
     expect(r.flowKeys, 'the hash key is not left to the call').toEqual([]);
@@ -845,10 +850,7 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     // The line for the hash key was still waiting when 7 read again: it is not said after that.
     expect(r.spoken(), '7 tries the reading again, which still is not read').toEqual([
       WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
+      ...forKeys,
       WITHHELD,
     ]);
     expect(r.spoken(), 'never the line for a key after the replays stopped').not.toContain(
@@ -865,14 +867,7 @@ describe('[T13] once a later reading has started, a key gets the line only if th
     await cancelled.settle(LINE_MS);
     cancelled.press('2');
     await cancelled.settle(TURN_MS);
-    expect(cancelled.spoken()).toEqual([
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      CANCELLED,
-    ]);
+    expect(cancelled.spoken()).toEqual([WITHHELD, ...forKeys, CANCELLED]);
     expect(cancelled.pending()).toBeNull();
     expect(cancelled.calls('request.submit')).toEqual([]);
   });
@@ -910,7 +905,7 @@ describe('[T13] keys while the last reading was not read', () => {
         await r.settle(LINE_MS);
       }
       expect(r.keyResults).toEqual(UNACTED_KEYS.map(() => 'discarded'));
-      expect(r.spoken()).toEqual([WITHHELD, ...UNACTED_KEYS.map(() => WITHHELD)]);
+      expect(r.spoken()).toEqual([WITHHELD, ...UNACTED_KEYS.map(() => WITHHELD_FOR_KEY)]);
       expect(r.calls('request.submit')).toEqual([]);
       expect(r.pending()).toMatchObject({ state: 'reading', utteranceId: null, interruptions: 0 });
     },
@@ -922,7 +917,7 @@ describe('[T13] keys while the last reading was not read', () => {
     r.press('159');
     await r.settle(TURN_MS);
     expect(r.keyResults).toEqual(['discarded', 'discarded', 'discarded']);
-    expect(r.spoken()).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken()).toEqual([WITHHELD, WITHHELD_FOR_KEY]);
   });
 
   it('[T13] [T06] after the replays stopped and 7 got the line, a key the gate does not act on gets the line, not the line for a key after the replays stopped, and the hash key is left to the call as after any stop', async () => {
@@ -944,11 +939,11 @@ describe('[T13] keys while the last reading was not read', () => {
     r.press('5');
     await r.settle(TURN_MS);
     expect(r.keyResults).toEqual(['repeating', 'discarded']);
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD_FOR_KEY]);
     r.press('#');
     await r.settle(TURN_MS);
     expect(r.flowKeys).toEqual(['#']);
-    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD]);
+    expect(r.spoken().slice(mark)).toEqual([WITHHELD, WITHHELD_FOR_KEY]);
   });
 
   it('[T06] once a reading has been said in full, keys get the usual lines again: a key after that reading was cut off gets the line for an interrupted message', async () => {
@@ -1068,7 +1063,7 @@ describe('[T06] a key while a request waits unread, once the bill can be checked
       await lost.settle(200);
       lost.view('gap');
       await lost.settle(LINE_MS);
-      expect(lost.spoken().slice(1)).toEqual([paused ? WITHHELD_PAUSED : WITHHELD]);
+      expect(lost.spoken().slice(1)).toEqual([paused ? WITHHELD_PAUSED : WITHHELD_FOR_KEY]);
       expectStillUnread(lost, first);
 
       const back = rig();
@@ -1436,5 +1431,6 @@ describe('[T13] what is read as before while the bill cannot be checked, and a s
     await r.settle(TURN_MS);
     expect(r.calls('request.submit')).toHaveLength(1);
     expect(r.spoken()).not.toContain(WITHHELD);
+    expect(r.spoken()).not.toContain(WITHHELD_FOR_KEY);
   });
 });

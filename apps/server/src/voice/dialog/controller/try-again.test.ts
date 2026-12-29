@@ -37,11 +37,13 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
 /*
  * "7 to try again" while the bill cannot be checked (docs/FEATURES.md, section 6.5, F03, F04 and
  * F05). While the call cannot check the bill, a 7 does not read a draft back: the call says in its
- * place that it cannot check the bill, that nothing was sent, and "Say repeat or press 7 to try
- * again, or say no or press 2 to cancel it.". So every line that names 7 for a draft waiting for
- * its answer says what a 7 does at the moment the line is sent: "7 to try again" while the bill
- * cannot be checked then, and the words for hearing the request again, as always, while it can.
- * Nothing else in the line changes. The lines, as they are said while the bill can be checked:
+ * place that it cannot check the bill, that nothing was sent, and "Say repeat to try again, or say
+ * no to cancel it.". Once two answers in a row came to nothing, and for a key that does nothing
+ * then, that line names the keys as well: "Say repeat or press 7 to try again, or say no or press 2
+ * to cancel it.". So every line that names 7 for a draft waiting for its answer says what a 7 does
+ * at the moment the line is sent: "7 to try again" while the bill cannot be checked then, and the
+ * words for hearing the request again, as always, while it can. Nothing else in the line changes.
+ * The lines, as they are said while the bill can be checked:
  * 1. nothing of the kind after a refusal of something the call understood, or for a 1 that did not
  *    count because words of the caller were still open: the refusal, or "Nothing was sent yet. Let me
  *    ask again.", names no key and is followed by the question itself, read again;
@@ -118,6 +120,9 @@ const READBACK =
 
 /** Said in place of that readback while the bill cannot be checked. */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same with its keys: once two answers in a row came to nothing, and for a key that did nothing. */
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 /** The feed-loss notice, which the call says by itself as the source of the bill turns stale. */
@@ -168,10 +173,10 @@ const STOPPED_CHOICES: Worded = {
 /** 1, 3 and 4. The question itself, read again. */
 const QUESTION_AGAIN: Worded = { canCheck: READBACK, cannotCheck: WITHHELD };
 
-/** The same once two answers in a row came to nothing: with its keys, where it can be read. */
+/** The same once two answers in a row came to nothing: with its keys. */
 const QUESTION_WITH_KEYS: Worded = {
   canCheck: `${READBACK} Say yes or no, or press 1 for yes, 2 for no.`,
-  cannotCheck: WITHHELD,
+  cannotCheck: WITHHELD_WITH_KEYS,
 };
 
 /** 4. Spoken help while a question waits and the bill can be checked: what can be said, no key. */
@@ -856,7 +861,7 @@ interface Bill {
 const CANNOT_CHECK: Bill = {
   when: 'while the bill cannot be checked',
   says: 'with "7 to try again"',
-  again: 'the line in place of the readback, with "7 to try again"',
+  again: 'the line in place of the readback, with "repeat to try again"',
   words: 'cannotCheck',
   make: (c) => billUnavailable(c),
 };
@@ -1205,6 +1210,8 @@ interface Moment {
   readonly says: string;
   /** What the test names say follows a line after which the question is read again. */
   readonly again: string;
+  /** The same once two answers in a row came to nothing. */
+  readonly againWithKeys: string;
   readonly queued: (c: Call) => Promise<void>;
   /** Changes the bill while the line waits, without letting any time pass. */
   readonly beforeSent: (c: Call) => void;
@@ -1217,7 +1224,8 @@ const MOMENTS: readonly Moment[] = [
   {
     how: 'queued while the bill could be checked and sent once it could not',
     says: 'says "7 to try again"',
-    again: 'the line in place of the readback, with "7 to try again"',
+    again: 'the line in place of the readback, with "repeat to try again"',
+    againWithKeys: 'the line in place of the readback, with its keys',
     queued: () => Promise.resolve(),
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability('stale');
@@ -1229,6 +1237,7 @@ const MOMENTS: readonly Moment[] = [
     how: 'queued while the bill could not be checked and sent once it could',
     says: 'is word for word as always',
     again: 'the readback, word for word as always',
+    againWithKeys: 'the readback, with its keys',
     queued: (c) => billUnavailable(c),
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability(null);
@@ -1277,7 +1286,7 @@ for (const moment of MOMENTS) {
     await nothingFollows(c, 'stopped');
   });
 
-  it(`[T06][F04] a readback heard to the end: "Sorry, I didn't catch that." for words that came before the line for a 1 that did not count was sent, ${moment.how}: it takes the place of that line and names no key, and what follows is ${moment.again}, with the keys of the question where it can be read, as the 1 and the words both came to nothing`, async () => {
+  it(`[T06][F04] a readback heard to the end: "Sorry, I didn't catch that." for words that came before the line for a 1 that did not count was sent, ${moment.how}: it takes the place of that line and names no key, and what follows is ${moment.againWithKeys}, as the 1 and the words both came to nothing`, async () => {
     const c = await draftHeard();
     await moment.queued(c);
     expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
@@ -1329,7 +1338,7 @@ for (const moment of MOMENTS) {
 }
 
 /* ------------------------------------------------------------------------------------------ *
- * What 7 does after a line that said "7 to try again"
+ * What 7 does after a line that said how to try again
  * ------------------------------------------------------------------------------------------ */
 
 /**
@@ -1352,7 +1361,7 @@ async function sevenTriesAgain(c: Call): Promise<void> {
   expect(statuses(c), 'the requests sent after that 1').toEqual(['QUEUED']);
 }
 
-it('[T06][F05] a readback heard to the end, while the bill cannot be checked: after the line in place of the readback, for a 1 that did not count, said "7 to try again", 7 gets that line again; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once', async () => {
+it('[T06][F05] a readback heard to the end, while the bill cannot be checked: after the line in place of the readback, for a 1 that did not count, said how to try again, 7 gets that line again; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once', async () => {
   const c = await draftHeard();
   await billUnavailable(c);
   expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
@@ -1371,7 +1380,7 @@ it('[T06][F05] a readback cut into three times, the bill no longer checkable fro
   await sevenTriesAgain(c);
 });
 
-it(`[T06][F04][F05] a readback heard to the end, while the bill cannot be checked: after "Sorry, I didn't catch that." the line in place of the readback said "7 to try again", 7 gets that line again; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
+it(`[T06][F04][F05] a readback heard to the end, while the bill cannot be checked: after "Sorry, I didn't catch that." the line in place of the readback said how to try again, 7 gets that line again; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
   const c = await draftHeard();
   await billUnavailable(c);
   expect(await speak(c, TIMED_OUT), 'the recovery prompt, then the line').toEqual([
@@ -1386,7 +1395,7 @@ for (const { what, words, resolution } of ASKINGS) {
     resolution === HELP
       ? ['the line in place of the readback, after spoken help,', [UNCHECKED_HELP, WITHHELD]]
       : ['the line in place of the readback, for a spoken repeat,', [WITHHELD]];
-  it(`[T06][F03][F05] a readback heard to the end, while the bill cannot be checked: after ${says} said "7 to try again", 7 gets the line said in place of the readback; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
+  it(`[T06][F03][F05] a readback heard to the end, while the bill cannot be checked: after ${says} said how to try again, 7 gets the line said in place of the readback; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
     const c = await draftHeard();
     await billUnavailable(c);
     expect(await speak(c, resolution, words), what).toEqual(lines);
@@ -1398,7 +1407,7 @@ for (const { what, words, resolution } of ASKINGS) {
  * The bill cannot be checked for a gap in its events, as when its source is stale
  * ------------------------------------------------------------------------------------------ */
 
-it('[T06][F05] a readback heard to the end, while the bill cannot be checked for a gap in its events: a 1 right after words the call dropped sends nothing and gets the line for a 1 that did not count, and then the line in place of the readback, with "7 to try again"', async () => {
+it('[T06][F05] a readback heard to the end, while the bill cannot be checked for a gap in its events: a 1 right after words the call dropped sends nothing and gets the line for a 1 that did not count, and then the line in place of the readback, with "repeat to try again"', async () => {
   const c = await draftHeard();
   await billUnavailable(c, 'gap');
   expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
@@ -1407,7 +1416,7 @@ it('[T06][F05] a readback heard to the end, while the bill cannot be checked for
   await nothingFollows(c, 'reading');
 });
 
-it(`[T06][F04] a readback whose replays stopped, while the bill cannot be checked for a gap in its events: "Sorry, I didn't catch that." names no key, and is followed by the line in place of the readback, with "7 to try again"`, async () => {
+it(`[T06][F04] a readback whose replays stopped, while the bill cannot be checked for a gap in its events: "Sorry, I didn't catch that." names no key, and is followed by the line in place of the readback, with "repeat to try again"`, async () => {
   const c = await draftStopped();
   await billUnavailable(c, 'gap');
   expect(await speak(c, TIMED_OUT)).toEqual([SORRY_ALONE, WITHHELD]);
@@ -1696,11 +1705,11 @@ it('[T06][F05] a readback being read when the bill can no longer be checked: a 1
   expect(stageOf(c.h), 'the readback is still being read').toBe('reading');
 });
 
-it('[T06][F05] a readback not read because the bill could not be checked, with none read since: a 1 sends nothing and gets the line said in place of the readback again, word for word', async () => {
+it('[T06][F05] a readback not read because the bill could not be checked, with none read since: a 1 sends nothing and gets the line said in place of the readback again, with its keys', async () => {
   const c = await draftHeard();
   await billUnavailable(c);
   expect(await keyAnswer(c, '7'), 'what 7 gets').toEqual([WITHHELD]);
-  expect(await keyAnswer(c, '1')).toEqual([WITHHELD]);
+  expect(await keyAnswer(c, '1')).toEqual([WITHHELD_WITH_KEYS]);
   expect(statuses(c), 'the requests sent').toEqual([]);
 });
 

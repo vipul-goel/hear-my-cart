@@ -666,9 +666,9 @@ describe('[T06] the draft dialog’s refusal of a new change while the removal i
 const STOPPED_LINE = STOPPED_REQUEST;
 /** Said by itself as the source of the bill turns stale. */
 const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
-/** Said in place of a reading while the bill cannot be checked. */
+/** Said in place of a reading while the bill cannot be checked: no key, as no answer has failed. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 /** Said when an offer ends whose request changed since it was offered, here in answer to speech. */
 const STATUS_CHANGED =
   'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';

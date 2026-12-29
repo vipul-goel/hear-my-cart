@@ -48,7 +48,7 @@ import { draftReadback, withdrawOffer } from '../../templates/readback/index.js'
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
-import { draftEndedText, READBACK_WITHHELD } from '../draft/spoken.js';
+import { draftEndedText, READBACK_WITHHELD_WORDS } from '../draft/spoken.js';
 import { MENU_LEFT, actionLine, quantityPrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { recoveryText, refusalText } from '../resolve/index.js';
@@ -1232,7 +1232,7 @@ describe('[F08] what the record is never told', () => {
     h.fakes.register.setAvailability('stale');
     h.interrupt();
     await h.settle(AFTER_MS);
-    expect(h.fresh(), 'in place of a reading').toEqual([READBACK_WITHHELD]);
+    expect(h.fresh(), 'in place of a reading').toEqual([READBACK_WITHHELD_WORDS]);
     expect(record.fresh(), 'what the record was told of all of it').toEqual([]);
   });
 

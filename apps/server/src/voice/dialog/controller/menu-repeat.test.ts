@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 
 import type { SpokenItem } from '../../../services/facade.js';
 import { draftReadback } from '../../templates/readback/index.js';
-import { READBACK_WITHHELD, draftEndedText } from '../draft/spoken.js';
+import { READBACK_WITHHELD, READBACK_WITHHELD_WORDS, draftEndedText } from '../draft/spoken.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { refusalText } from '../resolve/spoken.js';
@@ -1204,7 +1204,7 @@ for (const repeat of REPEATS) {
  * ------------------------------------------------------------------------------------------ */
 
 for (const repeat of REPEATS) {
-  const sent = `staffed call; ${REMOVAL.what}, its readback heard to the end; the bill then cannot be checked, so 7 gets the words said in place of a reading, and 1, which does nothing then, gets those words as its answer; the bill can be checked again, 7 reads the request back, and it is heard to the end and sent, then declined by the cashier; then ${REMOVAL.what}, ${SENT}`;
+  const sent = `staffed call; ${REMOVAL.what}, its readback heard to the end; the bill then cannot be checked, so 7 gets the words said in place of a reading, and 1, which does nothing then, gets those words with their keys as its answer; the bill can be checked again, 7 reads the request back, and it is heard to the end and sent, then declined by the cashier; then ${REMOVAL.what}, ${SENT}`;
 
   /** The call up to the status of the second removal sent, every line checked on the way. */
   const bothSent = async (): Promise<HarnessCall> => {
@@ -1216,7 +1216,7 @@ for (const repeat of REPEATS) {
       feedLossLine(),
     ]);
     expect(await pressKey(c.h, '7'), 'what is said in place of the reading').toEqual([
-      READBACK_WITHHELD,
+      READBACK_WITHHELD_WORDS,
     ]);
     expect(await keyAndItsLine(c.h, '1'), 'what is said for 1, which does nothing then').toEqual([
       READBACK_WITHHELD,

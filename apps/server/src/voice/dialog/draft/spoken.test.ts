@@ -62,6 +62,9 @@ function everyLine(): string[] {
   for (const canCheckBill of [true, false]) {
     lines.push(unreadKeyText(canCheckBill, false), unreadKeyText(canCheckBill, true));
   }
+  for (const paused of [true, false]) {
+    lines.push(readbackWithheld(paused, false), readbackWithheld(paused, true));
+  }
   return lines;
 }
 
@@ -140,8 +143,25 @@ describe('[T06] the words of the draft dialog', () => {
       'That key did not count. Nothing was sent. Press 7 to hear the request again, or 2 to cancel it.',
     );
     for (const paused of [true, false]) {
-      expect(unreadKeyText(false, paused)).toBe(readbackWithheld(paused));
+      expect(unreadKeyText(false, paused)).toBe(readbackWithheld(paused, true));
     }
+  });
+
+  it('[T06] the words in place of a readback have three forms: with no key, with what to say before each key, and with the keys alone while speech is paused, whether the keys are due or not', () => {
+    const cannot =
+      'I cannot check the bill right now, so I cannot read your request back. Nothing was sent.';
+    expect(readbackWithheld(false, false)).toBe(
+      `${cannot} Say repeat to try again, or say no to cancel it.`,
+    );
+    expect(readbackWithheld(false, true)).toBe(
+      `${cannot} Say repeat or press 7 to try again, or say no or press 2 to cancel it.`,
+    );
+    for (const keysDue of [true, false]) {
+      expect(readbackWithheld(true, keysDue)).toBe(
+        `${cannot} Press 7 to try again, or 2 to cancel it.`,
+      );
+    }
+    expect(readbackWithheld(false, false)).not.toMatch(/\d|\bpress\b|hash key|\bstar\b/iu);
   });
 
   it('[T06] no line blames the caller for speaking, says that a request is still waiting, or offers a 1', () => {

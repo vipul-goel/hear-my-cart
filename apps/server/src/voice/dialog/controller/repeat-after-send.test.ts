@@ -87,6 +87,9 @@ const EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
 const WHICH_ITEM = 'Which item do you mean?';
 const CANNOT_READ_BACK =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same for a key that did nothing meanwhile, with the keys. */
+const CANNOT_READ_BACK_FOR_KEY =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const TIMED_OUT =
@@ -235,7 +238,7 @@ const UNCOUNTED: readonly Uncounted[] = [
       expect(await pressKey(h, '7'), 'what is said in place of the reading').toEqual([
         CANNOT_READ_BACK,
       ]);
-      expect(await keyAndItsLine(h, '1'), 'the line for the 1').toEqual([CANNOT_READ_BACK]);
+      expect(await keyAndItsLine(h, '1'), 'the line for the 1').toEqual([CANNOT_READ_BACK_FOR_KEY]);
       h.fakes.register.setAvailability(null);
       expect(await saidWithin(h, 0), 'what is said as the bill can be checked again').toEqual([]);
       expect(await pressKey(h, '7'), 'the readback, read again').toEqual([draftReadback(facts)]);

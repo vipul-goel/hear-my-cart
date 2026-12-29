@@ -8,7 +8,7 @@ import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type { DtmfKey } from '../../twilio/types.js';
 import {
-  READBACK_WITHHELD,
+  READBACK_WITHHELD_WORDS,
   draftEndedText,
   draftRefusalText,
   keyResultText,
@@ -1145,8 +1145,9 @@ for (const subject of SUBJECTS) {
       expect(await saidWithin(w.c.h, 0), 'what is said as the bill becomes unreadable').toEqual([
         feedLossLine(),
       ]);
-      // A readback states facts of the bill, so it is not read; the offer names only the item.
-      const expected = subject === 'draft' ? READBACK_WITHHELD : w.reading();
+      // A readback states facts of the bill, so it is not read; the offer names only the item. No
+      // answer has failed and no key was asked for, so the line in its place names no key.
+      const expected = subject === 'draft' ? READBACK_WITHHELD_WORDS : w.reading();
       expect(await keyAnswer(w, '7')).toEqual([expected]);
       expect(pendingOf(w.c.h).id, 'the same confirmation is pending').toBe(w.id);
       expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);

@@ -20,7 +20,10 @@ import { itemIdOf } from './items.js';
  * - `first`: the first such failure in a row. It says what to say and names no key;
  * - `later`: from the second in a row on, and while speech is paused. It names the keys;
  * - `waiting`: while a confirmation waits for its answer. The line is said alone, since the question
- *   of the confirmation is read again right after it (`ConsentGate.understood`).
+ *   of the confirmation is read again right after it (`ConsentGate.understood`). Once the gate has
+ *   given up on that question (`Confirmation.gaveUp`) none follows: the first failure in a row for it
+ *   then has the `first` form, and for every later one the conversation puts what the caller can do
+ *   about the question after this one.
  * The line after a second question back on the same task has no first form: it is the keypad that it
  * offers. Every other refusal is worded the same in every form.
  */
@@ -45,7 +48,8 @@ const SAY_HELP = 'Say help to hear what you can ask.';
 
 /**
  * How a line for words the call could not take up is said: at the first failure in a row, from the
- * second on, or while a confirmation waits for its answer.
+ * second on, or while a confirmation waits for its answer (see above for the one whose question the
+ * gate has given up on).
  */
 export type FailureForm = 'first' | 'later' | 'waiting';
 
@@ -231,8 +235,8 @@ export function statedByRefusal(
  * same task, "You can use the keypad instead.". By `form` (the later form when left out):
  * - `first`: "Sorry, I didn't catch that. Please say it again.";
  * - `later`: "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
- * - `waiting`: each said alone, in every state of the confirmation: its question is read again right
- *   after it (`ConsentGate.understood`), so it names no key and nothing that waits.
+ * - `waiting`: each by itself. It names no key and nothing that waits: what follows it, the question
+ *   of the confirmation or how to hear it again, is not said here.
  * The line after a second question back offers the keypad, so it names the keys in both other forms.
  */
 export function recoveryText(reason: RecoveryReason, form: FailureForm = 'later'): string {

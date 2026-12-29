@@ -7,7 +7,13 @@ import type {
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
 import { refusalText } from '../resolve/spoken.js';
-import { requestFor, stoppedKeys, type WaitingSubject } from './waiting.js';
+import {
+  requestFor,
+  stoppedKeys,
+  waitingChoices,
+  waitingKeys,
+  type WaitingSubject,
+} from './waiting.js';
 
 /*
  * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
@@ -25,7 +31,9 @@ import { requestFor, stoppedKeys, type WaitingSubject } from './waiting.js';
  * the bill as the line is sent, which the caller passes (`canCheckBill`, true when left out): "7 to
  * try again" while it cannot, as the words in place of a readback say (the rule is in
  * `./waiting.ts`). The line for a key while a request waits unread follows it too (`unreadKeyText`):
- * it says that the bill cannot be checked only while that is so.
+ * it says that the bill cannot be checked only while that is so. The words in place of a readback
+ * name no key to a caller who has not asked for the keys and whose answers have not failed twice in a
+ * row (`readbackWithheld`).
  *
  * The refusal of a change or of a send while a request is open, the refusals of a withdrawal and the
  * ends of an offer to withdraw that point to the status end with "Press 6 for its status." as they
@@ -63,18 +71,27 @@ const CANNOT_READ_BACK = `I cannot check the bill right now, so I cannot read yo
 
 /**
  * Said in place of a draft's readback while the call cannot check the bill: the readback states
- * facts of the bill, so it is not read then. Said again for a key the consent gate did not act on
- * meanwhile, as long as the bill still cannot be checked (`unreadKeyText`). It names what to say
- * before the keys, whatever it answers, since the caller's speech may be the trouble.
+ * facts of the bill, so it is not read then. It says how to go on in words, and names no key.
  */
-export const READBACK_WITHHELD = `${CANNOT_READ_BACK} Say repeat or press 7 to try again, or say no or press 2 to cancel it.`;
+export const READBACK_WITHHELD_WORDS = `${CANNOT_READ_BACK} Say repeat to try again, or say no to cancel it.`;
+
+/**
+ * The same with the keys, each after what to say in its place: once the caller has asked which keys
+ * there are, from the second answer in a row that came to nothing on, and for a key the consent gate
+ * did not act on while the bill cannot be checked (`unreadKeyText`).
+ */
+export const READBACK_WITHHELD = `${CANNOT_READ_BACK} ${waitingChoices('draft', false)}`;
 
 /** The same while speech is paused, when only the keys act. */
-export const READBACK_WITHHELD_PAUSED = `${CANNOT_READ_BACK} Press 7 to try again, or 2 to cancel it.`;
+export const READBACK_WITHHELD_PAUSED = `${CANNOT_READ_BACK} ${waitingKeys('draft', false)}`;
 
-/** The words in place of a draft's readback, by whether speech is paused as they are sent. */
-export function readbackWithheld(paused: boolean): string {
-  return paused ? READBACK_WITHHELD_PAUSED : READBACK_WITHHELD;
+/**
+ * The words in place of a draft's readback, as they are sent: with the keys alone while speech is
+ * paused, and otherwise with the keys beside what to say when they are due (`keysDue`), or in words.
+ */
+export function readbackWithheld(paused: boolean, keysDue: boolean): string {
+  if (paused) return READBACK_WITHHELD_PAUSED;
+  return keysDue ? READBACK_WITHHELD : READBACK_WITHHELD_WORDS;
 }
 
 const KEY_CHANGED_NOTHING = `${DID_NOT_COUNT} ${NOTHING_SENT}`;
@@ -83,18 +100,18 @@ const KEY_CHANGED_NOTHING = `${DID_NOT_COUNT} ${NOTHING_SENT}`;
  * Said for a key the consent gate did not act on while a request still waits unread, once the call
  * can check the bill again: a repeat or a 7 reads the request then.
  */
-export const KEY_WHILE_UNREAD = `${KEY_CHANGED_NOTHING} Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.`;
+export const KEY_WHILE_UNREAD = `${KEY_CHANGED_NOTHING} ${waitingChoices('draft')}`;
 
 /** The same while speech is paused, when only the keys act. */
-export const KEY_WHILE_UNREAD_PAUSED = `${KEY_CHANGED_NOTHING} Press 7 to hear the request again, or 2 to cancel it.`;
+export const KEY_WHILE_UNREAD_PAUSED = `${KEY_CHANGED_NOTHING} ${waitingKeys('draft')}`;
 
 /**
  * The line for a key the consent gate did not act on while a request waits unread, because the bill
  * could not be checked when it was to be read: by whether the call can check the bill as the line is
- * sent, and by whether speech is paused then.
+ * sent, and by whether speech is paused then. It answers a key, so it always names the keys.
  */
 export function unreadKeyText(canCheckBill: boolean, paused: boolean): string {
-  if (!canCheckBill) return readbackWithheld(paused);
+  if (!canCheckBill) return readbackWithheld(paused, true);
   return paused ? KEY_WHILE_UNREAD_PAUSED : KEY_WHILE_UNREAD;
 }
 

@@ -74,6 +74,9 @@ afterEach(() => {
 
 /** Said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same for a key the gate did not act on, with the keys. */
+const WITHHELD_FOR_KEY =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
 const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
@@ -554,9 +557,9 @@ describe('[T06] a draft waiting for its answer, and what the gate does by itself
     expect(r.spoken(), 'what was said').not.toContain(COFFEE_TO_ONE);
     expect(r.spoken(), 'everything said').toEqual([
       WITHHELD,
-      WITHHELD,
-      WITHHELD,
-      WITHHELD,
+      WITHHELD_FOR_KEY,
+      WITHHELD_FOR_KEY,
+      WITHHELD_FOR_KEY,
       WITHHELD,
     ]);
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
@@ -704,7 +707,7 @@ describe('[T06] the words said in place of a reading still stand after a key the
     const spoken = r.spoken();
     r.press('5');
     await r.settle(LINE_MS);
-    expect(r.spoken().slice(spoken.length), 'what a 5 gets').toEqual([WITHHELD]);
+    expect(r.spoken().slice(spoken.length), 'what a 5 gets').toEqual([WITHHELD_FOR_KEY]);
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
   });
 });

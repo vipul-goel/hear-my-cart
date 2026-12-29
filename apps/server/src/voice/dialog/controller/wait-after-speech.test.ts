@@ -62,6 +62,9 @@ const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 /** The line said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same with its keys, once the caller was not understood twice in a row. */
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const REQUEST_CANCELLED = 'Request cancelled. Nothing was sent.';
 
@@ -563,7 +566,10 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
     ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([USE_KEYPAD, WITHHELD]);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([
+      USE_KEYPAD,
+      WITHHELD_WITH_KEYS,
+    ]);
     expect(sends(h), 'requests sent').toBe(0);
     expect(h.fakes.requests.sent(), 'requests the call has sent').toEqual([]);
   });
@@ -583,7 +589,10 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
     ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([USE_KEYPAD, WITHHELD]);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([
+      USE_KEYPAD,
+      WITHHELD_WITH_KEYS,
+    ]);
 
     await billBackWithReplaysStopped(h);
     expect(await pressed(h, '7'), 'what 7 says once the bill can be checked').toEqual([

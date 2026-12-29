@@ -235,9 +235,10 @@ export const RESOLVE_REFUSALS = [
 ] as const;
 /**
  * Why an utterance leads to nothing but words saying so. Nothing is drafted. While a confirmation
- * waits for its answer, its question is read again after the line (`ConsentGate.understood`).
- * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits,
- *   the line names no key (`refusalText`).
+ * waits for its answer, its question is read again after the line (`ConsentGate.understood`), unless
+ * the gate has given up on it (`Confirmation.gaveUp`).
+ * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits
+ *   whose question follows, the line names no key (`refusalText`).
  * - `oneThingAtATime`: two tasks in one utterance.
  * - `notOnBill`: the item named is not on the bill.
  * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
@@ -248,8 +249,10 @@ export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
 
 /**
  * Why the call gives the recovery prompt: the intent provider's failure, or a second consecutive
- * clarification on the same task. It is followed by the keypad options, or, while a confirmation is
- * pending, by the question of that confirmation, read again.
+ * clarification on the same task. From the second failure in a row on it is followed by the keypad
+ * options. While a confirmation is pending, the question of that confirmation is read again after it,
+ * or, once the gate has given up on that question (`Confirmation.gaveUp`), it says from the second
+ * failure in a row on how to hear the question again and how to say no.
  */
 export type RecoveryReason = IntentFailure | 'clarificationLimit';
 
@@ -330,10 +333,9 @@ export interface FailureCount {
 /**
  * Where the conversation tells the draft dialog what became of the caller's words, for how the
  * question of the pending confirmation is worded when it is read next: with the keys that answer it
- * as well, once the caller has asked for them, or once two answers in a row have come to nothing and
- * the call is known to be one on which a 1 can count. It never opens, ends or consents a
- * confirmation, but for a withdraw offer whose request no longer stands as offered, which any of this
- * ends as a key does.
+ * as well, once the caller has asked for them, or once two answers in a row have come to nothing. It
+ * never opens, ends or consents a confirmation, but for a withdraw offer whose request no longer
+ * stands as offered, which `again` ends as a key does.
  */
 export interface QuestionAsking {
   /**
@@ -347,6 +349,15 @@ export interface QuestionAsking {
    * is the caller's wish to hear the keys.
    */
   answered(): void;
+  /**
+   * How many answers in a row to the question of the pending confirmation have come to nothing, the
+   * ones before the gate gave up on it included (`Confirmation.gaveUp`); 0 when none waits. Asking
+   * counts nothing and ends nothing. The conversation asks as it queues its line for words the call
+   * could not take up, before it tells of them with `again`, so that the line has its number in that
+   * row. A dialog without it counts as having none, so that such a line is always a first one, but
+   * for the one after two questions back.
+   */
+  failedInARow?(): number;
 }
 
 /**

@@ -5,12 +5,16 @@ import {
   MAX_INTERRUPTED_READBACKS,
   createEventPlaybackTracker,
   createFailClosedPlaybackTracker,
+  type CallFlow,
+  type FlowSession,
+  type FlowSpeechQueue,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type UtteranceId,
 } from '../../session/index.js';
 import {
   CALLER_ON,
+  PLATFORM_ERROR,
   SPEECH_ON,
   cutOff,
   inbound,
@@ -19,11 +23,14 @@ import {
 } from '../../session/playback/test-support.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
-import type { Resolution } from '../types.js';
+import type { DialogDeps, QuestionAsking, Resolution } from '../types.js';
+import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
 import {
   COFFEE,
   answerArrives,
   chooseCoffee,
+  coalesceMs,
+  feedLossLine,
   holdWaitMs,
   pressKey,
   sendRemoval,
@@ -37,10 +44,13 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
 /*
  * Which keys the question of a request is read with (docs/FEATURES.md, F05 and section 6.5;
  * docs/TEST_PLAN.md, T06): none, as long as the caller can simply say yes or no; the keys beside yes
- * and no once the caller has asked which keys there are, or once two answers in a row came to nothing
- * on a call where a key could do better; and the keys alone while speech is paused. All of it on whole
- * calls, since it takes three parts of one: the tracker, which may never tell anything of a reading,
- * the consent gate, which reads the question, and the draft dialog, which words it.
+ * and no once the caller has asked which keys there are, or once two answers in a row came to nothing,
+ * whatever the call is told of its own readings; and the keys alone while speech is paused. The same
+ * holds for what the caller hears where the question is not read: the line in its place while the bill
+ * cannot be checked, and the line for words the call cannot take up once it has said that it still
+ * cannot tell whether the question was heard. All of it on whole calls, since it takes four parts of
+ * one: the tracker, which may never tell anything of a reading, the consent gate, which reads the
+ * question, the draft dialog, which words it and counts the answers, and the conversation.
  */
 
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
@@ -227,20 +237,69 @@ const EACH = KINDS.flatMap((kind) =>
 );
 const EACH_TOLD = EACH.filter(({ kind }) => kind.tells);
 
+/** The session as the conversation is handed it, where a test changes what it sees of it. */
+type Seen = (session: FlowSession) => FlowSession;
+
+/** How the question is opened: with speech paused or not, how it then ends, and what is `Seen`. */
+interface OpenedAs {
+  readonly paused: boolean;
+  readonly ending: string;
+  readonly seen?: Seen;
+}
+const AS_EVER: OpenedAs = { paused: false, ending: '' };
+
+/** A call flow that is handed the session as `seen` gives it. */
+function handed(flow: CallFlow, seen: Seen): CallFlow {
+  let its: FlowSession | null = null;
+  const view: Seen = (session) => (its ??= seen(session));
+  return {
+    prompts: flow.prompts,
+    started: (session) => {
+      flow.started(view(session));
+    },
+    key: (key, session) => {
+      flow.key(key, view(session));
+    },
+    digitsCollected: (entry, session) => {
+      flow.digitsCollected(entry, view(session));
+    },
+    speech: (turn, session) => {
+      flow.speech(turn, view(session));
+    },
+    consented: (confirmation, session) => {
+      flow.consented(confirmation, view(session));
+    },
+    confirmationEnded: (confirmation, reason, session) => {
+      flow.confirmationEnded(confirmation, reason, view(session));
+    },
+    gateKey: (result, pending, session) => {
+      flow.gateKey?.(result, pending, view(session));
+    },
+    gateAnswer: (result, pending, session) => {
+      flow.gateAnswer?.(result, pending, view(session));
+    },
+    ended: (source, session) => {
+      flow.ended(source, view(session));
+    },
+  };
+}
+
 /** A call of that kind on which the question has just been sent, read as `ending` says. */
 async function opened(
   { track, parts }: Kind,
   waits: Waits,
-  { paused, ending }: { readonly paused: boolean; readonly ending: string } = {
-    paused: false,
-    ending: '',
-  },
+  { paused, ending, seen }: OpenedAs = AS_EVER,
 ): Promise<Talk> {
   let there = false;
   const resolver = wordsResolver();
   const h = await staffedCall({
     track: (scripted) => track(scripted, () => there),
-    parts: (real) => ({ ...real, resolver }),
+    ...(seen === undefined
+      ? { parts: (real: ConversationParts) => ({ ...real, resolver }) }
+      : {
+          flow: (deps: DialogDeps) =>
+            handed(createConversationFlow(deps, { ...conversationParts(deps), resolver }), seen),
+        }),
   });
   await waits.before(h, async () => {
     if (paused) expect(await pressKey(h, '*')).toEqual([SPEECH_PAUSED]);
@@ -338,18 +397,19 @@ describe('[T06] answers in a row that came to nothing', () => {
   );
 
   it.each(BOTH.flatMap((waits) => WORDS_FOR_NOTHING.map((failure) => ({ ...failure, waits }))))(
-    '[T06][F05] a call that is told nothing of what it has played, $waits.what, $failure: the question never comes with keys, since no key could do better',
+    '[T06][F05] a call that is told nothing of what it has played, $waits.what, $failure: from the second on the question comes with the keys there too, and nothing is sent',
     async ({ waits, happens, line }) => {
       const talk = await opened(UNTOLD, waits);
-      for (let time = 0; time < 5; time += 1) {
-        expect(await happens(talk)).toEqual([line(waits), waits.question]);
+      expect(await happens(talk)).toEqual([line(waits), waits.question]);
+      for (let more = 0; more < 4; more += 1) {
+        expect(await happens(talk)).toEqual([line(waits), waits.question + WITH_KEYS]);
       }
       expect(acts(talk, waits)).toBe(0);
     },
   );
 
   it.each(BOTH)(
-    '[T06][F05] a call that is told nothing of what it has played, $what: a yes brings no keys either, over the question or after it, and the third in a row hears that nothing can come of it',
+    '[T06][F05] a call that is told nothing of what it has played, $what: a second yes that does not count brings the keys, over the question or after it, and the third in a row hears that nothing can come of it',
     async (waits) => {
       const uncertain: Failure = {
         failure: 'a yes after it',
@@ -361,7 +421,10 @@ describe('[T06] answers in a row that came to nothing', () => {
           for (const third of [YES_OVER_IT, uncertain]) {
             const talk = await opened(UNTOLD, waits);
             expect(await first.happens(talk)).toEqual([first.line(waits), waits.question]);
-            expect(await second.happens(talk)).toEqual([second.line(waits), waits.question]);
+            expect(await second.happens(talk)).toEqual([
+              second.line(waits),
+              waits.question + WITH_KEYS,
+            ]);
             expect(await third.happens(talk)).toEqual([waits.cannotTell]);
             expect(acts(talk, waits)).toBe(0);
           }
@@ -626,14 +689,11 @@ const helpOnceGivenUp = (waits: Waits): string =>
     : 'You can say no to keep your request, or ask about your bill. To hear the keys, say, which keys.';
 
 /** A call on which yes after yes came to nothing, until it said that nothing can come of one. */
-async function givenUp(kind: Kind, waits: Waits): Promise<Talk> {
-  const talk = await opened(kind, waits);
-  let last: string | undefined;
-  for (let said = 0; said < 4 && last !== waits.cannotTell; said += 1) {
-    last = (await answer(talk, 'Yes.')).at(-1);
-    expect([waits.question, waits.cannotTell], 'what a yes gets').toContain(last);
+async function givenUp(kind: Kind, waits: Waits, seen?: Seen): Promise<Talk> {
+  const talk = await opened(kind, waits, seen === undefined ? AS_EVER : { ...AS_EVER, seen });
+  for (const due of [waits.question, waits.question + WITH_KEYS, waits.cannotTell]) {
+    expect((await answer(talk, 'Yes.')).at(-1), 'what a yes gets').toBe(due);
   }
-  expect(last, 'the call has given up').toBe(waits.cannotTell);
   expect(talk.h.callSession.gate.pending()?.gaveUp, 'and the gate says so').toBe(true);
   expect(acts(talk, waits)).toBe(0);
   return talk;
@@ -696,9 +756,16 @@ describe('[T06][T12] help once the call cannot tell whether the question was hea
 
 /** The question of a request cannot be read then, so no yes can count: help offers the no alone. */
 const HELP_UNCHECKED = 'You can say no to cancel your request. To hear the keys, say, which keys.';
-/** Said in place of the question of a request while the bill cannot be checked. */
+/**
+ * Said in place of the question of a request while the bill cannot be checked: with no key; with the
+ * keys, once they are due; and with the keys alone while speech is paused.
+ */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+const WITHHELD_KEYS_ALONE =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
 
 /** The call can no longer check the bill, or can again. Nothing is said for either. */
 async function billCheckable({ h }: Talk, checkable: boolean): Promise<void> {
@@ -847,4 +914,619 @@ describe('[T06][T12] help while a request waits and the bill cannot be checked',
     expect(await answerAs(talk, HELP)).toEqual([helpOnceGivenUp(WITHDRAWAL)]);
     expect(acts(talk, WITHDRAWAL)).toBe(0);
   });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The line in place of the question of a request while the bill cannot be checked
+ * ------------------------------------------------------------------------------------------ */
+
+/** How often the model was asked for words of the caller. */
+const askedModel = ({ h }: Talk): number =>
+  h.trace.filter((entry) => entry === 'resolver.resolve').length;
+
+/** The register's feed is lost: the bill is stale from now on, which a staffed call says once. */
+async function feedLost({ h }: Talk): Promise<void> {
+  h.fakes.register.setAvailability('stale');
+  await h.settle();
+  expect(h.fresh()).toEqual([feedLossLine()]);
+}
+
+/** A request whose question was heard, on a call that has lost the register's feed since. */
+async function unread(kind: Kind): Promise<Talk> {
+  const talk = await opened(kind, DRAFT);
+  await talk.heard();
+  await feedLost(talk);
+  return talk;
+}
+
+/**
+ * "Repeat.", and everything said for it: on a call that is told nothing the words may have cut the
+ * question off, and it is then tried again once the caller has been quiet.
+ */
+async function repeats(talk: Talk): Promise<readonly string[]> {
+  const atOnce = await answer(talk, 'Repeat.');
+  if (atOnce.length > 0) return atOnce;
+  await talk.h.settle(holdWaitMs(talk.h) - 1);
+  return talk.h.fresh();
+}
+
+/** A key that the gate does nothing for, and the line for it, which waits for more such keys first. */
+async function idleKey({ h }: Talk, key: '1' | '5'): Promise<readonly string[]> {
+  expect(await pressKey(h, key)).toEqual([]);
+  await h.settle(coalesceMs(h));
+  return h.fresh();
+}
+
+describe('[T06] the line in place of the question while the bill cannot be checked', () => {
+  it.each(KINDS)(
+    '[T06][F05] $call: "Repeat." tries the question again, as often as it is said, the line names no key, and the model is asked for none of it; once the bill can be checked, "Repeat." reads the question',
+    async (kind) => {
+      const talk = await unread(kind);
+      for (let time = 0; time < 3; time += 1) {
+        expect(await repeats(talk)).toEqual([WITHHELD]);
+      }
+      await billCheckable(talk, true);
+      expect(await answer(talk, 'Repeat.')).toEqual([DRAFT.question]);
+      expect(askedModel(talk)).toBe(0);
+      expect(acts(talk, DRAFT)).toBe(0);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: "No." after the line cancels the request, the model is not asked, and nothing is sent',
+    async (kind) => {
+      const talk = await unread(kind);
+      expect(await repeats(talk)).toEqual([WITHHELD]);
+      expect(await answer(talk, 'No.')).toEqual([DRAFT.cancelled]);
+      expect(talk.h.callSession.gate.pending()).toBeNull();
+      expect(askedModel(talk)).toBe(0);
+      expect(acts(talk, DRAFT)).toBe(0);
+      expect(talk.h.fakes.requests.sent()).toEqual([]);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: a 7 that asks for the question gets the line that names no key as well, as long as nothing failed',
+    async (kind) => {
+      const talk = await unread(kind);
+      expect((await pressKey(talk.h, '7')).at(-1)).toBe(WITHHELD);
+      expect(await pressKey(talk.h, '7')).toEqual([WITHHELD]);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: once the caller has asked which keys there are, the line names them, until a question about the bill is answered, which it cannot be meanwhile',
+    async (kind) => {
+      const talk = await unread(kind);
+      expect(await answer(talk, 'Which keys can I press?')).toEqual([WITHHELD_WITH_KEYS]);
+      expect(await repeats(talk)).toEqual([WITHHELD_WITH_KEYS]);
+      expect((await answerAs(talk, TOTAL)).at(-1), 'no fact was given').toBe(WITHHELD_WITH_KEYS);
+      await billCheckable(talk, true);
+      expect((await answerAs(talk, TOTAL)).at(-1)).toBe(DRAFT.question);
+      await talk.heard();
+      await feedLost(talk);
+      expect(await repeats(talk)).toEqual([WITHHELD]);
+    },
+  );
+
+  it.each(KINDS.flatMap((kind) => WORDS_FOR_NOTHING.map((failure) => ({ ...failure, kind }))))(
+    '[T06][F05] $kind.call, $failure: from the second in a row on the line names the keys, and no more after a turn that was understood',
+    async ({ kind, resolution, line }) => {
+      const talk = await unread(kind);
+      expect(await answerAs(talk, resolution)).toEqual([line(DRAFT), WITHHELD]);
+      for (let more = 0; more < 2; more += 1) {
+        expect(await answerAs(talk, resolution)).toEqual([line(DRAFT), WITHHELD_WITH_KEYS]);
+      }
+      expect((await answerAs(talk, TOTAL)).at(-1)).toBe(WITHHELD);
+      expect(await answerAs(talk, resolution)).toEqual([line(DRAFT), WITHHELD]);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: a yes after the line does not count, and the second in a row brings the keys',
+    async (kind) => {
+      const talk = await unread(kind);
+      expect(await repeats(talk)).toEqual([WITHHELD]);
+      expect(await answer(talk, 'Yes.')).toEqual([DRAFT.notCounted, WITHHELD]);
+      expect(await answer(talk, 'Yes.')).toEqual([DRAFT.notCounted, WITHHELD_WITH_KEYS]);
+      expect(acts(talk, DRAFT)).toBe(0);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: a key that does nothing is answered with the keys at once, and the next reading asked for goes by the answers that failed again',
+    async (kind) => {
+      const talk = await unread(kind);
+      expect(await repeats(talk)).toEqual([WITHHELD]);
+      expect(await idleKey(talk, '5')).toEqual([WITHHELD_WITH_KEYS]);
+      expect(await idleKey(talk, '1')).toEqual([WITHHELD_WITH_KEYS]);
+      expect(await repeats(talk)).toEqual([WITHHELD]);
+      expect(acts(talk, DRAFT)).toBe(0);
+    },
+  );
+
+  it.each(KINDS)(
+    '[T06][F05] $call: with speech paused the line has the keys alone, for a 7 and for a key that does nothing; a star before it is sent gives it with no key',
+    async (kind) => {
+      const talk = await opened(kind, DRAFT, { paused: true, ending: KEYS_ALONE });
+      await talk.heard();
+      await billCheckable(talk, false);
+      expect((await pressKey(talk.h, '7')).at(-1)).toBe(WITHHELD_KEYS_ALONE);
+      expect(await idleKey(talk, '5')).toEqual([WITHHELD_KEYS_ALONE]);
+      talk.h.press('7*');
+      await talk.h.settle();
+      expect(talk.h.fresh().filter((line) => line.startsWith('I cannot check'))).toEqual([
+        WITHHELD,
+      ]);
+    },
+  );
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Words that come to nothing once the call has said that it still cannot tell whether the question
+ * was heard
+ * ------------------------------------------------------------------------------------------ */
+
+/** What can be done there, with what to say before each key. */
+const WHAT_ACTS: Readonly<Record<'draft' | 'withdrawal' | 'unchecked', string>> = {
+  draft: ' Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.',
+  withdrawal:
+    ' Say repeat or press 7 to hear the offer again, or say no or press 2 to keep your request.',
+  unchecked: ' Say repeat or press 7 to try again, or say no or press 2 to cancel it.',
+};
+const whatActs = (waits: Waits): string =>
+  waits === DRAFT ? WHAT_ACTS.draft : WHAT_ACTS.withdrawal;
+
+/** A line for such words: at the first failure in a row, and what it says before what can be done. */
+interface Lost {
+  readonly failure: string;
+  readonly resolution: Resolution;
+  readonly first: string;
+  readonly lead: string;
+}
+
+const SORRY_FIRST = "Sorry, I didn't catch that. Please say it again.";
+const CANNOT_HELP_FIRST = "I can't help with that. Say help to hear what you can ask.";
+
+const MODEL_LATE: Lost = {
+  failure: 'the model does not answer in time',
+  resolution: TIMEOUT,
+  first: SORRY_FIRST,
+  lead: SORRY,
+};
+const NOT_SUPPORTED: Lost = {
+  failure: 'an unsupported request',
+  resolution: UNSUPPORTED,
+  first: CANNOT_HELP_FIRST,
+  lead: CANNOT_HELP,
+};
+const LOST: readonly Lost[] = [
+  MODEL_LATE,
+  {
+    failure: 'the model is out of reach',
+    resolution: { kind: 'recover', reason: 'unavailable' },
+    first: SORRY_FIRST,
+    lead: SORRY,
+  },
+  {
+    failure: 'the model gives invalid output',
+    resolution: { kind: 'recover', reason: 'invalid' },
+    first: SORRY_FIRST,
+    lead: SORRY,
+  },
+  NOT_SUPPORTED,
+  {
+    failure: 'that the caller is finished',
+    resolution: FINISHED,
+    first: CANNOT_HELP_FIRST,
+    lead: CANNOT_HELP,
+  },
+];
+
+const TWO_QUESTIONS_BACK: Resolution = { kind: 'recover', reason: 'clarificationLimit' };
+const USE_THE_KEYPAD = 'You can use the keypad instead.';
+
+/** The calls that can come there: the ones on which it may not be known what was heard. */
+const EACH_UNSURE = EACH.filter(({ kind }) => kind !== TYPED);
+const EACH_LOST = EACH_UNSURE.flatMap((on) => LOST.map((lost) => ({ ...on, ...lost })));
+
+/** A question about the bill is answered there, and nothing follows: no answer in a row has failed. */
+async function understoodThere(talk: Talk): Promise<void> {
+  expect(await answerAs(talk, TOTAL), 'the answer, and no question after it').toHaveLength(1);
+}
+
+/** Nothing more is said by itself, nothing was sent, and the call has still given up on it. */
+async function nothingMore(talk: Talk, waits: Waits): Promise<void> {
+  await talk.h.settle(holdWaitMs(talk.h));
+  expect(talk.h.fresh(), 'said of its own accord').toEqual([]);
+  expect(talk.h.callSession.gate.pending()?.gaveUp, 'it still waits, given up').toBe(true);
+  expect(acts(talk, waits)).toBe(0);
+}
+
+describe('[T06][T12] words the call cannot take up once it has said that it still cannot tell', () => {
+  it.each(EACH_LOST)(
+    '[T06][T12] $call, $what, $failure: the first in a row asks for the words again and names no key, every later one says what acts, with what to say before each key, and no question follows any',
+    async ({ kind, waits, resolution, first, lead }) => {
+      const talk = await givenUp(kind, waits);
+      await understoodThere(talk);
+      expect(await answerAs(talk, resolution)).toEqual([first]);
+      for (let more = 0; more < 3; more += 1) {
+        expect(await answerAs(talk, resolution)).toEqual([lead + whatActs(waits)]);
+      }
+      await nothingMore(talk, waits);
+    },
+  );
+
+  it.each(EACH_LOST)(
+    '[T06][T12] $call, $what, $failure: after the yeses that came to nothing the very first says what acts, since they count in the same row',
+    async ({ kind, waits, resolution, lead }) => {
+      const talk = await givenUp(kind, waits);
+      expect(await answerAs(talk, resolution)).toEqual([lead + whatActs(waits)]);
+      await nothingMore(talk, waits);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] a call that is told nothing of what it has played, $what: one yes that failed before is enough: after two silences and that yes, the first words that come to nothing are the second in a row',
+    async (waits) => {
+      const talk = await opened(UNTOLD, waits);
+      const lines: string[] = [];
+      while (lines.length < 4) {
+        await talk.h.settle(1_000);
+        lines.push(...talk.h.fresh());
+      }
+      expect(lines).toEqual([UNCERTAIN, waits.question, UNCERTAIN, waits.question]);
+      expect(await answer(talk, 'Yes.')).toEqual([waits.cannotTell]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: the line after two questions back says what acts at once, and so does every failure after it',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await understoodThere(talk);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + whatActs(waits)]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + whatActs(waits)]);
+      await nothingMore(talk, waits);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: every turn that was understood sets the row back: an answer about the bill, and help',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      for (const understood of [
+        () => understoodThere(talk),
+        async () => {
+          expect(await answer(talk, 'Help.')).toEqual([helpOnceGivenUp(waits)]);
+        },
+      ]) {
+        await understood();
+        expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+        expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP + whatActs(waits)]);
+      }
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: each failure counts once: after one of them the question that is asked for comes without its keys, and after two with them',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await understoodThere(talk);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP + whatActs(waits)]);
+      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: these failures do not count for the call: once what waits was cancelled, the next one is the first in its row',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+      expect(await answer(talk, 'No.')).toEqual([waits.cancelled]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([
+        "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.",
+      ]);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: while the bill cannot be checked, a request is offered to try again, and an offer is worded as ever; the first in a row names no key',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await billCheckable(talk, false);
+      const due = waits === DRAFT ? WHAT_ACTS.unchecked : WHAT_ACTS.withdrawal;
+      for (const { resolution, lead } of [MODEL_LATE, NOT_SUPPORTED]) {
+        expect(await answerAs(talk, resolution)).toEqual([lead + due]);
+      }
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + due]);
+      await understoodThere(talk);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      await nothingMore(talk, waits);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: what the line names is what acts: "Repeat." and 7 read the question, "No." and 2 end it, and nothing is sent',
+    async ({ kind, waits }) => {
+      for (const again of ['Repeat.', '7'] as const) {
+        for (const no of ['No.', '2'] as const) {
+          const talk = await givenUp(kind, waits);
+          const asked = askedModel(talk);
+          await answerAs(talk, TIMEOUT);
+          const reading = again === '7' ? pressKey(talk.h, '7') : answer(talk, again);
+          expect((await reading).at(-1), again).toBe(waits.question + WITH_KEYS);
+          const ending = no === '2' ? pressKey(talk.h, '2') : answer(talk, no);
+          expect(await ending, no).toEqual([waits.cancelled]);
+          expect(talk.h.callSession.gate.pending()).toBeNull();
+          expect(askedModel(talk) - asked, 'only the words that came to nothing').toBe(1);
+          expect(acts(talk, waits)).toBe(0);
+        }
+      }
+    },
+  );
+});
+
+describe('[T06] an answer once the call has said that it still cannot tell', () => {
+  it.each(EACH_UNSURE)(
+    '[T06][F05] $call, $what: a yes and a 1 send and withdraw nothing, after words that came to nothing as before them; the yes hears that line again, the 1 has the question read; and nothing is read by itself, to the end',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      for (let time = 0; time < 2; time += 1) {
+        expect(await answer(talk, 'Yes.')).toEqual([waits.cannotTell]);
+        await nothingMore(talk, waits);
+        expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+        await nothingMore(talk, waits);
+      }
+      expect(await pressKey(talk.h, '1')).toEqual([UNCERTAIN, waits.question + WITH_KEYS]);
+      expect(acts(talk, waits)).toBe(0);
+      await answerAs(talk, TIMEOUT);
+      await nothingMore(talk, waits);
+      await talk.h.settle(60_000);
+      const rest = talk.h.fresh();
+      expect(rest.at(-1)).toBe(waits.timedOut);
+      expect(rest.filter((line) => line.startsWith(waits.question))).toEqual([]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][F05] a phone call that is told what it has played, $what: after words that came to nothing, a reading asked for and heard to its end lets a yes count, or a 1, once',
+    async (waits) => {
+      for (const by of ['yes', '1'] as const) {
+        const talk = await givenUp(REPORTED, waits);
+        expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+        expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+        expect(acts(talk, waits), 'before it was heard').toBe(0);
+        await talk.heard();
+        const said =
+          by === '1' ? await pressKey(talk.h, '1') : await answer(talk, 'Yes.', QUESTION_HEARD_MS);
+        expect(said, by).toEqual([statusOf(talk)]);
+        expect(acts(talk, waits), by).toBe(1);
+      }
+    },
+  );
+});
+
+describe('[T06][T12] the line for such words goes by the state it is sent in, and keeps its number', () => {
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: what waits is cancelled before the line is sent: it is worded as with nothing waiting',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      talk.resolver.next = TIMEOUT;
+      talk.h.speak('Tell me a story about a fox.');
+      await answerArrives();
+      expect(talk.h.fresh(), 'sent before the key').toEqual([]);
+      talk.h.press('2');
+      await talk.h.settle();
+      expect(talk.h.fresh()).toEqual([SORRY_FIRST, waits.cancelled]);
+    },
+  );
+
+  it('[T06][T12] a request whose item changed while the bill could not be checked: the look at the bill as the line is sent ends the request, so the line offers no answer to it', async () => {
+    const talk = await givenUp(UNTOLD, DRAFT);
+    const { query, register } = talk.h.fakes;
+    await billCheckable(talk, false);
+    register.setQuantity(COFFEE, 3);
+    talk.resolver.next = TIMEOUT;
+    talk.h.speak('Tell me a story about a fox.');
+    await answerArrives();
+    expect(talk.h.callSession.gate.pending()?.gaveUp, 'it still waits, given up').toBe(true);
+    const own = query.view.bind(query);
+    vi.spyOn(query, 'view').mockImplementationOnce(() => {
+      register.setAvailability(null);
+      return own();
+    });
+    await talk.h.settle();
+    expect(talk.h.fresh()).toEqual([
+      SORRY_FIRST,
+      'Instant coffee changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.',
+    ]);
+    expect(talk.h.callSession.gate.pending(), 'the request has ended').toBeNull();
+    expect(acts(talk, DRAFT)).toBe(0);
+  });
+
+  it.each([
+    { from: 'can', to: 'cannot', before: true, due: WHAT_ACTS.unchecked },
+    { from: 'cannot', to: 'can', before: false, due: WHAT_ACTS.draft },
+  ])(
+    '[T06][T12] a request, the words come while the bill $from be checked, and it $to be by the time the line is sent: the line says what a repeat does then',
+    async ({ before, due }) => {
+      const talk = await givenUp(UNTOLD, DRAFT);
+      await billCheckable(talk, before);
+      talk.resolver.next = TIMEOUT;
+      talk.h.speak('Tell me a story about a fox.');
+      await answerArrives();
+      expect(talk.h.fresh(), 'sent before that changes').toEqual([]);
+      talk.h.fakes.register.setAvailability(before ? 'gap' : null);
+      await talk.h.settle();
+      expect(talk.h.fresh()).toEqual([SORRY + due]);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] a phone call that is told what it has played, $what: once a reading was heard to its end the call has not given up any more, and the line is said alone; given up again, it says what acts again',
+    async (waits) => {
+      const talk = await givenUp(REPORTED, waits);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+      const line = talk.h.queued.at(-1);
+      expect((await pressKey(talk.h, '7')).at(-1)).toBe(waits.question + WITH_KEYS);
+      expect(line?.render(), 'while the reading is not heard yet').toBe(SORRY + whatActs(waits));
+      await talk.heard();
+      expect(talk.h.callSession.gate.pending()).not.toHaveProperty('gaveUp');
+      expect(line?.render(), 'once it was heard').toBe(SORRY);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] a call that is told nothing of what it has played, $what: a line queued before the call gave up has the number it had then: the first in its row names no key, and the second says what acts',
+    async (waits) => {
+      const talk = await opened(UNTOLD, waits);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
+      const first = talk.h.queued.at(-1);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question + WITH_KEYS]);
+      const second = talk.h.queued.at(-1);
+      expect(first?.render(), 'before the call gave up').toBe(SORRY);
+      for (const due of [
+        waits.question + WITH_KEYS,
+        waits.question + WITH_KEYS,
+        waits.cannotTell,
+      ]) {
+        expect((await answer(talk, 'Yes.')).at(-1)).toBe(due);
+      }
+      expect(first?.render()).toBe(SORRY_FIRST);
+      expect(second?.render()).toBe(CANNOT_HELP + whatActs(waits));
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: worded as it is queued, before the failure is counted for the question, the line has the words it has when it is sent after that',
+    async ({ kind, waits }) => {
+      let atOnce: string[] | null = null;
+      const talk = await givenUp(kind, waits, (session) => {
+        const say: FlowSpeechQueue['say'] = (line, options) => {
+          atOnce?.push(line.render());
+          return session.speech.say(line, options);
+        };
+        const speech = Object.create(session.speech, { say: { value: say } }) as FlowSpeechQueue;
+        return Object.create(session, { speech: { value: speech } }) as FlowSession;
+      });
+      await understoodThere(talk);
+      for (const { resolution, due } of [
+        { resolution: TIMEOUT, due: SORRY_FIRST },
+        { resolution: UNSUPPORTED, due: CANNOT_HELP + whatActs(waits) },
+        { resolution: TWO_QUESTIONS_BACK, due: USE_THE_KEYPAD + whatActs(waits) },
+      ]) {
+        const queued: string[] = [];
+        atOnce = queued;
+        expect(await answerAs(talk, resolution), 'as it is sent').toEqual([due]);
+        expect(queued, 'as it is queued').toEqual([due]);
+        atOnce = null;
+      }
+    },
+  );
+
+  it.each([
+    { how: 'does not count the answers that failed', count: undefined },
+    {
+      how: 'cannot say how many answers failed',
+      count: (): number => {
+        throw new Error('The count cannot be read.');
+      },
+    },
+  ])(
+    '[T06][T12] with a draft dialog that $how, every such line is worded as the first in a row, but for the one after two questions back, and the call goes on',
+    async ({ count }) => {
+      const resolver = wordsResolver();
+      const h = await staffedCall({
+        track: () => createFailClosedPlaybackTracker(),
+        parts: (real) => {
+          const { asking } = real.draft;
+          if (asking === undefined) throw new Error('The draft dialog tells of no answers.');
+          const its: QuestionAsking = {
+            again: (reason, session) => {
+              asking.again(reason, session);
+            },
+            answered: () => {
+              asking.answered();
+            },
+            ...(count === undefined ? {} : { failedInARow: count }),
+          };
+          return { ...real, resolver, draft: Object.assign({}, real.draft, { asking: its }) };
+        },
+      });
+      const talk: Talk = { h, resolver, ...UNTOLD.parts(h) };
+      await chooseCoffee(h);
+      expect((await pressKey(h, '2')).at(-1)).toBe(DRAFT.question);
+      for (const due of [DRAFT.question, DRAFT.question + WITH_KEYS, DRAFT.cannotTell]) {
+        expect((await answer(talk, 'Yes.')).at(-1)).toBe(due);
+      }
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP_FIRST]);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + WHAT_ACTS.draft]);
+      expect(await answer(talk, 'No.')).toEqual([DRAFT.cancelled]);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: were speech paused as the line is sent, it would name the keys alone, whatever its number',
+    async ({ kind, waits }) => {
+      let paused = false;
+      const talk = await givenUp(
+        kind,
+        waits,
+        (session) =>
+          Object.create(session, {
+            paused: { value: () => paused || session.paused() },
+          }) as FlowSession,
+      );
+      await understoodThere(talk);
+      const keys = (checkable: boolean): string =>
+        waits === WITHDRAWAL
+          ? ' Press 7 to hear the offer again, or 2 to keep your request.'
+          : checkable
+            ? ' Press 7 to hear the request again, or 2 to cancel it.'
+            : ' Press 7 to try again, or 2 to cancel it.';
+      for (const checkable of [true, false]) {
+        await billCheckable(talk, checkable);
+        for (const { resolution, lead } of [
+          MODEL_LATE,
+          NOT_SUPPORTED,
+          { resolution: TWO_QUESTIONS_BACK, lead: USE_THE_KEYPAD },
+        ]) {
+          talk.resolver.next = resolution;
+          talk.h.speak('Tell me a story about a fox.');
+          await answerArrives();
+          expect(talk.h.fresh(), 'sent before speech is paused').toEqual([]);
+          paused = true;
+          await talk.h.settle();
+          paused = false;
+          expect(talk.h.fresh()).toEqual([lead + keys(checkable)]);
+        }
+      }
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what: a copy that is sent again after an error of the platform has the same words, though the failure has been counted since',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await understoodThere(talk);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      platformSends(talk.h, PLATFORM_ERROR);
+      await talk.h.settle();
+      expect(talk.h.fresh()).toEqual([SORRY_FIRST]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
+      platformSends(talk.h, PLATFORM_ERROR);
+      await talk.h.settle();
+      expect(talk.h.fresh()).toEqual([SORRY + whatActs(waits)]);
+    },
+  );
 });

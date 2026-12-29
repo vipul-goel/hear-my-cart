@@ -89,9 +89,9 @@ import {
  * nothing but `unknown` for every reading of the confirmation (`notCounted`), so that a caller who
  * always answers before the question is over hears in the end that nothing can come of it. The tracker
  * is asked about all of them as that yes comes. Once it has told anything of one, it can tell on this
- * call, and such a yes is not counted: the caller only has to let the question finish. The same is
- * told to the request as a reading of it is rendered (`ReadingContext`), so that a caller whose
- * answers failed is not offered keys that could not work.
+ * call, and such a yes is not counted: the caller only has to let the question finish. The request
+ * can ask for the same as a reading of it is rendered (`ReadingContext`). That is a report: which
+ * keys the question names is the request's to say, and nothing here goes by it.
  *
  * When the call has been silent for a while, nobody speaking, the session tells the gate (`silent`).
  * An armed confirmation whose question is the last thing said asks for a yes or a no, once for each

@@ -404,6 +404,44 @@ describe('[T06] the question names its keys once two answers in a row have come 
     expect(await r.says('Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
   });
 
+  it.each(PAIRS)(
+    '[T06] $what: $first.kind, then $second.kind: it says how many in a row there were, as often as it is asked, and none again after a turn that the call answered',
+    async ({ waits, first, second }) => {
+      const r = await opened(waits);
+      const count = (): number | undefined => r.dialog.asking?.failedInARow?.();
+      expect(count()).toBe(0);
+      await first.happens(r);
+      expect([count(), count()]).toEqual([1, 1]);
+      await second.happens(r);
+      expect(count()).toBe(2);
+      r.onSpeech = comesTo('repeat')(r);
+      await r.says('Say it again.');
+      expect(count(), 'to ask for the question is no failure, and no answer').toBe(2);
+      r.onSpeech = comesTo('answered')(r);
+      await r.says('What is my total?');
+      expect(count()).toBe(0);
+      expect(r.acted()).toBe(waits.before);
+    },
+  );
+
+  it('[T06] it says that none failed with nothing waiting, once what waited has ended, and for the next request', async () => {
+    const r = await rig();
+    const count = (): number | undefined => r.dialog.asking?.failedInARow?.();
+    expect(count(), 'nothing waits').toBe(0);
+    await drafted(r);
+    r.h.fresh();
+    await r.says('Yes.');
+    expect(count()).toBe(1);
+    await drafted(r);
+    r.h.fresh();
+    expect(count(), 'another request').toBe(0);
+    await r.says('Yes.');
+    expect(count()).toBe(1);
+    await r.says('No.');
+    expect(count(), 'cancelled').toBe(0);
+    expect(r.dialog.failures?.count).toBe(0);
+  });
+
   it('[T06] with nothing waiting, telling it does nothing', async () => {
     const r = await rig();
     r.dialog.asking?.again('unclear', r.session());

@@ -31,7 +31,6 @@ import {
   type FlowSession,
   type PendingAnswerResult,
   type ReadAgainReason,
-  type ReadingContext,
   type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
@@ -86,19 +85,20 @@ import {
  *   is read with the keys alone. Once the caller has asked which keys there are, or once
  *   `KEYS_AFTER_FAILED_ANSWERS` answers in a row have come to nothing, it is read with the keys that
  *   answer it as well. The first lasts until a question about the bill is answered; so does the
- *   second, or until any other answer to the caller's words after which the question is read again.
- *   Answers that came to nothing bring the keys only when the playback tracker has told anything of a
- *   reading of this confirmation: until then a 1 could not count either, and is not offered. Such an
- *   answer is a clear yes that the gate did not count (`gateAnswer`), a 1 that it held (`gateKey`), or
- *   words that asked for nothing the call can take up (`asking`).
+ *   second, or until the call has answered other words of the caller (`asking`).
+ *   An answer that came to nothing is a clear yes that the gate did not count (`gateAnswer`), a 1
+ *   that it held (`gateKey`), or words that asked for nothing the call can take up (`asking`). Two of
+ *   them in a row bring the keys on every call, whatever its playback tracker tells of the readings,
+ *   so that a caller whose answers fail always hears how else the question can be answered.
  * - A draft's readback states facts of the bill, so no reading of it is said while the call's view
  *   of the bill is not available, the condition under which a question about the bill is not
  *   answered either. Such a reading renders to no words, which the gate treats as no reading: it
- *   says `READBACK_WITHHELD` in its place (while speech is paused, the same with the keys alone:
- *   `readbackWithheld`), never arms on that line, and tries the reading again at 7 or a repeat asked
- *   for, after the caller speaks, and whenever the question is to be asked again. Until a reading
- *   renders with words, the gate counts no reading it loses to the caller's speech as an interrupted
- *   readback, since none was said. The draft and its confirmation stay meanwhile.
+ *   says the words of `readbackWithheld` in its place, never arms on that line, and tries the reading
+ *   again at 7 or a repeat asked for, after the caller speaks, and whenever the question is to be
+ *   asked again. By the state as it is sent, that line has the same three forms as the question, for
+ *   the same reasons: how to go on in words, with no key; the keys as well; and the keys alone. Until
+ *   a reading renders with words, the gate counts no reading it loses to the caller's speech as an
+ *   interrupted readback, since none was said. The draft and its confirmation stay meanwhile.
  * - A withdraw offer is bound to the open request as it stands when it is made, and only while
  *   that request is unapproved. It ends by consent, by 2, a clear spoken no or the keypad menu
  *   (`cancelled`), by pause, by its own expiry after `WITHDRAW_OFFER_MS`, by another confirmation
@@ -128,23 +128,24 @@ import {
  *   answers that key too. This dialog words the reading itself as it is sent, so it knows by
  *   that when the time is over (`Asking.forHeldOne`). A key the gate did not act on while the draft's
  *   reading was not read, as above, with no reading read since and none in flight, is answered for
- *   every such key, by the bill as the line is sent (`unreadKeyText`): with `READBACK_WITHHELD`
- *   again while the call still cannot check it, and once it can, that the key did not count and how
- *   to hear the request again. A reading the gate lost to the caller's speech in that time was never
- *   sent, and the gate counts no interrupted readback for it, so after such a loss the request still
- *   waits unread. A key that came too early, or while an interrupted readback waits to be read
- *   again, or after the replays stopped, is answered as well, once per reading of the readback.
- *   Should the gate's count of interrupted readbacks move while nothing has been read since
- *   `READBACK_WITHHELD`, which the gate as built never does, a reading would have been counted
- *   that was never sent: below the limit, a key then gets a line that gives no reason and names no
- *   key, once per reading as well, never the line for a key that came too early or for an
+ *   every such key, by the bill as the line is sent (`unreadKeyText`): with the words in place of the
+ *   reading again while the call still cannot check it, and once it can, that the key did not count
+ *   and how to hear the request again; either names the keys. A reading the gate lost to the caller's
+ *   speech in that time was never sent, and the gate counts no interrupted readback for it, so after
+ *   such a loss the request still waits unread. A key that came too early, or while an interrupted
+ *   readback waits to be read again, or after the replays stopped, is answered as well, once per
+ *   reading of the readback. Should the gate's count of interrupted readbacks move while nothing has
+ *   been read since those words, which the gate as built never does, a reading would have been
+ *   counted that was never sent: below the limit, a key then gets a line that gives no reason and
+ *   names no key, once per reading as well, never the line for a key that came too early or for an
  *   interrupted message. Every such line shares one coalescing key, so a burst of keys gives one
  *   line. A line still waiting is dropped once the confirmation ends, and one for a request that
  *   waits unread once a key or words of the caller start a later reading; as that line is sent, it
  *   is said only if the request still waits unread, with no reading in flight. For a draft, the line
  *   after the replays stopped names 7 by what a 7 does as the line is sent: while the call cannot
- *   check the bill then, a 7 gets `READBACK_WITHHELD`, so it says "7 to try again" in place of the
- *   words for hearing the request again. An offer's lines read no view, and their words do not change.
+ *   check the bill then, a 7 gets the words in place of a reading, so it says "7 to try again" in
+ *   place of the words for hearing the request again. An offer's lines read no view, and their words
+ *   do not change.
  * - `gateAnswer` is a report as well, of a clear yes or no, and never consent. For a yes that did not
  *   count it ends a withdraw offer that no longer stands, as above, and otherwise counts the answer
  *   as one that came to nothing. It says nothing: the gate has said so, and reads the question again,
@@ -154,7 +155,9 @@ import {
  * - `asking` tells of words that have the question read again, right before the gate reads it: words
  *   that asked for nothing the call can take up count as an answer that came to nothing; the caller
  *   may have asked for the keys; and once the call has answered them, whatever failed before is past.
- *   Any of them ends a withdraw offer that no longer stands, as above.
+ *   Any of them ends a withdraw offer that no longer stands, as above. It also says how many answers
+ *   in a row have come to nothing (`failedInARow`), for the conversation's own line for such words
+ *   where no question follows it.
  * - It says only: why a draft was refused, the same whether a confirmation waits or not, since the
  *   conversation decides whether the question of one that waits is read again after it (`propose`);
  *   why a send or a withdrawal was refused (never a word of success: the request's status is the
@@ -178,7 +181,10 @@ export const WITHDRAW_OFFER_MS = 45_000;
 /**
  * From this many failed answers in a row, the question of a confirmation is read with the keys that
  * answer it as well (docs/FEATURES.md, section 6.5): the call has then failed to understand twice.
- * That is so only on a call on which a 1 can count, as far as is known (`endingOf`).
+ * The words said in place of a draft's readback name their keys from then on too (`keysDue`), and so
+ * does the conversation's line for such an answer once the gate has given up on the question
+ * (`../controller/conversation.ts`, "Failures in a row"). It is so on every call, whatever its
+ * playback tracker tells of the readings.
  */
 export const KEYS_AFTER_FAILED_ANSWERS = 2;
 
@@ -626,22 +632,22 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   /**
+   * Whether a line about what waits names its keys beside what to say, while speech is on: once the
+   * caller has asked which keys there are, and once `KEYS_AFTER_FAILED_ANSWERS` answers in a row have
+   * come to nothing. It is the same on every call, whatever its tracker tells of a reading.
+   */
+  const keysDue = ({ asking }: Opened): boolean =>
+    asking.keysAsked || asking.failed >= KEYS_AFTER_FAILED_ANSWERS;
+
+  /**
    * How the question of this confirmation ends in the reading that is sent now:
    * - with the keys alone while speech is paused, since nothing said can be an answer then;
-   * - with the keys beside yes and no, once the caller has asked which keys there are;
-   * - the same once answers have failed, but only when the tracker has told anything of a reading of
-   *   this confirmation. On a call whose tracker never does, a 1 can count no more than a yes;
+   * - with the keys beside yes and no, once they are due (`keysDue`);
    * - otherwise with the question itself.
    */
-  const endingOf = (
-    session: FlowSession,
-    { asking }: Opened,
-    reading: ReadingContext,
-  ): QuestionEnding => {
+  const endingOf = (session: FlowSession, record: Opened): QuestionEnding => {
     if (speechPaused(session)) return ANSWER_KEYS_ALONE;
-    if (asking.keysAsked) return ANSWER_KEYS;
-    const failed = asking.failed >= KEYS_AFTER_FAILED_ANSWERS;
-    return failed && reading.playbackKnown() ? ANSWER_KEYS : '';
+    return keysDue(record) ? ANSWER_KEYS : '';
   };
 
   /**
@@ -840,20 +846,19 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
 
   /**
    * A draft's readback, as each reading is sent. It states facts of the bill, so while the call's
-   * view of the bill is not available it renders to no words, and the gate says `READBACK_WITHHELD`
-   * in its place. Reading the view can end the confirmation (a view made whole again may show the
-   * line changed): nothing is read for a confirmation that has ended.
+   * view of the bill is not available it renders to no words, and the gate says the words of
+   * `readbackWithheld` in its place. Reading the view can end the confirmation (a view made whole
+   * again may show the line changed): nothing is read for a confirmation that has ended.
    */
   const draftReadbackNow = (
     session: FlowSession,
     record: DraftRecord,
     facts: DraftFacts,
-    reading: ReadingContext,
   ): string => {
     readbackSent(record);
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
-    const words = draftReadback(facts, endingOf(session, record, reading));
+    const words = draftReadback(facts, endingOf(session, record));
     if (words !== '') {
       record.readings.withheldAt = null;
       record.readings.withheldUncounted = false;
@@ -965,13 +970,13 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
             subject: { kind: 'draft', draftId },
             targetVersion: lineVersion,
             currentTargetVersion: () => facades.draft.targetVersion(draftId),
-            readback: (reading) => draftReadbackNow(session, record, facts, reading),
+            readback: () => draftReadbackNow(session, record, facts),
             // The gate asks for these only when the reading it waits on rendered to no words.
             readbackWithheld: () => {
               const count = interruptionsOf(session, record);
               record.readings.withheldAt = count;
               record.readings.withheldUncounted = count === null;
-              return readbackWithheld(pausedNow(session));
+              return readbackWithheld(pausedNow(session), keysDue(record));
             },
             expiresAt,
           });
@@ -1014,11 +1019,9 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // Rendered as each reading is sent: an offer for a request approved since is never read, even
       // before the call hears of the approval. A key or an answer meanwhile ends the offer
       // (`endIfOfferGone`).
-      readback: (reading) => {
+      readback: () => {
         readbackSent(record);
-        return standsAsOffered(record)
-          ? withdrawOffer(record.item, endingOf(session, record, reading))
-          : '';
+        return standsAsOffered(record) ? withdrawOffer(record.item, endingOf(session, record)) : '';
       },
       expiresAt: clock.now() + WITHDRAW_OFFER_MS,
     });
@@ -1251,6 +1254,9 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         if (asking === undefined) return;
         asking.failed = 0;
         asking.keysAsked = false;
+      },
+      failedInARow(): number {
+        return pendingRecord()?.asking.failed ?? 0;
       },
     }),
 

@@ -65,9 +65,9 @@ const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
 const CANNOT_TELL =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
-/** Said in place of a draft's reading while the bill cannot be checked. */
+/** Said in place of a draft's reading while the bill cannot be checked: no key, as none is due. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 /** In answer to speech: the status is asked for in words. */
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 
@@ -568,7 +568,7 @@ describe('[T06] no reading for these', () => {
     const c = { h, resolver };
     await DRAFT.open(h);
     expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
-    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
+    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL + WITH_KEYS]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     expect(await answered(c, TOTAL)).toEqual([
       queryAnswer(h.fakes.query.view(), { field: 'total' }),

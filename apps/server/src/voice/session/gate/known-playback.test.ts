@@ -23,8 +23,8 @@ import {
 /*
  * What the consent gate makes of whether the playback tracker has told anything at all of the
  * readings of a confirmation (docs/FEATURES.md, section 6.5; docs/TEST_PLAN.md, T06): what it tells
- * the request, which names the keys by it, and how often it has the question read again for a caller
- * who says yes over it. Neither has a part in what a consent needs.
+ * the request, if the request asks as the question is read, and how often it has the question read
+ * again for a caller who says yes over it. Neither has a part in what a consent needs.
  */
 
 const UNCERTAIN = sessionPrompts.consentUncertain();

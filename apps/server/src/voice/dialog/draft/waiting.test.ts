@@ -4,15 +4,23 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
 import { KEY_LINES, keyResultText } from './spoken.js';
-import { requestFor, stoppedChoices, stoppedKeys, type WaitingSubject } from './waiting.js';
+import {
+  requestFor,
+  stoppedChoices,
+  stoppedKeys,
+  waitingChoices,
+  waitingKeys,
+  type WaitingSubject,
+} from './waiting.js';
 
 /*
  * A confirmation still waiting for its answer, as the call's lines speak of it (docs/TRD.md, section
- * 9.4; docs/EDGE_CASES.md, EC-CONS-25): what a line names for it once the replays have stopped, and
- * the name of its request. Only the line that stops the replays and the line for a key after that
- * name keys here: in every other state the question is read again instead. A 1 that came while the
- * caller's words were open has no line here either: the consent gate says that nothing was sent, and
- * asks again. Every expectation is the exact sentence the caller hears.
+ * 9.4; docs/EDGE_CASES.md, EC-CONS-25): what a line names for it once the replays have stopped, or
+ * once the call has said that it still cannot tell whether the question was heard, and the name of
+ * its request. Only the lines said there name keys here: in every other state the question is read
+ * again instead. A 1 that came while the caller's words were open has no line here either: the
+ * consent gate says that nothing was sent, and asks again. Every expectation is the exact sentence
+ * the caller hears.
  */
 
 const fakes = createFakeFacades({ clock: createFakeScheduler(1_000_000) });
@@ -63,6 +71,46 @@ describe('[T12] what the line that stops the replays offers while speech is on',
         expect(choices.match(/\d|hash key/gu), subject).toEqual(keys.match(/\d|hash key/gu));
         expect(choices, subject).not.toMatch(/\b[01]\b|\byes\b/iu);
         expect(keys, subject).not.toMatch(/\bsay\b/iu);
+      }
+    }
+  });
+});
+
+describe('[T06][T12] what a line offers once the call has said that it still cannot tell whether the question was heard', () => {
+  it('[T06][T12] while speech is on: a repeat or 7, and a no or 2, each with what to say before the key', () => {
+    expect(waitingChoices('draft')).toBe(
+      'Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.',
+    );
+    expect(waitingChoices('draft', false)).toBe(
+      'Say repeat or press 7 to try again, or say no or press 2 to cancel it.',
+    );
+    for (const canCheckBill of [true, false]) {
+      expect(waitingChoices('withdrawal', canCheckBill)).toBe(
+        'Say repeat or press 7 to hear the offer again, or say no or press 2 to keep your request.',
+      );
+    }
+  });
+
+  it('[T06][T12] while speech is paused: 7 and 2 alone', () => {
+    expect(waitingKeys('draft')).toBe('Press 7 to hear the request again, or 2 to cancel it.');
+    expect(waitingKeys('draft', false)).toBe('Press 7 to try again, or 2 to cancel it.');
+    for (const canCheckBill of [true, false]) {
+      expect(waitingKeys('withdrawal', canCheckBill)).toBe(
+        'Press 7 to hear the offer again, or 2 to keep your request.',
+      );
+    }
+  });
+
+  it('[T06][T12] neither offers a yes, a 1, or the hash key, which does nothing there', () => {
+    for (const subject of SUBJECTS) {
+      for (const canCheckBill of [true, false]) {
+        for (const words of [
+          waitingChoices(subject, canCheckBill),
+          waitingKeys(subject, canCheckBill),
+        ]) {
+          expect(words.match(/\d/gu), subject).toEqual(['7', '2']);
+          expect(words, subject).not.toMatch(/\byes\b|hash key|\bstar\b/iu);
+        }
       }
     }
   });

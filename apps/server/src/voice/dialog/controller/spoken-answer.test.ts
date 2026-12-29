@@ -90,6 +90,9 @@ const TIMED_OUT =
 const ALERT = 'Two loaves of bread are on the register.';
 /** Said in place of a draft's reading while the bill cannot be checked. */
 const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
+/** The same with its keys, once two answers in a row came to nothing. */
+const WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 const TOTAL: Resolution = { kind: 'query', question: { field: 'total' } };
@@ -669,7 +672,7 @@ describe('[T06] words that ask for nothing the call can take up: the line that s
     h.fresh();
     resolver.next = UNSUPPORTED;
     expect(await answer(h, 'Tell me a story about a fox.')).toEqual([CANNOT_HELP, WITHHELD]);
-    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, WITHHELD]);
+    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, WITHHELD_WITH_KEYS]);
     actedOn(h, DRAFT, 0);
     h.fakes.register.setAvailability(null);
     await h.settle(3_000);
@@ -979,9 +982,9 @@ describe('[T06] a caller who says nothing after the question', () => {
   it('[T06][F05] with a tracker that knows no line to be over, hears why it is read again, at most twice, and no key or yes sends it', async () => {
     const h = await staffedCall({ track: () => createFailClosedPlaybackTracker() });
     await DRAFT.open(h);
-    // Two failures in a row, and still no keys: on this call no key could send it either.
+    // Two failures in a row: the question comes with its keys, as on every call.
     expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
-    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
+    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL + WITH_KEYS]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     await h.settle(60_000);
