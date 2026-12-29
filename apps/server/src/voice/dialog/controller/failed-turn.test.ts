@@ -21,9 +21,10 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  * Speech after a readback heard to the end, when a step fails on the caller's words (docs/TRD.md,
  * section 9.4; docs/EDGE_CASES.md, EC-CONS-25). While the call is still working out what the caller
  * said, a 1 sends nothing. Words a step failed on are never worked out, so the wait lasts until the
- * first 1, which gets the line for a held 1; the next fresh 1 sends. A failure counts only for the
- * turn it happened in: when another input fails while the model answers, the turn's answer still
- * ends the wait.
+ * first 1, for which the call says that nothing was sent and asks the question again; a fresh 1
+ * sends once that was heard to its end. A failure counts only for the turn it happened in: when
+ * another input fails while the model answers, the turn's answer still ends the wait, and the
+ * question comes again after it.
  *
  * Each call is a staffed call on the sample basket. The keypad menu drafts the removal of the first
  * item and its readback is heard to the end; then the caller speaks and one step fails. The resolver
@@ -55,9 +56,11 @@ const TURN_MS = 5_000;
 const MODEL_MS = 1_000;
 /** What the caller says once the readback has been heard. Only the resolver hears it. */
 const WORDS = 'Actually, wait.';
-/** The line for a held 1 while the removal of the first item, instant coffee, waits armed. */
-const HELD =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+/** The line for a 1 that did not count while a request waits. */
+const NOT_COUNTED = 'Nothing was sent yet. Let me ask again.';
+/** The question of the removal of the first item, instant coffee, as the gate reads it. */
+const QUESTION =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 
 const TOTAL: Resolution = Object.freeze({
   kind: 'query',
@@ -207,8 +210,8 @@ function breakableSession(flow: CallFlow, faults: Faults): CallFlow {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(sessionTurns.get(turn) ?? turn);
+      understood: (turn, then) => {
+        session.gate.understood(sessionTurns.get(turn) ?? turn, then);
       },
     });
     wrapped = Object.freeze({
@@ -311,8 +314,24 @@ function firstLine(h: ConversationHarness): LineFacts {
 }
 
 /**
- * The first 1 sends nothing and gets the line for a held 1; the next fresh 1 sends exactly one
- * request. The words reached the conversation and were never reported as worked out.
+ * A 1 before the question that was just asked again has been heard to its end sends nothing; the
+ * first 1 after it sends exactly one request.
+ */
+async function expectSentOnceHeard(h: ConversationHarness): Promise<void> {
+  expect(h.callSession.gate.pending()?.state, 'the question is being read').toBe('reading');
+  h.press('1');
+  await h.settle(TURN_MS);
+  expect(submits(h), 'requests sent before the question was heard').toBe(0);
+  await h.armReadback();
+  h.press('1');
+  await h.settle(TURN_MS);
+  expect(submits(h), 'requests sent by the 1 after it').toBe(1);
+}
+
+/**
+ * The first 1 sends nothing, and the caller is told so and hears the question again; only a 1 after
+ * that was heard sends, exactly one request. The words reached the conversation and were never
+ * reported as worked out.
  */
 async function expectHeldThenSentOnce(h: ConversationHarness): Promise<void> {
   expect(h.turns, 'the words reached the conversation').toHaveLength(1);
@@ -320,10 +339,8 @@ async function expectHeldThenSentOnce(h: ConversationHarness): Promise<void> {
   h.press('1');
   await h.settle(TURN_MS);
   expect(submits(h), 'requests sent by the first 1').toBe(0);
-  expect(h.fresh(), 'what the caller hears for the first 1').toEqual([HELD]);
-  h.press('1');
-  await h.settle(TURN_MS);
-  expect(submits(h), 'requests sent by the next fresh 1').toBe(1);
+  expect(h.fresh(), 'what the caller hears for the first 1').toEqual([NOT_COUNTED, QUESTION]);
+  await expectSentOnceHeard(h);
   expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
   expect(h.understood, 'the turns reported as worked out').toEqual([]);
 }
@@ -361,7 +378,7 @@ const UNREADABLE_STATUS = {
 } as unknown as CallMessage;
 
 describe('[T06] words a step failed on do not end the wait after a readback', () => {
-  it('[T06] the resolver throws at once: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request', async () => {
+  it('[T06] the resolver throws at once: the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
     resolver.answer = () => {
@@ -374,7 +391,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     await expectHeldThenSentOnce(h);
   });
 
-  it('[T06] the resolver rejects: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request', async () => {
+  it('[T06] the resolver rejects: the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
     resolver.answer = () => Promise.reject(new Error('The resolver failed on these words.'));
@@ -385,7 +402,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     await expectHeldThenSentOnce(h);
   });
 
-  it('[T06] routing throws (help asked for, and the key table it reads outside any guard fails): the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request', async () => {
+  it('[T06] routing throws (help asked for, and the key table it reads outside any guard fails): the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
     resolver.answer = () => {
@@ -401,7 +418,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
   });
 
   it.each(GUARDED_STEPS)(
-    '[T06] $module throws inside its guard: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request',
+    '[T06] $module throws inside its guard: the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request',
     async ({ step, change, resolution }) => {
       const { h, resolver } = await callWith(change);
       await removalArmed(h);
@@ -414,7 +431,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     },
   );
 
-  it("[T06] the speech queue throws on the turn's answer: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request", async () => {
+  it("[T06] the speech queue throws on the turn's answer: the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request", async () => {
     const { h, resolver, faults } = await callWithFaults();
     await removalArmed(h);
     resolver.answer = () => {
@@ -429,7 +446,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     await expectHeldThenSentOnce(h);
   });
 
-  it('[T06] routing the speech throws before the resolver is asked (the view cannot be read): the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request', async () => {
+  it('[T06] routing the speech throws before the resolver is asked (the view cannot be read): the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
     const { h, resolver, faults } = await callWithFaults();
     await removalArmed(h);
     faults.view = true;
@@ -441,7 +458,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     await expectHeldThenSentOnce(h);
   });
 
-  it("[T06] the turn's act throws when the answer comes: the first 1 sends nothing and gets the line for a held 1, and the next fresh 1 sends one request", async () => {
+  it("[T06] the turn's act throws when the answer comes: the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request", async () => {
     const { h, resolver, faults } = await callWithFaults();
     await removalArmed(h);
     resolver.answer = () => {
@@ -458,7 +475,7 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
 });
 
 describe('[T06] a failure counts only for the turn it happened in', () => {
-  it('[T06] a message the call fails on while the model answers does not count for the turn: the answer is said, the turn is worked out, and a fresh 1 after the answer sends one request at once', async () => {
+  it('[T06] a message the call fails on while the model answers does not count for the turn: the answer is said, the turn is worked out, and a fresh 1 sends one request once the question that follows was heard', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
     resolver.answer = () => later(h, MODEL_MS, TOTAL);
@@ -467,21 +484,20 @@ describe('[T06] a failure counts only for the turn it happened in', () => {
     h.fakes.pairing.deliver(UNREADABLE_STATUS);
     expect(failedSteps(h), 'the message failed while the model answered').toEqual(['message']);
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'the answer').toEqual([
+    expect(h.fresh(), 'the answer, and the question').toEqual([
       queryAnswer(h.fakes.query.view(), { field: 'total' }),
+      QUESTION,
     ]);
     expect(failedSteps(h), 'the steps that failed').toEqual(['message']);
     expect(h.turns, 'the words reached the conversation').toHaveLength(1);
     expect(h.understood, 'the turns reported as worked out').toEqual(
       h.turns.map((spoken) => spoken.turn),
     );
-    h.press('1');
-    await h.settle(TURN_MS);
-    expect(submits(h), 'requests sent by the 1').toBe(1);
-    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(HELD);
+    await expectSentOnceHeard(h);
+    expect(h.fresh(), 'what the caller hears for the keys').not.toContain(NOT_COUNTED);
   });
 
-  it('[T06] an earlier turn whose answer fails while the model answers a later one does not count for the later one: its answer is said, it is worked out, and a fresh 1 after the answer sends one request at once', async () => {
+  it('[T06] an earlier turn whose answer fails while the model answers a later one does not count for the later one: its answer is said, it is worked out, and a fresh 1 sends one request once the question that follows was heard', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
     resolver.answer = () => laterFailure(h, 2 * MODEL_MS);
@@ -491,17 +507,16 @@ describe('[T06] a failure counts only for the turn it happened in', () => {
     h.speak('What is the total?');
     await h.settle(TURN_MS);
     expect(failedSteps(h), 'the steps that failed').toEqual(['resolve']);
-    expect(h.fresh(), 'the answer').toEqual([
+    expect(h.fresh(), 'the answer, and the question').toEqual([
       queryAnswer(h.fakes.query.view(), { field: 'total' }),
+      QUESTION,
     ]);
     const [earlier, latest] = h.turns;
     if (earlier === undefined || latest === undefined) throw new Error('expected two turns');
     // The earlier turn is no longer current when its answer fails, so it is reported all the same;
     // the gate ignores it.
     expect(h.understood, 'the turns reported as worked out').toEqual([earlier.turn, latest.turn]);
-    h.press('1');
-    await h.settle(TURN_MS);
-    expect(submits(h), 'requests sent by the 1').toBe(1);
-    expect(h.fresh(), 'what the caller hears for the 1').not.toContain(HELD);
+    await expectSentOnceHeard(h);
+    expect(h.fresh(), 'what the caller hears for the keys').not.toContain(NOT_COUNTED);
   });
 });

@@ -4,6 +4,7 @@ import { sessionPrompts } from '../../templates/session-prompts.js';
 import { createTurnSerialiser } from '../turns/index.js';
 import { MAX_INTERRUPTED_READBACKS, READ_AGAIN_REASONS, type Turn } from '../types.js';
 import {
+  GUARD_MS,
   LIFE_MS,
   QUESTION,
   QUIET_MS,
@@ -20,7 +21,9 @@ import {
  * confirmation from when they arrive. A silence that finds the question heard and still held has it
  * read again, and that reading ends the hold, while the call may still be at the words. When its
  * answer is then a question back, a 1 is likely meant for that question: the confirmation is held
- * again, and no more than that.
+ * again, and no more than that. A 1 for a held confirmation sends nothing and has its question asked
+ * again; one that comes while a reading still plays leaves the hold, since the question back may
+ * wait behind that reading.
  */
 
 const NOT_COUNTED = (subject: Subject): string => sessionPrompts.answerNotCounted(subject);
@@ -94,9 +97,38 @@ function bring(subject: Subject, when: When): Late {
   return late;
 }
 
+/**
+ * A 1 for a confirmation that is held, with its question heard to its end. It sends and withdraws
+ * nothing: the caller hears that, and the question again. No further 1 counts before that reading was
+ * heard to its end; then one does, once.
+ */
+function expectAskedAgainForOne(h: GateHarness, what = 'a 1 while held'): void {
+  const before = h.current();
+  const over = [...h.over];
+  expect(h.gate.key('1'), what).toBe('held');
+  const asked = h.current();
+  expect(asked, 'the same confirmation').toEqual({
+    ...before,
+    state: 'reading',
+    utteranceId: asked.utteranceId,
+  });
+  expect(asked.utteranceId, 'a new reading').not.toBe(before.utteranceId);
+  expect(h.gate.key('1'), 'before that reading is said').toBe('discarded');
+  expect(h.fresh()).toEqual([NOT_COUNTED(h.subject), QUESTION[h.subject]]);
+  expect(h.gate.key('1'), 'while it is said').toBe('discarded');
+  h.report('finished');
+  h.scheduler.advanceBy(GUARD_MS - 1);
+  expect(h.gate.key('1'), 'inside the guard window').toBe('discarded');
+  h.scheduler.advanceBy(1);
+  expect(h.over, 'nothing is over').toEqual(over);
+  expect(h.gate.key('1'), 'the 1 after that reading').toBe('consented');
+  expect(h.gate.key('1'), 'once').toBe('not-pending');
+  expect(h.over).toEqual([...over, 'consented']);
+}
+
 describe('[T06] the call asks something back once a silence has had the question read again', () => {
   it.each(CASES)(
-    '[T06] $subject, as that reading $when: the first 1 sends and withdraws nothing, and the next one counts',
+    '[T06] $subject, as that reading $when: a 1 sends and withdraws nothing and has the question asked again, and only a 1 after that counts',
     ({ subject, when }) => {
       // Without a question back, a 1 after that reading counts.
       const plain = readInSilence(subject).h;
@@ -105,15 +137,8 @@ describe('[T06] the call asks something back once a silence has had the question
 
       const { h } = askedBackLate(subject, when);
       if (when !== 'was heard to its end') h.heardToTheEnd();
-      const before = h.current();
-      expect(h.gate.key('1')).toBe('held');
-      expect(h.over, 'nothing is over').toEqual([]);
-      expect(h.current(), 'and the question waits as it did, heard').toEqual(before);
-      expect(h.fresh(), 'the gate says nothing itself').toEqual([]);
-
-      expect(h.gate.key('1')).toBe('consented');
+      expectAskedAgainForOne(h);
       expect(h.over).toEqual(['consented']);
-      expect(h.gate.key('1'), 'once').toBe('not-pending');
     },
   );
 
@@ -131,13 +156,14 @@ describe('[T06] the call asks something back once a silence has had the question
   );
 
   it.each(['still waits to be said', 'is being said'] as const)(
-    '[T06] a 1 while that reading %s comes too early, as ever, and is the first 1: the next one, with the reading heard, counts',
+    '[T06] a 1 while that reading %s comes too early, as ever, and leaves the hold: the next one, with the reading heard, has the question asked again',
     (when) => {
       const { h } = askedBackLate('draft', when);
       expect(h.gate.key('1')).toBe('discarded');
+      expect(h.gate.key('1'), 'however often').toBe('discarded');
       expect(h.over).toEqual([]);
       h.heardToTheEnd();
-      expect(h.gate.key('1')).toBe('consented');
+      expectAskedAgainForOne(h);
     },
   );
 
@@ -148,19 +174,20 @@ describe('[T06] the call asks something back once a silence has had the question
     expect(h.fresh()).toEqual([sessionPrompts.consentUncertain(), QUESTION.draft]);
     h.heardToTheEnd();
     h.gate.askedBack(turn);
-    expect(h.gate.key('1')).toBe('held');
-    expect(h.gate.key('1')).toBe('consented');
+    expectAskedAgainForOne(h);
   });
 });
 
 describe('[T06] the hold that comes back with a question back ends as every hold does', () => {
-  it('[T06] with the first 1, whatever the gate answers for it', () => {
+  it('[T06] with a 1 that has the question read again, also when it does so because the finish was taken back', () => {
     const { h } = askedBackLate();
     h.know('unknown');
     expect(h.gate.key('1'), 'the finish was taken back').toBe('reprompted');
     expect(h.fresh()).toEqual([sessionPrompts.consentUncertain(), QUESTION.draft]);
     h.heardToTheEnd();
     expect(h.gate.key('1')).toBe('consented');
+
+    expectAskedAgainForOne(askedBackLate().h);
   });
 
   it('[T06] when a 7 has the question read again', () => {
@@ -244,6 +271,7 @@ describe('[T06] the hold that comes back with a question back ends as every hold
     h.gate.heard(next);
     h.gate.understood(turn);
     expect(h.gate.key('1'), 'the turn asked back about is over').toBe('held');
+    h.heardToTheEnd();
     h.gate.heard(next);
     h.gate.understood(next);
     expect(h.gate.key('1'), 'the next words are worked out').toBe('consented');
@@ -371,11 +399,10 @@ describe('[T06] a question back only ever adds a hold', () => {
     h.scheduler.advanceBy(QUIET_MS);
     expect(h.fresh()).toEqual([QUESTION.draft]);
     h.heardToTheEnd();
-    expect(h.gate.key('1')).toBe('held');
-    expect(h.gate.key('1')).toBe('consented');
+    expectAskedAgainForOne(h);
   });
 
-  it('[T06] whatever it is given, it never throws; a value that is no turn holds until the first 1', () => {
+  it('[T06] whatever it is given, it never throws; a value that is no turn holds until the question is read again', () => {
     const values: readonly [string, unknown][] = [
       ['null', null],
       ['undefined', undefined],
@@ -393,8 +420,7 @@ describe('[T06] a question back only ever adds a hold', () => {
       expect(() => {
         h.gate.understood(value as Turn);
       }).not.toThrow();
-      expect(h.gate.key('1'), what).toBe('held');
-      expect(h.gate.key('1'), what).toBe('consented');
+      expectAskedAgainForOne(h, what);
     }
   });
 

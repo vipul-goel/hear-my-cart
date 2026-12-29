@@ -56,7 +56,6 @@ import {
   withdrawRefusalText,
   withdrawalEndedText,
   type KeyLine,
-  type StillWaiting,
 } from './spoken.js';
 import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
@@ -85,11 +84,12 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   as each reading is sent (`endingOf`). While speech is paused only a key can be an answer, so it
  *   is read with the keys alone. Once the caller has asked which keys there are, or once
  *   `KEYS_AFTER_FAILED_ANSWERS` answers in a row have come to nothing, it is read with the keys that
- *   answer it as well, until a question about the bill is answered. Answers that came to nothing
- *   bring the keys only when the playback tracker has told anything of a reading of this
- *   confirmation: until then a 1 could not count either, and is not offered. Such an answer is a
- *   clear yes that the gate did not count (`gateAnswer`), or words that asked for nothing the call can
- *   take up (`asking`).
+ *   answer it as well. The first lasts until a question about the bill is answered; so does the
+ *   second, or until any other answer to the caller's words after which the question is read again.
+ *   Answers that came to nothing bring the keys only when the playback tracker has told anything of a
+ *   reading of this confirmation: until then a 1 could not count either, and is not offered. Such an
+ *   answer is a clear yes that the gate did not count (`gateAnswer`), a 1 that it held (`gateKey`), or
+ *   words that asked for nothing the call can take up (`asking`).
  * - A draft's readback states facts of the bill, so no reading of it is said while the call's view
  *   of the bill is not available, the condition under which a question about the bill is not
  *   answered either. Such a reading renders to no words, which the gate treats as no reading: it
@@ -118,61 +118,53 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   Inside such a delivery it only reads, ends a confirmation, discards a draft and queues words.
  *   The gate's own check of the target version at consent stays as the second guard.
  * - `gateKey` is a report, never consent. It first ends a withdraw offer whose request no longer
- *   stands as offered, as above, and says nothing about the key. Otherwise, a 1 the gate held is
- *   answered with words saying it did not count, then naming the request still waiting and the
- *   keys that act on it as the confirmation stands when the line is sent, as `waiting` gives it
- *   (below). The gate holds a 1 only while armed, so the line names 1, 2 and 7 unless the
- *   confirmation has changed by then: once the replays have stopped it names 7, 2 and the hash key,
- *   and while it is being read again, after a 7, or counts as being read, it names no request and
- *   no key. A key the gate did not act on while the draft's reading was not read, as above, with
- *   no reading read since and none in flight, is answered with `READBACK_WITHHELD` again, for every
- *   such key. A reading the gate lost to the caller's speech in that time was never sent, and the
- *   gate counts no interrupted readback for it, so after such a loss those words still stand. A
- *   key that came too early, or while an interrupted readback waits to be read again, or after the
- *   replays stopped, is answered as well, once per reading of the readback. Should the gate's count
- *   of interrupted readbacks move while nothing has been read since `READBACK_WITHHELD`, which the
- *   gate as built never does, a reading would have been counted that was never sent: below the
- *   limit, a key then gets a line that gives no reason and names no key, once per reading as well,
- *   never the line for a key that came too early or for an interrupted message. Every such line
- *   shares one coalescing key, so a burst of keys gives one line. A line still waiting is dropped
- *   once the confirmation ends, and one with `READBACK_WITHHELD` once a 7 or a re-prompt starts a
- *   later reading; as that line is sent, it is said only if those words still stand, with no
- *   reading in flight. The line for a held 1 answers no speech turn until the conversation tells
- *   of a repeat asked for in speech that went to the last answer again after the line was first
- *   worded (`answers.again`), whether or not that repeat says this line; from then, it answers the
- *   turn of the latest such repeat, and names the request and its keys only once that turn is
- *   known to have been reported to the gate as worked out (`asAnswered`). For a draft, the line
- *   for a held 1 and the line after the replays stopped name 7 by what a 7 does as the line is
- *   sent: while the call cannot check the bill then, a 7 gets `READBACK_WITHHELD`, so they say "7
- *   to try again" in place of the words for hearing the request again. The line for a held 1
- *   reads the view before the confirmation, since reading it can end the confirmation. An offer's
- *   lines read no view, and their words do not change.
+ *   stands as offered, as above, and says nothing about the key. Otherwise, a 1 the gate held, since
+ *   words of the caller or a question back of the call were open, counts as an answer that came to
+ *   nothing, as a yes that did not count does, and gets no line here: the gate has said that nothing
+ *   was sent, and reads the question again, which is worded after this. Until that reading is sent, a
+ *   key the gate did not act on gets no line either, whichever it is: the question is on its way, and
+ *   answers that key too. This dialog words the reading itself as it is sent, so it knows by
+ *   that when the time is over (`Asking.forHeldOne`). A key the gate did not act on while the draft's
+ *   reading was not read, as above, with no reading read since and none in flight, is answered with
+ *   `READBACK_WITHHELD` again, for every such key. A reading the gate lost to the caller's speech in
+ *   that time was never sent, and the gate counts no interrupted readback for it, so after such a
+ *   loss those words still stand. A key that came too early, or while an interrupted readback waits
+ *   to be read again, or after the replays stopped, is answered as well, once per reading of the
+ *   readback. Should the gate's count of interrupted readbacks move while nothing has been read
+ *   since `READBACK_WITHHELD`, which the gate as built never does, a reading would have been counted
+ *   that was never sent: below the limit, a key then gets a line that gives no reason and names no
+ *   key, once per reading as well, never the line for a key that came too early or for an
+ *   interrupted message. Every such line shares one coalescing key, so a burst of keys gives one
+ *   line. A line still waiting is dropped once the confirmation ends, and one with
+ *   `READBACK_WITHHELD` once a key starts a later reading; as that line is sent, it is said only if
+ *   those words still stand, with no reading in flight. For a draft, the line after the replays
+ *   stopped names 7 by what a 7 does as the line is sent: while the call cannot check the bill then,
+ *   a 7 gets `READBACK_WITHHELD`, so it says "7 to try again" in place of the words for hearing the
+ *   request again. An offer's lines read no view, and their words do not change.
  * - `gateAnswer` is a report as well, of a clear yes or no, and never consent. For a yes that did not
  *   count it ends a withdraw offer that no longer stands, as above, and otherwise counts the answer
  *   as one that came to nothing. It says nothing: the gate has said so, and reads the question again,
  *   which is worded after this. For a no that cancelled a draft after the call had asked back
  *   another question, it has the line for that ending name the request that is gone, since the
  *   caller may have meant the other question.
+ * - `asking` tells of words that have the question read again, right before the gate reads it: words
+ *   that asked for nothing the call can take up count as an answer that came to nothing; the caller
+ *   may have asked for the keys; and once the call has answered them, whatever failed before is past.
+ *   Any of them ends a withdraw offer that no longer stands, as above.
  * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
- *   refusals and its help, and here for the refusal of a draft and the line for a held 1
- *   (`stageOf`): the gate's own state, except that a draft whose reading was not read, as above,
- *   with no reading read since (a reading lost before it was sent is not read), counts as being
- *   read, also once the replays have stopped, since the gate then tries that reading again by
- *   itself once the caller has spoken; and an offer whose request no longer stands as offered
- *   counts as being read in every state, since any key the gate takes ends it. Lines name no key
- *   for either. It only reads: the gate's pending confirmation, this dialog's records, and for an
- *   offer the open request.
- * - It says only: why a draft was refused, followed in the same line, while a confirmation of this
- *   dialog waits for its answer, by what is still waiting and the keys that act on it, as `waiting`
- *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
- *   `basketClosed`, when that request could not be sent either, nothing after a reason with no
- *   words of its own, and nothing in answer to a speech turn that is not known by then to have
- *   been reported to the gate as worked out, since a 1 might not count, also when a later spoken
- *   repeat says the line again in answer to its own turn: `answers`; for a draft still waiting,
- *   "7 to try again" while the view read for the line shows that the bill cannot be checked); why
- *   a send or a withdrawal was refused (never a word of success: the request's status is the
+ *   help, its recovery prompt and its refusal of an unsupported request (`stageOf`): the gate's own
+ *   state, except that a draft whose reading was not read, as above, with no reading read since (a
+ *   reading lost before it was sent is not read), counts as being read, also once the replays have
+ *   stopped, since the gate then tries that reading again by itself once the caller has spoken; and
+ *   an offer whose request no longer stands as offered counts as being read in every state, since any
+ *   key the gate takes ends it. It only reads: the gate's pending confirmation, this dialog's
+ *   records, and for an offer the open request.
+ * - It says only: why a draft was refused, the same whether a confirmation waits or not, since the
+ *   conversation decides whether the question of one that waits is read again after it (`propose`);
+ *   why a send or a withdrawal was refused (never a word of success: the request's status is the
  *   controller's to say); how a confirmation ended without consent; and what happened to a key.
- *   The readback, the withdraw offer and what is said for a yes that did not count are the gate's.
+ *   The readback, the withdraw offer and what is said for a yes or a held 1 that did not count are
+ *   the gate's.
  * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
  *   read that fails on its own (of the view, the open request, the current draft or the gate's
  *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
@@ -242,19 +234,30 @@ interface DraftReadings {
   withheldUncounted: boolean;
 }
 
-/**
- * What became of the answers to the question of a confirmation, for how its next reading ends
- * (`endingOf`). An answered question about the bill sets both back.
- */
+/** What became of the answers to the question of a confirmation. */
 interface Asking {
   /**
-   * The answers in a row that came to nothing: a clear yes that the gate did not count, or words
-   * that asked for nothing the call can take up.
+   * The answers in a row that came to nothing: a clear yes that the gate did not count, a 1 that it
+   * held, or words that asked for nothing the call can take up. None again once the call has answered
+   * a question about the bill, or has given any other answer after which the question is read again.
+   * It words the next reading (`endingOf`).
    */
   failed: number;
-  /** Whether the caller has asked which keys there are. */
+  /**
+   * Whether the caller has asked which keys there are, until a question about the bill is answered.
+   * It words the next reading too.
+   */
   keysAsked: boolean;
+  /**
+   * The reading that the gate has queued for a 1 it held, until that reading is sent, which this
+   * dialog sees as it words it (`readbackSent`). A key that the gate did not act on until then is
+   * answered by it, whichever key it is. Null at every other time.
+   */
+  forHeldOne: UtteranceId | null;
 }
+
+/** What is known of the answers to a question that has just been asked for the first time. */
+const nothingAnswered = (): Asking => ({ failed: 0, keysAsked: false, forHeldOne: null });
 
 /** A draft confirmation this dialog opened. */
 interface DraftRecord {
@@ -285,34 +288,6 @@ function names(record: Opened, subject: ConfirmationSubject): boolean {
   return subject.kind === 'withdrawal' && subject.requestId === record.requestId;
 }
 
-/** The answer to a speech turn that the conversation is acting on, or has acted on. */
-interface Answer {
-  /**
-   * True once the conversation has said that it reported the turn to the gate as worked out, false
-   * once it has said that it did not; null until it has said.
-   */
-  reported: boolean | null;
-}
-
-/**
- * The confirmation waiting for its answer, as a line in answer to a speech turn words it: as it
- * stands once the turn is known to have been reported to the gate as worked out, and for a line
- * that answers no speech turn; otherwise as being read, so that the line is said alone and names no
- * key, since the gate may still hold the confirmation for that turn and a 1 would then not count.
- * The turn is the one the line was said for, if any, until the conversation tells of a repeat
- * asked for in speech that went to the last answer again after the line was first worded
- * (`answers.again`), whether or not that repeat says this line; from then, the turn of the latest
- * such repeat (`answerAsSaid`). For the refusal of a draft (`Waiting`) and the line for a held 1
- * (`StillWaiting`) alike.
- */
-function asAnswered<W extends { readonly stage: WaitingStage }>(
-  answer: Answer | null,
-  waiting: W | null,
-): W | null {
-  if (waiting === null || answer === null || answer.reported === true) return waiting;
-  return { ...waiting, stage: 'reading' };
-}
-
 export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDialog => {
   const { facades, logger, clock } = deps;
 
@@ -340,36 +315,6 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   let cancelledLine: { named: boolean } | null = null;
   /** How many failures this dialog has logged (`draftDialogFailed`, `DraftDialog.failures`). */
   let failuresLogged = 0;
-  /** The answer to a speech turn the conversation is acting on now, from `begin` to `end`. */
-  let answering: Answer | null = null;
-  /**
-   * The last repeat asked for in speech that went to the last answer again, rather than to help, as
-   * the conversation told it (`answers.again`): the answer to its turn, and how many such repeats
-   * there have been.
-   */
-  let spokenRepeat: { readonly answer: Answer | null; readonly count: number } = {
-    answer: null,
-    count: 0,
-  };
-
-  /**
-   * The answer a line of this dialog is worded by, each time the queue renders it to send it
-   * (`asAnswered`): `own`, the answer to the turn it was said for (null for a line that answers no
-   * speech turn), the first time; at any later time, once the conversation has told of a repeat
-   * asked for in speech that went to the last answer again, rather than to help, since the first
-   * time (`answers.again`), the answer to the turn of the latest such repeat, which the line may
-   * then be said again for.
-   */
-  const answerAsSaid = (own: Answer | null): (() => Answer | null) => {
-    let firstAt: number | null = null;
-    return () => {
-      if (firstAt === null) {
-        firstAt = spokenRepeat.count;
-        return own;
-      }
-      return spokenRepeat.count > firstAt ? spokenRepeat.answer : own;
-    };
-  };
 
   const log = (fields: Readonly<Record<string, string>>, message: string): void => {
     try {
@@ -397,25 +342,18 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   /**
-   * Whether the call can check the bill with this view: the condition under which a draft's
-   * reading renders with words (`draftReadbackNow`). A view that could not be read, or whose
-   * availability cannot be read, cannot check it. Logs nothing.
+   * Whether the call can check the bill now, read as a line about a draft is sent, so that the
+   * words for 7 say what a 7 would do then (`canCheckBill` in `./spoken.ts`): the condition under
+   * which a draft's reading renders with words (`draftReadbackNow`). A view that cannot be read, or
+   * whose availability cannot be read, cannot check it. Logs nothing.
    */
-  const canCheck = (view: BasketView | null): boolean => {
+  const billCheckable = (): boolean => {
     try {
-      return view !== null && view.available;
+      return viewNow()?.available === true;
     } catch {
       return false;
     }
   };
-
-  /**
-   * Whether the call can check the bill now, read as a line about a draft is sent, so that the
-   * words for 7 say what a 7 would do then (`canCheckBill` in `./spoken.ts`). It reads the view,
-   * which can end the confirmation (a view made whole again may show the line changed), so a line
-   * reads it before it reads the confirmation.
-   */
-  const billCheckable = (): boolean => canCheck(viewNow());
 
   const openRequest = (): Request | null => {
     try {
@@ -639,6 +577,11 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   /** An answer to the question of this confirmation came to nothing. */
   const answerFailed = ({ asking }: Opened): void => {
     asking.failed += 1;
+  };
+
+  /** A reading of the question is being sent: it no longer answers a key that comes from now on. */
+  const readbackSent = ({ asking }: Opened): void => {
+    asking.forHeldOne = null;
   };
 
   /** Whether speech is paused now. When that cannot be read, it is taken as heard. */
@@ -875,6 +818,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     facts: DraftFacts,
     reading: ReadingContext,
   ): string => {
+    readbackSent(record);
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
     const words = draftReadback(facts, endingOf(session, record, reading));
@@ -954,10 +898,10 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   /**
-   * The dialog's pending confirmation as a line said now words it (`waiting`): what waits, the item
-   * its request is for, and the state it is in (`stageOf`). Null when nothing is pending, when the
-   * pending confirmation is not one this dialog opened, or when the gate cannot be read. It reads
-   * only: no gate call but `pending`, and nothing kept or changed.
+   * The dialog's pending confirmation as a line said now words it (`waiting`): what waits, and the
+   * state it is in (`stageOf`). Null when nothing is pending, when the pending confirmation is not
+   * one this dialog opened, or when the gate cannot be read. It reads only: no gate call but
+   * `pending`, and nothing kept or changed.
    */
   const waitingNow = (session: FlowSession): Waiting | null => {
     try {
@@ -965,7 +909,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       if (now === null) return null;
       const record = opened.get(now.id);
       if (record === undefined || !names(record, now.subject)) return null;
-      return { subject: record.kind, item: record.item, stage: stageOf(record, now) };
+      return { subject: record.kind, stage: stageOf(record, now) };
     } catch {
       return null;
     }
@@ -988,22 +932,15 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       log({ event: 'draftRefused', reason }, 'a draft was refused');
       // A refusal leaves the earlier draft, unless the book had already replaced it.
       endIfDraftGone();
-      // One line: the refusal, then what still waits for its answer as it stands when the line is
-      // sent, unless the line answers a speech turn not known by then to have been reported to the
-      // gate as worked out, its own or, said again, a later spoken repeat's: then the refusal alone
-      // (`asAnswered`). The view is read first, since reading it can end the confirmation; it also
-      // decides the words for 7 of a draft still waiting. The line says what its words state of the
-      // bill, from that same view.
-      const answer = answerAsSaid(answering);
+      // The refusal alone, also while a confirmation waits: whether its question is read again after
+      // it is the conversation's to decide. The line says what its words state of the bill, from the
+      // view they were worded from.
       let shown: BasketView = NO_VIEW;
       say(
         session,
         () => {
-          const view = viewNow() ?? NO_VIEW;
-          shown = view;
-          const checkable = canCheck(view);
-          const waiting = asAnswered(answer(), waitingNow(session));
-          return draftRefusalText(view, reason, item, waiting, checkable);
+          shown = viewNow() ?? NO_VIEW;
+          return draftRefusalText(shown, reason, item);
         },
         () => statedByRefusal(shown, reason, item),
       );
@@ -1019,7 +956,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       lineVersion,
       item: facts.line.item,
       readings: { withheldAt: null, withheldUncounted: false },
-      asking: { failed: 0, keysAsked: false },
+      asking: nothingAnswered(),
     };
     // A readback that cannot state the draft exactly is never opened: nothing could ask for a yes.
     const confirmation =
@@ -1066,7 +1003,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       requestId,
       version,
       item: itemOf(now.lineId),
-      asking: { failed: 0, keysAsked: false },
+      asking: nothingAnswered(),
     };
     const confirmation = open(session, record, {
       subject: { kind: 'withdrawal', requestId },
@@ -1078,10 +1015,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // Rendered as each reading is sent: an offer for a request approved since is never read, even
       // before the call hears of the approval. A key or an answer meanwhile ends the offer
       // (`endIfOfferGone`).
-      readback: (reading) =>
-        standsAsOffered(record)
+      readback: (reading) => {
+        readbackSent(record);
+        return standsAsOffered(record)
           ? withdrawOffer(record.item, endingOf(session, record, reading))
-          : '',
+          : '';
+      },
       expiresAt: clock.now() + WITHDRAW_OFFER_MS,
     });
     if (confirmation !== null) {
@@ -1092,24 +1031,6 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     }
     failed('offer');
     say(session, () => OFFER_FAILED);
-  };
-
-  /**
-   * What the line for a held 1 names of the confirmation, read as the line is sent: the item its
-   * request is for, and the state it is in, as `waiting` gives it (`stageOf`). Null when it is no
-   * longer the pending confirmation or the gate cannot be read; the line then names no key.
-   */
-  const stillWaitingNow = (
-    session: FlowSession,
-    id: ConfirmationId,
-    record: Opened,
-  ): StillWaiting | null => {
-    try {
-      const now = session.gate.pending();
-      return now?.id === id ? { item: record.item, stage: stageOf(record, now) } : null;
-    } catch {
-      return null;
-    }
   };
 
   /**
@@ -1225,33 +1146,27 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         // here: a star, or the hash key once the replays have stopped, goes to the call, and a star
         // that turns speech on again ends nothing.
         if (endIfOfferGone()) return;
-        // A 7 or a re-prompt started a later reading: a line still waiting with the words said in
-        // place of an earlier reading is not said after it.
-        if (result === 'repeating' || result === 'reprompted') dropWithheldLine(session);
+        // A 7, a re-prompt or a held 1 started a later reading: a line still waiting with the words
+        // said in place of an earlier reading is not said after it.
+        if (result === 'repeating' || result === 'reprompted' || result === 'held') {
+          dropWithheldLine(session);
+        }
         if (pending === null) return;
         const record = opened.get(pending.id);
         if (record === undefined) return;
         if (result === 'held') {
-          // Which request still waits, and which keys act on it, as it stands when this is sent.
-          // The line answers no speech turn until the conversation tells of a repeat asked for in
-          // speech that went to the last answer again after the line was first worded
-          // (`answers.again`), whether or not that repeat says this line; from then, it answers
-          // the turn of the latest such repeat (`asAnswered`). For a draft, the bill as the line
-          // is sent decides the words for 7, read before the confirmation, since reading the view
-          // can end it; an offer's words do not depend on it, and its line reads no view.
-          const { id } = pending;
-          const answer = answerAsSaid(null);
-          sayKeyLine(session, () => {
-            const checkable = record.kind !== 'draft' || billCheckable();
-            const waiting = asAnswered(answer(), stillWaitingNow(session, id, record));
-            return keyResultText('held', record.kind, waiting, checkable);
-          });
+          // The gate says that nothing was sent, and reads the question again, worded after this.
+          answerFailed(record);
+          record.asking.forHeldOne = pending.utteranceId;
           return;
         }
         // Every other result is said elsewhere or not at all: a consent, a 2 and a stale 1 end the
         // confirmation, which `confirmationEnded` speaks for; a re-prompt is the session's; a key
         // the gate ignored or that reads the readback again needs no words.
         if (result !== 'discarded' || pending.state !== 'reading') return;
+        // The reading for a held 1 is still to be sent: it answers this key too, whichever it is.
+        const { forHeldOne } = record.asking;
+        if (forHeldOne !== null && pending.utteranceId === forHeldOne) return;
         // The draft's reading was not read, because the bill could not be checked, and no reading
         // has been read since: every key the gate did not act on meanwhile gets the words said in
         // its place, also once the replays have stopped and after readings lost to the caller's
@@ -1277,9 +1192,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         // Of these lines only the one after the replays stopped names 7. For a draft, the bill as
         // it is sent decides its words for 7; the other lines, and an offer's, read no view.
         const namesSeven = line === 'stopped' && record.kind === 'draft';
-        sayKeyLine(session, () =>
-          keyResultText(line, record.kind, null, !namesSeven || billCheckable()),
-        );
+        sayKeyLine(session, () => keyResultText(line, record.kind, !namesSeven || billCheckable()));
       } catch {
         failed('key');
       }
@@ -1323,6 +1236,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
           const record = pendingRecord();
           if (record === null) return;
           if (reason === 'unclear') answerFailed(record);
+          else if (reason === 'answered') record.asking.failed = 0;
           else if (reason === 'asked') record.asking.keysAsked = true;
           dropWithheldLine(session);
         } catch {
@@ -1345,20 +1259,6 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     failures: Object.freeze({
       get count(): number {
         return failuresLogged;
-      },
-    }),
-
-    answers: Object.freeze({
-      begin(): void {
-        answering = { reported: null };
-      },
-      end(reported: boolean): void {
-        const answer = answering;
-        answering = null;
-        if (answer !== null) answer.reported = reported;
-      },
-      again(): void {
-        spokenRepeat = { answer: answering, count: spokenRepeat.count + 1 };
       },
     }),
   });

@@ -38,6 +38,7 @@ import {
   lineOf,
   offerWithdrawal,
   pendingOf,
+  quietMs,
   sendRemoval,
   stageOf,
   stopReplays,
@@ -479,31 +480,40 @@ describe('[T06] words that are no clear yes send and withdraw nothing', () => {
  * Something else was said since the question
  * ------------------------------------------------------------------------------------------ */
 
+/** Something that the call says by itself, or in answer to words, once the question was heard. */
 interface Since {
   readonly since: string;
   /** Makes the call say it, once the question was heard to its end. What was said. */
   readonly says: (h: ConversationHarness, resolver: WordsResolver) => Promise<readonly string[]>;
 }
 
-const SINCE: readonly Since[] = [
+/** Said by the call itself: the question is not read again at once, and still stands. */
+const BY_ITSELF: readonly Since[] = [
+  { since: 'an alert', says: (h) => alertSaid(h) },
+  {
+    since: 'an answered total was corrected',
+    says: async (h, resolver) => {
+      resolver.next = TOTAL;
+      expect((await answer(h, 'What is the total?')).at(-1)).toBe(REMOVAL);
+      await hearToTheEnd(h);
+      h.fakes.register.setQuantity(RICE, 2);
+      await h.settle(3_000);
+      const said = h.fresh();
+      expect(said).toHaveLength(1);
+      return said;
+    },
+  },
+];
+
+/** Said in answer to words that the call understood: the question comes again right after it. */
+const IN_ANSWER: readonly Since[] = [
   {
     since: 'an answered total',
     says: async (h, resolver) => {
       resolver.next = TOTAL;
       const said = await answer(h, 'What is the total?');
-      expect(said).toEqual([queryAnswer(h.fakes.query.view(), { field: 'total' })]);
+      expect(said[0]).toBe(queryAnswer(h.fakes.query.view(), { field: 'total' }));
       return said;
-    },
-  },
-  { since: 'an alert', says: (h) => alertSaid(h) },
-  {
-    since: 'a total answered and then corrected',
-    says: async (h, resolver) => {
-      resolver.next = TOTAL;
-      await answer(h, 'What is the total?');
-      h.fakes.register.setQuantity(RICE, 2);
-      await h.settle(3_000);
-      return h.fresh();
     },
   },
   {
@@ -522,8 +532,49 @@ const SINCE: readonly Since[] = [
   },
 ];
 
+describe('[T06] after an answer the question comes again, and only what follows it counts', () => {
+  it.each(IN_ANSWER)(
+    '[T06][F05] after $since the question is said again, once; a 1 and a yes before it was heard send nothing, and the yes after that sends, once',
+    async ({ says }) => {
+      const { h, resolver } = await openedWith(DRAFT);
+      await hearToTheEnd(h);
+      const said = await says(h, resolver);
+      expect(said).toHaveLength(2);
+      expect(said.at(-1)).toBe(REMOVAL);
+      expect(stageOf(h)).toBe('reading');
+      h.press('1');
+      await h.settle(coalesceMs(h));
+      expect(h.fresh()).toEqual([TOO_EARLY]);
+      expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
+      expect(answersLogged(h).at(-1)).toEqual({ answer: 'yes', result: 'not-armed' });
+      actedOn(h, DRAFT, 0);
+      await hearToTheEnd(h);
+      await answer(h, 'Yes.');
+      actedOn(h, DRAFT, 1);
+    },
+  );
+
+  it.each(IN_ANSWER)(
+    '[T06][F05] after $since a yes or a 1 sends as soon as the question was heard to its end again, once',
+    async ({ says }) => {
+      for (const consent of ['Yes.', '1']) {
+        const { h, resolver } = await openedWith(DRAFT);
+        await hearToTheEnd(h);
+        await says(h, resolver);
+        await hearToTheEnd(h);
+        if (consent === '1') h.press('1');
+        else await h.utter(consent);
+        await h.settle();
+        expect(h.fresh(), consent).toEqual([statusOf(h)]);
+        await h.settle(60_000);
+        actedOn(h, DRAFT, 1);
+      }
+    },
+  );
+});
+
 describe('[T06] a yes counts only while the question is the last thing the call has said', () => {
-  const CASES = SINCE.map(({ since, says }) => ({ since, says }));
+  const CASES = BY_ITSELF;
 
   it.each(CASES)(
     '[T06][F05] after $since a yes sends nothing and the question is asked again; the yes after that sends',
@@ -552,11 +603,14 @@ describe('[T06] a yes counts only while the question is the last thing the call 
     actedOn(h, DRAFT, 1);
   });
 
-  it('[T06][F05] an offer to withdraw: after an answered total a yes withdraws nothing, and the yes after the question was read again does', async () => {
+  it('[T06][F05] an offer to withdraw: after an answered total the question comes again; a yes before it was heard withdraws nothing, and the yes after it was read once more does', async () => {
     const { h, resolver } = await openedWith(WITHDRAWAL);
     await hearToTheEnd(h);
     resolver.next = TOTAL;
-    await answer(h, 'What is the total?');
+    expect(await answer(h, 'What is the total?')).toEqual([
+      queryAnswer(h.fakes.query.view(), { field: 'total' }),
+      OFFER,
+    ]);
     expect(await answer(h, 'Yes.')).toEqual([WITHDRAWAL.notCounted, OFFER]);
     actedOn(h, WITHDRAWAL, 0);
     await hearToTheEnd(h);
@@ -664,7 +718,10 @@ describe('[T06] the keys are named once two answers in a row came to nothing', (
       expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
       await hearToTheEnd(h);
       resolver.next = TOTAL;
-      expect(await answer(h, 'What is the total?')).toHaveLength(1);
+      expect(await answer(h, 'What is the total?')).toEqual([
+        queryAnswer(h.fakes.query.view(), { field: 'total' }),
+        waits.question,
+      ]);
       expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
       expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
     },
@@ -724,7 +781,8 @@ describe('[T06] the caller asks for the keys, or for the question again', () => 
     expect(await answer(h, 'Say that again.')).toEqual([REMOVAL + WITH_KEYS]);
     await hearToTheEnd(h);
     resolver.next = TOTAL;
-    await answer(h, 'What is the total?');
+    expect((await answer(h, 'What is the total?')).at(-1)).toBe(REMOVAL);
+    await hearToTheEnd(h);
     expect(await answer(h, 'Say that again.')).toEqual([REMOVAL]);
   });
 
@@ -761,18 +819,19 @@ async function askedBack(
 
 describe('[T06] the caller answers a question that the call asked back', () => {
   it.each(BOTH)(
-    '[T06][F05] $what: a yes to it is speech, never offered to the gate, though what waits was heard to its end',
+    '[T06][F05] $what: a yes to it is speech, never offered to the gate, though what waits was heard to its end; the question of what waits comes again after the answer to it',
     async (waits) => {
       const { h, resolver } = await askedBack(waits);
       const before = pendingOf(h);
       resolver.next = TOTAL;
       expect(await answer(h, 'Yes.')).toEqual([
         queryAnswer(h.fakes.query.view(), { field: 'total' }),
+        waits.question,
       ]);
       expect(h.freshCalls()).toEqual(['resolver.resolve']);
       expect(h.turns.at(-1)?.text).toBe('Yes.');
       expect(answersLogged(h).filter((line) => JSON.stringify(line).includes('"yes"'))).toEqual([]);
-      expect(pendingOf(h)).toMatchObject({ id: before.id, state: 'armed' });
+      expect(pendingOf(h)).toMatchObject({ id: before.id, state: 'reading' });
       actedOn(h, waits, 0);
       // It was no failed answer either: the next one is the first.
       expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
@@ -870,12 +929,17 @@ describe('[T06] a caller who says nothing after the question', () => {
     actedOn(h, DRAFT, 0);
   });
 
-  it('[T06][F05] hears the question again, with no line before it, when something else was said since', async () => {
-    const { h, resolver } = await openedWith(DRAFT);
+  it('[T06][F05] hears the question again, with no line before it, when the call has said something by itself since', async () => {
+    const { h } = await openedWith(DRAFT);
     await hearToTheEnd(h);
-    resolver.next = TOTAL;
-    const [total] = await answer(h, 'What is the total?');
-    await h.settle(estimatedSpeakingMs(total ?? '') + SILENCE_MS - 1);
+    // An alert waits until the caller has been quiet, and then for others like it.
+    await h.settle(quietMs(h));
+    h.fakes.register.scan(BREAD);
+    await h.settle(coalesceMs(h) - 1);
+    expect(h.fresh()).toEqual([]);
+    await h.settle(1);
+    expect(h.fresh()).toEqual([ALERT]);
+    await h.settle(estimatedSpeakingMs(ALERT) + SILENCE_MS - 1);
     expect(h.fresh()).toEqual([]);
     await h.settle(1);
     expect(h.fresh()).toEqual([REMOVAL]);
@@ -1055,17 +1119,38 @@ describe('[T06] a caller who falls silent after words that nobody worked out', (
   });
 });
 
-/** Said for a 1 that came while words of the caller were not worked out. */
-const ONE_HELD = new Map<Waits, string>([
-  [
-    DRAFT,
-    'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
-  ],
-  [
-    WITHDRAWAL,
-    'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.',
-  ],
-]);
+/**
+ * What waits was heard to its end, but words of the caller, or a question back, are still open. A 1
+ * sends and withdraws nothing: the caller is told so and hears the question again (`before`: lines
+ * said ahead of that). Another 1 at once does nothing either and gets no line, one while the
+ * question is read comes too early, and the first after it was heard acts, once.
+ */
+async function askedAgainForOne(
+  h: ConversationHarness,
+  waits: Waits,
+  before: readonly string[] = [],
+): Promise<void> {
+  h.press('1');
+  h.press('1');
+  await h.settle(coalesceMs(h));
+  expect(h.fresh()).toEqual([...before, waits.notCounted, waits.question]);
+  expect(stageOf(h), 'the question is read again').toBe('reading');
+  h.press('1');
+  await h.settle(coalesceMs(h));
+  expect(h.fresh()).toEqual([TOO_EARLY]);
+  actedOn(h, waits, 0);
+
+  await hearToTheEnd(h);
+  h.press('1');
+  await h.settle();
+  expect(h.fresh()).toEqual([statusOf(h)]);
+  actedOn(h, waits, 1);
+  expect(h.fakes.request.latest()?.status).toBe(waits.after);
+  expect(h.callSession.gate.pending()).toBeNull();
+  h.press('1');
+  await h.settle(60_000);
+  actedOn(h, waits, 1);
+}
 
 describe('[T06] a question back that comes only once the question was read again in a silence', () => {
   /** Where the reading of that silence is as the question back comes. */
@@ -1132,26 +1217,10 @@ describe('[T06] a question back that comes only once the question was read again
   }
 
   it.each(CASES)(
-    '[T06][F05] $what, asked back while the new reading $when: the first 1 sends nothing, and the caller hears so; the next fresh 1 acts, once',
+    '[T06][F05] $what, asked back while the new reading $when: a double press of 1 sends nothing, and the caller hears so and the question again; a fresh 1 acts, once, only when that was heard',
     async ({ waits, when }) => {
       const { h } = await askedBackLate(waits, when);
-      const book = h.fakes.requests.sent().map(({ status }) => status);
-      h.press('1');
-      await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([ONE_HELD.get(waits)]);
-      actedOn(h, waits, 0);
-      expect(h.fakes.requests.sent().map(({ status }) => status)).toEqual(book);
-      expect(stageOf(h), 'what waits still waits, heard to its end').toBe('armed');
-
-      h.press('1');
-      await h.settle();
-      expect(h.fresh()).toEqual([statusOf(h)]);
-      actedOn(h, waits, 1);
-      expect(h.fakes.request.latest()?.status).toBe(waits.after);
-      expect(h.callSession.gate.pending()).toBeNull();
-      h.press('1');
-      await h.settle(60_000);
-      actedOn(h, waits, 1);
+      await askedAgainForOne(h, waits);
       expect(h.intents.calls, 'the model of the call itself was never asked').toBe(0);
     },
   );
@@ -1166,6 +1235,7 @@ describe('[T06] a question back that comes only once the question was read again
       await clear.h.settle();
       expect(clear.h.fresh()).toEqual([
         queryAnswer(clear.h.fakes.query.view(), { field: 'total' }),
+        waits.question,
       ]);
       expect(answersLogged(clear.h)).toEqual([{ answer: 'unclear', result: 'unclear' }]);
       actedOn(clear.h, waits, 0);
@@ -1204,10 +1274,7 @@ describe('[T06] a question back that comes only once the question was read again
       three.h.press('3');
       await three.h.settle(coalesceMs(three.h));
       expect(three.h.fresh()).toEqual([]);
-      three.h.press('1');
-      await three.h.settle(coalesceMs(three.h));
-      expect(three.h.fresh()).toEqual([ONE_HELD.get(waits)]);
-      actedOn(three.h, waits, 0);
+      await askedAgainForOne(three.h, waits);
     },
   );
 });
@@ -1226,16 +1293,13 @@ describe('[T06] a question back that is said again after a platform error', () =
   };
 
   it.each(BOTH)(
-    '[T06][F05] $what, with nothing else waiting: the question back is said again and is the last line, so the first 1 still sends nothing',
+    '[T06][F05] $what, with nothing else waiting: the question back is said again and is the last line, so a double press of 1 still sends nothing, and a 1 acts only once the question was heard again',
     async (waits) => {
       const { h } = await askedBack(waits);
       errorComes(h);
       await h.settle();
       expect(h.fresh()).toEqual([HOW_MANY]);
-      h.press('1');
-      await h.settle(coalesceMs(h));
-      expect(h.fresh()).toEqual([ONE_HELD.get(waits)]);
-      actedOn(h, waits, 0);
+      await askedAgainForOne(h, waits);
     },
   );
 
@@ -1285,18 +1349,25 @@ describe('[T06] a question back that is said again after a platform error', () =
   );
 
   it.each(BOTH)(
-    '[T06][F05] $what, after a 1 that did not count: the question back again at once, and then the line about that 1; the next 1 acts, once',
+    '[T06][F05] $what, after a 1 that did not count: the question back again, then the line about that 1 and the question, all at once; a 1 before that was heard sends nothing, and the first 1 after it acts, once',
     async (waits) => {
       const { h } = await askedBack(waits);
       h.press('1');
       errorComes(h);
+      h.press('1');
       await h.settle();
-      expect(h.fresh(), 'it does not wait for the line about the 1').toEqual([HOW_MANY]);
+      expect(h.fresh(), 'the question is the last line said').toEqual([
+        HOW_MANY,
+        waits.notCounted,
+        waits.question,
+      ]);
+      expect(stageOf(h)).toBe('reading');
+      h.press('1');
       await h.settle(coalesceMs(h));
-      expect(h.fresh(), 'the last line said').toEqual([ONE_HELD.get(waits)]);
+      expect(h.fresh()).toEqual([TOO_EARLY]);
       actedOn(h, waits, 0);
-      expect(stageOf(h)).toBe('armed');
 
+      await hearToTheEnd(h);
       h.press('1');
       await h.settle();
       expect(h.fresh()).toEqual([statusOf(h)]);
@@ -1309,7 +1380,7 @@ describe('[T06] a question back that is said again after a platform error', () =
   );
 
   it.each(BOTH)(
-    '[T06][F05] $what, after a 1 that did not count: a yes after the line about that 1 is taken as it is on a call without the error',
+    '[T06][F05] $what, after a 1 that did not count: a yes over the question that follows is taken as it is on a call without the error',
     async (waits) => {
       const lines: (readonly string[])[] = [];
       for (const error of [false, true]) {
@@ -1317,7 +1388,8 @@ describe('[T06] a question back that is said again after a platform error', () =
         h.press('1');
         if (error) errorComes(h);
         await h.settle(coalesceMs(h));
-        expect(h.fresh()).toEqual(error ? [HOW_MANY, ONE_HELD.get(waits)] : [ONE_HELD.get(waits)]);
+        const again = [waits.notCounted, waits.question];
+        expect(h.fresh()).toEqual(error ? [HOW_MANY, ...again] : again);
         lines.push(await answer(h, 'Yes.'));
         expect(h.turns.at(-1)?.text, 'the yes was no answer to the question back').toBe(
           'I want fewer.',
@@ -1325,7 +1397,8 @@ describe('[T06] a question back that is said again after a platform error', () =
         actedOn(h, waits, 0);
       }
       expect(lines[1]).toEqual(lines[0]);
-      expect(lines[1]).toEqual([waits.notCounted, waits.question]);
+      // The 1 and the yes both came to nothing, so now the question comes with its keys.
+      expect(lines[1]).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
     },
   );
 

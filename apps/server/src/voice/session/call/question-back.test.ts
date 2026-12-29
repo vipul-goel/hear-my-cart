@@ -35,7 +35,8 @@ import {
  * confirmation while they are worked out. When no answer has come for so long that the call reads the
  * question again by itself, that reading ends the hold, as every reading does. The flow may still
  * answer those words, and when its answer is a question back, a 1 is likely meant for that question:
- * the session has the confirmation held again as it takes the line.
+ * the session has the confirmation held again as it takes the line. A 1 then sends nothing, and the
+ * question of the confirmation is asked again; only a 1 after that reading sends the request.
  *
  * And a question back that is said again after a platform error. The speech queue then queues the
  * line sent last again. When the caller has pressed or said something since the question back, what
@@ -44,8 +45,6 @@ import {
 
 const ASKED_BACK = 'Do you mean tea?';
 const WORDS = 'how many packets are there';
-/** What a flow says for a 1 that came while words of the caller were not worked out. */
-const ONE_HELD = 'That 1 did not count. Nothing was sent.';
 
 /** The tracker of the call in the test, when it is the one that reports what the test says. */
 let scripted: ScriptedPlaybackTracker | null = null;
@@ -191,9 +190,30 @@ function bring(track: Track, when: When): Call {
   return call;
 }
 
+/**
+ * The caller has just pressed a 1 that did not count, and what was said before it has been heard. The
+ * question is asked again: a second press before that is sent changes nothing, and once it was heard
+ * to its end one 1 sends the request, once.
+ */
+function sendsOnlyAfterTheNewReading(h: CallHarness): void {
+  const before = told(h);
+  expect(before.at(-1)).toBe('key held');
+  expect(pending(h)).toMatchObject({ state: 'reading', reading: true });
+  const asked = h.session.gate.pending();
+  h.hear(keyPress('1'));
+  expect(h.session.gate.pending(), 'a second press at once').toEqual(asked);
+  h.send();
+  expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+  playedOut(h, NOT_COUNTED, READBACK);
+  expect(told(h), 'nothing is sent before that').toEqual([...before, 'key discarded']);
+  h.hear(keyPress('1'), keyPress('1'));
+  expect(told(h)).toEqual([...before, 'key discarded', 'consented', 'key consented', 'key']);
+  expect(pending(h)).toBeNull();
+}
+
 describe.each(KINDS)('[T06] a question back that comes late, on a call with $name', ({ track }) => {
   it.each(WHEN)(
-    '[T06] asked back as that reading %s: the first 1 sends nothing and the flow is told so, and the next 1 sends the request once',
+    '[T06] asked back as that reading %s: a 1 sends nothing and has the question asked again, and only a 1 after that reading sends the request, once',
     (when) => {
       // Without a question back, a 1 after the reading of the silence sends the request.
       const plain = spoke(track).h;
@@ -204,21 +224,9 @@ describe.each(KINDS)('[T06] a question back that comes late, on a call with $nam
       expect(told(plain), 'no question back').toEqual(['speech', 'consented', 'key consented']);
 
       const { h } = askedBackLate(track, when);
-      const before = h.session.gate.pending();
       h.hear(keyPress('1'));
       expect(told(h)).toEqual(['speech', 'key held']);
-      expect(h.session.gate.pending(), 'the question waits as it did').toEqual(before);
-      h.send();
-      expect(h.fresh(), 'the session says nothing of its own').toEqual([]);
-
-      h.hear(keyPress('1'));
-      expect(told(h)).toEqual(['speech', 'key held', 'consented', 'key consented']);
-      expect(pending(h)).toBeNull();
-      h.hear(keyPress('1'));
-      expect(
-        told(h).filter((what) => what === 'consented'),
-        'once',
-      ).toHaveLength(1);
+      sendsOnlyAfterTheNewReading(h);
     },
   );
 
@@ -276,7 +284,7 @@ describe.each(KINDS)('[T06] a question back that comes late, on a call with $nam
     expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
   });
 
-  it('[T06] a question back about words whose own hold still stands changes nothing: the flow ends that hold when it has worked the words out, and only a question back after that holds again', () => {
+  it('[T06] a question back about words whose own hold still stands adds no other: the flow ends that hold when it has worked the words out, and only a question back after that holds again', () => {
     const call = spoke(track);
     const { h, handed } = call;
     askBack(call);
@@ -295,8 +303,7 @@ describe.each(KINDS)('[T06] a question back that comes late, on a call with $nam
     playedOut(h, ASKED_BACK);
     h.hear(keyPress('1'));
     expect(told(h)).toEqual(['speech', 'key held']);
-    h.hear(keyPress('1'));
-    expect(told(h)).toEqual(['speech', 'key held', 'consented', 'key consented']);
+    sendsOnlyAfterTheNewReading(h);
   });
 
   it('[T06] the hold that came back ends when the flow reports those words as worked out, and nothing is read for that', () => {
@@ -437,36 +444,41 @@ describe.each(KINDS)(
       }
     });
 
-    it('[T06] after a 1 that did not count: the question back again, and then the line about that 1; the next 1 after it sends the request', () => {
+    it('[T06] after a 1 that did not count: the question back again, then the gate’s line and the reading; a second press before they were heard sends nothing, and the first 1 after that reading sends the request', () => {
       const { h } = askedBack();
       h.hear(keyPress('1'));
       expect(told(h)).toEqual(['speech', 'key held']);
-      // What a flow says for it, in the same moment.
-      h.say('answer', ONE_HELD);
-      expect(errorComes(h), 'the error comes before that line is sent').toEqual([
+      expect(errorComes(h), 'the error comes before the gate’s lines are sent').toEqual([
         ASKED_BACK,
-        ONE_HELD,
+        NOT_COUNTED,
+        READBACK,
       ]);
-      expect(h.session.speech.askedBackLast?.(), 'the line about the 1 is the last').toBe(false);
-      playedOut(h, ASKED_BACK, ONE_HELD);
+      expect(h.session.speech.askedBackLast?.(), 'the reading is the last line').toBe(false);
+      expect(pending(h)).toMatchObject({ state: 'reading', reading: true });
+
+      // The second press comes while the question back is said again.
+      h.scheduler.advanceBy(300);
+      h.hear(SPEECH_ON);
+      h.scheduler.advanceBy(600);
       h.hear(keyPress('1'));
-      if (!doubts) {
-        expect(told(h)).toEqual(['speech', 'key held', 'consented', 'key consented']);
-        return;
-      }
-      // The readback was heard before the error: it is read again first, and the 1 after that counts.
-      expect(told(h)).toEqual(['speech', 'key held', 'key reprompted']);
       h.send();
-      expect(h.fresh()).toEqual([UNCERTAIN, READBACK]);
-      playedOut(h, UNCERTAIN, READBACK);
+      const more = h.fresh();
+      expect(told(h).slice(2)).toEqual([doubts ? 'key reprompted' : 'key discarded']);
+      expect(more).toEqual(doubts ? [UNCERTAIN, READBACK] : []);
+      if (doubts) {
+        // The key has cut the speech off, and what it brought is said by itself.
+        h.hear(SPEECH_OFF, INTERRUPT);
+        playedOut(h, ...more);
+      } else {
+        const lines = [ASKED_BACK, NOT_COUNTED, READBACK];
+        h.hear(...lines.flatMap((text) => sentencesOf(text)).map(piece), SPEECH_OFF);
+        finishReading(h);
+        h.scheduler.advanceBy(GUARD_MS);
+      }
+      expect(h.told).not.toContain('consented');
+      expect(pending(h)?.state).toBe('armed');
       h.hear(keyPress('1'));
-      expect(told(h)).toEqual([
-        'speech',
-        'key held',
-        'key reprompted',
-        'consented',
-        'key consented',
-      ]);
+      expect(told(h).slice(3)).toEqual(['consented', 'key consented']);
     });
 
     it('[T06] after a yes that did not count: the question back again, then the gate’s line and the reading; a yes after that reading is an answer to it, and counts', () => {

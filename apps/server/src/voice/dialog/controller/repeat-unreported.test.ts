@@ -14,10 +14,10 @@ import type {
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import type { DtmfKey } from '../../twilio/types.js';
-import { draftRefusalText, keyResultText } from '../draft/spoken.js';
+import { draftRefusalText } from '../draft/spoken.js';
 import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
-import { refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
+import { refusalText } from '../resolve/spoken.js';
 import type { KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
 import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
@@ -29,11 +29,10 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  * to the consent gate as worked out (docs/FEATURES.md, F03 and section 6.5; docs/TRD.md, section
  * 9.4). The gate may still hold the confirmation for those words, so the first 1 after them sends
  * nothing: no line said in answer to them names 1 for a confirmation waiting for its key, also when
- * the line is an earlier answer said again. Said again for such words, the earlier answer is worded
- * as a line for words not known to have been reported: a refusal, the open-request line and the
- * draft dialog's refusal of a change are said alone, with nothing about what still waits; the draft
- * dialog's line for a held 1 says only that the 1 did not count and that nothing was sent; and the
- * help line names 2, 7 and star but not 1 while a request waits heard to the end.
+ * the line is an earlier answer said again. A refusal, the open-request line and the draft dialog's
+ * refusal of a change name no key and nothing of what waits, for whatever words they are said; and
+ * the help line, said again for such words, is worded as a line for words not known to have been
+ * reported: it names 2, 7 and star but not 1 while a request waits heard to the end.
  *
  * Each call is a staffed call on the sample basket (instant coffee, rice, bread and tea), with a
  * test resolver that answers each utterance as the test says, with no model. It goes through five
@@ -52,13 +51,14 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  *    says the last answer again: the readback of step 2 came after a decline in step 1, so the repeat
  *    does not say that request's status. The gate holds the removal for these words.
  * 5. The gate can be read again by the time the line is sent.
- * A 1 pressed as soon as the line has been heard then sends nothing and gets the line for a held 1,
- * and the next fresh 1 sends the removal once.
+ * A 1 pressed as soon as the line has been heard then sends nothing: the caller is told so and hears
+ * the question again. Another 1 before that was heard sends nothing either, and a fresh 1 after it
+ * sends the removal once.
  *
- * The line for a held 1 names what still waits only for the confirmation it was said for, so it is
- * said while the removal of rice waits, between steps 3 and 4, and there is no step 1: words the
- * call drops leave the removal held, and the 1 pressed next gets the line, which names 1 then, as
- * that 1 ended the hold.
+ * What the gate says for a 1 that did not count is no answer, so no repeat says it again. In the
+ * last test there is no step 1: words the call drops leave the removal held between steps 3 and 4,
+ * the 1 pressed next has the question read again, and the repeat says the only answer the call has
+ * given, that it is connected.
  *
  * The gate, the speech queue and the call session are the call's own. Only the conversation's reads
  * of the gate fail, through its view of the session, while the fault lasts.
@@ -81,11 +81,18 @@ interface Asking {
   readonly asking: string;
   readonly words: string;
   readonly resolution: Resolution;
+  /** True when the question that waits is read again after the answer. */
+  readonly readsAgain: boolean;
 }
 
 const ASKINGS: readonly Asking[] = [
-  { asking: 'spoken help', words: HELP_IN_OTHER_WORDS, resolution: HELP },
-  { asking: 'a spoken repeat', words: REPEAT_IN_OTHER_WORDS, resolution: REPEAT },
+  { asking: 'spoken help', words: HELP_IN_OTHER_WORDS, resolution: HELP, readsAgain: true },
+  {
+    asking: 'a spoken repeat',
+    words: REPEAT_IN_OTHER_WORDS,
+    resolution: REPEAT,
+    readsAgain: false,
+  },
 ];
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
@@ -177,8 +184,8 @@ function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, reason) => {
+        session.gate.understood(turn, reason);
       },
     });
     wrapped = Object.freeze({
@@ -334,6 +341,8 @@ async function pressedAndHeard(h: ConversationHarness, key: string): Promise<str
  * What the call says
  * ------------------------------------------------------------------------------------------ */
 
+/** The keys that act on a request while it is read: 2 and star. */
+const READING_KEYS: readonly DtmfKey[] = ['2', '*'];
 /** The keys that act on a request heard to the end: 1, 2, 7 and star. */
 const HEARD_KEYS: readonly DtmfKey[] = ['1', '2', '7', '*'];
 /** The same without 1, for words not known to have been reported: 2, 7 and star. */
@@ -352,19 +361,16 @@ function draftHelp(named: readonly DtmfKey[]): string {
   return helpWords(shown, false);
 }
 
-/**
- * The removal of rice, armed, as a line said for words not known to have been reported names it:
- * as still being read, which names no key.
- */
-function riceAsBeingRead(rice: SpokenItem): WaitingConfirmation {
-  return { subject: 'draft', item: rice, stage: 'reading' };
-}
+/** What a staffed call says once it is linked: its first answer. */
+const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+/** What the caller is told for a 1 that did not count, before the question is read again. */
+const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
 
 /* ------------------------------------------------------------------------------------------ *
  * The steps
  * ------------------------------------------------------------------------------------------ */
 
-/** An earlier answer that may name 1 for a confirmation waiting for its key. */
+/** An earlier answer that a spoken repeat says again. */
 interface EarlierAnswer {
   /** As the test names say it. */
   readonly name: string;
@@ -377,7 +383,7 @@ interface EarlierAnswer {
    * The same answer said again for words not known to have been reported, with the removal of
    * rice armed.
    */
-  readonly saidAgain: (h: ConversationHarness, rice: SpokenItem) => string;
+  readonly saidAgain: (h: ConversationHarness) => string;
 }
 
 /** A refusal by the resolver, said with nothing waiting for a key. */
@@ -395,9 +401,12 @@ function refusalSaid(
       ]);
       expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
     },
-    saidAgain: (h, rice) => {
+    saidAgain: (h) => {
       const answer = refusal(h);
-      return refusalText(viewOf(h), answer.reason, answer.item, riceAsBeingRead(rice));
+      return refusalText(viewOf(h), answer.reason, answer.item, {
+        subject: 'draft',
+        stage: 'reading',
+      });
     },
   };
 }
@@ -447,13 +456,14 @@ const OPEN_REQUEST_LINE: EarlierAnswer = {
     ]);
     expect(c.h.fakes.request.open(), 'an open request').toBeNull();
   },
-  saidAgain: (h, rice) => draftRefusalText(viewOf(h), 'requestOpen', null, riceAsBeingRead(rice)),
+  saidAgain: (h) => draftRefusalText(viewOf(h), 'requestOpen', null),
 };
 
 /**
  * Help or a spoken repeat while the removal of instant coffee waits, heard to the end: the help
- * line, worded as it is sent. A 1 then sends the removal and the cashier declines it; each status
- * is said at the priority of an outcome, which is never the last answer.
+ * line, worded as it is sent. After help the question is read again, and is heard to the end. A 1
+ * then sends the removal and the cashier declines it; each status is said at the priority of an
+ * outcome, which is never the last answer.
  */
 function helpLineSaid(asking: Asking): EarlierAnswer {
   return {
@@ -464,11 +474,22 @@ function helpLineSaid(asking: Asking): EarlierAnswer {
       c.h.press('2');
       await c.h.armReadback();
       expect(pendingOf(c.h).state, 'the removal of instant coffee, heard to the end').toBe('armed');
+      const removal = c.h.fakes.draft.current();
+      if (removal === null) throw new Error('expected the removal of instant coffee drafted');
       expect(
         await say(c, asking.resolution, asking.words),
         'what the caller heard for the words of step 1',
-      ).toEqual([draftHelp(HEARD_KEYS)]);
+      ).toEqual(
+        asking.readsAgain
+          ? [draftHelp(READING_KEYS), draftReadback(removal)]
+          : [draftHelp(HEARD_KEYS)],
+      );
       expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
+      if (asking.readsAgain) {
+        await c.h.armReadback();
+        expect(pendingOf(c.h).state, 'the removal, heard to the end again').toBe('armed');
+        expect(c.h.fresh(), 'what the call said until then').toEqual([]);
+      }
 
       c.h.press('1');
       await c.h.settle();
@@ -508,8 +529,7 @@ function thenAnAlert(earlier: EarlierAnswer): EarlierAnswer {
 
 /**
  * The draft dialog's refusal of a change to the quantity the bill already shows, said with nothing
- * waiting. The draft dialog words this line itself, and keeps the answer of the turn it was said
- * for (`DraftDialog.answers`).
+ * waiting. The draft dialog words this line itself.
  */
 const DRAFT_DIALOG_REFUSAL: EarlierAnswer = {
   name: "the draft dialog's refusal of a change to the quantity the bill already shows, said with nothing waiting",
@@ -528,8 +548,7 @@ const DRAFT_DIALOG_REFUSAL: EarlierAnswer = {
     ).toEqual([draftRefusalText(viewOf(c.h), 'noChange', coffee.item)]);
     expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
   },
-  saidAgain: (h, rice) =>
-    draftRefusalText(viewOf(h), 'noChange', lineOf(h, 'COF-I').item, riceAsBeingRead(rice)),
+  saidAgain: (h) => draftRefusalText(viewOf(h), 'noChange', lineOf(h, 'COF-I').item),
 };
 
 /**
@@ -579,24 +598,48 @@ async function repeatAskedFor(c: GateCall): Promise<{ heard: string[]; failed: u
   return { heard, failed: failedSteps(c.h).slice(before) };
 }
 
+/** The question about the removal of rice, as it is read again. */
+function riceQuestion(h: ConversationHarness): string {
+  const draft = h.fakes.draft.current();
+  if (draft === null) throw new Error('expected the removal of rice drafted');
+  return draftReadback(draft);
+}
+
+/** How the question about rice ends when the 1 before it was the second in a row that did not count. */
+const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+
+/** A 1 while the removal is held sends nothing: the caller is told so and hears `question`. */
+async function heldOne(c: GateCall, question: string): Promise<void> {
+  const mark = c.h.fakes.calls.length;
+  const before = statuses(c.h);
+  expect(await pressedAndHeard(c.h, '1'), 'what the held 1 led to').toEqual([NOT_SENT, question]);
+  expect(pendingOf(c.h).state, 'the removal of rice, read again').toBe('reading');
+  expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn by that 1').toEqual([]);
+  expect(statuses(c.h), 'the requests after that 1').toEqual(before);
+}
+
 /**
- * A 1 pressed as soon as the line has been heard sends nothing and gets the line for a held 1; the
- * next fresh 1 sends the removal of rice once.
+ * A 1 pressed as soon as the line has been heard sends nothing and has the question read again, as
+ * `question`; another 1 before that was heard sends nothing either, and a fresh 1 once it was heard
+ * to its end sends the removal of rice, once.
  */
-async function heldOneThenFreshOne(c: GateCall, rice: LineFacts): Promise<void> {
+async function heldOneThenFreshOne(
+  c: GateCall,
+  rice: LineFacts,
+  question = riceQuestion(c.h),
+): Promise<void> {
   const mark = c.h.fakes.calls.length;
   const before = statuses(c.h);
   const line = c.h.tracker.lastSent();
   if (line === null) throw new Error('expected a line sent');
   c.h.tracker.finish(line.id);
 
-  expect(
-    await pressedAndHeard(c.h, '1'),
-    'what a 1 pressed as soon as the line had been heard led to',
-  ).toEqual([keyResultText('held', 'draft', { item: rice.item, stage: 'armed' })]);
-  expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn by that 1').toEqual([]);
-  expect(statuses(c.h), 'the requests after that 1').toEqual(before);
-  expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
+  await heldOne(c, question);
+  await pressedAndHeard(c.h, '1');
+  expect(statuses(c.h), 'the requests after a 1 before the question was heard').toEqual(before);
+  await c.h.armReadback();
+  expect(pendingOf(c.h).state, 'the removal of rice, heard again').toBe('armed');
+  expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn until then').toEqual([]);
 
   const next = await pressedAndHeard(c.h, '1');
   expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn by the next fresh 1').toEqual([
@@ -624,14 +667,14 @@ async function walk(earlier: EarlierAnswer): Promise<void> {
   // Soft, so that the rest is checked as well: a wrong line still fails the test.
   expect
     .soft(heard, 'what the caller heard for the words of step 4')
-    .toEqual([earlier.saidAgain(c.h, rice.item)]);
+    .toEqual([earlier.saidAgain(c.h)]);
   expect(failed, 'the steps that failed for the words of step 4').toContain('gate');
   expect(workedOut(c.h), 'the turn of step 4 was reported as worked out').toBe(false);
   await heldOneThenFreshOne(c, rice);
 }
 
 const STEPS =
-  'then the removal of rice drafted and heard to the end, and a spoken repeat, with the gate unreadable from the moment the removal opened until the line for the repeat was sent: the repeat is not reported and says that answer again naming no 1, a 1 pressed as soon as it has been heard sends nothing and gets the line for a held 1, and the next fresh 1 sends the removal once';
+  'then the removal of rice drafted and heard to the end, and a spoken repeat, with the gate unreadable from the moment the removal opened until the line for the repeat was sent: the repeat is not reported and says that answer again naming no 1, a 1 pressed as soon as it has been heard sends nothing and has the question read again, and a 1 sends the removal once only when that was heard';
 
 /** Said before a request that the call sent and the cashier declined. */
 const BEFORE_A_DECLINE: readonly EarlierAnswer[] = [
@@ -660,8 +703,8 @@ describe("[T06][F03] the draft dialog's own refusal of a change, said again for 
   });
 });
 
-describe("[T06][F03] the draft dialog's line for a held 1, said again for words the call did not report, names no 1 for what still waits", () => {
-  it('[T06][F03] the removal of rice drafted and heard to the end, with the gate unreadable from the moment it opened; words the call drops, and a 1 that gets the line for a held 1, which names 1 for the removal; then a spoken repeat, with the gate unreadable until the line for it was sent: the repeat is not reported and says the line for a held 1 again with nothing about the removal that still waits, a 1 pressed as soon as it has been heard sends nothing and gets the line for a held 1, and the next fresh 1 sends the removal once', async () => {
+describe('[T06][F03] the line for a 1 that did not count is no answer, so no repeat says it again', () => {
+  it('[T06][F03] the removal of rice drafted and heard to the end, with the gate unreadable from the moment it opened; words the call drops, and a 1 that sends nothing and has the question read again, which is heard to the end; then a spoken repeat, with the gate unreadable until the line for it was sent: the repeat is not reported and says the only answer of the call so far, that it is connected, with nothing of the 1 or the removal that still waits, a 1 pressed as soon as it has been heard sends nothing and has the question read again, and a 1 sends the removal once only when that was heard', async () => {
     const c = await callWithGateAccess();
     const rice = await riceRemovalArmed(c);
 
@@ -671,20 +714,16 @@ describe("[T06][F03] the draft dialog's line for a held 1, said again for words 
       'what the caller heard for words the call dropped',
     ).toEqual([]);
     expect(workedOut(c.h), 'the turn of the dropped words was reported as worked out').toBe(false);
-    const mark = c.h.fakes.calls.length;
-    expect(await pressedAndHeard(c.h, '1'), 'what the 1 pressed after them led to').toEqual([
-      keyResultText('held', 'draft', { item: rice.item, stage: 'armed' }),
-    ]);
-    expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn by that 1').toEqual([]);
-    expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
+    await heldOne(c, riceQuestion(c.h));
+    await c.h.armReadback();
+    expect(pendingOf(c.h).state, 'the removal of rice, heard again').toBe('armed');
 
     const { heard, failed } = await repeatAskedFor(c);
     // Soft, so that the rest is checked as well: a wrong line still fails the test.
-    expect
-      .soft(heard, 'what the caller heard for the words of step 4')
-      .toEqual([keyResultText('held', 'draft', { item: rice.item, stage: 'reading' })]);
+    expect.soft(heard, 'what the caller heard for the words of step 4').toEqual([CONNECTED]);
     expect(failed, 'the steps that failed for the words of step 4').toContain('gate');
     expect(workedOut(c.h), 'the turn of step 4 was reported as worked out').toBe(false);
-    await heldOneThenFreshOne(c, rice);
+    // The second 1 in a row that did not count: the question names its keys.
+    await heldOneThenFreshOne(c, rice, `${riceQuestion(c.h)}${WITH_KEYS}`);
   });
 });

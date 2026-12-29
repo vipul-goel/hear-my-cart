@@ -26,10 +26,10 @@ import { createAlertsDialog } from '../../dialog/alerts/index.js';
 import { callHarness, type CallHarness } from '../../dialog/alerts/test-support.js';
 import { createDraftDialog } from '../../dialog/draft/index.js';
 import { draftRefusalText } from '../../dialog/draft/spoken.js';
+import type { Waiting } from '../../dialog/draft/waiting.js';
 import { createGuidedMenu } from '../../dialog/guided/index.js';
 import { createOutcomesDialog } from '../../dialog/outcomes/index.js';
 import { refusalText, resolutionText, statedByRefusal } from '../../dialog/resolve/index.js';
-import type { WaitingConfirmation } from '../../dialog/resolve/spoken.js';
 import {
   RESOLVE_REFUSALS,
   type AlertsDialog,
@@ -1215,33 +1215,28 @@ const TWO_KINDS: readonly (readonly [string, BasketFacts])[] = [
 ];
 
 describe('[F08] what a refusal states', () => {
-  const TEA_WAITS: WaitingConfirmation = { subject: 'draft', stage: 'armed', item: item(SKU.tea) };
+  const TEA_WAITS: Waiting = { subject: 'draft', stage: 'armed' };
 
   /** Every way a refusal is worded: the resolver's two, and the draft dialog's, for each reason. */
   const REFUSALS: readonly {
     readonly reason: ResolveRefusal | DraftRefusal;
-    readonly words: (
-      bill: BasketView,
-      of: SpokenItem | null,
-      waiting: WaitingConfirmation | null,
-    ) => string;
+    readonly words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) => string;
   }[] = [
     ...RESOLVE_REFUSALS.flatMap((reason) => [
       {
         reason,
-        words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
+        words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) =>
           refusalText(bill, reason, of, waiting),
       },
       {
         reason,
-        words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
+        words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) =>
           resolutionText(bill, { kind: 'refuse', reason, item: of }, waiting) ?? '',
       },
     ]),
     ...DRAFT_REFUSALS.map((reason) => ({
       reason,
-      words: (bill: BasketView, of: SpokenItem | null, waiting: WaitingConfirmation | null) =>
-        draftRefusalText(bill, reason, of, waiting),
+      words: (bill: BasketView, of: SpokenItem | null) => draftRefusalText(bill, reason, of),
     })),
   ];
   const ITEMS: readonly (SpokenItem | null)[] = [item(SKU.coffee), item(SKU.filterCoffee), null];

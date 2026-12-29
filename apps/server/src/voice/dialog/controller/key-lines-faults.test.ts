@@ -8,7 +8,6 @@ import { MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { REMOVAL } from '../resolve/relative.js';
-import type { WaitingConfirmation } from '../resolve/spoken.js';
 import type { CallMode, DraftDialog, GuidedMenu, GuidedStep } from '../types.js';
 import type { WelcomeMenu } from '../welcome/index.js';
 import {
@@ -151,14 +150,9 @@ function opened(h: ConversationHarness): string {
   return itemLineOf(h, 'opened', COFFEE);
 }
 
-/** The draft dialog's refusal of a change while a request is open, worded for what waits then. */
-function openRequestLine(h: ConversationHarness, waiting: WaitingConfirmation | null): string {
-  return draftRefusalText(h.fakes.query.view(), 'requestOpen', lineOf(h, COFFEE).item, waiting);
-}
-
-/** The offer to withdraw, while it is still being read, as a line sent then words it. */
-function offerBeingRead(h: ConversationHarness): WaitingConfirmation {
-  return { subject: 'withdrawal', stage: 'reading', item: lineOf(h, COFFEE).item };
+/** The draft dialog's refusal of a change while a request is open, the same whatever waits then. */
+function openRequestLine(h: ConversationHarness): string {
+  return draftRefusalText(h.fakes.query.view(), 'requestOpen', lineOf(h, COFFEE).item);
 }
 
 /** The status of the open request, then the offer to withdraw it. */
@@ -289,16 +283,16 @@ async function changeRefusedThenFailed(c: DraftCall): Promise<void> {
 it('[F05][F08] staffed call with a request open: a spoken change, which the draft dialog refuses and then fails: the step is logged as failed, and the refusal is said, as the call stays out of the keypad menu', async () => {
   const c = await requestOpenCall();
   await changeRefusedThenFailed(c);
-  expect(await heard(c.h), 'the lines sent').toEqual([openRequestLine(c.h, null)]);
+  expect(await heard(c.h), 'the lines sent').toEqual([openRequestLine(c.h)]);
   expect(await saidWithin(c.h, AFTER_MS), 'the lines sent after it').toEqual([]);
 });
 
-it('[F05][F08] staffed call with a request open: a spoken change, which the draft dialog refuses and then fails; 6 before the refusal is sent: the refusal, worded for the offer being read, then the status and the offer to withdraw', async () => {
+it('[F05][F08] staffed call with a request open: a spoken change, which the draft dialog refuses and then fails; 6 before the refusal is sent: the refusal, then the status and the offer to withdraw', async () => {
   const c = await requestOpenCall();
   await changeRefusedThenFailed(c);
   c.h.press('6');
   expect(await heard(c.h), 'the lines sent').toEqual([
-    openRequestLine(c.h, offerBeingRead(c.h)),
+    openRequestLine(c.h),
     ...statusThenOffer(c.h),
   ]);
 });

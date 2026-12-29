@@ -910,11 +910,15 @@ describe('[F08] a request for the quantity the bill already shows: "The bill sho
       await h.settle();
       await h.armReadback();
       record.fresh();
+      const [question] = h.fresh().slice(-1);
       await askFor(call);
       await h.settle();
-      const words = `${billShows('two packets')} Your request for tea is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.`;
+      const words = billShows('two packets');
       const coffee = about('quantity', lineOf(h, COFFEE).lineId);
       expect(record.fresh()).toEqual([line(h, 'answer', words, [coffee], 1)]);
+      // The question of the tea comes again after it. It is the gate's line, and no answer.
+      expect(question).toBe('Tea, 250 g box. Ask the cashier to change one box to three?');
+      expect(h.fresh()).toEqual([words, question]);
     });
   }
 });
@@ -1785,7 +1789,7 @@ describe('[F08] a record that fails costs the call nothing', () => {
     ],
   ];
   for (const [what, listener] of CONSENT_FAULTS) {
-    it(`[T06] with a request read back and heard, words answered while the record fails at ${what}: the turn is still reported to the consent gate, so the next 1 sends the request, once`, async () => {
+    it(`[T06] with a request read back and heard, words answered while the record fails at ${what}: the turn is still reported to the consent gate, so the question comes again, and a 1 sends the request, once, when that was heard`, async () => {
       const sendAfterSpeech = async (heardBy: NoticeListener) => {
         const resolver = wordsResolver();
         // A notice arrives as the words are worked out, and another as their answer is acted on.
@@ -1815,7 +1819,10 @@ describe('[F08] a record that fails costs the call nothing', () => {
         h.speak('Follow the bread.');
         await h.settle();
         expect(workedOut(h), 'the turn reported').toBe(true);
-        expect(h.fakes.requests.sent(), 'sent by the words').toEqual([]);
+        await press(h, '1');
+        expect(h.fakes.requests.sent(), 'sent before the question was heard again').toEqual([]);
+        expect(h.fresh().at(-1), 'the last line said').toMatch(/^Instant coffee, .*\?$/u);
+        await hearToTheEnd(h);
         await press(h, '1');
         expect(failedSteps(h)).toEqual([]);
         return h;

@@ -52,7 +52,9 @@ import {
  * state, so that the next answer is one to a question just heard. What is neither a yes nor a no
  * changes nothing here. The call flow, which works out the words, can then report them as ones that
  * have the question read again (`understood`): once at most for what the caller said, and that only
- * ever takes the gate further from a consent.
+ * ever takes the gate further from a consent. So the question comes back too after words that the
+ * call has understood and answered while the confirmation waits: the caller hears the answer, and
+ * then the question itself.
  *
  * The tracker can take a finish back when something that comes later puts it in doubt. An armed
  * confirmation does not act on that news: it stays `armed`, and nothing is said, until a key or a yes
@@ -77,11 +79,11 @@ import {
  * finished, the gate says so and reads the question again; but at most `MAX_UNCERTAIN_READINGS` times
  * in a row (`readForDoubt`). Then it says that it still cannot tell, once for a silence and each time
  * for a yes, and reads nothing more of its own accord (`gaveUp`): not for those, nor for words the
- * flow could not take up, nor when a wait after the caller's speech ends. The reading in flight stays
- * the one the confirmation waits on, so a tracker that does report its finish still arms the gate,
- * which has not given up from then on; a key still has the question read again; and the expiry still
- * ends it all. The count starts again when an answer or a silence finds the finish of an armed
- * confirmation standing.
+ * flow could not take up or has answered, nor when a wait after the caller's speech ends. The reading
+ * in flight stays the one the confirmation waits on, so a tracker that does report its finish still
+ * arms the gate, which has not given up from then on; a key still has the question read again; and
+ * the expiry still ends it all. The count starts again when an answer or a silence finds the finish
+ * of an armed confirmation standing.
  *
  * A yes that found the question cut off is within the same limit while the tracker has answered
  * nothing but `unknown` for every reading of the confirmation (`notCounted`), so that a caller who
@@ -172,26 +174,41 @@ import {
  * When the caller has said something, the call session tells the gate with the turn it began for
  * those words (`heard`), before the call flow sees them. The pending confirmation is then held by
  * that turn until the flow has worked out what was said (`understood`, with that turn while it is
- * current). While it is held, a 1 sends nothing, and the first 1 ends the hold, so the next fresh
- * 1 can consent. A yes said in a later turn sends nothing either. Whatever has the readback read
- * again (a 7, a re-prompt, a yes that did not count, a silence) ends the hold too, and so does the
- * end of the confirmation. The replay after an interruption and the interruption signals leave it as
- * it is. A hold only ever stops a consent; by itself it never starts, ends or reads anything. But the
- * words that hold the confirmation are the only ones that can have its question read again
- * (`understood`), and a silence that finds an armed confirmation still held has it read again (above),
- * since a yes could not count before that.
+ * current). While it is held, neither a 1 nor a yes said in a later turn sends anything. Whatever
+ * has the readback read again (a 7, a re-prompt, an answer that did not count, a silence) ends the
+ * hold too, and so does the end of the confirmation. The replay after an interruption and the
+ * interruption signals leave it as it is. A hold only ever stops a consent; by itself it never
+ * starts, ends or reads anything. But the words that hold the confirmation are the only ones that can
+ * have its question read again (`understood`), and an answer or a silence that finds an armed
+ * confirmation still held has it read again.
  *
- * A silence can come while the call is still working out the words, when that takes very long. The
- * reading in that silence ends the hold as any reading does, and nothing tells the turn, which stays
- * the current one. Its answer can still come, and can be a question of the call's own to the caller
- * ("How many should remain?"). A 1 after that question is more likely meant for it than for the
- * confirmation. So the session tells the gate as such a question is queued (`askedBack`), and a
- * confirmation that nothing holds then is held again by that turn, as if the words had just arrived:
- * the first 1 sends nothing, and the hold ends in the ways above. That is all it does. It holds a
- * confirmation that is not held, and never ends or replaces a hold, so in every order of the reading
- * and the question back a confirmation is held at least as long as without it. The hold it adds has
- * nothing read as it ends: the words can have the question read again once, through the hold they
- * had when they arrived, and not once more for each question back.
+ * A 1 that finds the confirmation held, armed, and with the finish that armed it standing, is
+ * answered as a yes that did not count (`held`): the caller hears that nothing was sent, or
+ * withdrawn, and then the question again. So a key pressed twice sends nothing with its second press
+ * either: only an answer after that new reading was heard to its end can count. Until the speech
+ * queue has rendered that reading, every key but `*` and 2 changes nothing and adds no line, whatever
+ * the tracker answers for a reading that was not sent yet (`Reading.forHeldOne`): the question is on
+ * its way, which is also what a 7 asks for. In every other state the hold changes nothing about what
+ * a 1 gets. One that comes to nothing there, with nothing read for it, ends the hold, unless the call
+ * has asked something back (below).
+ *
+ * The call's answer to the words can be a question of its own to the caller ("How many should
+ * remain?"). A 1 after that question is more likely meant for it than for the confirmation. So the
+ * session tells the gate as such a question is queued (`askedBack`), and the hold is marked. The
+ * question back can wait behind a reading that still plays: a 1 pressed during that reading comes to
+ * nothing, and it leaves a marked hold as it is, so that a 1 pressed once the question back was said
+ * is still answered as one that finds the confirmation held. A marked hold ends in every other way
+ * that a hold ends.
+ *
+ * By then nothing may hold the confirmation any more. A silence can come while the call is still
+ * working out the words, when that takes very long. The reading in that silence ends the hold as any
+ * reading does, and nothing tells the turn, which stays the current one. So a confirmation that
+ * nothing holds as the question back is queued is held again by that turn, as if the words had just
+ * arrived, and that hold is marked as well. That is all it does. It never ends or replaces a hold, so
+ * in every order of the reading and the question back a confirmation is held at least as long as
+ * without it. The hold it adds has nothing read as the flow ends it: the words can have the question
+ * read again once, through the hold they had when they arrived, and not once more for each question
+ * back.
  *
  * Every confirmation ends exactly once: by consent, or by one end reason. The state is final
  * before the effect is called, so an effect that throws, or that calls back into the gate, can
@@ -245,21 +262,23 @@ export interface CallConsentGate extends ConsentGate {
   silent(call: SilentCall): void;
   /**
    * The call flow has queued a question of its own to the caller (`Utterance.asksBack`), in answer to
-   * the words of this turn, the current one. A pending confirmation that nothing holds is held by this
-   * turn from now on, as `heard` holds it when the words arrive: the first 1 sends nothing and ends
-   * the hold, a yes said in a later turn sends nothing, and the hold ends in every way that one ends.
+   * the words of this turn, the current one. Mostly the confirmation is still held by that turn. The
+   * hold then stays as it is, whoever holds the confirmation, and from now on a 1 that is answered
+   * `discarded` leaves it: the question back can wait behind a reading that still plays, and a 1
+   * pressed during that reading must not let the next one, meant for the question back, count for the
+   * confirmation. The hold ends in every other way that one ends.
    *
-   * Mostly the confirmation is still held by that turn, and this changes nothing. It is not when its
-   * question was read again in a silence while the words were being worked out, which ended the
-   * hold: the question back can come after that reading was queued, while it plays, or once it was
-   * heard to its end and has armed the confirmation.
+   * Nothing holds the confirmation when its question was read again in a silence while the words were
+   * being worked out, which ended the hold: the question back can come after that reading was queued,
+   * while it plays, or once it was heard to its end and has armed the confirmation. The confirmation
+   * is then held by this turn from now on, as `heard` holds it when the words arrive, with the same
+   * mark.
    *
-   * It only ever adds a hold. With nothing pending it does nothing, and a confirmation that is held
-   * stays held as it is, whoever holds it. It ends, arms, reads and consents nothing, and never
-   * throws, whatever the value given: one that is not a turn holds the confirmation until the first 1,
-   * a reading or its end. Nor does it give the flow a reading: when the flow reports the turn with a
-   * reason (`understood`), the hold added here ends and nothing is read, since the words had their
-   * hold, and with it their one reading, before.
+   * It only ever adds a hold, or keeps one longer. With nothing pending it does nothing. It ends,
+   * arms, reads and consents nothing, and never throws, whatever the value given: one that is not a
+   * turn holds the confirmation until a reading or its end. Nor does it give the flow a reading: when
+   * the flow reports the turn with a reason (`understood`), a hold added here ends and nothing is
+   * read, since the words had their hold, and with it their one reading, before.
    */
   askedBack(turn: Turn): void;
   /**
@@ -382,12 +401,29 @@ interface Pending {
    */
   line: Line | null;
   /**
-   * The hold of the caller's words the call is still working out: the value `heard` was given,
-   * whatever it is, or the one `askedBack` was given while nothing held the confirmation. Null when
-   * the confirmation is not held. `reads` is true for the hold that `heard` set: that one alone can
-   * have the question read again as it ends (`understood` with a reason).
+   * The hold of the caller's words the call is still working out, or has asked something back about.
+   * Null when the confirmation is not held.
    */
-  hold: { readonly turn: unknown; readonly reads: boolean } | null;
+  hold: Hold | null;
+}
+
+/** What keeps a 1, and a yes of a later turn, from counting for a confirmation. */
+interface Hold {
+  /**
+   * The value `heard` was given, whatever it is, or the one `askedBack` was given while nothing held
+   * the confirmation.
+   */
+  readonly turn: unknown;
+  /**
+   * True for the hold that `heard` set: that one alone can have the question read again as it ends
+   * (`understood` with a reason).
+   */
+  readonly reads: boolean;
+  /**
+   * The mark of `askedBack`: whether the call has asked something back since the hold was set. A 1
+   * that comes to nothing, with nothing read for it, then leaves the hold.
+   */
+  askedBack: boolean;
 }
 
 /** One reading of the readback, as the gate queued it. */
@@ -404,6 +440,11 @@ interface Reading {
    * again for one.
    */
   readonly forError: boolean;
+  /**
+   * Whether it is read for a 1 that found the confirmation held. Until it is rendered, every key but
+   * `*` and 2 has its answer in this reading, and does nothing (`press`).
+   */
+  forHeldOne: boolean;
 }
 
 type Ending =
@@ -655,7 +696,7 @@ export function createGate(
    * said before it is not said again for a platform error from then on.
    */
   const sayReading = (p: Pending, forError: boolean): UtteranceId => {
-    const reading: Reading = { id: null, rendered: false, forError };
+    const reading: Reading = { id: null, rendered: false, forError, forHeldOne: false };
     p.latest = reading;
     p.yesOrNoAsked = false;
     p.line = null;
@@ -966,26 +1007,56 @@ export function createGate(
   const replaysStopped = (p: Pending): boolean =>
     p.interruptions >= MAX_INTERRUPTED_READBACKS && p.utteranceId === null;
 
+  /**
+   * The line before the question that is asked again because an answer did not count, and not because
+   * of a doubt about the readback: that nothing came of the answer.
+   */
+  const notCountedLine = (p: Pending) => (): string =>
+    deps.prompts.answerNotCounted(p.subject.kind);
+
+  /**
+   * Whether the question is about to be read again for a 1 that found the confirmation held: the
+   * speech queue has not rendered that reading yet, so the caller has heard nothing since that 1.
+   */
+  const waitsForHeldOne = ({ state, latest, utteranceId }: Pending): boolean =>
+    state === 'reading' &&
+    latest !== null &&
+    latest.forHeldOne &&
+    !latest.rendered &&
+    latest.id === utteranceId;
+
   /** What the gate does with a key while this confirmation is pending and its time is not up. */
   const press = (p: Pending, key: DtmfKey): GateKeyResult => {
     if (key === '*') return 'released';
     // 2 cancels in every state, before arming too, and with any answer from the tracker.
     if (key === '2') return cancel(p) ? 'cancelled' : 'discarded';
-    // The first 1 while held sends nothing, whatever the answer below, and ends the hold, so
-    // that the next fresh 1 can consent.
-    const held = key === '1' && p.hold !== null;
-    if (held) p.hold = null;
+    // A key after a held 1 whose answer is still on its way: the question comes anyway, which is also
+    // what a 7 asks for. The tracker is not asked: it cannot tell anything of a reading that was not
+    // sent, and may answer `unknown`.
+    if (waitsForHeldOne(p)) return 'discarded';
     // Every other key, held or not, counts only while the finish that armed the gate stands.
     if (finishTakenBack(p, reprompt)) return 'reprompted';
 
     if (p.state === 'armed') {
-      if (key === '1') return held ? 'held' : consentToKey(p);
+      if (key === '1') {
+        if (p.hold === null) return consentToKey(p);
+        // Words of the caller, or a question of the call's own, are open: this 1 may be about them.
+        // Only an answer after a new reading can count.
+        askAgain(p, notCountedLine(p));
+        if (p.latest !== null) p.latest.forHeldOne = true;
+        return 'held';
+      }
       if (key === '7') {
         repeatReadback(p);
         return 'repeating';
       }
       return 'ignored';
     }
+
+    // A 1 that comes to nothing here ends the hold, unless the call has asked something back: that
+    // question may still wait behind the reading, and the next 1 may be meant for it. A re-prompt
+    // below ends a hold of either kind, since the caller then hears the question again.
+    if (key === '1' && p.hold?.askedBack === false) p.hold = null;
 
     if (p.utteranceId !== null) {
       const answer = answerOf(p.utteranceId);
@@ -1037,7 +1108,7 @@ export function createGate(
    * never why. While the confirmation is marked no reading was cut off, since none has been said.
    */
   const notCounted = (p: Pending, reason: GateAnswerResult): GateAnswerResult => {
-    const line = (): string => deps.prompts.answerNotCounted(p.subject.kind);
+    const line = notCountedLine(p);
     const cutOff = p.state === 'reading' && p.utteranceId === null && !p.withheld;
     if (p.gaveUp) giveUp(p);
     else if (cutOff && !playbackKnown(p)) readWithinLimit(p, line);
@@ -1086,14 +1157,15 @@ export function createGate(
 
   /**
    * The words that held this confirmation are worked out, and have its question read again
-   * (`ReadAgainReason`). Once the gate has given up it reads none for words that asked for nothing.
+   * (`ReadAgainReason`). Once the gate has given up it reads none for words that did not ask for it.
    */
   const readFor = (p: Pending, reason: ReadAgainReason): void => {
     const at = now();
     if (at >= p.expiresAt) return;
     armIfDue(p, at);
     if (reason === 'repeat') press(p, '7');
-    else if (reason === 'asked' || (reason === 'unclear' && !p.gaveUp)) askAgain(p, null);
+    else if (reason === 'asked') askAgain(p, null);
+    else if ((reason === 'unclear' || reason === 'answered') && !p.gaveUp) askAgain(p, null);
   };
 
   /** Asks for a yes or a no to the question that was just read, once for each reading. */
@@ -1275,8 +1347,8 @@ export function createGate(
       const p = pending;
       if (p === null) return;
       // Whatever the value, the confirmation is held: a value that is not a turn can never be
-      // understood, so only the first 1, a re-reading or the end lifts that hold.
-      p.hold = { turn, reads: true };
+      // understood, so only a 1, a re-reading or the end lifts that hold.
+      p.hold = { turn, reads: true, askedBack: false };
     },
 
     understood(turn: Turn, then?: ReadAgainReason): void {
@@ -1294,9 +1366,10 @@ export function createGate(
 
     askedBack(turn: Turn): void {
       const p = pending;
-      // Only a confirmation that nothing holds: a hold that stands is never replaced or ended here.
-      if (p === null || p.hold !== null) return;
-      p.hold = { turn, reads: false };
+      if (p === null) return;
+      // A hold that stands is never replaced or ended here, whoever set it: it is only marked.
+      if (p.hold === null) p.hold = { turn, reads: false, askedBack: true };
+      else p.hold.askedBack = true;
     },
 
     interrupted,

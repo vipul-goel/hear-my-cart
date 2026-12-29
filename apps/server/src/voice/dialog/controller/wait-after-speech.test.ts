@@ -15,10 +15,11 @@ import {
  * The wait after speech while a confirmation waits for its answer (docs/TRD.md, section 9.4;
  * docs/EDGE_CASES.md, EC-CONS-25). The caller's words hold the confirmation until the call has
  * worked them out. Words answered with a question back that the call asks are not worked out: the
- * first 1 after them sends nothing and gets the line for a held 1, which names the request still
- * waiting and the keys that act on it as the confirmation stands when the line is sent, and the
- * next fresh 1 sends. Words worked out later, a refusal, an answer from the bill, and the line that
- * a request is already open, said in place of a question, end the wait as before.
+ * first 1 after them sends nothing, the caller is told so and hears the question of the confirmation
+ * again, and a fresh 1 sends once that has been heard to its end. Words worked out later, a refusal,
+ * an answer from the bill, and the line that a request is already open, said in place of a question
+ * back, end the wait: the question is read again after the answer, with no line before it, and one 1
+ * after it sends.
  *
  * Words that asked for nothing the call can take up do not leave the confirmation as it was. They
  * get the recovery prompt, for any reason, the line after two questions back included, or the line
@@ -40,11 +41,9 @@ const HOLD_WAIT_MS = Math.max(REPLAY_HOLD_LIMIT_MS, QUIET_MS);
 /** How many interrupted readbacks stop the replays. */
 const INTERRUPTIONS_THAT_STOP = 3;
 
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
-const HELD_DRAFT =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const HELD_OFFER =
-  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** The line for a 1 that did not count, for a request and for the offer to withdraw one. */
+const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
+const NOT_WITHDRAWN = 'Your request was not withdrawn yet. Let me ask again.';
 
 /** The recovery prompt, and the line after two questions back, while a confirmation waits. */
 const RECOVERY = "Sorry, I didn't catch that.";
@@ -232,17 +231,6 @@ function withdrawals(h: ConversationHarness): number {
   return h.fakes.calls.filter((made) => made.method === 'request.withdraw').length;
 }
 
-/** The first 1 sends nothing and gets `held`; the next fresh 1 sends the removal, once. */
-async function expectHeldThenSent(h: ConversationHarness, held: string): Promise<void> {
-  const before = sends(h);
-  expect(await pressed(h, '1'), 'what the caller hears for the first 1').toEqual([held]);
-  expect(sends(h) - before, 'requests sent by the first 1').toBe(0);
-  expect(pendingOf(h).state, 'the request still waits, armed').toBe('armed');
-  await pressed(h, '1');
-  expect(sends(h) - before, 'requests sent by the next fresh 1').toBe(1);
-  expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
-}
-
 /** One 1 sends the removal at once. */
 async function expectSentByOne(h: ConversationHarness): Promise<void> {
   const before = sends(h);
@@ -265,18 +253,33 @@ async function expectReadAgain(h: ConversationHarness): Promise<void> {
   await arm(h);
 }
 
+/**
+ * The first 1 sends nothing, and the caller is told so and hears `question` again. Only a fresh 1
+ * after that was heard to its end sends the removal, once.
+ */
+async function expectHeldThenSent(h: ConversationHarness, question: string): Promise<void> {
+  const before = sends(h);
+  expect(await pressed(h, '1'), 'what the caller hears for the first 1').toEqual([
+    NOT_SENT,
+    question,
+  ]);
+  expect(sends(h) - before, 'requests sent by the first 1').toBe(0);
+  await expectReadAgain(h);
+  await expectSentByOne(h);
+}
+
 describe('[T06] words answered with a question back, the recovery prompt or the line that the call cannot help do not end the wait', () => {
-  it('[T06] a question back the call asks while the removal waits armed: the turn is not reported; the first 1 sends nothing and names the request still waiting with 1, 2 and 7; the next fresh 1 sends it once', async () => {
+  it('[T06] a question back the call asks while the removal waits armed: the turn is not reported; the first 1 sends nothing and has the question asked again; a 1 before that has been heard sends nothing, and one 1 after it sends once', async () => {
     const { h, resolver } = await call();
-    await removalArmed(h);
+    const readback = await removalArmed(h);
     resolver.next = howMany(h);
     const asked = await turn(h, 'Take some of the coffee off.');
     expect(asked.said, 'what the caller hears').toEqual([HOW_MANY]);
     expect(asked.reported, 'the turn was reported as worked out').toBe(false);
-    await expectHeldThenSent(h, HELD_DRAFT);
+    await expectHeldThenSent(h, readback);
   });
 
-  it('[T06] the same question back while the offer to withdraw waits armed: the first 1 withdraws nothing and names the offer still waiting with 1, 2 and 7; the next fresh 1 withdraws once', async () => {
+  it('[T06] the same question back while the offer to withdraw waits armed: the first 1 withdraws nothing and has the question asked again; a 1 before that has been heard withdraws nothing, and one 1 after it withdraws once', async () => {
     const { h, resolver } = await call();
     const request = await offerArmed(h);
     resolver.next = howMany(h);
@@ -285,11 +288,15 @@ describe('[T06] words answered with a question back, the recovery prompt or the 
     expect(asked.reported, 'the turn was reported as worked out').toBe(false);
 
     const before = withdrawals(h);
-    expect(await pressed(h, '1'), 'what the caller hears for the first 1').toEqual([HELD_OFFER]);
+    expect(await pressed(h, '1'), 'what the caller hears for the first 1').toEqual([
+      NOT_WITHDRAWN,
+      OFFER_QUESTION,
+    ]);
     expect(withdrawals(h) - before, 'withdrawals by the first 1').toBe(0);
+    await expectReadAgain(h);
     expect(h.fakes.request.open()?.requestId, 'the request is still open').toBe(request.requestId);
     await pressed(h, '1');
-    expect(withdrawals(h) - before, 'withdrawals by the next fresh 1').toBe(1);
+    expect(withdrawals(h) - before, 'withdrawals by the 1 after it').toBe(1);
     expect(h.fakes.request.open(), 'the open request').toBeNull();
   });
 
@@ -347,45 +354,49 @@ describe('[T06] words answered with a question back, the recovery prompt or the 
   });
 });
 
-describe('[T06] words that end the wait as before', () => {
-  it('[T06] words worked out after the question back end the wait: once the next words are answered from the bill, one 1 sends the removal', async () => {
+describe('[T06] words that end the wait: the question comes again after the answer', () => {
+  it('[T06] words worked out after the question back end the wait: once the next words are answered from the bill, the question comes again; a 1 before it has been heard sends nothing, and one 1 after it sends the removal', async () => {
     const { h, resolver } = await call();
-    await removalArmed(h);
+    const readback = await removalArmed(h);
     resolver.next = howMany(h);
     const asked = await turn(h, 'Take some of the coffee off.');
     expect(asked.reported, 'the question back was reported as worked out').toBe(false);
     resolver.next = TOTAL;
     const answered = await turn(h, 'What is the total?');
     expect(answered.reported, 'the next words were reported as worked out').toBe(true);
+    expect(answered.said.slice(1), 'what the caller hears after the answer').toEqual([readback]);
+    await expectReadAgain(h);
     await expectSentByOne(h);
   });
 
-  it('[T06] a refusal of something the call understood, and an answer from the bill, are reported as worked out, and one 1 after either sends the removal', async () => {
+  it('[T06] a refusal of something the call understood, and an answer from the bill, are reported as worked out, and the question comes again after either; a 1 before it has been heard sends nothing, and one 1 after it sends the removal', async () => {
     for (const resolution of [TOO_MANY, TOTAL]) {
       const { h, resolver } = await call();
-      await removalArmed(h);
+      const readback = await removalArmed(h);
       resolver.next = resolution;
       const answered = await turn(h, 'Something else.');
       expect(answered.reported, `${resolution.kind}: reported as worked out`).toBe(true);
+      expect(answered.said.slice(1), `${resolution.kind}: after the answer`).toEqual([readback]);
+      await expectReadAgain(h);
       await expectSentByOne(h);
     }
   });
 
-  it('[T06] a question back not asked, because a request is open: the line that a request is already open is said in its place, the question is forgotten, the turn is reported, and one 1 withdraws the request', async () => {
+  it('[T06] a question back not asked, because a request is open: the line that a request is already open is said in its place, the question is forgotten, the turn is reported, and the question of the offer comes again; a 1 before it has been heard withdraws nothing, and one 1 after it withdraws the request', async () => {
     const { h, resolver } = await call();
     await offerArmed(h);
     const question = howMany(h);
     resolver.mark(question);
     resolver.next = question;
     const result = await turn(h, 'Take some of the coffee off.');
-    expect(result.said, 'what the caller hears').toHaveLength(1);
-    expect(result.said[0], 'the line said in place of the question').toMatch(
-      /^A request is already open\. Press 6 for its status\./,
-    );
-    expect(result.said.join(' '), 'the question').not.toContain(HOW_MANY);
+    expect(result.said, 'the line said in place of the question back, and the offer').toEqual([
+      'A request is already open. Press 6 for its status.',
+      OFFER_QUESTION,
+    ]);
     expect(resolver.forgotten, 'the questions forgotten').toEqual([question]);
     expect(result.reported, 'the turn was reported as worked out').toBe(true);
 
+    await expectReadAgain(h);
     const before = withdrawals(h);
     await pressed(h, '1');
     expect(withdrawals(h) - before, 'withdrawals by one 1').toBe(1);
@@ -393,8 +404,8 @@ describe('[T06] words that end the wait as before', () => {
   });
 });
 
-describe('[T06] the line for a held 1 is worded when it is sent', () => {
-  it('[T06] a 7 pressed before the line is sent: the line names no request and no key, the removal is read again, and once that reading is heard to the end one 1 sends it', async () => {
+describe('[T06] a 7 right after a 1 that did not count', () => {
+  it('[T06] a 7 pressed before the line for that 1 is sent: the line and the question, once each, and once that reading is heard to the end one 1 sends it', async () => {
     const { h, resolver } = await call();
     const readback = await removalArmed(h);
     resolver.next = howMany(h);
@@ -402,7 +413,7 @@ describe('[T06] the line for a held 1 is worded when it is sent', () => {
     h.press('1');
     h.press('7');
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears for 1 and then 7').toEqual([JUST_SPOKEN, readback]);
+    expect(h.fresh(), 'what the caller hears for 1 and then 7').toEqual([NOT_SENT, readback]);
     expect(sends(h), 'requests sent').toBe(0);
     await arm(h);
     await expectSentByOne(h);
@@ -451,26 +462,28 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     await expectSentByOne(h);
   });
 
-  it('[T06] a refusal queued behind the line for a held 1, with a 7 pressed before either is sent: both lines are worded as the request is read again, naming no key', async () => {
+  it('[T06] a refusal of words that came before the line for a held 1 was sent: the refusal and the question take the place of that line and its question; a 7 pressed before they are sent comes too early, and nothing is sent', async () => {
     const { h, resolver } = await call();
     const readback = await removalArmed(h);
     resolver.next = howMany(h);
     const asked = await turn(h, 'Take some of the coffee off.');
     expect(asked.said, 'what the caller hears for the first words').toEqual([HOW_MANY]);
-    // The 1 is held, and its line waits out the coalescing window. More words come meanwhile, and
-    // their answer, the refusal, waits behind that line. The 7 then has the request read again,
-    // before either line is sent.
+    // The 1 is held, and its line and the question wait to be sent. More words come meanwhile: the
+    // question is to be asked again after their answer, the refusal, so what the gate had queued
+    // for the 1 is dropped. The 7 finds the question still to be read.
     h.press('1');
     resolver.next = TOO_MANY;
     h.speak('Make it a hundred.');
     await h.settle();
     h.press('7');
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([JUST_SPOKEN, OUT_OF_RANGE, readback]);
+    expect(h.fresh(), 'what the caller hears').toEqual([OUT_OF_RANGE, readback, TOO_EARLY]);
     expect(sends(h), 'requests sent').toBe(0);
+    await arm(h);
+    await expectSentByOne(h);
   });
 
-  it('[T06] the recovery prompt queued behind the line for a held 1: the question is already to be read again, so a 7 pressed before anything is sent comes too early; its line takes the place of the line for the 1, and nothing is sent', async () => {
+  it('[T06] the recovery prompt for words that came before the line for a held 1 was sent: the prompt and the question take the place of that line and its question, now with the keys, as the 1 and the words both came to nothing; a 7 pressed before they are sent comes too early, and nothing is sent', async () => {
     const { h, resolver } = await call();
     const readback = await removalArmed(h);
     resolver.next = howMany(h);
@@ -481,8 +494,14 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     await h.settle();
     h.press('7');
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([RECOVERY, readback, TOO_EARLY]);
+    expect(h.fresh(), 'what the caller hears').toEqual([
+      RECOVERY,
+      `${readback}${WITH_KEYS}`,
+      TOO_EARLY,
+    ]);
     expect(sends(h), 'requests sent').toBe(0);
+    await arm(h);
+    await expectSentByOne(h);
   });
 
   it('[T06] with nothing waiting for a key: both lines as before, with the keypad menu and help; neither turn is reported', async () => {

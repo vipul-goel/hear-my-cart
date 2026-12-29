@@ -41,15 +41,21 @@ import { GUARD_MS, soloCall, staffedCall, type ConversationHarness } from './tes
  *
  * On some of these calls the model at times takes so long over words of the caller that the question
  * is read again in the silence, and answers only then, with a question back (`asksBackLate`). The
- * first 1 after that question must send and withdraw nothing.
+ * first 1 after that question must send and withdraw nothing, and neither must another one before the
+ * question of the request has been heard again.
  */
 
 const YES_OR_NO = 'Please say yes or no.';
 /** Words that the model takes very long over, on the calls where it can, and what it asks back. */
 const LATE = 'I want fewer of those.';
 const HOW_MANY = 'How many should remain?';
-/** How the line begins that is said for a 1 which came while words of the caller were still open. */
-const ONE_HELD = 'That 1 did not count, because you had just spoken. Nothing was sent.';
+/** What is said for a 1 which came while words of the caller were still open: then the question. */
+const ONE_HELD: readonly string[] = [
+  'Nothing was sent yet. Let me ask again.',
+  'Your request was not withdrawn yet. Let me ask again.',
+];
+/** How the line begins that is said in place of a reading while the bill cannot be checked. */
+const NO_READING = 'I cannot check the bill right now, so I cannot read your request back.';
 /** A question that waits for its answer, as it is read: by itself, with the keys, or for them alone. */
 const QUESTION =
   /(?:Ask the cashier [^?]*\?|^Do you want to withdraw [^?]*\?)(?: Say yes or no, or press 1 for yes, 2 for no\.| Press 1 for yes, 2 for no\.)?$/u;
@@ -153,7 +159,8 @@ class Talk {
   byKey = 0;
   /**
    * How often the call asked back only once a silence had the question read again, how often the
-   * caller then heard that the first 1 did not count, and how often the 1 after that one acted.
+   * caller then heard that the first 1 did not count, and how often a 1 acted once the question had
+   * been heard again after that.
    */
   askedBackLate = 0;
   toldHeld = 0;
@@ -301,16 +308,30 @@ class Talk {
     const said = h.said().length;
     this.pressesOne();
     await h.settle(1_000);
-    const told = h
-      .said()
-      .slice(said)
-      .some((line) => line.startsWith(ONE_HELD));
-    if (!told) return;
+    const heard = h.said().slice(said);
+    const place = heard.findIndex((line) => ONE_HELD.includes(line));
+    if (place < 0) return;
     this.toldHeld += 1;
-    // That 1 found the question heard to its end, and did not count because of the words alone.
+    // That 1 found the question heard to its end, and did not count because of the words alone. The
+    // question comes again, or the line in its place while the bill cannot be checked, and only a 1
+    // after the caller has heard the question can act.
+    const next = heard[place + 1] ?? '';
+    expect(
+      QUESTION.test(next) || next.startsWith(NO_READING),
+      `the question follows in "${heard.join('" "')}"`,
+    ).toBe(true);
     const sofar = this.acts();
     this.pressesOne();
     await h.settle();
+    expect(this.acts(), 'a 1 before the question was heard again').toBe(sofar);
+    await this.hearsTheQuestion();
+    const waits = h.callSession.gate.pending()?.id === confirmation;
+    this.pressesOne();
+    await h.settle();
+    // Once the question itself was read again and heard, nothing stands against that 1.
+    if (waits && QUESTION.test(next)) {
+      expect(this.acts(), 'the 1 after the question was heard again acts, once').toBe(sofar + 1);
+    }
     if (this.acts() > sofar) this.actedAfterHeld += 1;
   }
 
@@ -715,7 +736,7 @@ describe('[T06] whole conversations at random', () => {
     },
   );
 
-  it('[T06][F05] with a model that at times takes so long that the question is read again in the silence, and asks back only then: the first 1 after that question sends and withdraws nothing, the caller hears so, and the next 1 counts', async () => {
+  it('[T06][F05] with a model that at times takes so long that the question is read again in the silence, and asks back only then: the first 1 after that question sends and withdraws nothing, the caller hears so and the question again, and only a 1 after that was heard counts', async () => {
     const talks = await walk({ consents: true, late: true }, 60, 60);
     const count = (of: (talk: Talk) => number): number =>
       talks.reduce((sum, talk) => sum + of(talk), 0);
@@ -729,7 +750,7 @@ describe('[T06] whole conversations at random', () => {
     ).toBeGreaterThan(70);
     expect(
       count((talk) => talk.actedAfterHeld),
-      'and the next 1 sent or withdrew',
+      'and a 1 after the question was heard again sent or withdrew',
     ).toBeGreaterThan(70);
     expect(
       count((talk) => talk.bySpeech),

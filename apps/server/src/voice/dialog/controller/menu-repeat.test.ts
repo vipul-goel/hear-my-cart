@@ -4,9 +4,10 @@ import { expect, it } from 'vitest';
 import type { SpokenItem } from '../../../services/facade.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { READBACK_WITHHELD, draftEndedText } from '../draft/spoken.js';
+import type { Waiting } from '../draft/waiting.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
-import { refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
+import { refusalText } from '../resolve/spoken.js';
 import { NO_ACTION_PROMPT_INTERVAL_MS, type CallMode, type KeypadContext } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
 import {
@@ -813,12 +814,12 @@ it(`${BY_SPEECH.ids} staffed call, the refusal of an item not on the bill, said 
   expect(workedOut(c.h), 'the turn of the refusal was reported as worked out').toBe(true);
   await sendFromMenu(c, REMOVAL);
   await cashierDeclines(c.h);
-  const rice = await riceRemovalArmedUnread(c);
+  await riceRemovalArmedUnread(c);
   const { heard, failed } = await unreportedRepeat(c);
   expect(failed, 'the steps that failed for the repeat').toContain('gate');
   expect(workedOut(c.h), 'the turn of the repeat was reported as worked out').toBe(false);
   expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
-  const asBeingRead: WaitingConfirmation = { subject: 'draft', item: rice.item, stage: 'reading' };
+  const asBeingRead: Waiting = { subject: 'draft', stage: 'reading' };
   expect(heard, 'what the repeat says').toEqual([
     refusalText(c.h.fakes.query.view(), 'notOnBill', filter, asBeingRead),
   ]);
@@ -836,12 +837,12 @@ it(`${BY_SPEECH.ids} staffed call with repeat alerts on, the refusal of an item 
   await sendFromMenu(c, REMOVAL);
   await cashierDeclines(c.h);
   await breadAlert(c.h);
-  const rice = await riceRemovalArmedUnread(c);
+  await riceRemovalArmedUnread(c);
   const { heard, failed } = await unreportedRepeat(c);
   expect(failed, 'the steps that failed for the repeat').toContain('gate');
   expect(workedOut(c.h), 'the turn of the repeat was reported as worked out').toBe(false);
   expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
-  const asBeingRead: WaitingConfirmation = { subject: 'draft', item: rice.item, stage: 'reading' };
+  const asBeingRead: Waiting = { subject: 'draft', stage: 'reading' };
   expect(heard, 'what the repeat says').toEqual([
     refusalText(c.h.fakes.query.view(), 'notOnBill', filter, asBeingRead),
   ]);

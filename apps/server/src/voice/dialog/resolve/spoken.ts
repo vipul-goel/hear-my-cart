@@ -5,7 +5,7 @@ import type {
   Question,
   SpokenItem,
 } from '../../../services/facade.js';
-import { waitingReminder, type WaitingStage, type WaitingSubject } from '../draft/waiting.js';
+import type { Waiting } from '../draft/waiting.js';
 import type { ClarifyQuestion, RecoveryReason, Resolution, ResolveRefusal } from '../types.js';
 import { itemIdOf } from './items.js';
 
@@ -14,14 +14,11 @@ import { itemIdOf } from './items.js';
  * recovery prompt. They are filled from the resolution and the view as it is when they are said,
  * never from what the caller or the model said. Item names are the catalog's spoken names. A fact
  * about the bill (a quantity, or that an item is not on it) is said only when that view is
- * available and shows it; otherwise the words say only that nothing was sent. A refusal and the
- * recovery prompt are also worded by the confirmation waiting for its answer when they are said, if
- * one is: a refusal is followed in the same line by what is still waiting (`withReminder`), but the
- * recovery prompt and the refusal of an unsupported request name neither what waits nor a key, since
- * the question of the confirmation is read again right after them. For a draft, the words for 7 after
- * a refusal also follow whether the call can check the bill when they are said, which the caller
- * passes (`canCheckBill`, true when left out): "7 to try again" while it cannot, since a 7 then gets
- * the words said in place of a reading (`../draft/waiting.ts`).
+ * available and shows it; otherwise the words say only that nothing was sent. While a confirmation
+ * waits for its answer, none of these lines says so or names a key: the question of the confirmation
+ * is read again right after a refusal and the recovery prompt (`ConsentGate.understood`). So the
+ * recovery prompt and the refusal of an unsupported request, which name keys otherwise, are said
+ * without them then. Every other refusal is worded the same either way.
  */
 
 const NOTHING_SENT = 'Nothing was sent.';
@@ -38,18 +35,6 @@ const CLARIFICATION_LIMIT = `${USE_THE_KEYPAD} ${KEYPAD_OPTIONS}`;
 
 const CANNOT_HELP = "I can't help with that.";
 const HELP_KEY = 'Press 0 for help.';
-
-/**
- * A confirmation waiting for its answer as a line is said: what waits, the state it is in then
- * (`../draft/waiting.ts`), and the item its request is for, which the words after a refusal name.
- * For the recovery prompt it matters only that one waits.
- */
-export interface WaitingConfirmation {
-  readonly subject: WaitingSubject;
-  readonly stage: WaitingStage;
-  /** The catalog's item the request is for; null or left out when there is none. */
-  readonly item?: SpokenItem | null;
-}
 
 const ONES = [
   'zero',
@@ -151,7 +136,7 @@ function shownOnBill(
 
 /**
  * "two packets of instant coffee", from the view as it is now, and the line that quantity is of;
- * null when it cannot be said. The words for `noChange` (`refusalWords`) and what they state of the
+ * null when it cannot be said. The words for `noChange` (`refusalText`) and what they state of the
  * bill (`statedByRefusal`) both come from here.
  */
 function quantityOnBill(
@@ -167,34 +152,9 @@ function quantityOnBill(
 }
 
 /**
- * A refusal, then in the same line what is still waiting for its answer and the keys that act on it
- * (`waitingReminder`), worded by `waiting`, the confirmation as it stands when the line is said:
- * for example "A quantity must be from zero to ninety-nine. Nothing was sent. Your request for tea
- * is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.", or "... or 7 to try
- * again." for a draft while the bill cannot be checked (`canCheckBill` false). The refusal alone
- * when nothing waits, and while the confirmation is being read, when no key is named.
- */
-export function withReminder(
-  refusal: string,
-  waiting: WaitingConfirmation | null,
-  canCheckBill = true,
-): string {
-  if (waiting === null) return refusal;
-  const reminder = waitingReminder(
-    waiting.subject,
-    waiting.item ?? null,
-    waiting.stage,
-    canCheckBill,
-  );
-  return reminder === null ? refusal : `${refusal} ${reminder}`;
-}
-
-/**
- * Why nothing is drafted, followed in the same line by what is still waiting, if anything
- * (`withReminder`), but for the first:
+ * Why nothing is drafted:
  * - unsupported: "I can't help with that. Press 0 for help."; while a confirmation waits, "I can't
- *   help with that." alone, in every state of it, since 0 does nothing then and the question of the
- *   confirmation is read again right after it (`ConsentGate.understood`);
+ *   help with that." alone, in every state of it, since 0 does nothing then;
  * - two tasks: "Please ask for one thing at a time.";
  * - not on the bill: "Filter coffee is not on the bill.", said only while the view shows that;
  * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.";
@@ -203,29 +163,17 @@ export function withReminder(
  * - no facts: "I cannot check the bill right now.".
  * When the view does not back the fact (it is unavailable, the line is gone, or the item is on the
  * bill after all), the words are only "Nothing was sent.". `waiting` is the confirmation waiting
- * for its answer as the words are said, or null when none is. `canCheckBill` is whether the call can
- * check the bill as they are said, for the words for 7 of a draft still waiting (`withReminder`).
+ * for its answer as the words are said, or null when none is.
  */
 export function refusalText(
   view: BasketView,
   reason: ResolveRefusal,
   item: SpokenItem | null,
-  waiting: WaitingConfirmation | null = null,
-  canCheckBill = true,
-): string {
-  if (reason === 'unsupported') {
-    return waiting === null ? `${CANNOT_HELP} ${HELP_KEY}` : CANNOT_HELP;
-  }
-  return withReminder(refusalWords(view, reason, item), waiting, canCheckBill);
-}
-
-/** The words of a refusal that what is still waiting can follow. */
-function refusalWords(
-  view: BasketView,
-  reason: Exclude<ResolveRefusal, 'unsupported'>,
-  item: SpokenItem | null,
+  waiting: Waiting | null = null,
 ): string {
   switch (reason) {
+    case 'unsupported':
+      return waiting === null ? `${CANNOT_HELP} ${HELP_KEY}` : CANNOT_HELP;
     case 'oneThingAtATime':
       return 'Please ask for one thing at a time.';
     case 'notOnBill': {
@@ -254,7 +202,6 @@ function refusalWords(
  *   about. Nothing when the words are only "Nothing was sent.";
  * - every other reason: nothing. "Filter coffee is not on the bill." does give a fact, and the bill
  *   shows no line of that item to ask about.
- * What may follow a refusal in the same line (`withReminder`) gives no fact of the bill.
  */
 export function statedByRefusal(
   view: BasketView,
@@ -272,10 +219,7 @@ export function statedByRefusal(
  * each is said alone, in every state of it: the question of the confirmation is read again right
  * after it (`ConsentGate.understood`), so it names no key and nothing that waits.
  */
-export function recoveryText(
-  reason: RecoveryReason,
-  waiting: WaitingConfirmation | null = null,
-): string {
+export function recoveryText(reason: RecoveryReason, waiting: Waiting | null = null): string {
   const twice = reason === 'clarificationLimit';
   if (waiting !== null) return twice ? USE_THE_KEYPAD : SORRY;
   return twice ? CLARIFICATION_LIMIT : RECOVERY;
@@ -283,23 +227,20 @@ export function recoveryText(
 
 /**
  * The words for a resolution the resolver words itself: a question back, a refusal or the
- * recovery prompt. A refusal and the recovery prompt are worded by `waiting`, the confirmation
- * waiting for its answer as the words are said, if any. What still waits follows a refusal alone,
- * and there `canCheckBill`, whether the call can check the bill then, decides the words for 7 of a
- * draft. A question back is worded the same either way. Null for every other resolution, which
- * another dialog words.
+ * recovery prompt. The refusal of an unsupported request and the recovery prompt name no key while a
+ * confirmation waits for its answer as the words are said (`waiting`); every other line here is
+ * worded the same either way. Null for every other resolution, which another dialog words.
  */
 export function resolutionText(
   view: BasketView,
   resolution: Resolution,
-  waiting: WaitingConfirmation | null = null,
-  canCheckBill = true,
+  waiting: Waiting | null = null,
 ): string | null {
   switch (resolution.kind) {
     case 'clarify':
       return clarifyText(resolution.question);
     case 'refuse':
-      return refusalText(view, resolution.reason, resolution.item, waiting, canCheckBill);
+      return refusalText(view, resolution.reason, resolution.item, waiting);
     case 'recover':
       return recoveryText(resolution.reason, waiting);
     default:

@@ -86,13 +86,20 @@ import { createUnheardSpeech } from './unheard.js';
  * while a turn is current, the session tells the gate before it queues the line
  * (`CallConsentGate.askedBack`), and a confirmation that nothing holds is held by that turn again. It
  * is the same whether that reading still waits to be sent, is being said or has armed the
- * confirmation by then. The first 1 is then answered as while any words are open, and the next fresh
- * one counts. Nothing a flow marks can do more than that: the mark only ever adds a hold where none
- * is, and takes a yes from the gate. The gate is told of the lines that a flow hands over, and of no
- * other: not of a copy of a question back that the speech queue itself sends again after a platform
- * error, or says again as the last answer. The copy after an error needs no hold of its own: the
- * queue sends it ahead of every answer and every line of the gate that was queued after the question
- * (`CallSpeechQueue.platformError`), so whatever ended a hold since is still the last thing said.
+ * confirmation by then. Where words still hold it the gate marks that hold: the question back can wait
+ * behind a reading that plays, and a 1 that comes too early for that reading then leaves the hold, so
+ * that the next 1 is still not taken for the confirmation. A 1 for a confirmation that is held and was
+ * heard is answered as while any words are open: nothing is sent, the caller is told so, and the
+ * question is asked again as a new reading, which alone a later answer can count for. So a key pressed
+ * twice for the question back sends nothing with its second press either.
+ *
+ * Nothing a flow marks can do more than that: the mark only ever adds a hold where none is, or keeps
+ * one longer, and takes a yes from the gate. The gate is told of the lines that a flow hands over, and
+ * of no other: not of a copy of a question back that the speech queue itself sends again after a
+ * platform error, or says again as the last answer. The copy after an error needs no hold of its own:
+ * the queue sends it ahead of every answer and every line of the gate that was queued after the
+ * question (`CallSpeechQueue.platformError`), so whatever ended a hold since is still the last thing
+ * said.
  *
  * On a call that has a judge the session also notices when nobody has spoken for a while with a
  * confirmation pending, and tells the gate (silence.ts).
@@ -481,10 +488,10 @@ export const createCallSession: CreateCallSession = (deps) => {
   /**
    * A flow hands over a question of its own to the caller (`Utterance.asksBack`). While a turn is
    * current, the question is the answer to its words, which are not worked out with it, and the gate
-   * is told: a pending confirmation that nothing holds is held by that turn
-   * (`CallConsentGate.askedBack`). Mostly that turn holds it already, since `handlePrompt` began it.
-   * With no turn current there are no words of the caller that the question could be about, and
-   * nothing is held.
+   * is told (`CallConsentGate.askedBack`). Mostly that turn holds a pending confirmation already,
+   * since `handlePrompt` began it, and its hold then stays through a 1 that comes too early for a
+   * reading. One that nothing holds is held by that turn. With no turn current there are no words of
+   * the caller that the question could be about, and nothing is held.
    */
   const questionBackAsked = (): void => {
     const turn = turns.current();

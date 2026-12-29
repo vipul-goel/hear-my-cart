@@ -236,10 +236,9 @@ export const RESOLVE_REFUSALS = [
 ] as const;
 /**
  * Why an utterance leads to nothing but words saying so. Nothing is drafted. While a confirmation
- * waits for its answer, the same line can go on with what is still waiting, depending on the state of
- * that confirmation (`refusalText`).
+ * waits for its answer, its question is read again after the line (`ConsentGate.understood`).
  * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits,
- *   its question is read again after the line, which says nothing more then.
+ *   the line names no key (`refusalText`).
  * - `oneThingAtATime`: two tasks in one utterance.
  * - `notOnBill`: the item named is not on the bill.
  * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
@@ -330,37 +329,24 @@ export interface FailureCount {
 }
 
 /**
- * Tells a dialog module when the conversation acts on the answer to a speech turn, and then whether
- * that turn was reported to the consent gate as worked out (docs/TRD.md, section 9.4). A line the
- * module queues in between answers that turn: it names 1 for a confirmation waiting for its answer
- * only once the turn is known to have been reported, since until then the gate may still hold the
- * confirmation for that turn, and a 1 would not count.
- */
-export interface SpokenAnswers {
-  /** The conversation starts acting on the answer to a speech turn. */
-  begin(): void;
-  /**
-   * It has acted on that answer. `reported` is true when it told the gate that the turn was worked
-   * out; false when it did not, for example because a step failed while it handled the turn.
-   */
-  end(reported: boolean): void;
-}
-
-/**
  * Where the conversation tells the draft dialog what became of the caller's words, for how the
  * question of the pending confirmation is worded when it is read next: with the keys that answer it
- * as well, once the caller has asked for them, or once the call has failed to understand the caller
- * twice in a row and is known to be one on which a 1 can count. It never opens, ends or consents a
+ * as well, once the caller has asked for them, or once two answers in a row have come to nothing and
+ * the call is known to be one on which a 1 can count. It never opens, ends or consents a
  * confirmation, but for a withdraw offer whose request no longer stands as offered, which any of this
  * ends as a key does.
  */
 export interface QuestionAsking {
   /**
    * What the caller said has the question read again, and for this reason (`ConsentGate.understood`).
-   * Told right before the gate is.
+   * Told right before the gate is. With `answered`, the answers that failed before are past, whatever
+   * the answer was about.
    */
   again(reason: ReadAgainReason, session: FlowSession): void;
-  /** The call has answered a question about the bill: whatever failed before is past. */
+  /**
+   * The call has answered a question about the bill: the answers that failed before are past, and so
+   * is the caller's wish to hear the keys.
+   */
   answered(): void;
 }
 
@@ -371,14 +357,10 @@ export interface QuestionAsking {
 export interface DraftDialog {
   /**
    * Makes a draft of the change and opens its confirmation, which reads it back. It replaces a
-   * pending draft. When the draft is refused the call says why, and nothing is read back. While a
-   * confirmation waits for its answer, the same line can go on with what is still waiting, depending
-   * on the reason and on the state of that confirmation (`draftRefusalText`), and, when the line
-   * answers a speech turn, on whether that turn was reported to the gate (`answers`). The line
-   * answers the turn the change was asked for in, or none for a change asked for by key, until the
-   * conversation tells of a repeat asked for in speech that went to the last answer again after the
-   * line was first worded, whether or not that repeat says the line; from then, it answers the turn
-   * of the latest such repeat, however the change was asked for.
+   * pending draft. When the draft is refused the call says why (`draftRefusalText`), nothing is read
+   * back here, and a confirmation that waits stays as it was: whether its question is read again
+   * after the line is for the conversation to decide, by the reason, and to report
+   * (`QuestionAsking`).
    */
   propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */
@@ -420,16 +402,15 @@ export interface DraftDialog {
    */
   readonly asking?: QuestionAsking;
   /**
-   * The confirmation waiting for its answer now, as a line said now words it: what waits, the item its
-   * request is for, and the state it is in. That is the gate's own state, with two exceptions that
-   * name no key. A draft whose reading was not read, because the bill could not be checked, with no
-   * reading of it said since (a reading lost to the caller's speech before it was sent is not
-   * said), is being read, also once the replays have stopped: the gate then tries the reading again
-   * by itself once the caller has spoken. An offer whose request no longer stands as offered is
-   * being read, in every state: any key ends it. It reads the gate's pending confirmation when
-   * called, and the open request for an offer; it changes nothing and never throws. Null when
-   * nothing is pending, when the pending confirmation is not one this dialog opened, or when the
-   * gate cannot be read.
+   * The confirmation waiting for its answer now, as a line said now words it: what waits, and the
+   * state it is in. That is the gate's own state, with two exceptions. A draft whose reading was not
+   * read, because the bill could not be checked, with no reading of it said since (a reading lost to
+   * the caller's speech before it was sent is not said), is being read, also once the replays have
+   * stopped: the gate then tries the reading again by itself once the caller has spoken. An offer
+   * whose request no longer stands as offered is being read, in every state: any key ends it. It
+   * reads the gate's pending confirmation when called, and the open request for an offer; it changes
+   * nothing and never throws. Null when nothing is pending, when the pending confirmation is not one
+   * this dialog opened, or when the gate cannot be read.
    */
   waiting(session: FlowSession): Waiting | null;
   /**
@@ -439,23 +420,6 @@ export interface DraftDialog {
    * reading it is no step of the dialog. A dialog without it counts as never failing.
    */
   readonly failures?: FailureCount;
-  /**
-   * Where the conversation tells this dialog when it acts on the answer to a speech turn, and
-   * whether that turn was reported (`SpokenAnswers`). A refusal of a change asked for in speech
-   * then names what still waits, with its keys, only once the turn is known to have been reported;
-   * otherwise it is said alone, as while the confirmation is being read. `again` is called while
-   * the conversation acts on the answer to a turn whose repeat, asked for in speech, goes to the
-   * last answer again: every such time, also when the line said again is withdrawn at once and when
-   * there is nothing to repeat. The dialog's refusal of a change and its line for a held 1, if
-   * first worded before a call of `again`, are worded as an answer to that call's turn whenever
-   * they are worded again, until a later call: they then name what still waits, with its keys, only
-   * once that turn is known to have been reported. Such a line first worded after the call is
-   * worded as an answer to its own turn, or to none, also when said again, until a later call. A
-   * value, not a method: telling it is no step of the dialog. A dialog without it words its lines
-   * as if each turn were reported, and one without `again` words a line said again by the turn it
-   * was first said for.
-   */
-  readonly answers?: SpokenAnswers & { again?(): void };
 }
 
 /* ------------------------------------------------------------------------------------------ *

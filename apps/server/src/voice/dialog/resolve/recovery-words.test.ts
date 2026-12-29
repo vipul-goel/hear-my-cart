@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
-import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
+import type { Waiting, WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import type { ClarifyQuestion, RecoveryReason } from '../types.js';
-import { clarifyText, recoveryText, resolutionText, type WaitingConfirmation } from './spoken.js';
+import { clarifyText, recoveryText, resolutionText } from './spoken.js';
 
 /*
  * The short recovery prompt, and the line after a second question back on the same task
@@ -44,7 +44,7 @@ const STAGES: readonly WaitingStage[] = ['armed', 'stopped', 'reading'];
 const REASONS: readonly RecoveryReason[] = [...INTENT_FAILURES, 'clarificationLimit'];
 
 /** Every confirmation a line can be said while, and none. */
-const EVERY_WAITING: readonly (WaitingConfirmation | null)[] = [
+const EVERY_WAITING: readonly (Waiting | null)[] = [
   null,
   ...SUBJECTS.flatMap((subject) => STAGES.map((stage) => ({ subject, stage }))),
 ];

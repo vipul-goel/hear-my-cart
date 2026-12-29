@@ -18,6 +18,7 @@ import {
   GUARD_MS,
   LAST_PIECE,
   LOST,
+  NOT_COUNTED,
   QUIET_MS,
   READBACK,
   TRACKERS,
@@ -267,16 +268,20 @@ describe('[T06] call session: the end of a readback that stands', () => {
     },
   );
 
-  it('[T06] a whole sentence of the caller once the gate has armed takes nothing back: a 1 before its words are worked out is held, and the next 1 consents', () => {
+  it('[T06] a whole sentence of the caller once the gate has armed takes nothing back: a 1 before its words are worked out is held and has the question read again, and only a 1 after that reading consents', () => {
     const h = armed();
     h.hear(CALLER_ON, prompt('what is', false), CALLER_OFF, prompt('what is the total'));
     h.scheduler.advanceBy(GUARD_MS);
     expect(pending(h)).toEqual({ ...UNDISTURBED, state: 'armed' });
     h.hear(keyPress('1'));
     expect(h.told.at(-1)).toBe('key held');
-    expect(h.told).not.toContain('consented');
     h.hear(keyPress('1'));
-    expect(h.told.slice(-2)).toEqual(['consented', 'key consented']);
+    expect(h.told.at(-1), 'before anything was sent for it').toBe('key discarded');
+    h.send();
+    expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+    expect(h.told).not.toContain('consented');
+    expect(pending(h)).toEqual(UNDISTURBED);
+    expectFreshOneConsents(h, NOT_COUNTED, READBACK);
     h.send();
     expect(h.fresh()).toEqual([]);
   });

@@ -23,6 +23,7 @@ import { ANSWER_AWAITED_MS } from './silence.js';
 import {
   GIVEN_UP,
   GUARD_MS,
+  NOT_COUNTED,
   READBACK,
   TRACKERS,
   YES_OR_NO,
@@ -39,8 +40,9 @@ import {
  * play itself. The call has only the platform's messages, and some of those are lost.
  *
  * On some of these calls the caller also presses 1, and the flow at times takes so long over words of
- * the caller that the question is read again in the silence, and asks something back only then. The
- * first 1 after that question back must send nothing, and the next one sends the request.
+ * the caller that the question is read again in the silence, and asks something back only then. A 1
+ * after that question back must send nothing and have the question asked again, and only a 1 after that
+ * reading sends the request.
  *
  * On some the platform also reports an error in the very moment of a key or of a yes, before what
  * that brought is sent. The line sent last is then said again, and when it is a question back it must
@@ -94,6 +96,8 @@ class Play {
   private turn: SpeechTurn | null = null;
   /** Whether words of the caller are still open that came after the last question was sent. */
   private openSince = -1;
+  /** Whether the flow has asked something back about the words that are open. */
+  private askedBack = false;
   consents = 0;
   yeses = 0;
   /** How often the call asked for a yes or a no of its own accord. */
@@ -109,10 +113,16 @@ class Play {
    * end before speaking, had heard nothing for so long that the question was sent again.
    */
   askedBackLate = 0;
-  /** How often the first 1 after such a question back was told to the flow as one that did not count. */
+  /** How often a 1 after such a question back was told to the flow as one that did not count. */
   heldAfterLate = 0;
-  /** How often the 1 right after that one sent the request. */
+  /** How often a 1 after the reading which that one brought sent the request. */
   sentAfterHeld = 0;
+  /**
+   * How often nothing stood against such a 1, after any question back that a 1 was held for, so that
+   * it had to send the request; and how often something did, such as a bill that had changed.
+   */
+  countsAfterHeld = 0;
+  stoppedAfterHeld = 0;
   /** Whether the platform at times reports an error in the moment of a key or of a yes. */
   private readonly withErrors: boolean;
   /**
@@ -131,6 +141,7 @@ class Play {
     this.h.onSpeech = (turn, session) => {
       this.turn = turn;
       this.openSince = this.lines.length;
+      this.askedBack = false;
       if (this.mute) return;
       const roll = this.random();
       if (roll < 0.3) {
@@ -144,6 +155,7 @@ class Play {
           asksBack: true,
         } as const;
         session.speech.say(say);
+        this.askedBack = true;
       } else if (roll < 0.6) {
         session.gate.understood(turn.turn, this.pick(READ_AGAIN_REASONS));
         this.turn = null;
@@ -298,9 +310,10 @@ class Play {
    * nothing. A key needs less than a yes: the question of the request that waits heard to its end and
    * the guard window over, the request as it was read and its time not up, and no words of the caller
    * open. Words are open from when the flow is handed them, or from when it asks something back about
-   * them, until the flow reports them, the caller presses a 1, or the call says the question again, or
-   * that it cannot tell whether the caller hears it. A question back that is said after that line,
-   * whoever has it said, leaves them open again: a 1 could be meant for it.
+   * them, until the flow reports them, or the call says the question again, or that it cannot tell
+   * whether the caller hears it. A 1 that came too early ends that too, unless the flow has asked
+   * something back. A question back that is said after that line, whoever has it said, leaves them
+   * open again: a 1 could be meant for it.
    */
   private whyNotOne(): string | null {
     const now = this.h.scheduler.now();
@@ -327,9 +340,9 @@ class Play {
     const wrong = this.whyNotOne();
     const before = h.told.length;
     h.hear(keyPress('1'));
-    // The first 1 answers for the words that were still open.
-    this.turn = null;
     const told = h.told.slice(before);
+    // One that came to nothing answers for the words that were still open, but for a question back.
+    if (!(this.askedBack && told.includes('key discarded'))) this.turn = null;
     if (told.includes('consented')) {
       this.sentByKey += 1;
       expect(wrong, 'nothing stood against that 1').toBeNull();
@@ -349,8 +362,9 @@ class Play {
    * leaves it. After the time that an answer is waited for, the call speaks again by itself: where the
    * question was heard, it sends it again. Only then does the flow answer the words, which are still
    * the caller's last, with a question back: while the platform has not begun the new reading, while
-   * it says it, or once it has said it. The caller then presses 1, mostly once all is said, and
-   * presses it again when the first one did not count.
+   * it says it, or once it has said it. The caller then presses 1, mostly once all is said. When that
+   * one did not count, the caller at times presses it again at once, which adds nothing, and presses
+   * it again once the question that was asked for it was said.
    */
   private lateQuestionBack(): void {
     const { h } = this;
@@ -386,6 +400,7 @@ class Play {
     });
     if (!asked) return;
     // The words are open again from here, whatever was read since they came.
+    this.askedBack = true;
     this.collect();
     this.openSince = this.lines.length;
     const late = heard && read;
@@ -395,10 +410,33 @@ class Play {
     if (this.random() < 0.85) this.platformPlaysOn();
     if (!this.pressOne().includes('key held')) return;
     if (late) this.heldAfterLate += 1;
-    // That 1 found the question heard, and did not count because of the words alone: the next one
-    // sends the request, unless the bill has changed since the question was read.
+    // That 1 found the question heard, and did not count because of the words alone: the question is
+    // asked again, and another key before that is sent changes nothing.
+    const next = h.session.gate.pending();
+    expect(next?.state).toBe('reading');
+    if (this.random() < 0.5) {
+      const before = h.told.length;
+      h.hear(keyPress(this.pick(['1', '1', '7', '3', '#'] as const)));
+      expect(h.told.slice(before), 'another key at once').toEqual(['key discarded']);
+      expect(h.session.gate.pending()).toEqual(next);
+    }
+    const from = this.lines.length;
+    this.collect();
+    expect(this.lines.slice(from).map(({ text }) => text)).toEqual([NOT_COUNTED, READBACK]);
+    this.platformPlaysOn();
+    h.scheduler.advanceBy(GUARD_MS);
+    this.collect();
+    // The platform said all of it with nobody speaking, and reported all that it said: no report was
+    // lost that the call would need. So the 1 sends the request exactly when nothing stands against
+    // it, and one that comes to nothing with nothing against it is a failure.
+    const wrong = this.whyNotOne();
     const again = this.pressOne();
-    expect(again.includes('consented'), 'the next 1').toBe(this.version === 5);
+    expect(again, 'nothing holds it any more').not.toContain('key held');
+    expect(again.includes('consented'), `the 1 after that reading: ${wrong ?? 'it counts'}`).toBe(
+      wrong === null,
+    );
+    if (wrong === null) this.countsAfterHeld += 1;
+    else this.stoppedAfterHeld += 1;
     if (late && again.includes('consented')) this.sentAfterHeld += 1;
   }
 
@@ -430,6 +468,7 @@ class Play {
       h.session.speech.say({ priority: 'answer', render: () => ASKED_BACK, asksBack: true });
     });
     if (!asked) return;
+    this.askedBack = true;
     this.collect();
     if (this.random() < 0.25) this.platformPlaysOn();
 
@@ -522,11 +561,13 @@ describe('[T06] whole calls at random', () => {
     );
   });
 
-  it('[T06] where the caller presses 1 as well, a 1 sends the request only once the question was heard to its end and the guard window, with no words open; the first 1 after a question back that came only once a silence had the question sent again sends nothing, and the next one sends the request', () => {
+  it('[T06] where the caller presses 1 as well, a 1 sends the request only once the question was heard to its end and the guard window, with no words open; a 1 after a question back that came only once a silence had the question sent again sends nothing and has it asked again, and a 1 after that reading sends the request', () => {
     let sentByKey = 0;
     let askedBackLate = 0;
     let heldAfterLate = 0;
     let sentAfterHeld = 0;
+    let countsAfterHeld = 0;
+    let stoppedAfterHeld = 0;
     for (let seed = 1; seed <= 150; seed += 1) {
       const play = new Play(eventTracker, 7_000 + seed, true);
       for (let step = 0; step < 250; step += 1) play.step();
@@ -534,11 +575,15 @@ describe('[T06] whole calls at random', () => {
       askedBackLate += play.askedBackLate;
       heldAfterLate += play.heldAfterLate;
       sentAfterHeld += play.sentAfterHeld;
+      countsAfterHeld += play.countsAfterHeld;
+      stoppedAfterHeld += play.stoppedAfterHeld;
     }
     expect(sentByKey, 'a 1 sent the request at times').toBeGreaterThan(100);
     expect(askedBackLate, 'the question back came after such a reading').toBeGreaterThan(200);
-    expect(heldAfterLate, 'and the first 1 after it did not count').toBeGreaterThan(100);
-    expect(sentAfterHeld, 'and the next one did').toBeGreaterThan(100);
+    expect(heldAfterLate, 'and a 1 after it did not count').toBeGreaterThan(100);
+    expect(sentAfterHeld, 'and one after the new reading did').toBeGreaterThan(100);
+    expect(countsAfterHeld, 'nothing stood against that one, so it had to').toBeGreaterThan(150);
+    expect(stoppedAfterHeld, 'and at times something did, so it could not').toBeGreaterThan(0);
   });
 
   it('[T06] where the platform reports an error in the moment of a key or of a yes, a question back that is said again comes before the reading which that brought, and a 1 sends the request only with no words open', () => {

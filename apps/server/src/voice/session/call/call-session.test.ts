@@ -65,6 +65,7 @@ const DRAFT_LIFE_MS = 45_000;
 const WELCOME = 'Welcome. Press 2 for a staffed checkout.';
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const UNCERTAIN = 'I could not confirm that the message finished playing, so nothing was sent.';
+const NOT_COUNTED = 'Nothing was sent yet.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 const FEED_LOSS = 'There is a connection problem.';
 
@@ -248,7 +249,7 @@ function harness(options: HarnessOptions = {}): Harness {
     ...keyReports,
     prompts: {
       consentUncertain: () => UNCERTAIN,
-      answerNotCounted: () => 'Nothing was sent yet.',
+      answerNotCounted: () => NOT_COUNTED,
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },
@@ -352,6 +353,30 @@ const consentCount = (h: Harness): number =>
 /** What the gate did with each key it consumed, as the flow was told. */
 const reports = (h: Harness): string[] =>
   h.calls.flatMap((call) => (call.step === 'gateKey' ? [call.result] : []));
+
+/**
+ * A 1 has just been held. Nothing was sent: the caller is told so and hears the question again, and no
+ * further 1 sends anything before that reading was heard to its end and the guard window has passed.
+ * Then one 1 does, once.
+ */
+function expectOnlyAfterTheNewReading(h: Harness): void {
+  const before = consentCount(h);
+  const said = h.tokens().length;
+  expect(h.session.gate.pending()).toMatchObject({ state: 'reading' });
+  h.press('1');
+  h.scheduler.advanceBy(0);
+  expect(h.tokens().slice(said)).toEqual([NOT_COUNTED, READBACK]);
+  h.press('1');
+  h.finishReadback();
+  h.press('1');
+  h.scheduler.advanceBy(GUARD_MS);
+  expect(consentCount(h), 'nothing is sent before the question was heard again').toBe(before);
+  expect(h.tokens().slice(said), 'and nothing more is said').toEqual([NOT_COUNTED, READBACK]);
+  h.press('1');
+  expect(consentCount(h)).toBe(before + 1);
+  h.press('1');
+  expect(consentCount(h)).toBe(before + 1);
+}
 
 /** A small deterministic generator, so that a failing walk can be run again from its seed. */
 function seeded(seed: number): () => number {
@@ -737,7 +762,7 @@ describe('[T06] call session: what the flow sees of the gate and the tracker', (
     expect(h.session.playback.observedShapes()).toHaveLength(1);
   });
 
-  it('[T06] with an armed confirmation, the routes tried through the flow’s view from its key, speech and gateKey calls and from a timer are closed and nothing consents; after that speech the first key 1 from the socket is held and the next consents once', () => {
+  it('[T06] with an armed confirmation, the routes tried through the flow’s view from its key, speech and gateKey calls and from a timer are closed and nothing consents; after that speech a key 1 from the socket is held, and only one after the question was heard again consents, once', () => {
     const h = harness({ reportKeys: true, start: false });
     const view = startedView(h);
     const routes: string[][] = [];
@@ -763,13 +788,24 @@ describe('[T06] call session: what the flow sees of the gate and the tracker', (
     // Nothing was read again.
     expect(h.tokens()).toEqual([READBACK]);
 
-    // The flow never said it had worked out the speech: the first 1 is held and sends nothing.
+    // The flow never said it had worked out the speech: a 1 is held and sends nothing.
     h.press('1');
     expect(consentCount(h)).toBe(0);
     expect(reports(h).at(-1)).toBe('held');
-    expect(h.session.gate.pending()).toMatchObject({ state: 'armed' });
+    // The routes tried from the report of that key are closed as well. An interruption that the flow
+    // reports there loses the new reading, which is read once the wait after it is over.
+    expect(routes).toEqual([[], [], [], [], []]);
+    expect(h.session.gate.pending()).toMatchObject({ state: 'reading', utteranceId: null });
+    h.behaviour.gateKey = () => undefined;
     h.press('1');
-    expect(consentCount(h)).toBe(1);
+    h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+    expect(h.tokens()).toEqual([READBACK, NOT_COUNTED, READBACK]);
+    h.press('1');
+    h.finishReadback();
+    h.press('1');
+    h.scheduler.advanceBy(GUARD_MS);
+    expect(consentCount(h)).toBe(0);
+    h.press('1');
     h.press('1');
     expect(consentCount(h)).toBe(1);
   });
@@ -1140,11 +1176,10 @@ describe('[T06] call session: the replay waits for the end of the caller’s utt
     h.finishReadback();
     h.scheduler.advanceBy(GUARD_MS);
     // The flow never said it had worked out the utterance, and the replay does not end the hold:
-    // the first 1 sends nothing, the next consents.
+    // a 1 sends nothing, and only one after the question was heard again consents.
     h.press('1');
     expect(consentCount(h)).toBe(0);
-    h.press('1');
-    expect(consentCount(h)).toBe(1);
+    expectOnlyAfterTheNewReading(h);
   });
 
   it('[T06] three utterances, each an interrupt and then a final prompt, reach the stopped line', () => {
@@ -1199,12 +1234,10 @@ describe('[T06] call session: the replay waits for the end of the caller’s utt
     expect(h.tokens()).toEqual([READBACK]);
     expect(consentCount(h)).toBe(0);
     // The final prompt holds it until the flow has worked out the words, which this flow never
-    // says: the first 1 sends nothing, the next consents.
+    // says: a 1 sends nothing, and only one after the question was heard again consents.
     h.press('1');
     expect(consentCount(h)).toBe(0);
-    expect(h.session.gate.pending()?.state).toBe('armed');
-    h.press('1');
-    expect(consentCount(h)).toBe(1);
+    expectOnlyAfterTheNewReading(h);
   });
 
   it('[T06] while paused an interrupt still waits the hold limit, and a prompt reports nothing, so it neither shortens nor restarts the wait', () => {
@@ -1556,7 +1589,7 @@ describe('[T12] call session: a key is new caller input', () => {
 });
 
 describe('[T06] call session: a final prompt holds the pending confirmation until the flow has worked it out', () => {
-  it('[T06] armed, a 1 between the final prompt and the flow’s understood is held: nothing is sent, it stays armed, and the next 1 consents once', () => {
+  it('[T06] armed, a 1 between the final prompt and the flow’s understood is held: nothing is sent, the question is read again, and only a 1 after that reading consents, once', () => {
     const h = harness({ reportKeys: true });
     const opened = armedConfirmation(h);
     const turn = heardTurn(h);
@@ -1567,17 +1600,13 @@ describe('[T06] call session: a final prompt holds the pending confirmation unti
     expect(h.calls.at(-1)).toMatchObject({
       step: 'gateKey',
       result: 'held',
-      pending: { id: opened.id, state: 'armed' },
+      pending: { id: opened.id, state: 'reading' },
     });
-    expect(h.session.gate.pending()?.state).toBe('armed');
     // The key made the turn stale: the flow's late understood for it changes nothing.
     expect(turn.isCurrent()).toBe(false);
     h.session.gate.understood(turn);
-    h.press('1');
-    expect(reports(h)).toEqual(['held', 'consented']);
-    expect(consentCount(h)).toBe(1);
-    h.press('1');
-    expect(consentCount(h)).toBe(1);
+    expectOnlyAfterTheNewReading(h);
+    expect(reports(h)).toEqual(['held', 'discarded', 'discarded', 'discarded', 'consented']);
   });
 
   it('[T06] the gate hears of the turn before the flow’s speech, and the same turn: a flow that calls understood from its speech ends the hold, so the next 1 consents', () => {
@@ -1634,6 +1663,9 @@ describe('[T06] call session: a final prompt holds the pending confirmation unti
     later.session.gate.understood(older);
     later.press('1');
     expect(reports(later)).toEqual(['held']);
+    // The question is read again for that 1, and heard; then the caller says something more.
+    later.finishReadback();
+    later.scheduler.advanceBy(GUARD_MS);
     const latest = heardTurn(later);
     later.session.gate.understood(newer);
     later.session.gate.understood(latest);
@@ -1679,15 +1711,14 @@ describe('[T06] call session: a final prompt holds the pending confirmation unti
     expect(reports(h)).toEqual(['consented']);
   });
 
-  it('[T06] a held 1 reaches neither the flow’s key nor, without a key report, the flow at all, and sends nothing; the next 1 consents', () => {
+  it('[T06] a held 1 reaches neither the flow’s key nor, without a key report, the flow at all, and sends nothing; the caller hears the question again, and a 1 after that consents', () => {
     const quiet = harness();
     armedConfirmation(quiet);
     heardTurn(quiet);
     quiet.press('1');
     expect(quiet.steps()).toEqual(['started', 'speech']);
     expect(keysToFlow(quiet)).toEqual([]);
-    expect(quiet.session.gate.pending()?.state).toBe('armed');
-    quiet.press('1');
+    expectOnlyAfterTheNewReading(quiet);
     expect(consentCount(quiet)).toBe(1);
   });
 });
@@ -2834,7 +2865,7 @@ function clearHarness(options: ClearHarnessOptions = {}): ClearHarness {
     ...clearReports,
     prompts: {
       consentUncertain: () => UNCERTAIN,
-      answerNotCounted: () => 'Nothing was sent yet.',
+      answerNotCounted: () => NOT_COUNTED,
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },

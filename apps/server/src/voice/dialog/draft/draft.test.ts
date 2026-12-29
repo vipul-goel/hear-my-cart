@@ -98,10 +98,9 @@ const EARLY = 'That key came before the message finished, so it did not count. N
 const INTERRUPTED = 'The message was interrupted, so that key did not count. Nothing was sent.';
 const STOPPED =
   'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
-const HELD =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const HELD_OFFER =
-  'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** What the consent gate says for a 1 that it held, before the question comes again. */
+const NOT_SENT_YET = 'Nothing was sent yet. Let me ask again.';
+const NOT_WITHDRAWN_YET = 'Your request was not withdrawn yet. Let me ask again.';
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const READBACK_FAILED = 'I could not read that request back. Nothing was sent.';
@@ -1576,7 +1575,7 @@ describe('[T06] withdrawal goes through the same gate', () => {
  * ------------------------------------------------------------------------------------------ */
 
 describe('[T06] a 1 while the call works out what the caller said', () => {
-  it('[T06] is held and answered with "Nothing was sent." and the keys again, and the next fresh 1 sends', async () => {
+  it('[T06] is held: the gate says that nothing was sent and asks again, the dialog adds no line of its own, and a fresh 1 sends only once the question was heard again', async () => {
     const r = rig();
     await r.settle();
     r.propose('COF-I', toOne);
@@ -1585,15 +1584,101 @@ describe('[T06] a 1 while the call works out what the caller said', () => {
     r.speak('wait, the filter one');
     await r.settle();
     r.press('1');
+    expect(r.keyResults).toEqual(['held']);
     await r.settle(r.config.timing.coalesceMs);
-    expect(r.spoken()).toEqual([COFFEE_TO_ONE, HELD]);
+    const asked = [COFFEE_TO_ONE, NOT_SENT_YET, COFFEE_TO_ONE];
+    expect(r.spoken()).toEqual(asked);
     expect(r.calls('request.submit')).toEqual([]);
-    expect(r.pending()?.state).toBe('armed');
+    expect(r.pending()?.state).toBe('reading');
 
     r.press('1');
-    await r.settle();
+    await r.settle(r.config.timing.coalesceMs);
+    expect(r.keyResults, 'a 1 while the question is being read again').toEqual([
+      'held',
+      'discarded',
+    ]);
+    expect(r.calls('request.submit')).toEqual([]);
+
+    await r.arm(COFFEE_TO_ONE);
+    r.press('11');
+    await r.settle(r.config.timing.coalesceMs);
+    expect(r.keyResults).toEqual(['held', 'discarded', 'consented']);
     expect(r.calls('request.submit')).toHaveLength(1);
+    expect(r.spoken()).toEqual([...asked, EARLY]);
   });
+
+  it.each([
+    { what: 'a draft', offer: false },
+    { what: 'an offer to withdraw', offer: true },
+  ])(
+    '[T06] $what: pressed again before the question is said again, it gets no further line, and once that is said it is told as ever that it came too early',
+    async ({ offer }) => {
+      const r = rig();
+      await r.settle();
+      if (offer) r.offer(await deliveredCoffee(r));
+      else r.propose('COF-I', toOne);
+      await r.settle();
+      const question = offer ? COFFEE_OFFER : COFFEE_TO_ONE;
+      await r.arm(question);
+      r.speak('wait, the filter one');
+      await r.settle();
+      const before = r.spoken().length;
+      const keys = r.keyResults.length;
+      r.press('111');
+      await r.settle(r.config.timing.coalesceMs);
+      const again = [offer ? NOT_WITHDRAWN_YET : NOT_SENT_YET, question];
+      expect(r.keyResults.slice(keys)).toEqual(['held', 'discarded', 'discarded']);
+      expect(r.spoken().slice(before)).toEqual(again);
+      expect(r.pending()).toMatchObject({ state: 'reading', interruptions: 0 });
+      r.press('1');
+      await r.settle(r.config.timing.coalesceMs);
+      expect(r.spoken().slice(before)).toEqual([...again, EARLY]);
+      expect(r.calls(offer ? 'request.withdraw' : 'request.submit')).toEqual([]);
+      expect(r.dialog.failures?.count).toBe(0);
+    },
+  );
+
+  it.each(
+    [false, true].flatMap((offer) =>
+      ['7', '3', '0', '#', '73'].map((digits) => ({
+        what: offer ? 'an offer to withdraw' : 'a draft',
+        offer,
+        digits,
+      })),
+    ),
+  )(
+    '[T06] $what: $digits after a 1 that was held, before the question is said again, gets no line, and one 1 acts, once, when the question was heard',
+    async ({ offer, digits }) => {
+      const r = rig();
+      await r.settle();
+      if (offer) r.offer(await deliveredCoffee(r));
+      else r.propose('COF-I', toOne);
+      await r.settle();
+      const question = offer ? COFFEE_OFFER : COFFEE_TO_ONE;
+      const step = offer ? 'request.withdraw' : 'request.submit';
+      await r.arm(question);
+      r.speak('wait, the filter one');
+      await r.settle();
+      const before = r.spoken().length;
+      const keys = r.keyResults.length;
+      const acts = r.calls(step).length;
+      r.press(`1${digits}`);
+      await r.settle(r.config.timing.coalesceMs);
+      expect(r.keyResults.slice(keys)).toEqual(['held', ...[...digits].map(() => 'discarded')]);
+      expect(r.spoken().slice(before)).toEqual([
+        offer ? NOT_WITHDRAWN_YET : NOT_SENT_YET,
+        question,
+      ]);
+      expect(r.pending()).toMatchObject({ state: 'reading', interruptions: 0 });
+      expect(r.calls(step)).toHaveLength(acts);
+      await r.arm(question);
+      r.press('1');
+      await r.settle();
+      expect(r.keyResults.at(-1)).toBe('consented');
+      expect(r.calls(step)).toHaveLength(acts + 1);
+      expect(r.dialog.failures?.count).toBe(0);
+    },
+  );
 
   it('[T06] once the call has worked out the words, a fresh 1 sends at once', async () => {
     const r = rig();
@@ -1610,7 +1695,7 @@ describe('[T06] a 1 while the call works out what the caller said', () => {
     expect(r.spoken()).toEqual([COFFEE_TO_ONE]);
   });
 
-  it('[T06] a held 1 over the withdraw offer withdraws nothing', async () => {
+  it('[T06] a held 1 over the withdraw offer withdraws nothing, and only a 1 after the question was heard again does', async () => {
     const r = rig();
     await r.settle();
     const delivered = await deliveredCoffee(r);
@@ -1621,11 +1706,37 @@ describe('[T06] a 1 while the call works out what the caller said', () => {
     await r.settle();
     r.press('1');
     await r.settle(r.config.timing.coalesceMs);
-    expect(r.spoken().at(-1)).toBe(HELD_OFFER);
+    expect(r.spoken().slice(-2)).toEqual([NOT_WITHDRAWN_YET, COFFEE_OFFER]);
     expect(r.calls('request.withdraw')).toEqual([]);
+    expect(r.pending()?.state).toBe('reading');
+    r.press('1');
+    await r.settle();
+    expect(r.calls('request.withdraw')).toEqual([]);
+    await r.arm(COFFEE_OFFER);
     r.press('1');
     await r.settle();
     expect(r.calls('request.withdraw')).toHaveLength(1);
+  });
+
+  it('[T06] a held 1 over an offer whose request was approved, before the call heard of it, ends the offer with its reason alone', async () => {
+    const { r, approve } = approvalRig();
+    await r.settle();
+    const delivered = await deliveredCoffee(r);
+    r.offer(delivered);
+    await r.settle();
+    await r.arm(COFFEE_OFFER);
+    r.speak('actually no');
+    await r.settle();
+    approve(delivered);
+    const before = r.spoken().length;
+    r.press('1');
+    await r.settle(r.config.timing.coalesceMs);
+    expect(r.keyResults.at(-1)).toBe('held');
+    expect(r.spoken().slice(before)).toEqual([STATUS_CHANGED]);
+    expect(r.pending()).toBeNull();
+    r.press('1');
+    await r.settle();
+    expect(r.calls('request.withdraw')).toEqual([]);
   });
 });
 

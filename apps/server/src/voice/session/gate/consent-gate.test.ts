@@ -44,9 +44,10 @@ const DRAFT_LIFE_MS = 45_000;
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const UNCERTAIN = 'Nothing was sent. I will read it again.';
 const STOPPED = 'Nothing was sent. Press 7, 2 or the hash key.';
+const NOT_COUNTED = 'Nothing was sent yet.';
 const PROMPTS = {
   consentUncertain: () => UNCERTAIN,
-  answerNotCounted: () => 'Nothing was sent yet.',
+  answerNotCounted: () => NOT_COUNTED,
   readbackStopped: () => STOPPED,
 };
 
@@ -2041,20 +2042,44 @@ function unknownOnRequestTracker(): {
 /** A current turn of a call of its own. */
 const freshTurn = (): Turn => createTurnSerialiser().begin();
 
+/**
+ * A 1 for a confirmation that is armed and held. Nothing is sent: the caller is told so and hears the
+ * question again, as a new reading that changes nothing else of the confirmation. No further 1 counts
+ * before that reading was heard to its end and the guard window has passed.
+ */
+function expectHeldAndAskedAgain(fx: Fixture): void {
+  const before = fx.current();
+  const texts = fx.texts();
+  const effects = [...fx.effects];
+  expect(fx.gate.key('1')).toBe('held');
+  const asked = fx.current();
+  expect(asked).toEqual({ ...before, state: 'reading', utteranceId: asked.utteranceId });
+  expect(asked.utteranceId).not.toBe(before.utteranceId);
+  expect(fx.gate.key('1'), 'before the new reading is said').toBe('discarded');
+  expect(fx.current()).toEqual(asked);
+  expect(fx.texts()).toEqual([...texts, NOT_COUNTED, READBACK]);
+  fx.playOut();
+  expect(fx.gate.key('1'), 'before the guard window has passed').toBe('discarded');
+  fx.scheduler.advanceBy(GUARD_MS);
+  expect(fx.current()).toEqual({ ...asked, state: 'armed' });
+  expect(fx.effects, 'nothing is over').toEqual(effects);
+}
+
+/** The same, and then one 1 consents, once. */
+function expectHeldThenConsented(fx: Fixture): void {
+  expectHeldAndAskedAgain(fx);
+  const count = consents(fx).length;
+  expect(fx.gate.key('1')).toBe('consented');
+  expect(fx.gate.key('1')).toBe('not-pending');
+  expect(consents(fx)).toHaveLength(count + 1);
+}
+
 describe('[T06] consent gate: held while the call works out what the caller said', () => {
-  it('[T06] armed and held, a 1 is held: nothing is sent or said and it stays armed; the next 1 consents once', () => {
+  it('[T06] armed and held, a 1 is held: nothing is sent, the caller is told so and hears the question again; a 1 after that reading was heard consents once', () => {
     const fx = fixture();
-    const before = armed(fx);
+    armed(fx);
     fx.gate.heard(freshTurn());
-    const saidBefore = fx.said.length;
-    expect(fx.gate.key('1')).toBe('held');
-    expect(fx.effects).toEqual([]);
-    expect(fx.said).toHaveLength(saidBefore);
-    expect(fx.current()).toEqual(before);
-    expect(fx.gate.key('1')).toBe('consented');
-    expect(consents(fx)).toHaveLength(1);
-    expect(fx.gate.key('1')).toBe('not-pending');
-    expect(consents(fx)).toHaveLength(1);
+    expectHeldThenConsented(fx);
   });
 
   it('[T06] understood with the holding turn while it is current ends the hold: the next 1 consents', () => {
@@ -2085,7 +2110,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
     fx.gate.heard(first);
     fx.gate.heard(second);
     fx.gate.understood(first);
-    expect(fx.gate.key('1')).toBe('held');
+    expectHeldAndAskedAgain(fx);
     fx.gate.heard(first);
     fx.gate.heard(second);
     fx.gate.understood(second);
@@ -2113,9 +2138,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
     for (const value of [older, lookalike, failing, '1', undefined, null, {}, 42, () => true]) {
       expect(() => fx.gate.understood(value as Turn)).not.toThrow();
     }
-    expect(fx.gate.key('1')).toBe('held');
-    expect(fx.effects).toEqual([]);
-    expect(fx.gate.key('1')).toBe('consented');
+    expectHeldThenConsented(fx);
   });
 
   it('[T06] understood with the holding turn once it is no longer current ends nothing', () => {
@@ -2127,8 +2150,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
       fx.gate.heard(turn);
       turns.invalidate(reason);
       expect(() => fx.gate.understood(turn)).not.toThrow();
-      expect(fx.gate.key('1')).toBe('held');
-      expect(fx.gate.key('1')).toBe('consented');
+      expectHeldThenConsented(fx);
     }
   });
 
@@ -2143,8 +2165,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
       armed(fx);
       fx.gate.heard(value as Turn);
       expect(() => fx.gate.understood(value as Turn)).not.toThrow();
-      expect(fx.gate.key('1')).toBe('held');
-      expect(fx.gate.key('1')).toBe('consented');
+      expectHeldThenConsented(fx);
     }
   });
 
@@ -2293,7 +2314,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
     expect(endings(fx)).toEqual(['replaced', 'consented']);
   });
 
-  it('[T06] an utterance over the readback holds it through the replay: once the replay armed, a 1 before understood is held, and the next 1 consents', () => {
+  it('[T06] an utterance over the readback holds it through the replay: once the replay armed, a 1 before understood is held, and only a 1 after the question was heard again consents', () => {
     const fx = fixture();
     const { sentAt } = sentReadback(fx);
     // The platform reports the utterance when it starts and when it is complete; the session
@@ -2308,10 +2329,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
     fx.playOut();
     fx.scheduler.advanceBy(GUARD_MS);
     expect(fx.current()).toMatchObject({ state: 'armed', interruptions: 1 });
-    expect(fx.gate.key('1')).toBe('held');
-    expect(consents(fx)).toEqual([]);
-    expect(fx.current().state).toBe('armed');
-    expect(fx.gate.key('1')).toBe('consented');
+    expectHeldThenConsented(fx);
     expect(consents(fx)).toHaveLength(1);
   });
 
@@ -2336,8 +2354,7 @@ describe('[T06] consent gate: held while the call works out what the caller said
       replayed.playOut();
       replayed.scheduler.advanceBy(GUARD_MS);
       expect(replayed.current()).toMatchObject({ state: 'armed', interruptions: 1 });
-      expect(replayed.gate.key('1')).toBe('held');
-      expect(replayed.gate.key('1')).toBe('consented');
+      expectHeldThenConsented(replayed);
     }
 
     // Two replays in a row.
@@ -2351,11 +2368,10 @@ describe('[T06] consent gate: held while the call works out what the caller said
     twice.playOut();
     twice.scheduler.advanceBy(GUARD_MS);
     expect(twice.current()).toMatchObject({ state: 'armed', interruptions: 2 });
-    expect(twice.gate.key('1')).toBe('held');
-    expect(twice.gate.key('1')).toBe('consented');
+    expectHeldThenConsented(twice);
   });
 
-  it('[T06] seeded random walks of heard, understood, turns, keys, signals, playback reports and time: a 1 while held never consents, armed it is answered held while its finish stands and reprompted when it does not, and held is never the answer otherwise', () => {
+  it('[T06] seeded random walks of heard, understood, turns, keys, signals, playback reports and time: a 1 while held never consents, armed it is answered held, and the question is read again, while its finish stands and reprompted when it does not, and held is never the answer otherwise', () => {
     const waits = [0, 1, GUARD_MS - 1, GUARD_MS, QUIET_MS, REPLAY_HOLD_LIMIT_MS];
     const keys = ['1', '1', '1', '2', '7', '3', '#', '*'] as const;
     let helds = 0;
@@ -2363,6 +2379,10 @@ describe('[T06] consent gate: held while the call works out what the caller said
     let takenBack = 0;
     let consented = 0;
     let lifted = 0;
+    /** Each 1 for words said between a held 1 and the reading that it brought. */
+    let heldThrough = 0;
+    /** Each other key but 2 and star between a held 1 and that reading. */
+    let otherKeys = 0;
     for (let seed = 1; seed <= 40; seed += 1) {
       const random = seeded(seed);
       const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
@@ -2372,6 +2392,8 @@ describe('[T06] consent gate: held while the call works out what the caller said
       const past: Turn[] = [];
       /** The model: the confirmation that is held, and the value that holds it. */
       let hold: { readonly id: string; readonly by: unknown } | null = null;
+      /** The latest reading that a held 1 brought. */
+      let readForOne: UtteranceId | null = null;
       const heldNow = (): boolean => hold !== null && hold.id === fx.gate.pending()?.id;
       fx.gate.begin(fx.request());
       for (let step = 0; step < 300; step += 1) {
@@ -2396,9 +2418,29 @@ describe('[T06] consent gate: held while the call works out what the caller said
           }
           if (result === 'held') {
             expect(key === '1' && wasHeld && before?.state === 'armed' && stood).toBe(true);
+            const asked = fx.current();
+            expect(asked).toEqual({ ...before, state: 'reading', utteranceId: asked.utteranceId });
+            expect(asked.utteranceId, 'a new reading').not.toBe(reading);
+            readForOne = asked.utteranceId;
+          }
+          // Another key but 2 and star before that reading was said changes nothing: a hold set since
+          // stays too.
+          const again =
+            key !== '2' &&
+            key !== '*' &&
+            reading !== null &&
+            reading === readForOne &&
+            fx.said.find((item) => item.id === reading)?.sent !== true;
+          if (again && result !== 'not-pending') {
+            expect(result).toBe('discarded');
+            expect(fx.gate.pending()).toEqual(before);
+            if (key !== '1') otherKeys += 1;
+            else if (wasHeld) heldThrough += 1;
           }
           if (result === 'consented') consented += 1;
-          if (key === '1' || result === 'repeating' || result === 'reprompted') hold = null;
+          if ((key === '1' && !again) || result === 'repeating' || result === 'reprompted') {
+            hold = null;
+          }
         } else if (roll < 0.35) {
           // A final utterance: a new turn, heard by the gate.
           const turn = turns.begin();
@@ -2439,10 +2481,12 @@ describe('[T06] consent gate: held while the call works out what the caller said
       }
       expectEachEndedOnce(fx);
     }
-    // The walks were held at a 1 while armed, with the finish standing and taken back, lifted holds
-    // and consented.
+    // The walks were held at a 1 while armed, with the finish standing and taken back, pressed 1
+    // again with words said in between, and other keys as well, lifted holds and consented.
     expect(helds).toBeGreaterThan(0);
     expect(takenBack).toBeGreaterThan(0);
+    expect(heldThrough).toBeGreaterThan(0);
+    expect(otherKeys).toBeGreaterThan(0);
     expect(lifted).toBeGreaterThan(0);
     expect(consented).toBeGreaterThan(0);
   });
@@ -3004,7 +3048,7 @@ describe('[T06] consent gate: a reading that renders to no words is no reading',
     expect(withheldSaid).toBeGreaterThan(0);
   });
 
-  it('[T06] consent gate: a hold works as before after a reading that rendered to no words: the first 1 ends it, a 7 that reads again ends it, and the reading tried again after speech leaves it', () => {
+  it('[T06] consent gate: a hold works the same after a reading that rendered to no words: a discarded 1 ends it, a 7 that reads again ends it, and the reading tried again after speech leaves it', () => {
     const arm = (fx: SpeechFixture): void => {
       const reading = fx.current().utteranceId;
       if (reading === null) throw new Error('no reading in flight');
@@ -3013,7 +3057,7 @@ describe('[T06] consent gate: a reading that renders to no words is no reading',
       expect(fx.current().state).toBe('armed');
     };
 
-    // The first 1 while held ends the hold, whatever the gate answers for it.
+    // A 1 that is discarded while held ends the hold.
     const pressed = withheldFixture();
     pressed.gate.heard(freshTurn());
     expect(pressed.gate.key('1')).toBe('discarded');
@@ -3033,7 +3077,8 @@ describe('[T06] consent gate: a reading that renders to no words is no reading',
     arm(repeated);
     expect(repeated.gate.key('1')).toBe('consented');
 
-    // The reading tried again after speech leaves the hold: once it armed, the first 1 is held.
+    // The reading tried again after speech leaves the hold: once it armed, a 1 is held, and has the
+    // question read again.
     const retried = withheldFixture();
     retried.gate.heard(freshTurn());
     retried.gate.interrupted('utteranceEnded');
@@ -3041,8 +3086,14 @@ describe('[T06] consent gate: a reading that renders to no words is no reading',
     retried.scheduler.advanceBy(QUIET_MS);
     retried.flush();
     arm(retried);
+    const mark = retried.sent.length;
     expect(retried.gate.key('1')).toBe('held');
+    expect(retried.gate.key('1')).toBe('discarded');
+    retried.flush();
+    expect(textsSince(retried, mark)).toEqual([NOT_COUNTED, READBACK]);
+    expect(retried.gate.key('1')).toBe('discarded');
     expect(consentsIn(retried)).toEqual([]);
+    arm(retried);
     expect(retried.gate.key('1')).toBe('consented');
     expect(consentsIn(retried)).toHaveLength(1);
   });

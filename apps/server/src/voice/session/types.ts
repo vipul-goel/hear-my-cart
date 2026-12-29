@@ -109,16 +109,17 @@ export interface Utterance {
    *
    * A 1 after such a question is likely meant for it as well. The words that it answers hold a
    * pending confirmation from the moment they arrive (`ConsentGate.heard`), and a flow does not report
-   * them as worked out, so mostly nothing more is needed. But the hold can have ended while the flow
-   * was still at the words, when the readback was read again in a silence. So when a flow queues the
-   * line (`FlowSpeechQueue.say`) while a turn is current and nothing holds the pending confirmation,
-   * the session has it held by that turn again: the first 1 sends nothing, and that hold ends as
-   * every hold does.
+   * them as worked out. When a flow queues the line (`FlowSpeechQueue.say`) while a turn is current,
+   * the session tells the gate so. The hold then stays also through a 1 that the gate discards, since
+   * the line can wait behind a reading that still plays. And the hold can have ended while the flow
+   * was still at the words, when the readback was read again in a silence: the confirmation is then
+   * held by that turn again. So a 1 after the question sends nothing, and has the question of the
+   * confirmation asked again (`GateKeyResult`, `held`).
    *
-   * It can only ever keep a yes from the gate, and have a confirmation held that was not: with it or
-   * without it, no yes counts there once another line than the readback was the last one said
-   * (`SpokenReply.questionLast`), and it never ends a hold, arms a confirmation or consents. It
-   * changes nothing about when or whether the line is said.
+   * It can only ever keep a yes from the gate, and have a confirmation held that was not, or held
+   * longer: with it or without it, no yes counts there once another line than the readback was the
+   * last one said (`SpokenReply.questionLast`), and it never ends a hold, arms a confirmation or
+   * consents. It changes nothing about when or whether the line is said.
    */
   readonly asksBack?: boolean;
   /**
@@ -434,10 +435,11 @@ export interface Confirmation {
   /**
    * `reading` until the bound readback has finished playing and the guard window has passed,
    * then `armed`; `consumed` after the one consent; `cancelled` or `expired` otherwise. An armed one
-   * is `reading` again whenever the readback is read again: for a key (`repeating` or `reprompted`),
-   * for a yes that did not count, for words that the call flow reports so (`ConsentGate.understood`),
-   * or in a silence of the call. When the tracker takes back that the readback finished, it stays
-   * `armed` until such a key, a yes or a silence comes, and neither a 1 nor a yes can consent on it.
+   * is `reading` again whenever the readback is read again: for a key (`repeating`, `reprompted` or
+   * `held`), for a yes that did not count, for words that the call flow reports so
+   * (`ConsentGate.understood`), or in a silence of the call. When the tracker takes back that the
+   * readback finished, it stays `armed` until such a key, a yes or a silence comes, and neither a 1
+   * nor a yes can consent on it.
    */
   readonly state: ReadbackState;
   /**
@@ -514,8 +516,8 @@ export const GATE_KEY_RESULTS = [
  *
  * The replays of a confirmation have stopped when its interrupted readbacks have reached
  * `MAX_INTERRUPTED_READBACKS` and no readback is in flight. A confirmation is held from the
- * moment the caller has said something until the call has worked out what it was
- * (`ConsentGate.heard`).
+ * moment the caller has said something until the call has worked out what it was, and after a
+ * question that the call has asked back about it (`ConsentGate.heard`).
  *
  * "Armed" below means that the tracker still answers `finished` for the readback that armed the
  * confirmation, as the gate asks it again at the key. With any other answer, an armed confirmation
@@ -528,25 +530,31 @@ export const GATE_KEY_RESULTS = [
  *   Before arming this is the answer to every key except `*` and 2, 1 and 7 included, unless the
  *   key is `reprompted`; once the replays have stopped it is the answer to every digit other than
  *   2 and 7; while the confirmation is marked (`ConsentGate`) and no readback is in flight it is
- *   the answer to every digit other than 2 and 7, and to `#` unless the replays have stopped.
+ *   the answer to every digit other than 2 and 7, and to `#` unless the replays have stopped. It is
+ *   the answer as well, whatever the tracker answers, to every key except `*` and 2 after a `held` 1,
+ *   7 and `#` included, until the speech queue has rendered the reading that the held 1 brought: such
+ *   a key changes nothing at all, and no line is said for it, since the question is on its way.
  * - `reprompted`: the key did nothing and never counts later, and because it is not certain that the
  *   readback finished, the caller is told that nothing was sent and the readback is read again at
  *   once. This is the answer to every key except `*` and 2, 1, 7 and `#` included, in two cases:
- *   before arming, while the tracker's answer for the readback in flight is `unknown`; and once the
- *   gate had armed, when its answer for the readback that armed it is no longer `finished`, whatever
- *   it is instead. In the second case the confirmation is `reading` again, also when the target's
- *   version had changed before the key. It is also the answer to such a key with no readback in
- *   flight once the gate has given up reading of its own accord (`MAX_UNCERTAIN_READINGS`), since no
- *   replay comes then: but once the replays have stopped `#` is released and 7 repeats, as ever, and
- *   7 repeats while the confirmation is marked. Not an interruption.
+ *   before arming, while the tracker's answer for the readback in flight is `unknown`, but for a key
+ *   after a `held` 1 that is `discarded` as above; and once the gate had armed, when its answer for
+ *   the readback that armed it is no longer `finished`, whatever it is instead. In the second case
+ *   the confirmation is `reading` again, also when the target's version had changed before the key.
+ *   It is also the answer to such a key with no readback in flight once the gate has given up
+ *   reading of its own accord (`MAX_UNCERTAIN_READINGS`), since no replay comes then: but once the
+ *   replays have stopped `#` is released and 7 repeats, as ever, and 7 repeats while the
+ *   confirmation is marked. Not an interruption.
  * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
  *   hotkey.
  * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once. The
  *   tracker's answer was still `finished` as the last thing the gate asked before it.
  * - `stale`: armed and 1, but the target's version changed: nothing sent, ended `targetChanged`.
- * - `held`: armed and 1, with the finish still standing, but the confirmation is held: nothing sent,
- *   and it stays pending and armed. The gate says nothing itself. That 1 ends the hold, so the next
- *   1 can consent.
+ * - `held`: armed and 1, with the finish still standing, but the confirmation is held: nothing is
+ *   sent or withdrawn. The caller is told so (`SessionPrompts.answerNotCounted`) and hears the
+ *   question again at once, as after a yes that did not count. The confirmation stays pending, is
+ *   `reading` again and is no longer held, so only an answer after that new reading can count. Not
+ *   an interruption.
  * - `cancelled`: 2, at any time while a confirmation is pending: before it armed, while its
  *   readback is read or waits to be read again, after the replays stopped, and armed. Ended
  *   `cancelled`; nothing is sent or withdrawn, and the caller is not re-prompted.
@@ -626,8 +634,9 @@ export interface SessionPrompts {
    */
   consentUncertain(): string;
   /**
-   * A clear yes did not count, for any reason but that one: nothing was sent yet, or nothing was
-   * withdrawn yet, as the subject has it. Said before the readback is read again.
+   * A clear yes did not count, for any reason but that one, or a 1 did not because words of the
+   * caller or a question back were open (`held`): nothing was sent yet, or nothing was withdrawn
+   * yet, as the subject has it. Said before the readback is read again.
    */
   answerNotCounted(subject: ConfirmationSubject['kind']): string;
   /**
@@ -671,12 +680,15 @@ export type InterruptionSignal = (typeof INTERRUPTION_SIGNALS)[number];
  */
 export const REPLAY_HOLD_LIMIT_MS = 5000;
 
-export const READ_AGAIN_REASONS = ['unclear', 'asked', 'repeat'] as const;
+export const READ_AGAIN_REASONS = ['unclear', 'answered', 'asked', 'repeat'] as const;
 /**
  * Why what the caller said has the question of the pending confirmation read again
  * (`ConsentGate.understood`).
  * - `unclear`: the words asked for nothing the call can take up. It is read at once, in every state,
  *   but not once the gate reads no more of its own accord (`MAX_UNCERTAIN_READINGS`).
+ * - `answered`: the words were understood, and the call has given its answer to them, a refusal among
+ *   them, while the confirmation went on waiting. It is read as for `unclear`: at once, in every
+ *   state, but not once the gate reads no more of its own accord. It is no failure of the caller's.
  * - `asked`: the caller asked for the question in another form, which its next reading has. It is
  *   read at once, in every state.
  * - `repeat`: the caller asked to hear it again. The gate does what it does for a 7. Where a 7 does
@@ -700,8 +712,8 @@ export interface ConsentEffects {
  * it closed. While armed, 1 or a clear spoken yes consents once and 7 repeats. 2 or a clear spoken
  * no cancels at any time while a confirmation is pending, before it armed too. While the call works
  * out what the caller has just said, the confirmation is held: a 1 sends nothing, and neither does a
- * later yes (`heard`). A 1 and a yes reach the consent on one path; a yes has to meet more before it
- * (`answered`).
+ * later yes (`heard`). Each has the question asked again, and only an answer after that can count. A
+ * 1 and a yes reach the consent on one path; a yes has to meet more before it (`answered`).
  *
  * The tracker can take `finished` back once the confirmation is armed. The gate asks it again at
  * every key except `*` and 2, at every yes, and once more right before the consent. With any other
@@ -780,24 +792,27 @@ export interface ConsentGate {
    * A confirmation pending now (`reading` or `armed`) is held by this turn; a later call makes its
    * turn the holding one. With nothing pending this does nothing, and a confirmation opened
    * afterwards starts with no hold. While a confirmation is held, 1 sends nothing: armed, it is
-   * answered `held` and the confirmation stays pending and armed; not yet armed, or armed by a
-   * readback of which the tracker no longer answers `finished`, it gets the answer it would get
-   * anyway (`discarded` or `reprompted`). A yes said in a later turn sends nothing either.
+   * answered `held`, and the caller is told that nothing was sent, or withdrawn, and hears the
+   * readback again; not yet armed, or armed by a readback of which the tracker no longer answers
+   * `finished`, it gets the answer it would get anyway (`discarded` or `reprompted`). A yes said in a
+   * later turn sends nothing either.
    *
    * The hold ends when the flow calls `understood` with the holding turn while that turn is still
-   * current; at the first 1 pressed while held, whatever the gate answers for it, so that the
-   * next fresh 1 can consent; when the readback is read again for a key (`repeating` or
-   * `reprompted`), for a yes that did not count or in a silence of the call; and when the confirmation
-   * ends, for any reason. The replay after an interruption does not end it, and no call of
-   * `interrupted` does. Words whose turn ended before they were worked out, as at a key, are never
-   * reported: so a silence that finds an armed confirmation still held has the readback read again, in
-   * place of the line that asks for a yes or a no.
+   * current; when the readback is read again for a key (`repeating`, `reprompted` or `held`), for a
+   * yes that did not count or in a silence of the call; at a 1 that is `discarded`, unless the flow
+   * has asked something back since the hold was set (`Utterance.asksBack`), or that 1 comes before
+   * the reading that a `held` 1 brought was sent (`GateKeyResult`); and when the confirmation ends,
+   * for any reason. The replay after an interruption does not end it, and no call of `interrupted`
+   * does. Words whose turn ended
+   * before they were worked out, as at a key, are never reported: so a silence that finds an armed
+   * confirmation still held has the readback read again, in place of the line that asks for a yes or
+   * a no.
    *
-   * A hold that such a reading ended while the flow was still working out the words of the turn comes
-   * back when the flow then answers them with a question of its own to the caller
-   * (`Utterance.asksBack`): as that line is queued, the session has a confirmation that nothing holds
-   * held by the current turn, with all that is said here of a hold. That only ever adds a hold, and
-   * such a hold has nothing read as it ends (`understood` with a reason).
+   * A hold that a reading in a silence ended while the flow was still working out the words of the
+   * turn comes back when the flow then answers them with a question of its own to the caller: as that
+   * line is queued, the session has a confirmation that nothing holds held by the current turn, with
+   * all that is said here of a hold that the flow has asked something back for. That only ever adds a
+   * hold, and such a hold has nothing read as the flow ends it (`understood` with a reason).
    *
    * It never ends, arms, re-reads, replays or consents anything.
    */
@@ -823,10 +838,16 @@ export interface ConsentGate {
    *   earlier answer said again for that turn, except the menu's keys said in answer to speech
    *   heard in menu mode while the call is in the context of a confirmation, which name that
    *   context's keys, 1 among them, in any state, also when said again. While a confirmation is
-   *   pending, some words are reported with a reason, whatever failed: words that asked for nothing
-   *   the call can take up, those that get the recovery line among them, with `unclear`; a caller
-   *   who asks which keys there are, by its closed list, with `asked`; and a repeat by that list,
-   *   with `repeat`.
+   *   pending, most words are reported with a reason. With `answered`: a turn that counts as worked
+   *   out by the above, that the resolver answered, and after which the confirmation that waited
+   *   before it still waits: an answer about the bill, a refusal of something understood, a refused
+   *   change or the line that a request is already open, the request's status with no new offer, a
+   *   watch and its end, an alert setting, and help. Two such turns are reported without a reason: a
+   *   repeat, and a change refused because the checkout is closed or the call is not connected to
+   *   one, since what waits could not be sent then either. Whatever failed, with `unclear`: words
+   *   that asked for nothing the call can take up, those that get the recovery line among them; with
+   *   `asked`: a caller who asks which keys there are, by its closed list; and with `repeat`: a
+   *   repeat by that list.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the
@@ -897,7 +918,8 @@ export interface ConsentGate {
  * own routing. Nor has it `heard`: only the session tells the gate that the caller spoke, from the
  * final prompts the socket delivers. The flow lifts a hold with `understood`. It can have a
  * confirmation held in one way alone: by a question back that it queues while a turn is current
- * (`Utterance.asksBack`), which holds one that nothing holds, and no more. Nor has it `answered`,
+ * (`Utterance.asksBack`), which holds one that nothing holds, or keeps the hold that stands through a
+ * 1 that the gate discards, and no more. Nor has it `answered`,
  * so no flow can hand the gate a spoken answer: a yes and a no reach the gate only from the socket
  * too.
  */
@@ -1118,8 +1140,11 @@ export interface CallFlow {
    * marked (`ConsentGate`): then no reading of it has been said since one rendered to no words,
    * and none was interrupted. A `cancelled` key is a 2, armed or not, and `confirmationEnded` came
    * first. A `held` key is a 1 that came while the call was still working out what the caller had
-   * just said: nothing was sent, the confirmation is still pending and armed, and the next 1 can
-   * consent.
+   * just said, or after a question that it had asked back: nothing was sent, and the confirmation is
+   * still pending and `reading` again. The gate itself has the caller told so and reads the question
+   * again, so the flow says nothing for it; that reading is worded after this report. Another key can
+   * come before the reading has been sent: unless it is a 2 or a star, it is `discarded`, with that
+   * same readback in flight (`utteranceId`), and nothing is said for it either.
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /**

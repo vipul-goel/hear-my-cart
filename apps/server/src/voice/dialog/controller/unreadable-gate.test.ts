@@ -19,14 +19,14 @@ import {
  * that." alone, or "You can use the keypad instead." alone. Its question is not read again for the
  * words then, since the call cannot tell that one waits. In any other context the prompt takes the
  * words for none pending. A question back is said without reading the gate: with the gate
- * unreadable as it is sent, it is said as ever, and nothing is logged. A refusal reads the gate as
- * it is sent, as the recovery prompt does, to name what is still waiting after it: with the gate
- * unreadable, the failure is logged once and the keypad context decides the same way. In a
- * confirmation context the refusal names nothing still waiting, and the line that the call cannot
- * help is said without "Press 0 for help."; in any other the refusal is said as ever. A
- * confirmation pending that the draft dialog gives no state for, or a draft dialog that throws when
- * asked, gives the prompt the same words, and its question is read again after them, as it is after
- * every such prompt while the call knows that one waits; a throw is logged once.
+ * unreadable as it is sent, it is said as ever, and nothing is logged. So is every refusal, but for
+ * the line that the call cannot help, which reads the gate as it is sent, as the recovery prompt
+ * does: with the gate unreadable, the failure is logged once and the keypad context decides the same
+ * way. In a confirmation context that line is said without "Press 0 for help."; in any other it is
+ * said as ever. While the gate cannot be read, the question is not read again after a refusal
+ * either. A confirmation pending that the draft dialog gives no state for, or a draft dialog that
+ * throws when asked, gives the prompt the same words, and its question is read again after them, as
+ * it is after every such prompt while the call knows that one waits; a throw is logged once.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The conversation sees the
@@ -314,7 +314,7 @@ describe('[T06] the recovery prompt when the gate cannot be read as it is sent',
   });
 });
 
-describe('[T06] a question back is said without reading the gate; a refusal reads it as it is sent', () => {
+describe('[T06] a question back is said without reading the gate; the line that the call cannot help reads it as it is sent', () => {
   it('[T06] a question back while a draft waits, with the gate unreadable as it is sent: the question as ever, nothing logged, and the turn not reported', async () => {
     const current = await call();
     const { h } = current;
@@ -348,14 +348,14 @@ describe('[T06] a question back is said without reading the gate; a refusal read
 const CANNOT_HELP_WHILE_WAITING = "I can't help with that.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
 const ONE_THING = 'Please ask for one thing at a time.';
-const REMOVAL_WAITING =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
 
 interface RefusalCase {
   readonly what: string;
   readonly setUp: (h: ConversationHarness) => Promise<void>;
   readonly resolution: Resolution;
   readonly words: string;
+  /** The steps logged as failed: only the line that the call cannot help reads the gate. */
+  readonly failed: readonly string[];
 }
 
 const REFUSAL_CASES: readonly RefusalCase[] = [
@@ -364,25 +364,28 @@ const REFUSAL_CASES: readonly RefusalCase[] = [
     setUp: removalArmed,
     resolution: { kind: 'refuse', reason: 'unsupported', item: null },
     words: CANNOT_HELP_WHILE_WAITING,
+    failed: ['gate'],
   },
   {
     what: 'a draft waits for its key and a quantity is out of range',
     setUp: removalArmed,
     resolution: { kind: 'refuse', reason: 'quantityOutOfRange', item: null },
     words: OUT_OF_RANGE,
+    failed: [],
   },
   {
     what: 'the offer to withdraw waits and two things are asked at once',
     setUp: offerArmed,
     resolution: { kind: 'refuse', reason: 'oneThingAtATime', item: null },
     words: ONE_THING,
+    failed: [],
   },
 ];
 
 describe('[T06] a refusal while a confirmation waits, with the gate unreadable as it is sent', () => {
   it.each(REFUSAL_CASES)(
-    '[T06] $what: the refusal alone, naming nothing still waiting, and the line that the call cannot help without 0; the failure logged once, the turn reported, and nothing sent or withdrawn',
-    async ({ setUp, resolution, words }) => {
+    '[T06] $what: the refusal alone, naming nothing still waiting, and the line that the call cannot help without 0; the failed read of the gate logged once where there is one, the turn reported, and nothing sent or withdrawn',
+    async ({ setUp, resolution, words, failed }) => {
       const current = await call();
       const { h } = current;
       await setUp(h);
@@ -391,7 +394,7 @@ describe('[T06] a refusal while a confirmation waits, with the gate unreadable a
 
       const result = await answered(current, resolution, true);
       expect(result.said, 'what the caller hears').toEqual([words]);
-      expect(result.failed, 'the steps logged as failed').toEqual(['gate']);
+      expect(result.failed, 'the steps logged as failed').toEqual(failed);
       expect(result.reported, 'the turn was reported as worked out').toBe(true);
       expect(h.callSession.gate.pending(), 'the confirmation waiting').toEqual(waiting);
       expect(
@@ -405,7 +408,7 @@ describe('[T06] a refusal while a confirmation waits, with the gate unreadable a
     },
   );
 
-  it('[T06] once the gate can be read again, the next refusal is followed by the request still waiting, and nothing is logged; one 1 then sends the removal', async () => {
+  it('[T06] once the gate can be read again, the question comes again after the next refusal, and nothing is logged; a 1 before that was heard sends nothing, and one 1 after it sends the removal', async () => {
     const current = await call();
     const { h } = current;
     await removalArmed(h);
@@ -414,11 +417,16 @@ describe('[T06] a refusal while a confirmation waits, with the gate unreadable a
     expect(unread.said, 'what the caller hears with the gate unreadable').toEqual([OUT_OF_RANGE]);
     const read = await answered(current, refusal, false);
     expect(read.said, 'what the caller hears with the gate readable').toEqual([
-      `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
+      OUT_OF_RANGE,
+      REMOVAL_QUESTION,
     ]);
     expect(read.failed, 'the steps logged as failed').toEqual([]);
     expect(read.reported, 'the turn was reported as worked out').toBe(true);
 
+    h.press('1');
+    await h.settle(TURN_MS);
+    expect(h.fakes.requests.sent(), 'requests sent before the question was heard').toEqual([]);
+    await h.armReadback();
     h.press('1');
     await h.settle(TURN_MS);
     expect(h.fakes.requests.sent(), 'requests sent').toHaveLength(1);

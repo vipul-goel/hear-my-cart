@@ -657,9 +657,9 @@ describe('[T06] a yes when it cannot be told whether the question was heard', ()
 
 describe('[T06] words worked out by the call flow that have the question read again', () => {
   it.each(SUBJECTS.flatMap((subject) => STATES.map((state) => ({ subject, ...state }))))(
-    '[T06] $subject, $name: for words that asked for nothing, and for the question in another form, it is read at once as a new reading',
+    '[T06] $subject, $name: for words that asked for nothing, for words that got an answer, and for the question in another form, it is read at once as a new reading',
     ({ subject, bring }) => {
-      for (const reason of ['unclear', 'asked'] as const) {
+      for (const reason of ['unclear', 'answered', 'asked'] as const) {
         const h = opened(subject);
         bring(h);
         h.fresh();
@@ -740,7 +740,7 @@ describe('[T06] words worked out by the call flow that have the question read ag
     expect(late.fresh()).toEqual([]);
   });
 
-  it('[T06] once the call has given up telling whether the question was heard, words that asked for nothing have none read; the caller’s own wish for it has', () => {
+  it('[T06] once the call has given up telling whether the question was heard, words that asked for nothing, or that got an answer, have none read; the caller’s own wish for it has', () => {
     for (const reason of READ_AGAIN_REASONS) {
       const h = opened('draft');
       h.fresh();
@@ -753,7 +753,8 @@ describe('[T06] words worked out by the call flow that have the question read ag
       const turn = h.turn();
       h.gate.heard(turn);
       h.gate.understood(turn, reason);
-      expect(h.fresh().includes(QUESTION.draft), reason).toBe(reason !== 'unclear');
+      const wished = reason === 'asked' || reason === 'repeat';
+      expect(h.fresh().includes(QUESTION.draft), reason).toBe(wished);
       expect(h.over).toEqual([]);
     }
   });

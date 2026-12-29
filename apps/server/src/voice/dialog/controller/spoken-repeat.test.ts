@@ -20,10 +20,11 @@ import {
 
 /*
  * A repeat asked for in speech while a request waits for its answer, in words that only the resolver
- * reads as one (docs/FEATURES.md, F03 and section 6.5; docs/TRD.md, section 9.4). It gets exactly the
- * words that spoken help gets in the same state: the keys that act as the confirmation stands, which
- * say what 7 does whenever 7 acts. It sends, withdraws, reads back and ends nothing, and the turn
- * counts as worked out, as spoken help does. The words on the closed list, such as "Say that again.",
+ * reads as one (docs/FEATURES.md, F03 and section 6.5; docs/TRD.md, section 9.4). It gets help: the
+ * keys that act as the confirmation stands, which say what 7 does whenever 7 acts. It sends,
+ * withdraws, reads back and ends nothing, and the turn counts as worked out. Spoken help is worked
+ * out as well, but has the question read again right after it, so it names the keys that act while
+ * the question is read, and a 1 counts only once that was heard. The words on the closed list, such as "Say that again.",
  * never reach the resolver then, and have the question read again as 7 does (spoken-answer.test.ts).
  * With no confirmation pending, a spoken repeat says the last answer again, as 7 does.
  */
@@ -44,10 +45,8 @@ const TOTAL: Resolution = Object.freeze({
   question: Object.freeze({ field: 'total' }),
 });
 
-/*
- * What spoken help says while a confirmation is pending, word for word, as the tests of help in that
- * state have it.
- */
+/* What help says while a confirmation is pending, word for word. */
+
 /**
  * A readback heard to the end, before its replays stop: 1, 2, 7 and star. The gate keeps the hash
  * key until then.
@@ -55,10 +54,14 @@ const TOTAL: Resolution = Object.freeze({
 const DRAFT_HELP_BEFORE_STOP =
   'Press 1 to send the request, 2 to cancel it, 7 to hear the request again, or star to pause speech.';
 /**
- * A readback being read, or waiting to be read again after the caller's words: 2 and star, the keys
- * that act then.
+ * A readback being read, or waiting to be read again after the caller's words, as it always is once
+ * spoken help is said: 2 and star, the keys that act then.
  */
 const DRAFT_HELP_WHILE_READ = 'Press 2 to cancel it, or star to pause speech.';
+const OFFER_HELP_WHILE_READ = 'Press 2 to keep it, or star to pause speech.';
+const DRAFT_QUESTION =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 /** A readback after its replays stop: 2, 7, star and the hash key. The gate drops every 1 then. */
 const DRAFT_HELP_AFTER_STOP =
   'Press 2 to cancel it, 7 to hear the request again, star to pause speech, or the hash key for the keypad menu.';
@@ -167,9 +170,14 @@ interface Waiting {
   readonly name: string;
   /** Brings a call that has just started to the state. */
   readonly reach: (h: ConversationHarness) => Promise<void>;
-  /** What spoken help says in the state. */
+  /** What a spoken repeat says in the state. */
   readonly help: string;
+  /** What spoken help says in the state, and then the question, read again. */
+  readonly spokenHelp: readonly [string, string];
 }
+
+const DRAFT_SPOKEN_HELP = [DRAFT_HELP_WHILE_READ, DRAFT_QUESTION] as const;
+const OFFER_SPOKEN_HELP = [OFFER_HELP_WHILE_READ, OFFER_QUESTION] as const;
 
 const READBACK_ARMED: Waiting = {
   name: 'a readback heard to the end, before its replays stop',
@@ -178,6 +186,7 @@ const READBACK_ARMED: Waiting = {
     await heardToTheEnd(h);
   },
   help: DRAFT_HELP_BEFORE_STOP,
+  spokenHelp: DRAFT_SPOKEN_HELP,
 };
 
 const READBACK_STOPPED: Waiting = {
@@ -187,6 +196,7 @@ const READBACK_STOPPED: Waiting = {
     await stopReplays(h);
   },
   help: DRAFT_HELP_AFTER_STOP,
+  spokenHelp: DRAFT_SPOKEN_HELP,
 };
 
 const OFFER_ARMED: Waiting = {
@@ -196,6 +206,7 @@ const OFFER_ARMED: Waiting = {
     await heardToTheEnd(h);
   },
   help: OFFER_HELP_BEFORE_STOP,
+  spokenHelp: OFFER_SPOKEN_HELP,
 };
 
 const OFFER_STOPPED: Waiting = {
@@ -205,6 +216,7 @@ const OFFER_STOPPED: Waiting = {
     await stopReplays(h);
   },
   help: OFFER_HELP_AFTER_STOP,
+  spokenHelp: OFFER_SPOKEN_HELP,
 };
 
 /** What a call heard and did from one utterance on, up to a 1 pressed after it. */
@@ -271,9 +283,9 @@ async function wordsThenOne(
 /** Nothing between the words and the 1: the 1 is the next thing the caller does. */
 const pressAtOnce = (): Promise<void> => Promise.resolve();
 
-describe('[T06][F03] a spoken repeat while a request waits for its key gets the words of help', () => {
+describe('[T06][F03] a spoken repeat while a request waits for its key gets help', () => {
   it.each([READBACK_ARMED, READBACK_STOPPED, OFFER_ARMED, OFFER_STOPPED])(
-    '[T06][F03] $name: a spoken repeat gets exactly the words spoken help gets there, is worked out, and sends, withdraws, reads back and ends nothing',
+    '[T06][F03] $name: a spoken repeat gets the keys that act there, is worked out, and sends, withdraws, reads back and ends nothing; spoken help gets the keys that act while the question is read, and then the question',
     async (state) => {
       const { h, resolver } = await scriptedCall();
       await state.reach(h);
@@ -304,13 +316,19 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
       expect(statuses(h), 'the requests').toEqual(statusesBefore);
       expect(h.trace, "the help dialog's repeat").not.toContain('help.repeat');
 
-      // Spoken help, in the same state, gets the same words.
+      // Spoken help, in the same state, has the question read again right after it.
       const help = await speak(h, resolver, HELP, ASK_FOR_HELP);
-      expect(help.said, 'what the caller heard for spoken help').toEqual(repeat.said);
+      expect(help.said, 'what the caller heard for spoken help').toEqual(state.spokenHelp);
       expect(help.calls, 'the dialog modules spoken help reached').toEqual([
         'resolver.resolve',
         'draft.waiting',
       ]);
+      expect(pendingOf(h), 'the same confirmation, being read').toMatchObject({
+        id: before.id,
+        state: 'reading',
+        interruptions: before.interruptions,
+      });
+      expect(requestSteps(h), 'requests sent or withdrawn').toEqual(stepsBefore);
     },
   );
 
@@ -328,11 +346,20 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
       statusesAfter: ['WITHDRAWN'],
     },
   ])(
-    '[T06][F03] $name: a fresh 1 after a spoken repeat does what it does after spoken help',
+    '[T06][F03] $name: a fresh 1 right after a spoken repeat acts, once; right after spoken help it does nothing, and it acts, once, when the question was heard again',
     async (state) => {
-      const afterHelp = await wordsThenOne(state.reach, HELP, ASK_FOR_HELP, pressAtOnce);
+      const tooEarly = await wordsThenOne(state.reach, HELP, ASK_FOR_HELP, pressAtOnce);
+      expect(tooEarly.words, 'what the caller heard for spoken help').toEqual(state.spokenHelp);
+      expect(tooEarly.workedOut, 'spoken help is reported as worked out').toBe(true);
+      expect(
+        [...tooEarly.sentInside, ...tooEarly.withdrawnInside],
+        'sent and withdrawn by a 1 right after spoken help',
+      ).toEqual([]);
+      expect(tooEarly.pending, 'a confirmation pending after that 1').toBe(true);
+
+      const afterHelp = await wordsThenOne(state.reach, HELP, ASK_FOR_HELP, heardToTheEnd);
       const afterRepeat = await wordsThenOne(state.reach, REPEAT, ASK_FOR_A_REPEAT, pressAtOnce);
-      expect(afterRepeat).toEqual(afterHelp);
+      expect(afterRepeat).toEqual({ ...afterHelp, words: [state.help] });
       expect(afterRepeat.words, 'what the caller heard for the words').toEqual([state.help]);
       expect(afterRepeat.workedOut, 'the turn is reported as worked out').toBe(true);
       // The 1 consents once, from inside the draft dialog's consented.
@@ -345,7 +372,7 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
     },
   );
 
-  it('[T06][F03] a spoken repeat that cuts into a readback is followed by exactly what follows spoken help: the words of help, the readback read again, and a 1 that sends', async () => {
+  it('[T06][F03] a spoken repeat that cuts into a readback gets the words of spoken help; the readback is read again once, at once after spoken help and after the wait for quiet after a repeat, and a 1 then sends', async () => {
     const readAgainAndHeard = async (h: ConversationHarness): Promise<void> => {
       await h.settle(HOLD_WAIT_MS);
       await heardToTheEnd(h);
@@ -357,7 +384,13 @@ describe('[T06][F03] a spoken repeat while a request waits for its key gets the 
       ASK_FOR_A_REPEAT,
       readAgainAndHeard,
     );
-    expect(afterRepeat).toEqual(afterHelp);
+    expect(afterHelp.words, 'what the caller heard for spoken help').toEqual(DRAFT_SPOKEN_HELP);
+    expect(afterHelp.between, 'nothing more after the wait').toEqual([]);
+    expect(afterRepeat).toEqual({
+      ...afterHelp,
+      words: [DRAFT_HELP_WHILE_READ],
+      between: [DRAFT_QUESTION],
+    });
     // The words cut into the readback like any speech; the help is said before it is read again,
     // so it names only the keys that act until then: 2 and star.
     expect(afterRepeat.words, 'what the caller heard for the words').toEqual([

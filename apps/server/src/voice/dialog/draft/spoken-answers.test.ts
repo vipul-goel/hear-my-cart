@@ -9,6 +9,7 @@ import {
   type PendingAnswerResult,
   type SpeechTurn,
 } from '../../session/index.js';
+import { READ_AGAIN_REASONS, type ReadAgainReason } from '../../session/types.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import {
@@ -203,7 +204,7 @@ async function opened(waits: Waits): Promise<Rig> {
 }
 
 /** Tells the dialog and then the gate what came of the words, as the conversation does. */
-function comesTo(reason: 'unclear' | 'asked' | 'repeat') {
+function comesTo(reason: ReadAgainReason) {
   return ({ dialog }: Rig): Rig['onSpeech'] =>
     (turn, session) => {
       dialog.asking?.again(reason, session);
@@ -286,6 +287,86 @@ describe('[T06] the question names its keys once two answers in a row have come 
     expect(await r.says('Tell me a story.')).toEqual([waits.question]);
     expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
   });
+
+  /** The ways in which an answer comes to nothing, and what the call says for each before the question. */
+  const FAILURES: readonly {
+    readonly kind: string;
+    readonly happens: (r: Rig) => Promise<readonly string[]>;
+    readonly before: (waits: Waits) => readonly string[];
+  }[] = [
+    {
+      kind: 'a yes that did not count',
+      happens: (r) => r.says('Yes.'),
+      before: ({ notCounted }) => [notCounted],
+    },
+    {
+      kind: 'a 1 that was held',
+      happens: async (r) => {
+        await r.hear();
+        r.onSpeech = () => undefined;
+        expect(await r.says('Tea.'), 'the words stay open').toEqual([]);
+        r.h.press('1');
+        await r.h.settle();
+        return r.h.fresh();
+      },
+      before: ({ notCounted }) => [notCounted],
+    },
+    {
+      kind: 'words that asked for nothing',
+      happens: (r) => {
+        r.onSpeech = comesTo('unclear')(r);
+        return r.says('Tell me a story.');
+      },
+      before: () => [],
+    },
+  ];
+  const PAIRS = BOTH.flatMap((waits) =>
+    FAILURES.flatMap((first) =>
+      FAILURES.map((second) => ({ what: waits.what, waits, first, second })),
+    ),
+  );
+
+  it.each(PAIRS)(
+    '[T06] $what: $first.kind, then $second.kind: the second brings the keys, and sends and withdraws nothing',
+    async ({ waits, first, second }) => {
+      const r = await opened(waits);
+      expect(await first.happens(r)).toEqual([...first.before(waits), waits.question]);
+      expect(await second.happens(r)).toEqual([
+        ...second.before(waits),
+        waits.question + WITH_KEYS,
+      ]);
+      expect(r.acted()).toBe(waits.before);
+    },
+  );
+
+  it.each(PAIRS)(
+    '[T06] $what: $first.kind, a turn that the call answered, then $second.kind: the count began again, and only one more brings the keys',
+    async ({ waits, first, second }) => {
+      const r = await opened(waits);
+      await first.happens(r);
+      r.onSpeech = comesTo('answered')(r);
+      expect(await r.says('What is my total?')).toEqual([waits.question]);
+      expect(await second.happens(r)).toEqual([...second.before(waits), waits.question]);
+      expect(await first.happens(r)).toEqual([...first.before(waits), waits.question + WITH_KEYS]);
+      expect(r.acted()).toBe(waits.before);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06] $what: a turn that the call answered leaves the keys that the caller asked for, until a question about the bill is answered',
+    async (waits) => {
+      const r = await opened(waits);
+      r.onSpeech = comesTo('asked')(r);
+      expect(await r.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      r.onSpeech = comesTo('answered')(r);
+      expect(await r.says('What is the status?')).toEqual([waits.question + WITH_KEYS]);
+      r.onSpeech = (turn, session) => {
+        r.dialog.asking?.answered();
+        comesTo('answered')(r)(turn, session);
+      };
+      expect(await r.says('What is my total?')).toEqual([waits.question]);
+    },
+  );
 
   it.each(BOTH)(
     '[T06] $what: at once when the caller asks for the keys, and until a question about the bill is answered',
@@ -404,7 +485,7 @@ describe('[T06] an offer whose request was approved, before the call heard of it
     expect(r.acted()).toBe(1);
   });
 
-  it.each(['unclear', 'asked', 'repeat'] as const)(
+  it.each(READ_AGAIN_REASONS)(
     '[T06] words that have the question read again (%s) end it instead',
     async (reason) => {
       const r = await opened(WITHDRAWAL);

@@ -1152,13 +1152,20 @@ describe('[T06] call session: a clientSpeaking event changes nothing but the fac
     {
       name: 'while the gate holds',
       run: (h, event) => {
-        // The caller's words are not worked out yet, so the first 1 sends nothing.
+        // The caller's words are not worked out yet, so a 1 sends nothing and has the question read
+        // again; the 1 after that reading sends.
         h.arm();
         h.final();
         unchanged(h, event);
         h.press('1');
-        expect(h.calls.at(-1)?.told, 'the first 1 is held').toContain('held');
-        expect(consents(h)).toBe(0);
+        expect(h.calls.at(-1)?.told, 'the 1 is held').toContain('held');
+        h.press('1');
+        h.scheduler.advanceBy(0);
+        unchanged(h, event);
+        h.press('1');
+        expect(consents(h), 'nor does one before that reading was heard').toBe(0);
+        h.finish();
+        h.scheduler.advanceBy(GUARD_MS);
         h.press('1');
       },
     },

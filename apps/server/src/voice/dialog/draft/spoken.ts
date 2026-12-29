@@ -6,30 +6,24 @@ import type {
   WithdrawRefusal,
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
-import { refusalText, withReminder, type WaitingConfirmation } from '../resolve/spoken.js';
-import {
-  requestFor,
-  stoppedKeys,
-  waitingReminder,
-  type WaitingStage,
-  type WaitingSubject,
-} from './waiting.js';
+import { refusalText } from '../resolve/spoken.js';
+import { requestFor, stoppedKeys, type WaitingSubject } from './waiting.js';
 
 /*
  * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
  * ended without consent, what happened to a key the consent gate took, and why a draft's readback
  * cannot be read now. The readback and the withdraw offer are the gate's to read
- * (../../templates/readback), and so is what is said for a yes that did not count
- * (../../templates/session-prompts.ts). Request status lines belong to the controller.
+ * (../../templates/readback), and so is what is said for a yes or a 1 that did not count although the
+ * question had been heard (../../templates/session-prompts.ts). Request status lines belong to the
+ * controller.
  *
  * Every line here is fixed words around catalog names. None ever says a request was sent or
  * withdrawn: success is told by the request's status, which the controller speaks. Every line
  * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
- * sent." A refused draft, while another confirmation waits for its answer, is followed in the same
- * line by what is still waiting, unless that request could not be sent anyway. Where a line names
- * 7 for a draft still waiting, its words follow whether the call can check the bill as the line is
- * sent, which the caller passes (`canCheckBill`, true when left out): "7 to try again" while it
- * cannot, as `READBACK_WITHHELD` says (the rule is in `./waiting.ts`).
+ * sent." The refusal of a change is worded the same whether another confirmation waits for its answer
+ * or not. Where a line names 7 for a draft still waiting, its words follow whether the call can check
+ * the bill as the line is sent, which the caller passes (`canCheckBill`, true when left out): "7 to
+ * try again" while it cannot, as `READBACK_WITHHELD` says (the rule is in `./waiting.ts`).
  *
  * The refusal of a send while a request is open, the refusals of a withdrawal that name 6, and the
  * ends of an offer to withdraw that name 6 end with "Press 6 for its status.". Said once the call
@@ -48,7 +42,6 @@ const BASKET_CLOSED = `The checkout is closed. ${NOTHING_SENT}`;
 const ASK_AGAIN = 'You can ask for the change again to hear a new readback.';
 const TIMED_OUT = `That request timed out. ${NOTHING_SENT} You can ask for it again to hear a fresh readback.`;
 const STATUS_CHANGED = 'The status of your request changed, so it was not withdrawn.';
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken.';
 const TOO_EARLY = 'That key came before the message finished, so it did not count.';
 const INTERRUPTED = 'The message was interrupted, so that key did not count.';
 const DID_NOT_COUNT = 'That key did not count.';
@@ -87,30 +80,23 @@ function changedOnBill(item: SpokenItem | null): string {
  * - `requestOpen`: "A request is already open. Press 6 for its status.";
  * - `notLinked`: "This call is not connected to a checkout. Nothing was sent.";
  * - `basketClosed`: "The checkout is closed. Nothing was sent.".
- * `waiting` is the confirmation that waits as the words are said, or null when none does.
- * The first five are followed in the same line by what is still waiting (`withReminder`): for
- * example "A request is already open. Press 6 for its status. The offer to withdraw your request
- * for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.".
- * `notLinked` and `basketClosed` never are, since the request still waiting could not be sent then
- * either; nor is a reason not named here, as nothing says whether that request could still be sent.
- * `canCheckBill` is whether the call can check the bill as the words are said: a draft still
- * waiting is followed by "7 to try again" while it cannot.
+ * The words are the same while a confirmation waits for its answer. Where the caller asked for the
+ * change in speech, its question is read again after them (`ConsentGate.understood`), but not after
+ * `notLinked` and `basketClosed`: what waits could not be sent then either.
  */
 export function draftRefusalText(
   view: BasketView,
   reason: DraftRefusal,
   item: SpokenItem | null,
-  waiting: WaitingConfirmation | null = null,
-  canCheckBill = true,
 ): string {
   switch (reason) {
     case 'notOnBill':
     case 'quantityOutOfRange':
     case 'noChange':
     case 'unavailable':
-      return refusalText(view, reason, item, waiting, canCheckBill);
+      return refusalText(view, reason, item);
     case 'requestOpen':
-      return withReminder(`A request is already open. ${STATUS_KEY}`, waiting, canCheckBill);
+      return `A request is already open. ${STATUS_KEY}`;
     case 'notLinked':
       return NOT_LINKED;
     case 'basketClosed':
@@ -228,15 +214,11 @@ export function withdrawalEndedText(
   }
 }
 
-export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as const;
+export const KEY_LINES = ['early', 'interrupted', 'lost', 'stopped'] as const;
 /**
- * What the dialog says about a key the gate took without acting on it:
- * - `held`: a 1 right after the caller spoke, before the call had worked out the words: words it
- *   is still working out, words it answered with a question back, or words it dropped. The key ends
- *   that turn, so the words are not acted on, and the next fresh 1 counts. The line says the 1 did
- *   not count and that nothing was sent, then names the request still waiting with the keys that act
- *   on it, as the confirmation stands when the line is sent (`waitingReminder`): none while it is
- *   being read again;
+ * What the dialog says about a key the gate took without acting on it. For a 1 that came while words
+ * of the caller, or a question back of the call, were open, the gate itself says that nothing was
+ * sent and reads the question again: such a key has no line here.
  * - `early`: a key while the readback was still playing, or before the gate armed;
  * - `interrupted`: a key while an interrupted readback waits to be read again;
  * - `lost`: a key while no reading of a draft is in flight, with nothing read since the words were
@@ -252,40 +234,13 @@ export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as 
 export type KeyLine = (typeof KEY_LINES)[number];
 
 /**
- * What a line names of the confirmation still waiting: the item its request is for, and the state
- * the confirmation is in as the line is sent.
+ * The line for a key that did not count, for a draft's readback or a withdraw offer. `stopped` is
+ * "That key did not count. Nothing was sent.", then the keys once the replays have stopped, which
+ * for a draft while the bill cannot be checked as the line is sent (`canCheckBill` false) say "7 to
+ * try again". The other lines name no key.
  */
-export interface StillWaiting {
-  readonly item: SpokenItem | null;
-  readonly stage: WaitingStage;
-}
-
-/**
- * The line for a key that did not count, for a draft's readback or a withdraw offer. Only `held`
- * reads `waiting`: "That 1 did not count, because you had just spoken. Nothing was sent.", then
- * what is still waiting with its keys, for example "Your request for tea is still waiting. Press 1
- * to send it, 2 to cancel, or 7 to hear it again." while armed. Without `waiting`, or while the
- * confirmation is being read again, the first two sentences alone. `stopped` is "That key did not
- * count. Nothing was sent.", then the keys once the replays have stopped. For a draft while the
- * bill cannot be checked as the line is sent (`canCheckBill` false), the keys in `held` and
- * `stopped` say "7 to try again"; the other lines name no key.
- */
-export function keyResultText(
-  line: KeyLine,
-  subject: WaitingSubject,
-  waiting: StillWaiting | null = null,
-  canCheckBill = true,
-): string {
+export function keyResultText(line: KeyLine, subject: WaitingSubject, canCheckBill = true): string {
   switch (line) {
-    case 'held': {
-      const reminder =
-        waiting === null
-          ? null
-          : waitingReminder(subject, waiting.item, waiting.stage, canCheckBill);
-      return reminder === null
-        ? `${JUST_SPOKEN} ${NOTHING_SENT}`
-        : `${JUST_SPOKEN} ${NOTHING_SENT} ${reminder}`;
-    }
     case 'early':
       return `${TOO_EARLY} ${NOTHING_SENT}`;
     case 'interrupted':

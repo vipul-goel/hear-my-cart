@@ -19,9 +19,9 @@ import {
  * A failure that the draft dialog catches and logs fails only the speech turn that the call is
  * handling when it is logged: as the caller's words arrive, or while their answer is acted on
  * (docs/TRD.md, section 9.4). Words handled after it, on which nothing failed, are worked out as
- * ever: they are reported to the gate, a refusal in answer to them names what still waits with 1,
- * and one 1 then counts at once. That holds after words on which the dialog failed, and after a key
- * on which it failed.
+ * ever: they are reported to the gate, the question of the confirmation is read again after the
+ * answer to them, and one 1 counts once that was heard to its end. That holds after words on which
+ * the dialog failed, and after a key on which it failed.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee. The
  * resolver answers each utterance as the test says, with no model. The steps that fail are test
@@ -38,11 +38,11 @@ const CANNOT_CHECK = 'I cannot check the bill right now.';
 const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
 const OFFER_FAILED =
   'I could not offer to withdraw your request. Nothing was sent. Your request was not withdrawn.';
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
-const DRAFT_WAITING =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const OFFER_WAITING =
-  'The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const TOO_EARLY =
+  'That key came before the message finished, so it did not count. Nothing was sent.';
+const DRAFT_QUESTION =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 
 /* Steps that fail. */
 
@@ -114,8 +114,8 @@ function failingOffers(dialog: DraftDialog, offerBegin: Fault): DraftDialog {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, then) => {
+        session.gate.understood(turn, then);
       },
     });
     const view = withGate(session, gate);
@@ -253,7 +253,7 @@ function failedSince(
 }
 
 describe('[T06] a failure the draft dialog catches fails only the words handled as it is logged', () => {
-  it('[T06] with the removal of the instant coffee armed, words on which the draft facade throws as it makes a draft, then words the resolver refuses on which nothing fails: the first are not reported and get the refusal alone; the second are reported, and the refusal names the removal still waiting with 1; one 1 then sends it once', async () => {
+  it('[T06] with the removal of the instant coffee armed, words on which the draft facade throws as it makes a draft, then words the resolver refuses on which nothing fails: the first are not reported and get the refusal alone; the second are reported, and the question comes again after the refusal; a 1 before that was heard sends nothing, and one 1 after it sends the removal once', async () => {
     const { h, resolver, doubles } = await call();
     h.press('#');
     h.press('1');
@@ -289,19 +289,21 @@ describe('[T06] a failure the draft dialog catches fails only the words handled 
       second,
       'what the caller hears for the second words, and whether they were reported',
     ).toEqual({
-      said: [`${FILTER_NOT_ON_BILL} ${DRAFT_WAITING}`],
+      said: [FILTER_NOT_ON_BILL, DRAFT_QUESTION],
       reported: true,
     });
 
     const mark = consents(h).length;
-    const said = await pressed(h, '1');
+    expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([
+      TOO_EARLY,
+    ]);
+    expect(consents(h).slice(mark), 'sent by that 1').toEqual([]);
+    await h.armReadback();
+    await pressed(h, '1');
     expect(consents(h).slice(mark), 'sent by one 1').toEqual(['facade request.submit']);
-    expect(said, 'what the caller hears for the 1').not.toContain(
-      `${JUST_SPOKEN} ${DRAFT_WAITING}`,
-    );
   });
 
-  it('[T06] the removal of the instant coffee sent; 6 cannot open the offer to withdraw it, as the gate throws; a later 6 opens it and it is heard to the end; then words the resolver refuses on which nothing fails: the words are reported, and the refusal names the offer still waiting with 1; one 1 then withdraws the request once', async () => {
+  it('[T06] the removal of the instant coffee sent; 6 cannot open the offer to withdraw it, as the gate throws; a later 6 opens it and it is heard to the end; then words the resolver refuses on which nothing fails: the words are reported, and the question comes again after the refusal; a 1 before that was heard withdraws nothing, and one 1 after it withdraws the request once', async () => {
     const { h, resolver, doubles } = await call();
     await sendRemovalOfFirstItem(h);
     await h.settle(TURN_MS);
@@ -328,15 +330,17 @@ describe('[T06] a failure the draft dialog catches fails only the words handled 
     const heard = await speak(h, 'Remove the filter coffee.');
     expect(failedSince(h, before), 'what was logged as failed for the words').toEqual([[], []]);
     expect(heard, 'what the caller hears for the words, and whether they were reported').toEqual({
-      said: [`${FILTER_NOT_ON_BILL} ${OFFER_WAITING}`],
+      said: [FILTER_NOT_ON_BILL, OFFER_QUESTION],
       reported: true,
     });
 
     const mark = consents(h).length;
-    const said = await pressed(h, '1');
+    expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([
+      TOO_EARLY,
+    ]);
+    expect(consents(h).slice(mark), 'withdrawn by that 1').toEqual([]);
+    await h.armReadback();
+    await pressed(h, '1');
     expect(consents(h).slice(mark), 'withdrawn by one 1').toEqual(['facade request.withdraw']);
-    expect(said, 'what the caller hears for the 1').not.toContain(
-      `${JUST_SPOKEN} ${OFFER_WAITING}`,
-    );
   });
 });

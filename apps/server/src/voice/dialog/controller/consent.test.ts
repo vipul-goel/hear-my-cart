@@ -199,20 +199,16 @@ describe('[T06] a request is sent or withdrawn only by consent', () => {
   });
 });
 
-describe('[T06][F03] help while a confirmation is pending names only the keys the gate acts on', () => {
+describe('[T06][F03] help while a confirmation is pending names only the keys the gate acts on, and the question comes again after it', () => {
   /**
-   * Heard to the end, before the replays stop: 1, 2, 7 and star. The gate keeps the hash key until
-   * then.
+   * The question is read again right after help, so help is worded as for a confirmation that is
+   * being read, whatever its state was as the caller asked: 2 and star, the keys that act then.
    */
-  const DRAFT_HELP_BEFORE_STOP =
-    'Press 1 to send the request, 2 to cancel it, 7 to hear the request again, or star to pause speech.';
-  /** After the replays stop: 2, 7, star and the hash key. The gate drops every 1 then. */
-  const DRAFT_HELP_AFTER_STOP =
-    'Press 2 to cancel it, 7 to hear the request again, star to pause speech, or the hash key for the keypad menu.';
-  const OFFER_HELP_BEFORE_STOP =
-    'Press 1 to withdraw the request, 2 to keep it, 7 to hear the offer again, or star to pause speech.';
-  const OFFER_HELP_AFTER_STOP =
-    'Press 2 to keep it, 7 to hear the offer again, star to pause speech, or the hash key for the keypad menu.';
+  const DRAFT_HELP = 'Press 2 to cancel it, or star to pause speech.';
+  const OFFER_HELP = 'Press 2 to keep it, or star to pause speech.';
+  const DRAFT_QUESTION =
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+  const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 
   /** A staffed call whose resolver answers every utterance with help, with no model. */
   async function helpCall(): Promise<ConversationHarness> {
@@ -241,20 +237,26 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     return h.fresh();
   }
 
-  it('[T06][F03] a readback before its replays stop: help gives 2 and star while it is read, and 1, 2, 7 and star once it is heard to the end; the hash key does nothing, and the 1 that help offers sends', async () => {
-    /** While the readback is read or waits to be read again: 2 and star, the keys that act then. */
-    const DRAFT_HELP_WHILE_READ = 'Press 2 to cancel it, or star to pause speech.';
+  it('[T06][F03] a readback before its replays stop: help gives 2 and star, while it is read and once it was heard to the end, and the question comes again, once; the hash key does nothing, and a 1 sends only once that was heard', async () => {
     const h = await helpCall();
     await readbackPending(h);
-    // While the readback is read: the speech cuts into it, and the help is said before it is read
-    // again, so it names only the keys that act until then: 2 and star.
-    expect(await askForHelp(h)).toEqual([DRAFT_HELP_WHILE_READ]);
+    // While the readback is read: the speech cuts into it, and it is read again after the help.
+    expect(await askForHelp(h)).toEqual([DRAFT_HELP, DRAFT_QUESTION]);
     expect(h.callSession.gate.pending()?.interruptions).toBe(1);
-    // Armed: 1, 2, 7 and star.
+    // The wait after the interruption brings no second reading.
     await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([]);
     await h.armReadback();
     expect(h.callSession.gate.pending()?.state).toBe('armed');
-    expect(await askForHelp(h)).toEqual([DRAFT_HELP_BEFORE_STOP]);
+    // Armed: the same, and only an answer after the new reading counts.
+    expect(await askForHelp(h)).toEqual([DRAFT_HELP, DRAFT_QUESTION]);
+    expect(h.callSession.gate.pending()?.state).toBe('reading');
+    h.press('1');
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([keyResultText('early', 'draft')]);
+    expect(h.trace).not.toContain('facade request.submit');
+    await h.armReadback();
+    h.freshCalls();
     // The hash key, pressed now, does nothing: the gate keeps it, and the call hears of it only as
     // the gate's report of a key it ignored. No menu opens and nothing is said.
     h.press('#');
@@ -264,8 +266,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.fresh()).toEqual([]);
     expect(h.inputMode()).toBe('conversation');
     expect(h.trace).not.toContain('facade request.submit');
-    // The 1 that the help offered once the readback was heard to the end sends the request, once,
-    // by consent.
+    // A 1 once the question was heard to its end again sends the request, once, by consent.
     h.press('1');
     await h.settle();
     expect(enclosing(h.trace, 'request.submit')).toEqual(['draft.consented']);
@@ -273,12 +274,18 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.intents.calls).toBe(0);
   });
 
-  it('[T06][F03] a readback after its replays stopped: help gives 2, 7, star and the hash key, never 1; a 1 then sends nothing and reads nothing', async () => {
+  it('[T06][F03] a readback after its replays stopped: help gives 2 and star, never 1, and the question comes again; a 1 before it was heard sends nothing, and once the caller cuts into that reading too, a 1 sends nothing and reads nothing, and the hash key opens the menu', async () => {
     const h = await helpCall();
     await readbackPending(h);
     await stopReplays(h);
     const stopped = h.callSession.gate.pending();
-    expect(await askForHelp(h)).toEqual([DRAFT_HELP_AFTER_STOP]);
+    expect(await askForHelp(h)).toEqual([DRAFT_HELP, DRAFT_QUESTION]);
+    h.press('1');
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([keyResultText('early', 'draft')]);
+    h.interrupt();
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([sessionPrompts.readbackStopped()]);
     // The gate drops the 1: nothing is sent and the readback is not read again; the draft dialog
     // says that the key did not count.
     h.press('1');
@@ -288,7 +295,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.callSession.gate.pending()?.utteranceId).toBeNull();
     expect(h.trace).not.toContain('facade request.submit');
     expect(h.fakes.requests.sent()).toEqual([]);
-    // The hash key the help offered opens the keypad menu.
+    // The hash key that this line offers opens the keypad menu.
     h.press('#');
     await h.settle();
     expect(h.callSession.gate.pending()).toBeNull();
@@ -296,30 +303,35 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.trace).not.toContain('facade request.submit');
   });
 
-  it('[T06][F03] a withdraw offer before its replays stop: help gives 2 and star while it is read, and 1, 2, 7 and star once it is heard to the end, and the 1 that help offers withdraws', async () => {
-    /** While the offer is read or waits to be read again: 2 and star, the keys that act then. */
-    const OFFER_HELP_WHILE_READ = 'Press 2 to keep it, or star to pause speech.';
+  it('[T06][F03] a withdraw offer before its replays stop: help gives 2 and star, while it is read and once it was heard to the end, and the question comes again, once; a 1 withdraws only once that was heard', async () => {
     const h = await offerPending();
-    // The speech cuts into the offer, and the help is said before it is read again, so it names
-    // only the keys that act until then: 2 and star.
-    expect(await askForHelp(h)).toEqual([OFFER_HELP_WHILE_READ]);
+    // The speech cuts into the offer, and it is read again after the help.
+    expect(await askForHelp(h)).toEqual([OFFER_HELP, OFFER_QUESTION]);
     expect(h.trace).not.toContain('facade request.withdraw');
-    // The offer is read again once the caller is quiet. Heard to the end, help gives 1, 2, 7 and
-    // star, and the 1 it offers then withdraws the request, once, by consent.
+    // The wait after the interruption brings no second reading.
     await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([]);
     await h.armReadback();
-    expect(await askForHelp(h)).toEqual([OFFER_HELP_BEFORE_STOP]);
+    expect(await askForHelp(h)).toEqual([OFFER_HELP, OFFER_QUESTION]);
+    h.press('1');
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([keyResultText('early', 'withdrawal')]);
+    expect(h.trace).not.toContain('facade request.withdraw');
+    await h.armReadback();
     h.press('1');
     await h.settle();
     expect(enclosing(h.trace, 'request.withdraw')).toEqual(['draft.consented']);
     expect(h.fakes.requests.sent()[0]?.status).toBe('WITHDRAWN');
   });
 
-  it('[T06][F03] a withdraw offer after its replays stopped: help gives 2, 7, star and the hash key, never 1; a 1 then withdraws nothing and reads nothing', async () => {
+  it('[T06][F03] a withdraw offer after its replays stopped: help gives 2 and star, never 1, and the question comes again; once the caller cuts into that reading too, a 1 withdraws nothing and reads nothing', async () => {
     const h = await offerPending();
     await stopReplays(h);
     const stopped = h.callSession.gate.pending();
-    expect(await askForHelp(h)).toEqual([OFFER_HELP_AFTER_STOP]);
+    expect(await askForHelp(h)).toEqual([OFFER_HELP, OFFER_QUESTION]);
+    h.interrupt();
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh()).toEqual([sessionPrompts.readbackStopped()]);
     h.press('1');
     await h.settle(5_000);
     expect(h.fresh()).toEqual([keyResultText('stopped', 'withdrawal')]);

@@ -34,7 +34,7 @@ import { STATUS_FALLBACK, queryAnswer, requestStatusAnswer } from '../../templat
 import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import { DTMF_KEYS, type DtmfKey } from '../../twilio/types.js';
 import { NOTHING_SENT, draftRefusalText } from '../draft/spoken.js';
-import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
+import type { Waiting, WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import { NOTHING_TO_REPEAT, helpWords } from '../help/words.js';
 import { contextInputs, keypad } from '../keypad/index.js';
 import { createOutcomesDialog } from '../outcomes/index.js';
@@ -48,12 +48,7 @@ import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
 import { statedByRefusal } from '../resolve/index.js';
 import { createSoloDialog, type SoloDialog } from '../solo/index.js';
-import {
-  recoveryText,
-  refusalText,
-  resolutionText,
-  type WaitingConfirmation,
-} from '../resolve/spoken.js';
+import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
 import { callCommand, codeReply, laneReply, welcomeChoice } from '../spoken/index.js';
 import {
   NO_ACTION_PROMPT_INTERVAL_MS,
@@ -231,48 +226,36 @@ import {
  * While a request is open, a question back that the resolver marks as belonging to a change is not
  * asked (`askBack`): the caller hears at once the draft dialog's line that a request is already
  * open, and the resolver forgets the question (docs/FEATURES.md, F05).
- * While a confirmation is pending, the recovery prompt, the line after two questions back and the
- * refusal of an unsupported request are said alone (`recoveryText`, `refusalText`): they name no key,
- * not even 0 for help, which does nothing then, and nothing of what waits, since its question is read
- * again right after them (see "The question again"). Any other refusal is followed, in the same line,
- * by what is still waiting and the keys that act on it in the state it is in when the line is sent,
- * as the draft dialog gives it (`DraftDialog.waiting`, `refusalText`): 1, 2 and 7 while armed; 7, 2
- * and the hash key once the replays have stopped; nothing more while it is being read. That holds for
- * the resolver's refusals and for the open-request line said in place of a question back, and the
- * draft dialog does the same for its refusal of a change; not for the fixed line said while the call
- * has no basket, when no request could be sent. It holds only once the speech turn the refusal
- * answers is known, as the line is sent, to have been reported to the gate as worked out
- * (`refusalWaiting`, `DraftDialog.answers`): in answer to a turn that was not, because a step failed
- * while it was handled, the refusal is said alone, in any state, since the gate may still hold the
- * confirmation for that turn, and a 1 would then not count. The draft dialog's refusal of a change
- * chosen by key answers no speech turn. Said again by a later repeat asked for in speech, each of
- * these lines answers that repeat's turn instead, and so does the draft dialog's line for a held 1
- * (`answerAsSaid`, `DraftDialog.answers`). A draft whose reading was not read, as the bill could not
- * be checked, with no reading of it said since (a reading lost to the caller's speech before it was
- * sent is not said), is worded as still being read, also once the replays have stopped, since the
- * gate then tries the reading again by itself once the caller has spoken; so is an offer whose
- * request no longer stands as offered, since any key the gate takes ends it. With none pending these
- * lines are as ever. If the gate cannot be read as they are sent, the keypad context stands in for
- * it: in a confirmation context they take the words for that confirmation still being read, which
- * name no key that might not act, and in any other the words for none pending. A pending confirmation
- * the draft dialog gives nothing for is worded as still being read too. Each is one line, worded as
- * it is sent: a confirmation that ended before then is not named, and a repeat of the line words it
- * again. The questions back are worded the same either way. With none pending, the recovery prompt,
- * the line after two questions back, the refusal of an unsupported request and the open-request
- * line name keys of the linked call, so each is withdrawn if the call enters the keypad menu before
- * it is sent (see "Lines that name keys").
- * Help that the resolver reads while a confirmation is pending is one line too, worded as it is sent
- * by the same state (`giveHelp`): the help words over only the keys of the confirmation's context
+ * While a confirmation is pending, an answer says nothing of what waits and names none of its keys:
+ * not after a refusal, not after the open-request line, and not after an answer about the bill. In its
+ * place the question of the confirmation is read again right after most of them (see "The question
+ * again"). Only the recovery prompt, the line after two questions back and the refusal of an
+ * unsupported request are worded by what is pending as they are sent: they name no key then
+ * (`recoveryText`, `refusalText`), not even 0 for help, which does nothing then. With none pending
+ * they name keys of the linked call, and so does the open-request line in any case, so each is
+ * withdrawn if the call enters the keypad menu before it is sent (see "Lines that name keys"). If the
+ * gate cannot be read as such a line is sent, the keypad context stands in for it: in a confirmation
+ * context the line names no key.
+ * Help that the resolver reads while a confirmation is pending is one line, worded as it is sent by
+ * the state the confirmation is in then, as the draft dialog gives it (`DraftDialog.waiting`,
+ * `giveHelp`). A draft whose reading was not read, as the bill could not be checked, with no reading
+ * of it said since (a reading lost to the caller's speech before it was sent is not said), is worded
+ * as still being read, also once the replays have stopped, since the gate then tries the reading
+ * again by itself once the caller has spoken; so is an offer whose request no longer stands as
+ * offered, since any key the gate takes ends it, and a pending confirmation that the draft dialog
+ * gives nothing for. The line is the help words over only the keys of the confirmation's context
  * that act in that state (`ACTING_BY_STAGE`): 1, 2, 7 and star while armed (the gate keeps the hash
  * key until the replays stop); 2, 7, star and the hash key once the replays have stopped (the gate
  * then drops every 1; docs/FEATURES.md, section 6.5); 2 and star while it is being read, the only
  * keys sure to act as it says then. If the gate cannot be read as it is sent, a confirmation context
  * gets the words for that confirmation still being read, and any other context its own help. A
  * confirmation that ended before then is not named: the line is the help of the context the call
- * is in then. A repeat that the resolver reads while a confirmation is pending gets the same line,
- * not the last answer again: armed or stopped, it names 7, the key that reads the request again, or
- * for a draft while the bill cannot be checked, tries to (below). A repeat on the closed list has the
- * question read again instead (see "The question again").
+ * is in then. The question of the confirmation is read again after help, so it is being read as the
+ * line is sent, unless a step failed on the turn or the gate reads no more of its own accord. A
+ * repeat that the resolver reads while a confirmation is pending gets the same line, not the last
+ * answer again, and no reading after it: armed or stopped, the line names 7, the key that reads the
+ * request again, or for a draft while the bill cannot be checked, tries to (below). A repeat on the
+ * closed list has the question read again instead (see "The question again").
  * Asked for in speech, the line names 1 only once its turn is known, as the line is sent, to have
  * been reported to the gate as worked out: while armed, in answer to a turn that was not, it names
  * 2, 7 and star (`ARMED_UNREPORTED`), since the gate may still hold the confirmation for that turn,
@@ -289,12 +272,11 @@ import {
  * While the call cannot check the bill then (its view is not available: the condition under which
  * a reading of the draft renders to no words), a 7 gets the words said in place of the readback, so
  * the line says "7 to try again" in place of the words for hearing the request again, and nothing
- * else in it changes. That holds for the refusals that say what waits and the open-request line, help
- * and a spoken repeat, the keypad menu's keys said in answer to speech in a draft's confirmation
- * context, and the line that stops the replays, which the consent gate says from the prompts this
- * conversation hands the session (`prompts`). Each reads the view as it is sent, before the gate
- * where it reads the gate too, since reading the view can end the confirmation. The lines of an offer
- * to withdraw are the same either way.
+ * else in it changes. That holds for help and a spoken repeat, the keypad menu's keys said in answer
+ * to speech in a draft's confirmation context, and the line that stops the replays, which the consent
+ * gate says from the prompts this conversation hands the session (`prompts`). Each reads the view as
+ * it is sent, before the gate where it reads the gate too, since reading the view can end the
+ * confirmation. The lines of an offer to withdraw are the same either way.
  *
  * The consent gate holds a pending confirmation from each final utterance until the call has worked
  * out the words (docs/TRD.md, section 9.4). The gate is told (`gate.understood`) about a turn that
@@ -311,14 +293,15 @@ import {
  * counts. A failure logged for another input while the model answers does not count, and neither
  * does one logged as a line is worded when it is sent. A current turn that counts is reported as it
  * arrives if it was answered at once, and otherwise inside the turn's action, once its resolution
- * has been routed. Words that have the question of the confirmation read again are reported whatever
- * `workedOut` would say of them, the recovery prompt and a failed step included: nothing can be sent
- * before that new reading was heard, so nothing is left to hold (see "The question again").
- * A current turn that does not count is not reported, so its hold lasts until the first 1, a reading
- * of the readback again, the end of the confirmation, or a later turn that is worked out, such as the
- * caller's answer to the question; and no line that the controller or the draft dialog says in answer
- * to it names 1 for a confirmation waiting for its answer (`mayNameOne`), also when the line is an
- * earlier answer that a repeat asked for in speech says again (`answerAsSaid`), with one exception:
+ * has been routed. Words that asked for nothing the call can take up, and a caller who asks for the
+ * question, are reported whatever `workedOut` would say of them, the recovery prompt and a failed step
+ * included: nothing can be sent before the new reading was heard, so nothing is left to hold (see
+ * "The question again").
+ * A current turn that does not count is not reported, so its hold lasts until the readback is read
+ * again, for a 1 among others, the confirmation ends, or a later turn is worked out, such as the
+ * caller's answer to the question (`ConsentGate.heard`); and no line that the controller says in
+ * answer to it names 1 for a confirmation waiting for its answer (`mayNameOne`), also when the line is
+ * help that a repeat asked for in speech says again (`answerAsSaid`), with one exception:
  * the menu's keys said in answer to speech heard in menu mode while the call is in the context of a
  * confirmation (`routeSpeech`) name that context's keys, 1 among them, in any state. Such a line is a
  * line of the keypad menu, which 7 and a repeat asked for in speech do not say again (see "Lines that
@@ -343,31 +326,47 @@ import {
  * readback in a silence can have ended that hold by then, when the model took so long that the call
  * read the question again while it was still at the words; the session then has the confirmation held
  * by the turn again as the question back is queued. Either way the confirmation is held as the
- * question back is asked: until that hold ends, a 1 sends and withdraws nothing, and the caller hears
- * so (`DraftDialog.gateKey`). So the mark can lead a yes away from the gate and have a confirmation
+ * question back is asked: until that hold ends, a 1 sends and withdraws nothing. The gate then says so
+ * and reads the question of the confirmation again, and only an answer after that reading can count.
+ * So the mark can lead a yes away from the gate and have a confirmation
  * held, and do nothing else. A clear no goes to the gate all the same and cancels what waits. The
  * draft dialog's line then names the request that is gone, and as at every no that cancels, the
  * resolver ends its task (`Resolver.endTask`), so that a question back still open is not answered by
  * the next words.
  *
- * The question again. While a confirmation is pending, some words have its question read again as a
- * new reading, by the gate (`askAgain`, `ConsentGate.understood` with a reason). The turn is reported
- * with it, whatever else happened, and the draft dialog is told first, since it words the reading
- * (`DraftDialog.asking`).
+ * The question again. While a confirmation is pending, the caller's words have its question read again
+ * as a new reading, by the gate (`askAgain`, `ConsentGate.understood` with a reason), after whatever
+ * the call says to them. The turn is reported with the reason, and the draft dialog is told first,
+ * since it words the reading (`DraftDialog.asking`). It is so in every state: a confirmation that was
+ * armed waits for the new reading to be heard to its end before anything can be sent or withdrawn.
+ * The question comes once for the same words, and not once the gate reads no more of its own accord,
+ * but for the last two of these.
  * - Words that asked for nothing the call can take up (`nothingToTakeUp`): an unsupported request, a
  *   caller who is finished, words the resolver could not make out or failed on, and the line after
- *   two questions back. The line that says so is said first, alone, and then the question. It is so
- *   in every state: a confirmation that was armed waits for the new reading to be heard to its end
- *   before anything can be sent or withdrawn. The draft dialog counts it as an answer that came to
- *   nothing.
+ *   two questions back. The line that says so is said first, and then the question, whatever else
+ *   happened. The draft dialog counts it as an answer that came to nothing.
+ * - Words that were understood and got their answer, while the same confirmation went on waiting
+ *   (`questionAfter`): an answer about the bill, any other refusal, a refused change (but see below),
+ *   the line that a request is already open, the status without a new offer, a watch and its end, an
+ *   alert setting, and help. The answer is said first, and then the question. No failed answer is
+ *   counted any more.
  * - "Which keys" on the closed list: the question with the keys that answer it, and no line before it.
  * - A repeat on the closed list: what a 7 reads, and no line before it.
  * For the last two the resolver is not asked, a question back that is still open stays open, and
  * nothing counts as an answer that came to nothing.
- * Everything else leaves the reading as it is: an answered question, the status, help, a question
- * back, a change, a watch, an alert setting, and any other refusal. A confirmation that was armed
- * stays armed for a 1. A yes counts only while the question is the last thing the call has said, which
- * is the gate's to check; otherwise the caller hears the question again.
+ * These have no question read again: a question back that the call asks, whose answer is still to
+ * come; words the resolver dropped; a repeat that the resolver reads, which gets help (above); a
+ * change refused because the checkout is closed or the call is not connected to one; a turn that a
+ * step failed on, but for the first kind; and a new draft or a new offer, whose own reading is on its
+ * way. After such a refused change the request that waits could not be sent either, so its question
+ * would ask for an answer that is not taken: the caller hears the refusal alone, the turn is reported
+ * with no reason, and the confirmation stays as it was. What the gate reads of its own accord comes
+ * as ever: a reading that the caller's words cut into, when the wait after them ends, and the question
+ * of an armed confirmation, after a silence.
+ * A line that the call says by itself, such as an alert, a receipt or the outcome of a request, has
+ * none read either: a silence after it does (`SessionPrompts`). A yes counts only while the question
+ * is the last thing the call has said, which is the gate's to check; otherwise the caller hears the
+ * question again.
  * While the gate cannot be read, no words have the question read again: they go to the resolver, and
  * `workedOut` alone decides whether the turn is reported.
  *
@@ -393,14 +392,13 @@ import {
  * Lines that name keys. The speech queue renders a line only when it sends it, and keys and speech
  * handled before then can move the call: open the keypad menu, start or end a confirmation, take
  * up a mode. A line that names keys is said in one of four ways.
- * - Worded as it is sent: the lines above that the confirmation pending then words, the draft
- *   dialog's line for a held 1, and the lead of the keypad menu's item line, which the menu words
- *   as it is sent. In every line that names 7 for a draft, the words for 7 are worded as the line
- *   is sent, by the bill then (above), also in a line held for a place. So are seven kinds of line
- *   that end with a sentence naming a key, or asking for the answer to a question, each of them a
- *   fact the caller must hear: each is said with that sentence only while the call is still in the
- *   place the sentence was queued for, and otherwise without it, every other sentence said in order,
- *   word for word. The kinds, and the place:
+ * - Worded as it is sent: the lines above that the confirmation pending then words, and the lead of
+ *   the keypad menu's item line, which the menu words as it is sent. In every line that names 7 for a
+ *   draft, the words for 7 are worded as the line is sent, by the bill then (above), also in a line
+ *   held for a place. So are seven kinds of line that end with a sentence naming a key, or asking for
+ *   the answer to a question, each of them a fact the caller must hear: each is said with that
+ *   sentence only while the call is still in the place the sentence was queued for, and otherwise
+ *   without it, every other sentence said in order, word for word. The kinds, and the place:
  *   - the welcome, which carries the call's disclosure: its last two sentences, the choices, while
  *     the welcome menu has not been stopped and has not said goodbye, and the call is not on the
  *     staffed path (`WelcomeMenu`, `enterPairing`);
@@ -909,8 +907,9 @@ const AT_ONCE = 'atOnce';
  * Whether a speech turn counts as worked out: only then is the consent gate told
  * (`gate.understood`) about a turn that is still current when its answer comes, so that a
  * confirmation the turn holds no longer waits for it (docs/TRD.md, section 9.4). This is the only
- * place that decides it, but for words that have the question of a pending confirmation read again:
- * those are reported with that (`askAgain`), whatever this says.
+ * place that decides it, but for words that asked for nothing the call can take up and for a caller
+ * who asks for the question of a pending confirmation: those are reported with that (`askAgain`),
+ * whatever this says.
  *
  * `answer` is the resolver's resolution, or `AT_ONCE` for a turn that was not left to the resolver.
  * `failed` says whether a step logged a failure while the controller handled the turn, as it
@@ -930,11 +929,12 @@ const AT_ONCE = 'atOnce';
  *   were not understood.
  * A question back that was not asked, because the open-request line was said in its place, counts,
  * and so do a refusal, an answer about the bill or the status, a change, a watch, the alerts, help
- * and a spoken repeat. The words after a refusal offer a 1 only in answer to a turn that was
- * reported, and that 1 counts at once, unless the caller has spoken again since. The words of a
- * turn that does not count were not worked out: a confirmation the turn holds waits on, until the
- * first 1, a reading of the readback again, the end of the confirmation, or a later turn that
- * counts, such as the caller's answer to the question.
+ * and a spoken repeat. After the answer to a turn that counts, the question of a confirmation that
+ * waits on is read again, but not after a spoken repeat or a change refused for want of an open
+ * checkout (`questionAfter`): such a turn is reported as worked out and no more. The words of a turn
+ * that does not count were not worked out: a confirmation the turn holds stays held, as said at
+ * `ConsentGate.heard`, until its readback is read again, it ends, or a later turn counts, such as the
+ * caller's answer to the question.
  */
 function workedOut(
   answer: Resolution | typeof AT_ONCE,
@@ -1010,12 +1010,12 @@ function sameFailureLine(one: Resolution, other: Resolution): boolean {
 }
 
 /**
- * The answer to a speech turn the controller acts on, as each line queued for it that reads its
- * answer as it is sent (`answerAsSaid`) is worded by it: such a line names 1 for a waiting
- * confirmation only once the turn whose answer it has is known to have been reported to the gate
- * as worked out. The line has this answer until a repeat asked for in speech goes to the last
- * answer again after the line was first worded, and from then the answer of the latest such
- * repeat. Other lines, the menu's keys said in answer to speech among them, read no answer.
+ * The answer to a speech turn the controller acts on, as help queued for it as one line is worded by
+ * it as it is sent (`answerAsSaid`): help names 1 for a waiting confirmation only once the turn
+ * whose answer it has is known to have been reported to the gate as worked out. The line has this
+ * answer until a repeat asked for in speech goes to the last answer again after the line was first
+ * worded, and from then the answer of the latest such repeat. Other lines, the menu's keys said in
+ * answer to speech among them, read no answer.
  */
 interface Answer {
   /**
@@ -1032,18 +1032,6 @@ interface Answer {
  */
 function mayNameOne(answer: Answer | null): boolean {
   return answer === null || answer.reported === true;
-}
-
-/**
- * The pending confirmation as a refusal words what still waits after it: as it stands when a 1 may be
- * named (`mayNameOne`), and otherwise as being read, so that the refusal is said alone.
- */
-function refusalWaiting(
-  answer: Answer | null,
-  waiting: WaitingConfirmation | null,
-): WaitingConfirmation | null {
-  if (waiting === null || mayNameOne(answer)) return waiting;
-  return { ...waiting, stage: 'reading' };
 }
 
 /**
@@ -1091,16 +1079,25 @@ interface NoActionMark {
 }
 
 /**
- * True when the draft dialog refused a change because a request is open, read without trusting the
- * shape of what it returned. A result that cannot be read is no such refusal, and no failed step.
+ * What a routed resolution came to (`route`), where that decides how its turn is reported; null for
+ * everything else.
+ * - `askedBack`: the call asked the caller a question back, which `workedOut` weighs;
+ * - `noCheckout`: a change was refused because the checkout is closed or the call is not connected to
+ *   one, so nothing that waits could be sent either, which `questionAfter` weighs.
  */
-function refusedAsOpen(made: unknown): boolean {
+type CameTo = 'askedBack' | 'noCheckout' | null;
+
+/**
+ * Why the draft dialog refused a change, read without trusting the shape of what it returned; null
+ * when it refused nothing. A result that cannot be read is no refusal, and no failed step.
+ */
+function refusalOf(made: unknown): unknown {
   try {
-    if (typeof made !== 'object' || made === null) return false;
+    if (typeof made !== 'object' || made === null) return null;
     const { ok, error } = made as { readonly ok?: unknown; readonly error?: unknown };
-    return ok === false && error === 'requestOpen';
+    return ok === false ? error : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1346,30 +1343,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const stepFailures = (): number => failures + dialogFailures();
 
   /**
-   * Tells the draft dialog about the answer to a speech turn (`DraftDialog.answers`), and about a
-   * repeat asked for in speech that goes to the last answer again, not one answered with help
-   * (`again`, from `sayAgain`). Telling it is no step of the turn: a dialog that does not take it,
-   * or cannot, is passed by and nothing is logged; its lines are then worded as if each turn were
-   * reported, or, without `again`, a line said again by the turn it was first said for.
-   */
-  const tellDialog = (tell: (answers: NonNullable<DraftDialog['answers']>) => void): void => {
-    try {
-      const answers = draft.answers;
-      if (answers !== undefined) tell(answers);
-    } catch {
-      // Telling the dialog is no step of the turn.
-    }
-  };
-
-  /**
-   * The answer a line queued for a speech turn is worded by, each time the queue renders it to send
-   * it: `own`, the answer to the turn it was queued for (null for help by key, which answers no
-   * speech turn), the first time; at any later time, once a repeat asked for in speech has gone to
-   * the last answer again since, rather than to help (`sayAgain`), the answer to the turn of the
-   * latest such repeat, which the line may then be said again for. 7 asks in no speech turn and
-   * moves nothing here: it reaches the controller only while nothing is pending, so a line it says
-   * again is sent before the reading of any confirmation opened since, and either answer words it
-   * the same.
+   * The answer a line of help is worded by, each time the queue renders it to send it: `own`, the
+   * answer to the turn it was queued for (null for help by key, which answers no speech turn), the
+   * first time; at any later time, once a repeat asked for in speech has gone to the last answer
+   * again since, rather than to help (`sayAgain`), the answer to the turn of the latest such repeat,
+   * which the line may then be said again for. 7 asks in no speech turn and moves nothing here: it
+   * reaches the controller only while nothing is pending, so a line it says again is sent before the
+   * reading of any confirmation opened since, and either answer words it the same.
    */
   const answerAsSaid = (own: Answer | null): (() => Answer | null) => {
     let firstAt: number | null = null;
@@ -1393,25 +1373,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * Whether the call can check the bill with this view: the condition under which a reading of a
-   * draft renders with words (`DraftDialog`). A view whose availability cannot be read cannot check
-   * it. Logs nothing, and is no step.
+   * Whether the call can check the bill now, read as a line that names 7 for a draft is sent, so
+   * that the line says what a 7 does then: "7 to try again" while it cannot. That is the condition
+   * under which a reading of a draft renders with words (`DraftDialog`). A view whose availability
+   * cannot be read cannot check it. Reading the view can end the confirmation (a view made whole
+   * again may show the line changed), so a line that also reads the confirmation reads this first.
+   * Logs nothing, and is no step.
    */
-  const availableOf = (view: BasketView): boolean => {
+  const billCheckable = (): boolean => {
     try {
-      return view.available;
+      return viewNow().available;
     } catch {
       return false;
     }
   };
-
-  /**
-   * Whether the call can check the bill now, read as a line that names 7 for a draft is sent, so
-   * that the line says what a 7 does then: "7 to try again" while it cannot. Reading the view can
-   * end the confirmation (a view made whole again may show the line changed), so a line that also
-   * reads the confirmation reads this first.
-   */
-  const billCheckable = (): boolean => availableOf(viewNow());
 
   /** The call's latest request; `UNREADABLE` when it cannot be read. Logs nothing. */
   const readLatest = (): Request | null | typeof UNREADABLE => {
@@ -1725,11 +1700,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * The draft dialog's lines about a key the gate consumed (`gateKey`), as the gate reports it. A
    * line for a key the gate discarded is kept with the confirmation it was said for. When the gate
-   * starts a later reading of that confirmation, for a 7 (`repeating`) or as a re-prompt
-   * (`reprompted`), each such line still waiting is withdrawn (`dropDiscarded`), as the draft dialog
-   * drops its own line said in place of a reading; so it is for a yes that did not count, and for
-   * words that have the question read again. The line for a held 1 is worded as it is sent, and is
-   * not kept. What the gate did is taken from its report alone; the gate is not read for it.
+   * starts a later reading of that confirmation, for a 7 (`repeating`), as a re-prompt
+   * (`reprompted`) or for a 1 that it held (`held`), each such line still waiting is withdrawn
+   * (`dropDiscarded`), as the draft dialog drops its own line said in place of a reading; so it is
+   * for a yes that did not count, and for words that have the question read again. What the gate did
+   * is taken from its report alone; the gate is not read for it.
    */
   const followKeyLines = (
     target: FlowSession,
@@ -1738,7 +1713,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     keyed: readonly UtteranceId[],
   ): void => {
     try {
-      if (result === 'repeating' || result === 'reprompted') {
+      if (result === 'repeating' || result === 'reprompted' || result === 'held') {
         dropDiscarded(target, pending?.id);
         return;
       }
@@ -2258,14 +2233,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * dialog's own step is a failed step; then any line it queued before it threw may be that line,
    * and each holds the same way. When a draft was made, its readback was asked for: the line said
    * last until now is no longer the last thing said (`saidOutcomeLast`). A refused change leaves
-   * that as it is.
+   * that as it is. Gives back what the change came to, which matters only for one asked for in
+   * speech.
    */
-  const propose = (target: FlowSession, change: ProposedChange): void => {
+  const propose = (target: FlowSession, change: ProposedChange): CameTo => {
     const made = watched.watch(() => draft.propose(change, target));
     if (made.threw) failed('propose');
     else if (draftMade(made.result)) saidBeforeReadback = watched.saidCount(target);
-    if (made.threw || refusedAsOpen(made.result)) place(made.queued.said, 'menu');
+    const refusal = made.threw ? null : refusalOf(made.result);
+    if (made.threw || refusal === 'requestOpen') place(made.queued.said, 'menu');
     syncFromGate(target);
+    return refusal === 'basketClosed' || refusal === 'notLinked' ? 'noCheckout' : null;
   };
 
   /** Follows a step of the guided menu: one of its contexts, the linked call, or a change. */
@@ -2368,17 +2346,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The confirmation pending now, as a line said now speaks of it (the recovery prompt, a refusal,
-   * and help or a spoken repeat while a confirmation waits): what waits, the item its request is
-   * for, and the state it is in, as the draft dialog gives it (`DraftDialog.waiting`). Null when
-   * none is pending. Read as the line is sent. When the gate cannot be read, the failure is logged
-   * once and the keypad context decides, as it names the confirmation last known to be pending: in
-   * a confirmation context, that confirmation as still being read, with no item, so that the line
-   * names no key that might not act; in any other, none. A pending confirmation the draft dialog
-   * gives nothing for is worded as still being read, for the same reason. It reads only: the gate's
-   * `pending`, and the draft dialog's `waiting`.
+   * The confirmation pending now, as a line said now goes by it (the recovery prompt, the refusal of
+   * an unsupported request, and help or a spoken repeat while a confirmation waits): what waits, and
+   * the state it is in, as the draft dialog gives it (`DraftDialog.waiting`). Null when none is
+   * pending. Read as the line is sent. When the gate cannot be read, the failure is logged once and
+   * the keypad context decides, as it names the confirmation last known to be pending: in a
+   * confirmation context, that confirmation as still being read, so that the line names no key that
+   * might not act; in any other, none. A pending confirmation the draft dialog gives nothing for is
+   * worded as still being read, for the same reason. It reads only: the gate's `pending`, and the
+   * draft dialog's `waiting`.
    */
-  const waitingNow = (target: FlowSession): WaitingConfirmation | null => {
+  const waitingNow = (target: FlowSession): Waiting | null => {
     const pending = readGate(target);
     if (pending === UNREADABLE) {
       if (!CONFIRMATION_CONTEXTS.has(context)) return null;
@@ -2388,7 +2366,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       };
     }
     if (pending === null) return null;
-    let waiting: WaitingConfirmation | null;
+    let waiting: Waiting | null;
     try {
       waiting = draft.waiting(target);
     } catch {
@@ -2443,10 +2421,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * (`helpAsSent`), by the state the confirmation is in then, as the draft dialog gives it: the
    * same help words over only the keys that act in that state (`ACTING_BY_STAGE`), so that it
    * names no key that does not act as it says when it is said (docs/FEATURES.md, section 6.5).
-   * Help asked for in speech names 1 only once the turn whose answer the line has is known to have
-   * been reported to the gate as worked out (`mayNameOne`). The line has its own turn's answer
-   * until a repeat asked for in speech goes to the last answer again after the line was first
-   * worded, whether or not that repeat says this line, also when it gets no line of its own
+   * After help asked for in speech, the question of the confirmation is read again
+   * (`questionAfter`), so that help is worded as for a confirmation still being read, unless a step
+   * failed on the turn. Help asked for in speech names 1 only once the turn whose answer the line
+   * has is known to have been reported to the gate as worked out (`mayNameOne`). The line has its own
+   * turn's answer until a repeat asked for in speech goes to the last answer again after the line was
+   * first worded, whether or not that repeat says this line, also when it gets no line of its own
    * (`repeatLast`); from then, each time the line is worded, it has the answer of the latest such
    * repeat (`answerAsSaid`).
    *
@@ -2611,25 +2591,19 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * A repeat asked for in speech that `giveHelp` does not answer with help: the last answer again,
-   * or the request's status in its place, through `repeatLast` as 7. The turn is recorded,
-   * and the draft dialog told (`answers.again`), before `repeatLast` runs, so also when the line
-   * said again is withdrawn at once or there is nothing to repeat. From now until the next such
-   * turn, each line that reads its answer as it is sent and was first worded before now takes this
-   * turn's answer whenever it is worded again (`answerAsSaid`): help said as one line, the
-   * resolver's refusal, the open-request line, and, as the draft dialog is told, its refusal of a
-   * change and its line for a held 1. Said again for this turn, such a line names 1 for a
-   * confirmation waiting for its answer only once this turn is known to have been reported to the
-   * gate as worked out. Other lines read no answer. The menu's keys said in answer to speech heard in
-   * menu mode while the call was in the context of a confirmation (`routeSpeech`) name that
-   * context's keys, 1 among them, in any state; they are a line of the keypad menu, which this
-   * repeat does not say again (`repeatLast`), but after a call to the speech queue that throws, or
-   * a send that fails. Recording it is no step of the turn.
+   * or the request's status in its place, through `repeatLast` as 7. The turn is recorded before
+   * `repeatLast` runs, so also when the line said again is withdrawn at once or there is nothing to
+   * repeat. From now until the next such turn, help said as one line that was first worded before
+   * now takes this turn's answer whenever it is worded again (`answerAsSaid`). Said again for this
+   * turn, it names 1 for a confirmation waiting for its answer only once this turn is known to have
+   * been reported to the gate as worked out. No other line reads an answer. The menu's keys said in
+   * answer to speech heard in menu mode while the call was in the context of a confirmation
+   * (`routeSpeech`) name that context's keys, 1 among them, in any state; they are a line of the
+   * keypad menu, which this repeat does not say again (`repeatLast`), but after a call to the speech
+   * queue that throws, or a send that fails. Recording it is no step of the turn.
    */
   const sayAgain = (target: FlowSession): void => {
     spokenRepeat = { answer: acting, count: spokenRepeat.count + 1 };
-    tellDialog((answers) => {
-      answers.again?.();
-    });
     repeatLast(target);
   };
 
@@ -2718,34 +2692,29 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The resolver's own words for a resolution, as one line. The recovery prompt and a refusal read
-   * the gate as they are sent, to be worded by the confirmation pending then (`waitingNow`): the
-   * recovery prompt and the refusal of an unsupported request are said alone while one is pending,
-   * with no key and nothing of what waits, since its question is read again right after them
-   * (`recoveryText`, `refusalText`, `actOnTurn`). Any other refusal is followed by what is still
-   * waiting, with only the keys that act then, but only once the speech turn it answers is known to
-   * have been reported to the gate as worked out; otherwise it is said alone (`refusalWaiting`).
-   * Said again for a later repeat asked for in speech, that refusal answers the repeat's turn
-   * (`answerAsSaid`). A question back is worded without the gate, and is marked as one, so that a
-   * yes to it is never offered to the gate (`Utterance.asksBack`). The view is read first, since
-   * reading it can end the confirmation; it also decides the words for 7 of a draft still waiting: "7
-   * to try again" while the bill cannot be checked (`availableOf`). A refusal says what its words
-   * state of the bill, from that same view (`statedByRefusal`); a question back and the recovery
-   * prompt state nothing.
+   * The resolver's own words for a resolution, as one line. The recovery prompt and the refusal of an
+   * unsupported request read the gate as they are sent (`waitingNow`): while a confirmation is
+   * pending then, they name no key (`recoveryText`, `refusalText`). Any other refusal is worded the
+   * same either way, without the gate. None says anything of what waits, since its question is read
+   * again right after them (`questionAfter`). A question back is worded without the gate too, and is
+   * marked as one, so that a yes to it is never offered to the gate (`Utterance.asksBack`). The view
+   * is read first, since reading it can end the confirmation. A refusal says what its words state of
+   * the bill, from that same view (`statedByRefusal`); a question back and the recovery prompt state
+   * nothing.
    */
   const sayResolution = (target: FlowSession, resolution: Resolution): void => {
-    const answer = answerAsSaid(acting);
+    // With nothing pending, the recovery prompt and the line after two questions back name the hash
+    // key and 0 for help, and the refusal of an unsupported request names 0 for help: keys the
+    // keypad menu does not offer as they say.
+    const namesLinkedKeys =
+      resolution.kind === 'recover' ||
+      (resolution.kind === 'refuse' && resolution.reason === 'unsupported');
     let shown = NO_VIEW;
     const worded = (): string => {
-      const view = viewNow();
-      shown = view;
-      const checkable = availableOf(view);
-      const reads = resolution.kind === 'recover' || resolution.kind === 'refuse';
-      const now = reads ? waitingNow(target) : null;
-      const waiting = resolution.kind === 'refuse' ? refusalWaiting(answer(), now) : now;
+      shown = viewNow();
       // Every resolution routed here has words of its own. Any other gets the recovery prompt.
       return (
-        resolutionText(view, resolution, waiting, checkable) ??
+        resolutionText(shown, resolution, namesLinkedKeys ? waitingNow(target) : null) ??
         recoveryText('unavailable', waitingNow(target))
       );
     };
@@ -2759,12 +2728,6 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           : [],
       { asksBack: resolution.kind === 'clarify' },
     );
-    // With nothing pending, the recovery prompt and the line after two questions back name the hash
-    // key and 0 for help, and the refusal of an unsupported request names 0 for help: keys the
-    // keypad menu does not offer as they say.
-    const namesLinkedKeys =
-      resolution.kind === 'recover' ||
-      (resolution.kind === 'refuse' && resolution.reason === 'unsupported');
     if (namesLinkedKeys) placeOne(id, 'menu');
   };
 
@@ -2780,13 +2743,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * A question back. While a request is open, one that belongs to a change is not asked: the
-   * caller hears at once that a request is already open, in the draft dialog's words, followed in
-   * the same line by what still waits for its answer as it stands when the line is sent, such as the
-   * offer to withdraw that request (`draftRefusalText`), once the speech turn is known to have been
-   * reported to the gate as worked out, and alone otherwise (`refusalWaiting`); said again for a
-   * later repeat asked for in speech, the line answers that repeat's turn (`answerAsSaid`); and the
-   * resolver forgets the question, so the next words are never read as its answer
-   * (docs/FEATURES.md, F05).
+   * caller hears at once that a request is already open, in the draft dialog's words
+   * (`draftRefusalText`), and the resolver forgets the question, so the next words are never read as
+   * its answer (docs/FEATURES.md, F05). The question of a confirmation that waits, such as the offer
+   * to withdraw that request, is then read again after the line, as after a change that the draft
+   * dialog refuses for the same reason (`questionAfter`).
    * The resolver's mark is asked first, and only for a marked question is it read whether a request
    * is open: here, as the answer is acted on, from the request facade, the same open request the
    * draft facade refuses a draft for. A read that fails is a failed step, and the question is
@@ -2809,15 +2770,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     guard('question', () => {
       resolver.forgetQuestion?.(resolution);
     });
-    const answer = answerAsSaid(acting);
-    const id = say(target, () => {
-      // The view first, since reading it can end the confirmation; it also decides the words for
-      // 7 of a draft still waiting.
-      const view = viewNow();
-      const checkable = availableOf(view);
-      const waiting = refusalWaiting(answer(), waitingNow(target));
-      return draftRefusalText(view, 'requestOpen', null, waiting, checkable);
-    });
+    const id = say(target, () => draftRefusalText(viewNow(), 'requestOpen', null));
     // The line names 6, which the keypad menu does not offer.
     placeOne(id, 'menu');
     return false;
@@ -2903,12 +2856,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * One resolution to one module. True when the call asked the caller a question back for it,
-   * which `workedOut` weighs. An answer that nobody heard is said again here, ahead of the line for
-   * words that ask for nothing new, while no confirmation is pending; any other resolution but an
-   * abandoned one leaves it behind (see "The line nobody heard").
+   * One resolution to one module. Gives back what it came to (`CameTo`), for the report of its turn.
+   * An answer that nobody heard is said again here, ahead of the line for words that ask for nothing
+   * new, while no confirmation is pending; any other resolution but an abandoned one leaves it behind
+   * (see "The line nobody heard").
    */
-  const route = (target: FlowSession, resolution: Resolution): boolean => {
+  const route = (target: FlowSession, resolution: Resolution): CameTo => {
     const unheard = resolution.kind === 'abandoned' ? null : takeUnheard(target);
     if (unheard !== null && nothingPending(target) && asksNothingNew(resolution)) {
       sayUnheard(target, resolution, unheard);
@@ -2916,13 +2869,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     switch (resolution.kind) {
       case 'query':
         answer(target, resolution.question);
-        return false;
+        return null;
       case 'status':
         requestStatus(target);
-        return false;
+        return null;
       case 'change':
-        propose(target, resolution.change);
-        return false;
+        return propose(target, resolution.change);
       case 'watch': {
         const { lineId } = resolution;
         const { queued } = watched.watch(() => {
@@ -2931,13 +2883,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           });
         });
         watched.markWatchLines(target, queued.said);
-        return false;
+        return null;
       }
       case 'stopWatch':
         guard('watch', () => {
           alerts.stopWatch(target);
         });
-        return false;
+        return null;
       case 'alerts': {
         // Only the kinds the request named: with neither, the alerts dialog says how they stand.
         const change: { repeats?: boolean; discounts?: boolean } = {};
@@ -2946,32 +2898,60 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         guard('alerts', () => {
           alerts.set(change, target);
         });
-        return false;
+        return null;
       }
       case 'help':
         giveHelp(target);
-        return false;
+        return null;
       case 'repeat':
         // While a confirmation is pending, or the gate cannot be read in the context of one, the
         // words of help; otherwise the last answer again, in answer to this turn.
         giveHelp(target, () => {
           sayAgain(target);
         });
-        return false;
+        return null;
       case 'finish':
         // While a confirmation is pending, or when that cannot be told, it finishes nothing.
         if (nothingPending(target)) callerFinished(target);
         else sayResolution(target, UNSUPPORTED);
-        return false;
+        return null;
       case 'clarify':
-        return askBack(target, resolution);
+        return askBack(target, resolution) ? 'askedBack' : null;
       case 'refuse':
       case 'recover':
         sayResolution(target, resolution);
-        return false;
+        return null;
       case 'abandoned':
-        return false;
+        return null;
     }
+  };
+
+  /**
+   * Why the question of the pending confirmation is read again after the answer to a speech turn
+   * (see "The question again"), once the resolution has been routed; null when it is not.
+   * - `unclear` for words that asked for nothing the call can take up (`nothingToTakeUp`), also when
+   *   a step failed: the caller hears again what is asked, and nothing can be sent or withdrawn
+   *   before that reading has been heard to its end.
+   * - `answered` for a turn that counts as worked out (`counts`), when the confirmation that was
+   *   pending before it (`waited`) is the one pending after it. A new draft or a new offer is
+   *   another one, and has a reading of its own on the way. A repeat gets help here (`giveHelp`),
+   *   and stays without a reading of its own. So does a change refused because there is no open
+   *   checkout to send it to (`noCheckout`): what waits could not be sent there either, and its
+   *   question would ask for an answer that is not taken.
+   * A gate that cannot be read has no question read again.
+   */
+  const questionAfter = (
+    target: FlowSession,
+    resolution: Resolution,
+    cameTo: CameTo,
+    counts: boolean,
+    waited: ConfirmationId | undefined,
+  ): ReadAgainReason | null => {
+    if (over) return null;
+    if (nothingToTakeUp(resolution)) return confirmationPending(target) ? 'unclear' : null;
+    if (!counts || waited === undefined) return null;
+    if (resolution.kind === 'repeat' || cameTo === 'noCheckout') return null;
+    return pendingId(target) === waited ? 'answered' : null;
   };
 
   /**
@@ -2979,26 +2959,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * routed, the gate is told the turn has been worked out if it counts (`workedOut`): a failure
    * logged before the answer came (`failedBefore`: as the turn arrived, or the resolver's own) or
    * while routing, the draft dialog's own included (`stepFailures`), keeps it from counting, and so
-   * does a question back asked or the recovery prompt. While the resolution is routed, each line
-   * queued for it that reads its answer as it is sent takes the turn's answer (`answerAsSaid`):
-   * help said as one line, for help or a spoken repeat, the resolver's refusal and the open-request
-   * line (`acting`), and the draft dialog's refusal of a change, as the dialog is told of the
-   * answer (`DraftDialog.answers`). A spoken repeat that goes to the last answer again gives the
-   * turn's answer to each such line first worded before it, the draft dialog's line for a held 1
-   * included, for every later wording (`sayAgain`). A line keeps the answer it took until it is
-   * worded after a later such repeat. Such a line names 1 for a waiting confirmation only once it
-   * is known that the gate was told about the turn whose answer it has. The menu's keys said in
-   * answer to speech heard in menu mode in the context of a confirmation (`routeSpeech`) read no
-   * answer: they name that context's keys, 1 among them, whatever the gate was told. They are a
-   * line of the keypad menu, which a spoken repeat does not say again (`repeatLast`), but after a
-   * call to the speech queue that throws, or a send that fails. A turn that is no longer current,
-   * so that its action does not run, is reported all the same. If `act` throws, a step has failed
-   * on the turn, and the turn is not reported after that.
-   * There is one exception to `workedOut`. While a confirmation is pending, words that asked for
-   * nothing the call can take up (`nothingToTakeUp`) are always reported, also when a step failed,
-   * and have its question read again after the line that says so (`askAgain`): the caller hears again
-   * what is asked, and nothing can be sent or withdrawn before that reading has been heard to its
-   * end.
+   * does a question back asked or the recovery prompt. While the resolution is routed, help said as
+   * one line for it, for help or a spoken repeat, takes the turn's answer (`acting`,
+   * `answerAsSaid`). A spoken repeat that goes to the last answer again gives the turn's answer to
+   * each such line first worded before it, for every later wording (`sayAgain`). A line keeps the
+   * answer it took until it is worded after a later such repeat. It names 1 for a waiting
+   * confirmation only once it is known that the gate was told about the turn whose answer it has.
+   * The menu's keys said in answer to speech heard in menu mode in the context of a confirmation
+   * (`routeSpeech`) read no answer: they name that context's keys, 1 among them, whatever the gate
+   * was told. They are a line of the keypad menu, which a spoken repeat does not say again
+   * (`repeatLast`), but after a call to the speech queue that throws, or a send that fails. A turn
+   * that is no longer current, so that its action does not run, is reported all the same. If `act`
+   * throws, a step has failed on the turn, and the turn is not reported after that.
+   * While a confirmation is pending, the turn can be reported with the reason why its question is
+   * read again after the answer (`questionAfter`).
    */
   const finishTurn = (
     target: FlowSession,
@@ -3022,27 +2996,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     try {
       ran = live.act(() => {
         const before = stepFailures();
+        const waited = pendingId(target);
         const answer: Answer = { reported: null };
         acting = answer;
-        tellDialog((answers) => {
-          answers.begin();
-        });
-        let askedBack = false;
+        let cameTo: CameTo = null;
         try {
-          if (!over) askedBack = route(target, resolution);
+          if (!over) cameTo = route(target, resolution);
         } catch {
           failed('route');
         } finally {
           acting = null;
           const failedNow = failedBefore || stepFailures() !== before;
-          const again = !over && nothingToTakeUp(resolution) && confirmationPending(target);
-          const reported = again
-            ? askAgain(target, live, 'unclear')
-            : workedOut(resolution, failedNow, askedBack) && understood(target, live);
-          answer.reported = reported;
-          tellDialog((answers) => {
-            answers.end(reported);
-          });
+          const counts = workedOut(resolution, failedNow, cameTo === 'askedBack');
+          const again = questionAfter(target, resolution, cameTo, counts, waited);
+          if (again !== null) answer.reported = askAgain(target, live, again);
+          else answer.reported = counts && understood(target, live);
         }
       });
     } catch {

@@ -4,6 +4,7 @@ import type { SpokenItem } from '../../../services/facade.js';
 import { codePrompt } from '../../templates/pairing/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type { DtmfKey } from '../../twilio/types.js';
 import {
@@ -13,12 +14,12 @@ import {
   keyResultText,
   withdrawalEndedText,
 } from '../draft/spoken.js';
-import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
+import type { Waiting as WaitingState, WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import { actionLine, quantityPrompt, quantityRangePrompt } from '../guided/index.js';
 import { helpWords, keyName } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
-import { recoveryText, refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
+import { recoveryText, refusalText } from '../resolve/spoken.js';
 import type { CallMode, Resolution, ResolveRefusal } from '../types.js';
 import { estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js';
 import {
@@ -257,22 +258,24 @@ import {
  * 4. A request waiting for its key, on a staffed call. Columns: draft, reading; draft, armed;
  *    draft, stopped; offer, reading; offer, armed; offer, stopped.
  *    1. the third interruption of its reading gets the stopped line
- *    2. spoken help names only the keys that act
+ *    2. spoken help names only the keys that act while the question is read, and the question is
+ *       read again
  *    3. a spoken repeat gets the words of help
  *    4. the recovery prompt names no key, and the question is read again
  *    5. the line after two questions back names no key, and the question is read again
- *    6. the refusal of <reason>: that of an unsupported request names no key, and the question is
- *       read again; one test for each of the others, which is followed by what still waits: two
- *       things at a time, an item not on the bill, a quantity out of range, the quantity already on
- *       the bill, and a question while the bill cannot be checked
- *    7. the open-request line in place of a question back is followed by what still waits
+ *    6. the refusal of <reason> names no key, and the question is read again; one test for each: an
+ *       unsupported request, two things at a time, an item not on the bill, a quantity out of range,
+ *       the quantity already on the bill, and a question while the bill cannot be checked
+ *    7. the open-request line in place of a question back names only 6, and the question is read
+ *       again
  *    8. star gets the pause message, and the confirmation ends
  *    9. 7 is answered as the gate takes it
  *   10. <digit> is answered as the gate takes it: one test for each digit but 2 and 7, and while
  *       armed, but 1 too
  *   11. the hash key is answered as the gate takes it
  *   12. 7 while the bill cannot be checked
- *   13. 1 after words the call dropped gets the line for a held 1
+ *   13. 1 after words the call dropped gets that nothing was sent or withdrawn yet, and the question
+ *       is read again
  *   14. help by key; 6 and its answer; 8 and 9; the prompt for a key with no action
  *   15. the welcome's lines; anything said for speech while paused
  *
@@ -921,9 +924,9 @@ async function waitingCall(subject: WaitingSubject, stage: WaitingStage): Promis
   return { c, subject, stage, item, reading, id: pendingOf(h).id };
 }
 
-/** The confirmation as the lines that speak of it word it. */
-function waitingOf(w: Waiting): WaitingConfirmation {
-  return { subject: w.subject, stage: w.stage, item: w.item };
+/** The confirmation as the lines that leave out keys while it waits are told of it. */
+function waitingOf(w: Waiting): WaitingState {
+  return { subject: w.subject, stage: w.stage };
 }
 
 /** Still pending, the same confirmation, in the state given. */
@@ -933,8 +936,8 @@ function stillPending(w: Waiting, stage: WaitingStage): void {
 }
 
 /**
- * What follows by itself after the caller spoke: while it is being read, the reading again after
- * the quiet window; otherwise nothing. Speech alone ends nothing.
+ * What follows by itself after a line that the question was not read again after: while it is being
+ * read, the reading again after the quiet window; otherwise nothing. Speech alone ends nothing.
  */
 async function afterSpeech(w: Waiting): Promise<void> {
   const later = await saidWithin(w.c.h, AFTER_MS);
@@ -964,16 +967,16 @@ interface Asked {
   readonly ids: string;
   /** Only for a withdraw offer: a draft cannot wait while a request is open. */
   readonly offerOnly?: boolean;
-  /** The words ask for nothing that the call can take up: the question is read again after the line. */
-  readonly forNothing?: boolean;
+  /** The line is all the caller hears for the words: the question is not read again after it. */
+  readonly alone?: boolean;
   ask(w: Waiting): Promise<string[]>;
   words(w: Waiting): string;
 }
 
 /**
  * Every reason the resolver refuses with. Without a confirmation waiting, only the first names a
- * key, and is pinned for the linked call above. While one waits, the first is said alone and the
- * question is read again after it, and each of the others is followed by what waits.
+ * key, and is pinned for the linked call above. While one waits, none names a key, and the question
+ * is read again after each.
  */
 const REFUSALS: readonly {
   readonly reason: ResolveRefusal;
@@ -991,48 +994,43 @@ const REFUSALS: readonly {
 
 const ASKED: readonly Asked[] = [
   {
-    kind: 'spoken help names only the keys that act',
+    kind: 'spoken help names only the keys that act while the question is read, and the question is read again',
     ids: '[T06][T12][F03]',
     ask: (w) => speak(w.c, HELP, HELP_IN_OTHER_WORDS),
-    words: (w) => waitingHelp(w.subject, w.stage, 'staffed'),
+    words: (w) => waitingHelp(w.subject, 'reading', 'staffed'),
   },
   {
     kind: 'a spoken repeat gets the words of help',
     ids: '[T06][T12][F03]',
+    alone: true,
     ask: (w) => speak(w.c, REPEAT, REPEAT_IN_OTHER_WORDS),
     words: (w) => waitingHelp(w.subject, w.stage, 'staffed'),
   },
   {
     kind: 'the recovery prompt names no key, and the question is read again',
     ids: '[T06][T12][F04]',
-    forNothing: true,
     ask: (w) => speak(w.c, TIMED_OUT),
     words: (w) => recoveryText('timeout', waitingOf(w)),
   },
   {
     kind: 'the line after two questions back names no key, and the question is read again',
     ids: '[T06][T12][F04]',
-    forNothing: true,
     ask: (w) => speak(w.c, TWO_QUESTIONS_BACK),
     words: (w) => recoveryText('clarificationLimit', waitingOf(w)),
   },
   ...REFUSALS.map(({ reason, what, forItem }): Asked => ({
-    kind:
-      reason === 'unsupported'
-        ? `the refusal of ${what} names no key, and the question is read again`
-        : `the refusal of ${what} is followed by what still waits`,
+    kind: `the refusal of ${what} names no key, and the question is read again`,
     ids: '[T06][F04]',
-    forNothing: reason === 'unsupported',
     ask: (w) => speak(w.c, refused(reason, forItem ? w.item : null)),
     words: (w) =>
       refusalText(w.c.h.fakes.query.view(), reason, forItem ? w.item : null, waitingOf(w)),
   })),
   {
-    kind: 'the open-request line in place of a question back is followed by what still waits',
+    kind: 'the open-request line in place of a question back names only 6, and the question is read again',
     ids: '[T06][F05]',
     offerOnly: true,
     ask: (w) => askBackWithRequestOpen(w.c),
-    words: (w) => draftRefusalText(w.c.h.fakes.query.view(), 'requestOpen', null, waitingOf(w)),
+    words: (w) => draftRefusalText(w.c.h.fakes.query.view(), 'requestOpen', null),
   },
 ];
 
@@ -1069,14 +1067,14 @@ for (const subject of SUBJECTS) {
       it(`${asked.ids} ${at}: ${asked.kind}`, async () => {
         const w = await waitingCall(subject, stage);
         const expected = asked.words(w);
-        if (asked.forNothing === true) {
-          expect(await asked.ask(w)).toEqual([expected, w.reading()]);
-          expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
-          stillPending(w, 'reading');
+        if (asked.alone === true) {
+          expect(await asked.ask(w)).toEqual([expected]);
+          await afterSpeech(w);
           return;
         }
-        expect(await asked.ask(w)).toEqual([expected]);
-        await afterSpeech(w);
+        expect(await asked.ask(w)).toEqual([expected, w.reading()]);
+        expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
+        stillPending(w, 'reading');
       });
     }
 
@@ -1150,14 +1148,16 @@ for (const subject of SUBJECTS) {
     });
   }
 
-  it(`[T06][F05] ${what}, armed: 1 after words the call dropped gets the line for a held 1`, async () => {
+  it(`[T06][F05] ${what}, armed: 1 after words the call dropped gets that nothing was ${subject === 'draft' ? 'sent' : 'withdrawn'} yet, and the question is read again`, async () => {
     const w = await waitingCall(subject, 'armed');
     expect(await speak(w.c, DROPPED, 'Hmm.')).toEqual([]);
     const open = w.c.h.fakes.request.open();
-    const expected = keyResultText('held', subject, { item: w.item, stage: 'armed' });
-    expect(await keyAnswer(w, '1')).toEqual([expected]);
+    expect(await keyAnswer(w, '1')).toEqual([
+      sessionPrompts.answerNotCounted(subject),
+      w.reading(),
+    ]);
     expect(w.c.h.fakes.request.open(), 'nothing was sent or withdrawn').toEqual(open);
-    stillPending(w, 'armed');
+    stillPending(w, 'reading');
     expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
   });
 }

@@ -5,20 +5,22 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
 import type { Confirmation, ConfirmationId, UtteranceId } from '../../session/index.js';
-import { keyResultText } from './spoken.js';
+import { KEY_LINES, keyResultText } from './spoken.js';
 import {
   replaysStopped,
-  waitingReminder,
+  requestFor,
+  stoppedKeys,
   waitingStage,
-  type WaitingStage,
   type WaitingSubject,
 } from './waiting.js';
 
 /*
- * A confirmation still waiting for its key, as the call's lines speak of it (docs/TRD.md, section
- * 9.4; docs/EDGE_CASES.md, EC-CONS-25): the state it is in when a line is sent, the words that say
- * what still waits with the keys that act on it then, and the line for a 1 the call did not count
- * because the caller had just spoken. Every expectation is the exact sentence the caller hears.
+ * A confirmation still waiting for its answer, as the call's lines speak of it (docs/TRD.md, section
+ * 9.4; docs/EDGE_CASES.md, EC-CONS-25): the state it is in when a line is sent, the keys that a line
+ * names for it, and the name of its request. Only the line for a key once the replays have stopped
+ * names keys here: in every other state the question is read again instead. A 1 that came while the
+ * caller's words were open has no line here either: the consent gate says that nothing was sent, and
+ * asks again. Every expectation is the exact sentence the caller hears.
  */
 
 const fakes = createFakeFacades({ clock: createFakeScheduler(1_000_000) });
@@ -32,20 +34,14 @@ function itemOf(sku: string): SpokenItem {
 const COFFEE = itemOf('COF-I');
 const TEA = itemOf('TEA');
 
-/** The first two sentences of the line for a held 1. */
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
-
-const DRAFT_ARMED =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const OFFER_ARMED =
-  'The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 const DRAFT_STOPPED =
-  'Your request for instant coffee is still waiting. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+  'Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+const DRAFT_STOPPED_UNCHECKED =
+  'Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.';
 const OFFER_STOPPED =
-  'The offer to withdraw your request for instant coffee is still waiting. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
+  'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 
 const SUBJECTS: readonly WaitingSubject[] = ['draft', 'withdrawal'];
-const STAGES: readonly WaitingStage[] = ['armed', 'stopped', 'reading'];
 
 const READING = 'reading-1' as UtteranceId;
 
@@ -98,31 +94,66 @@ describe('[T06] the state of a waiting confirmation, as a line about it is worde
   });
 });
 
-describe('[T06] what still waits, and the keys that act on it then', () => {
-  it('[T06] armed: the request named, with 1, 2 and 7', () => {
-    expect(waitingReminder('draft', COFFEE, 'armed')).toBe(DRAFT_ARMED);
-    expect(waitingReminder('withdrawal', COFFEE, 'armed')).toBe(OFFER_ARMED);
+describe('[T06] the keys that a line names for a waiting confirmation', () => {
+  it('[T06] after the replays stopped: 7, 2 and the hash key, and never 1', () => {
+    expect(stoppedKeys('draft')).toBe(DRAFT_STOPPED);
+    expect(stoppedKeys('withdrawal')).toBe(OFFER_STOPPED);
   });
 
-  it('[T06] after the replays stopped: the request named, with 7, 2 and the hash key, and never 1', () => {
-    expect(waitingReminder('draft', COFFEE, 'stopped')).toBe(DRAFT_STOPPED);
-    expect(waitingReminder('withdrawal', COFFEE, 'stopped')).toBe(OFFER_STOPPED);
+  it('[T06] while the bill cannot be checked, 7 is named for a draft by what it does then; the keys of an offer are the same', () => {
+    expect(stoppedKeys('draft', false)).toBe(DRAFT_STOPPED_UNCHECKED);
+    expect(stoppedKeys('withdrawal', false)).toBe(OFFER_STOPPED);
   });
 
-  it('[T06] while it is being read: nothing, as "Press 1" would not be true yet', () => {
+  it('[T06] the line for a key after the replays stopped says that it did not count and that nothing was sent, and then those keys', () => {
     for (const subject of SUBJECTS) {
-      expect(waitingReminder(subject, COFFEE, 'reading'), subject).toBeNull();
-      expect(waitingReminder(subject, null, 'reading'), subject).toBeNull();
+      for (const canCheckBill of [true, false]) {
+        expect(keyResultText('stopped', subject, canCheckBill), subject).toBe(
+          `That key did not count. Nothing was sent. ${stoppedKeys(subject, canCheckBill)}`,
+        );
+      }
     }
   });
 
-  it("[T06] the item named as the catalog speaks it, trimmed; with no name, or one that cannot be read, only 'your request'", () => {
-    expect(waitingReminder('draft', TEA, 'armed')).toBe(
-      'Your request for tea is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
-    );
-    expect(waitingReminder('withdrawal', { ...TEA, spokenName: '  tea  ' }, 'stopped')).toBe(
-      'The offer to withdraw your request for tea is still waiting. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
-    );
+  it('[T06] no other line about a key names one, or the request that waits', () => {
+    for (const line of KEY_LINES.filter((each) => each !== 'stopped')) {
+      for (const subject of SUBJECTS) {
+        for (const canCheckBill of [true, false]) {
+          const words = keyResultText(line, subject, canCheckBill);
+          expect(words, line).toMatch(/did not count\. Nothing was sent\.$/u);
+          expect(words, line).not.toMatch(/\d|hash key|\bpress\b|your request|offer/iu);
+        }
+      }
+    }
+  });
+
+  it('[T06] none offers a 1 or a 0, says that something is still waiting, or says that a request was sent or withdrawn', () => {
+    for (const line of KEY_LINES) {
+      for (const subject of SUBJECTS) {
+        for (const canCheckBill of [true, false]) {
+          const words = keyResultText(line, subject, canCheckBill);
+          const what = `${line}, ${subject}`;
+          expect(words, what).not.toMatch(/\b[01]\b/u);
+          expect(words, what).not.toMatch(/still waiting|just spoken/iu);
+          expect(words.replaceAll('Nothing was sent.', ''), what).not.toMatch(/\bsent\b/iu);
+          expect(words, what).not.toMatch(/\bwithdrawn\b/iu);
+        }
+      }
+    }
+  });
+
+  it('[T06] a 1 that came while words were open has no line among them: the consent gate says so and asks again', () => {
+    expect(KEY_LINES).toEqual(['early', 'interrupted', 'lost', 'stopped']);
+  });
+});
+
+describe('[T06] the request that waits, by the item it is about', () => {
+  it('[T06] the item named as the catalog speaks it, trimmed', () => {
+    expect(requestFor(TEA)).toBe('request for tea');
+    expect(requestFor({ ...TEA, spokenName: '  tea  ' })).toBe('request for tea');
+  });
+
+  it("[T06] with no item, no name, or one that cannot be read, only 'request'", () => {
     const unreadable: SpokenItem = {
       ...COFFEE,
       get spokenName(): string {
@@ -130,73 +161,7 @@ describe('[T06] what still waits, and the keys that act on it then', () => {
       },
     };
     for (const item of [null, { ...COFFEE, spokenName: '   ' }, unreadable]) {
-      expect(waitingReminder('draft', item, 'armed')).toBe(
-        'Your request is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.',
-      );
-      expect(waitingReminder('withdrawal', item, 'armed')).toBe(
-        'The offer to withdraw your request is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.',
-      );
-      expect(waitingReminder('draft', item, 'stopped')).toBe(
-        'Your request is still waiting. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
-      );
-      expect(waitingReminder('withdrawal', item, 'stopped')).toBe(
-        'The offer to withdraw your request is still waiting. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
-      );
-    }
-  });
-});
-
-describe('[T06] the line for a 1 held because the caller had just spoken', () => {
-  it('[T06] says the 1 did not count and nothing was sent, then what still waits as the confirmation stands when the line is sent', () => {
-    expect(keyResultText('held', 'draft', { item: COFFEE, stage: 'armed' })).toBe(
-      `${JUST_SPOKEN} ${DRAFT_ARMED}`,
-    );
-    expect(keyResultText('held', 'withdrawal', { item: COFFEE, stage: 'armed' })).toBe(
-      `${JUST_SPOKEN} ${OFFER_ARMED}`,
-    );
-    expect(keyResultText('held', 'draft', { item: COFFEE, stage: 'stopped' })).toBe(
-      `${JUST_SPOKEN} ${DRAFT_STOPPED}`,
-    );
-    expect(keyResultText('held', 'withdrawal', { item: COFFEE, stage: 'stopped' })).toBe(
-      `${JUST_SPOKEN} ${OFFER_STOPPED}`,
-    );
-  });
-
-  it('[T06] names no request and no key while the request is being read again, or when the confirmation it was pressed for no longer waits', () => {
-    for (const subject of SUBJECTS) {
-      expect(keyResultText('held', subject, { item: COFFEE, stage: 'reading' }), subject).toBe(
-        JUST_SPOKEN,
-      );
-      expect(keyResultText('held', subject, null), subject).toBe(JUST_SPOKEN);
-      expect(keyResultText('held', subject), subject).toBe(JUST_SPOKEN);
-    }
-  });
-
-  it('[T06] never says that a request was sent or withdrawn, whatever still waits and in every state', () => {
-    for (const subject of SUBJECTS) {
-      for (const stage of STAGES) {
-        for (const item of [COFFEE, TEA, null]) {
-          const line = keyResultText('held', subject, { item, stage });
-          const what = `${subject}, ${stage}, ${item === null ? 'no name' : item.spokenName}`;
-          expect(line.replaceAll('Nothing was sent.', ''), what).not.toMatch(/\bsent\b/iu);
-          expect(line, what).not.toMatch(/\bwithdrawn\b/iu);
-        }
-      }
-    }
-  });
-
-  it('[T06] offers 1 only while armed, the hash key only once the replays have stopped, and never 0', () => {
-    for (const subject of SUBJECTS) {
-      for (const stage of STAGES) {
-        for (const item of [COFFEE, null]) {
-          const line = keyResultText('held', subject, { item, stage });
-          const what = `${subject}, ${stage}, ${item === null ? 'no name' : 'named'}`;
-          expect(line.startsWith(JUST_SPOKEN), what).toBe(true);
-          expect(line.slice(JUST_SPOKEN.length).includes('Press 1'), what).toBe(stage === 'armed');
-          expect(line.includes('hash key'), what).toBe(stage === 'stopped');
-          expect(line, what).not.toMatch(/\b0\b/);
-        }
-      }
+      expect(requestFor(item)).toBe('request');
     }
   });
 });

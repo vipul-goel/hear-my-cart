@@ -115,10 +115,12 @@ describe('[T06] a typed yes sends nothing, and the question comes again', () => 
     await itStillCan(asked);
   });
 
-  it('[T06] when the call has answered something else since', async () => {
+  it('[T06] when the call has answered something else since, and the question after it was not shown to its end', async () => {
     const asked = await askedForOne();
     await shown(asked);
-    expect(await answers(asked, ASK_COFFEES)).toHaveLength(1);
+    const said = await answers(asked, ASK_COFFEES);
+    expect(said, 'the answer, and then the question').toHaveLength(2);
+    expect(said.at(-1)).toBe(WORDS.coffeeReadback);
     expect(await answers(asked, 'yes')).toEqual([NOT_YET, WORDS.coffeeReadback]);
     await itStillCan(asked);
   });

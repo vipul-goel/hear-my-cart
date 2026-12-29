@@ -21,7 +21,7 @@ import {
   createLogger,
   type LineCapture,
 } from '../../../logging/index.js';
-import type { DraftFacts, SpokenItem } from '../../../services/facade.js';
+import type { DraftFacts } from '../../../services/facade.js';
 import {
   MAX_INTERRUPTED_READBACKS,
   REPLAY_HOLD_LIMIT_MS,
@@ -43,8 +43,7 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
 /*
  * The confirmation waiting for its key, as a line said now words it (docs/TRD.md, section 9.4;
- * docs/EDGE_CASES.md, EC-CONS-25): what waits, the item its request is for, and the state it is in
- * when asked. That is the consent gate's own state, with two exceptions that a line names no key
+ * docs/EDGE_CASES.md, EC-CONS-25): what waits, and the state it is in when asked. That is the consent gate's own state, with two exceptions that a line names no key
  * for. A draft whose last reading was not read, because the bill could not be checked, with
  * nothing read since, is being read, also once the replays have stopped: the gate then reads it
  * again by itself after the caller speaks. An offer whose request no longer stands as offered is
@@ -55,6 +54,8 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  * Each state is checked against what the gate does by itself once the caller has spoken: a draft
  * worded as being read with no reading in flight is read again, or the words for its reading are
  * said again; a draft worded as stopped is not.
+ *
+ * The refusal of another change is said alone in each of these states: nothing of what waits.
  *
  * The draft dialog runs on the real call session and consent gate, with a fake port, the fake
  * scheduler and the fake facades of one call linked to a staffed lane, over the sample basket
@@ -94,22 +95,14 @@ const TURN_MS = 5_000;
 /** Long enough for a line about a key to be sent: past its coalescing window. */
 const LINE_MS = 1_000;
 
-function itemOf(sku: string): SpokenItem {
-  const line = createFakeFacades({ clock: createFakeScheduler(1_000_000) }).register.line(sku);
-  if (line === null) throw new Error(`No ${sku} is on the bill.`);
-  return line.item;
-}
-
-const COFFEE = itemOf('COF-I');
-
-/** What the dialog gives for the coffee draft in a state. */
+/** What the dialog gives for a draft in a state. */
 function draft(stage: WaitingStage): Waiting {
-  return { subject: 'draft', item: COFFEE, stage };
+  return { subject: 'draft', stage };
 }
 
-/** What the dialog gives for the offer to withdraw the coffee request in a state. */
+/** What the dialog gives for an offer to withdraw in a state. */
 function offer(stage: WaitingStage): Waiting {
-  return { subject: 'withdrawal', item: COFFEE, stage };
+  return { subject: 'withdrawal', stage };
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -514,7 +507,7 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
     expect(r.waiting(), 'once the request is cancelled').toBeNull();
   });
 
-  it('[T06] being read while its reading is queued or playing, and armed once it was heard to the end and the guard window passed, with the item its request is for', async () => {
+  it('[T06] being read while its reading is queued or playing, and armed once it was heard to the end and the guard window passed', async () => {
     const r = rig();
     await r.settle();
     r.proposeCoffee();
@@ -691,7 +684,7 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
  * ------------------------------------------------------------------------------------------ */
 
 describe('[T06] a withdraw offer waiting for its key, as a line said now words it', () => {
-  it('[T06] being read while it plays, and armed once it was heard to the end, with the item its request is for', async () => {
+  it('[T06] being read while it plays, and armed once it was heard to the end', async () => {
     const r = rig();
     await offerRead(r);
     expect(r.waiting(), 'the offer playing').toEqual(offer('reading'));
@@ -738,6 +731,65 @@ describe('[T06] a withdraw offer waiting for its key, as a line said now words i
     expect(waitingStage(r.pending()), 'the gate’s state').toBe('stopped');
     expect(r.waiting(), 'the request changed').toEqual(offer('reading'));
   });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The refusal of another change while one waits
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[T06] another change is refused while a confirmation waits for its answer', () => {
+  const STATES: readonly {
+    readonly state: string;
+    readonly stage: WaitingStage;
+    readonly reach: (r: Rig, reading: string) => Promise<void>;
+  }[] = [
+    { state: 'while it is being read', stage: 'reading', reach: () => Promise.resolve() },
+    { state: 'once it was heard to its end', stage: 'armed', reach: (r, text) => r.arm(text) },
+    { state: 'once its replays have stopped', stage: 'stopped', reach: replaysStop },
+  ];
+
+  it.each(STATES)(
+    '[T06] a draft $state: the refusal alone, and the draft waits on as it was',
+    async ({ stage, reach }) => {
+      const r = rig();
+      await coffeeRead(r);
+      await reach(r, COFFEE_TO_ONE);
+      expect(r.waiting(), 'what waits').toEqual(draft(stage));
+      const before = r.pending();
+      const mark = r.spoken().length;
+      const coffee = r.fakes.register.line('COF-I');
+      if (coffee === null) throw new Error('expected instant coffee on the bill');
+      const two: Proposal = { kind: 'setQuantity', quantity: 2 };
+      const change = { lineId: coffee.lineId, proposal: two };
+      expect(r.act((target) => r.dialog.propose(change, target))).toMatchObject({ ok: false });
+      await r.settle(LINE_MS);
+      expect(r.spoken().slice(mark), 'what is said').toEqual([
+        'Nothing was sent. The bill shows two packets of instant coffee.',
+      ]);
+      expect(r.pending(), 'the draft').toEqual(before);
+    },
+  );
+
+  it.each(STATES)(
+    '[T06] an offer to withdraw $state: that a request is already open and the key for its status, and the offer waits on as it was',
+    async ({ stage, reach }) => {
+      const r = rig();
+      await offerRead(r);
+      await reach(r, COFFEE_OFFER);
+      expect(r.waiting(), 'what waits').toEqual(offer(stage));
+      const before = r.pending();
+      const mark = r.spoken().length;
+      const tea = r.fakes.register.line('TEA');
+      if (tea === null) throw new Error('expected tea on the bill');
+      const change = { lineId: tea.lineId, proposal: { kind: 'remove' } as const };
+      expect(r.act((target) => r.dialog.propose(change, target))).toMatchObject({ ok: false });
+      await r.settle(LINE_MS);
+      expect(r.spoken().slice(mark), 'what is said').toEqual([
+        'A request is already open. Press 6 for its status.',
+      ]);
+      expect(r.pending(), 'the offer').toEqual(before);
+    },
+  );
 });
 
 /* ------------------------------------------------------------------------------------------ *

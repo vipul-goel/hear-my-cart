@@ -426,7 +426,9 @@ describe('[T06] the caller asks which keys there are', () => {
       const talk = await opened(kind, waits);
       await answer(talk, 'Which keys can I press?');
       await talk.heard();
-      expect(await answerAs(talk, TOTAL)).toHaveLength(1);
+      const answered = await answerAs(talk, TOTAL);
+      expect(answered, 'the answer, and the question again').toHaveLength(2);
+      expect(answered.at(-1), 'without the keys').toBe(waits.question);
       expect((await REPEAT.by(talk)).at(-1)).toBe(waits.question);
       // Asked for again, they are back.
       expect((await answer(talk, 'Which keys can I press?')).at(-1)).toBe(

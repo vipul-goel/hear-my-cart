@@ -1212,7 +1212,7 @@ describe('[F06] a solo dialog that throws', () => {
     failedWithFixedWords(h, 7);
   });
 
-  it('[F06][T06] at a turn of speech while a readback waits for its key: the turn is worked out and reported to the gate, so the next 1 sends', async () => {
+  it('[F06][T06] at a turn of speech while a readback waits for its key: the turn is worked out and reported to the gate, so the question comes again after the answer, and a 1 sends once that was heard', async () => {
     const resolver = wordsResolver();
     const { h } = await recordedCall({ input: broken }, () => ({ resolver }));
     h.press('#12');
@@ -1222,9 +1222,16 @@ describe('[F06] a solo dialog that throws', () => {
     h.speak('What is my total?');
     await answerArrives();
     await h.settle();
-    expect(h.fresh()).toEqual([TOTAL_1140]);
+    expect(h.fresh()).toEqual([
+      TOTAL_1140,
+      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
+    ]);
     expect(h.understood).toEqual(h.turns.map(({ turn }) => turn));
     expect(h.turns).toHaveLength(1);
+    h.press('1');
+    await h.settle();
+    expect(h.fakes.requests.sent(), 'before the question was heard again').toHaveLength(0);
+    await h.armReadback();
     h.press('1');
     await h.settle();
     expect(h.fakes.requests.sent()).toHaveLength(1);

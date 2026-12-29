@@ -34,19 +34,19 @@ import {
  * A step that fails while the call handles the caller's words, when a request waits for its key
  * (docs/TRD.md, section 9.4; docs/EDGE_CASES.md, EC-CONS-25). While the call is still working out
  * a caller utterance heard in full since the readback began, a 1 sends nothing; the first 1 pressed
- * in that wait ends it, so the next fresh 1 sends. Words a step failed on are never worked out,
- * also when the step is the draft dialog's own: a new draft the draft facade fails on, a line of
- * the dialog's that the speech queue cannot take, or an offer to withdraw that the gate cannot
- * open. The draft dialog catches and logs such a failure itself, and the turn is still not reported
- * to the gate as worked out. So the first 1 after it sends or withdraws nothing and gets the line
- * for a held 1, which names the request still waiting, and the next fresh 1 sends or withdraws
- * once, the request that was waiting.
+ * in that wait ends it and has the question read again, so only a 1 after that reading sends. Words
+ * a step failed on are never worked out, also when the step is the draft dialog's own: a new draft
+ * the draft facade fails on, a line of the dialog's that the speech queue cannot take, or an offer
+ * to withdraw that the gate cannot open. The draft dialog catches and logs such a failure itself,
+ * and the turn is still not reported to the gate as worked out. So the first 1 after it sends or
+ * withdraws nothing: the caller is told so and hears the question again. A 1 before that was heard
+ * does nothing either, and a fresh 1 after it sends or withdraws once, the request that was waiting.
  *
  * A line said in answer to a turn that was not reported names no 1, since a 1 would not count
- * then: a refusal is said alone, with nothing after it about what is still waiting, and spoken help
- * and a spoken repeat name 2, 7 and star. The same refusal, help and repeat in a turn on which
- * nothing failed are followed by what is still waiting, or name 1, as before, and the 1 they offer
- * counts at once.
+ * then: a refusal is said alone, and the question is read again only by the call's own silence
+ * after it, and spoken help and a spoken repeat name 2, 7 and star. The same refusal and help in a
+ * turn on which nothing failed are followed at once by the question, read again, and a fresh 1
+ * counts once that was heard; the repeat then names 1 as well, and that 1 counts at once.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal and the readback is heard to the end, or sends it and 6 offers to
@@ -69,21 +69,25 @@ const OFFER_FAILED =
   'I could not offer to withdraw your request. Nothing was sent. Your request was not withdrawn.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
-const JUST_SPOKEN = 'That 1 did not count, because you had just spoken. Nothing was sent.';
+const TOO_EARLY =
+  'That key came before the message finished, so it did not count. Nothing was sent.';
+const INTERRUPTED = 'The message was interrupted, so that key did not count. Nothing was sent.';
 
-/** What still waits for its key while it is armed, and the keys that act on it then. */
-const DRAFT_WAITING =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const OFFER_WAITING =
-  'The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** For a 1 that did not count, as words of the caller were open: the question follows. */
+const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
+const NOT_WITHDRAWN = 'Your request was not withdrawn yet. Let me ask again.';
 
-/** Help and a spoken repeat while armed, in a turn reported as worked out: 1, 2, 7 and star. */
+/** Help while the question is read again after it: 2 and star. */
+const DRAFT_KEYS_AS_READ = 'Press 2 to cancel it, or star to pause speech.';
+const OFFER_KEYS_AS_READ = 'Press 2 to keep it, or star to pause speech.';
+
+/** A spoken repeat while armed, in a turn reported as worked out: 1, 2, 7 and star. */
 const DRAFT_KEYS =
   'Press 1 to send the request, 2 to cancel it, 7 to hear the request again, or star to pause speech.';
 const OFFER_KEYS =
   'Press 1 to withdraw the request, 2 to keep it, 7 to hear the offer again, or star to pause speech.';
 
-/** The same in a turn that was not reported, when a 1 would not count: 2, 7 and star. */
+/** Both in a turn that was not reported, when a 1 would not count: 2, 7 and star. */
 const DRAFT_KEYS_WITHOUT_ONE =
   'Press 2 to cancel it, 7 to hear the request again, or star to pause speech.';
 const OFFER_KEYS_WITHOUT_ONE =
@@ -498,11 +502,11 @@ interface Waiting {
   readonly two: string;
   /** Brings a staffed call that has just started to the state, armed; gives the words read. */
   readonly reach: (h: ConversationHarness) => Promise<string>;
-  /** What still waits, with 1, 2 and 7, as it follows a refusal in a turn reported. */
-  readonly reminder: string;
-  /** The line for a held 1. */
-  readonly held: string;
-  /** Help and a spoken repeat in a turn reported as worked out. */
+  /** What the caller is told for a 1 that did not count, before the question is read again. */
+  readonly notCounted: string;
+  /** Help in a turn reported as worked out, the question to be read again after it. */
+  readonly keysAsRead: string;
+  /** A spoken repeat in a turn reported as worked out. */
   readonly keys: string;
   /** Help and a spoken repeat in a turn that was not reported. */
   readonly keysWithoutOne: string;
@@ -521,8 +525,8 @@ const DRAFT: Waiting = {
   does: 'sends',
   two: 'cancels it',
   reach: removalArmed,
-  reminder: DRAFT_WAITING,
-  held: `${JUST_SPOKEN} ${DRAFT_WAITING}`,
+  notCounted: NOT_SENT,
+  keysAsRead: DRAFT_KEYS_AS_READ,
   keys: DRAFT_KEYS,
   keysWithoutOne: DRAFT_KEYS_WITHOUT_ONE,
   ended: CANCELLED,
@@ -536,8 +540,8 @@ const OFFER: Waiting = {
   does: 'withdraws',
   two: 'keeps the request',
   reach: offerArmed,
-  reminder: OFFER_WAITING,
-  held: `${JUST_SPOKEN} ${OFFER_WAITING}`,
+  notCounted: NOT_WITHDRAWN,
+  keysAsRead: OFFER_KEYS_AS_READ,
   keys: OFFER_KEYS,
   keysWithoutOne: OFFER_KEYS_WITHOUT_ONE,
   ended: KEPT,
@@ -547,35 +551,61 @@ const OFFER: Waiting = {
 };
 
 /**
- * The words were not reported as worked out, and the first 1 after them sends or withdraws nothing
- * and gets the line for a held 1, which names the request still waiting; it still waits, armed.
- * Gives how many sends and withdrawals there had been before that 1.
+ * The words were not reported as worked out, and the first 1 after them sends or withdraws nothing:
+ * the caller is told so and hears the question, `reading`, again; it still waits, being read. Gives
+ * how many sends and withdrawals there had been before that 1.
  */
-async function expectHeld(h: ConversationHarness, waiting: Waiting, heard: Heard): Promise<number> {
+async function expectHeld(
+  h: ConversationHarness,
+  waiting: Waiting,
+  heard: Heard,
+  reading: string,
+): Promise<number> {
   const mark = consents(h).length;
   const first = await pressed(h, '1');
   expect(
     { reported: heard.reported, sentOrWithdrawn: consents(h).slice(mark), said: first },
     'whether the turn was reported; what the first 1 sent or withdrew, and what the caller heard',
-  ).toEqual({ reported: false, sentOrWithdrawn: [], said: [waiting.held] });
-  expect(h.callSession.gate.pending()?.state, 'the request still waits, armed').toBe('armed');
+  ).toEqual({ reported: false, sentOrWithdrawn: [], said: [waiting.notCounted, reading] });
+  expect(h.callSession.gate.pending()?.state, 'the request still waits, read again').toBe(
+    'reading',
+  );
   expect(requests(h), 'the requests after the first 1').toEqual(waiting.requestsBefore);
   return mark;
 }
 
-/** As `expectHeld`; then the next fresh 1 sends or withdraws once, the request that was waiting. */
+/**
+ * The question is being read again. A 1 before it was heard sends and withdraws nothing; once it
+ * was heard to its end, one fresh 1 sends or withdraws once, the request that was waiting.
+ */
+async function expectOnceWhenHeard(
+  h: ConversationHarness,
+  waiting: Waiting,
+  mark: number,
+): Promise<void> {
+  expect(await pressed(h, '1'), 'what a 1 gets before the question was heard').toEqual([TOO_EARLY]);
+  expect(consents(h).slice(mark), 'sent or withdrawn before the question was heard').toEqual([]);
+  expect(requests(h), 'the requests until then').toEqual(waiting.requestsBefore);
+  await h.armReadback();
+  await pressed(h, '1');
+  expect(consents(h).slice(mark), 'sent or withdrawn by one 1 after it').toEqual([waiting.step]);
+  expect(requests(h), 'the requests after that 1').toEqual(waiting.requestsAfter);
+}
+
+/** As `expectHeld`; then one fresh 1 acts once, only when the question was heard again. */
 async function expectHeldThenOnce(
   h: ConversationHarness,
   waiting: Waiting,
   heard: Heard,
+  reading: string,
 ): Promise<void> {
-  const mark = await expectHeld(h, waiting, heard);
-  await pressed(h, '1');
-  expect(consents(h).slice(mark), 'sent or withdrawn by the next fresh 1').toEqual([waiting.step]);
-  expect(requests(h), 'the requests after the next fresh 1').toEqual(waiting.requestsAfter);
+  await expectOnceWhenHeard(h, waiting, await expectHeld(h, waiting, heard, reading));
 }
 
-/** The words were reported as worked out, and one 1 sends or withdraws once, what was waiting. */
+/**
+ * The words were reported as worked out, and one 1 at once sends or withdraws once, what was
+ * waiting.
+ */
 async function expectOnceByOne(
   h: ConversationHarness,
   waiting: Waiting,
@@ -587,7 +617,7 @@ async function expectOnceByOne(
     { reported: heard.reported, sentOrWithdrawn: consents(h).slice(mark) },
     'whether the turn was reported; what one 1 sent or withdrew',
   ).toEqual({ reported: true, sentOrWithdrawn: [waiting.step] });
-  expect(said, 'what the caller hears for the 1').not.toContain(waiting.held);
+  expect(said, 'what the caller hears for the 1').not.toContain(waiting.notCounted);
   expect(requests(h), 'the requests after the 1').toEqual(waiting.requestsAfter);
 }
 
@@ -755,7 +785,7 @@ const ASKED: readonly Asked[] = [
 /**
  * What waits is armed; spoken help or a repeat comes in a turn on which the gate could not be read
  * as the words arrived. The line names 2, 7 and star and no 1, the turn is not reported, and the
- * first 1 sends or withdraws nothing and gets the line for a held 1. Gives the call, the words of
+ * first 1 sends or withdraws nothing and has the question read again. Gives the call, the words of
  * the reading, and how many sends and withdrawals there had been before that 1.
  */
 async function askedInFailedTurn(
@@ -773,16 +803,16 @@ async function askedInFailedTurn(
     'gate',
   );
   expect(heard.said, 'what the caller hears for the words').toEqual([row.waiting.keysWithoutOne]);
-  const mark = await expectHeld(h, row.waiting, heard);
+  const mark = await expectHeld(h, row.waiting, heard, reading);
   return { h, reading, mark };
 }
 
 describe('[T06] a step that fails inside the draft dialog keeps the wait after the words', () => {
   for (const step of FAILING_STEPS) {
     const { does } = step.waiting;
-    it(`[T06] ${step.what}: the turn is not reported; the first 1 ${does} nothing and gets the line for a held 1, which names what still waits; the next fresh 1 ${does} it once`, async () => {
+    it(`[T06] ${step.what}: the turn is not reported; the first 1 ${does} nothing and has the question read again; a fresh 1 ${does} it once, only when that was heard`, async () => {
       const { h, resolver, doubles } = await call();
-      await step.waiting.reach(h);
+      const reading = await step.waiting.reach(h);
       resolver.next = step.answer(h);
       const logged = draftFailures(h).length;
       doubles[step.fault].armed = 1;
@@ -795,7 +825,7 @@ describe('[T06] a step that fails inside the draft dialog keeps the wait after t
       if (step.heard !== null) {
         expect(heard.said, 'what the caller hears for the words').toEqual(step.heard(h));
       }
-      await expectHeldThenOnce(h, step.waiting, heard);
+      await expectHeldThenOnce(h, step.waiting, heard, reading);
     });
   }
 });
@@ -824,10 +854,10 @@ describe('[T06] a refusal in answer to words a step failed on is said alone', ()
 describe('[T06] a line in answer to words on which a step failed as they arrived names no 1', () => {
   for (const line of OWN_LINES) {
     const { name, does } = line.waiting;
-    it(`[T06] ${line.what}, with ${name} armed: the line alone, with nothing about what still waits; the turn is not reported; the first 1 is held and the next fresh 1 ${does} it once`, async () => {
+    it(`[T06] ${line.what}, with ${name} armed: the line alone, with nothing about what still waits; the turn is not reported; the first 1 has the question read again, and a fresh 1 ${does} it once, only when that was heard`, async () => {
       const current = await call();
       const { h, doubles } = current;
-      await line.waiting.reach(h);
+      const reading = await line.waiting.reach(h);
       answerWith(current, line);
       const logged = conversationFailures(h).length;
       doubles.arrival.armed = 1;
@@ -839,14 +869,15 @@ describe('[T06] a line in answer to words on which a step failed as they arrived
         'what the conversation logged as failed',
       ).toContain('gate');
       expect(heard.said, 'what the caller hears for the words').toEqual([line.line]);
-      await expectHeldThenOnce(h, line.waiting, heard);
+      await expectHeldThenOnce(h, line.waiting, heard, reading);
     });
   }
 
   for (const row of ASKED) {
     const { name, does, two } = row.waiting;
-    it(`[T06] ${row.asked} with ${name} armed: 2, 7 and star, without 1; the first 1 is held; 7 then reads it again, and a fresh 1 once that reading is heard to the end ${does} it once`, async () => {
+    it(`[T06] ${row.asked} with ${name} armed: 2, 7 and star, without 1; the first 1 has the question read again; 7, once that was heard, reads it again, and a fresh 1 once that reading is heard to the end ${does} it once`, async () => {
       const { h, reading, mark } = await askedInFailedTurn(row);
+      await h.armReadback();
       expect(await pressed(h, '7'), 'what 7 says').toEqual([reading]);
       expect(consents(h).slice(mark), 'sent or withdrawn by 7').toEqual([]);
       await h.armReadback();
@@ -857,7 +888,7 @@ describe('[T06] a line in answer to words on which a step failed as they arrived
       expect(requests(h), 'the requests after the fresh 1').toEqual(row.waiting.requestsAfter);
     });
 
-    it(`[T06] ${row.asked} with ${name} armed: 2, 7 and star, without 1; the first 1 is held; 2 then ${two}, and nothing is sent or withdrawn`, async () => {
+    it(`[T06] ${row.asked} with ${name} armed: 2, 7 and star, without 1; the first 1 has the question read again; 2 then ${two}, and nothing is sent or withdrawn`, async () => {
       const { h, mark } = await askedInFailedTurn(row);
       expect(await pressed(h, '2'), 'what 2 says').toEqual([row.waiting.ended]);
       expect(h.callSession.gate.pending(), 'the confirmation').toBeNull();
@@ -867,45 +898,70 @@ describe('[T06] a line in answer to words on which a step failed as they arrived
   }
 });
 
-describe('[T06] the same lines in a turn on which nothing failed are as before', () => {
+/**
+ * The words were reported as worked out, and the caller hears `line` for them and then the
+ * question, `reading`, again; one fresh 1 acts once, only when that was heard.
+ */
+async function expectAnsweredThenOnce(
+  h: ConversationHarness,
+  waiting: Waiting,
+  heard: Heard,
+  line: string,
+  reading: string,
+): Promise<void> {
+  expect(heard, 'what the caller hears for the words, and whether they were reported').toEqual({
+    said: [line, reading],
+    reported: true,
+  });
+  await expectOnceWhenHeard(h, waiting, consents(h).length);
+}
+
+describe('[T06] the same lines in a turn on which nothing failed are followed by the question, but for a repeat', () => {
   for (const line of OWN_LINES) {
     const { name, does } = line.waiting;
-    it(`[T06] ${line.what}, with ${name} armed: the line, then what still waits with 1, 2 and 7; the turn is reported, and one 1 ${does} it once`, async () => {
+    it(`[T06] ${line.what}, with ${name} armed: the line, and then the question again; the turn is reported, and a fresh 1 ${does} it once, only when that was heard`, async () => {
       const current = await call();
       const { h } = current;
-      await line.waiting.reach(h);
+      const reading = await line.waiting.reach(h);
       answerWith(current, line);
       const counts = failureCounts(h);
 
       const heard = await speak(h, line.words);
       expectNothingFailed(h, counts);
-      expect(heard.said, 'what the caller hears for the words').toEqual([
-        `${line.line} ${line.waiting.reminder}`,
-      ]);
-      await expectOnceByOne(h, line.waiting, heard);
+      await expectAnsweredThenOnce(h, line.waiting, heard, line.line, reading);
     });
   }
 
   for (const row of DIALOG_REFUSALS) {
     const { name, does } = row.waiting;
-    it(`[T06] the draft dialog's refusal ${row.what}, with ${name} armed: the refusal, then what still waits with 1, 2 and 7; the turn is reported, and one 1 ${does} it once`, async () => {
+    it(`[T06] the draft dialog's refusal ${row.what}, with ${name} armed: the refusal, and then the question again; the turn is reported, and a fresh 1 ${does} it once, only when that was heard`, async () => {
       const { h, resolver, doubles } = await call();
-      await row.waiting.reach(h);
+      const reading = await row.waiting.reach(h);
       resolver.next = row.answer(h);
       doubles.refusal = row.refusal;
       const counts = failureCounts(h);
 
       const heard = await speak(h, row.words);
       expectNothingFailed(h, counts);
-      expect(heard.said, 'what the caller hears for the words').toEqual([
-        `${row.line} ${row.waiting.reminder}`,
-      ]);
-      await expectOnceByOne(h, row.waiting, heard);
+      await expectAnsweredThenOnce(h, row.waiting, heard, row.line, reading);
     });
   }
 
   for (const row of ASKED) {
     const { name, does } = row.waiting;
+    if (row.resolution.kind === 'help') {
+      it(`[T06] ${row.asked} with ${name} armed: 2 and star, and then the question again; the turn is reported, and a fresh 1 ${does} it once, only when that was heard`, async () => {
+        const { h, resolver } = await call();
+        const reading = await row.waiting.reach(h);
+        resolver.next = row.resolution;
+        const counts = failureCounts(h);
+
+        const heard = await speak(h, row.words);
+        expectNothingFailed(h, counts);
+        await expectAnsweredThenOnce(h, row.waiting, heard, row.waiting.keysAsRead, reading);
+      });
+      continue;
+    }
     it(`[T06] ${row.asked} with ${name} armed: 1, 2, 7 and star; the turn is reported, and one 1 ${does} it once`, async () => {
       const { h, resolver } = await call();
       await row.waiting.reach(h);
@@ -925,11 +981,13 @@ describe('[T06] the same lines in a turn on which nothing failed are as before',
 /** How long the gate waits, at most, before it reads an interrupted reading again. */
 const HOLD_WAIT_MS = Math.max(REPLAY_HOLD_LIMIT_MS, QUIET_MS);
 
-/** What still waits once its reading was cut off three times: 7, 2 and the hash key, and no 1. */
-const DRAFT_WAITING_STOPPED =
-  'Your request for instant coffee is still waiting. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
-const OFFER_WAITING_STOPPED =
-  'The offer to withdraw your request for instant coffee is still waiting. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
+/** The words of the reading that is being read, as the call sent them. */
+function readingSent(h: ConversationHarness): string {
+  const { utteranceId } = pendingOf(h);
+  const reading = h.tracker.sent().find((sent) => sent.id === utteranceId)?.text;
+  if (reading === undefined) throw new Error('No reading was sent.');
+  return reading;
+}
 
 /** The keypad menu drafts the removal of instant coffee; its readback is sent and still playing. */
 async function removalReading(h: ConversationHarness): Promise<void> {
@@ -976,13 +1034,11 @@ interface Stopped {
   readonly waiting: Waiting;
   /** Brings a staffed call that has just started to the state, its reading still playing. */
   readonly reading: (h: ConversationHarness) => Promise<void>;
-  /** What still waits once the replays have stopped, as it follows a refusal in a turn reported. */
-  readonly reminder: string;
 }
 
 const STOPPED: readonly Stopped[] = [
-  { waiting: DRAFT, reading: removalReading, reminder: DRAFT_WAITING_STOPPED },
-  { waiting: OFFER, reading: offerReading, reminder: OFFER_WAITING_STOPPED },
+  { waiting: DRAFT, reading: removalReading },
+  { waiting: OFFER, reading: offerReading },
 ];
 
 describe('[T06] once the replays have stopped, a refusal in answer to words a step failed on is said alone', () => {
@@ -1011,21 +1067,20 @@ describe('[T06] once the replays have stopped, a refusal in answer to words a st
       expect(h.callSession.gate.pending(), 'the confirmation').toEqual(before);
     });
 
-    it(`[T06] ${name} read three times and cut off each time, then the resolver's refusal of filter coffee, which is not on the bill, on which nothing fails: the turn is reported, and the refusal is followed by what still waits with 7, 2 and the hash key, and no 1`, async () => {
+    it(`[T06] ${name} read three times and cut off each time, then the resolver's refusal of filter coffee, which is not on the bill, on which nothing fails: the turn is reported, and the refusal is followed by the question, read again; a fresh 1 ${stopped.waiting.does} it once, only when that was heard`, async () => {
       const { h, resolver } = await call();
       await stopped.reading(h);
+      const reading = readingSent(h);
       await stopReplays(h);
-      const before = { ...pendingOf(h) };
       resolver.next = filterNotOnBill(h);
       const counts = failureCounts(h);
 
       const heard = await speak(h, 'Remove the filter coffee.');
       expectNothingFailed(h, counts);
-      expect(
-        { reported: heard.reported, said: heard.said },
-        'whether the turn was reported, and what the caller hears for the words',
-      ).toEqual({ reported: true, said: [`${FILTER_NOT_ON_BILL} ${stopped.reminder}`] });
-      expect(h.callSession.gate.pending(), 'the confirmation').toEqual(before);
+      expect(pendingOf(h).interruptions, 'the interruptions counted').toBe(
+        MAX_INTERRUPTED_READBACKS,
+      );
+      await expectAnsweredThenOnce(h, stopped.waiting, heard, FILTER_NOT_ON_BILL, reading);
     });
   }
 });
@@ -1056,11 +1111,11 @@ async function answersActedOn(): Promise<void> {
   for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 }
 
-describe('[T06] a line of an earlier turn that was reported is worded as before, also once later words hold the request again', () => {
+describe('[T06] a refusal in answer to an earlier turn is said alone, also once later words hold the request again', () => {
   for (const waiting of [DRAFT, OFFER]) {
-    it(`[T06] ${waiting.name} armed; the resolver's refusal of filter coffee is acted on and its turn reported, and the caller speaks again before that refusal is sent, with the later words still being worked out: the refusal is sent with what still waits and its 1; a 1 pressed then ${waiting.does} nothing and gets the line for a held 1; the next fresh 1 ${waiting.does} it once`, async () => {
+    it(`[T06] ${waiting.name} armed; the resolver's refusal of filter coffee is acted on and its turn reported, and the caller speaks again before that refusal is sent, with the later words still being worked out: the refusal is sent alone, and the question comes once the call has been silent; a 1 pressed before that was heard ${waiting.does} nothing, and a fresh 1 ${waiting.does} it once, only when that was heard`, async () => {
       const { h, resolver } = await call();
-      await waiting.reach(h);
+      const reading = await waiting.reach(h);
       const counts = failureCounts(h);
       resolver.next = filterNotOnBill(h);
 
@@ -1095,24 +1150,20 @@ describe('[T06] a line of an earlier turn that was reported is worded as before,
 
       // Only now is the refusal of the first words sent.
       await h.settle();
-      expect(h.fresh(), 'the line sent for the first words').toEqual([
-        `${FILTER_NOT_ON_BILL} ${waiting.reminder}`,
-      ]);
+      expect(h.fresh(), 'the line sent for the first words').toEqual([FILTER_NOT_ON_BILL]);
 
-      // A 1 while the later words are still being worked out, then a fresh 1.
+      // A 1 while the later words are still being worked out: the question is still to come.
       const mark = consents(h).length;
-      const heldWords = await pressed(h, '1');
+      expect(h.callSession.gate.pending()?.state, 'the request waits to be read again').toBe(
+        'reading',
+      );
+      const early = await pressed(h, '1');
       expect(
-        { sentOrWithdrawn: consents(h).slice(mark), said: heldWords },
+        { sentOrWithdrawn: consents(h).slice(mark), said: early },
         'what the first 1 sent or withdrew, and what the caller heard',
-      ).toEqual({ sentOrWithdrawn: [], said: [waiting.held] });
-      expect(h.callSession.gate.pending()?.state, 'the request still waits, armed').toBe('armed');
+      ).toEqual({ sentOrWithdrawn: [], said: [INTERRUPTED, reading] });
       expect(requests(h), 'the requests after the first 1').toEqual(waiting.requestsBefore);
-      await pressed(h, '1');
-      expect(consents(h).slice(mark), 'sent or withdrawn by the next fresh 1').toEqual([
-        waiting.step,
-      ]);
-      expect(requests(h), 'the requests after the next fresh 1').toEqual(waiting.requestsAfter);
+      await expectOnceWhenHeard(h, waiting, mark);
       expectNothingFailed(h, counts);
 
       // The later words are answered at last; nothing waits on that answer any more.

@@ -13,7 +13,7 @@ import {
   keyResultText,
   withdrawalEndedText,
 } from '../draft/spoken.js';
-import type { WaitingSubject } from '../draft/waiting.js';
+import type { Waiting, WaitingSubject } from '../draft/waiting.js';
 import {
   BILL_UNAVAILABLE,
   MENU_LEFT,
@@ -27,7 +27,7 @@ import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { REMOVAL } from '../resolve/relative.js';
-import { recoveryText, refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
+import { recoveryText, refusalText } from '../resolve/spoken.js';
 import type { CallMode, KeypadContext, Resolution } from '../types.js';
 import { estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js';
 import {
@@ -98,9 +98,10 @@ import {
  * - While a confirmation waits for its key, the line for a key the consent gate took without acting
  *   on it (a key while the reading is in flight, or once the replays have stopped) is not said if
  *   the gate starts a later reading of that confirmation before the line is sent: for a 7, or as a
- *   re-prompt when the call cannot tell whether the reading in flight finished. The line for a 1
- *   that did not count because the caller had just spoken is said all the same, before that
- *   reading. Once that reading is heard to the end, each key it names does what it says.
+ *   re-prompt when the call cannot tell whether the reading in flight finished. A 1 that did not
+ *   count because words of the caller were open has the gate say so and read the confirmation again,
+ *   both once, whatever key follows it at once. Once that reading is heard to the end, each key it
+ *   names does what it says.
  * - The prompt for a key with no action is not said once the call has left the context it was
  *   queued in (the linked call, the item list, the action menu or the welcome). The 10 seconds
  *   between two such prompts are then counted as if it had never been queued.
@@ -120,8 +121,8 @@ import {
  *   the refusal of an unsupported request and the two lines that a request is already open (said
  *   in place of a question back, and the draft dialog's refusal of a change) are not said once the
  *   keypad menu is opened; otherwise they are worded as they are sent. While a confirmation waits,
- *   the recovery prompt, the line after two questions back and the refusal of an unsupported
- *   request are followed by its question read again, so the hash key opens no menu then.
+ *   each of these lines but the first is followed by its question read again, so the hash key opens
+ *   no menu then.
  * - Nothing is logged as sent for a line that is not said, and no line is dropped as empty: after
  *   every test, each call made here is checked for both.
  *
@@ -404,8 +405,8 @@ function quantityOnBill(h: ConversationHarness): string {
 }
 
 /** What waits for its key while it is still being read, as a line sent then words it. */
-function beingRead(h: ConversationHarness, subject: WaitingSubject): WaitingConfirmation {
-  return { subject, stage: 'reading', item: lineOf(h, COFFEE).item };
+function beingRead(subject: WaitingSubject): Waiting {
+  return { subject, stage: 'reading' };
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1443,7 +1444,7 @@ interface ResolverLine {
   readonly ids: string;
   readonly resolution: Resolution;
   /** The line as it is worded for what waits for its key when it is sent. */
-  readonly words: (h: ConversationHarness, waiting: WaitingConfirmation | null) => string;
+  readonly words: (h: ConversationHarness, waiting: Waiting | null) => string;
 }
 
 const RESOLVER_LINES: readonly ResolverLine[] = [
@@ -1479,7 +1480,7 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
     const c = await linkedCall('staffed');
     await says(c, resolution);
     await says(c, spokenRemoval(c.h), 'Remove the coffee.');
-    expect(await heard(c.h)).toEqual([words(c.h, beingRead(c.h, 'draft')), readbackNow(c.h)]);
+    expect(await heard(c.h)).toEqual([words(c.h, beingRead('draft')), readbackNow(c.h)]);
   });
 
   it(`${ids} staffed call with a request open: ${what}, then 6 before it is sent: the line, worded for the offer being read, then the status and the offer to withdraw`, async () => {
@@ -1487,7 +1488,7 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
     await says(c, resolution);
     c.h.press('6');
     expect(await heard(c.h)).toEqual([
-      words(c.h, beingRead(c.h, 'withdrawal')),
+      words(c.h, beingRead('withdrawal')),
       ...statusThenOffer(c.h),
     ]);
   });
@@ -1499,10 +1500,7 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
       const item = lineOf(c.h, COFFEE).item;
       await says(c, resolution);
       c.h.press('#');
-      expect(await heard(c.h)).toEqual([
-        words(c.h, beingRead(c.h, subject)),
-        readingOf(c.h, subject),
-      ]);
+      expect(await heard(c.h)).toEqual([words(c.h, beingRead(subject)), readingOf(c.h, subject)]);
       expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', subject)]);
       expect(await cutIn(c.h)).toEqual([stoppedLine()]);
       c.h.press('#');
@@ -1529,22 +1527,29 @@ it('[F05] staffed call with a request open: the open-request line in place of a 
   expect(await heard(c.h)).toEqual([opened(c.h)]);
 });
 
-it('[F05] staffed call with a request open: the open-request line in place of a question back, then 6 before it is sent: the line, worded for the offer being read, then the status and the offer to withdraw', async () => {
+it('[F05] staffed call with a request open: the open-request line in place of a question back, then 6 before it is sent: the line, then the status and the offer to withdraw', async () => {
   const c = await requestOpenCall('staffed');
   await askBackWithRequestOpen(c);
   c.h.press('6');
-  const waiting = beingRead(c.h, 'withdrawal');
   expect(await heard(c.h)).toEqual([
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null, waiting),
+    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null),
     ...statusThenOffer(c.h),
   ]);
 });
 
-it('[F05] offer, stopped: the open-request line in place of a question back, then the hash key before it is sent: the offer ends, then the item line', async () => {
+it('[F05] offer, stopped: the open-request line in place of a question back, then the hash key before it is sent: the line, then the offer read again, for which the key came too early; once the caller cuts that reading off too, the hash key ends the offer, then the item line', async () => {
   const c = await stoppedCall('withdrawal');
   await askBackWithRequestOpen(c);
   c.h.press('#');
+  expect(await heard(c.h)).toEqual([
+    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null),
+    readingOf(c.h, 'withdrawal'),
+  ]);
+  expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', 'withdrawal')]);
+  expect(await cutIn(c.h)).toEqual([stoppedLine()]);
+  c.h.press('#');
   expect(await heard(c.h)).toEqual([withdrawalEndedText('cancelled', true), opened(c.h)]);
+  expect(c.h.inputMode(), 'the input mode').toBe('menu');
 });
 
 it('[F05] staffed call with a request open: a spoken change gets that a request is open; the hash key before that is sent: only the item line', async () => {
@@ -1554,14 +1559,13 @@ it('[F05] staffed call with a request open: a spoken change gets that a request 
   expect(await heard(c.h)).toEqual([opened(c.h)]);
 });
 
-it('[F05] staffed call with a request open: a spoken change gets that a request is open; 6 before that is sent: the line, worded for the offer being read, then the status and the offer to withdraw', async () => {
+it('[F05] staffed call with a request open: a spoken change gets that a request is open; 6 before that is sent: the line, then the status and the offer to withdraw', async () => {
   const c = await requestOpenCall('staffed');
   await says(c, spokenRemoval(c.h), 'Remove the coffee.');
   c.h.press('6');
   const item = lineOf(c.h, COFFEE).item;
-  const waiting = beingRead(c.h, 'withdrawal');
   expect(await heard(c.h)).toEqual([
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', item, waiting),
+    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', item),
     ...statusThenOffer(c.h),
   ]);
 });
@@ -1905,18 +1909,17 @@ for (const subject of SUBJECTS) {
 /** Words the call drops: it says nothing for them, and never tells the gate it worked them out. */
 const DROPPED: Resolution = Object.freeze({ kind: 'abandoned' });
 
-/**
- * The line for a 1 that did not count because the caller had just spoken, as it is sent while what
- * waits for its key is being read again: it names no key, as the reading after it names them.
- */
-const HELD_WHILE_READ_AGAIN =
-  'That 1 did not count, because you had just spoken. Nothing was sent.';
+/** The line for a 1 that did not count because words of the caller were open: the question follows. */
+const NOT_COUNTED: Readonly<Record<WaitingSubject, string>> = Object.freeze({
+  draft: 'Nothing was sent yet. Let me ask again.',
+  withdrawal: 'Your request was not withdrawn yet. Let me ask again.',
+});
 
 for (const subject of SUBJECTS) {
   const waiting = subject === 'draft' ? 'draft' : 'offer';
   const reading = subject === 'draft' ? 'readback' : 'offer';
 
-  it(`[T06][F05] ${waiting}, heard to the end, then words the call is still working out: 1 and 7 at once get the line that the 1 did not count, with no keys, then the ${reading} read again; once it is heard to the end, a fresh 1 ${doesOf(subject, '1')}, once`, async () => {
+  it(`[T06][F05] ${waiting}, heard to the end, then words the call is still working out: 1 and 7 at once get the line that the 1 did not count, with no keys, then the ${reading} read again, once; once it is heard to the end, a fresh 1 ${doesOf(subject, '1')}, once`, async () => {
     const c = await linkedCall('staffed');
     await readingNow(c.h, subject);
     await hearToTheEnd(c.h);
@@ -1926,12 +1929,10 @@ for (const subject of SUBJECTS) {
     c.resolver.next = DROPPED;
     c.h.speak('Hmm.');
     c.h.press('17');
-    const held = keyResultText('held', subject, {
-      item: lineOf(c.h, COFFEE).item,
-      stage: 'reading',
-    });
-    expect(held, 'the line for the 1, worded as it is sent').toBe(HELD_WHILE_READ_AGAIN);
-    expect(await saidWithin(c.h, AFTER_MS), 'the lines sent').toEqual([held, words]);
+    expect(await saidWithin(c.h, AFTER_MS), 'the lines sent').toEqual([
+      NOT_COUNTED[subject],
+      words,
+    ]);
     expect(requestSteps(c.h), 'requests sent or withdrawn for that 1').toEqual(steps);
     await keyDoesAsItSays(c.h, subject, '1', words);
   });

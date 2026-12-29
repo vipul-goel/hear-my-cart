@@ -62,9 +62,12 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * - A line that says nothing was sent, as it was said, is never said again once a request was sent
  *   after it: the repeat says the status of the latest request instead, as it stands then, in the
  *   words key 6 gives and without 6's offer to withdraw. So it is for a 1 that came before the
- *   readback finished, a 1 right after the caller spoke, a 1 while the bill could not be checked, a
- *   request cancelled or timed out, a change refused and an offer to withdraw turned down, whatever
- *   the call said after the request's outcome: why Ready was refused, an alert, or nothing more.
+ *   readback finished, a 1 while the bill could not be checked, a request cancelled or timed out, a
+ *   change refused and an offer to withdraw turned down, whatever the call said after the request's
+ *   outcome: why Ready was refused, an alert, or nothing more.
+ * - The line for a 1 right after the caller spoke, "Nothing was sent yet. Let me ask again.", comes
+ *   from the consent gate, as the question that follows it does. It is no answer, and no repeat says
+ *   it: the last answer is the one before it.
  * - The lines of the keypad menu, the line that it was left among them, do not count as said since a
  *   request's outcome. With the outcome said last but for them, a repeat outside the menu says the
  *   request's status. In the menu, 7 and speech are answered as ever.
@@ -81,8 +84,7 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  */
 
 const EARLY = 'That key came before the message finished, so it did not count. Nothing was sent.';
-const JUST_SPOKEN =
-  'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
 const WHICH_ITEM = 'Which item do you mean?';
 const CANNOT_READ_BACK =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
@@ -181,8 +183,17 @@ async function twiceSaysStatus(c: HarnessCall, repeat: RepeatAsked, words: strin
 interface Uncounted {
   /** As the test names say it. */
   readonly name: string;
-  /** From the readback being read to the line said for the 1. A fresh 1 can send afterwards. */
+  /**
+   * From the readback being read to the lines said for the 1. A fresh 1 can send once the readback
+   * read by then has been heard.
+   */
   press(c: HarnessCall): Promise<void>;
+  /**
+   * The last answer said by then, where it is not the line for the 1, but a question back that the
+   * 1 came after: the gate's own line for the 1, and the readback, are no answers. As any other
+   * answer it is said again once the call has said more than the request's outcome.
+   */
+  readonly answeredBefore?: string;
 }
 
 const UNCOUNTED: readonly Uncounted[] = [
@@ -195,14 +206,20 @@ const UNCOUNTED: readonly Uncounted[] = [
   {
     name: 'a 1 right after the caller spoke',
     press: async (c) => {
+      const facts = c.h.fakes.draft.current();
+      if (facts === null) throw new Error('expected the removal of instant coffee drafted');
       await hearToTheEnd(c.h);
       // A question back: its answer is still to come, so the first 1 after it does not count.
       c.resolver.next = { kind: 'clarify', question: { kind: 'whichItem', items: [] } };
       expect(await sayWords(c.h, 'Actually, wait.'), 'the answer to the words').toEqual([
         WHICH_ITEM,
       ]);
-      expect(await keyAndItsLine(c.h, '1'), 'the line for the 1').toEqual([JUST_SPOKEN]);
+      expect(await keyAndItsLine(c.h, '1'), 'the line for the 1, and the question').toEqual([
+        NOT_SENT,
+        draftReadback(facts),
+      ]);
     },
+    answeredBefore: WHICH_ITEM,
   },
   {
     name: 'a 1 while the bill could not be checked',
@@ -463,6 +480,18 @@ for (const uncounted of UNCOUNTED) {
   for (const since of SINCE) {
     for (const mode of MODES) {
       for (const repeat of REPEATS) {
+        const { answeredBefore } = uncounted;
+        if (answeredBefore !== undefined) {
+          it(`${repeat.ids}[F08] ${mode} call, ${uncounted.name} to answer a question back, then the request sent by a fresh 1 and its status said, then ${since.name}: ${repeat.by} says that question again, the last answer, never the line for the 1 that did not count; a second one says the same, and 6 says the request's status`, async () => {
+            const c = await linkedCall(mode);
+            await since.before?.(c);
+            await sentAfter(c, uncounted);
+            await since.say(c);
+            await twiceSays(c, repeat, [answeredBefore]);
+            expect((await pressKey(c.h, '6'))[0], 'what 6 says first').toBe(since.status);
+          });
+          continue;
+        }
         it(`${repeat.ids}[F08] ${mode} call, ${uncounted.name}, then the request sent by a fresh 1 and its status said, then ${since.name}: ${repeat.by} says the request's status as it stands, never the line for the 1 that did not count; a second one says the same`, async () => {
           const c = await linkedCall(mode);
           await since.before?.(c);

@@ -47,6 +47,7 @@ const VERSION = VersionSchema.parse(5);
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const WITHHELD = 'I cannot read your request back now. Nothing was sent. Press 7 to try again.';
 const UNCERTAIN = 'Nothing was sent. I will read it again.';
+const NOT_COUNTED = 'Nothing was sent yet.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 
 const DRAFT: ConfirmationSubject = { kind: 'draft', draftId: DraftIdSchema.parse('draft-a') };
@@ -166,7 +167,7 @@ function fixture(playing: Playing = 'not-finished'): Fixture {
       },
       prompts: {
         consentUncertain: () => UNCERTAIN,
-        answerNotCounted: () => 'Nothing was sent yet.',
+        answerNotCounted: () => NOT_COUNTED,
         readbackStopped: () => STOPPED,
       },
       effects: {
@@ -638,7 +639,7 @@ describe('[T06] consent gate: a refused reading can arm nothing', () => {
     finishThenConsent(fx);
   });
 
-  it('[T06] consent gate: a hold lasts across an error: the first 1 after the new reading sends nothing, the next one does', () => {
+  it('[T06] consent gate: a hold lasts across an error: a 1 after the new reading sends nothing and has the question read once more, and only a 1 after that reading was heard consents', () => {
     const { fx } = opened();
     fx.gate.heard(currentTurn());
     readAgain(fx);
@@ -646,9 +647,14 @@ describe('[T06] consent gate: a refused reading can arm nothing', () => {
     fx.report(fx.inFlight(), 'finished');
     fx.scheduler.advanceBy(GUARD_MS);
     expect(fx.current().state).toBe('armed');
+    const said = fx.texts();
     expect(fx.gate.key('1')).toBe('held');
-    expect(fx.effects).toEqual([]);
-    expect(fx.gate.key('1')).toBe('consented');
+    expect(fx.gate.key('1')).toBe('discarded');
+    fx.flush();
+    expect(fx.texts()).toEqual([...said, NOT_COUNTED, READBACK]);
+    expect(fx.current().state).toBe('reading');
+    expectOneSendsNothing(fx, 'a 1 while the question is read once more');
+    finishThenConsent(fx);
   });
 
   it('[T06] consent gate: the hold is still that of the same words after an error: once they are worked out, and not for others, the first 1 after the new reading consents', () => {

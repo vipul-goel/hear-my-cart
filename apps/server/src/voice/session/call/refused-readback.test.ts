@@ -46,6 +46,7 @@ const LIFE_MS = 45_000;
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const WITHHELD = 'I cannot read your request back now. Nothing was sent.';
 const UNCERTAIN = 'I could not confirm that the message finished playing.';
+const NOT_COUNTED = 'Nothing was sent yet.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 const FEED_LOSS = 'There is a connection problem.';
 
@@ -98,7 +99,7 @@ function harness(
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => UNCERTAIN,
-      answerNotCounted: () => 'Nothing was sent yet.',
+      answerNotCounted: () => NOT_COUNTED,
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },
@@ -345,11 +346,11 @@ describe('[T12] call session: a platform error after a readback', () => {
 
 describe('[T06] call session: words still being worked out across a platform error', () => {
   it.each([
-    { worked: 'not worked out', understood: false, keys: ['key held', 'consented'] },
-    { worked: 'worked out after the error', understood: true, keys: ['consented'] },
+    { worked: 'not worked out', understood: false },
+    { worked: 'worked out after the error', understood: true },
   ])(
     '[T06] speech over the readback, the reading after it refused and said again, the words $worked: a 1 after that reading is taken as without the error',
-    ({ understood, keys }) => {
+    ({ understood }) => {
       const h = harness();
       h.open();
       h.prompt('Wait, the filter one.');
@@ -362,11 +363,18 @@ describe('[T06] call session: words still being worked out across a platform err
       if (turn === undefined) throw new Error('the flow got no words');
       if (understood) h.session.gate.understood(turn);
       hearLastReading(h);
-      for (const key of keys) {
+      if (!understood) {
         h.press('1');
-        expect(h.told).toContain(key);
-        if (key === 'key held') expect(h.told).not.toContain('consented');
+        h.press('1');
+        h.send();
+        h.press('1');
+        expect(h.told).toEqual(['key held', 'key discarded', 'key discarded']);
+        expect(h.tokens().slice(3), 'asked again, once').toEqual([NOT_COUNTED, READBACK]);
+        hearLastReading(h);
+        expect(h.told).not.toContain('consented');
       }
+      h.press('1');
+      expect(h.told.slice(-2)).toEqual(['consented', 'key consented']);
       expect(h.told.filter((step) => step === 'consented')).toHaveLength(1);
     },
   );

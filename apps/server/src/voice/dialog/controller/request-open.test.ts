@@ -17,10 +17,9 @@ import {
 /*
  * A question back while a request is open (docs/FEATURES.md, F05; docs/TRD.md, section 10). A
  * question that the resolver marks as belonging to a change is not asked while a request is open:
- * the caller hears only that a request is already open, in the draft dialog's words, followed in
- * the same text, while the offer to withdraw waits for its key, by that offer and its keys; the
- * resolver forgets the question, and the turn counts as worked out. Any other question back is
- * asked, and so is every one while no request is open; a turn answered with a question that is
+ * the caller hears only that a request is already open, in the draft dialog's words, and then, while
+ * the offer to withdraw waits for its answer, the offer's own question again; the resolver forgets
+ * the question back, and the turn counts as worked out. Any other question back is asked, and so is every one while no request is open; a turn answered with a question that is
  * asked does not count as worked out, as the caller's answer is still to come. Whether a request
  * is open is read as the answer is acted on, not as the words were spoken, and only for a marked
  * question: a read that fails leaves the question asked, and the turn does not count as worked out.
@@ -42,9 +41,8 @@ const TURN_MS = QUIET_MS * 2;
 
 const WORDS = 'Take some of the coffee off.';
 
-/** Said after the line, in the same text, while the offer to withdraw is armed. */
-const OFFER_WAITING =
-  'The offer to withdraw your request for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** Said after the line while the offer to withdraw waits: its question, as the gate reads it. */
+const OFFER_QUESTION = 'Do you want to withdraw your request for bread?';
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
 interface MarkingResolver extends Resolver {
@@ -159,20 +157,20 @@ async function turn(h: ConversationHarness, words: string): Promise<TurnResult> 
 }
 
 /**
- * Fails unless the caller heard the line and nothing else, followed in the same text by `waiting`
- * when it is given, and no other dialog was reached. With `waiting`, the draft dialog was asked
- * once what waits, as the line was sent, and for nothing else.
+ * Fails unless the caller heard the line and nothing else, or, with `question`, the line and then the
+ * question of the confirmation that waits, once, and no other dialog was reached: the draft dialog
+ * is not asked what waits either.
  */
-function expectOnlyTheLine(h: ConversationHarness, result: TurnResult, waiting?: string): void {
+function expectOnlyTheLine(h: ConversationHarness, result: TurnResult, question?: string): void {
   const line = draftRefusalText(h.fakes.query.view(), 'requestOpen', null);
-  expect(result.said, 'what the caller heard').toEqual([
-    waiting === undefined ? line : `${line} ${waiting}`,
-  ]);
+  expect(result.said, 'what the caller heard').toEqual(
+    question === undefined ? [line] : [line, question],
+  );
   expect(result.calls, 'drafts, cards and withdrawals').toEqual([]);
   expect(
     result.modules.filter((call) => !call.startsWith('resolver.')),
     'the dialogs the turn reached',
-  ).toEqual(waiting === undefined ? [] : ['draft.waiting']);
+  ).toEqual([]);
   expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
 }
 
@@ -233,7 +231,7 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     expect(result.said, 'what the caller heard').toEqual([asked(plain.next)]);
   });
 
-  it('[F05] with the offer to withdraw heard to the end, a marked question back gives only the line, followed in the same text by the offer still waiting with its keys; the offer still waits with the same id and state', async () => {
+  it('[F05] with the offer to withdraw heard to the end, a marked question back gives only the line, and then the question of the offer again; the same offer still waits, a 1 before that was heard withdraws nothing, and one 1 after it withdraws once', async () => {
     const resolver = markingResolver();
     const h = await callWith(resolver, true);
     h.press('6');
@@ -246,12 +244,23 @@ describe('[F05] while a request is open, a question back that belongs to a chang
     resolver.mark(question);
 
     const result = await turn(h, WORDS);
-    expectOnlyTheLine(h, result, OFFER_WAITING);
+    expectOnlyTheLine(h, result, OFFER_QUESTION);
     expect(resolver.forgotten, 'the questions forgotten').toEqual([question]);
     const after = h.callSession.gate.pending();
     expect(after?.id, 'the offer still waiting').toBe(offer?.id);
-    expect(after?.state, 'its state').toBe(offer?.state);
+    expect(after?.state, 'its state: read again, so not yet answered').toBe('reading');
+    h.press('1');
+    await h.settle(TURN_MS);
     expect(h.fakes.request.open()?.status, 'the request is still open').toBe('QUEUED');
+    expect(h.trace, 'withdrawn before it was heard').not.toContain('facade request.withdraw');
+    await h.armReadback();
+    h.press('1');
+    await h.settle();
+    expect(h.fakes.requests.sent()[0]?.status, 'withdrawn once it was heard').toBe('WITHDRAWN');
+    expect(
+      h.trace.filter((step) => step === 'facade request.withdraw'),
+      'withdrawals',
+    ).toHaveLength(1);
   });
 
   it('[F05] whether a request is open is read as the answer is acted on: a request that closed while the model thought leaves the question asked', async () => {
