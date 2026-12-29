@@ -46,6 +46,12 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  * the caller hears so, then goodbye, and the call ends. With the fail-closed tracker this is the
  * way to end the keypad test early.
  *
+ * The keypad test also shows how early the platform reports that a caller has begun to speak. Once
+ * the gate is armed, a key other than 1, 2, 7 and star is ignored and gets no line, and words get
+ * none either. So a tester can press such a key, speak right after it, and do so again and again: the
+ * relay socket's log lines give the time of the key, of the first sign of speech and of the words,
+ * with nothing said in between.
+ *
  * The gate holds a pending confirmation from each final caller utterance until the flow says it
  * has worked out the words. This flow works out nothing in the keypad-test stage, so it says so
  * at once for every turn it does not send to the language service, and for its one question
@@ -71,10 +77,11 @@ import { sampleCandidates, sampleTotalLine } from './sample.js';
  */
 
 /**
- * How long the keypad test's confirmation stays open, in milliseconds: the life of a draft, 45
- * seconds.
+ * How long the keypad test's confirmation stays open, in milliseconds: 120 seconds, from its opening
+ * and again from its opening after star. That is longer than a draft or an offer to withdraw lives in
+ * the full conversation, so that a tester has the time to press a key and speak, six times over.
  */
-export const PROBE_DRAFT_LIFE_MS = 45_000;
+export const PROBE_DRAFT_LIFE_MS = 120_000;
 
 /** The draft the keypad test's confirmation names. No such draft exists anywhere. */
 export const PROBE_DRAFT_ID = DraftIdSchema.parse('probe-keypad-test');
@@ -143,8 +150,8 @@ export function createProbeFlow(deps: CallFlowDeps): CallFlow {
   };
 
   /**
-   * Opens the keypad test's confirmation, which lives 45 seconds from now. When the gate refuses,
-   * the call says goodbye and ends.
+   * Opens the keypad test's confirmation, which lives `PROBE_DRAFT_LIFE_MS` from now. When the gate
+   * refuses, the call says goodbye and ends.
    */
   const openKeypadTest = (session: FlowSession): void => {
     try {

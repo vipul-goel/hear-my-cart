@@ -28,6 +28,17 @@ export interface SpeechSettings {
    * during agent speech reach the server, where early keys are detected and discarded.
    */
   readonly reportInputDuringAgentSpeech: string;
+  /**
+   * Prompts that are not final are sent as well, so that the server hears of speech before its words
+   * are complete. Such a prompt is a sign that the caller is speaking, and never an answer.
+   */
+  readonly partialPrompts: boolean;
+  /**
+   * What each prompt says beyond its words. `turn-state`, the one value the platform knows, adds
+   * where in the caller's turn the prompt stands: its start, the middle or its end. The start and the
+   * middle come only with `partialPrompts`.
+   */
+  readonly includeInPrompt: string;
   /** The platform events the relay socket receives, separated by spaces. */
   readonly events: string;
   /** Words that help recognition, separated by a comma and a space. */
@@ -56,6 +67,8 @@ export const SPEECH_SETTINGS: SpeechSettings = Object.freeze({
   dtmfDetection: true,
   interruptible: 'any',
   reportInputDuringAgentSpeech: 'any',
+  partialPrompts: true,
+  includeInPrompt: 'turn-state',
   events: 'speaker-events tokens-played',
   hints: CATALOG_HINTS,
 });

@@ -144,6 +144,8 @@ const DESIGN_RELAY_ATTRIBUTES = {
   dtmfDetection: 'true',
   interruptible: 'any',
   reportInputDuringAgentSpeech: 'any',
+  partialPrompts: 'true',
+  includeInPrompt: 'turn-state',
   events: 'speaker-events tokens-played',
   hints: 'instant coffee, rice, bread, tea, filter coffee',
 };
@@ -155,6 +157,41 @@ describe('[T15] the TwiML that connects a call to the relay socket', () => {
     expect(relay.attributes).toEqual(DESIGN_RELAY_ATTRIBUTES);
     expect(parameter.attributes).toEqual({ name: 'relayToken', value: RELAY_TOKEN });
     expect(RELAY_TOKEN_PARAMETER).toBe('relayToken');
+  });
+
+  it('[F08] asks for prompts that are not final and for the turn state of each, right after the input reported during speech, and for nothing beyond the listed attributes', () => {
+    // The whole list, in the order it is written: one attribute more, fewer or elsewhere fails.
+    expect(Object.entries(parts(connect()).relay.attributes)).toEqual([
+      ['url', 'wss://example.com/voice/relay'],
+      ['language', 'en-US'],
+      ['ttsProvider', 'ElevenLabs'],
+      ['transcriptionProvider', 'Deepgram'],
+      ['speechModel', 'nova-3-general'],
+      ['dtmfDetection', 'true'],
+      ['interruptible', 'any'],
+      ['reportInputDuringAgentSpeech', 'any'],
+      ['partialPrompts', 'true'],
+      ['includeInPrompt', 'turn-state'],
+      ['events', 'speaker-events tokens-played'],
+      ['hints', 'instant coffee, rice, bread, tea, filter coffee'],
+    ]);
+    const text = buildConnectTwiml({ origin: origin(), relayToken: RELAY_TOKEN });
+    expect(text).toContain(
+      ' reportInputDuringAgentSpeech="any" partialPrompts="true" includeInPrompt="turn-state" events="',
+    );
+  });
+
+  it('[F08] writes both from the settings', () => {
+    const settings: SpeechSettings = {
+      ...SPEECH_SETTINGS,
+      partialPrompts: false,
+      includeInPrompt: 'state-for-test',
+    };
+    expect(parts(connect({}, settings)).relay.attributes).toEqual({
+      ...DESIGN_RELAY_ATTRIBUTES,
+      partialPrompts: 'false',
+      includeInPrompt: 'state-for-test',
+    });
   });
 
   it('[T15] writes the voice attribute exactly when the settings name a voice', () => {
@@ -226,6 +263,8 @@ describe('[T15] the speech settings', () => {
       dtmfDetection: true,
       interruptible: 'any',
       reportInputDuringAgentSpeech: 'any',
+      partialPrompts: true,
+      includeInPrompt: 'turn-state',
       events: 'speaker-events tokens-played',
       hints: CATALOG_HINTS,
     });

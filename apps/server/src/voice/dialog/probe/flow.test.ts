@@ -587,9 +587,11 @@ describe('[T06] the probe keypad test', () => {
     expect(h.consents()).toBe(0);
   });
 
-  it('[T06] 45 seconds give the expired line, then goodbye and the end', async () => {
+  it('[T06] 120 seconds give the expired line, then goodbye and the end', async () => {
     const h = harness();
     await toKeypadTest(h);
+    expect(PROBE_DRAFT_LIFE_MS).toBe(120_000);
+    expect(h.session.gate.pending()?.expiresAt).toBe(h.scheduler.now() + 120_000);
     await h.settle(PROBE_DRAFT_LIFE_MS - 1);
     expect(h.count(probeConsentResult('expired'))).toBe(0);
     await h.settle(1);
@@ -693,7 +695,7 @@ describe('[T06] the probe keypad test', () => {
     expect(h.count(probeConsentResult('fresh'))).toBe(0);
   });
 
-  it('[T06] with the fail-closed tracker, keys other than 2 and speech never end the keypad test early: each key gets the uncertain line, and it expires after 45 seconds', async () => {
+  it('[T06] with the fail-closed tracker, keys other than 2 and speech never end the keypad test early: each key gets the uncertain line, and it expires after 120 seconds', async () => {
     const h = harness({ tracker: 'fail-closed' });
     await toKeypadTest(h);
     let uncertain = 0;
@@ -1059,7 +1061,7 @@ describe('[F03] star pauses and resumes speech interpretation in the probe call'
     expect(h.session.gate.pending()).toBeNull();
   });
 
-  it('[F03] in the keypad-test stage star pauses, ends the keypad test as paused and opens a new one at once with a fresh 45 seconds', async () => {
+  it('[F03] in the keypad-test stage star pauses, ends the keypad test as paused and opens a new one at once with a fresh 120 seconds', async () => {
     const h = harness();
     await toKeypadTest(h);
     const first = h.session.gate.pending();
@@ -1168,7 +1170,7 @@ describe('[F03] star pauses and resumes speech interpretation in the probe call'
     expect(h.consents()).toBe(0);
   });
 
-  it('[T06] a keypad test opened by star expires 45 seconds after the star while paused, with the expired line', async () => {
+  it('[T06] a keypad test opened by star expires 120 seconds after the star while paused, with the expired line', async () => {
     const h = harness();
     await toKeypadTest(h);
     await h.settle(20_000);

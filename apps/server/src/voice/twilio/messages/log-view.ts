@@ -1,8 +1,10 @@
 import {
   OUTBOUND_MESSAGE_TYPES,
+  RELAY_TURN_STATES,
   type ObservedShape,
   type OutboundRelayMessage,
   type RelayInbound,
+  type RelayTurnState,
 } from '../types.js';
 import {
   EMPTY_SHAPE,
@@ -19,9 +21,10 @@ import { speakingWordOf, type SpeakingWord } from './speech-events.js';
  * the event gives itself. That name is the one value ever copied, and only when it is a string of
  * 1 to MAX_INFO_NAME_LENGTH ASCII letters; any other name is left out. The trace view of a speaking
  * event also says whether its value is `on`, `off` or something else, in one of three fixed words of
- * this program: the value itself is not copied. Beyond that, no digit, text, token, language tag,
- * identifier, URL, hint, count or length is ever copied. The key names are ones the logger's
- * redaction leaves alone and that the logger does not write itself.
+ * this program: the value itself is not copied. In the same way the trace view of a prompt says in
+ * two fixed words whether it was final and where in the caller's turn it stands. Beyond that, no
+ * digit, text, token, language tag, identifier, URL, hint, count or length is ever copied. The key
+ * names are ones the logger's redaction leaves alone and that the logger does not write itself.
  */
 
 /** The longest `info` event name a trace view carries. */
@@ -91,12 +94,19 @@ export function logViewOf(message: RelayInbound | OutboundRelayMessage): RelayLo
   }
 }
 
+/** The word a trace view holds for whether a prompt was the last of its utterance. */
+export type PromptPart = 'final' | 'unfinished';
+
+/** The word a trace view holds for where in the caller's turn a prompt stands. */
+export type TurnStateWord = RelayTurnState | 'none';
+
 /**
  * An inbound relay frame as it may be logged when it arrives: the application type of its parsed
  * message and the field names of the frame as received, so that a record of a call shows which
  * wire fields each message had, for an `info` message the event's own name, so that two events
- * with the same fields can be told apart, and for a speaking event whether speech began or
- * stopped. Names only, like RelayLogView, plus that name and that one fixed word.
+ * with the same fields can be told apart, for a speaking event whether speech began or stopped,
+ * and for a prompt whether it was final and where in the turn it stands. Names only, like
+ * RelayLogView, plus that name and those fixed words.
  */
 export interface RelayTraceView {
   /** The application type of the parsed message, by the rules of `logViewOf`. */
@@ -117,6 +127,17 @@ export interface RelayTraceView {
    * own `fields`, and never copied. For any other message the key is absent.
    */
   readonly speaking?: SpeakingWord;
+  /**
+   * For a `prompt` message only: `final` when the parsed message's own `final` is exactly true,
+   * `unfinished` for anything else. For any other message the key is absent.
+   */
+  readonly part?: PromptPart;
+  /**
+   * For a `prompt` message only: where in the caller's turn it stands, when the parsed message's own
+   * `turnState` is exactly one of the states the platform documents. `none` for any other value and
+   * for none, and never that value. For any other message the key is absent.
+   */
+  readonly turnState?: TurnStateWord;
   /** For an observed message only: its reported type, by the rules of `logViewOf`. */
   readonly reportedType?: string | null;
   /**
@@ -168,12 +189,28 @@ function speakingOf(message: RelayInbound): SpeakingWord | undefined {
 }
 
 /**
+ * The two words for a prompt. They are this program's own words, chosen by comparing the message's
+ * own data properties with them, so nothing else a message holds there can be given back.
+ */
+function promptWordsOf(message: RelayInbound): {
+  readonly part: PromptPart;
+  readonly turnState: TurnStateWord;
+} {
+  const state = ownValue(message, 'turnState');
+  return {
+    part: ownValue(message, 'final') === true ? 'final' : 'unfinished',
+    turnState: RELAY_TURN_STATES.find((known) => known === state) ?? 'none',
+  };
+}
+
+/**
  * The trace view of one inbound frame and the message it was parsed into, frozen. The frame is
  * read again here, for its names only: no value of any of its fields is copied, `type` included
  * (the application type comes from the message). The one value a view may hold, an `info`
- * event's name, is read from the parsed message, by the rule of `RelayTraceView.name`, and so is
- * the word for a speaking event, by the rule of `RelayTraceView.speaking`. Runs no getter or proxy
- * trap. Never throws.
+ * event's name, is read from the parsed message, by the rule of `RelayTraceView.name`, and so are
+ * the word for a speaking event, by the rule of `RelayTraceView.speaking`, and the two for a
+ * prompt, by those of `RelayTraceView.part` and `RelayTraceView.turnState`. Runs no getter or
+ * proxy trap. Never throws.
  */
 export function traceViewOf(frame: string, message: RelayInbound): RelayTraceView {
   let relayType = 'unknown';
@@ -210,6 +247,9 @@ export function traceViewOf(frame: string, message: RelayInbound): RelayTraceVie
       fieldNames,
       valueFieldNames,
     });
+  }
+  if (relayType === 'prompt') {
+    return Object.freeze({ relayType, ...promptWordsOf(message), fieldNames });
   }
   return Object.freeze({ relayType, fieldNames });
 }

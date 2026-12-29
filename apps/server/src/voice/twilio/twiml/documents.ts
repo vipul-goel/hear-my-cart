@@ -45,6 +45,8 @@ export function buildConnectTwiml(
     ['dtmfDetection', settings.dtmfDetection ? 'true' : 'false'],
     ['interruptible', settings.interruptible],
     ['reportInputDuringAgentSpeech', settings.reportInputDuringAgentSpeech],
+    ['partialPrompts', settings.partialPrompts ? 'true' : 'false'],
+    ['includeInPrompt', settings.includeInPrompt],
     ['events', settings.events],
     ['hints', settings.hints],
   );

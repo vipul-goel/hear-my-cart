@@ -42,6 +42,8 @@ import {
   type OutboundRelayMessage,
   type PendingCallStore,
   type RelayCallMessage,
+  type RelayInbound,
+  type RelayMessageCodec,
   type RelaySocketDeps,
   type RelaySocketPort,
 } from '../types.js';
@@ -158,6 +160,8 @@ async function harness(
     readonly config?: AppConfig;
     readonly behaviour?: Behaviour;
     readonly beforeListen?: (fastify: FastifyInstance) => void;
+    /** What reads the frames. By default the real codec. */
+    readonly messages?: RelayMessageCodec;
   } = {},
 ): Promise<Harness> {
   const config = options.config ?? configFrom(fullSource());
@@ -219,7 +223,7 @@ async function harness(
     scheduler,
     signatures: createSignatureValidator(config),
     calls: store,
-    messages: relayMessages,
+    messages: options.messages ?? relayMessages,
     connect,
   });
   options.beforeListen?.(fastify);
@@ -723,7 +727,25 @@ describe('[T15] setup must come first and claim a pending call with its relay to
       [
         'a prompt',
         JSON.stringify({ type: 'prompt', voicePrompt: 'hello', last: true }),
-        { frameKind: 'text', relayType: 'prompt', fieldNames: ['last', 'type', 'voicePrompt'] },
+        {
+          frameKind: 'text',
+          relayType: 'prompt',
+          part: 'final',
+          turnState: 'none',
+          fieldNames: ['last', 'type', 'voicePrompt'],
+        },
+        ['hello'],
+      ],
+      [
+        'a prompt that is not final',
+        JSON.stringify({ type: 'prompt', voicePrompt: 'hello', last: false }),
+        {
+          frameKind: 'text',
+          relayType: 'prompt',
+          part: 'unfinished',
+          turnState: 'none',
+          fieldNames: ['last', 'type', 'voicePrompt'],
+        },
         ['hello'],
       ],
       [
@@ -1234,7 +1256,13 @@ describe('[T15] messages reach the handler in order as application shapes', () =
     const traced = { call: handle, event: 'relayMessage' };
     const lines = linesOf(h.capture, 'relay message received');
     expect(lines).toEqual([
-      { ...traced, relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] },
+      {
+        ...traced,
+        relayType: 'prompt',
+        part: 'final',
+        turnState: 'none',
+        fieldNames: ['lang', 'last', 'type', 'voicePrompt'],
+      },
       { ...traced, relayType: 'dtmf', fieldNames: ['digit', 'type'] },
       {
         ...traced,
@@ -1273,8 +1301,8 @@ describe('[T15] messages reach the handler in order as application shapes', () =
       .map((record) => record.time as number);
     expect(times).toEqual([...times].sort((left, right) => left - right));
 
-    // No value of any frame but an info event's name, and no keypad character, reaches the log. The
-    // logger's own level and time are left out, so that a digit run inside the time cannot match.
+    // Beyond the fixed words above, no value of any frame but an info event's name, and no keypad
+    // character, reaches the log. The logger's own level and time are left out, so that a digit run inside the time cannot match.
     const text = h.capture.textWithoutLoggerNumbers();
     for (const value of [
       spoken,
@@ -1346,6 +1374,74 @@ describe('[T15] messages reach the handler in order as application shapes', () =
     );
     const text = h.capture.textWithoutLoggerNumbers();
     for (const value of ['Markervalue', '4815', '[redacted]']) {
+      expect(text, value).not.toContain(value);
+    }
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+  });
+
+  it('[F08][T15] the line of a prompt says whether it was final and where in the turn it stands, as a trace line and as the refusal of a first message, and never its words', async () => {
+    const told: [last: boolean, state: 'start' | 'interim' | 'end' | undefined][] = [
+      [false, 'start'],
+      [false, 'interim'],
+      [true, 'end'],
+      [false, undefined],
+      [true, undefined],
+      [true, 'start'],
+      [false, 'end'],
+    ];
+    const frameOf = ([last, turnState]: (typeof told)[number]): string =>
+      JSON.stringify({
+        type: 'prompt',
+        voicePrompt: 'Markerspeech 4815',
+        lang: 'en-IN',
+        last,
+        turnState,
+      });
+    // The message is made by hand here, so that the line is tested apart from how frames are read.
+    const messages: RelayMessageCodec = {
+      ...relayMessages,
+      parseInbound(frame): RelayInbound {
+        const wire = JSON.parse(frame) as Record<string, unknown>;
+        if (wire.type !== 'prompt') return relayMessages.parseInbound(frame);
+        const { voicePrompt: text, last: final, lang: language, turnState } = wire;
+        return { type: 'prompt', text, final, language, turnState } as unknown as RelayInbound;
+      },
+    };
+    const h = await harness({ messages });
+    const live = await connectCall(h, 1);
+    for (const each of told) live.client.ws.send(frameOf(each));
+    await vi.waitFor(() => {
+      expect(live.record.received).toHaveLength(told.length);
+    });
+    const lines = told.map(([last, state]) => ({
+      relayType: 'prompt',
+      part: last ? 'final' : 'unfinished',
+      turnState: state ?? 'none',
+      fieldNames:
+        state === undefined
+          ? ['lang', 'last', 'type', 'voicePrompt']
+          : ['lang', 'last', 'turnState', 'type', 'voicePrompt'],
+    }));
+    const traced = { call: live.record.call.handle, event: 'relayMessage' };
+    expect(linesOf(h.capture, 'relay message received')).toStrictEqual(
+      lines.map((line) => ({ ...traced, ...line })),
+    );
+
+    for (const each of told) {
+      const early = await openClient(h);
+      early.ws.send(frameOf(each));
+      await expectPolicyClose(early);
+    }
+    expect(linesOf(h.capture, 'relay socket refused')).toStrictEqual(
+      lines.map((line) => ({
+        outcome: 'refused',
+        reason: 'not-setup',
+        frameKind: 'text',
+        ...line,
+      })),
+    );
+    const text = h.capture.textWithoutLoggerNumbers();
+    for (const value of ['Markerspeech', '4815', 'en-IN', '[redacted]']) {
       expect(text, value).not.toContain(value);
     }
     expect(text).not.toMatch(KEYPAD_CHARACTER);

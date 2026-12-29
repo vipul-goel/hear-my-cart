@@ -285,11 +285,21 @@ describe('[F08] the trace view of each arriving frame', () => {
       ],
       [
         { type: 'prompt', voicePrompt: 'Markerspeech', lang: 'en-US', last: true },
-        { relayType: 'prompt', fieldNames: ['lang', 'last', 'type', 'voicePrompt'] },
+        {
+          relayType: 'prompt',
+          part: 'final',
+          turnState: 'none',
+          fieldNames: ['lang', 'last', 'type', 'voicePrompt'],
+        },
       ],
       [
-        { type: 'prompt', voicePrompt: 'Markerspeech', last: false, turnState: 'interim' },
-        { relayType: 'prompt', fieldNames: ['last', 'turnState', 'type', 'voicePrompt'] },
+        { type: 'prompt', voicePrompt: 'Markerspeech', last: false },
+        {
+          relayType: 'prompt',
+          part: 'unfinished',
+          turnState: 'none',
+          fieldNames: ['last', 'type', 'voicePrompt'],
+        },
       ],
       [
         { type: 'dtmf', digit: '5' },
@@ -555,6 +565,8 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
     'relayType',
     'name',
     'speaking',
+    'part',
+    'turnState',
     'reportedType',
     'fieldNames',
     'valueFieldNames',
@@ -608,6 +620,8 @@ describe('[T15] the trace and refusal fields pass through the real logger unchan
     });
     expect(second).toMatchObject({
       relayType: 'prompt',
+      part: 'final',
+      turnState: 'none',
       fieldNames: ['last', 'type', 'voicePrompt'],
     });
     expect(third).toMatchObject({
@@ -1172,6 +1186,184 @@ describe('[T15] whether speech begins or stops, in the trace view and on its lin
     }
     const text = capture.textWithoutLoggerNumbers();
     for (const value of ['Marker', 'ON', 'Off', 'onoff', 'true', '4815', '[redacted]']) {
+      expect(text, value).not.toContain(value);
+    }
+    expect(text).not.toMatch(KEYPAD_CHARACTER);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * What a prompt was
+ * ------------------------------------------------------------------------------------------ */
+
+/** The words of the prompts below: none of them, nor any part of them, may reach a line. */
+const PROMPT_WORDS = 'Markerspeech my code is 4815';
+
+/** A frame of a prompt as the platform sends it. */
+const promptFrame = (last: unknown, turnState?: unknown): string =>
+  JSON.stringify({ type: 'prompt', voicePrompt: PROMPT_WORDS, lang: 'en-IN', last, turnState });
+
+/** A parsed prompt made by hand, with whatever the test puts in it. */
+const promptMessage = (fields: Record<string, unknown>): RelayInbound =>
+  ({ type: 'prompt', text: PROMPT_WORDS, language: 'en-IN', ...fields }) as unknown as RelayInbound;
+
+/** A prompt made by hand that has a getter under this name. */
+function promptWithGetter(name: string, get: () => unknown): RelayInbound {
+  const message = { type: 'prompt', text: PROMPT_WORDS, language: null };
+  return Object.defineProperty(message, name, { enumerable: true, get }) as unknown as RelayInbound;
+}
+
+describe('[F08][T15] what a prompt was, in the trace view and on its line', () => {
+  it('[F08] says in two fixed words whether it was final and where in the turn it stands', () => {
+    const cases: [final: boolean, state: string | undefined, part: string, word: string][] = [
+      [false, 'start', 'unfinished', 'start'],
+      [false, 'interim', 'unfinished', 'interim'],
+      [true, 'end', 'final', 'end'],
+      [true, 'start', 'final', 'start'],
+      [false, 'end', 'unfinished', 'end'],
+      [false, undefined, 'unfinished', 'none'],
+      [true, undefined, 'final', 'none'],
+    ];
+    for (const [final, state, part, turnState] of cases) {
+      const message = promptMessage({
+        final,
+        ...(state === undefined ? {} : { turnState: state }),
+      });
+      const view = traceViewOf(promptFrame(final, state), message);
+      expect(view).toStrictEqual({
+        relayType: 'prompt',
+        part,
+        turnState,
+        fieldNames:
+          state === undefined
+            ? ['lang', 'last', 'type', 'voicePrompt']
+            : ['lang', 'last', 'turnState', 'type', 'voicePrompt'],
+      });
+      expect(isFrozenView(view)).toBe(true);
+      // The log view, which every other line about a message uses, says neither.
+      expect(logViewOf(message)).toStrictEqual({ relayType: 'prompt' });
+    }
+  });
+
+  it('[F08] every type of message has exactly its own keys, whatever else it holds', () => {
+    const extra = { final: true, turnState: 'start', part: 'final' };
+    const observed = { shape: { reportedType: 'prompt', fieldNames: ['last'] } };
+    const speaking = { fields: { name: 'clientSpeaking', value: 'on', turnState: 'start' } };
+    const cases: [message: Record<string, unknown>, keys: string[]][] = [
+      [{ type: 'setup' }, ['relayType', 'fieldNames']],
+      [{ type: 'prompt' }, ['relayType', 'part', 'turnState', 'fieldNames']],
+      [{ type: 'dtmf', digit: '5' }, ['relayType', 'fieldNames']],
+      [{ type: 'interrupt' }, ['relayType', 'fieldNames']],
+      [{ type: 'error' }, ['relayType', 'fieldNames']],
+      [{ type: 'observed', ...observed }, ['relayType', 'reportedType', 'fieldNames']],
+      [{ type: 'info', fields: {} }, ['relayType', 'fieldNames', 'valueFieldNames']],
+      [
+        { type: 'info', ...speaking },
+        ['relayType', 'name', 'speaking', 'fieldNames', 'valueFieldNames'],
+      ],
+      [{ type: 'Markertype' }, ['relayType', 'fieldNames']],
+    ];
+    for (const [message, keys] of cases) {
+      const held = { ...message, ...extra } as unknown as RelayInbound;
+      const view = traceViewOf(promptFrame(true, 'start'), held);
+      expect(Object.keys(view), String(message.type)).toEqual(keys);
+    }
+  });
+
+  it('[T15] any other value of a message made by hand gives a fixed word, runs nothing of it and never throws', () => {
+    let calls = 0;
+    const trap = (): never => {
+      calls += 1;
+      throw new Error('trap');
+    };
+    const speaksLikeText = { toString: trap, valueOf: trap, toJSON: trap };
+    const proxied = new Proxy(
+      {},
+      { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, ownKeys: trap, has: trap },
+    );
+    const others: unknown[] = [
+      '4815',
+      4815,
+      'Markervalue',
+      'START',
+      ' start',
+      'start\n',
+      `st${chars(0x200b)}art`,
+      'true',
+      'final',
+      'none',
+      '',
+      1,
+      null,
+      undefined,
+      ['start'],
+      { start: true },
+      Object('start') as unknown,
+      Object(true) as unknown,
+      Symbol('start'),
+      speaksLikeText,
+      proxied,
+    ];
+    const frame = promptFrame(true, 'start');
+    const wordsFor = (message: RelayInbound): unknown[] => {
+      let view: RelayTraceView | undefined;
+      expect(() => {
+        view = traceViewOf(frame, message);
+      }).not.toThrow();
+      expect(view?.fieldNames).toEqual(['lang', 'last', 'turnState', 'type', 'voicePrompt']);
+      return [view?.part, view?.turnState];
+    };
+    for (const value of others) {
+      expect(wordsFor(promptMessage({ final: value, turnState: 'start' }))).toEqual([
+        'unfinished',
+        'start',
+      ]);
+      expect(wordsFor(promptMessage({ final: true, turnState: value }))).toEqual(['final', 'none']);
+    }
+    // A getter is never run, whether it throws or gives one of the words.
+    for (const get of [trap, () => ((calls += 1), true), () => ((calls += 1), 'start')]) {
+      for (const name of ['final', 'turnState']) {
+        expect(wordsFor(promptWithGetter(name, get)), name).toEqual(['unfinished', 'none']);
+      }
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('[F08][T15] through the real logger the two words are written as they are, and nothing else of a prompt: not its words, their number, their length or its language', () => {
+    const capture = createLineCapture();
+    const logger = createLogger({ destination: capture.destination });
+    const expected: string[][] = [];
+    const write = (fields: Record<string, unknown>, part: string, turnState: string): void => {
+      const view = traceViewOf(promptFrame(true), promptMessage(fields));
+      logger.info({ call: 'callhandle', event: 'relayMessage', ...view }, 'relay message received');
+      expected.push([part, turnState]);
+    };
+    for (const part of ['final', 'unfinished']) {
+      for (const turnState of ['start', 'interim', 'end']) {
+        write({ final: part === 'final', turnState }, part, turnState);
+      }
+      write({ final: part === 'final' }, part, 'none');
+    }
+    // Words of any number and length, and values that are none of the known ones.
+    for (const text of ['', 'yes', 'yes '.repeat(300), '4815162342']) {
+      write({ text, final: true, turnState: 'end' }, 'final', 'end');
+    }
+    for (const value of ['4815', 4815, { code: '4815' }, 'Markervalue']) {
+      write({ final: value, turnState: value }, 'unfinished', 'none');
+    }
+    expect(recordsOf(capture)).toStrictEqual(
+      expected.map(([part, turnState]) => ({
+        call: 'callhandle',
+        event: 'relayMessage',
+        relayType: 'prompt',
+        part,
+        turnState,
+        fieldNames: ['lang', 'last', 'type', 'voicePrompt'],
+        msg: 'relay message received',
+      })),
+    );
+    const text = capture.textWithoutLoggerNumbers();
+    for (const value of ['Marker', 'my code', 'yes', 'en-IN', '4815', '[redacted]']) {
       expect(text, value).not.toContain(value);
     }
     expect(text).not.toMatch(KEYPAD_CHARACTER);
