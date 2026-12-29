@@ -44,7 +44,7 @@ async function openCheckout(): Promise<Checkout> {
 }
 
 /** 2 after the offer to withdraw. As built. */
-const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 
 /** What the platform says went wrong. No word of it may reach the log. */
 const DESCRIPTION = 'a marmalade of refused syllables';

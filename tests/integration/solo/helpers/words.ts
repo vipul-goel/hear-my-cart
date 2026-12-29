@@ -15,7 +15,7 @@ export const RECEIVED = 'The simulated cashier received your request and is chec
 /** The same, said for the first time once the review has begun or is over. As built. */
 export const RECEIVED_ALONE = 'The simulated cashier received your request.';
 /** 2 at the offer to withdraw, on a staffed call and in a solo demo. */
-export const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+export const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 /** After a resolved request. */
 export const ASK_ANOTHER = "Ask about another item, or say, I'm finished.";
 /** The same while speech is paused. As built. */

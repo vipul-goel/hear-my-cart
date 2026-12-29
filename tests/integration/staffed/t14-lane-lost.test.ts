@@ -34,7 +34,7 @@ const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
 
 /** 2 after the offer to withdraw. As built. */
-const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 
 /* What ends the call when its lane is gone, written out in full. As built. */
 const RESET_LINE =

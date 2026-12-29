@@ -8,6 +8,7 @@ import {
   KEY_AFTER_INTERRUPTION,
   NOTHING_HERE,
   NO_BREAD,
+  OFFER_TOO_EARLY,
   ONE_COFFEE,
   ONE_FILTER_COFFEE,
   ON_SCREEN,
@@ -338,7 +339,7 @@ describe('[T06] no terminal action by voice', () => {
     expect(await caller.press('6')).toEqual([ON_SCREEN, offer]);
     expect(await caller.press('1')).toEqual([]);
     await caller.hearReadbackOut();
-    expect(caller.heard(), 'the early 1 is answered after the offer').toEqual([TOO_EARLY]);
+    expect(caller.heard(), 'the early 1 is answered after the offer').toEqual([OFFER_TOO_EARLY]);
     await hearLineOutAndQuestion(caller, offer);
     expectOnlyCard(world, a, card);
     world.model.whenAsked('Yes, withdraw it.', () => ({
@@ -406,7 +407,11 @@ describe('[T06] a consent is bound to the line that was read back', () => {
     const { caller, cashier } = a;
     await askFor(world, a, ONE_COFFEE);
     expect(await caller.interrupt()).toEqual([]);
-    await askFor(world, a, NO_BREAD);
+    world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
+    expect(await caller.say(NO_BREAD.words), 'the request that is gone, and the new one').toEqual([
+      'Your request for instant coffee was cancelled. Nothing was sent.',
+      NO_BREAD.readback,
+    ]);
     expect(await caller.press('1')).toEqual([]);
     await caller.hearReadbackOut();
     expect(caller.heard(), 'the early 1 is answered after the readback').toEqual([TOO_EARLY]);

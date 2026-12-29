@@ -80,13 +80,13 @@ const STOPPED = {
   draft:
     'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.',
   offer:
-    'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.',
+    'The message was interrupted three times, so your request was not withdrawn. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.',
 } as const;
 const STOPPED_WHILE_PAUSED = {
   draft:
     'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
   offer:
-    'The message was interrupted three times, so nothing was sent. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
+    'The message was interrupted three times, so your request was not withdrawn. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
 } as const;
 
 /** The call's line when it cannot tell whether a reading finished playing, word for word. */

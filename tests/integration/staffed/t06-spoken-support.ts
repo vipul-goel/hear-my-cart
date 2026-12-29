@@ -36,7 +36,7 @@ export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
 export const SAY_YES_OR_NO = 'Please say yes or no.';
 export const REFUSED: Readonly<Record<Kind, string>> = {
   draft: 'Request cancelled. Nothing was sent.',
-  withdrawal: 'Nothing was sent. Your request was not withdrawn and is still open.',
+  withdrawal: 'Your request was not withdrawn and is still open.',
 };
 
 /**

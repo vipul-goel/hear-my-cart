@@ -55,7 +55,7 @@ const THREE_ALERT = 'Three packets of instant coffee are on the register.';
 const ONE_ALERT = 'One packet of instant coffee is on the register.';
 
 /** 2 after the offer to withdraw. As built. */
-const KEPT_OPEN = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT_OPEN = 'Your request was not withdrawn and is still open.';
 
 /** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
 const ONE_MOMENT = 'One moment.';

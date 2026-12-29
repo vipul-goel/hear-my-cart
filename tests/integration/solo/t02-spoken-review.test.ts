@@ -6,6 +6,7 @@ import {
   BREAD_PRICE,
   BREAD_PRICE_REVIEWED,
   ITEMS,
+  KEPT_OPEN,
   NUMBER_A,
   NUMBER_B,
   SAMPLE,
@@ -200,7 +201,7 @@ describe('[T02] a caller who wants the request back', () => {
     const { caller, ear } = sent;
     await askForOffer(sent);
     const kept = await caller.press('2');
-    expect(kept.join(' ')).toMatch(/not withdrawn/i);
+    expect(kept).toEqual([KEPT_OPEN]);
     expect(kept.join(' ')).not.toMatch(/\b9\b|\bnine\b/i);
     ear.note(kept);
     await reviewBegins(sent);

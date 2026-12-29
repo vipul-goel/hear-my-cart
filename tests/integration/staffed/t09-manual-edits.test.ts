@@ -36,7 +36,7 @@ import {
 
 const STALE_COFFEE = closedAsStale('instant coffee');
 /** 2 after the offer to withdraw. As built: no section words it. */
-const REQUEST_KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const REQUEST_KEPT = 'Your request was not withdrawn and is still open.';
 
 /** The same request once three packets are on the bill: the readback names what is there now. */
 const ONE_COFFEE_OF_THREE: SpokenRequest = {

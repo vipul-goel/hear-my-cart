@@ -135,11 +135,16 @@ export const KEY_AFTER_INTERRUPTION =
 /** The fail-closed tracker could not tell that a readback finished. As built. */
 export const PLAYBACK_UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+/** The same of an offer to withdraw, and a key before that offer can be answered (section 6.8). */
+export const OFFER_PLAYBACK_UNCERTAIN =
+  'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.';
+export const OFFER_TOO_EARLY =
+  'That key came too early, so it did not count. Your request was not withdrawn.';
 /** After the third interrupted readback, and after the third interrupted offer to withdraw. */
 export const READBACK_STOPPED =
   'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
 export const OFFER_STOPPED =
-  'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
+  'The message was interrupted three times, so your request was not withdrawn. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
 /** In place of a readback while the bill cannot be checked, in answer to speech and to 7 alike. */
 export const READBACK_WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';

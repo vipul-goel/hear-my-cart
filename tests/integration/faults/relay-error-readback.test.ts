@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   COFFEE_READBACK,
   NOTHING_HERE,
+  OFFER_TOO_EARLY,
   ONE_COFFEE,
   ON_SCREEN,
   REQUEST_CANCELLED,
@@ -99,7 +100,7 @@ describe('[T06] a readback the caller hears twice after a platform error', () =>
     expect(await errorOn(world, caller)).toEqual([offer]);
     expect(await caller.press('1')).toEqual([]);
     await world.pass(world.config.timing.coalesceMs);
-    expect(caller.heard()).toEqual([TOO_EARLY]);
+    expect(caller.heard()).toEqual([OFFER_TOO_EARLY]);
     expect(cashier.card(), 'the 1 while it plays').toEqual(card);
 
     await caller.hearReadbackOut();

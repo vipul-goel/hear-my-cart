@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   NOTHING_HERE,
+  OFFER_PLAYBACK_UNCERTAIN,
   ONE_COFFEE,
   ON_SCREEN,
   PLAYBACK_UNCERTAIN,
@@ -223,7 +224,7 @@ describe('[T06] the event tracker on the real server', () => {
     // The news of the screen has played, and the offer is playing.
     await caller.relay.startPlaying({ pass, sentences: 1 });
     await caller.relay.cutWithKey('1', { pass });
-    expect(caller.heard()).toEqual([PLAYBACK_UNCERTAIN, offer]);
+    expect(caller.heard()).toEqual([OFFER_PLAYBACK_UNCERTAIN, offer]);
     expectOneCard(call);
     await hearToTheEnd(call);
     expectOneCard(call);

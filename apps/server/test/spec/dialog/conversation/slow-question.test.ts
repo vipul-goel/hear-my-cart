@@ -100,8 +100,13 @@ const CANNOT_HELP_AGAIN = "I can't help with that. Press 0 for help.";
 /** The same while a confirmation waits: its question comes right after it. */
 const CANNOT_HELP_WHILE_READING = "I can't help with that.";
 const WHICH_ITEM = 'Which item do you mean?';
-const NOT_CONFIRMED =
-  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+/** By what is read: a request, or an offer to withdraw one. */
+const NOT_CONFIRMED = {
+  draft:
+    'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+  offer:
+    'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
+} as const;
 const COFFEE_READBACK =
   'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
 const DECLINED =
@@ -436,7 +441,7 @@ describe('[T06] [T12] a slow question while a confirmation waits for its answer'
       // A 1 before the gate arms.
       await player.startPlaying({ pass, sentences: 1 });
       await player.cutWithKey('1', { pass });
-      expect(h.fresh(), 'a 1 over the reading').toEqual([NOT_CONFIRMED, reading]);
+      expect(h.fresh(), 'a 1 over the reading').toEqual([NOT_CONFIRMED[subject], reading]);
       call.expectNothing('a 1 over the reading');
 
       await hearOut(call);
@@ -567,7 +572,7 @@ describe('[T06] [T12] a slow question whose answer is a request', () => {
       const call = await joined();
       const { h, player, pass, mark } = call;
       await player.cutWithKey('1', { pass, answered });
-      expect(h.fresh()).toEqual([NOT_CONFIRMED, COFFEE_READBACK]);
+      expect(h.fresh()).toEqual([NOT_CONFIRMED.draft, COFFEE_READBACK]);
       expectNothingSent(h, mark, 'the 1 over it');
       expect(await after(call, HOLD_WAIT_MS)).toEqual([]);
       await hearOut(call);

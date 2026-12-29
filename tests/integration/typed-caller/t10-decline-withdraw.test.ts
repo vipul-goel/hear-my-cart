@@ -4,9 +4,9 @@ import { ITEMS } from '../../e2e/register/demo-data.js';
 import { KEPT_OPEN, TWO_COFFEES } from '../solo/helpers/words.js';
 import {
   COFFEE_READBACK,
+  OFFER_TOO_EARLY,
   ON_SCREEN,
   SENDING,
-  TOO_EARLY,
   TWO_PACKETS_SHOWN,
   declined,
   readyBlocked,
@@ -80,7 +80,7 @@ describe('[T10] a request of a typed call that changes nothing', () => {
     await person.types('/6');
     await person.sees(pressed('6'), ...agent(ON_SCREEN));
     await person.types('/1');
-    await person.sees(pressedEarly('1'), ...agent(OFFER, TOO_EARLY));
+    await person.sees(pressedEarly('1'), ...agent(OFFER, OFFER_TOO_EARLY));
     // The line about the 1 was the last one said. After a silence the offer is made once more.
     await person.sees(...agent(OFFER, SAY_YES_OR_NO));
     expect(cashier.card()).toEqual(card);

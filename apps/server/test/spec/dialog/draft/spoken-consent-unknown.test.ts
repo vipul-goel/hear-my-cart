@@ -39,7 +39,7 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
       await call.hearOut();
       await call.pass(2_000);
       await call.speak('Yes.');
-      expect(call.heard()).toEqual([CANNOT_CONFIRM, question]);
+      expect(call.heard()).toEqual([CANNOT_CONFIRM[kind], question]);
     }
     for (let more = 0; more < 2; more += 1) {
       await call.hearOut();
@@ -57,7 +57,7 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
   it('[T06] in silence it reads the question twice more by itself and no oftener, says that the time is up, and stops', async () => {
     const call = await unknown(kind);
     await call.silence(50_000);
-    const own = [CANNOT_CONFIRM, call.question];
+    const own = [CANNOT_CONFIRM[kind], call.question];
     // By the call's estimate of how long its lines take, the 45 seconds are up here before the second
     // reading was followed by its silence. Never more than two readings, and never silence without an
     // end.

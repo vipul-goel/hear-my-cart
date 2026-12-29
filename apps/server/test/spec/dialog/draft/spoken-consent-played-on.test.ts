@@ -45,7 +45,10 @@ async function play(call: QuestionCall, lines: readonly string[], key?: string):
 async function playedOn(setting: Setting): Promise<QuestionCall> {
   const call = await asking(setting);
   await play(call, call.player.unheard(), '1');
-  expect(call.heard(), 'said once, at the key').toEqual([CANNOT_CONFIRM, call.question]);
+  expect(call.heard(), 'said once, at the key').toEqual([
+    CANNOT_CONFIRM[setting.kind],
+    call.question,
+  ]);
   await call.pass(GUARD_MS);
   expect(call.gate(), 'the late end of the first reading lets nothing count').toBe('reading');
   call.expectNothing();
@@ -57,7 +60,7 @@ describe.each(titledSettings(SETTINGS.filter(({ tracker }) => tracker === 'event
   (_title, setting) => {
     it('[T06] does nothing, and one clear yes after the new reading does it once', async () => {
       const call = await playedOn(setting);
-      await play(call, [CANNOT_CONFIRM, call.question]);
+      await play(call, [CANNOT_CONFIRM[setting.kind], call.question]);
       await call.pass(GUARD_MS);
       expect(call.gate()).toBe('armed');
       call.expectNothing('hearing the new reading');
@@ -76,7 +79,7 @@ describe.each(titledSettings(SETTINGS.filter(({ tracker }) => tracker === 'event
 
     it('[T06] without a sign of the caller the question comes no more after the new reading: "Please say yes or no." once, and then the time is up', async () => {
       const call = await playedOn(setting);
-      await play(call, [CANNOT_CONFIRM, call.question]);
+      await play(call, [CANNOT_CONFIRM[setting.kind], call.question]);
       await call.pass(7_000);
       expect(call.heard()).toEqual([SAY_YES_OR_NO]);
       await play(call, [SAY_YES_OR_NO]);

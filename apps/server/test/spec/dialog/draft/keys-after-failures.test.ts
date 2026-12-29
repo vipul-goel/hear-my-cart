@@ -150,13 +150,19 @@ describe.each(titledSettings(settingsOf('event', 'scripted', 'fail-closed')))(
 describe.each(titledSettings(settingsOf('fail-closed')))('[T06][T12] %s', (_title, setting) => {
   it('[T06][T12] a yes that the call cannot count is a failed answer, before other words and after them', async () => {
     const yesFirst = await asking(setting);
-    expect(await saidTo(yesFirst, 'Yes.')).toEqual([CANNOT_CONFIRM, yesFirst.question]);
+    expect(await saidTo(yesFirst, 'Yes.')).toEqual([
+      CANNOT_CONFIRM[setting.kind],
+      yesFirst.question,
+    ]);
     expect(await fails(yesFirst, MODEL_DOWN)).toEqual([DID_NOT_CATCH, yesFirst.withKeys]);
     yesFirst.expectNothing();
 
     const yesSecond = await asking(setting);
     expect(await fails(yesSecond, MODEL_DOWN)).toEqual([DID_NOT_CATCH, yesSecond.question]);
-    expect(await saidTo(yesSecond, 'Yes.')).toEqual([CANNOT_CONFIRM, yesSecond.withKeys]);
+    expect(await saidTo(yesSecond, 'Yes.')).toEqual([
+      CANNOT_CONFIRM[setting.kind],
+      yesSecond.withKeys,
+    ]);
     yesSecond.expectNothing();
   });
 
@@ -165,7 +171,7 @@ describe.each(titledSettings(settingsOf('fail-closed')))('[T06][T12] %s', (_titl
     await call.silence(16_000);
     const own = call.heard();
     expect(own.length, 'the call read it again').toBeGreaterThan(0);
-    expect(own.filter((line) => line !== CANNOT_CONFIRM)).toEqual(
+    expect(own.filter((line) => line !== CANNOT_CONFIRM[setting.kind])).toEqual(
       own.filter((line) => line === call.question),
     );
     expect(await fails(call, ONLY_LISTENS)).toEqual([SAY_YES_OR_NO, call.question]);

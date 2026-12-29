@@ -95,7 +95,9 @@ const CANNOT_CHECK = 'I cannot check the bill right now.';
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const CHECKOUT_CLOSED = 'The checkout is closed. Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
-const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const KEPT = 'Your request was not withdrawn and is still open.';
+/** Said before the readback of a request that takes the place of the coffee request. */
+const COFFEE_CANCELLED = 'Your request for instant coffee was cancelled. Nothing was sent.';
 const HOW_MANY = 'How many should remain?';
 /** The recovery prompt while a confirmation waits. */
 const RECOVERY_WITH_NO_KEY = "Sorry, I didn't catch that.";
@@ -1030,7 +1032,7 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
     ]);
   });
 
-  it('[T06] the coffee readback heard to the end, then a new change the call can read back: only the new readback, which replaces the coffee request', async () => {
+  it('[T06] the coffee readback heard to the end, then a new change the call can read back: only that the coffee request was cancelled, and the new readback, which replaces it', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
     await coffeeDraftArmed(h, model);
@@ -1043,7 +1045,10 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
     expect(now?.id, 'the confirmation that waits now').not.toBe(before.id);
     const readback = h.tracker.sent().find((utterance) => utterance.id === now?.utteranceId);
     expect(readback?.text, 'the new readback').toMatch(/\btea\b/i);
-    expect(heard, 'what the caller hears for the words').toEqual([readback?.text]);
+    expect(heard, 'what the caller hears for the words').toEqual([
+      COFFEE_CANCELLED,
+      readback?.text,
+    ]);
     expect(heard.join(' '), 'a reminder').not.toContain(STILL_WAITING);
   });
 });

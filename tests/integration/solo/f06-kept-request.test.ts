@@ -16,11 +16,11 @@ import {
   NOTHING_WAITING,
   NUMBER_A,
   OFFER_STOPPED,
+  OFFER_TOO_EARLY,
   ONE_COFFEE,
   RECEIVED,
   SENDING,
   SPEECH_PAUSED,
-  TOO_EARLY,
   askInDemo,
   billNowShows,
   hearWithdrawOffer,
@@ -54,12 +54,11 @@ const MENU_LEFT = 'You have left the keypad menu.';
 /** 9 in the item list of the keypad menu in a solo demo (section 6.8). */
 const NOTHING_IN_MENU = 'That key does nothing here. Press 0 to leave the keypad menu.';
 /** 2 at the offer, once the request is no longer open as the line is sent. As built. */
-const KEPT_CLOSED = 'Nothing was sent. Your request was not withdrawn. Press 6 for its status.';
+const KEPT_CLOSED = 'Your request was not withdrawn. Press 6 for its status.';
 /** Star at the offer, after the pause message. As built. */
-const KEPT_ON_PAUSE = 'Nothing was sent. Your request was not withdrawn.';
+const KEPT_ON_PAUSE = 'Your request was not withdrawn.';
 /** No key for 45 seconds after the offer. As built. */
-const OFFER_TIMED_OUT =
-  'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.';
+const OFFER_TIMED_OUT = 'The offer to withdraw timed out. Your request was not withdrawn.';
 
 /** Longer than the wait after which an interrupted offer is read again. */
 const READ_AGAIN_MS = 12_000;
@@ -272,7 +271,7 @@ describe('[F06] a solo request kept with 2 is reviewed', () => {
     expect(await caller.press('6')).toEqual([RECEIVED, OFFER]);
     expect(await caller.press('9'), '9 while the offer is said').toEqual([]);
     await caller.hearReadbackOut();
-    expect(caller.heard(), 'the key did not count').toEqual([TOO_EARLY]);
+    expect(caller.heard(), 'the key did not count').toEqual([OFFER_TOO_EARLY]);
     expectWaiting(call);
     await caller.hearReadbackOut();
     expect(caller.heard(), 'nobody answers after that line: the offer again').toEqual([OFFER]);
@@ -301,7 +300,7 @@ describe('[F06] a solo request kept with 2 is reviewed', () => {
     { how: 'the offer heard to its end', early: false },
     { how: 'the offer still being said', early: true },
   ])(
-    '[F06] 2 and 9 at once, $how: the request is reviewed once, and the line for the 2, sent after that, does not say that the request is still open; 7 says it so again',
+    '[F06] 2 and 9 at once, $how: the request is reviewed once, and the line for the 2, sent after that, does not say that the request is still open; 7 then says what the bill now shows in its place',
     async ({ early }) => {
       const call = await withRequestWaiting();
       const { shop, caller } = call;
@@ -314,7 +313,7 @@ describe('[F06] a solo request kept with 2 is reviewed', () => {
         KEPT_CLOSED,
       ]);
       expectAppliedOnce(call);
-      expect(await pressUntilSilent(world, caller, '7')).toEqual([KEPT_CLOSED]);
+      expect(await pressUntilSilent(world, caller, '7')).toEqual([ONE_PACKET]);
       expectAppliedOnce(call);
     },
   );
@@ -465,16 +464,14 @@ describe('[F06] 7 while a request waits for its review', () => {
   });
 
   it.each(['79', '97'])(
-    '[F06][T12] after the line for a 2, %s at once: the request is no longer open as the repeat is sent, so the repeat does not say that it is, and the request is reviewed once',
+    '[F06][T12] after the line for a 2, %s at once: the request is no longer open as the repeat is sent, so the caller hears its outcome, once, and nothing of the 2 any more, also at the next 7; the request is reviewed once',
     async (keys) => {
       const call = await withRequestWaiting();
       const { shop, caller } = call;
       await keepWithTwo(call);
-      expect(await pressUntilSilent(shop.world, caller, keys)).toEqual([
-        ONE_PACKET,
-        ASK_ANOTHER,
-        KEPT_CLOSED,
-      ]);
+      expect(await pressUntilSilent(shop.world, caller, keys)).toEqual([ONE_PACKET, ASK_ANOTHER]);
+      expectAppliedOnce(call);
+      expect(await pressUntilSilent(shop.world, caller, '7')).toEqual([ONE_PACKET]);
       expectAppliedOnce(call);
     },
   );

@@ -66,14 +66,19 @@ export function expectRecoveryThenReading(heard: readonly string[], reading: str
   expect(heard, 'the line for the words, and the question again').toEqual([SORRY, reading]);
 }
 
+/** The question with its keys, as it is from the second failed answer in a row on. */
+export const withKeys = (reading: string): string =>
+  `${reading} Say yes or no, or press 1 for yes, 2 for no.`;
+
 /**
  * Fails unless what was heard is the line after two questions back, which names no key and no
- * request while a confirmation is pending, and then the question, once.
+ * request while a confirmation is pending, and then the question, once. That line stands for two
+ * failed answers, so the question has its keys.
  */
 export function expectKeypadThenReading(heard: readonly string[], reading: string): void {
   expect(heard, 'the line for the words, and the question again').toEqual([
     USE_THE_KEYPAD,
-    reading,
+    withKeys(reading),
   ]);
 }
 
@@ -103,7 +108,7 @@ export const REQUEST_OPEN = 'A request is already open. You can ask for its stat
 export const REQUEST_CANCELLED = 'Request cancelled. Nothing was sent.';
 
 /** The line when 2 keeps the open request the call offered to withdraw. */
-export const REQUEST_KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+export const REQUEST_KEPT = 'Your request was not withdrawn and is still open.';
 
 /* ------------------------------------------------------------------------------------------ *
  * Bills, words and replies

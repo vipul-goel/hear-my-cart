@@ -216,8 +216,7 @@ describe('[T06] how long a real question waits', () => {
     },
     {
       kind: 'withdrawal',
-      timedOut:
-        'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+      timedOut: 'The offer to withdraw timed out. Your request was not withdrawn.',
     },
   ] as const)(
     '[T06][F05] a $kind waits 45 seconds from its opening, and not the 120 of the keypad test',

@@ -11,6 +11,8 @@ import {
   CANNOT_CONFIRM,
   DRAFTS,
   GUARD_MS,
+  KEY_AFTER_CUT,
+  KEY_TOO_EARLY,
   NOT_COUNTED,
   REFUSED,
   SETTINGS,
@@ -193,18 +195,15 @@ const BEFORE: readonly (readonly [
 
 const SEEDS = [1, 2, 3, 4, 5, 6] as const;
 
-/** Said for a key that came before the request was replayed, and for one over the replay. */
-const CUT_BY_A_KEY = 'The message was interrupted, so that key did not count. Nothing was sent.';
-const OVER_THE_REPLAY = 'That key came too early, so it did not count. Nothing was sent.';
-
 /**
- * What is said before the last reading of a walk. In one walk the last 1 comes when the replay was
- * sent already. The event tracker has heard nothing of it by then, so there the last reading is a new
- * one; the scripted one knows that it was cut off, and it is replayed once more.
+ * What is said before the last reading of a walk: the line for a key that came before the replay. In
+ * one walk the last 1 comes when the replay was sent already. The event tracker has heard nothing of
+ * it by then, so there the last reading is a new one; the scripted one knows that it was cut off, and
+ * it is replayed once more.
  */
-function beforeLastReading({ tracker }: Setting, presses: number, seed: number): string {
-  if (presses !== 4 || seed !== 3) return CUT_BY_A_KEY;
-  return tracker === 'event' ? CANNOT_CONFIRM : OVER_THE_REPLAY;
+function beforeLastReading({ kind, tracker }: Setting, presses: number, seed: number): string {
+  if (presses !== 4 || seed !== 3) return KEY_AFTER_CUT[kind];
+  return tracker === 'event' ? CANNOT_CONFIRM[kind] : KEY_TOO_EARLY[kind];
 }
 
 /**
@@ -250,7 +249,7 @@ describe.each(titledSettings())('[T06] %s: 1 again and again', (_title, setting)
             line,
             call.question,
           ]);
-          if (line !== CANNOT_CONFIRM) await firstAnswerToReplay(call, by);
+          if (line !== CANNOT_CONFIRM[setting.kind]) await firstAnswerToReplay(call, by);
         }
         // After the line for a key that came too early, a yes first has the question asked again.
         if (by === 'yes' && call.lines().at(-1)?.includes(call.question) !== true) {

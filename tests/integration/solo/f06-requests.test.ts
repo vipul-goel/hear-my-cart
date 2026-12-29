@@ -120,7 +120,7 @@ const ONE_PACKET = billNowShows('one packet', 90_000);
 const OFFER_LIFE_MS = 45_000;
 /** The request closed while an offer to withdraw it waited for its key. As built. */
 const OFFER_OVERTAKEN =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 
 const MOMENTS: readonly Moment[] = [
   {
@@ -318,10 +318,11 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     let offeredAt = world.scheduler.now();
     await hearWithdrawOffer(caller, 'instant coffee');
     // Each offer is refused and the next asked for in the same moment, before it could time out. The
-    // last one still waits for its key as the request expires.
+    // last one still waits for its key as the request expires. The wait is so long that this one ends
+    // less than 5 seconds before that.
     for (let offers = 0; offeredAt + OFFER_LIFE_MS <= sentAt + 120_000; offers += 1) {
       expect(offers).toBeLessThan(20);
-      await world.pass(10_000);
+      await world.pass(11_500);
       expect(caller.heard(), 'asked for an answer, once for each offer').toEqual([SAY_YES_OR_NO]);
       offeredAt = world.scheduler.now();
       expect(await caller.press('26')).toEqual([

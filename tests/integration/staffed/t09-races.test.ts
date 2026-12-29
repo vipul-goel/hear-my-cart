@@ -178,7 +178,7 @@ describe('[T09] the caller withdraws and the cashier approves', () => {
     expect(a.caller.heard(), 'of the approval').toEqual([
       billNowShows('one packet', 90_000),
       // Said by the call itself, so it names no key.
-      `${NOT_WITHDRAWN} Nothing was sent. You can ask for its status.`,
+      `${NOT_WITHDRAWN} You can ask for its status.`,
     ]);
     expect(await a.caller.press('1'), 'of the 1').toEqual([NOTHING_HERE]);
     await a.caller.hearEverythingOut();

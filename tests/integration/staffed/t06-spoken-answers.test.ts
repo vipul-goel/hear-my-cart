@@ -5,6 +5,7 @@ import {
   APPLIED,
   DRAFT_TIMED_OUT,
   ITEMS,
+  OFFER_TOO_EARLY,
   ON_SCREEN,
   SENDING,
   TOO_EARLY,
@@ -52,7 +53,13 @@ import {
 /** What ends each question when nobody has answered it for 45 seconds. As built. */
 const TIME_IS_UP: Readonly<Record<Kind, string>> = {
   draft: DRAFT_TIMED_OUT,
-  withdrawal: 'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+  withdrawal: 'The offer to withdraw timed out. Your request was not withdrawn.',
+};
+
+/** What a key gets that came before each question could be answered. */
+const KEY_TOO_EARLY: Readonly<Record<Kind, string>> = {
+  draft: TOO_EARLY,
+  withdrawal: OFFER_TOO_EARLY,
 };
 
 interface Asked {
@@ -253,7 +260,7 @@ describe.each(KINDS)('[T06] a spoken answer to a %s on a staffed call', (kind) =
       const { caller } = asked.party;
       expect(await caller.press('1')).toEqual([]);
       await caller.hearOut();
-      expect(caller.heard()).toEqual([TOO_EARLY]);
+      expect(caller.heard()).toEqual([KEY_TOO_EARLY[kind]]);
       await caller.hearOut();
       expect(caller.heard(), 'while the line about the key plays').toEqual([]);
       expectNothingDone(asked);

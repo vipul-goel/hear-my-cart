@@ -147,7 +147,7 @@ describe.each(titledSettings(CANNOT_TELL))(
     it('[T06][T12] a yes there is one failure, not two: the question that "repeat" brings has no keys, and words in vain after the yes are the second failure', async () => {
       const call = await afterAnswer(setting);
       expect(await says(call, 'Yes.')).toEqual([STILL_CANNOT_TELL[setting.kind]]);
-      expect(await says(call, 'Repeat.')).toEqual([CANNOT_CONFIRM, call.question]);
+      expect(await says(call, 'Repeat.')).toEqual([CANNOT_CONFIRM[setting.kind], call.question]);
       call.expectNothing();
 
       const other = await afterAnswer(setting);
@@ -159,13 +159,13 @@ describe.each(titledSettings(CANNOT_TELL))(
     it('[T06][T12] one failure is counted once: the question that "repeat" brings after it has no keys, and after two it has them', async () => {
       const once = await afterAnswer(setting);
       await says(once, NOT_CAUGHT);
-      expect(await says(once, 'Repeat.')).toEqual([CANNOT_CONFIRM, once.question]);
+      expect(await says(once, 'Repeat.')).toEqual([CANNOT_CONFIRM[setting.kind], once.question]);
       once.expectNothing();
 
       const twice = await afterAnswer(setting);
       await says(twice, NOT_CAUGHT);
       await says(twice, NOT_CAUGHT);
-      expect(await says(twice, 'Repeat.')).toEqual([CANNOT_CONFIRM, twice.withKeys]);
+      expect(await says(twice, 'Repeat.')).toEqual([CANNOT_CONFIRM[setting.kind], twice.withKeys]);
       twice.expectNothing();
     });
 
@@ -247,7 +247,7 @@ describe.each(titledSettings(BOTH))('[T06][T12] %s, given up after yeses', (_tit
     await says(call, NOT_CAUGHT);
     await hearOutQuickly(call);
     await call.press('1');
-    expect(call.heard()).toEqual([CANNOT_CONFIRM, call.withKeys]);
+    expect(call.heard()).toEqual([CANNOT_CONFIRM[setting.kind], call.withKeys]);
     call.expectNothing('a 1, at once');
     await call.silence(3_000);
     call.expectNothing('a 1');
@@ -279,7 +279,7 @@ describe.each(titledSettings(BOTH))('[T06][T12] %s, given up after yeses', (_tit
       await hearOutQuickly(call);
       const asked = call.asked.length;
       await act(call);
-      expect(call.heard()).toEqual([CANNOT_CONFIRM, call.withKeys]);
+      expect(call.heard()).toEqual([CANNOT_CONFIRM[setting.kind], call.withKeys]);
       expect(call.asked.length - asked, 'questions to the model').toBe(0);
       call.expectNothing('the reading');
       if (call.knowsNoEnd) {

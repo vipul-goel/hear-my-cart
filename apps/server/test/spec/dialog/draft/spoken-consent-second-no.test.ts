@@ -69,6 +69,16 @@ async function sayOverUnheard(call: QuestionCall, text: string): Promise<string[
   return call.heard();
 }
 
+/**
+ * A part of the line is heard: its first sentence, which the platform reports as played, or for as long
+ * a part of its only sentence, of which the platform reports nothing until it is cut off.
+ */
+async function hearAPart(call: QuestionCall, line: string): Promise<void> {
+  const sentences = line === REFUSED.withdrawal ? 0 : 1;
+  await call.player.startPlaying({ pass: call.pass, sentences });
+  if (sentences === 0) await call.pass(1_400);
+}
+
 /** Time passes up to so long after `since`. */
 async function passTo(call: QuestionCall, since: number, ms: number): Promise<void> {
   const left = since + ms - call.now();
@@ -118,7 +128,7 @@ describe.each(titledSettings(EVERY_TRACKER))('[T06] %s: a second no', (_title, s
       const asked = call.asked.length;
       await cancel(call);
       expect(call.heard()).toEqual([line]);
-      await call.player.startPlaying({ pass: call.pass, sentences: 1 });
+      await hearAPart(call, line);
       expect(await sayOverUnheard(call, 'No.')).toEqual([]);
       expectOnlyWords(call, asked);
     });
@@ -139,7 +149,7 @@ describe.each(titledSettings(EVERY_TRACKER))('[T06] %s: a second no', (_title, s
       await cancel(call);
       expect(call.heard()).toEqual([line]);
       expect(await sayOverUnheard(call, 'No.')).toEqual([line]);
-      await call.player.startPlaying({ pass: call.pass, sentences: 1 });
+      await hearAPart(call, line);
       expect(call.heard(), 'before the third no').toEqual(byItself);
       expect(await sayOverUnheard(call, 'No.')).toEqual([]);
       expectOnlyWords(call, asked);

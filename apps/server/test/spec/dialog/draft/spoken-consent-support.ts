@@ -93,8 +93,23 @@ export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
   withdrawal: 'Your request was not withdrawn yet. Let me ask again.',
 };
 /** The same when it cannot be told whether the question was heard to its end. */
-export const CANNOT_CONFIRM =
-  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+export const CANNOT_CONFIRM: Readonly<Record<Kind, string>> = {
+  draft:
+    'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
+  withdrawal:
+    'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
+};
+/** For a key before the question was heard to its end. */
+export const KEY_TOO_EARLY: Readonly<Record<Kind, string>> = {
+  draft: 'That key came too early, so it did not count. Nothing was sent.',
+  withdrawal: 'That key came too early, so it did not count. Your request was not withdrawn.',
+};
+/** For a key between a reading that was cut off and the next one. */
+export const KEY_AFTER_CUT: Readonly<Record<Kind, string>> = {
+  draft: 'The message was interrupted, so that key did not count. Nothing was sent.',
+  withdrawal:
+    'The message was interrupted, so that key did not count. Your request was not withdrawn.',
+};
 /** After two readings of the call's own whose end it could not tell. */
 export const STILL_CANNOT_TELL: Readonly<Record<Kind, string>> = {
   draft:
@@ -121,14 +136,14 @@ export const ALREADY_SENT = 'Your request was already sent. To withdraw it, ask 
 /** What a no, and a 2, get. */
 export const REFUSED: Readonly<Record<Kind, string>> = {
   draft: 'Request cancelled. Nothing was sent.',
-  withdrawal: 'Nothing was sent. Your request was not withdrawn and is still open.',
+  withdrawal: 'Your request was not withdrawn and is still open.',
 };
 export const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 /** The same for each question. */
 export const TIME_IS_UP: Readonly<Record<Kind, string>> = {
   draft: TIMED_OUT,
-  withdrawal: 'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+  withdrawal: 'The offer to withdraw timed out. Your request was not withdrawn.',
 };
 
 /** A line that names a key. */
@@ -648,8 +663,9 @@ export async function askingInVain(setting: Setting): Promise<QuestionCall> {
     await call.speak('Yes.');
     // An error may have the line that it hit said again before the yes.
     const said = call.heard();
-    if (reading === 1) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.question]);
-    else if (reading === 2) expect(said.slice(-2)).toEqual([CANNOT_CONFIRM, call.withKeys]);
+    const cannotConfirm = CANNOT_CONFIRM[setting.kind];
+    if (reading === 1) expect(said.slice(-2)).toEqual([cannotConfirm, call.question]);
+    else if (reading === 2) expect(said.slice(-2)).toEqual([cannotConfirm, call.withKeys]);
     else expect(said.at(-1)).toBe(STILL_CANNOT_TELL[setting.kind]);
   }
   call.expectNothing('three yeses');

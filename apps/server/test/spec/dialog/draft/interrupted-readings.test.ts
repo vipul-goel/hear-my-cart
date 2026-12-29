@@ -99,7 +99,7 @@ const STOPPED: Readonly<Record<Kind, string>> = {
   draft:
     'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.',
   withdrawal:
-    'The message was interrupted three times, so nothing was sent. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.',
+    'The message was interrupted three times, so your request was not withdrawn. Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.',
 };
 const STOPPED_AT_ALL = /interrupted three times/;
 

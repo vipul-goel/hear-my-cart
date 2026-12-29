@@ -79,8 +79,10 @@ async function refused(setting: Setting, { before, status }: Refusal) {
   const answeredAt = call.now();
   await call.hearOut();
   expect(attempts, 'the yes counted').toBe(1);
-  expect(call.heard().join(' '), 'the caller is told that it was not withdrawn').toMatch(
-    /\bnot withdrawn\b/iu,
+  const told = call.heard().join(' ');
+  expect(told, 'the caller is told that it was not withdrawn').toMatch(/\bnot withdrawn\b/iu);
+  expect(told, 'and nothing about sending: the request was sent long ago').not.toMatch(
+    /\bnothing was sent\b/iu,
   );
   expect(call.gate()).toBe('none');
   const asked = call.asked.length;

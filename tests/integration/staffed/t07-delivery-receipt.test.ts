@@ -42,7 +42,7 @@ const NO_STEP = { outcome: 'rejected', reason: 'alreadyApplied' };
 const OUT_OF_DATE = { outcome: 'rejected', reason: 'staleVersion' };
 
 /** 2 at the offer to withdraw. As built. */
-const REQUEST_KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
+const REQUEST_KEPT = 'Your request was not withdrawn and is still open.';
 
 /** Two minutes passed while the bill cannot be read to the caller: no item is named. As built. */
 const EXPIRED_BILL_UNAVAILABLE =

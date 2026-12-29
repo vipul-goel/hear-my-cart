@@ -82,7 +82,7 @@ const SENDING = 'Sending your request.';
 
 /** Said when a key ends an offer whose request changed since it was offered. */
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. Press 6 for its status.';
 
 /** What any line about an interrupted message says, and nothing else the call says does. */
 const INTERRUPTED = /interrupted/i;

@@ -7,6 +7,7 @@ import {
   CANNOT_CONFIRM,
   FIRST_START_MS,
   GUARD_MS,
+  KEY_TOO_EARLY,
   NOT_COUNTED,
   REFUSED,
   SETTINGS,
@@ -39,7 +40,6 @@ const TEA_READBACK =
   'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?';
 const TEA_PRICE = 'The line price of tea is one hundred sixty rupees, for one box.';
 const COFFEE_CANCELLED = 'Your request for instant coffee was cancelled. Nothing was sent.';
-const KEY_TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const FEED_LOST = 'There is a connection problem. I cannot give current bill details right now.';
 
 /**
@@ -109,11 +109,14 @@ async function askedBack(setting: Setting): Promise<QuestionCall> {
 
 /**
  * The yes reached the model as the answer to the question back, and nothing was sent for it. A new
- * request is read back. After an answer about the bill the question that still waits comes again.
+ * request is read back, after the line that the one before it is gone. After an answer about the bill
+ * the question that still waits comes again.
  */
 function expectAnsweredBack(call: QuestionCall): void {
   call.expectNothing('a yes to the question back');
-  expect(call.heard()).toEqual(call.kind === 'draft' ? [TEA_READBACK] : [TEA_PRICE, call.question]);
+  expect(call.heard()).toEqual(
+    call.kind === 'draft' ? [COFFEE_CANCELLED, TEA_READBACK] : [TEA_PRICE, call.question],
+  );
   expect(call.asked.filter((words) => words === 'Yes.')).toHaveLength(1);
 }
 
@@ -166,7 +169,7 @@ describe.each(titledSettings(KNOWS_NO_END))('[T06] %s: a yes to a question back'
       const [again, why = '', last, ...more] = call.heard();
       expect([again, last, ...more]).toEqual([call.question, call.question]);
       // The reading that came by itself waits for its end, or it was cut off by the yes.
-      expect([CANNOT_CONFIRM, NOT_COUNTED[setting.kind]]).toContain(why);
+      expect([CANNOT_CONFIRM[setting.kind], NOT_COUNTED[setting.kind]]).toContain(why);
       await call.silence(70_000);
       call.expectNothing('all the silence after it');
       expect(call.asked).not.toContain('Yes.');
@@ -385,7 +388,9 @@ describe.each(titledSettings())(
           await call.press('1');
           await call.pass(2_000);
           expect(call.heard(), 'for the second 1').toEqual(
-            setting.tracker === 'event' ? [CANNOT_CONFIRM, call.question] : [KEY_TOO_EARLY],
+            setting.tracker === 'event'
+              ? [CANNOT_CONFIRM[setting.kind], call.question]
+              : [KEY_TOO_EARLY[setting.kind]],
           );
           call.expectNothing('the second 1');
           await call.untilArmed();
@@ -476,7 +481,7 @@ describe.each(titledSettings())(
       await call.press('1');
       call.expectNothing('a 1 after a question whose end is unknown');
       await call.pass(2_000);
-      expect(call.heard()).toEqual([CANNOT_CONFIRM, call.question]);
+      expect(call.heard()).toEqual([CANNOT_CONFIRM[setting.kind], call.question]);
       await call.untilArmed();
       call.expectNothing('hearing it again');
     }
@@ -539,7 +544,7 @@ describe.each(titledSettings())(
         await call.press('1');
         await call.pass(2_000);
         call.expectNothing(`a 1 after the reading ${reading}`);
-        expect(call.heard()).toEqual([CANNOT_CONFIRM, call.question]);
+        expect(call.heard()).toEqual([CANNOT_CONFIRM[setting.kind], call.question]);
       }
       await expectFirstOneCounts(call);
     });
@@ -722,7 +727,10 @@ describe.each(titledSettings(EVERY_TRACKER))(
         await act(call);
         call.expectNothing();
         expect(call.asked).not.toContain('Yes.');
-        const why = readAgainBefore && call.knowsNoEnd ? CANNOT_CONFIRM : NOT_COUNTED[setting.kind];
+        const why =
+          readAgainBefore && call.knowsNoEnd
+            ? CANNOT_CONFIRM[setting.kind]
+            : NOT_COUNTED[setting.kind];
         expect(call.heard().slice(-2)).toEqual([why, call.question]);
         await call.pass(4_000);
         expect(call.heard(), 'no late question back').not.toContain(DO_YOU_MEAN_TEA);
