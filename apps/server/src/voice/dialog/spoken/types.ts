@@ -4,7 +4,8 @@ import type { ConfirmationSubject, YesNoAnswer } from '../../session/types.js';
 
 /*
  * What can be told from a caller's words without the language model. The call uses it before the
- * caller is linked: at the welcome, in the code entry and at the store and lane question.
+ * caller is linked, at the welcome, in the code entry and at the store and lane question; and after
+ * that for short commands and for the answer to a question that waits for a yes or a no.
  * Each matcher is a pure function over one final transcript: no clock, no session, no log and no
  * facade. It takes the transcript only as a whole: closed lists of phrases, and for a code number
  * words and numerals. It gives one of a few fixed results, or the digits said, never the caller's

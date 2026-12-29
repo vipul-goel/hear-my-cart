@@ -57,6 +57,7 @@ import {
   callCommand,
   codeReply,
   laneReply,
+  showsListening,
   welcomeChoice,
   type CallCommand,
 } from '../spoken/index.js';
@@ -205,8 +206,9 @@ import {
  * "Commands by voice").
  * For some words of open conversation the resolver is not asked. A clear yes or no to the pending
  * confirmation does not come here as speech at all (see "Spoken answers"). A bare yes or no right
- * after it (see "Right after an answer") and the short sentences that steer the call itself (see
- * "Commands by voice") are read from the closed lists here.
+ * after it (see "Right after an answer"), the short sentences that steer the call itself (see
+ * "Commands by voice") and "okay" while a confirmation waits (see "Okay to a question that waits") are
+ * read from the closed lists here.
  *
  * Commands by voice. A short whole sentence on the closed list of `callCommand` is settled here
  * without the model, in the linked call and in the two confirmation contexts, so that it works
@@ -248,7 +250,8 @@ import {
  * the question of a confirmation from the second answer in a row that came to nothing, which the
  * gate and the draft dialog count; the line after three interrupted readings and the line in place
  * of a reading while the bill cannot be checked, which say the words first and then the keys
- * (`prompts`, `readbackWithheld`); the keypad menu's answer to speech; and the pause message.
+ * (`prompts`, `readbackWithheld`), as does the line for a key while a request waits unread
+ * (`unreadKeyText`); the keypad menu's answer to speech; and the pause message.
  *
  * Failures in a row. From the link on the call counts, in one row, the words it could not take up
  * with nothing waiting (`failureCounted`): a recovery prompt for any reason, the refusal of an
@@ -385,7 +388,8 @@ import {
  * - Words that asked for nothing the call can take up (`nothingToTakeUp`): an unsupported request, a
  *   caller who is finished, words the resolver could not make out or failed on, and the line after
  *   two questions back. The line that says so is said first, and then the question, whatever else
- *   happened. The draft dialog counts it as an answer that came to nothing.
+ *   happened. The draft dialog counts it as an answer that came to nothing. So it is for "okay" and
+ *   its like, which the resolver does not get (see "Okay to a question that waits").
  * - Words that were understood and got their answer, while the same confirmation went on waiting
  *   (`questionAfter`): an answer about the bill, any other refusal, a refused change (but see below),
  *   the line that a request is already open, the status without a new offer, a watch and its end, an
@@ -410,6 +414,15 @@ import {
  * question again.
  * While the gate cannot be read, no words have the question read again: they go to the resolver, and
  * `workedOut` alone decides whether the turn is reported.
+ *
+ * Okay to a question that waits (`askForYesOrNo`). People say "okay", "sure" or "right" to show that
+ * they listen, so none of them is a yes. While a confirmation waits, a whole sentence of that closed
+ * list (`showsListening`) gets "Please say yes or no." and then the question again, as an answer that
+ * came to nothing, and the model is not asked: it could only answer as if the caller had asked for
+ * something else. Such words go to the resolver, as any others do, where they are not about the
+ * question or no yes could count: with nothing waiting, or a gate that cannot be read; once the gate
+ * has given up on what waits; for a request while the bill cannot be checked; and while a question
+ * back of the call is the last line said.
  *
  * Right after an answer (`just-answered.ts`). For a short time after the answer that settled a
  * confirmation, given by key or in speech, with nothing pending and nothing else from the caller in
@@ -3316,6 +3329,57 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * Whether the last line the call has said is a question that it asked back itself, so that "right"
+   * or "sure" is likely meant for that one. Taken as so when it cannot be told. Logs nothing.
+   */
+  const askedBackLast = (target: FlowSession): boolean => {
+    try {
+      return target.speech.askedBackLast?.() === true;
+    } catch {
+      return true;
+    }
+  };
+
+  /**
+   * The confirmation that waits now, when a yes to it can count: null once the gate has given up on
+   * it (`Confirmation.gaveUp`), for a request while the bill cannot be checked, with none waiting,
+   * and when the gate cannot be read. An offer to withdraw is read without the bill. The bill is read
+   * first, since reading it can end the confirmation (`billCheckable`). Logs nothing.
+   */
+  const answerable = (target: FlowSession): Confirmation | null => {
+    const checkable = billCheckable();
+    try {
+      const pending = target.gate.pending();
+      if (pending === null || pending.gaveUp === true) return null;
+      return pending.subject.kind === 'draft' && !checkable ? null : pending;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * A whole sentence that only shows that the caller listens, such as "okay", while a confirmation
+   * waits (see "Okay to a question that waits"): "Please say yes or no.", and then the question
+   * again, as an answer that came to nothing. True when the words were settled so, and the gate was
+   * told; false when they are left to the resolver.
+   * The line has words only while that same confirmation waits as it is sent. So it is marked as the
+   * lines of the keypad menu are (`WatchedSessions.markMenuLines`): once the confirmation has ended, 7
+   * and a repeat asked for in speech pass over it and say the answer before it, not nothing.
+   */
+  const askForYesOrNo = (target: FlowSession, { turn, text }: SpeechTurn): boolean => {
+    if (!showsListening(text) || askedBackLast(target)) return false;
+    const waiting = answerable(target);
+    if (waiting === null) return false;
+    takeUnheard(target);
+    const id = say(target, () =>
+      pendingId(target) === waiting.id ? sessionPrompts.yesOrNo() : '',
+    );
+    if (id !== null) watched.markMenuLines(target, [id]);
+    askAgain(target, turn, 'unclear');
+    return true;
+  };
+
+  /**
    * Routes one final utterance. True when nothing is left to report of it: the resolver took it, and
    * whether the gate is told is decided when its answer comes (`finishTurn`), or the gate was told
    * here (`askAgain`). False when the turn was answered here, at once, or the resolver did not take
@@ -3385,6 +3449,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     const settled = settleCommand(target, turn.turn, callCommand(turn.text));
     if (settled !== null) return settled === 'reported';
+    if (askForYesOrNo(target, turn)) return true;
     return resolveTurn(target, turn, arrival);
   };
 

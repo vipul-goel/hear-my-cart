@@ -14,7 +14,9 @@ import {
   draftRefusalText,
   keyResultText,
   namedCancelText,
+  readbackWithheld,
   submitRefusalText,
+  unreadKeyText,
   withdrawRefusalText,
   withdrawalEndedText,
 } from './spoken.js';
@@ -56,6 +58,9 @@ function everyLine(): string[] {
   }
   for (const line of KEY_LINES) {
     lines.push(keyResultText(line, 'draft'), keyResultText(line, 'withdrawal'));
+  }
+  for (const canCheckBill of [true, false]) {
+    lines.push(unreadKeyText(canCheckBill, false), unreadKeyText(canCheckBill, true));
   }
   return lines;
 }
@@ -124,6 +129,18 @@ describe('[T06] the words of the draft dialog', () => {
         expect(words).toContain('did not count');
         expect(words).toContain(NOTHING_SENT);
       }
+    }
+  });
+
+  it('[T06] a key while a request waits unread is told that the bill cannot be checked only while that is so', () => {
+    expect(unreadKeyText(true, false)).toBe(
+      'That key did not count. Nothing was sent. Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.',
+    );
+    expect(unreadKeyText(true, true)).toBe(
+      'That key did not count. Nothing was sent. Press 7 to hear the request again, or 2 to cancel it.',
+    );
+    for (const paused of [true, false]) {
+      expect(unreadKeyText(false, paused)).toBe(readbackWithheld(paused));
     }
   });
 

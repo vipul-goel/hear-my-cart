@@ -100,8 +100,10 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * - Lines of the keypad menu: the conversation marks them (`markMenuLines`) by their ids as soon as
  *   they are queued, before the queue can render them. It marks the line that the menu was left,
  *   said for 0 in the item list, the same way, so that a repeat passes over that line too, though
- *   it closes the menu. A call to the queue that throws gives back no id, though the queue may have
- *   taken its line: that line is not marked, and the view does not take it for a line of the menu.
+ *   it closes the menu. So it marks "Please say yes or no.", said for "okay" to a question that
+ *   waits, since that line has no words once the question has been settled. A call to the queue that
+ *   throws gives back no id, though the queue may have taken its line: that line is not marked, and
+ *   the view does not take it for a line of the menu.
  * - From outside the menu: each answer is noted, as it is queued, as queued while a keypad menu was
  *   open or not, as the conversation says (`menuOpen`); the conversation marks as not the other
  *   lines that close the menu, and the answers of the outcomes dialog, such as the review total,
@@ -228,10 +230,10 @@ export interface WatchedSessions {
   answerWaiting(view: FlowSession): boolean;
   /**
    * Marks answers just queued with `say` through the view of a session as lines of the keypad menu,
-   * the line that the menu was left included (see the header). An id of an answer that the view
-   * does not count as waiting is passed by. An answer just queued with no coalescing key counts
-   * once its id has come back, as the queue renders lines only when its timer fires, never inside a
-   * call to it.
+   * the line that the menu was left included, and the line for "okay" to a question that waits (see
+   * the header). An id of an answer that the view does not count as waiting is passed by. An answer
+   * just queued with no coalescing key counts once its id has come back, as the queue renders lines
+   * only when its timer fires, never inside a call to it.
    */
   markMenuLines(view: FlowSession, ids: readonly UtteranceId[]): void;
   /**

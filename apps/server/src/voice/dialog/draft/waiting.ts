@@ -16,6 +16,8 @@ import type { ConfirmationSubject } from '../../session/types.js';
  * - the line that stops the replays (`stoppedChoices`): what to say and the keys, since the caller's
  *   speech may be the trouble; while speech is paused the keys alone (`stoppedKeys`);
  * - the line for a key that did not count after that (`stoppedKeys`).
+ * A request that waits unread, since the bill could not be checked when it was to be read, has lines
+ * of its own (`READBACK_WITHHELD` and `unreadKeyText` in `./spoken.ts`).
  *
  * Nothing here reads the bill. What a repeat or a 7 does for a draft depends on the bill as the line
  * is sent, which the caller reads and passes (`canCheckBill`, true when left out): while the call can

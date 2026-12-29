@@ -24,7 +24,8 @@ import { requestFor, stoppedKeys, type WaitingSubject } from './waiting.js';
  * or not. Where a line names 7 for a draft still waiting, its words follow whether the call can check
  * the bill as the line is sent, which the caller passes (`canCheckBill`, true when left out): "7 to
  * try again" while it cannot, as the words in place of a readback say (the rule is in
- * `./waiting.ts`).
+ * `./waiting.ts`). The line for a key while a request waits unread follows it too (`unreadKeyText`):
+ * it says that the bill cannot be checked only while that is so.
  *
  * The refusal of a change or of a send while a request is open, the refusals of a withdrawal and the
  * ends of an offer to withdraw that point to the status end with "Press 6 for its status." as they
@@ -63,8 +64,8 @@ const CANNOT_READ_BACK = `I cannot check the bill right now, so I cannot read yo
 /**
  * Said in place of a draft's readback while the call cannot check the bill: the readback states
  * facts of the bill, so it is not read then. Said again for a key the consent gate did not act on
- * meanwhile. It names what to say before the keys, whatever it answers, since the caller's speech may
- * be the trouble.
+ * meanwhile, as long as the bill still cannot be checked (`unreadKeyText`). It names what to say
+ * before the keys, whatever it answers, since the caller's speech may be the trouble.
  */
 export const READBACK_WITHHELD = `${CANNOT_READ_BACK} Say repeat or press 7 to try again, or say no or press 2 to cancel it.`;
 
@@ -74,6 +75,27 @@ export const READBACK_WITHHELD_PAUSED = `${CANNOT_READ_BACK} Press 7 to try agai
 /** The words in place of a draft's readback, by whether speech is paused as they are sent. */
 export function readbackWithheld(paused: boolean): string {
   return paused ? READBACK_WITHHELD_PAUSED : READBACK_WITHHELD;
+}
+
+const KEY_CHANGED_NOTHING = `${DID_NOT_COUNT} ${NOTHING_SENT}`;
+
+/**
+ * Said for a key the consent gate did not act on while a request still waits unread, once the call
+ * can check the bill again: a repeat or a 7 reads the request then.
+ */
+export const KEY_WHILE_UNREAD = `${KEY_CHANGED_NOTHING} Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.`;
+
+/** The same while speech is paused, when only the keys act. */
+export const KEY_WHILE_UNREAD_PAUSED = `${KEY_CHANGED_NOTHING} Press 7 to hear the request again, or 2 to cancel it.`;
+
+/**
+ * The line for a key the consent gate did not act on while a request waits unread, because the bill
+ * could not be checked when it was to be read: by whether the call can check the bill as the line is
+ * sent, and by whether speech is paused then.
+ */
+export function unreadKeyText(canCheckBill: boolean, paused: boolean): string {
+  if (!canCheckBill) return readbackWithheld(paused);
+  return paused ? KEY_WHILE_UNREAD_PAUSED : KEY_WHILE_UNREAD;
 }
 
 /** Said when the withdraw offer could not be opened. */
@@ -266,7 +288,7 @@ export const KEY_LINES = ['early', 'interrupted', 'lost', 'stopped'] as const;
  *   last said in place of a reading, when the consent gate's count of interrupted readbacks has
  *   moved since those words: a reading was counted that was never sent, so no message was
  *   interrupted. The gate as built counts no reading it loses in that time, so such a key gets
- *   those words again instead; this line is kept for a count that differs from the one recorded.
+ *   `unreadKeyText` instead; this line is kept for a count that differs from the one recorded.
  *   While the bill cannot be checked, what is said in place of the reading tried again is those
  *   words again, after which a key does not count either. So the line gives no reason and names
  *   no key: "That key did not count. Nothing was sent.";
@@ -287,8 +309,8 @@ export function keyResultText(line: KeyLine, subject: WaitingSubject, canCheckBi
     case 'interrupted':
       return `${INTERRUPTED} ${NOTHING_SENT}`;
     case 'lost':
-      return `${DID_NOT_COUNT} ${NOTHING_SENT}`;
+      return KEY_CHANGED_NOTHING;
     case 'stopped':
-      return `${DID_NOT_COUNT} ${NOTHING_SENT} ${stoppedKeys(subject, canCheckBill)}`;
+      return `${KEY_CHANGED_NOTHING} ${stoppedKeys(subject, canCheckBill)}`;
   }
 }

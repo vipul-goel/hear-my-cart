@@ -51,8 +51,9 @@ import { READBACK_WITHHELD } from './spoken.js';
  * bill, so while the call's view of the bill is not available (its source is stale, or its events
  * have a gap) no reading of a draft is said, however the reading starts. The caller hears one
  * fixed line in its place, and the same line again for any key the consent gate does not act on
- * meanwhile. The draft and its confirmation stay, and once the view is available again a reading
- * is said in full and the gate arms after it as always.
+ * meanwhile. Once the bill can be checked again and the request still waits unread, such a key hears
+ * that it did not count, and how to hear the request. The draft and its confirmation stay, and once
+ * the view is available again a reading is said in full and the gate arms after it as always.
  *
  * The draft dialog runs on the real call session and consent gate, with a fake port, the fake
  * scheduler and the fake facades of one call over the sample basket (instant coffee two, rice one,
@@ -962,6 +963,222 @@ describe('[T13] keys while the last reading was not read', () => {
     r.press('5');
     await r.settle(LINE_MS);
     expect(r.spoken()).toEqual([WITHHELD, COFFEE_TO_ONE, INTERRUPTED]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Keys once the bill can be checked again, the request still unread
+ * ------------------------------------------------------------------------------------------ */
+
+/** For a key while the request still waits unread, though the bill can be checked: word for word. */
+const UNREAD_KEY =
+  'That key did not count. Nothing was sent. Say repeat or press 7 to hear the request again, or say no or press 2 to cancel it.';
+/** The same while speech is paused. */
+const UNREAD_KEY_PAUSED =
+  'That key did not count. Nothing was sent. Press 7 to hear the request again, or 2 to cancel it.';
+/** WITHHELD while speech is paused. */
+const WITHHELD_PAUSED =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+
+function setPaused(r: Rig, paused: boolean): void {
+  r.act((session) => {
+    session.setPaused(paused);
+  });
+}
+
+/** The same as `coffeeWithheld` with speech paused before the caller asks, by key. */
+async function coffeeWithheldPaused(r: Rig): Promise<void> {
+  setPaused(r, true);
+  r.propose('COF-I', toOne);
+  r.view('stale');
+  await r.settle();
+  expect(r.spoken(), 'the first reading').toEqual([WITHHELD_PAUSED]);
+}
+
+/** The request waits unread and the bill can be checked again; nothing is said for that. */
+async function unreadAndCheckable(r: Rig): Promise<Confirmation | null> {
+  await coffeeWithheld(r);
+  r.view(null);
+  await r.settle();
+  expect(r.spoken(), 'the view alone says nothing').toEqual([WITHHELD]);
+  return r.pending();
+}
+
+/** Fails unless the request still waits unread, as it did, with nothing sent for any key. */
+function expectStillUnread(r: Rig, waiting: Confirmation | null): void {
+  expect(r.pending()).toMatchObject({
+    id: waiting?.id,
+    state: 'reading',
+    utteranceId: null,
+    interruptions: 0,
+  });
+  expect(r.consents).toEqual([]);
+  expect(r.calls('request.submit')).toEqual([]);
+  expect(r.calls('draft.discard')).toEqual([]);
+}
+
+describe('[T06] a key while a request waits unread, once the bill can be checked again', () => {
+  it.each(TRACKERS)(
+    '[T06] with the %s tracker, every key but 2 and 7 hears that it did not count and how to hear the request, never that the bill cannot be checked; nothing is read or sent for it',
+    async (tracker) => {
+      const r = rig({ tracker });
+      const waiting = await unreadAndCheckable(r);
+      for (const key of UNACTED_KEYS) {
+        r.press(key);
+        await r.settle(LINE_MS);
+      }
+      expect(r.spoken()).toEqual([WITHHELD, ...UNACTED_KEYS.map(() => UNREAD_KEY)]);
+      expect(r.keyResults).toEqual(UNACTED_KEYS.map(() => 'discarded'));
+      expectStillUnread(r, waiting);
+    },
+  );
+
+  it('[T06] with speech paused the line has the keys alone, by the pause as it is sent and not as the key came; a pause in between ends the request, and the key gets no line', async () => {
+    const r = rig();
+    await coffeeWithheldPaused(r);
+    r.view(null);
+    await r.settle();
+    const waiting = r.pending();
+    r.press('5');
+    await r.settle(LINE_MS);
+    expect(r.spoken().slice(1)).toEqual([UNREAD_KEY_PAUSED]);
+    r.press('5');
+    await r.settle(200);
+    setPaused(r, false);
+    await r.settle(LINE_MS);
+    expect(r.spoken().slice(2), 'resumed in between').toEqual([UNREAD_KEY]);
+    expectStillUnread(r, waiting);
+    r.press('5');
+    await r.settle(200);
+    setPaused(r, true);
+    await r.settle(TURN_MS);
+    expect(r.spoken().slice(3), 'paused in between').toEqual([]);
+    expect(r.pending()).toBeNull();
+    expect(r.calls('request.submit')).toEqual([]);
+  });
+
+  it('[T06] the bill as the line is sent decides: lost between the key and the line, it is the line in place of a reading; back between them, the line that the key did not count', async () => {
+    for (const paused of [false, true]) {
+      const lost = rig();
+      await (paused ? coffeeWithheldPaused(lost) : coffeeWithheld(lost));
+      lost.view(null);
+      await lost.settle();
+      const first = lost.pending();
+      lost.press('1');
+      await lost.settle(200);
+      lost.view('gap');
+      await lost.settle(LINE_MS);
+      expect(lost.spoken().slice(1)).toEqual([paused ? WITHHELD_PAUSED : WITHHELD]);
+      expectStillUnread(lost, first);
+
+      const back = rig();
+      await (paused ? coffeeWithheldPaused(back) : coffeeWithheld(back));
+      const second = back.pending();
+      back.press('1');
+      await back.settle(200);
+      back.view(null);
+      await back.settle(LINE_MS);
+      expect(back.spoken().slice(1)).toEqual([paused ? UNREAD_KEY_PAUSED : UNREAD_KEY]);
+      expectStillUnread(back, second);
+    }
+  });
+
+  it('[T06] a burst of keys gets the line once', async () => {
+    const r = rig();
+    const waiting = await unreadAndCheckable(r);
+    r.press('159');
+    await r.settle(TURN_MS);
+    expect(r.spoken()).toEqual([WITHHELD, UNREAD_KEY]);
+    expectStillUnread(r, waiting);
+  });
+
+  it('[T06] the line still waiting is dropped when a 7 reads the request, and when a 2 cancels it', async () => {
+    const read = rig();
+    await unreadAndCheckable(read);
+    read.press('5');
+    await read.settle(200);
+    read.press('7');
+    await read.settle(TURN_MS);
+    expect(read.spoken()).toEqual([WITHHELD, COFFEE_TO_ONE]);
+
+    const cancelled = rig();
+    await unreadAndCheckable(cancelled);
+    cancelled.press('5');
+    await cancelled.settle(200);
+    cancelled.press('2');
+    await cancelled.settle(TURN_MS);
+    expect(cancelled.spoken()).toEqual([WITHHELD, CANCELLED]);
+    expect(cancelled.calls('request.submit')).toEqual([]);
+  });
+
+  it('[T06] the 7 that the line names reads the request, and only a fresh 1 after that reading sends it, once', async () => {
+    const r = rig();
+    await unreadAndCheckable(r);
+    r.press('1');
+    await r.settle(LINE_MS);
+    r.finish(UNREAD_KEY);
+    await r.settle(r.config.timing.consentGuardMs);
+    expect(r.pending()?.state, 'the line heard to its end arms nothing').toBe('reading');
+    r.press('7');
+    await r.settle();
+    expect(r.spoken()).toEqual([WITHHELD, UNREAD_KEY, COFFEE_TO_ONE]);
+    expect(r.calls('request.submit')).toEqual([]);
+    await r.arm(COFFEE_TO_ONE);
+    r.press('1');
+    await r.settle(TURN_MS);
+    expectCoffeeSentOnce(r);
+  });
+
+  it('[T06] the look at the bill as the line is sent can end the request, whose item changed meanwhile: then the key gets no line, only that the item changed', async () => {
+    let heal: (() => void) | null = null;
+    const r = rig({
+      wrap: (fakes) => ({
+        ...fakes,
+        query: {
+          ...fakes.query,
+          view: () => {
+            const step = heal;
+            heal = null;
+            step?.();
+            return fakes.query.view();
+          },
+        },
+      }),
+    });
+    await coffeeWithheld(r, 'gap');
+    r.fakes.register.setQuantity('COF-I', 3);
+    await r.settle();
+    r.press('5');
+    await r.settle(200);
+    expect(r.pending(), 'it still waits as the key comes').not.toBeNull();
+    heal = () => {
+      r.view(null);
+    };
+    await r.settle(TURN_MS);
+    expect(heal, 'the bill was looked at').toBeNull();
+    expect(r.spoken()).toEqual([WITHHELD, COFFEE_CHANGED]);
+    expect(r.pending()).toBeNull();
+    expect(r.calls('request.submit')).toEqual([]);
+  });
+
+  it('[T06] also once the replays have stopped and a 7 was not read', async () => {
+    const r = rig();
+    await r.settle();
+    r.propose('COF-I', toOne);
+    await r.settle();
+    for (let cut = 0; cut < MAX_INTERRUPTED_READBACKS; cut += 1) {
+      r.interrupt();
+      await r.settle(replayWaitMs(r));
+    }
+    r.view('stale');
+    r.press('7');
+    await r.settle(TURN_MS);
+    r.view(null);
+    const mark = r.spoken().length;
+    r.press('5');
+    await r.settle(TURN_MS);
+    expect(r.spoken().slice(mark)).toEqual([UNREAD_KEY]);
+    expect(r.calls('request.submit')).toEqual([]);
   });
 });
 
