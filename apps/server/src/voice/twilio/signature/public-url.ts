@@ -54,15 +54,17 @@ export interface RelayUrlCandidate {
 }
 
 /**
- * The only form of the relay URL a handshake signature is checked against. The platform's
- * documentation does not say which form of the socket URL it signs when it opens the relay socket;
- * on live calls it was this one. A signature over another form, such as the same URL with `:443`
- * written out or the `https://` URL, is refused.
+ * The relay URLs that the validator gives the platform SDK to check a handshake signature against:
+ * one. The platform's documentation does not say which form of the socket URL it signs when it opens
+ * the relay socket; on live calls the signature matched this check.
  *
  * - `wss-url`: the URL the TwiML gives the platform, the public origin under `wss://` (`ws://` for
  *   an http origin) plus the path.
  *
- * The SDK also accepts a port variant of it; see the validator.
+ * For this one URL the SDK accepts a signature over a port variant too: the same URL with `:80`
+ * written out when the origin names no port, and without its port when the origin names one. The
+ * label does not tell these apart. A signature over the URL with `:443` added, or over the
+ * `https://` URL, is refused. See the validator.
  */
 export const RELAY_URL_CANDIDATES: readonly RelayUrlCandidate[] = Object.freeze([
   Object.freeze({ label: 'wss-url', url: relaySocketUrl }),

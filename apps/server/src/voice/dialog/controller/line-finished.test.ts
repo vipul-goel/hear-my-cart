@@ -21,7 +21,7 @@ import {
  * The time by which the lines said so far have been spoken (`SoloCall.spokenBy`), once the call's
  * playback tracker reports lines as finished: it counts from the report, and the lines after the one
  * reported count by their estimates. The solo dialog is told each time, and nothing else comes of a
- * report. With no report, as on every phone call today, the estimate stands as it is.
+ * report. With no report, as on a phone call with the default tracker, the estimate stands.
  *
  * The solo dialog of these tests is a stand-in that only listens. What the call's own makes of it is
  * tested in its folder; the estimate without reports, in `solo-dialog.test.ts` here.

@@ -776,7 +776,7 @@
         }
       ],
       "expected": { "kind": "unsupported" },
-      "note": "Consent is given by keypad only, so a spoken yes is never a confirmation."
+      "note": "The model never confirms a request. The application reads a yes to a waiting request from a closed list, without the model."
     },
     {
       "id": "unsupported-spoken-confirm",

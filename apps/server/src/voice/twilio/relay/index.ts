@@ -34,9 +34,10 @@ const PLAIN_CONTENT_TYPE = 'text/plain; charset=utf-8';
  *   registration, or under a frame limit other than RELAY_MAX_PAYLOAD_BYTES, it throws and
  *   registers nothing.
  * - Before the upgrade is accepted, a hook reads the signature header and validates it against the
- *   public relay URL, in the one form the validator accepts. A missing, repeated or invalid
- *   signature, or a validator that is not configured, gets a 403 with an empty body and no socket.
- *   The label of the form is logged the first time a signature matches it.
+ *   public relay URL as the TwiML names it; the validator accepts a port variant of that URL too. A
+ *   missing, repeated or invalid signature, or a validator that is not configured, gets a 403 with
+ *   an empty body and no socket. The label of the form is logged the first time a signature matches
+ *   it, and is the same for a port variant.
  * - A request without an upgrade is not served (404).
  * - Each accepted socket is handed to `openRelayConnection`, which requires `setup` first, claims
  *   the call, connects it once and tears it down once.

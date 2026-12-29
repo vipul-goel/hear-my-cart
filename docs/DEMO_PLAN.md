@@ -337,7 +337,7 @@ Run this before any recording or live demo. Tick an item only when you have seen
 
 **Live-call checks** (the details are in [TRD.md](TRD.md) and [TEST_PLAN.md](TEST_PLAN.md))
 
-- [ ] The playback tracker is the event-observing one, and it recognises the playback events of a real call. It knows their order from live calls, but what they say is still assumed. Until the first live-call observations are recorded and the log of a live call has shown the speaking events to say `on` and `off`, keep the default tracker. With the default no request can be sent, and a live request cannot be shown. Whether the text that the platform reports as played is as assumed shows only in log lines written with the event-observing tracker.
+- [ ] The playback tracker is the event-observing one, and it recognises the playback events of a real call. It knows their order from live calls, but what they say is still assumed. Until the first live-call observations are recorded and the log of a live call has shown the speaking events to say `on` and `off`, keep the default tracker. The one exception is the keypad test flow (`VOICE_FLOW=probe`): it sends no request whatever happens, so it may run with the event-observing tracker, and that is how the values are to be confirmed. With the default no request can be sent, and a live request cannot be shown. Whether the text that the platform reports as played is as assumed shows only in log lines written with the event-observing tracker.
 - [ ] A fresh press of 1 after the readback sends exactly one card. A press during the readback does not.
 - [ ] A clear "yes", said about three seconds after the readback, sends exactly one card. A "yes" during the readback, or straight after it, does not.
 - [ ] Note whether digits pressed during speech are buffered, and whether a key interruption is reported. These are observed on live calls and are not documented.
@@ -428,7 +428,7 @@ Also do not:
 ## 11. Open points
 
 1. The spoken words are built, and this plan quotes them. [FEATURES.md](FEATURES.md#68-fixed-lines) lists the fixed lines. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.
-2. A live request, sent by voice or by key, can be shown only after the playback tracker is confirmed on real calls. Neither a spoken "yes" nor a 1 has sent a request on a phone call yet. Until then the default one stays set, and it fails closed. On the live calls so far, digits pressed during playback were not held back until its end, and each one brought a report of the interruption ([TRD.md](TRD.md), section 20).
+2. A live request, sent by voice or by key, can be shown only after the playback tracker is confirmed on real calls. Neither a spoken "yes" nor a 1 has sent a request on a phone call yet. Until then the default one stays set, and it fails closed. Only the keypad test flow (`VOICE_FLOW=probe`), which sends no request whatever happens, may run with the other one before that. On the live calls so far, digits pressed during playback were not held back until its end, and each one brought a report of the interruption ([TRD.md](TRD.md), section 20).
 3. Whether the telephony account can use ConversationRelay on a trial plan, and the maximum call duration, are unverified.
 4. How the phone audio is captured for the video, and which captioning tool is used.
 5. No participant feedback exists yet. The Impact row rests on the observed call only.

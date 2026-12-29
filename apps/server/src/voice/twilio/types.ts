@@ -426,9 +426,10 @@ export interface SignatureValidator {
    */
   validateWebhook(input: WebhookSignatureInput): WebhookSignatureCheck;
   /**
-   * The relay socket's upgrade request: the signature against the public relay URL in the one form
-   * of the validator's fixed list, which is how the TwiML names it. The account is not known at the
-   * handshake; it is checked from the `setup` message with `isExpectedAccount`.
+   * The relay socket's upgrade request: the signature against the public relay URL as the TwiML names
+   * it, the one entry of the validator's fixed list, or against a port variant of that URL that the
+   * platform SDK accepts for it. The account is not known at the handshake; it is checked from the
+   * `setup` message with `isExpectedAccount`.
    */
   validateHandshake(input: HandshakeSignatureInput): HandshakeSignatureCheck;
   /** True when `accountSid` is the configured account. False when none is configured. */
