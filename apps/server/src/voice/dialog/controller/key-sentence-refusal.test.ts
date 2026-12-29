@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { createDraftDialog } from '../draft/index.js';
-import { keyResultText, withdrawRefusalText } from '../draft/spoken.js';
+import { keyResultText, statusSentence, withdrawRefusalText } from '../draft/spoken.js';
 import { MENU_LEFT, actionLine } from '../guided/index.js';
 import type { CallMode, KeypadContext } from '../types.js';
 import {
@@ -323,6 +323,11 @@ for (const refusal of REFUSALS) {
 
   for (const repeat of REPEATS) {
     const t = repeat === BY_SEVEN ? ['T12'] : [];
+    /**
+     * The refusal said again, whole: what asks for it again decides how its last sentence is said,
+     * with the key for 7 and in words for a repeat asked for in speech.
+     */
+    const wholeAgain = repeat === BY_SEVEN ? refusal.whole : statusSentence(refusal.whole, 'words');
 
     const spokenAgain = `staffed call, the offer to withdraw armed: 1, ${refusal.what}; the cashier declines the request and a spoken change opens a readback before anything is sent, so the refusal is said without "Press 6 for its status."; the new request is sent`;
     const menuAgain = `staffed call, the offer to withdraw armed: 1, ${refusal.what}; the answer arrives, then the hash key, so the refusal is said without "Press 6 for its status."; the cashier declines the request, and a removal is sent from the keypad menu`;
@@ -358,7 +363,7 @@ for (const refusal of REFUSALS) {
     it(`${ids(refusal, t, [])} ${spokenAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again, whole, as the call is in the linked call; 6 then gives the status`, async () => {
       const c = await sentBySpeech();
       await readyRefused(c.h);
-      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([refusal.whole]);
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([wholeAgain]);
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
 
@@ -371,7 +376,7 @@ for (const refusal of REFUSALS) {
     it(`${ids(refusal, t, [])} ${menuAgain}, and the cashier's Ready refused as it is open: ${repeat.by} says the refusal again in place of the menu's line, whole, as the call is in the linked call; 6 then gives the status`, async () => {
       const c = await sentByMenu();
       await readyRefused(c.h);
-      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([refusal.whole]);
+      expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([wholeAgain]);
       expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
     });
   }

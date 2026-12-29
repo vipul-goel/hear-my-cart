@@ -12,8 +12,10 @@
  *   no amount. No line says a quantity.
  * - An item is named by the spoken name the catalog gives it ("this item" when that name is blank),
  *   and only when it is known.
- * - A line whose last sentence names a key says that sentence only when `keyed` is true; every
- *   other sentence is the same either way.
+ * - A line whose last sentence says how to hear more says that sentence only when `keyed` is true;
+ *   every other sentence is the same either way. That sentence names what to say when `inWords` is
+ *   true ("You can ask for its status.", "Say repeat to hear it again."), and the key otherwise
+ *   ("Press 6 for its status.", "Press 7 to hear it again."), which is for a paused call.
  * - No line says paid or payment. Amounts are said in words; the only digit said is a key's.
  */
 import type { BlockedCloseAction } from '@hear-my-cart/contracts';
@@ -27,9 +29,13 @@ export type LaneEndReason = Extract<OutcomeAnnouncement, { readonly kind: 'laneE
 
 /** The last sentence of a refused Ready or End: the key that says the request's status. */
 const STATUS_KEY = 'Press 6 for its status.';
+/** The same in words, for a call whose speech is on. */
+const STATUS_WORDS = 'You can ask for its status.';
 
 /** The last sentence of the review total: the key that says it again. */
 const REPEAT_KEY = 'Press 7 to hear it again.';
+/** The same in words, for a call whose speech is on. */
+const REPEAT_WORDS = 'Say repeat to hear it again.';
 
 /** The last sentence of the words for the end of the lane: how the shopper carries on. */
 const PAIR_AGAIN = 'To carry on, call again and ask the cashier for a new code.';
@@ -70,44 +76,47 @@ export const RECEIPT_OUTSTANDING =
  * said. "Your basket cannot be marked ready yet, because your request for rice is still open."
  * only for a refused Ready while the basket is scanning. Otherwise "The checkout cannot be finished
  * yet, because …", which stays true in every state while a request is open: for a refused End, for
- * a refused Ready on a basket already ready or closed, and from a view that cannot say. The key
- * sentence, "Press 6 for its status.", follows when it is said. Without the item when it is not
- * known.
+ * a refused Ready on a basket already ready or closed, and from a view that cannot say. The last
+ * sentence, "You can ask for its status." in words or "Press 6 for its status.", follows when it
+ * is said. Without the item when it is not known.
  */
 export function closeBlockedWords(
   action: BlockedCloseAction,
   view: BasketView,
   item: SpokenItem | null,
   keyed: boolean,
+  inWords = false,
 ): string {
   const open = `your request${forItem(item)} is still open.`;
   const readyRefused = action === 'ready' && view.available && view.state === 'SCANNING';
   const refused = readyRefused
     ? `Your basket cannot be marked ready yet, because ${open}`
     : `The checkout cannot be finished yet, because ${open}`;
-  return withKey(refused, STATUS_KEY, keyed);
+  return withKey(refused, inWords ? STATUS_WORDS : STATUS_KEY, keyed);
 }
 
 /**
- * The review total, worded from the basket as it is when the line is said, so that 7 says it again
- * from the bill as it is then:
- * - ready: "Your basket is marked ready for checkout.", the total, then "Press 7 to hear it again.";
+ * The review total, worded from the basket as it is when the line is said, so that a repeat says it
+ * again from the bill as it is then:
+ * - ready: "Your basket is marked ready for checkout.", the total, then the last sentence: "Say
+ *   repeat to hear it again." in words, or "Press 7 to hear it again.";
  * - scanning again after an edit: "Your basket is no longer marked ready.", the total now, then the
- *   key sentence; never the earlier total;
+ *   last sentence; never the earlier total;
  * - closed: the total alone, as the call is ending;
  * - a view that is not available: "Your basket was marked ready for checkout.", why the total is
- *   unavailable, then the key sentence.
+ *   unavailable, then the last sentence.
  */
-export function reviewTotalWords(view: BasketView, keyed: boolean): string {
+export function reviewTotalWords(view: BasketView, keyed: boolean, inWords = false): string {
   const total = totalNow(view);
+  const last = inWords ? REPEAT_WORDS : REPEAT_KEY;
   if (!view.available) {
-    return withKey(`Your basket was marked ready for checkout. ${total}`, REPEAT_KEY, keyed);
+    return withKey(`Your basket was marked ready for checkout. ${total}`, last, keyed);
   }
   switch (view.state) {
     case 'READY':
-      return withKey(`Your basket is marked ready for checkout. ${total}`, REPEAT_KEY, keyed);
+      return withKey(`Your basket is marked ready for checkout. ${total}`, last, keyed);
     case 'SCANNING':
-      return withKey(`Your basket is no longer marked ready. ${total}`, REPEAT_KEY, keyed);
+      return withKey(`Your basket is no longer marked ready. ${total}`, last, keyed);
     case 'CLOSED':
       return total;
   }

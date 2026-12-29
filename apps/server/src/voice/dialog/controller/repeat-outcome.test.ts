@@ -104,7 +104,7 @@ import {
  * - The status said again makes no offer, opens no confirmation and takes no step of a request.
  *
  * The last part covers the review total announced while the keypad menu is open: an answer from
- * outside the menu, said there without "Press 7 to hear it again.", which a repeat says whole once
+ * outside the menu, said there without "Say repeat to hear it again.", which a repeat says whole once
  * the menu has closed without a line of its own, or with the line that the menu was left, which a
  * repeat passes over.
  *
@@ -140,10 +140,13 @@ const EXPIRED =
 const FAILED = 'The register rejected the change to instant coffee. You can make a new request.';
 const WITHDRAWN = 'You withdrew your request for instant coffee. Two packets are on the register.';
 
-/** The review total of the sample basket, with and without its sentence that names 7. */
+/**
+ * The review total of the sample basket, with and without its sentence about hearing it again. The
+ * line is the call's own, so that sentence says what to say, also when 7 says the line again.
+ */
 const READY_1140_ALONE =
   'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees.';
-const READY_1140 = `${READY_1140_ALONE} Press 7 to hear it again.`;
+const READY_1140 = `${READY_1140_ALONE} Say repeat to hear it again.`;
 
 /** The hold of an outcome about a register write, with room for the line to be sent. */
 const WRITE_HOLD_MS = 1_000;
@@ -458,7 +461,7 @@ async function endRefused(h: ConversationHarness): Promise<void> {
   announce(h, { kind: 'closeBlocked', requestId: openNow(h).requestId, action: 'end' });
   await outcomeSaid(
     h,
-    'The checkout cannot be finished yet, because your request for instant coffee is still open. Press 6 for its status.',
+    'The checkout cannot be finished yet, because your request for instant coffee is still open. You can ask for its status.',
   );
 }
 
@@ -687,8 +690,11 @@ interface LineAfter {
   before?(c: HarnessCall): Promise<void>;
   /** Brings the line about, checks it and has it heard. */
   say(c: HarnessCall): Promise<void>;
-  /** What a repeat then says: the last answer, worded as the bill is then. */
-  again(c: HarnessCall): string;
+  /**
+   * What a repeat then says: the last answer, worded as the bill is then, and, where its last
+   * sentence has two forms, for what asks for it again.
+   */
+  again(c: HarnessCall, repeat: RepeatAsked): string;
 }
 
 const SAFETY_LINE = 'The bill cannot be checked right now.';
@@ -708,7 +714,9 @@ async function callWithSafetyLine(): Promise<HarnessCall> {
   return { h, resolver, mode: 'staffed' };
 }
 
-const ALREADY_OPEN = 'A request is already open. Press 6 for its status.';
+/** The refusal in answer to speech, and as 7 has it said again: in words, and with the key. */
+const ALREADY_OPEN = 'A request is already open. You can ask for its status.';
+const ALREADY_OPEN_FOR_KEY = 'A request is already open. Press 6 for its status.';
 
 const BREAD_READY_WITHDRAWN =
   'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand two hundred forty rupees.';
@@ -772,7 +780,7 @@ const LINES_AFTER: readonly LineAfter[] = [
       expect(await sayWords(c.h, 'Remove the rice.'), 'the refusal').toEqual([ALREADY_OPEN]);
       c.h.tracker.finish();
     },
-    again: () => ALREADY_OPEN,
+    again: (_c, repeat) => (repeat === BY_SEVEN ? ALREADY_OPEN_FOR_KEY : ALREADY_OPEN),
   },
 ];
 
@@ -785,7 +793,7 @@ for (const line of LINES_AFTER) {
       await sendSpoken(c, coffeeRemoval(c.h));
       await RECEIVED?.reach(c);
       await line.say(c);
-      const again = line.again(c);
+      const again = line.again(c, repeat);
       expect(again, 'the last answer').not.toBe(ON_SCREEN);
       await repeatSays(c, repeat, [again]);
     });
@@ -1207,7 +1215,7 @@ async function readyInTheMenu(h: ConversationHarness): Promise<void> {
 }
 
 for (const repeat of REPEATS) {
-  it(`${ID} staffed call, the total said for 3, then Ready while the keypad menu is open, whose review total is said without "Press 7 to hear it again."; a step that fails then closes the menu with no line: ${repeat.by} says the review total again, whole, not the earlier total; a second one says it again`, async () => {
+  it(`${ID} staffed call, the total said for 3, then Ready while the keypad menu is open, whose review total is said without "Say repeat to hear it again."; a step that fails then closes the menu with no line: ${repeat.by} says the review total again, whole, not the earlier total; a second one says it again`, async () => {
     const c = await callWithFailingMenu('staffed');
     await TOTAL.give(c);
     await openMenu(c.h);

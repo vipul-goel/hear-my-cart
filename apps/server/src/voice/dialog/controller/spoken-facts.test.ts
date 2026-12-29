@@ -143,7 +143,8 @@ const TWO_LOAVES = 'Two loaves of bread are on the register.';
 const SENDING = 'Sending your request.';
 const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
-const READY_1140 = `Your basket is marked ready for checkout. ${TOTAL_1140} Press 7 to hear it again.`;
+/** The review total is the call's own line: it says what to say to hear it again. */
+const READY_1140 = `Your basket is marked ready for checkout. ${TOTAL_1140} Say repeat to hear it again.`;
 const STALE_TOTAL =
   'The total is unavailable right now, because the register has stopped sending updates.';
 const FEED_LOSS = sessionPrompts.feedLoss();
@@ -622,8 +623,9 @@ describe('[F08] the record is told each line as it is rendered: its words, what 
     await press(h, '7');
     expect(record.fresh()).toEqual([line(h, 'answer', TOTAL_1140, [TOTAL], 1)]);
 
+    // The review total is the call's own line: in words, also when 7 says it again.
     const ready = (why: string): string =>
-      `Your basket is marked ready for checkout. ${why} Press 7 to hear it again.`;
+      `Your basket is marked ready for checkout. ${why} Say repeat to hear it again.`;
     complete(false, true);
     h.fakes.register.setState('READY');
     h.fakes.pairing.deliver({ kind: 'announcement', announcement: { kind: 'basketReady' } });
@@ -933,9 +935,12 @@ describe('[F08] every other refusal, a question back and the recovery prompt sta
       reason: Exclude<ResolveRefusal, 'noChange'>,
       item: SpokenItem | null,
     ): Resolution => ({ kind: 'refuse', reason, item });
+    // Each is said, and then said again by 7, a key that acts: so each is the first in a row of
+    // words that the call could not take up, and a line said again keeps its words.
+    const sayHelp = "I can't help with that. Say help to hear what you can ask.";
     const cases: readonly (readonly [Resolution, string])[] = [
-      [refused('unsupported', null), "I can't help with that. Press 0 for help."],
-      [refused('unsupported', coffee), "I can't help with that. Press 0 for help."],
+      [refused('unsupported', null), sayHelp],
+      [refused('unsupported', coffee), sayHelp],
       [refused('oneThingAtATime', coffee), 'Please ask for one thing at a time.'],
       [refused('notOnBill', filter), 'Filter coffee is not on the bill.'],
       [refused('notOnBill', coffee), NOTHING_SENT],
@@ -952,7 +957,8 @@ describe('[F08] every other refusal, a question back and the recovery prompt sta
         { kind: 'clarify', question: { kind: 'howManyRemain', item: coffee } },
         'How many should remain?',
       ],
-      [{ kind: 'recover', reason: 'timeout' }, recoveryText('timeout')],
+      [{ kind: 'recover', reason: 'timeout' }, recoveryText('timeout', 'first')],
+      // The line after two questions back keeps its keypad options, whatever came before it.
       [{ kind: 'recover', reason: 'clarificationLimit' }, recoveryText('clarificationLimit')],
     ];
     for (const [resolution, words] of cases) {
@@ -981,7 +987,8 @@ describe('[F08] every other refusal, a question back and the recovery prompt sta
     register.setAvailability(null);
     h.fresh();
     await sendFromMenu(call, REMOVAL);
-    const open = 'A request is already open. Press 6 for its status.';
+    // In answer to speech: the status is asked for in words.
+    const open = 'A request is already open. You can ask for its status.';
     await refuses(1, open, 1);
     h.fakes.requests.update(openRequest(h).requestId, { status: 'DECLINED', decision: 'declined' });
     await h.settle(AFTER_MS);

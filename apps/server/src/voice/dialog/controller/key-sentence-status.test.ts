@@ -2,7 +2,12 @@ import type { Request } from '@hear-my-cart/contracts';
 import { afterEach, expect, it } from 'vitest';
 
 import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
-import { draftRefusalText, keyResultText, withdrawalEndedText } from '../draft/spoken.js';
+import {
+  draftRefusalText,
+  keyResultText,
+  statusSentence,
+  withdrawalEndedText,
+} from '../draft/spoken.js';
 import { MENU_LEFT, actionLine } from '../guided/index.js';
 import type { CallMode, KeypadContext } from '../types.js';
 import {
@@ -27,6 +32,7 @@ import {
   STATUS_CHANGED_ENDED,
   STATUS_KEY_SENTENCE,
   STATUS_QUESTION,
+  STATUS_WORDS_SENTENCE,
   coffeeRemoval,
   decline,
   heard,
@@ -54,11 +60,12 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  *   checking it.", said as an outcome when the request is received and as the answer to 6 or to the
  *   status asked for in speech. It names no key, so it is the same in every place. Sent once the
  *   request is no longer with the simulated cashier, it says only that the request was received.
- * - The draft dialog's lines that end with "Press 6 for its status.": how an offer to withdraw
- *   ended when the request's status changed, and how a cancelled offer ended once the request had
- *   closed.
+ * - The draft dialog's lines that end with how to get the status: how an offer to withdraw ended
+ *   when the request's status changed, and how a cancelled offer ended once the request had
+ *   closed. The sentence is "Press 6 for its status." in answer to a key and "You can ask for its
+ *   status." in answer to speech and in what the call says by itself.
  *
- * Each of the second kind is said with its sentence that names a key only while the call is still
+ * Each of the second kind is said with that sentence only while the call is still
  * in the place it was queued for when it is sent: outside the keypad menu and a draft's readback,
  * or, for a line queued while the keypad menu was open, the menu where it stood. The hash key into
  * the keypad menu, a spoken change that opens a readback once no request is open, and any move of
@@ -71,8 +78,9 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * A receipt that the caller cut into is kept and said again: by 7 or a repeat asked for in speech
  * in the linked call, with nothing after it, also once the keypad menu was opened and left; and in
  * the keypad menu once the hash key has opened it. The line that the status changed and nothing was
- * sent, said again by 7 or by a repeat asked for in speech in the linked call, is said whole, also
- * when it was first said without its sentence that names 6. Once a request was sent after that
+ * sent, said again by 7 or by a repeat asked for in speech in the linked call, is said whole, with
+ * the key for 7 and in words for the spoken repeat, also when it was first said without that
+ * sentence. Once a request was sent after that
  * line, a repeat says the status of that request instead, whether the status is the last thing said
  * or why the cashier's Ready was refused was said after it.
  *
@@ -183,8 +191,14 @@ function receiptWhole(h: ConversationHarness): string {
   return statusOf(h, h.fakes.request.latest());
 }
 
-/** The draft dialog's line for an offer that ended as the request's status changed, whole. */
+/**
+ * The draft dialog's line for an offer that ended as the request's status changed, whole, as it is
+ * said in answer to a key.
+ */
 const STATUS_CHANGED_WHOLE = `${STATUS_CHANGED_ENDED} ${STATUS_KEY_SENTENCE}`;
+
+/** The same line, whole, as the call says it by itself or in answer to speech. */
+const STATUS_CHANGED_IN_WORDS = `${STATUS_CHANGED_ENDED} ${STATUS_WORDS_SENTENCE}`;
 
 /** 9 or 6 in a context of the keypad menu: a key with no action, which gets the prompt for it. */
 async function noActionThere(
@@ -366,9 +380,10 @@ it('[F05][F06] solo call with a request open: the request is received, then a sp
   const c = await requestOpenCall('solo');
   const received = receive(c.h);
   await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
+  // The refusal answers speech, so it says in words how to get the status.
   expect(await heard(c.h), 'the lines sent').toEqual([
     statusOf(c.h, received),
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null),
+    statusSentence(draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null), 'words'),
   ]);
   expect(c.h.callSession.gate.pending(), 'what waits for a key').toBeNull();
   await nineActs(c.h);
@@ -425,7 +440,7 @@ for (const repeat of REPEATS) {
  * The draft dialog's lines that name 6: the call leaves the place before they are sent
  * ------------------------------------------------------------------------------------------ */
 
-it('[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier\'s screen, which ends the offer, then the hash key before anything is sent: the status, that the status changed and nothing was sent, without "Press 6 for its status.", then the item line; 6 in the item list has no action', async () => {
+it("[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key before anything is sent: the status, that the status changed and nothing was sent, without its sentence about the status, then the item line; 6 in the item list has no action", async () => {
   const { h } = await offerCall();
   const received = receive(h);
   h.press('#');
@@ -437,7 +452,7 @@ it('[F04][F05] staffed call, the offer to withdraw being read: the request reach
   await noActionThere(h, '6', 'guidedItems', 'staffed');
 });
 
-it('[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier\'s screen, which ends the offer, then the hash key and 0 before anything is sent: the call left and came back, so the line that the status changed is said without "Press 6 for its status.", then the line that the menu was left; 6 then gives the status', async () => {
+it("[F04][F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key and 0 before anything is sent: the call left and came back, so the line that the status changed is said without its sentence about the status, then the line that the menu was left; 6 then gives the status", async () => {
   const { h } = await offerCall();
   const received = receive(h);
   h.press('#0');
@@ -449,7 +464,7 @@ it('[F04][F05] staffed call, the offer to withdraw being read: the request reach
   expect(await pressKey(h, '6'), '6 in the linked call').toEqual(statusThenOffer(h));
 });
 
-it('[F05] staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then a spoken change opens a readback before anything is sent: the decline, that the status changed and nothing was sent, without "Press 6 for its status.", then the readback', async () => {
+it('[F05] staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then a spoken change opens a readback before anything is sent: the decline, that the status changed and nothing was sent, without its sentence about the status, then the readback', async () => {
   const c = await offerCall();
   const declined = decline(c.h);
   await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
@@ -464,7 +479,7 @@ it('[F05] staffed call, the offer to withdraw being read: the cashier declines t
   ]);
 });
 
-it('[T06][F04][F05] staffed call, the offer to withdraw being read: 2, then the cashier declines the request, then the hash key before anything is sent: the decline, that nothing was sent and the request was not withdrawn, without "Press 6 for its status.", then the item line; 6 in the item list has no action', async () => {
+it('[T06][F04][F05] staffed call, the offer to withdraw being read: 2, then the cashier declines the request, then the hash key before anything is sent: the decline, that nothing was sent and the request was not withdrawn, without its sentence about the status, then the item line; 6 in the item list has no action', async () => {
   const { h } = await offerCall();
   h.press('2');
   const declined = decline(h);
@@ -514,7 +529,7 @@ const MODE_AFTER_THE_MOVE: Readonly<Record<MenuMove['key'], string>> = Object.fr
 });
 
 for (const move of MOVES_AFTER_THE_OFFER) {
-  it(`[T06][F04][F05] staffed call, the offer to withdraw stopped after its replays: the hash key ends it and opens the keypad menu, the cashier declines the request, then ${move.key} before anything is sent: the menu moved from where the line that ended the offer was queued, so it is said without "Press 6 for its status.", after the decline, then ${move.what}`, async () => {
+  it(`[T06][F04][F05] staffed call, the offer to withdraw stopped after its replays: the hash key ends it and opens the keypad menu, the cashier declines the request, then ${move.key} before anything is sent: the menu moved from where the line that ended the offer was queued, so it is said without its sentence about the status, after the decline, then ${move.what}`, async () => {
     const { h } = await offerCall();
     await stopReplays(h, () => withdrawOffer(lineOf(h, COFFEE).item));
     h.press('#');
@@ -539,7 +554,11 @@ for (const move of MOVES_AFTER_THE_OFFER) {
 it("[F05] staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer: the status, then that the status changed and nothing was sent, whole; 6 then gives the status", async () => {
   const { h } = await offerCall();
   const received = receive(h);
-  expect(await heard(h), 'the lines sent').toEqual([statusOf(h, received), STATUS_CHANGED_WHOLE]);
+  // The offer ended by itself, so its line says in words how to get the status.
+  expect(await heard(h), 'the lines sent').toEqual([
+    statusOf(h, received),
+    STATUS_CHANGED_IN_WORDS,
+  ]);
   expect(await pressKey(h, '6'), '6 in the linked call').toEqual(statusThenOffer(h));
 });
 
@@ -549,7 +568,7 @@ it("[F05] staffed call, the offer to withdraw being read: the request reaches th
   h.press('6');
   expect(await heard(h), 'the lines sent').toEqual([
     statusOf(h, received),
-    STATUS_CHANGED_WHOLE,
+    STATUS_CHANGED_IN_WORDS,
     ...statusThenOffer(h),
   ]);
   expect(h.callSession.gate.pending()?.subject.kind, 'what waits for a key').toBe('withdrawal');
@@ -583,9 +602,9 @@ for (const repeat of REPEATS) {
   const ids = repeat === BY_SEVEN ? '[T12][F05]' : '[F05]';
 
   const bySpeech =
-    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, and a spoken change opens a readback before anything is sent, so the line that the status changed is said without "Press 6 for its status."; the new request is sent';
+    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, and a spoken change opens a readback before anything is sent, so the line that the status changed is said without its sentence about the status; the new request is sent';
   const byMenu =
-    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then the hash key before anything is sent, so the line that the status changed is said without "Press 6 for its status."; a removal is sent from the keypad menu';
+    'staffed call, the offer to withdraw being read: the cashier declines the request, which ends the offer, then the hash key before anything is sent, so the line that the status changed is said without its sentence about the status; a removal is sent from the keypad menu';
 
   /** The call up to the status of the request sent after the offer ended, by a spoken change. */
   const sentBySpeech = async (): Promise<Call> => {
@@ -645,7 +664,7 @@ for (const repeat of REPEATS) {
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 
-  it(`${ids} staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key and 0 before anything is sent, so the line that the status changed is said without "Press 6 for its status."; with no request sent after that line, ${repeat.by} in the linked call says it again, whole; 6 then gives the status and the offer to withdraw`, async () => {
+  it(`${ids} staffed call, the offer to withdraw being read: the request reaches the cashier's screen, which ends the offer, then the hash key and 0 before anything is sent, so the line that the status changed is said without its sentence about the status; with no request sent after that line, ${repeat.by} in the linked call says it again, whole; 6 then gives the status and the offer to withdraw`, async () => {
     const c = await offerCall();
     const received = receive(c.h);
     c.h.press('#0');
@@ -654,7 +673,11 @@ for (const repeat of REPEATS) {
       STATUS_CHANGED_ENDED,
       MENU_LEFT,
     ]);
-    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([STATUS_CHANGED_WHOLE]);
+    // What asks for the line again decides how its last sentence is said: 7 hears the key, and a
+    // repeat asked for in speech hears what to say.
+    expect(await repeat.ask(c), `what ${repeat.by} says`).toEqual([
+      repeat === BY_SEVEN ? STATUS_CHANGED_WHOLE : STATUS_CHANGED_IN_WORDS,
+    ]);
     expect(await pressKey(c.h, '6'), '6 in the linked call').toEqual(statusThenOffer(c.h));
   });
 }

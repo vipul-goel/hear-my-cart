@@ -118,4 +118,16 @@ describe('[F01] the choice at the welcome', () => {
   ])('[F01] %j is unclear', (transcript) => {
     expect(welcomeChoice(transcript)).toEqual({ kind: 'unclear' });
   });
+
+  it.each(['I have no code', 'I have no code.', 'No, I have no code.', 'nope, I have no code'])(
+    '[F01] %j, which leads out of the code entry, chooses nothing at the welcome: unclear, as before',
+    (transcript) => {
+      expect(welcomeChoice(transcript)).toEqual({ kind: 'unclear' });
+    },
+  );
+
+  it('[F01] "I have no code" before the demo is not one of the welcome\'s sentences for having none: the demo is not chosen by it', () => {
+    expect(welcomeChoice("I don't have a code, demo")).toEqual({ kind: 'solo' });
+    expect(welcomeChoice('I have no code, demo')).toEqual({ kind: 'unclear' });
+  });
 });

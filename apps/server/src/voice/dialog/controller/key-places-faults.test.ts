@@ -34,6 +34,7 @@ import {
   SOLO_RECEIVED,
   STATUS_CHANGED_ENDED,
   STATUS_KEY_SENTENCE,
+  STATUS_WORDS_SENTENCE,
   coffeeRemoval,
   decline,
   firstLineAlone,
@@ -60,24 +61,24 @@ import {
 import { soloCall, staffedCall, type ConversationHarness } from './test-support.js';
 
 /*
- * Two faults around the lines whose last sentence names a key (docs/FEATURES.md, F08 and sections
- * 6.1 and 6.4).
+ * Two faults around the lines whose last sentence holds only in one place of the call: it names a
+ * key, or says what to say there (docs/FEATURES.md, F08 and sections 6.1 and 6.4).
  *
  * 1. The object that says whether the call is still in the place such a line was queued for fails:
  *    as the place of a line is taken, as it is checked when the line is sent, or as the session is
  *    wrapped for the draft dialog (`keyPlaces.line` and `keyPlaces.statusView`). Nothing says then
- *    that the key does what the sentence says, so the line is said without that sentence, also when
+ *    that the sentence holds where the call is, so the line is said without it, also when
  *    it is said again and also when no key was pressed since; every other sentence is said. A
  *    consent still reaches the draft dialog, so a confirmed request is sent once and a confirmed
  *    withdrawal withdraws once; an end of a confirmation still reaches it, so its line is said,
- *    without "Press 6 for its status.". The failure is logged as `conversationPlaceFailed` in fixed
+ *    without its sentence about the status. The failure is logged as `conversationPlaceFailed` in fixed
  *    words: no word said, no key, no digit. The pause dialog asks the same object for the place of
  *    its message (`PauseKeys.message`): when that fails, or the check it gave does, the message is
  *    said without "Press star to resume.", and star acts as ever.
  * 2. The speech queue gives no id for the line of a step of the keypad menu that stays open and
  *    moves: it throws or gives back nothing, with or without the line taken. The step still counts:
  *    the menu's earlier lines that have not been sent are withdrawn, as after any move, and a line
- *    queued for the place where the menu stood is said without its sentence that names a key.
+ *    queued for the place where the menu stood is said without its sentence of that place.
  *
  * Calls are on the sample basket (two packets of instant coffee; rice, bread and tea, one each),
  * with a test resolver and no model. Every line sent is checked, in order. Each case of the second
@@ -211,10 +212,10 @@ const LOGGED_FIELDS: ReadonlySet<string> = new Set([
   'msg',
 ]);
 
-describe('[T12][F08] a line that names a key is said without that sentence when its place cannot be taken or checked', () => {
+describe('[T12][F08] a line with a sentence of one place is said without that sentence when its place cannot be taken or checked', () => {
   for (const fault of LINE_FAULTS) {
     for (const mode of ['solo', 'staffed'] as const) {
-      it(`[T12][F08] ${mode} call, ${fault.how}: the first line of the call is said without its sentence that names 0, also said again by 7; 0 still gives help`, async () => {
+      it(`[T12][F08] ${mode} call, ${fault.how}: the first line of the call is said without its sentence that says what to ask, also said again by 7; 0 still gives help`, async () => {
         const c = await callWith(mode, fault);
         expect(c.h.said().at(-1), 'the first line of the call').toBe(firstLineAlone(mode));
         expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([firstLineAlone(mode)]);
@@ -242,7 +243,7 @@ describe('[T12][F08] a line that names a key is said without that sentence when 
       placeFailureLogged(moved.h);
     });
 
-    it(`[T12][F06][F08] staffed call, ${fault.how}: the review total is said without its sentence that names 7, and a refused Ready without its sentence that names 6`, async () => {
+    it(`[T12][F06][F08] staffed call, ${fault.how}: the review total is said without its sentence about hearing it again, and a refused Ready without its sentence about the status`, async () => {
       const ready = await callWith('staffed', fault);
       ready.h.fakes.register.setState('READY');
       ready.h.fakes.pairing.deliver({
@@ -650,13 +651,15 @@ it('[T12][F06][F08] staffed call, the key places as they are: the review total, 
   const ready = await callWith('staffed', null);
   ready.h.fakes.register.setState('READY');
   ready.h.fakes.pairing.deliver({ kind: 'announcement', announcement: { kind: 'basketReady' } });
+  // The review total is the call's own line: it says what to say to hear it again.
   expect(await saidWithin(ready.h, 0), 'the review total').toEqual([
-    reviewTotalWords(ready.h.fakes.query.view(), true),
+    reviewTotalWords(ready.h.fakes.query.view(), true, true),
   ]);
   noPlaceFailureLogged(ready.h);
 
   const c = await sentWith('staffed', null, withdrawalFails);
-  expect(await readyRefused(c.h), 'why Ready was refused').toContain(STATUS_KEY_SENTENCE);
+  // What the call says by itself has the sentence in words; the answer to a key names the key.
+  expect(await readyRefused(c.h), 'why Ready was refused').toContain(STATUS_WORDS_SENTENCE);
   await offerWithdrawal(c.h);
   await hearToTheEnd(c.h);
   expect(await pressKey(c.h, '1'), 'what the 1 says').toEqual([
@@ -665,7 +668,7 @@ it('[T12][F06][F08] staffed call, the key places as they are: the review total, 
   await offerWithdrawal(c.h);
   const declined = decline(c.h);
   expect((await saidWithin(c.h, AFTER_MS)).sort(), 'the lines sent').toEqual(
-    [`${STATUS_CHANGED_ENDED} ${STATUS_KEY_SENTENCE}`, statusOf(c.h, declined)].sort(),
+    [`${STATUS_CHANGED_ENDED} ${STATUS_WORDS_SENTENCE}`, statusOf(c.h, declined)].sort(),
   );
   noPlaceFailureLogged(c.h);
 });

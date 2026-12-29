@@ -51,6 +51,18 @@ const HELP_PHRASES: ReadonlySet<string> = new Set([
   'what do i say',
 ]);
 
+/**
+ * How the caller's request stands. Only the request as such is asked about: "the status of the rice"
+ * is a question about the bill. The reader writes "its" as "it's", so the list does too.
+ */
+const STATUS_PHRASES: ReadonlySet<string> = new Set([
+  'status',
+  ...phrases(['', 'what is', "what's"], ['the status', "it's status", 'the status of my request']),
+  'my request status',
+  'tell me the status',
+  'how is my request',
+]);
+
 /** Being done with the call's questions. None of them speaks of paying. */
 const FINISHED_PHRASES: ReadonlySet<string> = new Set(
   phrases(
@@ -96,6 +108,7 @@ const TELLING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [
   ['repeat', REPEAT_PHRASES],
   ['help', HELP_PHRASES],
   ['keys', KEY_PHRASES],
+  ['status', STATUS_PHRASES],
 ];
 /** Commands that change the call: neither a question nor an unfinished sentence is one. */
 const CHANGING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [

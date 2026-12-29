@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { BasketFacts, LineFacts } from '../../../services/facade.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
-import { helpWords } from '../help/words.js';
+import { SPOKEN_HELP, helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
-import { recoveryText, resolutionText } from '../resolve/spoken.js';
+import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
 import type { Resolution } from '../types.js';
 import { keypadMenuSpeech } from './words.js';
 import {
@@ -81,7 +81,8 @@ describe('[T12] speech in the linked call', () => {
         calls: [],
         said: () => [requestStatusAnswer(null, h.fakes.query.view())],
       },
-      { resolution: { kind: 'help' }, calls: ['help.help'] },
+      // Help asked for in speech is one fixed line of what the caller can say: no module is asked.
+      { resolution: { kind: 'help' }, calls: [], said: () => [SPOKEN_HELP.staffed] },
       { resolution: { kind: 'repeat' }, calls: ['help.repeat'] },
       { resolution: { kind: 'watch', lineId: coffee.lineId }, calls: ['alerts.watch'] },
       { resolution: { kind: 'stopWatch' }, calls: ['alerts.stopWatch'] },
@@ -93,8 +94,18 @@ describe('[T12] speech in the linked call', () => {
         },
         calls: [],
       },
-      { resolution: { kind: 'refuse', reason: 'unsupported', item: null }, calls: [] },
-      { resolution: { kind: 'recover', reason: 'timeout' }, calls: [] },
+      // The first words in a row that the call could not take up: what to say, and no key.
+      {
+        resolution: { kind: 'refuse', reason: 'unsupported', item: null },
+        calls: [],
+        said: () => [refusalText(h.fakes.query.view(), 'unsupported', null, 'first')],
+      },
+      // The second in a row, of whatever kind the first was: the keypad options.
+      {
+        resolution: { kind: 'recover', reason: 'timeout' },
+        calls: [],
+        said: () => [recoveryText('timeout', 'later')],
+      },
       { resolution: { kind: 'abandoned' }, calls: [], said: () => [] },
       {
         resolution: {
@@ -161,7 +172,7 @@ describe('[T12] speech in the linked call', () => {
     h.speak('what is the total');
     await h.settle(5_000);
     const said = h.fresh();
-    expect(said).toEqual([recoveryText('invalid')]);
+    expect(said).toEqual([recoveryText('invalid', 'first')]);
     expect(said.join(' ')).not.toContain('zero rupees');
     expect(h.intents.calls).toBe(1);
   });
@@ -171,7 +182,7 @@ describe('[T12] speech in the linked call', () => {
     h.intents.script('yes send it', { kind: 'raw', value: { kind: 'confirm', send: true } });
     h.speak('yes send it');
     await h.settle(5_000);
-    expect(h.fresh()).toEqual([recoveryText('invalid')]);
+    expect(h.fresh()).toEqual([recoveryText('invalid', 'first')]);
     expect(h.callSession.gate.pending()).toBeNull();
     expect(h.trace).not.toContain('facade request.submit');
     expect(h.fakes.calls.filter((call) => call.method === 'draft.create')).toEqual([]);

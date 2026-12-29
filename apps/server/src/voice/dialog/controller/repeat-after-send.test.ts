@@ -83,11 +83,11 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
  * sent is checked, in order, and the words of a status are written out.
  */
 
-const EARLY = 'That key came before the message finished, so it did not count. Nothing was sent.';
+const EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
 const WHICH_ITEM = 'Which item do you mean?';
 const CANNOT_READ_BACK =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
@@ -683,8 +683,9 @@ for (const mode of MODES) {
  * Something else after the outcome, then the menu opened and left
  * ------------------------------------------------------------------------------------------ */
 
+/** The review total is the call's own line: it says what to say, also when 7 says it again. */
 const READY_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
 
 for (const repeat of REPEATS) {
   for (const menu of [false, true]) {

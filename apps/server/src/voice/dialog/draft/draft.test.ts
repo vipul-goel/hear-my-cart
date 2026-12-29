@@ -94,25 +94,31 @@ const COFFEE_CHANGED =
   'Instant coffee changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.';
 const RICE_CHANGED =
   'Rice changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.';
-const EARLY = 'That key came before the message finished, so it did not count. Nothing was sent.';
+const EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const INTERRUPTED = 'The message was interrupted, so that key did not count. Nothing was sent.';
 const STOPPED =
   'That key did not count. Nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 /** What the consent gate says for a 1 that it held, before the question comes again. */
 const NOT_SENT_YET = 'Nothing was sent yet. Let me ask again.';
 const NOT_WITHDRAWN_YET = 'Your request was not withdrawn yet. Let me ask again.';
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+/*
+ * The dialog by itself says how to hear the status in words that name no key, with speech on, but
+ * for the refusal of a change that came by keys. Whether any other line answers a key is the
+ * conversation's to know, which gives the sentence the key form then.
+ */
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const READBACK_FAILED = 'I could not read that request back. Nothing was sent.';
 const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
 const OFFER_TIMED_OUT =
   'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.';
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
 const WITHDRAW_REFUSED =
-  'The status of your request changed, so it was not withdrawn. Press 6 for its status.';
-const WITHDRAW_FAILED = 'Your request was not withdrawn. Press 6 for its status.';
-const SEND_REQUEST_OPEN = 'A request is already open. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
+const WITHDRAW_FAILED = 'Your request was not withdrawn. You can ask for its status.';
+const SEND_REQUEST_OPEN =
+  'A request is already open. Nothing was sent. You can ask for its status.';
 const SEND_FAILED = 'Nothing was sent. You can ask for the change again.';
 
 const toOne: Proposal = { kind: 'setQuantity', quantity: 1 };
@@ -922,7 +928,7 @@ describe('[F04] a change to the quantity the bill already shows', () => {
 });
 
 describe('[F05] drafts the dialog refuses', () => {
-  it('[F05] a change while a request is open is refused with a pointer to key 6, and no draft', async () => {
+  it('[F05][F08] a change while a request is open is refused with how to hear its status, in words that name no key, and no draft', async () => {
     const r = rig();
     await r.settle();
     await sendCoffee(r);
@@ -930,6 +936,36 @@ describe('[F05] drafts the dialog refuses', () => {
     await r.settle();
     expect(r.spoken()).toEqual([COFFEE_TO_ONE, REQUEST_OPEN]);
     expect(r.pending()).toBeNull();
+    expect(r.fakes.draft.current()).toBeNull();
+    expect(r.fakes.requests.sent()).toHaveLength(1);
+  });
+
+  it('[F05][F08] the same refusal names key 6 for a change that came by keys, with no turn of speech live as it is proposed', async () => {
+    const r = rig();
+    await r.settle();
+    await sendCoffee(r);
+    r.session.turns.invalidate('newInput');
+    expect(r.session.turns.current(), 'no turn of speech is live').toBeNull();
+    const rice = r.fakes.register.line('RIC');
+    if (rice === null) throw new Error('expected rice on the bill');
+    const change = { lineId: rice.lineId, proposal: { kind: 'remove' } as const };
+    expect(r.dialog.propose(change, r.view())).toEqual({ ok: false, error: 'requestOpen' });
+    await r.settle();
+    expect(r.spoken().at(-1)).toBe('A request is already open. Press 6 for its status.');
+    expect(r.fakes.draft.current()).toBeNull();
+    expect(r.fakes.requests.sent()).toHaveLength(1);
+  });
+
+  it('[F05][F08] the same refusal names key 6 while speech is paused as it is sent, since nothing said is heard then', async () => {
+    const r = rig();
+    await r.settle();
+    await sendCoffee(r);
+    r.act((session) => {
+      session.setPaused(true);
+    });
+    expect(r.propose('RIC', { kind: 'remove' })).toEqual({ ok: false, error: 'requestOpen' });
+    await r.settle();
+    expect(r.spoken().at(-1)).toBe('A request is already open. Press 6 for its status.');
     expect(r.fakes.draft.current()).toBeNull();
     expect(r.fakes.requests.sent()).toHaveLength(1);
   });

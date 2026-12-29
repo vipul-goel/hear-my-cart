@@ -110,8 +110,9 @@ async function twiceSays(
  * The answer before the menu
  * ------------------------------------------------------------------------------------------ */
 
+/** The review total is the call's own line: it says what to say, also when 7 says it again. */
 const READY_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
 
 for (const repeat of REPEATS) {
   for (const mode of MODES) {

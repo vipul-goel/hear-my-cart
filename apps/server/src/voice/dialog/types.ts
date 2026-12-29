@@ -23,7 +23,6 @@ import type {
   ReadAgainReason,
 } from '../session/types.js';
 import type { DtmfKey } from '../twilio/types.js';
-import type { Waiting } from './draft/waiting.js';
 import type { WelcomeChoice } from './spoken/types.js';
 
 /*
@@ -401,18 +400,6 @@ export interface DraftDialog {
    * question alone.
    */
   readonly asking?: QuestionAsking;
-  /**
-   * The confirmation waiting for its answer now, as a line said now words it: what waits, and the
-   * state it is in. That is the gate's own state, with two exceptions. A draft whose reading was not
-   * read, because the bill could not be checked, with no reading of it said since (a reading lost to
-   * the caller's speech before it was sent is not said), is being read, also once the replays have
-   * stopped: the gate then tries the reading again by itself once the caller has spoken. An offer
-   * whose request no longer stands as offered is being read, in every state: any key ends it. It
-   * reads the gate's pending confirmation when called, and the open request for an offer; it changes
-   * nothing and never throws. Null when nothing is pending, when the pending confirmation is not one
-   * this dialog opened, or when the gate cannot be read.
-   */
-  waiting(session: FlowSession): Waiting | null;
   /**
    * The failures this dialog has logged and caught itself (`draftDialogFailed`), counted as they
    * are logged. The conversation compares the count as a speech turn arrives and while its answer

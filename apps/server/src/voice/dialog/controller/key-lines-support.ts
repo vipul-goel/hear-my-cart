@@ -14,13 +14,10 @@ import {
   withdrawOffer,
   type QuestionEnding,
 } from '../../templates/readback/index.js';
-import { sessionPrompts } from '../../templates/session-prompts.js';
+import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import type { DtmfKey } from '../../twilio/types.js';
-import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import { actionLine, itemLine, quantityPrompt } from '../guided/index.js';
-import { helpWords } from '../help/words.js';
-import { keypad } from '../keypad/index.js';
-import type { CallMode, KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
+import type { Resolution, Resolver } from '../types.js';
 
 /*
  * Helpers for the tests of the lines that name keys. Every step gives the call one input (one key,
@@ -185,7 +182,10 @@ export function pendingOf(h: KeyLinesCall): Confirmation {
   return pending;
 }
 
-/** The state of the pending confirmation, as the lines that speak of it word it. */
+/** The state of a confirmation that waits: heard to its end, its replays stopped, or being read. */
+export type WaitingStage = 'armed' | 'stopped' | 'reading';
+
+/** The state of the pending confirmation, from the gate's snapshot. */
 export function stageOf(h: KeyLinesCall): WaitingStage {
   const pending = pendingOf(h);
   if (pending.state === 'armed') return 'armed';
@@ -252,16 +252,41 @@ export async function hearToTheEnd(h: KeyLinesCall): Promise<void> {
  */
 export async function stopReplays(h: KeyLinesCall, reading: () => string): Promise<void> {
   for (let cut = 1; cut <= MAX_INTERRUPTED_READBACKS; cut += 1) {
-    const expected = cut < MAX_INTERRUPTED_READBACKS ? [reading()] : [stoppedLine()];
+    const expected = cut < MAX_INTERRUPTED_READBACKS ? [reading()] : [stoppedLine(h)];
     expect(await cutIn(h), `what is said for interruption ${String(cut)}`).toEqual(expected);
   }
   expect(stageOf(h), 'the replays stopped').toBe('stopped');
 }
 
-/** The line the gate says once it has stopped reading an interrupted readback again. */
-export function stoppedLine(): string {
-  return sessionPrompts.readbackStopped();
+/**
+ * The line the gate says once it has stopped reading an interrupted reading again, as the
+ * conversation words it for what waits on this call now: a request, a request while the bill
+ * cannot be checked, or an offer to withdraw; with what to say and the keys while speech is on,
+ * and with the keys alone while it is paused.
+ */
+export function stoppedLine(h: Pick<KeyLinesCall, 'callSession' | 'fakes'>): string {
+  const offer = h.callSession.gate.pending()?.subject.kind === 'withdrawal';
+  const checkable = h.fakes.query.view().available;
+  if (h.callSession.paused()) {
+    if (offer) return `${NOTHING_SENT_AFTER_THREE} ${OFFER_KEYS_ALONE}`;
+    return checkable ? sessionPrompts.readbackStopped() : readbackStoppedTryAgain();
+  }
+  if (offer) return STOPPED_OFFER;
+  return checkable ? STOPPED_REQUEST : STOPPED_REQUEST_UNCHECKED;
 }
+
+const NOTHING_SENT_AFTER_THREE = 'The message was interrupted three times, so nothing was sent.';
+const OFFER_KEYS_ALONE =
+  'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
+
+/**
+ * The line that stops the replays, word for word, as the full conversation says it while speech is
+ * on: for a request, for a request while the bill cannot be checked, and for an offer to withdraw.
+ * Each names what to say before the key.
+ */
+export const STOPPED_REQUEST = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.`;
+export const STOPPED_REQUEST_UNCHECKED = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to try again, say no or press 2 to cancel it, or press the hash key for the keypad menu.`;
+export const STOPPED_OFFER = `${NOTHING_SENT_AFTER_THREE} Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.`;
 
 /**
  * The line the gate says when a key comes while it cannot tell whether the reading in flight
@@ -326,38 +351,11 @@ export async function offerWithdrawal(h: KeyLinesCall): Promise<void> {
  * ------------------------------------------------------------------------------------------ */
 
 /**
- * The keys of a confirmation context that act in each state, as help names them: 1, 2, 7 and star
- * once a reading was heard to the end; 2, 7, star and the hash key once the replays stopped; 2 and
- * star while it is being read.
+ * Help asked for in speech while a confirmation waits, word for word: how it can be answered, for
+ * a request and for an offer, in every state. It names no key; the question is read again after it.
  */
-const ACTING_KEYS: Readonly<Record<WaitingStage, readonly DtmfKey[]>> = Object.freeze({
-  armed: ['1', '2', '7', '*'],
-  stopped: ['2', '7', '*', '#'],
-  reading: ['2', '*'],
-});
-
-/** The keypad context of what waits for a key. */
-function contextOf(subject: WaitingSubject): 'draftConfirmation' | 'withdrawalConfirmation' {
-  return subject === 'draft' ? 'draftConfirmation' : 'withdrawalConfirmation';
-}
-
-/** Help while a confirmation waits: the help words over the keys that act in its state. */
-export function waitingHelp(
-  subject: WaitingSubject,
-  stage: WaitingStage,
-  mode: CallMode,
-  paused = false,
-): string {
-  const table = keypad.table(contextOf(subject), mode);
-  const keys: Partial<Record<DtmfKey, KeyAction>> = {};
-  for (const key of ACTING_KEYS[stage]) {
-    const action = table.keys[key];
-    if (action === undefined) throw new Error('expected the key to act in that context');
-    keys[key] = action;
-  }
-  const shown: KeyTable = { ...table, keys };
-  return helpWords(shown, paused);
-}
+export const WAITING_HELP =
+  'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.';
 
 /* ------------------------------------------------------------------------------------------ *
  * A resolver the test drives
@@ -366,9 +364,9 @@ export function waitingHelp(
 /**
  * Words that ask for help, and words that ask for the last answer again, in a form that is on no
  * closed list of the call: they reach the resolver in every state, which reads them as the test says.
- * The words on the lists, such as "Which keys?" and "Say that again.", do so only while no
- * confirmation is pending. With one pending the call reads its question again for them, and asks no
- * resolver (spoken-answer.test.ts).
+ * The words on the lists, such as "Which keys?", "Help." and "Say that again.", never reach it once
+ * the call has its basket: the call settles them itself, with a confirmation pending or not
+ * (help-by-state.test.ts, spoken-answer.test.ts).
  */
 export const HELP_IN_OTHER_WORDS = 'What are my options here?';
 export const REPEAT_IN_OTHER_WORDS = 'Could I hear the last part a second time?';

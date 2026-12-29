@@ -40,17 +40,14 @@ const WELCOME = shownAs(
 );
 const SOLO_STARTED = shownAs(
   'This is a solo demo, and the cashier is simulated.',
-  'Ask about your bill, for example, how many coffees, or press 0 for help.',
+  'Ask about your bill, for example, how many coffees.',
 );
 const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.');
 const READBACK = shownAs(
   'Instant coffee, 200 g packet.',
   'Ask the cashier to change two packets to one?',
 );
-const TOO_EARLY = shownAs(
-  'That key came before the message finished, so it did not count.',
-  'Nothing was sent.',
-);
+const TOO_EARLY = shownAs('That key came too early, so it did not count.', 'Nothing was sent.');
 const CANCELLED = shownAs('Request cancelled.', 'Nothing was sent.');
 const NO_REQUEST = shownAs('You have not sent a request on this call.');
 const SENDING = shownAs('Sending your request.');
@@ -223,7 +220,7 @@ async function linkedAtKeyboard() {
   const offerId = services.pairing.laneView(label)?.offer?.offerId;
   if (offerId === undefined) throw new Error('expected a call to accept');
   expect(await act(world, label, { type: 'AcceptPair', generation, offerId })).toEqual(applied);
-  await expectNext(...shownAs('Connected.', 'Ask about your bill or press 0 for help.'));
+  await expectNext(...shownAs('Connected.', 'Ask about your bill, for example, what is my total.'));
 
   const call = CallHandleSchema.parse(recordsOf(server, 'typed call connected')[0]?.['call']);
   const linked = (): boolean => services.pairing.laneView(label)?.state.status === 'linked';

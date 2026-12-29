@@ -140,7 +140,8 @@ const status = (request: Request, now: RequestStatus): OutcomeAnnouncement => ({
 function rendered(a: Alone, keyed = true): string {
   const [line] = a.given.at(-1)?.lines ?? [];
   if (line === undefined) throw new Error('expected a line');
-  return line.render(keyed, () => READY);
+  // The dialog reads for itself whether speech is paused: what the queue tells it is not used.
+  return line.render(keyed, () => READY, false);
 }
 
 describe('[F06] the words of the solo dialog', () => {
@@ -305,15 +306,15 @@ describe('[F06] the line after a resolved request gives no words where a caller 
     a.dialog.heard(status(a.request, 'VERIFIED'));
     const first = a.given.at(-1)?.lines[0];
     a.dialog.heard({ kind: 'basketReady' });
-    expect(first?.render(true, () => READY)).toBe('');
+    expect(first?.render(true, () => READY, false)).toBe('');
     a.dialog.heard(status(a.request, 'EXPIRED'));
     expect(rendered(a), 'the line of a later request').toBe(GUIDANCE);
     expect(
-      first?.render(true, () => READY),
+      first?.render(true, () => READY, false),
       'still',
     ).toBe('');
     a.dialog.reviewTotalSaid();
-    expect(first?.render(true, () => READY)).toBe(GUIDANCE);
+    expect(first?.render(true, () => READY, false)).toBe(GUIDANCE);
   });
 
   it('[F06] a review total announced before the request closed does not count', async () => {

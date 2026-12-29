@@ -471,7 +471,9 @@ export function statusNow(h: MenuCall): string {
 /**
  * The cashier's Ready is refused, as the request sent is still open: the call says why, at the
  * priority of an outcome, and it is heard to the end. The call is in the linked call, so the line
- * names 6. Its words. The announcement is delivered alone, as the lane would deliver it; in a solo
+ * says how to get the status: the call says it by itself, so in words ("You can ask for its
+ * status."), and with the key only while speech is paused. Its words. The announcement is
+ * delivered alone, as the lane would deliver it; in a solo
  * demo no lane refuses Ready, since 8 gets an answer of its own there, so on that call the line
  * stands for any line that is neither an answer nor the outcome of a request.
  */
@@ -486,7 +488,7 @@ export async function readyRefused(h: MenuCall): Promise<string> {
     kind: 'announcement',
     announcement: { kind: 'closeBlocked', requestId: open.requestId, action: 'ready' },
   });
-  const words = closeBlockedWords('ready', view, line.item, true);
+  const words = closeBlockedWords('ready', view, line.item, true, !h.callSession.paused());
   expect(await saidWithin(h, 0), 'why Ready was refused').toEqual([words]);
   h.tracker.finish();
   return words;

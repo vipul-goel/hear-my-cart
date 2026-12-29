@@ -35,6 +35,7 @@ import {
   type FlowSession,
   type FlowSpeechQueue,
   type PlaybackTracker,
+  type ReadAgainReason,
   type ScriptedPlaybackTracker,
   type SpeechTurn,
   type Turn,
@@ -70,6 +71,9 @@ import { conversationParts, createConversationFlow, type ConversationParts } fro
 /** Words of the demo catalog that must never appear in a log line. */
 const ITEM_WORDS =
   /\b(?:coffee|instant|filter|bread|rice|tea|packets?|loaf|loaves|bags?|box(?:es)?)\b/i;
+
+/** The line that stops the replays after three interrupted readings, word for word. */
+export { STOPPED_OFFER, STOPPED_REQUEST, STOPPED_REQUEST_UNCHECKED } from './key-lines-support.js';
 
 /** The guard window after a readback, as the default configuration gives it. */
 export const GUARD_MS = 300;
@@ -172,6 +176,11 @@ export interface ConversationHarness {
   readonly queued: readonly Utterance[];
   /** Every turn the flow told the gate it had worked out, in order. */
   readonly understood: readonly Turn[];
+  /**
+   * For each of those turns, in the same order, why the question that waits is to be read again
+   * after it; null when the flow gave no reason.
+   */
+  readonly reasons: readonly (ReadAgainReason | null)[];
   /** Every final caller utterance the session handed to the flow, oldest first. */
   readonly turns: readonly SpeechTurn[];
   /** Every text sent to the caller, oldest first. */
@@ -322,6 +331,7 @@ function recordingView(
   inner: FlowSession,
   queued: Utterance[],
   understood: Turn[],
+  reasons: (ReadAgainReason | null)[],
   endThrows: () => boolean,
   afreshThrows: () => boolean,
   startsAfresh: (tellSession: () => void) => void,
@@ -360,6 +370,7 @@ function recordingView(
     },
     understood: (turn, then) => {
       understood.push(turn);
+      reasons.push(then ?? null);
       if (then === undefined) inner.gate.understood(turn);
       else inner.gate.understood(turn, then);
     },
@@ -483,6 +494,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
 
   const queued: Utterance[] = [];
   const understood: Turn[] = [];
+  const reasons: (ReadAgainReason | null)[] = [];
   const turns: SpeechTurn[] = [];
   /** The session's clock: the call's own, but for the time at which the call reached its basket. */
   let agoMs = 0;
@@ -495,6 +507,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       inner,
       queued,
       understood,
+      reasons,
       options.endThrows ?? (() => false),
       options.afreshThrows ?? (() => false),
       (tellSession) => {
@@ -603,6 +616,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     },
     queued,
     understood,
+    reasons,
     turns,
     said: texts,
     fresh() {

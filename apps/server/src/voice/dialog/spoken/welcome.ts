@@ -18,7 +18,8 @@ const DEMO_SENTENCES = [
     DEMO,
   ),
 ];
-const HAVE_NO_CODE = phrases(
+/** Having no code. In the code entry the same sentences lead back to the welcome. */
+export const HAVE_NO_CODE = phrases(
   ['', ...NO_WORDS],
   ["i don't have", 'i do not have', "i haven't got"],
   ['a code', 'the code', 'any code'],

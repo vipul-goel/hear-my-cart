@@ -392,10 +392,10 @@ describe('[F01] the keys of a solo demo', () => {
     const closed = await soloCall();
     closed.press('8');
     await closed.settle();
-    // The simulated cashier announces the review total, and the call says it, with the key that
-    // repeats it.
+    // The simulated cashier announces the review total, and the call says it, with what to say to
+    // hear it again: the line is the call's own, also right after the 8.
     expect(closed.fresh()).toEqual([
-      'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.',
+      'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.',
     ]);
     expect(closed.fakes.query.view()).toMatchObject({ state: 'READY' });
     closed.fakes.register.setState('CLOSED');

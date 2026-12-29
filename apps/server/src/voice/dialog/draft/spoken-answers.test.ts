@@ -35,8 +35,9 @@ const REMOVAL =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER = 'Do you want to withdraw your request for instant coffee?';
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+/** The dialog by itself says how to hear the status in words: the key form is the conversation's. */
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
 const HOW_MANY = 'How many should remain?';
 
 interface Rig {

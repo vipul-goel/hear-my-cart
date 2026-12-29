@@ -10,7 +10,7 @@ import {
 } from '../../session/playback/test-support.js';
 import { CODE, LANE } from '../pairing/test-support.js';
 import { conversationHarness, type ConversationHarness } from './test-support.js';
-import { CONNECTED, SAY_AGAIN, SOLO_STARTED } from './words.js';
+import { CONNECTED, SAY_AGAIN, SAY_AGAIN_WITH_KEYS, SOLO_STARTED } from './words.js';
 
 /*
  * The first words after the call reached its basket, by the time at which they come
@@ -25,6 +25,10 @@ const CHATTER_WORDS = /marmalade|gherkins/i;
 const TOTAL_QUESTION = 'What is my total?';
 /** How long after the link four words are used that came with no early sign of speech. */
 const CERTAIN_MS = 4_400;
+/** Lines among which the caller is asked to say the words again, in either form of that line. */
+const ASKED_AGAIN: unknown = expect.arrayContaining([
+  expect.stringMatching(/^I did not catch that\./),
+]);
 
 const callsOfThisTest: ConversationHarness[] = [];
 
@@ -101,10 +105,11 @@ const notUsed = (h: ConversationHarness): number =>
 
 /**
  * The caller was asked for these words again, for the first time on the call or for the one given,
- * and nothing said so far went to the resolver or to the model.
+ * and nothing said so far went to the resolver or to the model. The first time the line says to
+ * say it again and names no key; from the second in a row it has the keypad options.
  */
 function expectNotUsed(h: ConversationHarness, lines: readonly string[], times = 1): void {
-  expect(lines).toEqual([SAY_AGAIN]);
+  expect(lines).toEqual([times === 1 ? SAY_AGAIN : SAY_AGAIN_WITH_KEYS]);
   expect(resolved(h), 'utterances handed to the resolver').toBe(0);
   expect(h.intents.calls, 'requests to the language model').toBe(0);
   expect(notUsed(h)).toBe(times);
@@ -116,7 +121,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     expectNotUsed(soon.h, await soon.says(CERTAIN_MS - 1, CHATTER));
 
     const late = await justReached(way);
-    expect(await late.says(CERTAIN_MS, CHATTER)).not.toContain(SAY_AGAIN);
+    expect(await late.says(CERTAIN_MS, CHATTER)).not.toEqual(ASKED_AGAIN);
     expect(resolved(late.h)).toBe(1);
     expect(notUsed(late.h)).toBe(0);
   });
@@ -128,7 +133,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
 
     const after = await justReached(way);
     after.at(300, CALLER_ON);
-    expect(await after.says(1_100, CHATTER)).not.toContain(SAY_AGAIN);
+    expect(await after.says(1_100, CHATTER)).not.toEqual(ASKED_AGAIN);
     expect(resolved(after.h)).toBe(1);
     expect(notUsed(after.h)).toBe(0);
   });
@@ -154,7 +159,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
       const late = await justReached(way);
       late.at(300, sign);
       late.at(400, CALLER_ON);
-      expect(await late.says(CERTAIN_MS, CHATTER)).not.toContain(SAY_AGAIN);
+      expect(await late.says(CERTAIN_MS, CHATTER)).not.toEqual(ASKED_AGAIN);
       expect(resolved(late.h)).toBe(1);
       expect(notUsed(late.h)).toBe(0);
     },
@@ -167,13 +172,13 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
       for (const sign of signs) on.at(301, sign);
       const lines = await on.says(301, TOTAL_QUESTION);
       expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
-      expect(lines).not.toContain(SAY_AGAIN);
+      expect(lines).not.toEqual(ASKED_AGAIN);
       expect(resolved(on.h)).toBe(1);
       expect(notUsed(on.h), 'nothing more is logged of it').toBe(1);
     }
   });
 
-  it('[T15][F01] when those words came inside the guard window the next ones are not used either, with a sign or with none: the caller is asked twice, and the words after that are used', async () => {
+  it('[T15][F01] when those words came inside the guard window the next ones are not used either, with a sign or with none: the caller is asked twice, the second time with the keypad options, and the words after that are used', async () => {
     for (const signs of [[], [CALLER_ON]]) {
       const on = await justReached(way);
       expectNotUsed(on.h, await on.says(100, CHATTER));
@@ -182,7 +187,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
       on.at(1_000, CALLER_ON);
       const lines = await on.says(2_000, TOTAL_QUESTION);
       expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
-      expect(lines).not.toContain(SAY_AGAIN);
+      expect(lines).not.toEqual(ASKED_AGAIN);
       expect(resolved(on.h)).toBe(1);
       expect(notUsed(on.h), 'nothing more is logged of it').toBe(2);
     }
@@ -206,7 +211,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     dropped.h.press('*');
     await dropped.h.settle();
     dropped.h.fresh();
-    expect(await dropped.says(1_100, TOTAL_QUESTION)).not.toContain(SAY_AGAIN);
+    expect(await dropped.says(1_100, TOTAL_QUESTION)).not.toEqual(ASKED_AGAIN);
     expect(resolved(dropped.h)).toBe(1);
   });
 });

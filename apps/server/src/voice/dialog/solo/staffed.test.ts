@@ -83,7 +83,7 @@ describe('[F06][T02] a staffed call hears nothing of the solo dialog', () => {
     const h = await staffedCall();
     const steps = await wholeCall(h);
     const total =
-      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
     expect(steps[0], '8 and 9').toEqual([]);
     expect(steps[1], 'verified').toEqual([COFFEE_GONE]);
     expect(steps[2], 'reviewed').toHaveLength(1);

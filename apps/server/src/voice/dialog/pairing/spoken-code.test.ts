@@ -64,7 +64,8 @@ describe('[T01] a spoken code is entered once, when it has six digits', () => {
     expect(rig.codes).toEqual([CODE]);
     expect(rig.calls()).toEqual(['enterCode']);
     expect(rig.heard()).toEqual([QUESTION]);
-    expect(rig.scheduler.pendingCount(), 'timers').toBe(0);
+    // No time of the code entry is left: the one that runs is the question's own.
+    expect(rig.scheduler.pendingCount(), 'timers').toBe(1);
     expect(rig.misuse).toEqual([]);
   });
 
@@ -238,35 +239,41 @@ describe('[T01] fewer than six digits are held', () => {
     expect(rig.codes).toEqual([CODE]);
   });
 
-  it('[T01][F01] every way out of the code entry, and the end of the call, stops the times: nothing more is said', () => {
-    const ways: readonly [string, (rig: PairingRig) => void][] = [
-      ['a typed code', (rig) => rig.dialog.code(CODE, rig.session)],
-      ['a spoken code', (rig) => rig.says(SPOKEN_CODE)],
+  it('[T01][F01] every way out of the code entry, and the end of the call, stops the times of the code entry: nothing more is said of the digits, and at the store and lane question only its own line after a silence, once', () => {
+    /** A way out, and whether it leads to the store and lane question, which has a time of its own. */
+    const ways: readonly [string, (rig: PairingRig) => void, boolean][] = [
+      ['a typed code', (rig) => rig.dialog.code(CODE, rig.session), true],
+      ['a spoken code', (rig) => rig.says(SPOKEN_CODE), true],
       [
         'too many codes',
         (rig) => {
           rig.script.enterCode = () => refused('rateLimited');
           rig.says(SPOKEN_CODE);
         },
+        false,
       ],
       [
         'the end of the call',
         (rig) => {
           rig.dialog.stop();
         },
+        false,
       ],
     ];
-    for (const [name, leave] of ways) {
+    for (const [name, leave, toQuestion] of ways) {
       const rig = atCodeEntry();
       rig.says('Four eight two.');
       // The two times that the caller puts off, and the latest time of each.
       expect(rig.scheduler.pendingCount(), name).toBe(4);
       leave(rig);
       rig.heard();
-      expect(rig.scheduler.pendingCount(), name).toBe(0);
+      // Only the time of the question that was just sent, where there is one.
+      expect(rig.scheduler.pendingCount(), name).toBe(toQuestion ? 1 : 0);
       rig.dialog.callerActive();
-      expect(after(rig, 60_000), name).toEqual([]);
-      expect(rig.timed, name).toEqual([]);
+      expect(after(rig, 60_000), name).toEqual(toQuestion ? ['Please say yes or no.'] : []);
+      expect(rig.scheduler.pendingCount(), `${name}, a minute later`).toBe(0);
+      // The question's own two times, its end and the silence after it: neither leaves the step.
+      expect(rig.timed, name).toEqual(toQuestion ? [STAY, STAY] : []);
     }
   });
 });
@@ -585,18 +592,21 @@ describe('[T01] typing is offered from the second failure on', () => {
     }
   });
 
-  it('[T01][F01] asking for the prompt or for the keys is no failure', () => {
+  it('[T01][F01] asking for the prompt, for the keys or for help is no failure', () => {
     const rig = atCodeEntry();
     for (let time = 0; time < 3; time += 1) {
       // With no spoken digit held the call stays as it is: what was typed is not emptied.
       expect(rig.says('Say that again.')).toEqual(STAY);
       expect(rig.heard()).toEqual([CODE_PROMPT]);
-      for (const words of ['Which keys can I use?', 'Help.']) {
-        expect(rig.says(words)).toEqual(STAY);
-        expect(rig.heard(), words).toEqual([
-          'You can also type the code on the keypad. When you type, press star to start again.',
-        ]);
-      }
+      expect(rig.says('Which keys can I use?')).toEqual(STAY);
+      expect(rig.heard(), 'the keys').toEqual([
+        'You can also type the code on the keypad. When you type, press star to start again.',
+      ]);
+      // Help says what to say there, and names no key.
+      expect(rig.says('Help.')).toEqual(STAY);
+      expect(rig.heard(), 'help').toEqual([
+        'Say the six-digit code from the cashier, or say, go back. To hear the keys, say, which keys.',
+      ]);
     }
     rig.says(NOT_A_CODE);
     expect(rig.heard()).toEqual([`${MISSED} ${CODE_PROMPT}`]);

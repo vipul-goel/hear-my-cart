@@ -10,8 +10,8 @@
  *   own code was correct.
  * - A refused code gets the same words whatever made the code fail, so no line says whether a code
  *   exists, has expired or is held by another call.
- * - A line names a key only for a caller whom the call has not understood, or who asks for the keys:
- *   the ones that say so. Keys are said as digits and "star".
+ * - A line names a key only for a caller whom the call has not understood twice, or who asks for the
+ *   keys: the ones that say so. Keys are said as digits and "star". Help says what can be said.
  * - Of what the caller did, a line says only how many digits it heard, and the digits of a spoken
  *   code that was refused, so that the caller can tell a misheard code from an old one.
  */
@@ -70,9 +70,16 @@ export function digitsHeard(digits: string): string {
   return `I heard ${Array.from(digits, (digit) => DIGITS[Number(digit)] ?? '').join(', ')}.`;
 }
 
-/** Said to a caller who asks for the keys, or for help, in the code entry. */
+/** Said to a caller who asks for the keys in the code entry. */
 export const KEYS_IN_CODE_ENTRY =
   'You can also type the code on the keypad. When you type, press star to start again.';
+
+/** Said to a caller who asks for help in the code entry: what can be said there. It names no key. */
+export const HELP_IN_CODE_ENTRY =
+  'Say the six-digit code from the cashier, or say, go back. To hear the keys, say, which keys.';
+
+/** Why the path leads back to the welcome for a caller who says "go back" in the code entry. */
+export const GOING_BACK = 'Going back.';
 
 /**
  * Why the path leads back to the welcome when the call cannot pair: it has used its attempts, or it
@@ -104,12 +111,21 @@ export function laneAlone(place: ReadbackPlace): string {
 }
 
 /**
+ * How the store and lane question is answered by voice. Said after the question to a caller who asks
+ * for help there, and alone, once, to one who says nothing after it.
+ */
+export const SAY_YES_OR_NO = 'Please say yes or no.';
+
+/**
  * After a correct code: the lane and the store the code is for, then the question. "That is Lane A
  * at Hear My Cart Demo Store. Shall I connect you?" `withKeys` also names the two keys that answer.
+ * `sayHow` adds how to answer by voice, "Please say yes or no.", unless the keys are named, since
+ * that sentence says it too.
  */
-export function laneReadback(place: ReadbackPlace, withKeys = false): string {
+export function laneReadback(place: ReadbackPlace, withKeys = false, sayHow = false): string {
   const question = `${laneAlone(place)} Shall I connect you?`;
-  return withKeys ? `${question} Say yes or no, or press 1 for yes, 2 for no.` : question;
+  if (withKeys) return `${question} Say yes or no, or press 1 for yes, 2 for no.`;
+  return sayHow ? `${question} ${SAY_YES_OR_NO}` : question;
 }
 
 /** After the shopper's yes, until the cashier accepts the call or the pairing ends. */

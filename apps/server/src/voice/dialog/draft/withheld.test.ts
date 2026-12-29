@@ -79,7 +79,7 @@ afterEach(() => {
 
 /** Said in place of a reading while the bill cannot be checked, word for word. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
 const RICE_REMOVAL =

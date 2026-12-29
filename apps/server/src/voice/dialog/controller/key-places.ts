@@ -5,26 +5,31 @@ import type {
   Utterance,
   UtteranceId,
 } from '../../session/types.js';
-import { withoutStatusKey } from '../draft/spoken.js';
+import { statusSentence } from '../draft/spoken.js';
 import type { PauseKeys } from '../pause/index.js';
 import type { KeypadContext } from '../types.js';
 
 /*
- * Where the call stands for the lines that end with a sentence naming a key, and whether that
- * sentence is said as such a line is sent (`conversation.ts`, "Lines that name keys"). One object
- * per call, built with the call's dialog modules: the conversation tells it every move of the
- * call, and the pause dialog every star that changed whether speech is paused.
+ * Where the call stands for the lines whose last sentence says how to go on from a place, by a key
+ * or in words, and whether that sentence is said as such a line is sent (`conversation.ts`, "Lines
+ * that name keys"). One object per call, built with the call's dialog modules: the conversation
+ * tells it every move of the call, and the pause dialog every star that changed whether speech is
+ * paused.
  *
- * Such a line is said with its key sentence only while the call is still in the place that
- * sentence was queued for, and otherwise without it; every other sentence of the line is said as
- * it is. The places (`KeyPlace`):
- * - `linked`: the linked call, with no confirmation waiting and no keypad menu, for the solo start
- *   line and "Connected.", which name 0 for help;
+ * Such a line is said with that sentence only while the call is still in the place the sentence
+ * was queued for, and otherwise without it; every other sentence of the line is said as it is.
+ * Whether the sentence names the key or what to say is not decided here: the conversation says
+ * which, as the line is sent (`conversation.ts`, "When a line names a key"). The places
+ * (`KeyPlace`):
+ * - `linked`: the linked call, with no confirmation waiting and no keypad menu, for the last
+ *   sentence of the solo start line and of "Connected.", which says what to ask, and for the
+ *   outcomes dialog's lines about Ready, End and the review total;
  * - `paused`: speech paused and the call outside the keypad menu, for the pause message, which
  *   names star to resume;
  * - `status`: outside the keypad menu and a draft's readback, for the draft dialog's lines that
- *   name 6. An offer to withdraw that waits does not leave it. When the keypad menu is open as the
- *   place is taken, the place is the menu where it stood, and any move of the menu leaves it.
+ *   point to the status of a request. An offer to withdraw that waits does not leave it. When the
+ *   keypad menu is open as the place is taken, the place is the menu where it stood, and any move
+ *   of the menu leaves it.
  * A line of the outcomes dialog is queued for the place the dialog gives it, any of the three
  * (`conversation.ts`, `sayOutcome`).
  * The welcome's choices are not counted here: they follow the welcome menu, said while it has not
@@ -55,6 +60,21 @@ import type { KeypadContext } from '../types.js';
 /** The places a key sentence can be queued for (see the header). */
 export type KeyPlace = 'linked' | 'paused' | 'status';
 
+/**
+ * How the sentence about a request's status is said in a line that has it: with the key, "Press 6
+ * for its status.", or in words, "You can ask for its status.".
+ */
+export type StatusSaid = 'key' | 'words';
+
+/**
+ * Gives, for one line as it is queued, what says how its status sentence is said each time the
+ * line is sent (`StatusSaid`).
+ */
+export type StatusSaying = () => () => StatusSaid;
+
+/** Every status sentence with its key: the words as the draft dialog gives them. */
+const WITH_KEY: StatusSaying = () => () => 'key';
+
 /** Where the call stands for the lines that end with a sentence naming a key (see the header). */
 export interface KeyPlaces {
   /**
@@ -79,9 +99,10 @@ export interface KeyPlaces {
    * the session itself in every part but one. Each answer queued through it, then or when a
    * promise settles, has its own check of the `status` place, taken once the input handled now
    * has been handled; when the check gives false, a last sentence "Press 6 for its status." is
-   * left out (`withoutStatusKey`).
+   * left out. When it gives true, the sentence is said as `saying` gives for that line as it is
+   * sent, with the key when left out (`statusSentence`).
    */
-  statusView(session: FlowSession): FlowSession;
+  statusView(session: FlowSession, saying?: StatusSaying): FlowSession;
   /** What the pause dialog built with these key places tells them and asks them. */
   readonly pause: PauseKeys;
 }
@@ -113,12 +134,18 @@ interface Mark {
 /**
  * `session` in every part but one: each answer queued through its speech queue gets a check of its
  * own from `check`, run each time the answer is rendered, and loses a last sentence "Press 6 for
- * its status." when that gives false (`withoutStatusKey`). Every line is handed on with all else it
- * was queued with, and with what its caller asked for beside it (`FlowSayOptions`). What an answer
- * states (`Utterance.states`) holds with that sentence and without it, as it states no fact about
- * the bill.
+ * its status.", or the same in words, when that gives false. When it gives true, the sentence is
+ * said as `saying` gives for the line then: with the key, or in words (`statusSentence`), in
+ * whichever form the dialog worded it. A fault in that gives the line without the sentence. Every
+ * line is handed on with all else it was queued with, and with what its caller asked for beside it
+ * (`FlowSayOptions`). What an answer states (`Utterance.states`) holds with that sentence, in either
+ * form, and without it, as it states no fact about the bill.
  */
-function statusKeyChecked(session: FlowSession, check: () => () => boolean): FlowSession {
+function statusKeyChecked(
+  session: FlowSession,
+  check: () => () => boolean,
+  saying: StatusSaying = WITH_KEY,
+): FlowSession {
   const handOn = (utterance: Utterance, options: FlowSayOptions | undefined): UtteranceId =>
     options === undefined ? session.speech.say(utterance) : session.speech.say(utterance, options);
   const speech: FlowSpeechQueue = Object.freeze({
@@ -126,13 +153,27 @@ function statusKeyChecked(session: FlowSession, check: () => () => boolean): Flo
       if (utterance.priority !== 'answer') return handOn(utterance, options);
       const own = utterance.render;
       const namesKey = check();
+      let said: (() => StatusSaid) | null;
+      try {
+        said = saying();
+      } catch {
+        said = null;
+      }
       return handOn(
         {
           ...utterance,
           render: (): string => {
             const keyed = namesKey();
             const words = own();
-            return keyed ? words : withoutStatusKey(words);
+            // Asked each time the line is sent, also when the sentence is then left out: what a
+            // line is about is counted from the first time it is sent.
+            let form: StatusSaid | 'none' = 'none';
+            try {
+              if (said !== null) form = said();
+            } catch {
+              form = 'none';
+            }
+            return statusSentence(words, keyed ? form : 'none');
           },
         },
         options,
@@ -169,6 +210,16 @@ function statusKeyChecked(session: FlowSession, check: () => () => boolean): Flo
  */
 export function withoutStatusKeyView(session: FlowSession): FlowSession {
   return statusKeyChecked(session, () => () => false);
+}
+
+/**
+ * The view of `session` for a line whose status sentence follows no place of its own, since the
+ * conversation withdraws the whole line once its place is left: each answer queued through it has
+ * a last sentence "Press 6 for its status." said as `saying` gives for the line as it is sent. It
+ * asks no key places.
+ */
+export function statusSayingView(session: FlowSession, saying: StatusSaying): FlowSession {
+  return statusKeyChecked(session, () => () => true, saying);
 }
 
 /** Builds the key places of one call. */
@@ -255,9 +306,9 @@ export function createKeyPlaces(): KeyPlaces {
     };
   };
 
-  const statusView = (session: FlowSession): FlowSession => {
+  const statusView = (session: FlowSession, saying?: StatusSaying): FlowSession => {
     const made = mark('status');
-    return statusKeyChecked(session, () => lineOf(made));
+    return statusKeyChecked(session, () => lineOf(made), saying);
   };
 
   const pause: PauseKeys = Object.freeze({

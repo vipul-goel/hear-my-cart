@@ -148,7 +148,8 @@ export interface SoloDialog {
    */
   reviewBegan?(): void;
   /**
-   * The review total was just said with its repeat offer, "Press 7 to hear it again.", on a checkout
+   * The review total was just said with its repeat offer, in words ("Say repeat to hear it again.")
+   * or with the key ("Press 7 to hear it again."), on a checkout
    * that is marked ready, its total stated. Told each time: for 8, for 7 or a repeat asked for in
    * speech, and for a copy sent again after a platform error. Not told for a review total said
    * without the offer, without a total, or on a checkout no longer marked ready, nor for the total

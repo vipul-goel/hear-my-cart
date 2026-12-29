@@ -69,6 +69,12 @@ async function accepted(h: ConversationHarness): Promise<void> {
   expect(await heard(h)).toEqual([CONNECTED]);
 }
 
+/**
+ * A sentence after the words that were not used. No closed list of the call reads it, so it goes
+ * to the resolver; a command such as "Repeat." is settled without it.
+ */
+const NEXT_WORDS = 'What is my total?';
+
 /** How many utterances the resolver was handed. */
 const resolved = (h: ConversationHarness): number =>
   h.trace.filter((entry) => entry === 'resolver.resolve').length;
@@ -112,12 +118,27 @@ describe('[T15] words begun before the link, on a staffed call', () => {
     expect(h.turns.at(-1)?.begunBefore, 'the session marked the turn').toBe(true);
   });
 
+  it('[T15][T12][F04] the line that asks to say them again, queued as a first failure and not sent yet, is not said once the hash key has opened the keypad menu: "Please say it again." is not true there', async () => {
+    const h = await inWait();
+    h.speak('marmalade', false);
+    expect(await heard(h)).toEqual([]);
+    await accepted(h);
+    h.speak(CHATTER);
+    expect(h.fresh(), 'not sent yet').toEqual([]);
+    h.press('#');
+    const said = await heard(h, 5_000);
+    expect(said, 'the keypad menu alone').toEqual([expect.stringMatching(/^Keypad menu\./)]);
+    expect(h.inputMode()).toBe('menu');
+    expect(notUsed(h), 'the words were still not used').toEqual([NOT_USED]);
+    expectNothingRead(h);
+  });
+
   it('[T15][F01] only those words: the sentence after them goes to the resolver, and nothing more is logged of it', async () => {
     const h = await inWait();
     h.interrupt();
     await accepted(h);
     expect(await says(h, CHATTER)).toEqual([SAY_AGAIN]);
-    h.speak('Repeat.');
+    h.speak(NEXT_WORDS);
     await h.settle();
     expect(resolved(h)).toBe(1);
     expect(notUsed(h)).toEqual([NOT_USED]);
@@ -168,11 +189,13 @@ describe('[T15] words begun before the link, on a staffed call', () => {
     h.press('5');
     await heard(h);
     await accepted(h);
-    h.speak('Repeat.');
+    h.speak(NEXT_WORDS);
     await h.settle();
     expect(resolved(h)).toBe(1);
     expect(notUsed(h)).toEqual([]);
-    expect(h.fresh()).not.toContain(SAY_AGAIN);
+    expect(h.fresh()).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^I did not catch that\./)]),
+    );
   });
 
   it('[T15][F01] a session that fails as it is told that speech starts afresh: the first sentence after the link is not used, whatever came before it, and the next one is', async () => {
@@ -186,7 +209,7 @@ describe('[T15] words begun before the link, on a staffed call', () => {
         .filter(({ event }) => event === 'conversationFailed')
         .map(({ step }) => step),
     ).toEqual(['speechStartsAfresh']);
-    h.speak('Repeat.');
+    h.speak(NEXT_WORDS);
     await h.settle();
     expect(resolved(h)).toBe(1);
     expect(notUsed(h)).toEqual([NOT_USED]);
@@ -220,7 +243,7 @@ describe('[T15] words begun before the demo started', () => {
     h.interrupt();
     h.speak('De', false);
     expect(await says(h, 'Demo.')).toEqual([SOLO_STARTED]);
-    h.speak('Repeat.');
+    h.speak(NEXT_WORDS);
     await h.settle();
     expect(resolved(h)).toBe(1);
     expect(notUsed(h)).toEqual([]);

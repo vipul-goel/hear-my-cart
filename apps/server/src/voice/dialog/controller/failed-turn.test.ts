@@ -1,5 +1,5 @@
 import type { Request } from '@hear-my-cart/contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import type { BasketView, CallMessage, LineFacts } from '../../../services/facade.js';
 import type {
@@ -12,7 +12,6 @@ import type {
   UtteranceId,
 } from '../../session/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
-import type * as KeypadModule from '../keypad/index.js';
 import type { DialogDeps, ResolveInput, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
 import { staffedCall, type ConversationHarness } from './test-support.js';
@@ -30,25 +29,6 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  * item and its readback is heard to the end; then the caller speaks and one step fails. The resolver
  * answers as each test says, with no model.
  */
-
-/** How many of the next reads of a key table fail. */
-const keyTables = vi.hoisted(() => ({ failing: 0 }));
-
-vi.mock('../keypad/index.js', async (importOriginal) => {
-  const real = await importOriginal<typeof KeypadModule>();
-  const table: typeof real.keypad.table = (context, mode) => {
-    if (keyTables.failing > 0) {
-      keyTables.failing -= 1;
-      throw new Error('This key table cannot be read.');
-    }
-    return real.keypad.table(context, mode);
-  };
-  return { ...real, keypad: Object.freeze({ ...real.keypad, table }) };
-});
-
-afterEach(() => {
-  keyTables.failing = 0;
-});
 
 /** Long enough for an answer to be acted on and said: past every coalescing and quiet window. */
 const TURN_MS = 5_000;
@@ -402,16 +382,21 @@ describe('[T06] words a step failed on do not end the wait after a readback', ()
     await expectHeldThenSentOnce(h);
   });
 
-  it('[T06] routing throws (help asked for, and the key table it reads outside any guard fails): the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
+  it('[T06] routing throws (an item to follow whose line, read outside any guard, cannot be read): the first 1 sends nothing and has the question asked again, and only a 1 after that was heard sends one request', async () => {
     const { h, resolver } = await callWith();
     await removalArmed(h);
-    resolver.answer = () => {
-      keyTables.failing = 1;
-      return Promise.resolve<Resolution>({ kind: 'help' });
-    };
+    let reads = 0;
+    resolver.answer = () =>
+      Promise.resolve({
+        kind: 'watch',
+        get lineId(): never {
+          reads += 1;
+          throw new Error('This line cannot be read.');
+        },
+      } as unknown as Resolution);
     h.speak(WORDS);
     await h.settle(TURN_MS);
-    expect(keyTables.failing, 'the key table failed').toBe(0);
+    expect(reads, 'times the line was read').toBe(1);
     expect(failedSteps(h), 'the steps that failed').toEqual(['route']);
     expect(h.fresh(), 'what the caller hears for the words').toEqual([]);
     await expectHeldThenSentOnce(h);

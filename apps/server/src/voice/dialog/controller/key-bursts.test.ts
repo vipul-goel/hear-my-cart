@@ -11,9 +11,10 @@ import {
   draftEndedText,
   draftRefusalText,
   keyResultText,
+  statusSentence,
   withdrawalEndedText,
 } from '../draft/spoken.js';
-import type { Waiting, WaitingSubject } from '../draft/waiting.js';
+import type { WaitingSubject } from '../draft/waiting.js';
 import {
   BILL_UNAVAILABLE,
   MENU_LEFT,
@@ -23,7 +24,7 @@ import {
   quantityRangePrompt,
   type ItemLead,
 } from '../guided/index.js';
-import { helpWords } from '../help/words.js';
+import { SPOKEN_HELP, helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { REMOVAL } from '../resolve/relative.js';
@@ -75,6 +76,7 @@ import {
   SOLO_NOT_STARTED,
   SOLO_STARTED,
   keypadMenuSpeech,
+  linkedLine,
   noActionWords,
 } from './words.js';
 
@@ -83,10 +85,12 @@ import {
  * (docs/FEATURES.md, sections 6.1, 6.2, 6.4 and 6.6). A line that names a key is said only if what
  * it says still holds when it is sent:
  *
- * - Help and a repeat, asked for in the linked call with nothing waiting for a key, are not said
- *   once the call has entered another context: the item list by the hash key, the offer to withdraw
- *   by 6, or the readback of a spoken change. In the linked call they are said, and help words what
- *   star does by whether speech is paused as it is sent.
+ * - Help, by 0 or asked for in speech, the keys asked for in speech, and a repeat, each asked for
+ *   in the linked call with nothing waiting for a key, are not said once the call has entered
+ *   another context: the item list by the hash key, the offer to withdraw by 6, or the readback of
+ *   a spoken change. In the linked call they are said, and the keys word what star does by
+ *   whether speech is paused as they are sent. Help asked for in speech says what the caller can
+ *   say, and the keys instead once speech is paused as it is sent.
  * - 7 in the linked call, and a repeat asked for in speech with nothing waiting for a key, get no
  *   line at all while a line queued before them at the answer priority, for an earlier input or the
  *   welcome, has not been sent: neither the last answer again nor "There is nothing to repeat yet."
@@ -344,7 +348,20 @@ function howManyRemain(item: SpokenItem): Resolution {
   return { kind: 'clarify', question: { kind: 'howManyRemain', item } };
 }
 
-/** Help in the linked call. */
+/**
+ * Help asked for in speech: by a sentence the call settles itself, for which the model is not
+ * asked, and in words that only the model reads.
+ */
+const SPOKEN_HELPS: readonly {
+  readonly how: string;
+  readonly resolution: Resolution;
+  readonly words: string;
+}[] = [
+  { how: '"Help.", which the call settles itself', resolution: UNSUPPORTED, words: 'Help.' },
+  { how: 'help as the model reads it', resolution: HELP, words: 'What are my options here?' },
+];
+
+/** The keys of the linked call, as 0 gives them. */
 function linkedHelp(mode: CallMode, paused = false): string {
   return helpWords(keypad.table('linked', mode), paused);
 }
@@ -404,9 +421,9 @@ function quantityOnBill(h: ConversationHarness): string {
   return `${String(lineOf(h, COFFEE).quantity)}#`;
 }
 
-/** What waits for its key while it is still being read, as a line sent then words it. */
-function beingRead(subject: WaitingSubject): Waiting {
-  return { subject, stage: 'reading' };
+/** That a request is already open, as said in answer to speech: the status is asked for in words. */
+function requestOpenLine(h: ConversationHarness, item: SpokenItem | null): string {
+  return statusSentence(draftRefusalText(h.fakes.query.view(), 'requestOpen', item), 'words');
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -567,12 +584,22 @@ it('[T12][F03] staffed call: 0, then the hash key before help is sent: only the 
   expect(await heard(h)).toEqual([opened(h)]);
 });
 
-it('[T12][F03] staffed call: spoken help, then the hash key before help is sent: only the item line', async () => {
+it('[T12][F03] staffed call: the keys asked for in speech, then the hash key before they are sent: only the item line', async () => {
   const c = await linkedCall('staffed');
-  await says(c, HELP, 'What can I press?');
+  await says(c, UNSUPPORTED, 'What can I press?');
   c.h.press('#');
   expect(await heard(c.h)).toEqual([opened(c.h)]);
 });
+
+it.each(SPOKEN_HELPS)(
+  '[T12][F03] staffed call: $how, then the hash key before help is sent: only the item line',
+  async ({ resolution, words }) => {
+    const c = await linkedCall('staffed');
+    await says(c, resolution, words);
+    c.h.press('#');
+    expect(await heard(c.h)).toEqual([opened(c.h)]);
+  },
+);
 
 it('[T12][F03] staffed call with a request open: 0, then 6 before help is sent: only the status and the offer to withdraw', async () => {
   const { h } = await requestOpenCall('staffed');
@@ -581,12 +608,23 @@ it('[T12][F03] staffed call with a request open: 0, then 6 before help is sent: 
   expect(pendingOf(h).subject.kind, 'what waits for its key').toBe('withdrawal');
 });
 
-it('[T12][F03] staffed call with a request open: spoken help, then 6 before help is sent: only the status and the offer to withdraw', async () => {
+it('[T12][F03] staffed call with a request open: the keys asked for in speech, then 6 before they are sent: only the status and the offer to withdraw', async () => {
   const c = await requestOpenCall('staffed');
-  await says(c, HELP, 'What can I press?');
+  await says(c, UNSUPPORTED, 'What can I press?');
   c.h.press('6');
   expect(await heard(c.h)).toEqual(statusThenOffer(c.h));
 });
+
+it.each(SPOKEN_HELPS)(
+  '[T12][F03] staffed call with a request open: $how, then 6 before help is sent: only the status and the offer to withdraw',
+  async ({ resolution, words }) => {
+    const c = await requestOpenCall('staffed');
+    await says(c, resolution, words);
+    c.h.press('6');
+    expect(await heard(c.h)).toEqual(statusThenOffer(c.h));
+    expect(pendingOf(c.h).subject.kind, 'what waits for its key').toBe('withdrawal');
+  },
+);
 
 it('[T12][F03] staffed call: 0, then a spoken change before help is sent: only the readback', async () => {
   const c = await linkedCall('staffed');
@@ -596,12 +634,23 @@ it('[T12][F03] staffed call: 0, then a spoken change before help is sent: only t
   expect(pendingOf(c.h).subject.kind, 'what waits for its key').toBe('draft');
 });
 
-it('[T12][F03] staffed call: spoken help, then a spoken change before help is sent: only the readback', async () => {
+it('[T12][F03] staffed call: the keys asked for in speech, then a spoken change before they are sent: only the readback', async () => {
   const c = await linkedCall('staffed');
-  await says(c, HELP, 'What can I press?');
+  await says(c, UNSUPPORTED, 'What can I press?');
   await says(c, spokenRemoval(c.h), 'Remove the coffee.');
   expect(await heard(c.h)).toEqual([readbackNow(c.h)]);
 });
+
+it.each(SPOKEN_HELPS)(
+  '[T12][F03] staffed call: $how, then a spoken change before help is sent: only the readback',
+  async ({ resolution, words }) => {
+    const c = await linkedCall('staffed');
+    await says(c, resolution, words);
+    await says(c, spokenRemoval(c.h), 'Remove the coffee.');
+    expect(await heard(c.h)).toEqual([readbackNow(c.h)]);
+    expect(pendingOf(c.h).subject.kind, 'what waits for its key').toBe('draft');
+  },
+);
 
 it('[T12][F03] staffed call: 7, then the hash key before the repeat is sent: only the item line', async () => {
   const { h } = await linkedCall('staffed');
@@ -670,12 +719,31 @@ for (const mode of MODES) {
     expect(await heard(h)).toEqual([linkedHelp(mode, true), SPEECH_PAUSED]);
   });
 
-  it(`[T12][F03] ${at}: spoken help, then star before help is sent: help, worded as speech is paused, then the pause message`, async () => {
+  it(`[T12][F03] ${at}: the keys asked for in speech, then star before they are sent: the keys, worded as speech is paused, then the pause message`, async () => {
     const c = await linkedCall(mode);
-    await says(c, HELP, 'What can I press?');
+    await says(c, UNSUPPORTED, 'What can I press?');
     c.h.press('*');
     expect(await heard(c.h)).toEqual([linkedHelp(mode, true), SPEECH_PAUSED]);
   });
+
+  it.each(SPOKEN_HELPS)(
+    `[T12][F03] ${at}: $how, then star before help is sent: nothing said would be taken up any more, so help is the keys, worded as speech is paused, then the pause message`,
+    async ({ resolution, words }) => {
+      const c = await linkedCall(mode);
+      await says(c, resolution, words);
+      c.h.press('*');
+      expect(await heard(c.h)).toEqual([linkedHelp(mode, true), SPEECH_PAUSED]);
+    },
+  );
+
+  it.each(SPOKEN_HELPS)(
+    `[T12][F03] ${at}: $how, and no input before help is sent: what the caller can say, with no key, once`,
+    async ({ resolution, words }) => {
+      const c = await linkedCall(mode);
+      await says(c, resolution, words);
+      expect(await heard(c.h)).toEqual([mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed]);
+    },
+  );
 
   it(`[T12][F03] ${at}, paused: 0, then star before help is sent: help, worded as speech is on, then the line that it is on again`, async () => {
     const { h } = await linkedCall(mode);
@@ -684,10 +752,10 @@ for (const mode of MODES) {
     expect(await heard(h)).toEqual([linkedHelp(mode, false), SPEECH_RESUMED]);
   });
 
-  it(`[T12][F03] ${at}: 7, then star before the repeat is sent: the first line again, then the pause message`, async () => {
+  it(`[T12][F03] ${at}: 7, then star before the repeat is sent: the first line again, without its sentence about what to ask, as speech is paused when it is sent, then the pause message`, async () => {
     const { h } = await linkedCall(mode);
     h.press('7*');
-    expect(await heard(h)).toEqual([firstLine(mode), SPEECH_PAUSED]);
+    expect(await heard(h)).toEqual([linkedLine(mode, false), SPEECH_PAUSED]);
   });
 }
 
@@ -822,10 +890,8 @@ it('[T12][F03][F08] staffed call, an outcome cut into and kept to be said again:
   c.h.press('3');
   await says(c, REPEAT, 'Say that again.');
   expect(await heard(c.h), 'the lines sent').toEqual([c.outcome, totalNow(c.h)]);
-  expect(c.h.freshCalls(), 'the dialog modules the inputs reached').toEqual([
-    'resolver.resolve',
-    'help.repeat',
-  ]);
+  // "Say that again." is on the closed list, so the words are settled without the resolver.
+  expect(c.h.freshCalls(), 'the dialog modules the inputs reached').toEqual(['help.repeat']);
   expect(await saidWithin(c.h, AFTER_MS), 'the lines sent after them').toEqual([]);
 });
 
@@ -1443,8 +1509,8 @@ interface ResolverLine {
   readonly what: string;
   readonly ids: string;
   readonly resolution: Resolution;
-  /** The line as it is worded for what waits for its key when it is sent. */
-  readonly words: (h: ConversationHarness, waiting: Waiting | null) => string;
+  /** The line as it is worded when a confirmation waits for its answer as it is sent: alone. */
+  readonly words: (h: ConversationHarness) => string;
 }
 
 const RESOLVER_LINES: readonly ResolverLine[] = [
@@ -1452,19 +1518,19 @@ const RESOLVER_LINES: readonly ResolverLine[] = [
     what: 'the recovery prompt',
     ids: '[T12][F04]',
     resolution: TIMED_OUT,
-    words: (_h, waiting) => recoveryText('timeout', waiting),
+    words: () => recoveryText('timeout', 'waiting'),
   },
   {
     what: 'the line after two questions back',
     ids: '[T12][F04]',
     resolution: TWO_QUESTIONS_BACK,
-    words: (_h, waiting) => recoveryText('clarificationLimit', waiting),
+    words: () => recoveryText('clarificationLimit', 'waiting'),
   },
   {
     what: 'the refusal of an unsupported request',
     ids: '[F04]',
     resolution: UNSUPPORTED,
-    words: (h, waiting) => refusalText(h.fakes.query.view(), 'unsupported', null, waiting),
+    words: (h) => refusalText(h.fakes.query.view(), 'unsupported', null, 'waiting'),
   },
 ];
 
@@ -1480,17 +1546,14 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
     const c = await linkedCall('staffed');
     await says(c, resolution);
     await says(c, spokenRemoval(c.h), 'Remove the coffee.');
-    expect(await heard(c.h)).toEqual([words(c.h, beingRead('draft')), readbackNow(c.h)]);
+    expect(await heard(c.h)).toEqual([words(c.h), readbackNow(c.h)]);
   });
 
   it(`${ids} staffed call with a request open: ${what}, then 6 before it is sent: the line, worded for the offer being read, then the status and the offer to withdraw`, async () => {
     const c = await requestOpenCall('staffed');
     await says(c, resolution);
     c.h.press('6');
-    expect(await heard(c.h)).toEqual([
-      words(c.h, beingRead('withdrawal')),
-      ...statusThenOffer(c.h),
-    ]);
+    expect(await heard(c.h)).toEqual([words(c.h), ...statusThenOffer(c.h)]);
   });
 
   for (const subject of ['draft', 'withdrawal'] as const) {
@@ -1500,9 +1563,9 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
       const item = lineOf(c.h, COFFEE).item;
       await says(c, resolution);
       c.h.press('#');
-      expect(await heard(c.h)).toEqual([words(c.h, beingRead(subject)), readingOf(c.h, subject)]);
+      expect(await heard(c.h)).toEqual([words(c.h), readingOf(c.h, subject)]);
       expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', subject)]);
-      expect(await cutIn(c.h)).toEqual([stoppedLine()]);
+      expect(await cutIn(c.h)).toEqual([stoppedLine(c.h)]);
       c.h.press('#');
       const ended =
         subject === 'draft'
@@ -1531,22 +1594,16 @@ it('[F05] staffed call with a request open: the open-request line in place of a 
   const c = await requestOpenCall('staffed');
   await askBackWithRequestOpen(c);
   c.h.press('6');
-  expect(await heard(c.h)).toEqual([
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null),
-    ...statusThenOffer(c.h),
-  ]);
+  expect(await heard(c.h)).toEqual([requestOpenLine(c.h, null), ...statusThenOffer(c.h)]);
 });
 
 it('[F05] offer, stopped: the open-request line in place of a question back, then the hash key before it is sent: the line, then the offer read again, for which the key came too early; once the caller cuts that reading off too, the hash key ends the offer, then the item line', async () => {
   const c = await stoppedCall('withdrawal');
   await askBackWithRequestOpen(c);
   c.h.press('#');
-  expect(await heard(c.h)).toEqual([
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null),
-    readingOf(c.h, 'withdrawal'),
-  ]);
+  expect(await heard(c.h)).toEqual([requestOpenLine(c.h, null), readingOf(c.h, 'withdrawal')]);
   expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', 'withdrawal')]);
-  expect(await cutIn(c.h)).toEqual([stoppedLine()]);
+  expect(await cutIn(c.h)).toEqual([stoppedLine(c.h)]);
   c.h.press('#');
   expect(await heard(c.h)).toEqual([withdrawalEndedText('cancelled', true), opened(c.h)]);
   expect(c.h.inputMode(), 'the input mode').toBe('menu');
@@ -1564,10 +1621,7 @@ it('[F05] staffed call with a request open: a spoken change gets that a request 
   await says(c, spokenRemoval(c.h), 'Remove the coffee.');
   c.h.press('6');
   const item = lineOf(c.h, COFFEE).item;
-  expect(await heard(c.h)).toEqual([
-    draftRefusalText(c.h.fakes.query.view(), 'requestOpen', item),
-    ...statusThenOffer(c.h),
-  ]);
+  expect(await heard(c.h)).toEqual([requestOpenLine(c.h, item), ...statusThenOffer(c.h)]);
 });
 
 /* ------------------------------------------------------------------------------------------ *

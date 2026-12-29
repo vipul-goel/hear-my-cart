@@ -151,8 +151,8 @@ async function intoWait(call: PairingCall): Promise<void> {
 }
 
 describe('[F01] the staffed path of a phone call', () => {
-  it('[F01] a whole call: 2, the code with speech amid its digits, the readback, 1, the wait, then the cashier’s accept, and only then "Connected. Ask about your bill or press 0 for help."', async () => {
-    expect(CONNECTED).toBe('Connected. Ask about your bill or press 0 for help.');
+  it('[F01] a whole call: 2, the code with speech amid its digits, the readback, 1, the wait, then the cashier’s accept, and only then "Connected. Ask about your bill, for example, what is my total."', async () => {
+    expect(CONNECTED).toBe('Connected. Ask about your bill, for example, what is my total.');
     const call = newCall();
     const { h, fakes } = call;
     await intoCodeEntry(call);

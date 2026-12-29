@@ -58,9 +58,10 @@ export type PairingKeyAction = Extract<KeyAction, { readonly kind: 'connect' | '
  * - `readback`: the store and lane readback (`pairingReadback`): 1 and 2 are menu keys.
  * - `wait`: the shopper connected and the cashier has not accepted (`pairingWait`).
  * - `linked`: the link is live. The conversation enters the linked call of a staffed checkout and
- *   says its first line: "Connected. Ask about your bill or press 0 for help.", whose last sentence
- *   is said only while the call is still in the linked call.
- * - `welcome`: back to the welcome menu, before the call was ever linked. The welcome menu says
+ *   says its first line: "Connected. Ask about your bill, for example, what is my total.", whose
+ *   last sentence is said only while the call is still in the linked call and speech is not paused.
+ * - `welcome`: back to the welcome menu, before the call was ever linked, also for a caller who
+ *   says "go back" in the code entry. The welcome menu says
  *   `reason` as it was queued, then the choices, and waits for a choice again. A step that leads
  *   here queues no line of its own: what it has to say goes in `reason`, because the welcome menu
  *   times its silence before the choices are said again from its own lines alone.
@@ -111,15 +112,17 @@ export interface PairingDialog {
   /** Speech in the wait for the cashier: a fixed answer, whatever was said. */
   speech(session: FlowSession): PairingStep;
   /**
-   * The caller did something, whatever it was: the times that run in the code entry start again,
-   * but for the latest times, which count from the last digits said.
+   * The caller did something, whatever it was, also a key that does nothing: the times that run in
+   * the code entry start again, but for the latest times, which count from the last digits said, and
+   * so does the silence at the store and lane question.
    */
   callerActive(): void;
   /**
    * The platform took a line of the call, with these words (`CallFlow.lineSent`). Called from inside
-   * the speech queue: it only notes that.
+   * the speech queue: it only notes that, and times the silence after the store and lane question.
+   * For that question it may give back what to call once the line is reported as finished.
    */
-  lineSent(words: string): void;
+  lineSent(words: string): (() => void) | undefined | void;
   /**
    * A pairing announcement for this call. It arrives inside a delivery of the bus, where the
    * register may still be in the step that caused it: the dialog only reads there, and puts off

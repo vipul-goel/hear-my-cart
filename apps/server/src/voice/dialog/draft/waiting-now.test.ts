@@ -1,7 +1,6 @@
 import {
   CallHandleSchema,
   CallSidSchema,
-  DraftIdSchema,
   VersionSchema,
   type Request,
 } from '@hear-my-cart/contracts';
@@ -39,21 +38,14 @@ import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import type { DraftDialog } from '../types.js';
 import { createDraftDialog } from './index.js';
-import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
 /*
- * The confirmation waiting for its key, as a line said now words it (docs/TRD.md, section 9.4;
- * docs/EDGE_CASES.md, EC-CONS-25): what waits, and the state it is in when asked. That is the consent gate's own state, with two exceptions that a line names no key
- * for. A draft whose last reading was not read, because the bill could not be checked, with
- * nothing read since, is being read, also once the replays have stopped: the gate then reads it
- * again by itself after the caller speaks. An offer whose request no longer stands as offered is
- * being read in every state, since any key ends it. Asking reads the gate's pending confirmation
- * and nothing else of the session, changes nothing and never throws: it gives nothing when nothing
- * is pending, when the pending confirmation is not the dialog's, or when the gate cannot be read.
- *
- * Each state is checked against what the gate does by itself once the caller has spoken: a draft
- * worded as being read with no reading in flight is read again, or the words for its reading are
- * said again; a draft worded as stopped is not.
+ * The confirmation waiting for its answer (docs/TRD.md, section 9.4; docs/EDGE_CASES.md,
+ * EC-CONS-25), by the state the consent gate gives for it, and what the gate does by itself once
+ * the caller has spoken. A draft whose last reading was not read, because the bill could not be
+ * checked, with nothing read since, is tried again by itself, also once the replays have stopped:
+ * the words for its reading are said again. A draft or an offer whose replays have stopped is not
+ * read again by itself. An offer whose request no longer stands as offered ends at any key.
  *
  * The refusal of another change is said alone in each of these states: nothing of what waits.
  *
@@ -82,7 +74,7 @@ afterEach(() => {
 
 /** Said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
 const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 const STOPPED_LINE =
@@ -95,14 +87,18 @@ const TURN_MS = 5_000;
 /** Long enough for a line about a key to be sent: past its coalescing window. */
 const LINE_MS = 1_000;
 
-/** What the dialog gives for a draft in a state. */
-function draft(stage: WaitingStage): Waiting {
-  return { subject: 'draft', stage };
-}
+/** The state of a waiting confirmation, from the gate's snapshot alone. */
+type Stage = 'armed' | 'stopped' | 'reading';
 
-/** What the dialog gives for an offer to withdraw in a state. */
-function offer(stage: WaitingStage): Waiting {
-  return { subject: 'withdrawal', stage };
+/**
+ * Armed once its reading was heard to the end; stopped after three interrupted readings with none
+ * in flight, since the gate then reads no more by itself; being read otherwise.
+ */
+function stageOf(confirmation: Confirmation): Stage {
+  if (confirmation.state === 'armed') return 'armed';
+  const stopped =
+    confirmation.utteranceId === null && confirmation.interruptions >= MAX_INTERRUPTED_READBACKS;
+  return stopped ? 'stopped' : 'reading';
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -152,50 +148,6 @@ function gateUnreadableWhile(gate: FlowConsentGate, reads: GateReads): FlowConse
     },
     understood: (turn) => {
       gate.understood(turn);
-    },
-  });
-}
-
-/** A copy of the object whose methods write `<name>.<method>` to `calls`, then pass the call on. */
-function recording<T extends object>(name: string, target: T, calls: string[]): T {
-  const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(target)) {
-    const value: unknown = Reflect.get(target, key);
-    copy[key] =
-      typeof value === 'function'
-        ? (...args: unknown[]): unknown => {
-            calls.push(`${name}.${key}`);
-            return Reflect.apply(value, target, args) as unknown;
-          }
-        : value;
-  }
-  return copy as T;
-}
-
-/** The flow's view of the session, with every call made through it written to `calls`. */
-function recordingView(session: FlowSession, calls: string[]): FlowSession {
-  return Object.freeze({
-    handle: session.handle,
-    turns: recording('turns', session.turns, calls),
-    input: recording('input', session.input, calls),
-    speech: recording('speech', session.speech, calls),
-    playback: recording('playback', session.playback, calls),
-    gate: recording('gate', session.gate, calls),
-    get ended(): boolean {
-      calls.push('ended');
-      return session.ended;
-    },
-    paused: () => {
-      calls.push('paused');
-      return session.paused();
-    },
-    setPaused: (next: boolean) => {
-      calls.push('setPaused');
-      session.setPaused(next);
-    },
-    end: () => {
-      calls.push('end');
-      session.end();
     },
   });
 }
@@ -262,8 +214,6 @@ interface Rig {
   bill(reason: 'stale' | null): void;
   /** The pending confirmation; throws when none is pending. */
   pending(): Confirmation;
-  /** What the dialog gives for the confirmation waiting now, through the flow's view. */
-  waiting(): Waiting | null;
 }
 
 function rig(): Rig {
@@ -406,7 +356,6 @@ function rig(): Rig {
       if (pending === null) throw new Error('expected a pending confirmation');
       return pending;
     },
-    waiting: () => dialog.waiting(view()),
   };
   session.start();
   return r;
@@ -495,41 +444,17 @@ function requestChanged(r: Rig, request: Request): void {
  * A draft
  * ------------------------------------------------------------------------------------------ */
 
-describe('[T06] a draft waiting for its key, as a line said now words it', () => {
-  it('[T06] nothing waits: nothing, before any request and once the request is cancelled', async () => {
-    const r = rig();
-    await r.settle();
-    expect(r.waiting(), 'before any request').toBeNull();
-    await coffeeRead(r);
-    r.press('2');
-    await r.settle(TURN_MS);
-    expect(r.session.gate.pending(), 'the confirmation').toBeNull();
-    expect(r.waiting(), 'once the request is cancelled').toBeNull();
-  });
-
-  it('[T06] being read while its reading is queued or playing, and armed once it was heard to the end and the guard window passed', async () => {
-    const r = rig();
-    await r.settle();
-    r.proposeCoffee();
-    expect(r.waiting(), 'its reading queued').toEqual(draft('reading'));
-    await r.settle();
-    expect(r.spoken(), 'the readback').toEqual([COFFEE_TO_ONE]);
-    expect(r.waiting(), 'its reading playing').toEqual(draft('reading'));
-    await r.arm(COFFEE_TO_ONE);
-    expect(r.waiting(), 'heard to the end').toEqual(draft('armed'));
-  });
-
-  it('[T06] cut into three times: stopped once no reading is in flight, as the gate gives it, and the gate does not read it again by itself after the caller speaks', async () => {
+describe('[T06] a draft waiting for its answer, and what the gate does by itself once the caller has spoken', () => {
+  it('[T06] cut into three times: stopped once no reading is in flight, and the gate does not read it again by itself after the caller speaks', async () => {
     const r = rig();
     await coffeeRead(r);
     await replaysStop(r, COFFEE_TO_ONE);
-    expect(waitingStage(r.pending()), 'the gate’s state').toBe('stopped');
-    expect(r.waiting(), 'the replays stopped').toEqual(draft('stopped'));
+    expect(stageOf(r.pending()), 'the gate’s state').toBe('stopped');
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([]);
-    expect(r.waiting(), 'after the caller spoke').toEqual(draft('stopped'));
+    expect(stageOf(r.pending()), 'after the caller spoke').toBe('stopped');
   });
 
-  it('[T06] its first reading not read, as the bill could not be checked: being read, below the limit, and the gate tries the reading again by itself after the caller speaks', async () => {
+  it('[T06] its first reading not read, as the bill could not be checked: below the limit, and the gate tries the reading again by itself after the caller speaks', async () => {
     const r = rig();
     await r.settle();
     r.proposeCoffee();
@@ -541,38 +466,33 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
       utteranceId: null,
       interruptions: 0,
     });
-    expect(r.waiting(), 'its reading not read').toEqual(draft('reading'));
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
-    expect(r.waiting(), 'after the caller spoke').toEqual(draft('reading'));
   });
 
-  it('[T06] the reading a 7 asked for after the replays stopped, not read as the bill could not be checked: being read at the limit, where the gate’s state alone says stopped, since the gate tries the reading again by itself after the caller speaks', async () => {
+  it('[T06] the reading a 7 asked for after the replays stopped, not read as the bill could not be checked: at the limit, where the gate’s state alone says stopped, the gate tries the reading again by itself after the caller speaks', async () => {
     const r = rig();
     await coffeeRead(r);
     await replaysStop(r, COFFEE_TO_ONE);
     await sevenWithheld(r);
     expect(r.pending().interruptions, 'the interrupted readbacks').toBe(MAX_INTERRUPTED_READBACKS);
-    expect(waitingStage(r.pending()), 'the gate’s state alone').toBe('stopped');
-    expect(r.waiting(), 'its reading not read').toEqual(draft('reading'));
+    expect(stageOf(r.pending()), 'the gate’s state alone').toBe('stopped');
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
-    expect(r.waiting(), 'after the caller spoke').toEqual(draft('reading'));
   });
 
-  it('[T06] then, with the bill back, a reading with words: being read until it is read, being read while it plays, and armed once it was heard to the end', async () => {
+  it('[T06] then, with the bill back, a reading with words: 7 reads the request, and it is armed once it was heard to the end', async () => {
     const r = rig();
     await coffeeRead(r);
     await replaysStop(r, COFFEE_TO_ONE);
     await sevenWithheld(r);
     r.bill(null);
     await r.settle();
-    expect(r.waiting(), 'nothing read since').toEqual(draft('reading'));
     const mark = r.spoken().length;
     r.press('7');
     await r.settle();
     expect(r.spoken().slice(mark), 'what 7 says').toEqual([COFFEE_TO_ONE]);
-    expect(r.waiting(), 'its reading playing').toEqual(draft('reading'));
+    expect(stageOf(r.pending()), 'its reading playing').toBe('reading');
     await r.arm(COFFEE_TO_ONE);
-    expect(r.waiting(), 'heard to the end').toEqual(draft('armed'));
+    expect(stageOf(r.pending()), 'heard to the end').toBe('armed');
   });
 
   it('[T06] then, with the bill back, a reading with words that the caller cuts into: stopped, as the gate gives it, and the gate does not read it again by itself after the caller speaks', async () => {
@@ -596,12 +516,12 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
       utteranceId: null,
       interruptions: MAX_INTERRUPTED_READBACKS + 1,
     });
-    expect(r.waiting(), 'the reading cut into').toEqual(draft('stopped'));
+    expect(stageOf(r.pending()), 'the reading cut into').toBe('stopped');
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([]);
-    expect(r.waiting(), 'after the caller spoke').toEqual(draft('stopped'));
+    expect(stageOf(r.pending()), 'after the caller spoke').toBe('stopped');
   });
 
-  it('[T06] its first reading not read, then three readings lost before they were sent: still being read, as nothing was read since and none of them counts, and the gate tries the reading again by itself after the caller speaks', async () => {
+  it('[T06] its first reading not read, then three readings lost before they were sent: none of them counts, and the gate tries the reading again by itself after the caller speaks', async () => {
     const r = rig();
     await r.settle();
     r.proposeCoffee();
@@ -639,11 +559,10 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
       WITHHELD,
       WITHHELD,
     ]);
-    expect(r.waiting(), 'nothing read since').toEqual(draft('reading'));
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
   });
 
-  it('[T06] the words said in place of a reading while the gate’s count could not be read: being read at the limit until a reading is read with words, then as the gate gives it', async () => {
+  it('[T06] the words said in place of a reading while the gate’s count could not be read: the gate tries the reading again by itself until a reading is read with words, and not after that one was cut into', async () => {
     const r = rig();
     const reads: GateReads = { fail: false };
     await r.settle();
@@ -659,10 +578,8 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
     await r.settle();
     reads.fail = false;
     expect(r.spoken().slice(mark), 'what 7 says').toEqual([WITHHELD]);
-    expect(waitingStage(r.pending()), 'the gate’s state alone').toBe('stopped');
-    expect(r.waiting(), 'its reading not read').toEqual(draft('reading'));
+    expect(stageOf(r.pending()), 'the gate’s state alone').toBe('stopped');
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
-    expect(r.waiting(), 'after the caller spoke').toEqual(draft('reading'));
 
     r.bill(null);
     await r.settle();
@@ -675,7 +592,7 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
       COFFEE_TO_ONE,
       STOPPED_LINE,
     ]);
-    expect(r.waiting(), 'the reading cut into').toEqual(draft('stopped'));
+    expect(stageOf(r.pending()), 'the reading cut into').toBe('stopped');
   });
 });
 
@@ -683,53 +600,34 @@ describe('[T06] a draft waiting for its key, as a line said now words it', () =>
  * A withdraw offer
  * ------------------------------------------------------------------------------------------ */
 
-describe('[T06] a withdraw offer waiting for its key, as a line said now words it', () => {
-  it('[T06] being read while it plays, and armed once it was heard to the end', async () => {
-    const r = rig();
-    await offerRead(r);
-    expect(r.waiting(), 'the offer playing').toEqual(offer('reading'));
-    await r.arm(COFFEE_OFFER);
-    expect(r.waiting(), 'heard to the end').toEqual(offer('armed'));
-  });
-
+describe('[T06] a withdraw offer waiting for its answer, and what the gate does by itself once the caller has spoken', () => {
   it('[T06] cut into three times: stopped, also while the bill cannot be checked, since its readings state nothing about the bill and none is withheld; the gate does not read it again by itself after the caller speaks, and 7 reads it again', async () => {
     const r = rig();
     await offerRead(r);
     r.bill('stale');
     await r.settle();
     await replaysStop(r, COFFEE_OFFER);
-    expect(r.waiting(), 'the replays stopped').toEqual(offer('stopped'));
+    expect(stageOf(r.pending()), 'the replays stopped').toBe('stopped');
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([]);
     const mark = r.spoken().length;
     r.press('7');
     await r.settle();
     expect(r.spoken().slice(mark), 'what 7 says').toEqual([COFFEE_OFFER]);
-    expect(r.waiting(), 'read again').toEqual(offer('reading'));
+    expect(stageOf(r.pending()), 'read again').toBe('reading');
     r.interrupt();
     await r.settle(replayWaitMs(r));
-    expect(r.waiting(), 'cut into again').toEqual(offer('stopped'));
+    expect(stageOf(r.pending()), 'cut into again').toBe('stopped');
   });
 
-  it('[T06] its request changed since it was offered, before the call heard of it: being read where the gate says armed, and any key then ends it', async () => {
+  it('[T06] its request changed since it was offered, before the call heard of it, where the gate says armed: any key then ends it', async () => {
     const r = rig();
     const request = await offerRead(r);
     await r.arm(COFFEE_OFFER);
     requestChanged(r, request);
     expect(r.pending().state, 'the gate’s state').toBe('armed');
-    expect(r.waiting(), 'the request changed').toEqual(offer('reading'));
     r.press('5');
     await r.settle(TURN_MS);
     expect(r.session.gate.pending(), 'the offer').toBeNull();
-    expect(r.waiting(), 'once it ended').toBeNull();
-  });
-
-  it('[T06] its request changed since it was offered, before the call heard of it: being read where the gate says stopped', async () => {
-    const r = rig();
-    const request = await offerRead(r);
-    await replaysStop(r, COFFEE_OFFER);
-    requestChanged(r, request);
-    expect(waitingStage(r.pending()), 'the gate’s state').toBe('stopped');
-    expect(r.waiting(), 'the request changed').toEqual(offer('reading'));
   });
 });
 
@@ -740,7 +638,7 @@ describe('[T06] a withdraw offer waiting for its key, as a line said now words i
 describe('[T06] another change is refused while a confirmation waits for its answer', () => {
   const STATES: readonly {
     readonly state: string;
-    readonly stage: WaitingStage;
+    readonly stage: Stage;
     readonly reach: (r: Rig, reading: string) => Promise<void>;
   }[] = [
     { state: 'while it is being read', stage: 'reading', reach: () => Promise.resolve() },
@@ -754,7 +652,7 @@ describe('[T06] another change is refused while a confirmation waits for its ans
       const r = rig();
       await coffeeRead(r);
       await reach(r, COFFEE_TO_ONE);
-      expect(r.waiting(), 'what waits').toEqual(draft(stage));
+      expect(stageOf(r.pending()), 'the state of what waits').toBe(stage);
       const before = r.pending();
       const mark = r.spoken().length;
       const coffee = r.fakes.register.line('COF-I');
@@ -771,12 +669,13 @@ describe('[T06] another change is refused while a confirmation waits for its ans
   );
 
   it.each(STATES)(
-    '[T06] an offer to withdraw $state: that a request is already open and the key for its status, and the offer waits on as it was',
+    '[T06] an offer to withdraw $state: that a request is already open and how to hear its status, with no key, and the offer waits on as it was',
     async ({ stage, reach }) => {
       const r = rig();
       await offerRead(r);
       await reach(r, COFFEE_OFFER);
-      expect(r.waiting(), 'what waits').toEqual(offer(stage));
+      expect(r.pending().subject.kind, 'what waits').toBe('withdrawal');
+      expect(stageOf(r.pending()), 'the state of what waits').toBe(stage);
       const before = r.pending();
       const mark = r.spoken().length;
       const tea = r.fakes.register.line('TEA');
@@ -785,7 +684,7 @@ describe('[T06] another change is refused while a confirmation waits for its ans
       expect(r.act((target) => r.dialog.propose(change, target))).toMatchObject({ ok: false });
       await r.settle(LINE_MS);
       expect(r.spoken().slice(mark), 'what is said').toEqual([
-        'A request is already open. Press 6 for its status.',
+        'A request is already open. You can ask for its status.',
       ]);
       expect(r.pending(), 'the offer').toEqual(before);
     },
@@ -793,100 +692,19 @@ describe('[T06] another change is refused while a confirmation waits for its ans
 });
 
 /* ------------------------------------------------------------------------------------------ *
- * What asking does
+ * A key the gate does not act on, after the words said in place of a reading
  * ------------------------------------------------------------------------------------------ */
 
-describe('[T06] asking for the confirmation waiting now reads only, and never throws', () => {
-  it('[T06] nothing for a confirmation the gate holds that the dialog did not open', async () => {
-    const r = rig();
-    await r.settle();
-    r.act((target) =>
-      target.gate.begin({
-        subject: { kind: 'draft', draftId: DraftIdSchema.parse('draft-9') },
-        targetVersion: VersionSchema.parse(1),
-        currentTargetVersion: () => VersionSchema.parse(1),
-        readback: () => COFFEE_TO_ONE,
-        expiresAt: r.scheduler.now() + 45_000,
-      }),
-    );
-    await r.settle();
-    expect(r.pending().subject.kind, 'what waits').toBe('draft');
-    expect(r.waiting(), 'not the dialog’s').toBeNull();
-  });
-
-  it('[T06] nothing, and no throw, when the gate cannot be read: with a draft armed, and with its reading not read after the replays stopped', async () => {
-    const armed = rig();
-    await coffeeRead(armed);
-    await armed.arm(COFFEE_TO_ONE);
-    const withheld = rig();
-    await coffeeRead(withheld);
-    await replaysStop(withheld, COFFEE_TO_ONE);
-    await sevenWithheld(withheld);
-
-    for (const [r, stage] of [
-      [armed, 'armed'],
-      [withheld, 'reading'],
-    ] as const) {
-      const unreadable = viewWith(r.view(), gateUnreadableWhile(r.view().gate, { fail: true }));
-      expect(r.dialog.waiting(unreadable), 'the gate cannot be read').toBeNull();
-      expect(r.waiting(), 'the gate read again').toEqual(draft(stage));
-    }
-  });
-
-  it('[T06] it calls nothing of the session but the gate’s pending, says nothing, changes nothing through a facade, and leaves the confirmation and what follows as they were: a draft whose reading was not read at the limit', async () => {
+describe('[T06] the words said in place of a reading still stand after a key the gate does not act on', () => {
+  it('[T06] a draft whose reading was not read at the limit: a 5 gets those words again, and the gate tries the reading again by itself after the caller speaks', async () => {
     const r = rig();
     await coffeeRead(r);
     await replaysStop(r, COFFEE_TO_ONE);
     await sevenWithheld(r);
-    const before = r.pending();
     const spoken = r.spoken();
-    const facadeCalls = r.fakes.calls.length;
-
-    const calls: string[] = [];
-    const view = recordingView(r.view(), calls);
-    for (let asked = 1; asked <= 3; asked += 1) {
-      expect(r.dialog.waiting(view), 'what waits').toEqual(draft('reading'));
-    }
-    expect(calls, 'the calls through the session').toEqual([
-      'gate.pending',
-      'gate.pending',
-      'gate.pending',
-    ]);
-    await r.settle(TURN_MS);
-    expect(r.spoken(), 'what is said').toEqual(spoken);
-    expect(r.fakes.calls, 'the facade calls').toHaveLength(facadeCalls);
-    expect(r.pending(), 'the confirmation').toEqual(before);
-
-    // The words said in place of the reading still stand: a key the gate does not act on gets
-    // them again, and the gate tries the reading again by itself after the caller speaks.
     r.press('5');
     await r.settle(LINE_MS);
     expect(r.spoken().slice(spoken.length), 'what a 5 gets').toEqual([WITHHELD]);
     expect(await saidAfterSpeech(r), 'said by itself after the caller spoke').toEqual([WITHHELD]);
-  });
-
-  it('[T06] it calls nothing of the session but the gate’s pending, says nothing, changes nothing through a facade, and leaves the offer as it was: an armed offer whose request changed', async () => {
-    const r = rig();
-    const request = await offerRead(r);
-    await r.arm(COFFEE_OFFER);
-    requestChanged(r, request);
-    const before = r.pending();
-    const spoken = r.spoken();
-    const facadeCalls = r.fakes.calls.length;
-
-    const calls: string[] = [];
-    const view = recordingView(r.view(), calls);
-    for (let asked = 1; asked <= 3; asked += 1) {
-      expect(r.dialog.waiting(view), 'what waits').toEqual(offer('reading'));
-    }
-    expect(calls, 'the calls through the session').toEqual([
-      'gate.pending',
-      'gate.pending',
-      'gate.pending',
-    ]);
-    await r.settle(TURN_MS);
-    expect(r.spoken(), 'what is said').toEqual(spoken);
-    expect(r.fakes.calls, 'the facade calls').toHaveLength(facadeCalls);
-    expect(r.pending(), 'the offer').toEqual(before);
   });
 });

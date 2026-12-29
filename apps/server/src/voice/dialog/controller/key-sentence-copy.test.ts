@@ -20,7 +20,7 @@ import {
   PAUSE_NOTICE,
   SOLO_RECEIVED,
   STATUS_CHANGED_ENDED,
-  STATUS_KEY_SENTENCE,
+  STATUS_WORDS_SENTENCE,
   WELCOME_DISCLOSURE,
   firstLineAlone,
   firstLineWhole,
@@ -37,21 +37,22 @@ import {
 } from './test-support.js';
 
 /*
- * A copy of a line that names a key, sent again by the speech queue after a platform error
- * (docs/FEATURES.md, F08: speech that could not be sent is queued again). The copy is worded as
- * the call stands when it is sent, as a line said again is: with its sentence that names a key
- * while the call is in the place that sentence is true for, and without it once the call has left
- * that place before the copy is sent. Every other sentence is said, in the same order.
+ * A copy of a line with a sentence that holds in one place of the call, sent again by the speech
+ * queue after a platform error (docs/FEATURES.md, F08: speech that could not be sent is queued
+ * again). The copy is worded as the call stands when it is sent, as a line said again is: with
+ * that sentence while the call is in the place it is true for, and without it once the call has
+ * left that place before the copy is sent. Every other sentence is said, in the same order.
  *
  * - The welcome names its choices while it still waits for one. A 1 that starts a solo demo, or a
  *   2 that connects a call linked to its lane, leaves it.
- * - The solo start line and "Connected." name 0 for help in the linked call. The hash key into the
- *   keypad menu, where 0 leaves the menu, leaves it.
+ * - The solo start line and "Connected." say what to ask in the linked call. The hash key into the
+ *   keypad menu, where speech is not taken up, leaves it.
  * - The pause message names star while speech is paused and the call is outside the keypad menu. A
  *   second star, which turns speech on again, and the hash key into the menu leave that place.
- * - The line that an offer to withdraw ended as the request's status changed names 6, outside the
- *   keypad menu and a draft's readback. The hash key into the menu leaves that place. The receipt
- *   of a request in a solo demo names no key: its copy is the same in every place.
+ * - The line that an offer to withdraw ended as the request's status changed says how to get the
+ *   status, outside the keypad menu and a draft's readback: in words here, as the offer ended by
+ *   itself. The hash key into the menu leaves that place. The receipt of a request in a solo demo
+ *   has no such sentence: its copy is the same in every place.
  *
  * Each call has sent the line last, and the line is not known to have finished or to have been
  * cut off, when the platform reports an error through the call session: the speech queue queues a
@@ -156,7 +157,7 @@ function pressBeforeTheCopy(h: ConversationHarness, keys: string): void {
  * ------------------------------------------------------------------------------------------ */
 
 /** The draft dialog's line for an offer that ended as the request's status changed, whole. */
-const STATUS_CHANGED_WHOLE = `${STATUS_CHANGED_ENDED} ${STATUS_KEY_SENTENCE}`;
+const STATUS_CHANGED_WHOLE = `${STATUS_CHANGED_ENDED} ${STATUS_WORDS_SENTENCE}`;
 
 /** The name of the first line of a mode, as the test names say it. */
 function firstLineName(mode: CallMode): string {
@@ -235,7 +236,7 @@ for (const mode of MODES) {
     expect(await pressKey(h, '0'), '0 in the linked call').toEqual([linkedHelp(mode)]);
   });
 
-  it(`[T12][F01][F04][F08] ${mode} call, ${first} sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without its sentence that names 0, then the item line; 0 in the item list leaves the menu`, async () => {
+  it(`[T12][F01][F04][F08] ${mode} call, ${first} sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without its sentence that says what to ask, then the item line; 0 in the item list leaves the menu`, async () => {
     const h = await linkedCall(mode);
     platformError(h);
     pressBeforeTheCopy(h, '#');
@@ -298,7 +299,7 @@ it('[T12][F04][F06][F08] solo call, the receipt of its request sent: a platform 
 });
 
 /* ------------------------------------------------------------------------------------------ *
- * The draft dialog's line that names 6
+ * The draft dialog's line that says how to get the status
  * ------------------------------------------------------------------------------------------ */
 
 it("[T12][F05][F08] staffed call, the offer to withdraw ended as the request reached the cashier's screen, and that line sent: a platform error, and nothing else before the copy is sent: the copy, whole, as the call is outside the keypad menu; 6 then gives the status", async () => {
@@ -308,7 +309,7 @@ it("[T12][F05][F08] staffed call, the offer to withdraw ended as the request rea
   expect(await pressKey(h, '6'), '6 in the linked call').toEqual(statusThenOffer(h));
 });
 
-it('[T12][F04][F05][F08] staffed call, the offer to withdraw ended as the request reached the cashier\'s screen, and that line sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without "Press 6 for its status.", then the item line; 6 in the item list has no action', async () => {
+it('[T12][F04][F05][F08] staffed call, the offer to withdraw ended as the request reached the cashier\'s screen, and that line sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without "You can ask for its status.", then the item line; 6 in the item list has no action', async () => {
   const h = await offerEndedSent();
   platformError(h);
   pressBeforeTheCopy(h, '#');

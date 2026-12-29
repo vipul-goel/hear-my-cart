@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { LineFacts } from '../../../services/facade.js';
 import { MAX_INTERRUPTED_READBACKS, REPLAY_HOLD_LIMIT_MS } from '../../session/index.js';
-import { sessionPrompts } from '../../templates/session-prompts.js';
 import { keyResultText } from '../draft/spoken.js';
 import { actionLine, itemLine } from '../guided/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
 import { HELP_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
+  STOPPED_OFFER,
+  STOPPED_REQUEST,
   scriptedResolver,
   sendRemovalOfFirstItem,
   staffedCall,
@@ -57,15 +58,16 @@ async function readbackPending(h: ConversationHarness): Promise<void> {
   expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
 }
 
-/** Interrupts the readback until the gate stops reading it again. */
+/** Interrupts the reading until the gate stops reading it again, and says so for what waits. */
 async function stopReplays(h: ConversationHarness): Promise<void> {
+  const offer = h.callSession.gate.pending()?.subject.kind === 'withdrawal';
   for (let round = 0; round < MAX_INTERRUPTED_READBACKS; round += 1) {
     await h.settle();
     h.interrupt();
     await h.settle();
     await h.settle(HOLD_WAIT_MS);
   }
-  expect(h.said().at(-1)).toBe(sessionPrompts.readbackStopped());
+  expect(h.said().at(-1)).toBe(offer ? STOPPED_OFFER : STOPPED_REQUEST);
 }
 
 describe('[T06] a request is sent or withdrawn only by consent', () => {
@@ -199,13 +201,14 @@ describe('[T06] a request is sent or withdrawn only by consent', () => {
   });
 });
 
-describe('[T06][F03] help while a confirmation is pending names only the keys the gate acts on, and the question comes again after it', () => {
+describe('[T06][F03] help while a confirmation is pending says what the caller can say and names no key, and the question comes again after it', () => {
   /**
-   * The question is read again right after help, so help is worded as for a confirmation that is
-   * being read, whatever its state was as the caller asked: 2 and star, the keys that act then.
+   * The question is read again right after help, whatever the state of the confirmation was as the
+   * caller asked: one fixed line that says how it can be answered, for a request and for an offer.
    */
-  const DRAFT_HELP = 'Press 2 to cancel it, or star to pause speech.';
-  const OFFER_HELP = 'Press 2 to keep it, or star to pause speech.';
+  const HELP = 'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.';
+  const DRAFT_HELP = HELP;
+  const OFFER_HELP = HELP;
   const DRAFT_QUESTION =
     'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
   const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
@@ -233,11 +236,11 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     h.freshCalls();
     h.speak(HELP_IN_OTHER_WORDS);
     await h.settle();
-    expect(h.freshCalls()).toEqual(['resolver.resolve', 'draft.waiting']);
+    expect(h.freshCalls()).toEqual(['resolver.resolve']);
     return h.fresh();
   }
 
-  it('[T06][F03] a readback before its replays stop: help gives 2 and star, while it is read and once it was heard to the end, and the question comes again, once; the hash key does nothing, and a 1 sends only once that was heard', async () => {
+  it('[T06][F03] a readback before its replays stop: help says how it can be answered and names no key, while it is read and once it was heard to the end, and the question comes again, once; the hash key does nothing, and a 1 sends only once that was heard', async () => {
     const h = await helpCall();
     await readbackPending(h);
     // While the readback is read: the speech cuts into it, and it is read again after the help.
@@ -274,7 +277,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.intents.calls).toBe(0);
   });
 
-  it('[T06][F03] a readback after its replays stopped: help gives 2 and star, never 1, and the question comes again; a 1 before it was heard sends nothing, and once the caller cuts into that reading too, a 1 sends nothing and reads nothing, and the hash key opens the menu', async () => {
+  it('[T06][F03] a readback after its replays stopped: help says how it can be answered and names no key, and the question comes again; a 1 before it was heard sends nothing, and once the caller cuts into that reading too, a 1 sends nothing and reads nothing, and the hash key opens the menu', async () => {
     const h = await helpCall();
     await readbackPending(h);
     await stopReplays(h);
@@ -285,7 +288,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.fresh()).toEqual([keyResultText('early', 'draft')]);
     h.interrupt();
     await h.settle(HOLD_WAIT_MS);
-    expect(h.fresh()).toEqual([sessionPrompts.readbackStopped()]);
+    expect(h.fresh()).toEqual([STOPPED_REQUEST]);
     // The gate drops the 1: nothing is sent and the readback is not read again; the draft dialog
     // says that the key did not count.
     h.press('1');
@@ -303,7 +306,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.trace).not.toContain('facade request.submit');
   });
 
-  it('[T06][F03] a withdraw offer before its replays stop: help gives 2 and star, while it is read and once it was heard to the end, and the question comes again, once; a 1 withdraws only once that was heard', async () => {
+  it('[T06][F03] a withdraw offer before its replays stop: help says how it can be answered and names no key, while it is read and once it was heard to the end, and the question comes again, once; a 1 withdraws only once that was heard', async () => {
     const h = await offerPending();
     // The speech cuts into the offer, and it is read again after the help.
     expect(await askForHelp(h)).toEqual([OFFER_HELP, OFFER_QUESTION]);
@@ -324,14 +327,14 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.fakes.requests.sent()[0]?.status).toBe('WITHDRAWN');
   });
 
-  it('[T06][F03] a withdraw offer after its replays stopped: help gives 2 and star, never 1, and the question comes again; once the caller cuts into that reading too, a 1 withdraws nothing and reads nothing', async () => {
+  it('[T06][F03] a withdraw offer after its replays stopped: help says how it can be answered and names no key, and the question comes again; once the caller cuts into that reading too, a 1 withdraws nothing and reads nothing', async () => {
     const h = await offerPending();
     await stopReplays(h);
     const stopped = h.callSession.gate.pending();
     expect(await askForHelp(h)).toEqual([OFFER_HELP, OFFER_QUESTION]);
     h.interrupt();
     await h.settle(HOLD_WAIT_MS);
-    expect(h.fresh()).toEqual([sessionPrompts.readbackStopped()]);
+    expect(h.fresh()).toEqual([STOPPED_OFFER]);
     h.press('1');
     await h.settle(5_000);
     expect(h.fresh()).toEqual([keyResultText('stopped', 'withdrawal')]);
@@ -339,7 +342,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
     expect(h.callSession.gate.pending()?.utteranceId).toBeNull();
     expect(h.trace).not.toContain('facade request.withdraw');
     expect(h.fakes.requests.sent()[0]?.status).toBe('QUEUED');
-    // The 2 the help offered keeps the request.
+    // A 2, which the line that stopped the replays names, keeps the request.
     h.press('2');
     await h.settle();
     expect(h.callSession.gate.pending()).toBeNull();

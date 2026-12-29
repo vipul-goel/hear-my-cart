@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { FakeLineSeed } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem, VoiceFacades } from '../../../services/facade.js';
-import { draftRefusalText } from '../draft/spoken.js';
+import { draftRefusalText, statusSentence } from '../draft/spoken.js';
 import { clarifyText, recoveryText } from '../resolve/spoken.js';
 import type { DialogDeps, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
@@ -162,7 +162,9 @@ async function turn(h: ConversationHarness, words: string): Promise<TurnResult> 
  * is not asked what waits either.
  */
 function expectOnlyTheLine(h: ConversationHarness, result: TurnResult, question?: string): void {
-  const line = draftRefusalText(h.fakes.query.view(), 'requestOpen', null);
+  // The line answers speech, so it says in words how to get the status.
+  const line = statusSentence(draftRefusalText(h.fakes.query.view(), 'requestOpen', null), 'words');
+  expect(line).toBe('A request is already open. You can ask for its status.');
   expect(result.said, 'what the caller heard').toEqual(
     question === undefined ? [line] : [line, question],
   );
@@ -370,7 +372,8 @@ describe('[F05] while a request is open, a question back that belongs to a chang
       intent: { kind: 'reviewDraft', ref: 'r1', subject: 'price' },
     });
     const answer = await turn(h, 'The instant one.');
-    expect(answer.said, 'what the caller heard').toEqual([recoveryText('invalid')]);
+    // It is the first time in a row that the call could not take the words up: no key is named.
+    expect(answer.said, 'what the caller heard').toEqual([recoveryText('invalid', 'first')]);
     expect(answer.calls, 'drafts, cards and withdrawals').toEqual([]);
     expect(
       answer.modules.filter((call) => !call.startsWith('resolver.')),

@@ -55,12 +55,14 @@ export type {
  *   The refusal is worded from the view as it is sent: that the basket cannot be marked ready yet
  *   only for a refused Ready while the basket is scanning; otherwise that the checkout cannot be
  *   finished yet, which stays true in every state while a request is open. It names the open
- *   request's item from the view, and its last sentence, "Press 6 for its status.", is for the
- *   `linked` place, where 6 gives the status.
+ *   request's item from the view, and its last sentence, "You can ask for its status.", or "Press
+ *   6 for its status." while speech is paused as it is sent, is for the `linked` place, where the
+ *   status can be had.
  * - Ready: the review total, one line at the `answer` priority, so that 7 says it again, worded
- *   from the bill as it is then; its last sentence, "Press 7 to hear it again.", is for the `linked`
- *   place, and is not said once the lane or the checkout has ended, as 7 does nothing once the call
- *   ends. An edit after Ready: one `outcome` line, that the earlier review total no longer stands,
+ *   from the bill as it is then; its last sentence, "Say repeat to hear it again.", or "Press 7 to
+ *   hear it again." while speech is paused as it is sent, is for the `linked` place, and is not
+ *   said once the lane or the checkout has ended, as a repeat does nothing once the call ends. An
+ *   edit after Ready: one `outcome` line, that the earlier review total no longer stands,
  *   with the total now, but for a total that the next line gives (below).
  * - End from READY: the closing words at the `answer` priority, then the call ends.
  * - The end of the lane: when the request open as the lane ends was approved and the register has
@@ -273,14 +275,14 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
    */
   function totalLine(
     line: Pick<OutcomeLine, 'priority' | 'place'>,
-    worded: (view: BasketView, keyed: boolean) => string,
+    worded: (view: BasketView, keyed: boolean, paused: boolean) => string,
   ): OutcomeLine {
     let shown = NO_BILL;
     return {
       ...line,
-      render: (keyed, view) => {
+      render: (keyed, view, paused) => {
         shown = view();
-        return worded(shown, keyed);
+        return worded(shown, keyed, paused);
       },
       states: () => statedFrom(shown, TOTAL),
     };
@@ -360,21 +362,22 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
             {
               priority: 'outcome',
               place: 'linked',
-              render: (keyed, view) => {
+              render: (keyed, view, paused) => {
                 const request = standing(requestId, isOpenRequestStatus);
                 if (request === false) return '';
                 const now = view();
                 const item = request === null ? null : itemIn(now, request.lineId);
-                return closeBlockedWords(action, now, item, keyed);
+                // The call says this by itself: what to say, and the key only while speech is paused.
+                return closeBlockedWords(action, now, item, keyed, !paused);
               },
             },
           ]);
         }
         case 'basketReady':
           return words([
-            totalLine({ priority: 'answer', place: 'linked' }, (view, keyed) =>
-              // 7 does nothing once the call ends, so the key sentence is not said then.
-              reviewTotalWords(view, keyed && !billEnded),
+            totalLine({ priority: 'answer', place: 'linked' }, (view, keyed, paused) =>
+              // Nothing says it again once the call ends, so the last sentence is not said then.
+              reviewTotalWords(view, keyed && !billEnded, !paused),
             ),
           ]);
         case 'reviewWithdrawn':

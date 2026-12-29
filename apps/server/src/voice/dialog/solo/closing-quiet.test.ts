@@ -19,6 +19,7 @@ import {
   HOUR,
   QUIET,
   READY_1140,
+  READY_1140_PAUSED,
   READY_ALONE,
   TOTAL_1140,
   announce,
@@ -55,13 +56,22 @@ async function quietCall(
   return h;
 }
 
+/**
+ * The review total as this call says it now: with what to say to hear it again, or with the key
+ * while speech is paused.
+ */
+function totalNow(h: ConversationHarness): string {
+  return h.callSession.paused() ? READY_1140_PAUSED : READY_1140;
+}
+
 /** Such a call after 8: the review total just said. Returns when the quiet after it is over. */
 async function reviewTotal(h: ConversationHarness): Promise<number> {
   const at = h.scheduler.now();
+  const total = totalNow(h);
   h.press('8');
   await h.settle();
-  expect(h.fresh()).toEqual([READY_1140]);
-  return at + TOTAL_MS + QUIET;
+  expect(h.fresh()).toEqual([total]);
+  return at + estimatedSpeakingMs(total) + QUIET;
 }
 
 async function until(h: ConversationHarness, time: number): Promise<void> {
@@ -223,7 +233,7 @@ describe('[F06] the call ends by itself after the review total', () => {
     expect(h.fresh()).toEqual([COFFEE_GONE, GUIDANCE]);
     heardAll(h);
     const ready =
-      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
     h.press('8');
     await h.settle();
     expect(h.fresh()).toEqual([ready]);
@@ -325,10 +335,12 @@ describe('[F06] anything the caller does cancels the closing quiet', () => {
   it.each(CANCELLING)(
     '[F06] $name, as the total is spoken and in the last millisecond: the call goes on, and a later review total starts a new quiet',
     async ({ happens, before, needs, after }) => {
-      for (const left of [TOTAL_MS + QUIET - 1, 1]) {
+      for (const last of [false, true]) {
         const h = await quietCall();
         await before?.(h);
         h.fresh();
+        // One millisecond into the total as this call says it, or one before the quiet is over.
+        const left = last ? 1 : estimatedSpeakingMs(totalNow(h)) + QUIET - 1;
         const over = await reviewTotal(h);
         await until(h, over - left);
         needs?.(h);
@@ -531,7 +543,7 @@ describe('[F06] the review total is told once each time it is said with its repe
     h.fakes.register.setState('SCANNING');
     await h.settle();
     expect(h.fresh()).toEqual([
-      `Your basket is no longer marked ready. ${TOTAL_1140} Press 7 to hear it again.`,
+      `Your basket is no longer marked ready. ${TOTAL_1140} Say repeat to hear it again.`,
     ]);
     expect(told()).toBe(0);
     await staysOn(h);
@@ -549,7 +561,7 @@ describe('[F06] the review total is told once each time it is said with its repe
       await h.settle();
       const said = h.fresh().filter((words) => words.includes('marked ready for checkout'));
       expect(said).toHaveLength(1);
-      expect(said[0]).toContain('Press 7 to hear it again.');
+      expect(said[0]).toContain('Say repeat to hear it again.');
       expect(said[0]).not.toContain('one thousand');
       expect(told()).toBe(0);
       await h.settle(HOUR);

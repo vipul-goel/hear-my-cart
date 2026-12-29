@@ -372,7 +372,18 @@ const KEY_MAP_ROWS: readonly KeyMapRow[] = [
   },
 ];
 
-/** The rows of the key map table in docs/FEATURES.md, section 6.2, as `context | key`. */
+/** The cells of one row of a table. */
+function cellsOf(line: string): string[] {
+  return line
+    .split('|')
+    .slice(1, -1)
+    .map((cell) => cell.trim());
+}
+
+/**
+ * The rows of the key map table in docs/FEATURES.md, section 6.2, as `context | key`. The section
+ * may hold other tables: the key map is the one whose header is Context, Key, Action.
+ */
 function documentedKeyMapRows(): string[] {
   const text = readFileSync(new URL('../../../../../../docs/FEATURES.md', import.meta.url), 'utf8');
   const lines = text.split(/\r?\n/).map((line) => line.trim());
@@ -380,13 +391,19 @@ function documentedKeyMapRows(): string[] {
   const end = lines.findIndex((line, index) => index > start && line.startsWith('### '));
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
-  // The header row and the separator row come first.
-  const table = lines.slice(start + 1, end).filter((line) => line.startsWith('|'));
-  return table.slice(2).map((line) => {
-    const [context = '', key = ''] = line
-      .split('|')
-      .slice(1, -1)
-      .map((cell) => cell.trim());
+  const section = lines.slice(start + 1, end);
+  const headers = section.flatMap((line, index) =>
+    line.startsWith('|') && cellsOf(line).join(' | ') === 'Context | Key | Action' ? [index] : [],
+  );
+  expect(headers, 'one table with the header Context, Key, Action').toHaveLength(1);
+  const [header = 0] = headers;
+  // The separator row comes after the header; the table ends at the first line that is no row.
+  const below = section.slice(header + 1);
+  const length = below.findIndex((line) => !line.startsWith('|'));
+  const table = length === -1 ? below : below.slice(0, length);
+  expect(table.length, 'the separator row and at least one row').toBeGreaterThan(1);
+  return table.slice(1).map((line) => {
+    const [context = '', key = ''] = cellsOf(line);
     return `${context} | ${key}`;
   });
 }

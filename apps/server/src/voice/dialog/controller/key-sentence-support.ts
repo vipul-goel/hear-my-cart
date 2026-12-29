@@ -13,15 +13,17 @@ import type { MenuCall } from './menu-repeat-support.js';
 import { CONNECTED, SOLO_STARTED } from './words.js';
 
 /*
- * Helpers for the tests of five kinds of line that end with a sentence naming a key: the welcome,
- * the solo start line, "Connected.", the pause message, and the draft dialog's lines that end with
- * "Press 6 for its status."; and of the receipt of a request in a solo demo, which names none. When
- * keys or speech handled before such a line is sent have moved the call out of the place that
- * sentence was true for, the line is said without it; every other sentence is said, in the same
- * order, word for word.
+ * Helpers for the tests of five kinds of line that end with a sentence that holds only in one
+ * place of the call: the welcome with its choices, the solo start line and "Connected." with what
+ * to ask, the pause message with its key, and the draft dialog's lines that end with how to get
+ * the status of the request ("You can ask for its status." in answer to speech or said by the call
+ * itself, "Press 6 for its status." in answer to a key or while speech is paused); and of the
+ * receipt of a request in a solo demo, which has none. When keys or speech handled before such a
+ * line is sent have moved the call out of the place that sentence was true for, the line is said
+ * without it; every other sentence is said, in the same order, word for word.
  *
  * The words below are each line's sentences as the call says them today, split into the sentences
- * always said and the sentence that names a key. The tests check them against the exported words
+ * always said and the sentence of the place. The tests check them against the exported words
  * first, so that a line said whole is today's line byte for byte.
  *
  * Nothing here is used by production code. It imports no test harness: it works on any call that
@@ -50,15 +52,14 @@ export const DISCLOSURE_SENTENCES: readonly string[] = [
 /** The solo start line's first sentence: the cashier is simulated. Said in every case. */
 export const SOLO_DISCLOSURE = 'This is a solo demo, and the cashier is simulated.';
 
-/** The solo start line's sentence that names a key. */
-export const SOLO_KEY_SENTENCE =
-  'Ask about your bill, for example, how many coffees, or press 0 for help.';
+/** The solo start line's sentence of the linked call: what to ask. It names no key. */
+export const SOLO_KEY_SENTENCE = 'Ask about your bill, for example, how many coffees.';
 
 /** "Connected.", the connected line's sentence said in every case. */
 export const CONNECTED_ALONE = 'Connected.';
 
-/** The connected line's sentence that names a key. */
-export const CONNECTED_KEY_SENTENCE = 'Ask about your bill or press 0 for help.';
+/** The connected line's sentence of the linked call: what to ask. It names no key. */
+export const CONNECTED_KEY_SENTENCE = 'Ask about your bill, for example, what is my total.';
 
 /** The pause message's first four sentences: the pause notice, said in every case. */
 export const PAUSE_NOTICE =
@@ -80,8 +81,11 @@ export const STATUS_CHANGED_ENDED =
 /** The end of an offer to withdraw cancelled once the request had closed: the sentences always said. */
 export const CANCELLED_CLOSED = 'Nothing was sent. Your request was not withdrawn.';
 
-/** The sentence of the draft dialog's lines that names 6. */
+/** The sentence of the draft dialog's lines that names 6: in answer to a key, and while paused. */
 export const STATUS_KEY_SENTENCE = 'Press 6 for its status.';
+
+/** The same sentence in words: in answer to speech, and in what the call says by itself. */
+export const STATUS_WORDS_SENTENCE = 'You can ask for its status.';
 
 /** The first line of the linked call, said without its sentence that names a key. */
 export function firstLineAlone(mode: CallMode): string {

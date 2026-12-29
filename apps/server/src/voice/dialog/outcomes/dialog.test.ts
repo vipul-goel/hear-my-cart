@@ -144,6 +144,9 @@ const SESSION_ENDS =
 /** The last sentence of a line that names a key, as a line said without it leaves it out. */
 const STATUS_KEY = ' Press 6 for its status.';
 const REPEAT_KEY = ' Press 7 to hear it again.';
+/** The same two sentences as they are said while speech is on. */
+const STATUS_WORDS = ' You can ask for its status.';
+const REPEAT_WORDS = ' Say repeat to hear it again.';
 
 /** The words of a line said without its last sentence, which names a key. */
 function withoutKey(words: string, sentence: string): string {
@@ -345,18 +348,38 @@ function shapeOf(line: OutcomeLine): Record<string, string | undefined> {
   return { priority: line.priority, coalesceKey: line.coalesceKey, place: line.place };
 }
 
-/** The words of a line rendered from `view`, with its key sentence or without it. */
-function render(line: OutcomeLine, view: BasketView, keyed = true): string {
-  return line.render(keyed, () => view);
+/**
+ * The words of a line rendered from `view`, with its last sentence or without it. Speech is paused
+ * as it is sent unless a test says otherwise, so that this sentence names its key; with speech on
+ * it says what to say (`spoken`).
+ */
+function render(line: OutcomeLine, view: BasketView, keyed = true, paused = true): string {
+  return line.render(keyed, () => view, paused);
 }
 
-/** Fails unless the line gives `words` from every view, with and without its key sentence. */
+/** The same line as it is sent while speech is on: its last sentence says what to say. */
+function spoken(line: OutcomeLine, view: BasketView, keyed = true): string {
+  return render(line, view, keyed, false);
+}
+
+/** A line whose last sentence names a key, with the words for it in place of that sentence. */
+function inWords(words: string): string {
+  return words.replace(STATUS_KEY, STATUS_WORDS).replace(REPEAT_KEY, REPEAT_WORDS);
+}
+
+/**
+ * Fails unless the line gives `words` from every view, with and without its last sentence, and
+ * with speech paused or on.
+ */
 function sameEverywhere(line: OutcomeLine, views: readonly BasketView[], words: string): void {
   for (const view of views) {
     for (const keyed of [true, false]) {
-      expect(render(line, view, keyed), `keyed ${String(keyed)}, from ${describeView(view)}`).toBe(
-        words,
-      );
+      for (const paused of [true, false]) {
+        expect(
+          render(line, view, keyed, paused),
+          `keyed ${String(keyed)}, paused ${String(paused)}, from ${describeView(view)}`,
+        ).toBe(words);
+      }
     }
   }
 }
@@ -1175,10 +1198,20 @@ describe('[T11][F06] Ready, End and the review total', () => {
       ] as const) {
         expect(render(line, view, true), describeView(view)).toBe(named);
         expect(render(line, view, false), describeView(view)).toBe(withoutKey(named, STATUS_KEY));
+        // With speech on, the last sentence says what to ask, and names no key.
+        expect(spoken(line, view, true), describeView(view)).toBe(inWords(named));
+        expect(spoken(line, view, true), describeView(view)).toMatch(
+          / You can ask for its status\.$/,
+        );
+        expect(spoken(line, view, false), describeView(view)).toBe(withoutKey(named, STATUS_KEY));
       }
       for (const view of NOT_AVAILABLE) {
         expect(render(line, view, true), describeView(view)).toBe(END_BLOCKED);
         expect(render(line, view, false), describeView(view)).toBe(
+          withoutKey(END_BLOCKED, STATUS_KEY),
+        );
+        expect(spoken(line, view, true), describeView(view)).toBe(inWords(END_BLOCKED));
+        expect(spoken(line, view, false), describeView(view)).toBe(
           withoutKey(END_BLOCKED, STATUS_KEY),
         );
       }
@@ -1197,10 +1230,12 @@ describe('[T11][F06] Ready, End and the review total', () => {
       b.controls.latest = () => record(rice, 'discountReview', 'DECLINED', { version: 2 });
       for (const view of [scanningView, readyView, ...NOT_AVAILABLE]) {
         for (const keyed of [true, false]) {
-          expect(
-            render(line, view, keyed),
-            `once the request has closed, keyed ${String(keyed)}, from ${describeView(view)}`,
-          ).toBe('');
+          for (const paused of [true, false]) {
+            expect(
+              render(line, view, keyed, paused),
+              `once the request has closed, keyed ${String(keyed)}, from ${describeView(view)}`,
+            ).toBe('');
+          }
         }
       }
     },
@@ -1217,11 +1252,17 @@ describe('[T11][F06] Ready, End and the review total', () => {
     expect(shapeOf(line)).toEqual({ priority: 'answer', place: 'linked' });
     expect(render(line, billNow(b), true)).toBe(READY_860);
     expect(render(line, billNow(b), false)).toBe(withoutKey(READY_860, REPEAT_KEY));
+    // With speech on, the last sentence says what to say, and names no key.
+    expect(spoken(line, billNow(b), true)).toBe(inWords(READY_860));
+    expect(spoken(line, billNow(b), true)).toMatch(/ Say repeat to hear it again\.$/);
+    expect(spoken(line, billNow(b), false)).toBe(withoutKey(READY_860, REPEAT_KEY));
 
     b.fakes.register.scan(BREAD);
     b.fakes.register.setState('SCANNING');
     expect(render(line, billNow(b), true)).toBe(NO_LONGER_READY_960);
     expect(render(line, billNow(b), false)).toBe(withoutKey(NO_LONGER_READY_960, REPEAT_KEY));
+    expect(spoken(line, billNow(b), true)).toBe(inWords(NO_LONGER_READY_960));
+    expect(spoken(line, billNow(b), false)).toBe(withoutKey(NO_LONGER_READY_960, REPEAT_KEY));
 
     const closed = bench();
     closed.fakes.register.setQuantity(COFFEE, 1);
@@ -1243,6 +1284,8 @@ describe('[T11][F06] Ready, End and the review total', () => {
     ] as const) {
       expect(render(line, view, true), describeView(view)).toBe(words);
       expect(render(line, view, false), describeView(view)).toBe(withoutKey(words, REPEAT_KEY));
+      expect(spoken(line, view, true), describeView(view)).toBe(inWords(words));
+      expect(spoken(line, view, false), describeView(view)).toBe(withoutKey(words, REPEAT_KEY));
     }
     b.fakes.register.setCompleteness({ prices: false, discounts: true });
     expect(render(line, billNow(b), true)).toBe(READY_PRICES_INCOMPLETE);

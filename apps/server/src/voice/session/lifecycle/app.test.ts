@@ -278,7 +278,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
     const ofTheBill =
       /\d|₹|\b(rupees?|paise|packets?|coffees?|rice|bread|tea|one|two|three|four|five|six|seven|eight|nine|ten|forty|hundred|thousand)\b/i;
     const ofTheLine = (line: string): string =>
-      line.replace('for example, how many coffees,', '').replace(/\b(press|or) \d\b/gi, '');
+      line.replace('for example, how many coffees.', '').replace(/\b(press|or) \d\b/gi, '');
     for (const line of heard) expect(ofTheLine(line)).not.toMatch(ofTheBill);
     expect(ofTheLine('Your current total is ₹1,140.')).toMatch(ofTheBill);
     expect(ofTheLine('There are two packets of it.')).toMatch(ofTheBill);

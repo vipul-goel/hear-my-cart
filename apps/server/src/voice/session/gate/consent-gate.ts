@@ -575,6 +575,8 @@ export function createGate(
       utteranceId: p.utteranceId,
       interruptions: p.interruptions,
       expiresAt: p.expiresAt,
+      // Said only of a confirmation that still waits (`Confirmation.gaveUp`).
+      ...(p.gaveUp && (state === 'reading' || state === 'armed') ? { gaveUp: true as const } : {}),
     });
 
   /**

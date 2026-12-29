@@ -454,6 +454,14 @@ export interface Confirmation {
    */
   readonly interruptions: number;
   readonly expiresAt: number;
+  /**
+   * Present, and true, only while the gate has given up on a confirmation that still waits: it has
+   * said that it still cannot tell whether the question was heard, reads nothing more of its own
+   * accord, and no yes can count until a reading has been heard to its end
+   * (`MAX_UNCERTAIN_READINGS`). Left out in every other case, and in what is reported of a
+   * confirmation that was consented to or that ended.
+   */
+  readonly gaveUp?: true;
 }
 
 /** After this many interrupted readbacks of one confirmation the gate stops replaying. */
@@ -655,7 +663,9 @@ export interface SessionPrompts {
   /**
    * The readback was interrupted for the third time: nothing was sent; 7 reads the request
    * again, 2 cancels it, and the keypad menu is available. While factual replies are withheld, the
-   * offer for 7 is to try again. That is so for a draft; an offer to withdraw keeps its words.
+   * offer for 7 is to try again. That is so for a draft; an offer to withdraw keeps its words. A
+   * flow that takes a spoken repeat and a spoken no may say those words before the keys, and word
+   * the line by what waits, as the conversation flow does while speech is not paused.
    */
   readbackStopped(): string;
   /** The feed-loss notice, after three platform errors in a row. */
@@ -842,12 +852,12 @@ export interface ConsentGate {
    *   out by the above, that the resolver answered, and after which the confirmation that waited
    *   before it still waits: an answer about the bill, a refusal of something understood, a refused
    *   change or the line that a request is already open, the request's status with no new offer, a
-   *   watch and its end, an alert setting, and help. Two such turns are reported without a reason: a
-   *   repeat, and a change refused because the checkout is closed or the call is not connected to
-   *   one, since what waits could not be sent then either. Whatever failed, with `unclear`: words
-   *   that asked for nothing the call can take up, those that get the recovery line among them; with
-   *   `asked`: a caller who asks which keys there are, by its closed list; and with `repeat`: a
-   *   repeat by that list.
+   *   watch and its end, an alert setting, and help, by its closed list or as the resolver reads
+   *   it. One such turn is reported without a reason: a change refused because the checkout is
+   *   closed or the call is not connected to one, since what waits could not be sent then either.
+   *   Whatever failed, with `unclear`: words that asked for nothing the call can take up, those
+   *   that get the recovery line among them; with `asked`: a caller who asks which keys there are,
+   *   by its closed list; and with `repeat`: a repeat, by that list or as the resolver reads it.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the

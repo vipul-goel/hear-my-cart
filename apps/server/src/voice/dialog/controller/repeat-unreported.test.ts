@@ -11,16 +11,14 @@ import type {
   Utterance,
   UtteranceId,
 } from '../../session/index.js';
+import { alertsChanged, repeatsPresent } from '../../templates/alerts/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { draftReadback } from '../../templates/readback/index.js';
-import type { DtmfKey } from '../../twilio/types.js';
-import { draftRefusalText } from '../draft/spoken.js';
-import { helpWords } from '../help/words.js';
-import { keypad } from '../keypad/index.js';
+import { draftRefusalText, statusSentence } from '../draft/spoken.js';
 import { refusalText } from '../resolve/spoken.js';
-import type { KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
+import type { Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
-import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
+import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS, WAITING_HELP } from './key-lines-support.js';
 import { breadAlert, repeatAlertsOn } from './menu-repeat-support.js';
 import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
 
@@ -28,11 +26,11 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  * An earlier answer said again by a spoken repeat, in answer to words that the call did not report
  * to the consent gate as worked out (docs/FEATURES.md, F03 and section 6.5; docs/TRD.md, section
  * 9.4). The gate may still hold the confirmation for those words, so the first 1 after them sends
- * nothing: no line said in answer to them names 1 for a confirmation waiting for its key, also when
- * the line is an earlier answer said again. A refusal, the open-request line and the draft dialog's
- * refusal of a change name no key and nothing of what waits, for whatever words they are said; and
- * the help line, said again for such words, is worded as a line for words not known to have been
- * reported: it names 2, 7 and star but not 1 while a request waits heard to the end.
+ * nothing: no line said in answer to them names a key for a confirmation waiting for its answer,
+ * also when the line is an earlier answer said again. A refusal, the open-request line and the
+ * draft dialog's refusal of a change name no key and nothing of what waits, for whatever words they
+ * are said; and spoken help, said again for such words, is worded as it is sent: what the caller
+ * can say while a question waits, with no key.
  *
  * Each call is a staffed call on the sample basket (instant coffee, rice, bread and tea), with a
  * test resolver that answers each utterance as the test says, with no model. It goes through five
@@ -81,17 +79,32 @@ interface Asking {
   readonly asking: string;
   readonly words: string;
   readonly resolution: Resolution;
-  /** True when the question that waits is read again after the answer. */
-  readonly readsAgain: boolean;
+  /** The line said for it before the question that waits is read again; null for none. */
+  readonly line: string | null;
+  /**
+   * The last answer of the call after it, which a later repeat says again: the help line, worded as
+   * it is sent, or, as a repeat is no answer, what the call said as it was linked.
+   */
+  readonly lastAnswer: string;
 }
 
+/** What a staffed call says once it is linked: its first answer. */
+const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
+
 const ASKINGS: readonly Asking[] = [
-  { asking: 'spoken help', words: HELP_IN_OTHER_WORDS, resolution: HELP, readsAgain: true },
+  {
+    asking: 'spoken help',
+    words: HELP_IN_OTHER_WORDS,
+    resolution: HELP,
+    line: WAITING_HELP,
+    lastAnswer: WAITING_HELP,
+  },
   {
     asking: 'a spoken repeat',
     words: REPEAT_IN_OTHER_WORDS,
     resolution: REPEAT,
-    readsAgain: false,
+    line: null,
+    lastAnswer: CONNECTED,
   },
 ];
 
@@ -341,28 +354,6 @@ async function pressedAndHeard(h: ConversationHarness, key: string): Promise<str
  * What the call says
  * ------------------------------------------------------------------------------------------ */
 
-/** The keys that act on a request while it is read: 2 and star. */
-const READING_KEYS: readonly DtmfKey[] = ['2', '*'];
-/** The keys that act on a request heard to the end: 1, 2, 7 and star. */
-const HEARD_KEYS: readonly DtmfKey[] = ['1', '2', '7', '*'];
-/** The same without 1, for words not known to have been reported: 2, 7 and star. */
-const HEARD_KEYS_WITHOUT_ONE: readonly DtmfKey[] = ['2', '7', '*'];
-
-/** The help words over the keys of a draft waiting for its key, naming only `named`. */
-function draftHelp(named: readonly DtmfKey[]): string {
-  const table = keypad.table('draftConfirmation', 'staffed');
-  const keys: Partial<Record<DtmfKey, KeyAction>> = {};
-  for (const key of named) {
-    const action = table.keys[key];
-    if (action === undefined) throw new Error('expected the key to act on a draft');
-    keys[key] = action;
-  }
-  const shown: KeyTable = { ...table, keys };
-  return helpWords(shown, false);
-}
-
-/** What a staffed call says once it is linked: its first answer. */
-const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
 /** What the caller is told for a 1 that did not count, before the question is read again. */
 const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
 
@@ -386,7 +377,11 @@ interface EarlierAnswer {
   readonly saidAgain: (h: ConversationHarness) => string;
 }
 
-/** A refusal by the resolver, said with nothing waiting for a key. */
+/**
+ * A refusal by the resolver, said with nothing waiting for a key: the first time in a row that the
+ * call could not take the words up, so it names no key. Said again while the removal waits, it is
+ * the refusal alone.
+ */
 function refusalSaid(
   name: string,
   words: string,
@@ -397,16 +392,13 @@ function refusalSaid(
     stepOne: async (c) => {
       const answer = refusal(c.h);
       expect(await say(c, answer, words), 'what the caller heard for the words of step 1').toEqual([
-        refusalText(viewOf(c.h), answer.reason, answer.item),
+        refusalText(viewOf(c.h), answer.reason, answer.item, 'first'),
       ]);
       expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
     },
     saidAgain: (h) => {
       const answer = refusal(h);
-      return refusalText(viewOf(h), answer.reason, answer.item, {
-        subject: 'draft',
-        stage: 'reading',
-      });
+      return refusalText(viewOf(h), answer.reason, answer.item, 'waiting');
     },
   };
 }
@@ -443,7 +435,7 @@ const OPEN_REQUEST_LINE: EarlierAnswer = {
     expect(
       await say(c, question, 'Take some coffee off.'),
       'what the caller heard for the words of step 1',
-    ).toEqual([draftRefusalText(viewOf(c.h), 'requestOpen', null)]);
+    ).toEqual([statusSentence(draftRefusalText(viewOf(c.h), 'requestOpen', null), 'words')]);
     expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
 
     const declined = c.h.fakes.requests.update(open.requestId, {
@@ -456,14 +448,14 @@ const OPEN_REQUEST_LINE: EarlierAnswer = {
     ]);
     expect(c.h.fakes.request.open(), 'an open request').toBeNull();
   },
-  saidAgain: (h) => draftRefusalText(viewOf(h), 'requestOpen', null),
+  saidAgain: (h) => statusSentence(draftRefusalText(viewOf(h), 'requestOpen', null), 'words'),
 };
 
 /**
- * Help or a spoken repeat while the removal of instant coffee waits, heard to the end: the help
- * line, worded as it is sent. After help the question is read again, and is heard to the end. A 1
- * then sends the removal and the cashier declines it; each status is said at the priority of an
- * outcome, which is never the last answer.
+ * Help or a spoken repeat while the removal of instant coffee waits, heard to the end: help says
+ * what the caller can say, worded as it is sent, and a repeat says no line of its own. After either
+ * the question is read again, and is heard to the end. A 1 then sends the removal and the cashier
+ * declines it; each status is said at the priority of an outcome, which is never the last answer.
  */
 function helpLineSaid(asking: Asking): EarlierAnswer {
   return {
@@ -480,16 +472,13 @@ function helpLineSaid(asking: Asking): EarlierAnswer {
         await say(c, asking.resolution, asking.words),
         'what the caller heard for the words of step 1',
       ).toEqual(
-        asking.readsAgain
-          ? [draftHelp(READING_KEYS), draftReadback(removal)]
-          : [draftHelp(HEARD_KEYS)],
+        asking.line === null ? [draftReadback(removal)] : [asking.line, draftReadback(removal)],
       );
       expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
-      if (asking.readsAgain) {
-        await c.h.armReadback();
-        expect(pendingOf(c.h).state, 'the removal, heard to the end again').toBe('armed');
-        expect(c.h.fresh(), 'what the call said until then').toEqual([]);
-      }
+      expect(pendingOf(c.h).state, 'the removal, read again').toBe('reading');
+      await c.h.armReadback();
+      expect(pendingOf(c.h).state, 'the removal, heard to the end again').toBe('armed');
+      expect(c.h.fresh(), 'what the call said until then').toEqual([]);
 
       c.h.press('1');
       await c.h.settle();
@@ -507,7 +496,7 @@ function helpLineSaid(asking: Asking): EarlierAnswer {
         requestStatusAnswer(declined, viewOf(c.h)),
       ]);
     },
-    saidAgain: () => draftHelp(HEARD_KEYS_WITHOUT_ONE),
+    saidAgain: () => asking.lastAnswer,
   };
 }
 
@@ -515,7 +504,10 @@ function helpLineSaid(asking: Asking): EarlierAnswer {
  * The same earlier answer with repeat alerts on, where the alert for bread scanned again, which is
  * no answer either, is the last line of step 1, said after the decline.
  */
-function thenAnAlert(earlier: EarlierAnswer): EarlierAnswer {
+function thenAnAlert(
+  earlier: EarlierAnswer,
+  saidAgain: EarlierAnswer['saidAgain'] = earlier.saidAgain,
+): EarlierAnswer {
   return {
     name: `${earlier.name}, followed by a repeat alert for bread, turned on before`,
     stepOne: async (c) => {
@@ -523,8 +515,13 @@ function thenAnAlert(earlier: EarlierAnswer): EarlierAnswer {
       await earlier.stepOne(c);
       await breadAlert(c.h);
     },
-    saidAgain: earlier.saidAgain,
+    saidAgain,
   };
+}
+
+/** That repeat alerts are on, the answer to the words that turned them on, worded as the bill is. */
+function alertsOnLine(h: ConversationHarness): string {
+  return alertsChanged({ repeats: { on: true, changed: true } }, repeatsPresent(viewOf(h)));
 }
 
 /**
@@ -668,13 +665,14 @@ async function walk(earlier: EarlierAnswer): Promise<void> {
   expect
     .soft(heard, 'what the caller heard for the words of step 4')
     .toEqual([earlier.saidAgain(c.h)]);
+  expect.soft(heard.join(' '), 'no key is named').not.toMatch(/\bpress\b|\bkey\b/iu);
   expect(failed, 'the steps that failed for the words of step 4').toContain('gate');
   expect(workedOut(c.h), 'the turn of step 4 was reported as worked out').toBe(false);
   await heldOneThenFreshOne(c, rice);
 }
 
 const STEPS =
-  'then the removal of rice drafted and heard to the end, and a spoken repeat, with the gate unreadable from the moment the removal opened until the line for the repeat was sent: the repeat is not reported and says that answer again naming no 1, a 1 pressed as soon as it has been heard sends nothing and has the question read again, and a 1 sends the removal once only when that was heard';
+  'then the removal of rice drafted and heard to the end, and a spoken repeat, with the gate unreadable from the moment the removal opened until the line for the repeat was sent: the repeat is not reported and says the last answer again naming no key, a 1 pressed as soon as it has been heard sends nothing and has the question read again, and a 1 sends the removal once only when that was heard';
 
 /** Said before a request that the call sent and the cashier declined. */
 const BEFORE_A_DECLINE: readonly EarlierAnswer[] = [
@@ -686,10 +684,14 @@ const EARLIER_ANSWERS: readonly EarlierAnswer[] = [
   REFUSAL_NOT_ON_BILL,
   REFUSAL_UNSUPPORTED,
   ...BEFORE_A_DECLINE,
-  ...BEFORE_A_DECLINE.map(thenAnAlert),
+  thenAnAlert(OPEN_REQUEST_LINE),
+  ...ASKINGS.map((asking) =>
+    // A repeat is no answer, so the last answer is then the one that turned the alerts on.
+    thenAnAlert(helpLineSaid(asking), asking.line === null ? alertsOnLine : undefined),
+  ),
 ];
 
-describe('[T06][F03] an earlier answer said again for words the call did not report names no 1', () => {
+describe('[T06][F03] an earlier answer said again for words the call did not report names no key', () => {
   for (const earlier of EARLIER_ANSWERS) {
     it(`[T06][F03] ${earlier.name}; ${STEPS}`, async () => {
       await walk(earlier);
@@ -697,7 +699,7 @@ describe('[T06][F03] an earlier answer said again for words the call did not rep
   }
 });
 
-describe("[T06][F03] the draft dialog's own refusal of a change, said again for words the call did not report, names no 1", () => {
+describe("[T06][F03] the draft dialog's own refusal of a change, said again for words the call did not report, names no key", () => {
   it(`[T06][F03] ${DRAFT_DIALOG_REFUSAL.name}; ${STEPS}`, async () => {
     await walk(DRAFT_DIALOG_REFUSAL);
   });

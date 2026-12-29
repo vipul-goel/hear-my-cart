@@ -21,7 +21,8 @@ import {
 /*
  * A caller who says that they are finished (docs/FEATURES.md, F06 "Solo mode" and sections 6.2 and
  * 6.5; docs/TEST_PLAN.md, T02). In a solo demo the words do what 8 does: the same call is run once
- * with the key and once with the words, and says, signals and logs the same. On a staffed call they
+ * with the key and once with the words, and says, signals and logs the same; only the way to get
+ * the status of an open request is said in words to the words and with its key to 8. On a staffed call they
  * change nothing, and the call says who finishes the checkout. While a draft or an offer to
  * withdraw waits for its answer, they are answered as an unsupported request, its question is read
  * again, and nothing is ended by them.
@@ -31,9 +32,13 @@ import {
  * packets of instant coffee; rice, bread and tea, one each) with the fake facades.
  */
 
+/** The review total is the call's own line: in words, after the words and after 8 alike. */
 const READY_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
+/** That a request is still open is an answer: in words to the words, and with the key to 8. */
 const WAITS =
+  'A request is still open, so the review total cannot start yet. You can ask for its status.';
+const WAITS_AFTER_KEY =
   'A request is still open, so the review total cannot start yet. Press 6 for its status.';
 const CLOSED = 'The demo checkout is closed.';
 const OVER = 'The solo demo is finished, so this call will end now. Thank you, and goodbye.';
@@ -88,7 +93,10 @@ function noWordLogged(h: ConversationHarness): void {
 interface State {
   readonly name: string;
   readonly reach: (h: ConversationHarness) => Promise<void>;
+  /** What the call says to the words. */
   readonly line: string;
+  /** What it says to 8, where that differs: the same line, naming the key for the status. */
+  readonly afterKey?: string;
   readonly answer: string;
 }
 
@@ -105,6 +113,7 @@ const STATES: readonly State[] = [
       await sendRemoval(h);
     },
     line: WAITS,
+    afterKey: WAITS_AFTER_KEY,
     answer: 'requestOpen',
   },
   {
@@ -130,8 +139,8 @@ const STATES: readonly State[] = [
 describe('[T02][F06] a caller who is finished in a solo demo gets what 8 does', () => {
   for (const said of BOTH) {
     it.each(STATES)(
-      `[T02][F06] ${said.how}, with $name: the same line, the same signal and the same log as 8`,
-      async ({ reach, line, answer }) => {
+      `[T02][F06] ${said.how}, with $name: the same line, which says in words what the line for 8 says with a key, the same signal and the same log as 8`,
+      async ({ reach, line, afterKey, answer }) => {
         const h = await soloCall();
         await reach(h);
         const before = signalsOf(h).length;
@@ -143,7 +152,7 @@ describe('[T02][F06] a caller who is finished in a solo demo gets what 8 does', 
         byKey.fresh();
         byKey.press('8');
         await byKey.settle();
-        expect(byKey.fresh()).toEqual([line]);
+        expect(byKey.fresh()).toEqual([afterKey ?? line]);
         expect(signalsOf(h)).toEqual(signalsOf(byKey));
         expect(signalsLogged(h)).toEqual(signalsLogged(byKey));
         noWordLogged(h);

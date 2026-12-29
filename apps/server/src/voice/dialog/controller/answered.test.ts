@@ -26,7 +26,7 @@ import {
   sendRemoval,
   stageOf,
   stopReplays,
-  waitingHelp,
+  WAITING_HELP,
   wordsResolver,
   type WordsResolver,
 } from './key-lines-support.js';
@@ -59,8 +59,7 @@ const REMOVAL =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER = 'Do you want to withdraw your request for instant coffee?';
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
-const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const CANNOT_HELP = "I can't help with that.";
 const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
@@ -68,8 +67,9 @@ const CANNOT_TELL =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
 /** Said in place of a draft's reading while the bill cannot be checked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+/** In answer to speech: the status is asked for in words. */
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 
 const TOTAL: Resolution = { kind: 'query', question: { field: 'total' } };
 const HELP: Resolution = { kind: 'help' };
@@ -281,7 +281,7 @@ const KINDS: readonly Kind[] = [
   {
     kind: 'help',
     resolution: () => HELP,
-    line: (_h, { subject }) => waitingHelp(subject, 'reading', 'staffed'),
+    line: WAITING_HELP,
   },
 ];
 
@@ -506,16 +506,20 @@ describe('[T06] no reading for these', () => {
   );
 
   it.each(BOTH)(
-    '[T06][F05] $what: words that the call reads as a wish to hear the last part again: help, as ever, and the request stays as it is',
+    '[T06][F05] $what: words that the call reads as a wish to hear the last part again: the question alone, read again as for a repeat, and nothing is acted on before that reading was heard to its end',
     async (waits) => {
       const { h, resolver } = await openedWith(waits);
       await hearToTheEnd(h);
       const before = pendingOf(h);
       resolver.next = REPEAT;
-      expect(await answer(h, REPEAT_IN_OTHER_WORDS)).toEqual([
-        waitingHelp(waits.subject, 'armed', 'staffed'),
-      ]);
-      expect(pendingOf(h)).toEqual(before);
+      expect(await answer(h, REPEAT_IN_OTHER_WORDS)).toEqual([waits.question]);
+      expect(pendingOf(h).id).toBe(before.id);
+      expect(stageOf(h)).toBe('reading');
+      expect(h.reasons.at(-1), 'the reason the turn was reported with').toBe('repeat');
+      h.press('1');
+      await h.settle(coalesceMs(h));
+      expect(h.fresh()).toEqual([TOO_EARLY]);
+      actedOn(h, waits, 0);
     },
   );
 

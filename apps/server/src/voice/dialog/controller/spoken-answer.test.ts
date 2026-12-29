@@ -78,20 +78,19 @@ const UNCERTAIN =
 const CANNOT_TELL =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
 const CANNOT_HELP = "I can't help with that.";
-/** The same refusal with nothing waiting, where it ends with the key for help. */
-const CANNOT_HELP_KEY = `${CANNOT_HELP} Press 0 for help.`;
+/** The same refusal with nothing waiting, the first time in a row: how to ask for help, no key. */
+const CANNOT_HELP_FIRST = `${CANNOT_HELP} Say help to hear what you can ask.`;
 const SORRY = "Sorry, I didn't catch that.";
 const HOW_MANY = 'How many should remain?';
 const SAY_AGAIN = 'I did not catch that. Please say it again.';
-const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 /** Said by itself when a second loaf is scanned, once repeat alerts are on. */
 const ALERT = 'Two loaves of bread are on the register.';
 /** Said in place of a draft's reading while the bill cannot be checked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
 const TOTAL: Resolution = { kind: 'query', question: { field: 'total' } };
 const STATUS: Resolution = { kind: 'status' };
@@ -958,9 +957,7 @@ describe('[T06] a caller who says nothing after the question', () => {
       h.press('1');
       await h.settle(coalesceMs(h));
       const [tooEarly = '', ...more] = h.fresh();
-      expect(tooEarly).toMatch(
-        /^That key came before the message finished, so it did not count\./u,
-      );
+      expect(tooEarly).toMatch(/^That key came too early, so it did not count\./u);
       expect(more).toEqual([]);
       // The silence counted from the key is long over, and the reading still plays.
       await h.settle(20_000);
@@ -1504,7 +1501,7 @@ describe('[T06] a bare yes or no right after the answer that settled it', () => 
       await hearToTheEnd(h);
       await answer(h, 'Yes.');
       // The model of the call is asked, and knows no such request.
-      expect(await answer(h, next, JUST_ANSWERED_MS), next).toEqual([CANNOT_HELP_KEY]);
+      expect(await answer(h, next, JUST_ANSWERED_MS), next).toEqual([CANNOT_HELP_FIRST]);
       expect(h.intents.calls, next).toBe(1);
       actedOn(h, DRAFT, 1);
     }
@@ -1569,9 +1566,10 @@ async function over(
 
 describe('[T06] a bare yes or no after a consent to withdraw that withdrew nothing', () => {
   type Withdraw = RequestFacade['withdraw'];
+  // The consent is spoken, so each refusal says in words how to get the status.
   const STATUS_CHANGED =
-    'The status of your request changed, so it was not withdrawn. Press 6 for its status.';
-  const NOT_WITHDRAWN = 'Your request was not withdrawn. Press 6 for its status.';
+    'The status of your request changed, so it was not withdrawn. You can ask for its status.';
+  const NOT_WITHDRAWN = 'Your request was not withdrawn. You can ask for its status.';
   const CANNOT_BE_TOLD = 'The status of your request is unavailable right now.';
   const lost = new Error('The request facade failed.');
 
@@ -1900,7 +1898,7 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     decided = true;
     for (let no = 0; no < 2; no += 1) {
       expect(await over(h, 'No.')).toEqual([
-        'Nothing was sent. Your request was not withdrawn. Press 6 for its status.',
+        'Nothing was sent. Your request was not withdrawn. You can ask for its status.',
       ]);
     }
   });
@@ -2000,7 +1998,7 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     const no = await cancelled(await opened(DRAFT), DRAFT, (call) => call.utter('No.'));
     // The model is asked, and knows no such request. As for any words that ask for nothing new, the
     // answer that they cut off before any of it was heard is said first.
-    expect(await over(no, 'Yes.')).toEqual([DRAFT.cancelled, CANNOT_HELP_KEY]);
+    expect(await over(no, 'Yes.')).toEqual([DRAFT.cancelled, CANNOT_HELP_FIRST]);
     expect(logged(no), 'said again once').toBe(1);
     expect(no.intents.calls).toBe(1);
     actedOn(no, DRAFT, 0);
@@ -2021,7 +2019,7 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     expect(h.fresh()).toEqual([NO_DISCOUNT]);
     // The model is asked, and knows no such request. The answer to the key, which the no cut off
     // before any of it was heard, is said first, and not the line about the cancelling.
-    expect(await over(h, 'No.')).toEqual([NO_DISCOUNT, CANNOT_HELP_KEY]);
+    expect(await over(h, 'No.')).toEqual([NO_DISCOUNT, CANNOT_HELP_FIRST]);
     expect(h.intents.calls).toBe(1);
   });
 

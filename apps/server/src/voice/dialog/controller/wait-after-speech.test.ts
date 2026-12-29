@@ -48,8 +48,8 @@ const NOT_WITHDRAWN = 'Your request was not withdrawn yet. Let me ask again.';
 /** The recovery prompt, and the line after two questions back, while a confirmation waits. */
 const RECOVERY = "Sorry, I didn't catch that.";
 const USE_KEYPAD = 'You can use the keypad instead.';
-const RECOVERY_NOTHING_WAITING =
-  "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+/** With nothing waiting, the first time in a row: what to do, and no key. */
+const RECOVERY_NOTHING_WAITING = "Sorry, I didn't catch that. Please say it again.";
 const KEYPAD_NOTHING_WAITING =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
 /** The line that the call cannot help, while a confirmation waits. */
@@ -59,11 +59,10 @@ const HOW_MANY = 'How many should remain?';
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 /** What a question ends with once the caller was not understood twice in a row. */
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
-const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 /** The line said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 const REQUEST_CANCELLED = 'Request cancelled. Nothing was sent.';
 
 const MODEL_FAILURES: readonly RecoveryReason[] = ['timeout', 'invalid', 'refused', 'unavailable'];
@@ -390,7 +389,7 @@ describe('[T06] words that end the wait: the question comes again after the answ
     resolver.next = question;
     const result = await turn(h, 'Take some of the coffee off.');
     expect(result.said, 'the line said in place of the question back, and the offer').toEqual([
-      'A request is already open. Press 6 for its status.',
+      'A request is already open. You can ask for its status.',
       OFFER_QUESTION,
     ]);
     expect(resolver.forgotten, 'the questions forgotten').toEqual([question]);
@@ -504,7 +503,7 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     await expectSentByOne(h);
   });
 
-  it('[T06] with nothing waiting for a key: both lines as before, with the keypad menu and help; neither turn is reported', async () => {
+  it('[T06] with nothing waiting for a key: the recovery prompt asks to say it again, as the first failure in a row, and the line after two questions back has the keypad menu and help; neither turn is reported', async () => {
     const { h, resolver } = await call();
     expect(h.callSession.gate.pending(), 'a confirmation').toBeNull();
     resolver.next = { kind: 'recover', reason: 'timeout' };

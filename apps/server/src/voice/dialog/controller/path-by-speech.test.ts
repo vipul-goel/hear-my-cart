@@ -476,7 +476,8 @@ describe('[T01][F01] digits held in the code entry, and time', () => {
     expect(await says(left, 'Five zero')).toEqual([]);
     left.press(CODE);
     expect(await heard(left)).toEqual([QUESTION]);
-    expect(await heard(left, 60_000)).toEqual([]);
+    // Nothing of the digits: only what the question itself says, once, when no answer comes.
+    expect(await heard(left, 60_000)).toEqual(['Please say yes or no.']);
 
     for (const [at, before] of [
       [SO_FAR_MS, []],

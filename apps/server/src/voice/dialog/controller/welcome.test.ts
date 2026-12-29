@@ -8,6 +8,7 @@ import { WELCOME_GOODBYE, estimatedSpeakingMs, notUnderstoodAtWelcome } from '..
 import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED } from './words.js';
 import { createConversation } from './index.js';
 import {
+  STOPPED_REQUEST,
   WELCOME_SILENCE_MS,
   WELCOME_TO_GOODBYE_MS,
   conversationHarness,
@@ -51,8 +52,9 @@ describe('[T01][F01] the welcome of a call', () => {
       h.flow.prompts.feedLoss === sessionPrompts.feedLoss,
       'the feed-loss line is the session prompts’ own',
     ).toBe(true);
+    // The line that stops the replays is the conversation's own: what to say, then the key.
     expect(h.flow.prompts.readbackStopped(), 'the stopped-readback line at the welcome').toBe(
-      sessionPrompts.readbackStopped(),
+      STOPPED_REQUEST,
     );
     expect(h.intents.calls).toBe(0);
   });

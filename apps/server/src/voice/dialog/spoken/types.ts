@@ -60,6 +60,7 @@ export const CALL_COMMANDS = [
   'repeat',
   'help',
   'keys',
+  'status',
   'cancel',
 ] as const;
 /**
@@ -69,6 +70,7 @@ export const CALL_COMMANDS = [
  * - `repeat`: say the last answer again.
  * - `help`: what the caller can say.
  * - `keys`: which keys there are.
+ * - `status`: how the caller's request stands, as the key 6 tells it.
  * - `cancel`: drop what is being asked.
  */
 export type CallCommand = (typeof CALL_COMMANDS)[number];
@@ -84,12 +86,16 @@ export type CodeReply =
   | { readonly kind: 'correction' }
   /** The prompt again. */
   | { readonly kind: 'repeat' }
-  /** Which keys there are, or help. */
-  | { readonly kind: 'keys' };
+  /** Which keys there are. */
+  | { readonly kind: 'keys' }
+  /** What the caller can say there. */
+  | { readonly kind: 'help' }
+  /** Out of the code entry, back to the choices of the welcome: "go back", "I don't have a code". */
+  | { readonly kind: 'back' };
 
 export type ReadCodeReply = (transcript: string) => CodeReply;
 
 /** What the caller said at the store and lane question. */
-export type LaneReply = YesNoAnswer | Extract<CallCommand, 'repeat' | 'keys'>;
+export type LaneReply = YesNoAnswer | Extract<CallCommand, 'repeat' | 'keys' | 'help'>;
 
 export type ReadLaneReply = (transcript: string) => LaneReply;

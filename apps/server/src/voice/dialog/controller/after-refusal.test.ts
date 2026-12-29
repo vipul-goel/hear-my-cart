@@ -14,10 +14,14 @@ import {
 } from '../../session/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
 import { createDraftDialog } from '../draft/index.js';
-import { waitingStage } from '../draft/waiting.js';
 import type { Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
-import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
+import {
+  STOPPED_REQUEST,
+  sendRemovalOfFirstItem,
+  staffedCall,
+  type ConversationHarness,
+} from './test-support.js';
 
 /*
  * What follows a refusal while a confirmation waits for its answer (docs/TEST_PLAN.md, T06;
@@ -27,11 +31,11 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  * question back. Two refusals of a new change have no question after them: that the checkout is
  * closed, and that the call is not connected to one, since what waits could not be sent then either.
  * Each line is queued once, with one render function, and worded when it is sent: the
- * line that the call cannot help says "Press 0 for help." again once the confirmation has ended.
+ * line that the call cannot help says how to ask for help once the confirmation has ended.
  *
  * What must hold:
- * - worded again, a refusal asks the call's session for nothing, changes nothing through a facade,
- *   and leaves the confirmation as it was;
+ * - worded again, a refusal asks the call's session only whether speech is paused, changes nothing
+ *   through a facade, and leaves the confirmation as it was;
  * - a refusal counts as worked out, and the question is read again after it, once, but for those two;
  * - a 1 counts only once that reading was heard to its end, and then once;
  * - neither the refusal nor the question is ever sent to the model.
@@ -45,13 +49,14 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
 const TURN_MS = 5_000;
 
 const CANNOT_HELP = "I can't help with that.";
-const CANNOT_HELP_WITH_HELP_KEY = "I can't help with that. Press 0 for help.";
+/** The same line with nothing waiting, the first time the call could not take the words up. */
+const CANNOT_HELP_SAY_HELP = "I can't help with that. Say help to hear what you can ask.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
-const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+/** In answer to speech: the status is asked for in words. */
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
-const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const ONE_AT_A_TIME = 'Please ask for one thing at a time.';
 /** The question of the removal, as the gate reads it. */
 const REMOVAL_QUESTION =
@@ -303,11 +308,11 @@ describe('[T06] a refusal is one line, worded as it is sent, and the question co
       onceCancelled: OUT_OF_RANGE,
     },
     {
-      // Once the removal is cancelled, 0 for help as well.
+      // Once the removal is cancelled, how to ask for help as well, in words: no key is named.
       what: 'something the call cannot help with',
       refusal: UNSUPPORTED,
       whileWaiting: CANNOT_HELP,
-      onceCancelled: CANNOT_HELP_WITH_HELP_KEY,
+      onceCancelled: CANNOT_HELP_SAY_HELP,
     },
   ])(
     '[T06] $what: the line is queued once, with one render function, worded with the removal waiting as it waits, and once 2 has cancelled the removal as if nothing waited',
@@ -417,7 +422,7 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
   );
 
   it.each(REFUSAL_LINES)(
-    '[T06] $what: worded again, the line asks the call’s session for nothing, changes nothing through a facade, and leaves the confirmation as it was',
+    '[T06] $what: worded again, the line asks the call’s session only whether speech is paused, changes nothing through a facade, and leaves the confirmation as it was',
     async (line) => {
       const calls: string[] = [];
       const current = await call(calls);
@@ -437,7 +442,12 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
 
       calls.length = 0;
       expect(said.render(), 'the line, worded again').toBe(line.words);
-      expect(calls, 'what wording the line asked of the session').toEqual([]);
+      // Whether speech is paused is read as a line is sent, for a sentence with a key or with
+      // words; nothing else is asked of the session.
+      expect(
+        calls.filter((made) => made !== 'paused'),
+        'what wording the line asked of the session',
+      ).toEqual([]);
       expect(h.fakes.calls.length, 'facade steps that change something').toBe(made);
       expect(h.trace.length, 'sends and withdrawals').toBe(trace);
       expect(h.callSession.gate.pending(), 'the confirmation').toEqual(pending);
@@ -509,25 +519,27 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
   );
 });
 
-describe('[T06] a refusal while a confirmation waits that the draft dialog gives no state for', () => {
+describe('[T06] a refusal while a confirmation waits asks the draft dialog nothing about what waits', () => {
   it.each([
-    { what: 'gives nothing for it', throws: false, failed: [] },
-    { what: 'throws when asked', throws: true, failed: ['waiting'] },
+    { what: 'would give nothing for it', throws: false },
+    { what: 'would throw when asked', throws: true },
   ])(
-    '[T06] the draft dialog $what: the line that the call cannot help without 0, naming nothing still waiting, then the question again, and the turn reported',
-    async ({ throws, failed }) => {
+    '[T06] a draft dialog that $what: it is not asked; the line that the call cannot help without a key, naming nothing still waiting, then the question again, with no failed step, and the turn reported',
+    async ({ throws }) => {
+      const failed: string[] = [];
       const resolver = testResolver();
+      let asked = 0;
       const h = await staffedCall({
         parts: (real) => ({
           ...real,
           resolver,
-          draft: {
-            ...real.draft,
+          draft: Object.assign({}, real.draft, {
             waiting: () => {
+              asked += 1;
               if (throws) throw new Error('The draft dialog cannot say.');
               return null;
             },
-          },
+          }),
         }),
       });
       await removalArmed(h);
@@ -539,6 +551,7 @@ describe('[T06] a refusal while a confirmation waits that the draft dialog gives
       await h.settle(TURN_MS);
       expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP, REMOVAL_QUESTION]);
       expect(failedSteps(h).slice(logged), 'the steps logged as failed').toEqual(failed);
+      expect(asked, 'times the draft dialog was asked what waits').toBe(0);
       const spoken = h.turns[before];
       expect(
         spoken !== undefined && h.understood.includes(spoken.turn),
@@ -649,17 +662,16 @@ describe('[T06] the draft dialog’s refusal of a new change while the removal i
   );
 });
 
-/** Said by the gate after the third interrupted readback. */
-const STOPPED_LINE =
-  'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
+/** Said by the gate after the third interrupted readback: what to say, then the key. */
+const STOPPED_LINE = STOPPED_REQUEST;
 /** Said by itself as the source of the bill turns stale. */
 const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 /** Said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
-  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
-/** Said when a key ends an offer whose request changed since it was offered. */
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+/** Said when an offer ends whose request changed since it was offered, here in answer to speech. */
 const STATUS_CHANGED =
-  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.';
 
 /** How long the gate waits after the caller cut in or spoke before it reads the request again. */
 function replayWaitMs(h: ConversationHarness): number {
@@ -697,9 +709,9 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     ).toEqual([FEED_LOSS, WITHHELD]);
     const withheld = h.callSession.gate.pending();
     if (withheld === null) throw new Error('No confirmation is pending.');
+    // By the gate's state alone the replays are stopped: no reading in flight, at the limit.
     expect(withheld.utteranceId, 'a reading in flight').toBeNull();
     expect(withheld.interruptions, 'the interrupted readbacks').toBe(MAX_INTERRUPTED_READBACKS);
-    expect(waitingStage(withheld), 'the gate’s state alone').toBe('stopped');
 
     resolver.next = OUT_OF_RANGE_REFUSAL;
     const mark = h.fakes.calls.length;
@@ -749,7 +761,7 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     h.speak('Sing me a song.');
     await h.settle(TURN_MS);
     expect(h.callSession.gate.pending(), 'the offer').toBeNull();
-    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP_WITH_HELP_KEY, STATUS_CHANGED]);
+    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP_SAY_HELP, STATUS_CHANGED]);
     expect(sendsAndWithdrawals(h, mark), 'withdrawals').toEqual([]);
   });
 });

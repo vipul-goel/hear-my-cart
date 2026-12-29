@@ -1,14 +1,19 @@
 import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 import { MAX_PAIRING_ATTEMPTS, PAIRING_REFUSALS } from '@hear-my-cart/domain/pairing';
 
+import { SILENCE_MS } from '../../session/call/silence.js';
+import { estimatedSpeakingMs } from '../../session/speaking-time.js';
 import type { FlowSession, UtteranceId } from '../../session/types.js';
 import {
+  GOING_BACK,
+  HELP_IN_CODE_ENTRY,
   KEYS_IN_CODE_ENTRY,
   NOT_ACCEPTED,
   NOT_CONNECTED,
   NOT_UNDERSTOOD,
   PAIRING_NOT_COMPLETED,
   PAIRING_UNAVAILABLE,
+  SAY_YES_OR_NO,
   START_AGAIN,
   TOO_MANY_CODES,
   WAITING_FOR_CASHIER,
@@ -113,7 +118,11 @@ export type {
  * - Failures are counted from the start of the code entry: a refused code, speech not understood, a
  *   wrong number of digits, and digits dropped. From the second on, each line that asks for the code
  *   also offers typing (`FAILURES_TO_OFFER_TYPING`). No other line of the code entry names a key,
- *   but the one for a caller who asks for the keys.
+ *   but the one for a caller who asks for the keys. A caller who asks for help hears what can be
+ *   said there, and what was said of the code stays as it was.
+ * - "Go back", or that the caller has no code (`back`), leads out of the code entry to the welcome,
+ *   which says "Going back." and then its choices. The digits held are dropped, with what was
+ *   typed, no code is looked up and no attempt is used. No key does this.
  *
  * The spoken answer (`spokenAnswer`). A yes counts only once the platform has taken the question
  * asked last, and not when the session is certain that the caller's voice cut that question off
@@ -122,7 +131,16 @@ export type {
  * caller too. A yes that does not count is an answer that was not understood: the question asked
  * again for it begins with a short line that says so. The question names 1 and 2 to a caller who
  * asks for the keys, and from the second time in a row that the answer was not understood. A
- * question whose send failed was not taken, whatever other line of the call is sent after it.
+ * question whose send failed was not taken, whatever other line of the call is sent after it. To a
+ * caller who asks for help the question is asked again and ends with "Please say yes or no."; that
+ * is no answer that was not understood.
+ *
+ * Silence at the question. Once a question has been sent and is over, by the estimate of the time
+ * it takes to say or by the report that it finished, and the caller has given no sign for
+ * `SILENCE_MS`, the call says "Please say yes or no.", once for each time the question was asked.
+ * Every key and every sound of the caller is a sign (`callerActive`), also a key that does nothing.
+ * The line asks nothing new and counts as no failure, and a yes after it counts as after the
+ * question. Its timer stops when the call leaves the question, and when the call is over.
  *
  * What is said. Every line is a template of `templates/pairing`, queued at once as an answer on the
  * session the method was handed. A line for the code entry or the readback is queued for the place
@@ -140,8 +158,9 @@ export type {
  * and says the store and the lane only in the readback. The link, and with it any word about the
  * basket, comes only from the cashier's accept after the shopper's 1 or yes.
  *
- * Timers run in the code entry only, while spoken digits are held. A step that a timer asks for is
- * taken by the conversation, as every other step is (`PairingStart.byTimer`).
+ * Timers run in the code entry while spoken digits are held, and at the store and lane question for
+ * its silence. A step that a timer asks for is taken by the conversation, as every other step is
+ * (`PairingStart.byTimer`).
  *
  * No method throws: a facade or a speech queue that throws, and an answer of the wrong shape, are
  * caught, and reveal nothing. The dialog is never given the caller's words, but for the digits of a
@@ -183,6 +202,7 @@ const UNAVAILABLE = backToWelcome(PAIRING_UNAVAILABLE);
 const RATE_LIMITED = backToWelcome(TOO_MANY_CODES);
 const REJECTED = backToWelcome(NOT_CONNECTED);
 const NOT_COMPLETED = backToWelcome(PAIRING_NOT_COMPLETED);
+const WENT_BACK = backToWelcome(GOING_BACK);
 
 /** The call's standing, as far as the dialog uses it. */
 type Standing =
@@ -301,10 +321,21 @@ interface AskedQuestion {
   /** Null while it is being queued, and when the queue threw. */
   id: UtteranceId | null;
   withKeys: boolean;
+  /** It ends with how to answer by voice, for a caller who asked for help. */
+  sayHow: boolean;
   /** Its words as the queue rendered it to send it; null while it waits. */
   words: string | null;
   /** The platform took it. */
   sent: boolean;
+  /** The session it was asked on, for the line after a silence. */
+  readonly on: FlowSession;
+  /**
+   * It has been said to its end: the estimate of its speaking time has passed since the platform
+   * took it at the question, or it was reported as finished.
+   */
+  over: boolean;
+  /** True once the caller was asked, after a silence, to say yes or no. */
+  reminded: boolean;
 }
 
 export const createPairingDialog: CreatePairingDialog = (deps) => {
@@ -334,6 +365,14 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   let asked: AskedQuestion | null = null;
   /** How many times in a row the answer was not understood. */
   let unclear = 0;
+  /** The time that the question asked last takes to say, by the estimate. */
+  const speaking: TimerHandle[] = [];
+  /**
+   * The time until the call asks for a yes or a no after a silence at the question. It starts once
+   * the question is over, and again with every sign of the caller: a key or a sound, whatever it
+   * was.
+   */
+  const quiet: TimerHandle[] = [];
 
   /* Logging: fixed words and fixed values only. */
 
@@ -396,13 +435,26 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
     at: ReadbackPlace,
     withKeys = false,
     lead: string | null = null,
+    sayHow = false,
   ): void => {
-    const question: AskedQuestion = { id: null, withKeys, words: null, sent: false };
+    const question: AskedQuestion = {
+      id: null,
+      withKeys,
+      sayHow,
+      words: null,
+      sent: false,
+      on: session,
+      over: false,
+      reminded: false,
+    };
     asked = question;
+    // The silence after the question before counts no more: this one has its own.
+    cancelAll(speaking);
+    cancelAll(quiet);
     question.id = say(session, () => {
       if (phase !== 'readback') question.words = laneAlone(at);
       else {
-        const words = laneReadback(at, question.withKeys);
+        const words = laneReadback(at, question.withKeys, question.sayHow);
         question.words = lead === null ? words : `${lead} ${words}`;
       }
       return question.words;
@@ -469,6 +521,34 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
   };
 
   /**
+   * Starts the silence after the question asked last again: once that question is over and the
+   * caller has given no sign for `SILENCE_MS`, the call asks for a yes or a no, once for this
+   * question. Nothing is timed away from the question, before it is over, or once that line was
+   * said for it. A sign while the question is still being said starts nothing: its silence counts
+   * from its end.
+   */
+  const awaitAnswer = (): void => {
+    cancelAll(quiet);
+    const question = asked;
+    if (phase !== 'readback' || question === null) return;
+    if (!question.over || question.reminded) return;
+    after(quiet, SILENCE_MS, () => {
+      if (phase !== 'readback' || asked !== question || question.reminded) return STAY;
+      question.reminded = true;
+      say(question.on, SAY_YES_OR_NO);
+      return STAY;
+    });
+  };
+
+  /** The question was said to its end, by the estimate or by a report: its silence starts. */
+  const questionOver = (question: AskedQuestion): void => {
+    if (asked !== question || question.over || phase !== 'readback') return;
+    cancelAll(speaking);
+    question.over = true;
+    awaitAnswer();
+  };
+
+  /**
    * Says once how many digits are held. It counts as told from here on, so that the two times that
    * lead here never say it twice.
    */
@@ -514,11 +594,16 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
 
   /**
    * Moves the dialog where a step leads. A call that ended while the step was under way, as inside
-   * a facade step, stays stopped: the step moves nothing. No digit is held outside the code entry.
+   * a facade step, stays stopped: the step moves nothing. No digit is held outside the code entry,
+   * and no silence is timed away from the store and lane question.
    */
   const move = (next: Exclude<Phase, 'stopped'>, step: PairingStep): PairingStep => {
     if (phase === 'stopped') return STAY;
     if (next !== 'code') dropHeld();
+    if (next !== 'readback') {
+      cancelAll(speaking);
+      cancelAll(quiet);
+    }
     phase = next;
     return step;
   };
@@ -692,17 +777,20 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
 
   /**
    * Asks the store and lane question again, after `lead` when there is one. One still waiting to be
-   * sent is that question, as it is.
+   * sent is that question, as it is, with its keys or with how to answer by voice (`sayHow`) when
+   * this asks for either.
    */
   const askAgain = (
     session: FlowSession,
     withKeys: boolean,
     lead: string | null = null,
+    sayHow = false,
   ): PairingStep => {
     if (asked !== null && asked.id !== null && asked.words === null) {
       asked.withKeys ||= withKeys;
+      asked.sayHow ||= sayHow;
     } else if (place !== null) {
-      askToConnect(session, place, withKeys, lead);
+      askToConnect(session, place, withKeys, lead, sayHow);
     }
     return STAY;
   };
@@ -792,6 +880,14 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
         case 'keys':
           say(session, KEYS_IN_CODE_ENTRY);
           return STAY;
+        case 'help':
+          // What can be said there. What was said of the code stays as it was.
+          say(session, HELP_IN_CODE_ENTRY);
+          return STAY;
+        case 'back':
+          // Out of the code entry: the digits held go, nothing is looked up and no attempt is used.
+          log({ event: 'pairingCodeEntryLeft' }, 'the caller left the code entry');
+          return toWelcome(WENT_BACK);
       }
     },
 
@@ -813,6 +909,9 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
         case 'keys':
           unclear = 0;
           return askAgain(session, reply === 'keys');
+        case 'help':
+          // The question again, with how to answer it by voice. It is no answer that failed.
+          return askAgain(session, false, null, true);
       }
     },
 
@@ -823,10 +922,24 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
 
     callerActive(): void {
       if (heldOn !== null) waitForMore(heldOn);
+      // A sign of the caller at the question: its silence counts from here.
+      if (phase === 'readback') awaitAnswer();
     },
 
-    lineSent(words: string): void {
-      if (asked !== null && asked.words === words) asked.sent = true;
+    lineSent(words: string): (() => void) | undefined {
+      const question = asked;
+      if (question === null || question.words !== words) return undefined;
+      question.sent = true;
+      if (phase !== 'readback' || question.over) return undefined;
+      // Over once the time it takes to say has passed, or when it is reported as finished.
+      cancelAll(speaking);
+      after(speaking, estimatedSpeakingMs(words), () => {
+        questionOver(question);
+        return STAY;
+      });
+      return () => {
+        questionOver(question);
+      };
     },
 
     heard(announcement: PairingAnnouncement): PairingStep {
@@ -848,6 +961,8 @@ export const createPairingDialog: CreatePairingDialog = (deps) => {
 
     stop(): void {
       dropHeld();
+      cancelAll(speaking);
+      cancelAll(quiet);
       phase = 'stopped';
     },
   };

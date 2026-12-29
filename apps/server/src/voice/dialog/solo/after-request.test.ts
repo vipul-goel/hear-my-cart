@@ -27,6 +27,7 @@ import {
   HOUR,
   QUIET,
   READY_1140,
+  READY_1140_PAUSED,
   announce,
   approve,
   ended,
@@ -46,7 +47,7 @@ import {
  */
 
 const READY_660 =
-  'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
 
 const EXPIRED =
   'Your request for instant coffee expired before the cashier acted on it. You can make a new request.';
@@ -169,7 +170,7 @@ describe('[F06] after a resolved request', () => {
     expect(h.fresh()).toEqual([
       EXPIRED,
       GUIDANCE,
-      'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.',
+      'The status of your request changed, so it was not withdrawn. Nothing was sent. You can ask for its status.',
     ]);
     h.press('6');
     await h.settle(5_000);
@@ -260,7 +261,7 @@ describe('[F06][T12] the line after a resolved request while speech is paused', 
     h.fakes.requests.update(openRequest(h).requestId, { status: 'REVIEWED_NO_CHANGE' });
   }
 
-  it('[F06][T12] paused before the request closes: the outcome, then the line that names star and 8, once; 8 gives the review total', async () => {
+  it('[F06][T12] paused before the request closes: the outcome, then the line that names star and 8, once; 8 gives the review total, with the key to hear it again', async () => {
     const h = await pausedCall();
     closeUnchanged(h);
     await h.settle(5_000);
@@ -269,7 +270,7 @@ describe('[F06][T12] the line after a resolved request while speech is paused', 
     expect(h.fresh()).toEqual([]);
     h.press('8');
     await h.settle();
-    expect(h.fresh(), '8').toEqual([READY_1140]);
+    expect(h.fresh(), '8').toEqual([READY_1140_PAUSED]);
   });
 
   it('[F06][T12] star resumes speech after that line, and "I\'m finished." then gives the review total', async () => {
@@ -528,7 +529,7 @@ describe('[F06] whether the line after a resolved request is said is decided as 
     const item = itemLineOf(h, 'opened', RICE);
     h.press('8#');
     await h.settle();
-    expect(h.fresh()).toEqual([READY_660.replace(' Press 7 to hear it again.', ''), item]);
+    expect(h.fresh()).toEqual([READY_660.replace(' Say repeat to hear it again.', ''), item]);
     h.press('0');
     await h.settle(5_000);
     expect(h.fresh()).toEqual([MENU_LEFT, COFFEE_GONE, GUIDANCE]);
@@ -540,7 +541,7 @@ describe('[F06] whether the line after a resolved request is said is decided as 
     h.fakes.register.setState('SCANNING');
     await h.settle();
     expect(h.fresh()).toEqual([
-      'Your basket is no longer marked ready. Your current total is six hundred sixty rupees. Press 7 to hear it again.',
+      'Your basket is no longer marked ready. Your current total is six hundred sixty rupees. Say repeat to hear it again.',
     ]);
     await h.settle(5_000);
     expect(h.fresh()).toEqual([COFFEE_GONE, GUIDANCE]);

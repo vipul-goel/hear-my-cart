@@ -22,11 +22,11 @@ import {
  * unreadable as it is sent, it is said as ever, and nothing is logged. So is every refusal, but for
  * the line that the call cannot help, which reads the gate as it is sent, as the recovery prompt
  * does: with the gate unreadable, the failure is logged once and the keypad context decides the same
- * way. In a confirmation context that line is said without "Press 0 for help."; in any other it is
- * said as ever. While the gate cannot be read, the question is not read again after a refusal
- * either. A confirmation pending that the draft dialog gives no state for, or a draft dialog that
- * throws when asked, gives the prompt the same words, and its question is read again after them, as
- * it is after every such prompt while the call knows that one waits; a throw is logged once.
+ * way. In a confirmation context that line is said alone; in any other it is said as for none
+ * pending, the first time in a row with how to ask for help and no key. While the gate cannot be
+ * read, the question is not read again after a refusal either. The draft dialog is never asked
+ * what waits: the prompt has the same words whatever that dialog would say, and its question is
+ * read again after them, as it is after every such prompt while the call knows that one waits.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The conversation sees the
@@ -44,12 +44,12 @@ const KEYPAD_WAITING = 'You can use the keypad instead.';
 const REMOVAL_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
-const RECOVERY_NOTHING_WAITING =
-  "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
+/** With nothing waiting, the first time in a row: what to do or say, and no key. */
+const RECOVERY_NOTHING_WAITING = "Sorry, I didn't catch that. Please say it again.";
 const KEYPAD_NOTHING_WAITING =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
 const HOW_MANY = 'How many should remain?';
-const CANNOT_HELP = "I can't help with that. Press 0 for help.";
+const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
 
 /** Whether the conversation's reads of the gate fail now. */
 interface GateReads {
@@ -384,7 +384,7 @@ const REFUSAL_CASES: readonly RefusalCase[] = [
 
 describe('[T06] a refusal while a confirmation waits, with the gate unreadable as it is sent', () => {
   it.each(REFUSAL_CASES)(
-    '[T06] $what: the refusal alone, naming nothing still waiting, and the line that the call cannot help without 0; the failed read of the gate logged once where there is one, the turn reported, and nothing sent or withdrawn',
+    '[T06] $what: the refusal alone, naming nothing still waiting, and the line that the call cannot help said alone; the failed read of the gate logged once where there is one, the turn reported, and nothing sent or withdrawn',
     async ({ setUp, resolution, words, failed }) => {
       const current = await call();
       const { h } = current;
@@ -433,23 +433,29 @@ describe('[T06] a refusal while a confirmation waits, with the gate unreadable a
   });
 });
 
-/** A conversation whose draft dialog gives no state for the confirmation waiting, or throws. */
-async function callWhereDialogGivesNothing(throws: boolean): Promise<Call> {
+/**
+ * A conversation whose draft dialog would give no state for the confirmation waiting, or throw, if
+ * it were asked what waits. `asked` counts the times it was.
+ */
+async function callWhereDialogGivesNothing(
+  throws: boolean,
+): Promise<Call & { readonly asked: () => number }> {
   const resolver = scriptedResolver();
+  let asked = 0;
   const h = await staffedCall({
     parts: (real) => ({
       ...real,
       resolver,
-      draft: {
-        ...real.draft,
+      draft: Object.assign({}, real.draft, {
         waiting: () => {
+          asked += 1;
           if (throws) throw new Error('The draft dialog cannot say.');
           return null;
         },
-      },
+      }),
     }),
   });
-  return { h, resolver, reads: { fails: false } };
+  return { h, resolver, reads: { fails: false }, asked: () => asked };
 }
 
 interface FallbackCase {
@@ -464,7 +470,7 @@ interface FallbackCase {
 
 const FALLBACK_CASES: readonly FallbackCase[] = [
   {
-    what: 'a draft waits for its key, the draft dialog gives no state for it, and the model times out',
+    what: 'a draft waits for its key, the draft dialog would give no state for it, and the model times out',
     throws: false,
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'timeout' },
@@ -472,15 +478,15 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     failed: [],
   },
   {
-    what: 'a draft waits for its key, asking the draft dialog throws, and the model times out',
+    what: 'a draft waits for its key, asking the draft dialog would throw, and the model times out',
     throws: true,
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'timeout' },
     heard: [RECOVERY_WAITING, REMOVAL_QUESTION],
-    failed: ['waiting'],
+    failed: [],
   },
   {
-    what: 'the offer to withdraw waits, the draft dialog gives no state for it, and a second question back would be needed',
+    what: 'the offer to withdraw waits, the draft dialog would give no state for it, and a second question back would be needed',
     throws: false,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
@@ -488,18 +494,18 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     failed: [],
   },
   {
-    what: 'the offer to withdraw waits, asking the draft dialog throws, and a second question back would be needed',
+    what: 'the offer to withdraw waits, asking the draft dialog would throw, and a second question back would be needed',
     throws: true,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
     heard: [KEYPAD_WAITING, OFFER_QUESTION],
-    failed: ['waiting'],
+    failed: [],
   },
 ];
 
-describe('[T06] the recovery prompt while a confirmation waits that the draft dialog gives no state for', () => {
+describe('[T06] the recovery prompt while a confirmation waits asks the draft dialog nothing about what waits', () => {
   it.each(FALLBACK_CASES)(
-    '[T06] $what: the words for a confirmation that waits, which name no key, then its question again: a 1 then sends and withdraws nothing, as that reading has not been heard',
+    '[T06] $what: the dialog is not asked; the words for a confirmation that waits, which name no key, then its question again, with no failed step: a 1 then sends and withdraws nothing, as that reading has not been heard',
     async ({ throws, setUp, resolution, heard, failed }) => {
       const current = await callWhereDialogGivesNothing(throws);
       const { h } = current;
@@ -508,6 +514,7 @@ describe('[T06] the recovery prompt while a confirmation waits that the draft di
       const result = await answered(current, resolution, false);
       expect(result.said, 'what the caller hears').toEqual(heard);
       expect(result.failed, 'the steps logged as failed').toEqual(failed);
+      expect(current.asked(), 'times the draft dialog was asked what waits').toBe(0);
       expect(h.callSession.gate.pending()?.state, 'the confirmation').toBe('reading');
       h.press('1');
       await h.settle(TURN_MS);

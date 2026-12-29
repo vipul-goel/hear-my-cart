@@ -16,10 +16,12 @@ import type { DialogDeps } from '../types.js';
  *   register write to a line uses `lineChangeKey(lineId, version)`, the key an alert about the
  *   same write uses, so that the call says that change once (docs/TRD.md, section 9.2);
  * - worded as it is sent (`OutcomeLine.render`), from the call's view read then. A line whose last
- *   sentence names a key gives the place that sentence is queued for (`OutcomeLine.place`;
- *   `controller/key-places.ts`): the sentence is said only while the call is still in that place,
- *   and the render is told whether it is. Such a line is never withdrawn: every other sentence of
- *   it is said in order, word for word;
+ *   sentence says how to hear more gives the place that sentence is queued for
+ *   (`OutcomeLine.place`; `controller/key-places.ts`): the sentence is said only while the call is
+ *   still in that place, and the render is told whether it is, and whether speech is paused then.
+ *   These lines are said by the call itself, so the sentence names what to say, and the key only
+ *   while speech is paused. Such a line is never withdrawn: every other sentence of it is said in
+ *   order, word for word;
  * then ends the call when the words say so. For `laneEnded` the conversation then has alerts stop
  * following the basket and the resolver forget it, as it does when the link ends.
  *
@@ -51,9 +53,9 @@ export type OutcomeAnnouncement = Extract<
 >;
 
 /**
- * The place a line's last sentence that names a key is queued for (`controller/key-places.ts`):
- * `linked`, the linked call; `paused`, speech paused outside the keypad menu; `status`, outside the
- * keypad menu and a draft's readback.
+ * The place a line's last sentence that says how to hear more is queued for
+ * (`controller/key-places.ts`): `linked`, the linked call; `paused`, speech paused outside the
+ * keypad menu; `status`, outside the keypad menu and a draft's readback.
  */
 export type OutcomePlace = 'linked' | 'paused' | 'status';
 
@@ -62,16 +64,21 @@ export interface OutcomeLine {
   readonly priority: SpeechPriority;
   /** The coalescing key of the register write the line is about, when it is about one. */
   readonly coalesceKey?: string;
-  /** The place of its last sentence, when that sentence names a key; none when no sentence does. */
+  /**
+   * The place of its last sentence, when that sentence says how to hear more, by a key or in words;
+   * none when no sentence does.
+   */
   readonly place?: OutcomePlace;
   /**
    * The words, rendered each time the line is sent. `keyed` is true when the last sentence, which
-   * names a key, is said, and always true for a line with no place. `view` reads the call's view
-   * of its basket then; words from a view that is not available state no fact about the bill.
-   * Empty words say nothing for the line: so it is for a line about a state the request has left.
-   * A line may give other words once it has been rendered, so it is rendered only to send it.
+   * says how to hear more, is said, and always true for a line with no place. `view` reads the
+   * call's view of its basket then; words from a view that is not available state no fact about the
+   * bill. `paused` says whether speech is paused then: that sentence names the key only while it
+   * is, and otherwise what to say. Empty words say nothing for the line: so it is for a line about
+   * a state the request has left. A line may give other words once it has been rendered, so it is
+   * rendered only to send it.
    */
-  readonly render: (keyed: boolean, view: () => BasketView) => string;
+  readonly render: (keyed: boolean, view: () => BasketView, paused: boolean) => string;
   /**
    * What the words last rendered state of the bill (`Utterance.states`), from the view that
    * rendering read: for a request's status, the review total, and the notice that the review total

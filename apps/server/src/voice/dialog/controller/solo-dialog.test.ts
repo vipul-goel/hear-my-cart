@@ -73,7 +73,8 @@ const MARK = 'A line of the solo dialog.';
 const CLOSING = 'The closing words of the solo dialog.';
 
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
-const READY_1140 = `Your basket is marked ready for checkout. ${TOTAL_1140} Press 7 to hear it again.`;
+/** The review total is the call's own line: it says what to say, also after 8 and when 7 repeats it. */
+const READY_1140 = `Your basket is marked ready for checkout. ${TOTAL_1140} Say repeat to hear it again.`;
 const SENDING = 'Sending your request.';
 const RECEIVED = 'The simulated cashier received your request and is checking it.';
 const COFFEE_GONE =
@@ -498,7 +499,7 @@ const ANNOUNCED: readonly Announced[] = [
     name: 'a refused Ready',
     kind: 'closeBlocked',
     words: [
-      'Your basket cannot be marked ready yet, because your request for instant coffee is still open. Press 6 for its status.',
+      'Your basket cannot be marked ready yet, because your request for instant coffee is still open. You can ask for its status.',
     ],
     priority: 'outcome',
     happens: (h) => {
@@ -1713,7 +1714,7 @@ async function wholeCall(options: ConversationHarnessOptions): Promise<{
 describe('[F06] a solo dialog that says nothing changes nothing', () => {
   it('[F06] a whole solo call says its own lines, word for word, and does not end by itself, with a dialog that does nothing and with one that only listens', async () => {
     const READY_660 =
-      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+      'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
     const silent = await wholeCall(withSolo(SILENT));
     expect(silent.said).toEqual([
       welcome(),

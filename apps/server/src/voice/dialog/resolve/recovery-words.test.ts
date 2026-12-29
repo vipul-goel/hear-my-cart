@@ -4,50 +4,37 @@ import { describe, expect, it } from 'vitest';
 
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
-import type { Waiting, WaitingStage, WaitingSubject } from '../draft/waiting.js';
 import type { ClarifyQuestion, RecoveryReason } from '../types.js';
-import { clarifyText, recoveryText, resolutionText } from './spoken.js';
+import { clarifyText, recoveryText, resolutionText, type FailureForm } from './spoken.js';
 
 /*
  * The short recovery prompt, and the line after a second question back on the same task
- * (docs/FEATURES.md, F04; docs/TRD.md, section 9.4). With no confirmation waiting, each is followed
- * by the keypad options. While a request read back or the offer to withdraw waits for its answer,
- * each is said alone, in every state of the confirmation: its question is read again right after
- * the line, so the line names no key and nothing that waits. Every expectation is the exact
- * sentence.
+ * (docs/FEATURES.md, F04; docs/TRD.md, section 9.4). Each has three forms. With no confirmation
+ * waiting, the recovery prompt asks the caller to say it again the first time, and is followed by
+ * the keypad options from the second failure in a row on; the line after a second question back is
+ * followed by them in both. While a request read back or the offer to withdraw waits for its
+ * answer, each is said alone: its question is read again right after the line, so the line names
+ * no key and nothing that waits. Every expectation is the exact sentence.
  */
 
-const NOTHING_WAITING_RECOVERY =
+const FIRST_RECOVERY = "Sorry, I didn't catch that. Please say it again.";
+const LATER_RECOVERY =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
 const NOTHING_WAITING_KEYPAD =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
 
-interface Lines {
+/** While a confirmation waits. */
+const ALONE = {
   /** The recovery prompt, for every reason the model fails for. */
-  readonly recovery: string;
-  /** The line after a second question back on the same task. */
-  readonly keypad: string;
-}
-
-const ALONE: Lines = {
   recovery: "Sorry, I didn't catch that.",
+  /** The line after a second question back on the same task. */
   keypad: 'You can use the keypad instead.',
-};
+} as const;
 
-const WHILE_WAITING: Readonly<Record<WaitingSubject, Readonly<Record<WaitingStage, Lines>>>> = {
-  draft: { armed: ALONE, stopped: ALONE, reading: ALONE },
-  withdrawal: { armed: ALONE, stopped: ALONE, reading: ALONE },
-};
-
-const SUBJECTS: readonly WaitingSubject[] = ['draft', 'withdrawal'];
-const STAGES: readonly WaitingStage[] = ['armed', 'stopped', 'reading'];
+const FORMS: readonly FailureForm[] = ['first', 'later', 'waiting'];
 const REASONS: readonly RecoveryReason[] = [...INTENT_FAILURES, 'clarificationLimit'];
 
-/** Every confirmation a line can be said while, and none. */
-const EVERY_WAITING: readonly (Waiting | null)[] = [
-  null,
-  ...SUBJECTS.flatMap((subject) => STAGES.map((stage) => ({ subject, stage }))),
-];
+const NAMES_A_KEY = /\d|\bpress\b|\bkey\b|\bkeypad\b|\bhash\b|\bstar\b/i;
 
 const fakes = createFakeFacades({ clock: createFakeScheduler(1_000_000) });
 const VIEW = fakes.query.view();
@@ -58,67 +45,52 @@ function itemOf(sku: string): SpokenItem {
   return line.item;
 }
 
-describe('[T06] the recovery prompt and the line after two questions back', () => {
-  it('[T06] with no confirmation waiting: as before, the keypad menu and help', () => {
+describe('[T12] the recovery prompt and the line after two questions back', () => {
+  it('[T12] the first failure in a row, with no confirmation waiting: the caller is asked to say it again, and no key is named, for every reason the model fails for', () => {
     for (const failure of INTENT_FAILURES) {
-      expect(recoveryText(failure), failure).toBe(NOTHING_WAITING_RECOVERY);
-      expect(recoveryText(failure, null), failure).toBe(NOTHING_WAITING_RECOVERY);
+      expect(recoveryText(failure, 'first'), failure).toBe(FIRST_RECOVERY);
+      expect(recoveryText(failure, 'first'), failure).not.toMatch(NAMES_A_KEY);
     }
+  });
+
+  it('[T12] from the second failure in a row on, with no confirmation waiting: the keypad menu and help, which is also the form when none is given', () => {
+    for (const failure of INTENT_FAILURES) {
+      expect(recoveryText(failure, 'later'), failure).toBe(LATER_RECOVERY);
+      expect(recoveryText(failure), failure).toBe(LATER_RECOVERY);
+    }
+  });
+
+  it('[T12] the line after two questions back names the keypad menu and help with no confirmation waiting, whatever came before it', () => {
+    expect(recoveryText('clarificationLimit', 'first')).toBe(NOTHING_WAITING_KEYPAD);
+    expect(recoveryText('clarificationLimit', 'later')).toBe(NOTHING_WAITING_KEYPAD);
     expect(recoveryText('clarificationLimit')).toBe(NOTHING_WAITING_KEYPAD);
-    expect(recoveryText('clarificationLimit', null)).toBe(NOTHING_WAITING_KEYPAD);
   });
 
-  it('[T06] while a request read back waits for its answer: each line alone, in every state, the same for every reason the model fails for', () => {
-    for (const stage of STAGES) {
-      const lines = WHILE_WAITING.draft[stage];
-      for (const failure of INTENT_FAILURES) {
-        expect(recoveryText(failure, { subject: 'draft', stage }), `${stage}, ${failure}`).toBe(
-          lines.recovery,
-        );
-      }
-      expect(recoveryText('clarificationLimit', { subject: 'draft', stage }), stage).toBe(
-        lines.keypad,
-      );
+  it('[T06] while a request read back or the offer to withdraw waits for its answer: each line alone, the same for every reason the model fails for', () => {
+    for (const failure of INTENT_FAILURES) {
+      expect(recoveryText(failure, 'waiting'), failure).toBe(ALONE.recovery);
     }
+    expect(recoveryText('clarificationLimit', 'waiting')).toBe(ALONE.keypad);
   });
 
-  it('[T06] while the offer to withdraw waits for its answer: each line alone, in every state, the same for every reason the model fails for', () => {
-    for (const stage of STAGES) {
-      const lines = WHILE_WAITING.withdrawal[stage];
-      for (const failure of INTENT_FAILURES) {
-        expect(
-          recoveryText(failure, { subject: 'withdrawal', stage }),
-          `${stage}, ${failure}`,
-        ).toBe(lines.recovery);
-      }
-      expect(recoveryText('clarificationLimit', { subject: 'withdrawal', stage }), stage).toBe(
-        lines.keypad,
-      );
-    }
-  });
-
-  it('[T06] while a confirmation waits, neither line names a key or says that anything waits, in any state', () => {
-    for (const subject of SUBJECTS) {
-      for (const stage of STAGES) {
-        for (const reason of REASONS) {
-          const line = recoveryText(reason, { subject, stage });
-          const what = `${subject}, ${stage}, ${reason}`;
-          expect(line, what).not.toMatch(/\d|\bpress\b|\bkey\b|\bstar\b/i);
-          expect(line, what).not.toMatch(/\bwaiting\b|\brequest\b|\boffer\b/i);
-        }
-      }
+  it('[T06] while a confirmation waits, neither line names a key or says that anything waits', () => {
+    for (const reason of REASONS) {
+      const line = recoveryText(reason, 'waiting');
+      expect(line, reason).not.toMatch(/\d|\bpress\b|\bkey\b|\bstar\b/i);
+      expect(line, reason).not.toMatch(/\bwaiting\b|\brequest\b|\boffer\b/i);
     }
   });
 });
 
 describe('[T06] the words for a resolution the resolver words itself', () => {
-  it('[T06] the recovery prompt is worded by the confirmation waiting as it is said, or by none', () => {
-    for (const waiting of EVERY_WAITING) {
-      for (const reason of REASONS) {
-        expect(resolutionText(VIEW, { kind: 'recover', reason }, waiting)).toBe(
-          recoveryText(reason, waiting),
+  it('[T06] the recovery prompt is worded in the form it is said in, and as a later failure when none is given', () => {
+    for (const reason of REASONS) {
+      for (const form of FORMS) {
+        expect(resolutionText(VIEW, { kind: 'recover', reason }, form)).toBe(
+          recoveryText(reason, form),
         );
       }
+      expect(resolutionText(VIEW, { kind: 'recover', reason })).toBe(recoveryText(reason, 'later'));
     }
   });
 
@@ -130,9 +102,10 @@ describe('[T06] the words for a resolution the resolver words itself', () => {
     ];
     for (const question of questions) {
       const words = clarifyText(question);
-      for (const waiting of EVERY_WAITING) {
-        expect(resolutionText(VIEW, { kind: 'clarify', question }, waiting)).toBe(words);
+      for (const form of FORMS) {
+        expect(resolutionText(VIEW, { kind: 'clarify', question }, form)).toBe(words);
       }
+      expect(resolutionText(VIEW, { kind: 'clarify', question })).toBe(words);
     }
     expect(clarifyText({ kind: 'howManyRemain', item: coffee })).toBe('How many should remain?');
   });

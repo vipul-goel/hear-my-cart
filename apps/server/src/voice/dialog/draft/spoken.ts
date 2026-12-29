@@ -23,38 +23,58 @@ import { requestFor, stoppedKeys, type WaitingSubject } from './waiting.js';
  * sent." The refusal of a change is worded the same whether another confirmation waits for its answer
  * or not. Where a line names 7 for a draft still waiting, its words follow whether the call can check
  * the bill as the line is sent, which the caller passes (`canCheckBill`, true when left out): "7 to
- * try again" while it cannot, as `READBACK_WITHHELD` says (the rule is in `./waiting.ts`).
+ * try again" while it cannot, as the words in place of a readback say (the rule is in
+ * `./waiting.ts`).
  *
- * The refusal of a send while a request is open, the refusals of a withdrawal that name 6, and the
- * ends of an offer to withdraw that name 6 end with "Press 6 for its status.". Said once the call
- * has left the place that sentence was queued for, each is said without it (`withoutStatusKey`;
- * the place is the conversation's, `../controller/key-places.ts`): every other sentence stays,
- * word for word.
+ * The refusal of a change or of a send while a request is open, the refusals of a withdrawal and the
+ * ends of an offer to withdraw that point to the status end with "Press 6 for its status." as they
+ * are worded here. That is the form for a line that answers a key, and for every line while speech
+ * is paused. A line that answers speech, or that the call says by itself, ends with "You can ask for
+ * its status." in its place, and one said once the call has left the place that sentence was queued
+ * for ends with neither (`statusSentence`). The dialog itself says such a line in words, and with the
+ * key only while speech is paused as the line is sent, or to refuse a change that came by keys
+ * (`./index.ts`); whether any other line answers a key, and the place, are the conversation's to know
+ * (`../controller/key-places.ts`), which gives the sentence its form after that. Every other
+ * sentence stays, word for word.
  */
 
 export const NOTHING_SENT = 'Nothing was sent.';
 
 const NOT_WITHDRAWN = 'Your request was not withdrawn.';
 const KEPT_OPEN = `${NOTHING_SENT} Your request was not withdrawn and is still open.`;
-const STATUS_KEY = 'Press 6 for its status.';
+/** How to hear a request's status, for a line that answers a key or is said while speech is paused. */
+export const STATUS_KEY = 'Press 6 for its status.';
+/** The same for a line that answers speech, or that the call says by itself. It names no key. */
+export const STATUS_WORDS = 'You can ask for its status.';
 const NOT_LINKED = `This call is not connected to a checkout. ${NOTHING_SENT}`;
 const BASKET_CLOSED = `The checkout is closed. ${NOTHING_SENT}`;
 const ASK_AGAIN = 'You can ask for the change again to hear a new readback.';
 const TIMED_OUT = `That request timed out. ${NOTHING_SENT} You can ask for it again to hear a fresh readback.`;
 const STATUS_CHANGED = 'The status of your request changed, so it was not withdrawn.';
-const TOO_EARLY = 'That key came before the message finished, so it did not count.';
+const TOO_EARLY = 'That key came too early, so it did not count.';
 const INTERRUPTED = 'The message was interrupted, so that key did not count.';
 const DID_NOT_COUNT = 'That key did not count.';
 
 /** Said when a draft was made but its readback could not be opened. */
 export const READBACK_FAILED = `I could not read that request back. ${NOTHING_SENT}`;
 
+const CANNOT_READ_BACK = `I cannot check the bill right now, so I cannot read your request back. ${NOTHING_SENT}`;
+
 /**
  * Said in place of a draft's readback while the call cannot check the bill: the readback states
  * facts of the bill, so it is not read then. Said again for a key the consent gate did not act on
- * meanwhile.
+ * meanwhile. It names what to say before the keys, whatever it answers, since the caller's speech may
+ * be the trouble.
  */
-export const READBACK_WITHHELD = `I cannot check the bill right now, so I cannot read your request back. ${NOTHING_SENT} Press 7 to try again, or 2 to cancel it.`;
+export const READBACK_WITHHELD = `${CANNOT_READ_BACK} Say repeat or press 7 to try again, or say no or press 2 to cancel it.`;
+
+/** The same while speech is paused, when only the keys act. */
+export const READBACK_WITHHELD_PAUSED = `${CANNOT_READ_BACK} Press 7 to try again, or 2 to cancel it.`;
+
+/** The words in place of a draft's readback, by whether speech is paused as they are sent. */
+export function readbackWithheld(paused: boolean): string {
+  return paused ? READBACK_WITHHELD_PAUSED : READBACK_WITHHELD;
+}
 
 /** Said when the withdraw offer could not be opened. */
 export const OFFER_FAILED = `I could not offer to withdraw your request. ${NOTHING_SENT} ${NOT_WITHDRAWN}`;
@@ -77,7 +97,8 @@ function changedOnBill(item: SpokenItem | null): string {
  * - `noChange`: "Nothing was sent. The bill shows two packets of instant coffee.";
  * - `unavailable`: "I cannot check the bill right now.".
  * The others:
- * - `requestOpen`: "A request is already open. Press 6 for its status.";
+ * - `requestOpen`: "A request is already open. Press 6 for its status.", or with the status
+ *   sentence in the form the conversation gives it (`statusSentence`);
  * - `notLinked`: "This call is not connected to a checkout. Nothing was sent.";
  * - `basketClosed`: "The checkout is closed. Nothing was sent.".
  * The words are the same while a confirmation waits for its answer. Where the caller asked for the
@@ -152,13 +173,33 @@ export function withdrawRefusalText(reason: WithdrawRefusal | null): string {
 }
 
 /**
- * A line of this dialog without its last sentence, "Press 6 for its status.", for a line sent once
- * the call has left the place that sentence was queued for. A line that does not end with that
- * sentence is given back as it is. Nothing else of the line changes.
+ * How a line's last sentence about the status is said: with the key, in words, or not at all.
+ * - `key`: "Press 6 for its status.", for a line that answers a key, and while speech is paused;
+ * - `words`: "You can ask for its status.", for a line that answers speech or is said by itself;
+ * - `none`: left out, once the call has left the place the sentence was queued for.
+ */
+export type StatusForm = 'key' | 'words' | 'none';
+
+/**
+ * A line of this dialog with its last sentence about the status, in whichever of its two forms the
+ * line has it, in the form asked for (`StatusForm`). A line that ends with neither is given back as
+ * it is. Nothing else of the line changes.
+ */
+export function statusSentence(line: string, form: StatusForm): string {
+  const said = [STATUS_KEY, STATUS_WORDS].find((sentence) => line.endsWith(` ${sentence}`));
+  if (said === undefined) return line;
+  const before = line.slice(0, line.length - said.length - 1);
+  if (form === 'none') return before;
+  return `${before} ${form === 'key' ? STATUS_KEY : STATUS_WORDS}`;
+}
+
+/**
+ * A line of this dialog without its last sentence about the status, for a line sent once the call
+ * has left the place that sentence was queued for. A line that does not end with that sentence is
+ * given back as it is. Nothing else of the line changes.
  */
 export function withoutStatusKey(line: string): string {
-  const ending = ` ${STATUS_KEY}`;
-  return line.endsWith(ending) ? line.slice(0, line.length - ending.length) : line;
+  return statusSentence(line, 'none');
 }
 
 /**

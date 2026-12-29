@@ -4,7 +4,6 @@ import { expect, it } from 'vitest';
 import type { SpokenItem } from '../../../services/facade.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { READBACK_WITHHELD, draftEndedText } from '../draft/spoken.js';
-import type { Waiting } from '../draft/waiting.js';
 import { BILL_UNAVAILABLE, MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { refusalText } from '../resolve/spoken.js';
@@ -29,7 +28,6 @@ import {
   sayWords,
   stageOf,
   stopReplays,
-  waitingHelp,
   wordsResolver,
   yesOrNoLine,
 } from './key-lines-support.js';
@@ -761,7 +759,7 @@ const DECLINED = `${REMOVAL.what}, ${SENT}, and declined by the cashier`;
 const RICE_UNREAD =
   'then "Remove the rice." drafted and heard to the end, with the consent gate unreadable from the moment the removal opened until the line for the repeat was sent, so the call stays outside the context of the removal and the repeat is not reported to the gate';
 
-it(`${BY_SPEECH.ids} staffed call, ${TOTAL.name}, then ${DECLINED}; then "Remove the rice." drafted and heard to the end: a spoken repeat gets the words of help over the keys that act on the removal, 1, 2, 7 and star, never the action line`, async () => {
+it(`${BY_SPEECH.ids} staffed call, ${TOTAL.name}, then ${DECLINED}; then "Remove the rice." drafted and heard to the end: a spoken repeat gets the question of the removal read again, as 7 does, never the action line, and the removal waits for that reading to be heard`, async () => {
   const c = await linkedCall('staffed');
   await TOTAL.give(c);
   await sendFromMenu(c, REMOVAL);
@@ -769,10 +767,10 @@ it(`${BY_SPEECH.ids} staffed call, ${TOTAL.name}, then ${DECLINED}; then "Remove
   c.resolver.next = riceRemoval(c.h);
   isReadback(c.h, await sayWords(c.h, 'Remove the rice.'));
   await hearToTheEnd(c.h);
-  expect(await askAgain(c), 'what the repeat says').toEqual([
-    waitingHelp('draft', 'armed', 'staffed'),
-  ]);
-  expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
+  isReadback(c.h, await askAgain(c));
+  expect(pendingOf(c.h).state, 'the removal of rice waits, its question being read').toBe(
+    'reading',
+  );
   expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
 });
 
@@ -819,9 +817,8 @@ it(`${BY_SPEECH.ids} staffed call, the refusal of an item not on the bill, said 
   expect(failed, 'the steps that failed for the repeat').toContain('gate');
   expect(workedOut(c.h), 'the turn of the repeat was reported as worked out').toBe(false);
   expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
-  const asBeingRead: Waiting = { subject: 'draft', stage: 'reading' };
   expect(heard, 'what the repeat says').toEqual([
-    refusalText(c.h.fakes.query.view(), 'notOnBill', filter, asBeingRead),
+    refusalText(c.h.fakes.query.view(), 'notOnBill', filter, 'waiting'),
   ]);
 });
 
@@ -842,9 +839,8 @@ it(`${BY_SPEECH.ids} staffed call with repeat alerts on, the refusal of an item 
   expect(failed, 'the steps that failed for the repeat').toContain('gate');
   expect(workedOut(c.h), 'the turn of the repeat was reported as worked out').toBe(false);
   expect(pendingOf(c.h).state, 'the removal of rice still waits, armed').toBe('armed');
-  const asBeingRead: Waiting = { subject: 'draft', stage: 'reading' };
   expect(heard, 'what the repeat says').toEqual([
-    refusalText(c.h.fakes.query.view(), 'notOnBill', filter, asBeingRead),
+    refusalText(c.h.fakes.query.view(), 'notOnBill', filter, 'waiting'),
   ]);
 });
 

@@ -38,8 +38,7 @@ const CANNOT_CHECK = 'I cannot check the bill right now.';
 const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
 const OFFER_FAILED =
   'I could not offer to withdraw your request. Nothing was sent. Your request was not withdrawn.';
-const TOO_EARLY =
-  'That key came before the message finished, so it did not count. Nothing was sent.';
+const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const DRAFT_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';

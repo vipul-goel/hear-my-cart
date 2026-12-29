@@ -165,7 +165,7 @@ describe('[F01] modules that fail', () => {
     expect(h.fresh()).toHaveLength(1);
   });
 
-  it('[T01] a resolver that cannot be built gives the recovery prompt with no model, and keys still work', async () => {
+  it('[T01] a resolver that cannot be built gives the recovery prompt with no model, first asking to say it again and then with the keypad options, and keys still work', async () => {
     const parts = conversationParts(refusingSubscriptions(conversationHarness().deps));
     await expect(
       parts.resolver.resolve({
@@ -179,10 +179,21 @@ describe('[F01] modules that fail', () => {
     });
     h.speak('what is the total');
     await h.settle(5_000);
-    expect(h.fresh()).toEqual([recoveryText('unavailable')]);
+    // The first failure names no key; the second in a row has the keypad options.
+    expect(h.fresh()).toEqual(["Sorry, I didn't catch that. Please say it again."]);
+    expect(recoveryText('unavailable', 'first')).toBe(
+      "Sorry, I didn't catch that. Please say it again.",
+    );
     expect(h.intents.calls).toBe(0);
     // Words answered with the recovery prompt are not worked out: the turn is not reported.
     expect(h.turns).toHaveLength(1);
+    expect(h.understood).toEqual([]);
+    h.speak('what is the total');
+    await h.settle(5_000);
+    expect(h.fresh()).toEqual([recoveryText('unavailable')]);
+    expect(recoveryText('unavailable')).toBe(
+      "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.",
+    );
     expect(h.understood).toEqual([]);
     h.press('3');
     await h.settle();

@@ -12,11 +12,12 @@ import {
   draftEndedText,
   draftRefusalText,
   keyResultText,
+  statusSentence,
   withdrawalEndedText,
 } from '../draft/spoken.js';
-import type { Waiting as WaitingState, WaitingStage, WaitingSubject } from '../draft/waiting.js';
+import type { WaitingSubject } from '../draft/waiting.js';
 import { actionLine, quantityPrompt, quantityRangePrompt } from '../guided/index.js';
-import { helpWords, keyName } from '../help/words.js';
+import { SPOKEN_HELP, helpWords, keyName } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { recoveryText, refusalText } from '../resolve/spoken.js';
@@ -30,6 +31,7 @@ import {
   REPEAT_IN_OTHER_WORDS,
   RICE,
   TEA,
+  WAITING_HELP,
   askQuantity,
   chooseCoffee,
   coalesceMs,
@@ -51,9 +53,9 @@ import {
   statusForSix,
   stopReplays,
   stoppedLine,
-  waitingHelp,
   wordsResolver,
   yesOrNoLine,
+  type WaitingStage,
   type WordsResolver,
 } from './key-lines-support.js';
 import {
@@ -144,7 +146,7 @@ import {
  * 2. The linked call. Columns: solo call; solo call, paused; staffed call; staffed call, paused.
  *    1. 1 has no action and gets the prompt for a key with no action
  *    2. 0 gets help
- *    3. spoken help gets help
+ *    3. words that ask for the keys get help
  *    4. 7 after help says the help again
  *    5. a spoken repeat after help says the help again
  *    6. 7 right after the first line says it again
@@ -153,19 +155,22 @@ import {
  *    9. star gets the pause message
  *   10. 7 right after the pause message says it again
  *   11. star resumes speech, with a line that names no key
- *   12. the recovery prompt names the hash key and 0
+ *   12. the recovery prompt, the first time in a row, asks for the words again and names no key
  *   13. 7 after the recovery prompt says it again
  *   14. the line after two questions back names the hash key and 0
- *   15. the refusal of an unsupported request names 0
+ *   15. the refusal of an unsupported request, the first time in a row, says how to ask for help
+ *       and names no key
  *   16. 7 after the refusal of an unsupported request says it again
- *   17. with a request open, a question back about a change gets the open-request line
- *   18. 7 after the open-request line says it again
+ *   17. with a request open, a question back about a change gets the open-request line, which says
+ *       in words how to get the status
+ *   18. 7 after the open-request line says it again, with the key for the status
  *   19. with a request open, 6 gets its status, then the offer to withdraw it
  *   20. with a request open, 8 gets that the review total waits
  *   21. 7 after the review total waits says it again
  *   22. the receipt of the request is said, and names no key
  *   23. 6 with the request received gets its status, then the offer to withdraw it
  *   24. the welcome's lines; the keypad menu's lines
+ *   25. spoken help says what the caller can say, and names no key
  *
  *   | Row | solo call | solo call, paused | staffed call | staffed call, paused |
  *   |-----|-----------|-------------------|--------------|----------------------|
@@ -193,6 +198,7 @@ import {
  *   | 22  | yes       | yes               | yes          | yes                  |
  *   | 23  | yes       | yes               | yes          | yes                  |
  *   | 24  | j         | j                 | j            | j                    |
+ *   | 25  | yes       | f                 | yes          | f                    |
  *
  *   f. Speech is dropped while paused: no line answers it. A line said for speech before the pause
  *      is not the line said last any more: the pause message is (row 10).
@@ -258,15 +264,14 @@ import {
  * 4. A request waiting for its key, on a staffed call. Columns: draft, reading; draft, armed;
  *    draft, stopped; offer, reading; offer, armed; offer, stopped.
  *    1. the third interruption of its reading gets the stopped line
- *    2. spoken help names only the keys that act while the question is read, and the question is
- *       read again
- *    3. a spoken repeat gets the words of help
+ *    2. spoken help says what the caller can say, with no key, and the question is read again
+ *    3. a spoken repeat says no line of its own, and the question is read again, as for a 7
  *    4. the recovery prompt names no key, and the question is read again
  *    5. the line after two questions back names no key, and the question is read again
  *    6. the refusal of <reason> names no key, and the question is read again; one test for each: an
  *       unsupported request, two things at a time, an item not on the bill, a quantity out of range,
  *       the quantity already on the bill, and a question while the bill cannot be checked
- *    7. the open-request line in place of a question back names only 6, and the question is read
+ *    7. the open-request line in place of a question back names no key, and the question is read
  *       again
  *    8. star gets the pause message, and the confirmation ends
  *    9. 7 is answered as the gate takes it
@@ -299,7 +304,8 @@ import {
  *
  *   Rows 2 and 3 are for words that the resolver reads as help or as a repeat. The words on the
  *   call's closed list, such as "Which keys?" and "Say that again.", have the question read again
- *   (spoken-answer.test.ts).
+ *   (spoken-answer.test.ts). In row 3, words that cut a reading off have it read again once, after
+ *   the gate's wait for quiet, as a 7 pressed into a reading does.
  *   Rows 9 to 12: while it is being read, 7, the hash key and each digit the gate takes get the
  *   line that the key came too early; armed, 7 has it read again, and the hash key and those
  *   digits get nothing of their own: the caller hears "Please say yes or no." once nothing has been
@@ -507,9 +513,17 @@ for (const mode of MODES) {
     expect(await saidWithin(h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[T12][F03] ${at}: spoken help gets help`, async () => {
+  it(`[T12][F03] ${at}: words that ask for the keys get help`, async () => {
     const c = await linkedCall(mode);
     expect(await speak(c, HELP, 'What can I press?')).toEqual([linkedHelp(mode)]);
+    expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
+  });
+
+  it(`[T12][F03] ${at}: spoken help says what the caller can say, and names no key`, async () => {
+    const c = await linkedCall(mode);
+    const words = mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed;
+    expect(await speak(c, HELP, HELP_IN_OTHER_WORDS)).toEqual([words]);
+    expect(words).not.toMatch(/\bpress\b/iu);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
@@ -554,16 +568,17 @@ for (const mode of MODES) {
     expect(await saidWithin(h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[T12][F04] ${at}: the recovery prompt names the hash key and 0`, async () => {
+  it(`[T12][F04] ${at}: the recovery prompt, the first time in a row, asks for the words again and names no key`, async () => {
     const c = await linkedCall(mode);
-    expect(await speak(c, TIMED_OUT)).toEqual([recoveryText('timeout')]);
+    expect(await speak(c, TIMED_OUT)).toEqual([recoveryText('timeout', 'first')]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
   it(`[T12][F04] ${at}: 7 after the recovery prompt says it again`, async () => {
     const c = await linkedCall(mode);
-    expect(await speak(c, TIMED_OUT)).toEqual([recoveryText('timeout')]);
-    expect(await pressKey(c.h, '7')).toEqual([recoveryText('timeout')]);
+    expect(await speak(c, TIMED_OUT)).toEqual([recoveryText('timeout', 'first')]);
+    // Said again, the line keeps the words its place in the row of failures gave it.
+    expect(await pressKey(c.h, '7')).toEqual([recoveryText('timeout', 'first')]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
@@ -573,35 +588,37 @@ for (const mode of MODES) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[F04] ${at}: the refusal of an unsupported request names 0`, async () => {
+  it(`[F04] ${at}: the refusal of an unsupported request, the first time in a row, says how to ask for help and names no key`, async () => {
     const c = await linkedCall(mode);
-    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null);
+    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null, 'first');
     expect(await speak(c, UNSUPPORTED)).toEqual([refusal]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
   it(`[T12][F04] ${at}: 7 after the refusal of an unsupported request says it again`, async () => {
     const c = await linkedCall(mode);
-    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null);
+    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null, 'first');
     expect(await speak(c, UNSUPPORTED)).toEqual([refusal]);
+    // Said again, the line keeps the words its place in the row of failures gave it.
     expect(await pressKey(c.h, '7')).toEqual([refusal]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[F05] ${at}: with a request open, a question back about a change gets the open-request line`, async () => {
+  it(`[F05] ${at}: with a request open, a question back about a change gets the open-request line, which says in words how to get the status`, async () => {
     const c = await linkedCall(mode);
     await sendRemoval(c.h);
     const line = draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null);
-    expect(await askBackWithRequestOpen(c)).toEqual([line]);
+    expect(await askBackWithRequestOpen(c)).toEqual([statusSentence(line, 'words')]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[T12][F05] ${at}: 7 after the open-request line says it again`, async () => {
+  it(`[T12][F05] ${at}: 7 after the open-request line says it again, with the key for the status`, async () => {
     const c = await linkedCall(mode);
     await sendRemoval(c.h);
     const line = draftRefusalText(c.h.fakes.query.view(), 'requestOpen', null);
-    expect(await askBackWithRequestOpen(c)).toEqual([line]);
-    expect(await pressKey(c.h, '7')).toEqual([line]);
+    expect(await askBackWithRequestOpen(c)).toEqual([statusSentence(line, 'words')]);
+    // What asks for the line again decides: a key gets the key.
+    expect(await pressKey(c.h, '7')).toEqual([statusSentence(line, 'key')]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
@@ -924,25 +941,10 @@ async function waitingCall(subject: WaitingSubject, stage: WaitingStage): Promis
   return { c, subject, stage, item, reading, id: pendingOf(h).id };
 }
 
-/** The confirmation as the lines that leave out keys while it waits are told of it. */
-function waitingOf(w: Waiting): WaitingState {
-  return { subject: w.subject, stage: w.stage };
-}
-
 /** Still pending, the same confirmation, in the state given. */
 function stillPending(w: Waiting, stage: WaitingStage): void {
   expect(pendingOf(w.c.h).id, 'the same confirmation is pending').toBe(w.id);
   expect(stageOf(w.c.h), 'its state').toBe(stage);
-}
-
-/**
- * What follows by itself after a line that the question was not read again after: while it is being
- * read, the reading again after the quiet window; otherwise nothing. Speech alone ends nothing.
- */
-async function afterSpeech(w: Waiting): Promise<void> {
-  const later = await saidWithin(w.c.h, AFTER_MS);
-  expect(later, 'what follows by itself').toEqual(w.stage === 'reading' ? [w.reading()] : []);
-  stillPending(w, w.stage);
 }
 
 /**
@@ -967,10 +969,9 @@ interface Asked {
   readonly ids: string;
   /** Only for a withdraw offer: a draft cannot wait while a request is open. */
   readonly offerOnly?: boolean;
-  /** The line is all the caller hears for the words: the question is not read again after it. */
-  readonly alone?: boolean;
   ask(w: Waiting): Promise<string[]>;
-  words(w: Waiting): string;
+  /** The line said before the question is read again; null when the reading is all there is. */
+  words(w: Waiting): string | null;
 }
 
 /**
@@ -994,43 +995,42 @@ const REFUSALS: readonly {
 
 const ASKED: readonly Asked[] = [
   {
-    kind: 'spoken help names only the keys that act while the question is read, and the question is read again',
+    kind: 'spoken help says what the caller can say, with no key, and the question is read again',
     ids: '[T06][T12][F03]',
     ask: (w) => speak(w.c, HELP, HELP_IN_OTHER_WORDS),
-    words: (w) => waitingHelp(w.subject, 'reading', 'staffed'),
+    words: () => WAITING_HELP,
   },
   {
-    kind: 'a spoken repeat gets the words of help',
+    kind: 'a spoken repeat says no line of its own, and the question is read again, as for a 7',
     ids: '[T06][T12][F03]',
-    alone: true,
     ask: (w) => speak(w.c, REPEAT, REPEAT_IN_OTHER_WORDS),
-    words: (w) => waitingHelp(w.subject, w.stage, 'staffed'),
+    words: () => null,
   },
   {
     kind: 'the recovery prompt names no key, and the question is read again',
     ids: '[T06][T12][F04]',
     ask: (w) => speak(w.c, TIMED_OUT),
-    words: (w) => recoveryText('timeout', waitingOf(w)),
+    words: () => recoveryText('timeout', 'waiting'),
   },
   {
     kind: 'the line after two questions back names no key, and the question is read again',
     ids: '[T06][T12][F04]',
     ask: (w) => speak(w.c, TWO_QUESTIONS_BACK),
-    words: (w) => recoveryText('clarificationLimit', waitingOf(w)),
+    words: () => recoveryText('clarificationLimit', 'waiting'),
   },
   ...REFUSALS.map(({ reason, what, forItem }): Asked => ({
     kind: `the refusal of ${what} names no key, and the question is read again`,
     ids: '[T06][F04]',
     ask: (w) => speak(w.c, refused(reason, forItem ? w.item : null)),
-    words: (w) =>
-      refusalText(w.c.h.fakes.query.view(), reason, forItem ? w.item : null, waitingOf(w)),
+    words: (w) => refusalText(w.c.h.fakes.query.view(), reason, forItem ? w.item : null, 'waiting'),
   })),
   {
-    kind: 'the open-request line in place of a question back names only 6, and the question is read again',
+    kind: 'the open-request line in place of a question back names no key, and the question is read again',
     ids: '[T06][F05]',
     offerOnly: true,
     ask: (w) => askBackWithRequestOpen(w.c),
-    words: (w) => draftRefusalText(w.c.h.fakes.query.view(), 'requestOpen', null),
+    words: (w) =>
+      statusSentence(draftRefusalText(w.c.h.fakes.query.view(), 'requestOpen', null), 'words'),
   },
 ];
 
@@ -1054,7 +1054,7 @@ for (const subject of SUBJECTS) {
     const w = await waitingCall(subject, 'reading');
     expect(await cutIn(w.c.h)).toEqual([w.reading()]);
     expect(await cutIn(w.c.h)).toEqual([w.reading()]);
-    expect(await cutIn(w.c.h)).toEqual([stoppedLine()]);
+    expect(await cutIn(w.c.h)).toEqual([stoppedLine(w.c.h)]);
     expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
     stillPending(w, 'stopped');
   });
@@ -1067,9 +1067,14 @@ for (const subject of SUBJECTS) {
       it(`${asked.ids} ${at}: ${asked.kind}`, async () => {
         const w = await waitingCall(subject, stage);
         const expected = asked.words(w);
-        if (asked.alone === true) {
-          expect(await asked.ask(w)).toEqual([expected]);
-          await afterSpeech(w);
+        if (expected === null) {
+          // As for a 7: the question at once, or, where the words cut a reading off, once the
+          // gate's wait for quiet after them has passed.
+          const atOnce = await asked.ask(w);
+          expect(atOnce).toEqual(stage === 'reading' ? [] : [w.reading()]);
+          const later = await saidWithin(w.c.h, AFTER_MS);
+          expect([...atOnce, ...later], 'the question, once').toEqual([w.reading()]);
+          stillPending(w, 'reading');
           return;
         }
         expect(await asked.ask(w)).toEqual([expected, w.reading()]);

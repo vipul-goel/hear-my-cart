@@ -51,23 +51,23 @@ const CANCELLED_BY_RESET = 'Your request was cancelled, because the checkout was
 const CLOSING =
   'The cashier has finished reviewing your bill, so this call will end now. Thank you, and goodbye.';
 const READY_1140 =
-  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is one thousand one hundred forty rupees. Say repeat to hear it again.';
 const WITHDRAWN_1240 =
   'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand two hundred forty rupees.';
 const NO_LONGER_READY_1240 =
-  'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Press 7 to hear it again.';
+  'Your basket is no longer marked ready. Your current total is one thousand two hundred forty rupees. Say repeat to hear it again.';
 const READY_660 =
-  'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
 const WITHDRAWN_760 =
   'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is seven hundred sixty rupees.';
 const READY_760 =
-  'Your basket is marked ready for checkout. Your current total is seven hundred sixty rupees. Press 7 to hear it again.';
+  'Your basket is marked ready for checkout. Your current total is seven hundred sixty rupees. Say repeat to hear it again.';
 const READY_BLOCKED_COFFEE =
-  'Your basket cannot be marked ready yet, because your request for instant coffee is still open. Press 6 for its status.';
+  'Your basket cannot be marked ready yet, because your request for instant coffee is still open. You can ask for its status.';
 const READY_BLOCKED_COFFEE_UNKEYED =
   'Your basket cannot be marked ready yet, because your request for instant coffee is still open.';
 const END_BLOCKED_COFFEE =
-  'The checkout cannot be finished yet, because your request for instant coffee is still open. Press 6 for its status.';
+  'The checkout cannot be finished yet, because your request for instant coffee is still open. You can ask for its status.';
 const END_BLOCKED_COFFEE_UNKEYED =
   'The checkout cannot be finished yet, because your request for instant coffee is still open.';
 const READY_NO_BILL_UNKEYED =
@@ -322,7 +322,7 @@ describe('[T14][F08] the end of the lane, as the call says it', () => {
 /**
  * The refusals the lane announces for the removal open on a call: Ready while the basket is
  * scanning, and End while it is ready, which needs the request sent after Ready. Each as said
- * without its last sentence, "Press 6 for its status.".
+ * without its last sentence, "You can ask for its status.".
  */
 const REFUSALS = [
   {
@@ -374,7 +374,7 @@ describe('[T11][F06] Ready, End and the review total, as the call says them', ()
     expect(h.fresh(), '7').toEqual([READY_1140]);
   });
 
-  it('[T11][F06] staffed call with a request open: Ready refused says why and names the request’s item, with "Press 6 for its status." in the linked call; with the keypad menu opened before it is sent, without that sentence, then the menu’s line for its first item; once the request has closed in the same step, it is not said', async () => {
+  it('[T11][F06] staffed call with a request open: Ready refused says why and names the request’s item, with "You can ask for its status." in the linked call; with the keypad menu opened before it is sent, without that sentence, then the menu’s line for its first item; once the request has closed in the same step, it is not said', async () => {
     const h = await callWithRequest();
     const request = sentRequest(h);
     announce(h, { kind: 'closeBlocked', requestId: request.requestId, action: 'ready' });
@@ -402,7 +402,7 @@ describe('[T11][F06] Ready, End and the review total, as the call says them', ()
     expect(closed.fresh(), 'Ready refused as the request closes').toEqual([COFFEE_DECLINED]);
   });
 
-  it('[T11][F06] staffed call, the basket marked ready, then a request sent, which leaves it ready: the second Ready, refused for the open request on a ready basket, is said as "The checkout cannot be finished yet, …", naming the request’s item, with "Press 6 for its status." in the linked call; then nothing more is said within five seconds, and the call stays', async () => {
+  it('[T11][F06] staffed call, the basket marked ready, then a request sent, which leaves it ready: the second Ready, refused for the open request on a ready basket, is said as "The checkout cannot be finished yet, …", naming the request’s item, with "You can ask for its status." in the linked call; then nothing more is said within five seconds, and the call stays', async () => {
     const h = await readyCallWithRequest();
     const request = sentRequest(h);
     expect(request.status, 'the request sent').toBe('QUEUED');
@@ -425,7 +425,7 @@ describe('[T11][F06] Ready, End and the review total, as the call says them', ()
   });
 
   it.each(REFUSALS)(
-    '[T11][F06] staffed call with a request open, the basket $basket: 6 gives the status and the offer to withdraw, which is heard to the end; $action refused while that offer waits for its key is said without "Press 6 for its status.", as 6 gives no status there',
+    '[T11][F06] staffed call with a request open, the basket $basket: 6 gives the status and the offer to withdraw, which is heard to the end; $action refused while that offer waits for its key is said without "You can ask for its status.", as 6 gives no status there',
     async ({ action, call, unkeyed }) => {
       const h = await call();
       const request = sentRequest(h);
@@ -438,7 +438,7 @@ describe('[T11][F06] Ready, End and the review total, as the call says them', ()
   );
 
   it.each(REFUSALS)(
-    '[T11][F06] staffed call with a request open, the basket $basket: the hash key opens the keypad menu; $action refused while the menu is open is said without "Press 6 for its status.", as 6 has no action there',
+    '[T11][F06] staffed call with a request open, the basket $basket: the hash key opens the keypad menu; $action refused while the menu is open is said without "You can ask for its status.", as 6 has no action there',
     async ({ action, call, unkeyed }) => {
       const h = await call();
       const request = sentRequest(h);
@@ -449,7 +449,7 @@ describe('[T11][F06] Ready, End and the review total, as the call says them', ()
     },
   );
 
-  it('[T11][T14][F06] staffed call: the request verified on the register’s write, then Ready, then a Reset, all within the hold for that write, so the review total still waits behind the verified outcome as the lane ends: the outcome, worded as for a call with no bill, then the review total, which has no bill to give a total from, without "Press 7 to hear it again.", as 7 does nothing once the call ends, then the words to pair again, then the end', async () => {
+  it('[T11][T14][F06] staffed call: the request verified on the register’s write, then Ready, then a Reset, all within the hold for that write, so the review total still waits behind the verified outcome as the lane ends: the outcome, worded as for a call with no bill, then the review total, which has no bill to give a total from, without "Say repeat to hear it again.", as 7 does nothing once the call ends, then the words to pair again, then the end', async () => {
     const h = await callWithRequest();
     const request = sentRequest(h);
     h.fakes.requests.update(request.requestId, {
@@ -723,11 +723,14 @@ describe('[T12][F08] an outcome cut into and kept, then said again', () => {
   it.each([
     {
       ...BY_SEVEN,
-      after: [READY_BLOCKED_COFFEE, 'Connected. Ask about your bill or press 0 for help.'],
+      after: [
+        READY_BLOCKED_COFFEE,
+        'Connected. Ask about your bill, for example, what is my total.',
+      ],
     },
     { ...AT_THE_PAUSE, after: [READY_BLOCKED_COFFEE] },
   ])(
-    '[T11][T12][F06] staffed call with a request open: Ready refused while the keypad menu is open is said without "Press 6 for its status.", and the caller cuts into it, so it is kept; 0 leaves the menu; $by then says it again, with that sentence, as the call is back in the linked call',
+    '[T11][T12][F06] staffed call with a request open: Ready refused while the keypad menu is open is said without "You can ask for its status.", and the caller cuts into it, so it is kept; 0 leaves the menu; $by then says it again, with that sentence, as the call is back in the linked call',
     async ({ ask, after }) => {
       const h = await callWithRequest();
       const request = sentRequest(h);
@@ -831,7 +834,7 @@ const COFFEE_REMOVED_BY_HAND = 'Instant coffee was already removed from your bil
 const COFFEE_GONE_760 =
   'Instant coffee is no longer on your bill. Your current total is seven hundred sixty rupees.';
 const NO_LONGER_READY_660 =
-  'Your basket is no longer marked ready. Your current total is six hundred sixty rupees. Press 7 to hear it again.';
+  'Your basket is no longer marked ready. Your current total is six hundred sixty rupees. Say repeat to hear it again.';
 const CONFIRMED = 'The register confirmed your request.';
 const FEED_LOSS = 'There is a connection problem. I cannot give current bill details right now.';
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';

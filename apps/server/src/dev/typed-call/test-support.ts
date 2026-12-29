@@ -48,15 +48,15 @@ export const WORDS = Object.freeze({
     'To try the demo, say demo. If you have a code from the cashier, say code.',
   codePrompt: 'Please say the six-digit code from the cashier.',
   waiting: 'Waiting for the cashier to accept.',
-  connected: 'Connected. Ask about your bill or press 0 for help.',
+  connected: 'Connected. Ask about your bill, for example, what is my total.',
   sayAgain: 'I did not catch that. Please say it again.',
   coffeeReadback: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
-  tooEarly: 'That key came before the message finished, so it did not count. Nothing was sent.',
+  tooEarly: 'That key came too early, so it did not count. Nothing was sent.',
   sending: 'Sending your request.',
   onScreen: 'Your request is on the cashier’s screen.',
   nowOnePacket: 'Your bill now shows one packet. Your current total is nine hundred rupees.',
   soloStarted:
-    'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees, or press 0 for help.',
+    'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.',
   received: 'The simulated cashier received your request and is checking it.',
 });
 

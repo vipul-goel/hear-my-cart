@@ -19,6 +19,36 @@ import type { GuidedAction, KeyAction, KeyTable, KeypadContext } from '../types.
 /** What 7 says when no answer has been given yet. */
 export const NOTHING_TO_REPEAT = 'There is nothing to repeat yet.';
 
+const TO_HEAR_THE_KEYS = 'To hear the keys, say, which keys.';
+
+/**
+ * Help for a caller who asks for it in speech: what can be said where the call stands as the line
+ * is sent. None of these lines names a key; each says how to hear them.
+ * - `staffed`: a staffed call with no request open;
+ * - `solo`: a solo demo with no request open, which also says how the demo is ended;
+ * - `requestOpen`: a request is open, and no confirmation waits;
+ * - `questionWaits`: a confirmation waits for its answer. Its question is read again after it.
+ * - `requestUnchecked`: a request waits while the bill cannot be checked. Its question cannot be
+ *   read then, so no yes can count, and a question about the bill gets no fact: the line offers the
+ *   no alone. It comes before the two below. An offer to withdraw is read without the bill, and has
+ *   no such line.
+ * - `gaveUpRequest` and `gaveUpOffer`: a request, or an offer to withdraw one, waits, and the call
+ *   has said that it still cannot tell whether its question was heard. No yes can count until a
+ *   reading has been heard to its end, so the line offers none, and no question follows it.
+ */
+export const SPOKEN_HELP = Object.freeze({
+  staffed: `You can ask, what is my total, or, how many coffees. You can also say, change the coffee to one. ${TO_HEAR_THE_KEYS}`,
+  solo: `You can ask, what is my total. You can also say, change the coffee to one, or, when you are done, I'm finished. ${TO_HEAR_THE_KEYS}`,
+  requestOpen: `You can ask, what is my total, or, what is the status of my request. ${TO_HEAR_THE_KEYS}`,
+  questionWaits: `You can say yes or no, or ask about your bill. ${TO_HEAR_THE_KEYS}`,
+  requestUnchecked: `You can say no to cancel your request. ${TO_HEAR_THE_KEYS}`,
+  gaveUpRequest: `You can say no to cancel your request, or ask about your bill. ${TO_HEAR_THE_KEYS}`,
+  gaveUpOffer: `You can say no to keep your request, or ask about your bill. ${TO_HEAR_THE_KEYS}`,
+});
+
+/** Where the call stands for spoken help (`SPOKEN_HELP`). */
+export type SpokenHelp = keyof typeof SPOKEN_HELP;
+
 /** What help says in a context where no key acts. */
 export const NO_KEYS = 'There are no keys to press right now.';
 

@@ -653,6 +653,50 @@ describe('[T06] a yes when it cannot be told whether the question was heard', ()
       expect(h.over).toEqual([]);
     }
   });
+
+  it.each(SUBJECTS)(
+    '[T06] %s: what the gate tells of the confirmation says that it has given up, from then until a reading is known to have finished and at no other time',
+    (subject) => {
+      const h = opened(subject);
+      h.fresh();
+      expect(h.current(), 'just opened').not.toHaveProperty('gaveUp');
+      h.report('unknown');
+      for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
+        expect(h.reply('yes')).toBe('uncertain');
+        h.report('unknown');
+        expect(h.current(), 'read again for a doubt').not.toHaveProperty('gaveUp');
+      }
+      expect(h.reply('yes')).toBe('uncertain');
+      expect(h.fresh().at(-1)).toBe(sessionPrompts.stillUncertain(subject));
+      expect(h.current().gaveUp, 'given up').toBe(true);
+      expect(Object.isFrozen(h.current())).toBe(true);
+
+      // A key still has the question read again, and nothing is known of that reading yet.
+      expect(h.gate.key('7')).toBe('reprompted');
+      expect(h.current().gaveUp, 'read again for a key').toBe(true);
+      expect(h.current().state).toBe('reading');
+
+      h.heardToTheEnd();
+      expect(h.current(), 'heard to its end').not.toHaveProperty('gaveUp');
+      expect(h.current().state).toBe('armed');
+      expect(h.reply('yes'), 'and a yes counts again').toBe('consented');
+      expect(h.over, 'once').toEqual(['consented']);
+    },
+  );
+
+  it('[T06] a no after the gate has given up ends the confirmation, and none is told of from then on', () => {
+    const h = opened('draft');
+    h.fresh();
+    h.report('unknown');
+    for (let said = 0; said <= MAX_UNCERTAIN_READINGS; said += 1) {
+      h.reply('yes');
+      if (said < MAX_UNCERTAIN_READINGS) h.report('unknown');
+    }
+    expect(h.current().gaveUp).toBe(true);
+    expect(h.reply('no')).toBe('cancelled');
+    expect(h.over).toEqual(['cancelled']);
+    expect(h.gate.pending()).toBeNull();
+  });
 });
 
 describe('[T06] words worked out by the call flow that have the question read again', () => {

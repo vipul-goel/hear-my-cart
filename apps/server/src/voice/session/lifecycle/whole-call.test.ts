@@ -37,7 +37,7 @@ import type { CallSession, ScriptedPlaybackTracker } from '../types.js';
  * packets, is the first line on the bill.
  */
 
-const CONNECTED = 'Connected. Ask about your bill or press 0 for help.';
+const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
 const ITEM_LINE =
   'Keypad menu. Instant coffee, two packets. Press 1 to choose it, 2 for the next item, or 0 to leave the menu.';
 const ACTION_LINE =

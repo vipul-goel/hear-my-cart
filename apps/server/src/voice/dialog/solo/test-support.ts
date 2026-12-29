@@ -20,7 +20,10 @@ export const FINISHED =
 
 export const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 export const READY_ALONE = `Your basket is marked ready for checkout. ${TOTAL_1140}`;
-export const READY_1140 = `${READY_ALONE} Press 7 to hear it again.`;
+/** The review total as the call says it by itself: its last sentence says what to say. */
+export const READY_1140 = `${READY_ALONE} Say repeat to hear it again.`;
+/** The same while speech is paused as it is sent: the key. */
+export const READY_1140_PAUSED = `${READY_ALONE} Press 7 to hear it again.`;
 export const COFFEE_GONE =
   'Instant coffee is no longer on your bill. Your current total is six hundred sixty rupees.';
 

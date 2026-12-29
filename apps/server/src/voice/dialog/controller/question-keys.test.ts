@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createLineCapture, createLogger } from '../../../logging/index.js';
 import {
@@ -21,6 +21,8 @@ import { requestStatusAnswer } from '../../templates/query/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import type { Resolution } from '../types.js';
 import {
+  COFFEE,
+  answerArrives,
   chooseCoffee,
   holdWaitMs,
   pressKey,
@@ -480,7 +482,8 @@ describe('[T06] a question opened by key while speech is paused', () => {
     async ({ kind, waits }) => {
       const talk = await opened(kind, waits, PAUSED);
       for (let cut = 1; cut < MAX_INTERRUPTED_READBACKS; cut += 1) await REPLAY.by(talk);
-      expect(await REPLAY.by(talk)).toEqual([stoppedLine()]);
+      // Speech is paused, so the line that stops the replays has the keys alone, for what waits.
+      expect(await REPLAY.by(talk)).toEqual([stoppedLine(talk.h)]);
       expect(await pressKey(talk.h, '7')).toEqual([waits.question + KEYS_ALONE]);
       expect(acts(talk, waits)).toBe(0);
     },
@@ -601,4 +604,241 @@ describe('[T06] a caller who says nothing, on a call that is told nothing of wha
       expect(talk.h.fresh()).toEqual([]);
     },
   );
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Help once the call has said that it still cannot tell whether the question was heard
+ * ------------------------------------------------------------------------------------------ */
+
+const HELP: Resolution = { kind: 'help' };
+const HELP_WHILE_IT_WAITS =
+  'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.';
+/** No yes can count there until a reading has been heard to its end: help offers only the no. */
+const helpOnceGivenUp = (waits: Waits): string =>
+  waits === DRAFT
+    ? 'You can say no to cancel your request, or ask about your bill. To hear the keys, say, which keys.'
+    : 'You can say no to keep your request, or ask about your bill. To hear the keys, say, which keys.';
+
+/** A call on which yes after yes came to nothing, until it said that nothing can come of one. */
+async function givenUp(kind: Kind, waits: Waits): Promise<Talk> {
+  const talk = await opened(kind, waits);
+  let last: string | undefined;
+  for (let said = 0; said < 4 && last !== waits.cannotTell; said += 1) {
+    last = (await answer(talk, 'Yes.')).at(-1);
+    expect([waits.question, waits.cannotTell], 'what a yes gets').toContain(last);
+  }
+  expect(last, 'the call has given up').toBe(waits.cannotTell);
+  expect(talk.h.callSession.gate.pending()?.gaveUp, 'and the gate says so').toBe(true);
+  expect(acts(talk, waits)).toBe(0);
+  return talk;
+}
+
+describe('[T06][T12] help once the call cannot tell whether the question was heard', () => {
+  it.each(BOTH)(
+    '[T06][T12] a call that is told nothing of what it has played, $what: help, on the closed list and as the model reads it, offers the no and the bill, with no yes and no key; no question follows, and nothing is sent',
+    async (waits) => {
+      const talk = await givenUp(UNTOLD, waits);
+      const sent = talk.h.fakes.requests.sent().length;
+      expect(await answer(talk, 'Help.')).toEqual([helpOnceGivenUp(waits)]);
+      expect(await answerAs(talk, HELP)).toEqual([helpOnceGivenUp(waits)]);
+      expect(await answer(talk, 'What can I say?')).toEqual([helpOnceGivenUp(waits)]);
+      await talk.h.settle(holdWaitMs(talk.h));
+      expect(talk.h.fresh(), 'no question of its own accord').toEqual([]);
+      expect(talk.h.callSession.gate.pending()?.gaveUp, 'it still waits, given up').toBe(true);
+      expect(acts(talk, waits)).toBe(0);
+      expect(talk.h.fakes.requests.sent()).toHaveLength(sent);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] a call that is told nothing of what it has played, $what: the no that help names ends it, and nothing is sent or withdrawn',
+    async (waits) => {
+      const talk = await givenUp(UNTOLD, waits);
+      const sent = talk.h.fakes.requests.sent().length;
+      expect(await answer(talk, 'Help.')).toEqual([helpOnceGivenUp(waits)]);
+      expect(await answer(talk, 'No.')).toEqual([waits.cancelled]);
+      expect(talk.h.callSession.gate.pending()).toBeNull();
+      expect(acts(talk, waits)).toBe(0);
+      expect(talk.h.fakes.requests.sent()).toHaveLength(sent);
+      if (waits === WITHDRAWAL) {
+        expect(talk.h.fakes.request.open(), 'the request is kept').not.toBeNull();
+      }
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] a phone call that is told what it has played, $what: after a 7 and a reading heard to its end, help offers yes and no again, the question follows, and a yes counts once',
+    async (waits) => {
+      const talk = await givenUp(REPORTED, waits);
+      expect(await answer(talk, 'Help.')).toEqual([helpOnceGivenUp(waits)]);
+      expect((await pressKey(talk.h, '7')).at(-1), 'a 7 has it read').toBe(waits.question);
+      await talk.heard();
+      const pending = talk.h.callSession.gate.pending();
+      expect(pending?.state).toBe('armed');
+      expect(pending, 'no longer given up').not.toHaveProperty('gaveUp');
+      expect(await answer(talk, 'Help.')).toEqual([HELP_WHILE_IT_WAITS, waits.question]);
+      await talk.heard();
+      expect(await answer(talk, 'Yes.', 1_000)).toEqual([statusOf(talk)]);
+      expect(acts(talk, waits)).toBe(1);
+    },
+  );
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * Help while a request waits and the bill cannot be checked
+ * ------------------------------------------------------------------------------------------ */
+
+/** The question of a request cannot be read then, so no yes can count: help offers the no alone. */
+const HELP_UNCHECKED = 'You can say no to cancel your request. To hear the keys, say, which keys.';
+/** Said in place of the question of a request while the bill cannot be checked. */
+const WITHHELD =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
+
+/** The call can no longer check the bill, or can again. Nothing is said for either. */
+async function billCheckable({ h }: Talk, checkable: boolean): Promise<void> {
+  h.fakes.register.setAvailability(checkable ? null : 'gap');
+  await h.settle();
+  expect(h.fresh(), 'what is said as that changes').toEqual([]);
+}
+
+/** A state a request waits in, and what follows help there while the bill cannot be checked. */
+interface Unchecked {
+  readonly state: string;
+  readonly reach: () => Promise<Talk>;
+  /** After the line of help. */
+  readonly then: readonly string[];
+  readonly follows: string;
+}
+
+const UNCHECKED: readonly Unchecked[] = [
+  {
+    state: 'a request heard to its end',
+    reach: async () => {
+      const talk = await opened(TYPED, DRAFT);
+      await talk.heard();
+      return talk;
+    },
+    then: [WITHHELD],
+    follows: 'the line in place of the question follows',
+  },
+  {
+    state: 'a request whose replays stopped after three interruptions',
+    reach: async () => {
+      const talk = await opened(TYPED, DRAFT);
+      for (let cut = 1; cut < MAX_INTERRUPTED_READBACKS; cut += 1) await REPLAY.by(talk);
+      expect(await REPLAY.by(talk)).toEqual([stoppedLine(talk.h)]);
+      return talk;
+    },
+    then: [WITHHELD],
+    follows: 'the line in place of the question follows',
+  },
+  {
+    state:
+      'a request on which the call has said that it still cannot tell whether the question was heard',
+    reach: () => givenUp(UNTOLD, DRAFT),
+    then: [],
+    follows: 'nothing follows',
+  },
+];
+
+describe('[T06][T12] help while a request waits and the bill cannot be checked', () => {
+  it.each(UNCHECKED)(
+    '[T06][T12] $state: help, on the closed list and as the model reads it, offers the no alone, with no yes, no bill and no key, and $follows; a yes and a 1 then send nothing',
+    async ({ reach, then }) => {
+      const talk = await reach();
+      await billCheckable(talk, false);
+      expect(await answer(talk, 'Help.')).toEqual([HELP_UNCHECKED, ...then]);
+      expect(await answerAs(talk, HELP)).toEqual([HELP_UNCHECKED, ...then]);
+      await talk.h.settle(holdWaitMs(talk.h));
+      expect(talk.h.fresh(), 'nothing more of its own accord').toEqual([]);
+
+      await answer(talk, 'Yes.', 1_000);
+      await talk.h.settle(holdWaitMs(talk.h));
+      expect(acts(talk, DRAFT), 'sent for a yes').toBe(0);
+      await pressKey(talk.h, '1');
+      await talk.h.settle(holdWaitMs(talk.h));
+      expect(acts(talk, DRAFT), 'sent for a 1').toBe(0);
+      expect(talk.h.fakes.requests.sent()).toEqual([]);
+      expect(talk.h.callSession.gate.pending()?.subject.kind, 'it still waits').toBe('draft');
+    },
+  );
+
+  it.each(UNCHECKED)(
+    '[T06][T12] $state: the no that help names cancels the request, and nothing is sent',
+    async ({ reach, then }) => {
+      const talk = await reach();
+      await billCheckable(talk, false);
+      expect(await answer(talk, 'Help.')).toEqual([HELP_UNCHECKED, ...then]);
+      expect(await answer(talk, 'No.')).toEqual([DRAFT.cancelled]);
+      expect(talk.h.callSession.gate.pending()).toBeNull();
+      expect(acts(talk, DRAFT)).toBe(0);
+      expect(talk.h.fakes.requests.sent()).toEqual([]);
+    },
+  );
+
+  it('[T06][T12] a request heard to its end, help asked for while the bill cannot be checked, which can be checked again before the line is sent: help offers yes and no, and the question follows', async () => {
+    const talk = await opened(TYPED, DRAFT);
+    await talk.heard();
+    await billCheckable(talk, false);
+    talk.h.speak('Help.');
+    await answerArrives();
+    expect(talk.h.fresh(), 'what is sent before the bill can be checked again').toEqual([]);
+    talk.h.fakes.register.setAvailability(null);
+    await talk.h.settle();
+    expect(talk.h.fresh()).toEqual([HELP_WHILE_IT_WAITS, DRAFT.question]);
+  });
+
+  it('[T06][T12] a request heard to its end, help asked for while the bill can be checked, which cannot be any more before the line is sent: help offers the no alone, and the line in place of the question follows', async () => {
+    const talk = await opened(TYPED, DRAFT);
+    await talk.heard();
+    talk.h.speak('Help.');
+    await answerArrives();
+    expect(talk.h.fresh(), 'what is sent before the bill can no longer be checked').toEqual([]);
+    talk.h.fakes.register.setAvailability('gap');
+    await talk.h.settle();
+    expect(talk.h.fresh()).toEqual([HELP_UNCHECKED, WITHHELD]);
+    expect(acts(talk, DRAFT)).toBe(0);
+  });
+
+  it('[T06][T12] a request on which the call has said that it still cannot tell, whose item changed while the bill could not be checked: the look at the bill as help is sent finds that out and ends the request, so help offers no answer to it; the call then says that the item changed, and nothing is sent', async () => {
+    const talk = await givenUp(UNTOLD, DRAFT);
+    const { query, register } = talk.h.fakes;
+    await billCheckable(talk, false);
+    register.setQuantity(COFFEE, 3);
+    talk.h.speak('Help.');
+    await answerArrives();
+    expect(talk.h.fresh(), 'what is sent before the call looks at the bill').toEqual([]);
+    expect(talk.h.callSession.gate.pending()?.gaveUp, 'it still waits, given up').toBe(true);
+    const own = query.view.bind(query);
+    vi.spyOn(query, 'view').mockImplementationOnce(() => {
+      register.setAvailability(null);
+      return own();
+    });
+    await talk.h.settle();
+    expect(talk.h.fresh()).toEqual([
+      'You can ask, what is my total, or, how many coffees. You can also say, change the coffee to one. To hear the keys, say, which keys.',
+      'Instant coffee changed on the bill. Nothing was sent. You can ask for the change again to hear a new readback.',
+    ]);
+    expect(talk.h.callSession.gate.pending(), 'the request has ended').toBeNull();
+    expect(acts(talk, DRAFT)).toBe(0);
+  });
+
+  it('[T06][T12] an offer to withdraw heard to its end, the bill not checkable: help offers yes and no as ever, the question follows, and a yes to it withdraws the request, once', async () => {
+    const talk = await opened(TYPED, WITHDRAWAL);
+    await talk.heard();
+    await billCheckable(talk, false);
+    expect(await answer(talk, 'Help.')).toEqual([HELP_WHILE_IT_WAITS, WITHDRAWAL.question]);
+    expect(await answerAs(talk, HELP)).toEqual([HELP_WHILE_IT_WAITS, WITHDRAWAL.question]);
+    await talk.heard();
+    await answer(talk, 'Yes.', 1_000);
+    expect(acts(talk, WITHDRAWAL)).toBe(1);
+  });
+
+  it('[T06][T12] an offer to withdraw on which the call has said that it still cannot tell, the bill not checkable: help offers the no that keeps the request, and the bill, as ever', async () => {
+    const talk = await givenUp(UNTOLD, WITHDRAWAL);
+    await billCheckable(talk, false);
+    expect(await answer(talk, 'Help.')).toEqual([helpOnceGivenUp(WITHDRAWAL)]);
+    expect(await answerAs(talk, HELP)).toEqual([helpOnceGivenUp(WITHDRAWAL)]);
+    expect(acts(talk, WITHDRAWAL)).toBe(0);
+  });
 });

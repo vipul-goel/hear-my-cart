@@ -83,6 +83,7 @@ export {
   refusalText,
   resolutionText,
   statedByRefusal,
+  type FailureForm,
 } from './spoken.js';
 export { CLARIFICATION_LIMIT } from './recovery.js';
 

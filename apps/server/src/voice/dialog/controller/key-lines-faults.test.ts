@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import { withdrawOffer } from '../../templates/readback/index.js';
 import { welcome } from '../../templates/welcome.js';
-import { draftRefusalText } from '../draft/spoken.js';
+import { draftRefusalText, statusSentence } from '../draft/spoken.js';
 import { MENU_LEFT, actionLine, quantityRangePrompt } from '../guided/index.js';
 import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
@@ -150,9 +150,15 @@ function opened(h: ConversationHarness): string {
   return itemLineOf(h, 'opened', COFFEE);
 }
 
-/** The draft dialog's refusal of a change while a request is open, the same whatever waits then. */
+/**
+ * The draft dialog's refusal of a change while a request is open, the same whatever waits then. It
+ * answers speech here, so it says in words how to get the status.
+ */
 function openRequestLine(h: ConversationHarness): string {
-  return draftRefusalText(h.fakes.query.view(), 'requestOpen', lineOf(h, COFFEE).item);
+  return statusSentence(
+    draftRefusalText(h.fakes.query.view(), 'requestOpen', lineOf(h, COFFEE).item),
+    'words',
+  );
 }
 
 /** The status of the open request, then the offer to withdraw it. */

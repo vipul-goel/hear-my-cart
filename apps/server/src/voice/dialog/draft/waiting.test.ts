@@ -1,24 +1,16 @@
-import { CallHandleSchema, DraftIdSchema, VersionSchema } from '@hear-my-cart/contracts';
 import { createFakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
-import type { Confirmation, ConfirmationId, UtteranceId } from '../../session/index.js';
 import { KEY_LINES, keyResultText } from './spoken.js';
-import {
-  replaysStopped,
-  requestFor,
-  stoppedKeys,
-  waitingStage,
-  type WaitingSubject,
-} from './waiting.js';
+import { requestFor, stoppedChoices, stoppedKeys, type WaitingSubject } from './waiting.js';
 
 /*
  * A confirmation still waiting for its answer, as the call's lines speak of it (docs/TRD.md, section
- * 9.4; docs/EDGE_CASES.md, EC-CONS-25): the state it is in when a line is sent, the keys that a line
- * names for it, and the name of its request. Only the line for a key once the replays have stopped
- * names keys here: in every other state the question is read again instead. A 1 that came while the
+ * 9.4; docs/EDGE_CASES.md, EC-CONS-25): what a line names for it once the replays have stopped, and
+ * the name of its request. Only the line that stops the replays and the line for a key after that
+ * name keys here: in every other state the question is read again instead. A 1 that came while the
  * caller's words were open has no line here either: the consent gate says that nothing was sent, and
  * asks again. Every expectation is the exact sentence the caller hears.
  */
@@ -41,55 +33,37 @@ const DRAFT_STOPPED_UNCHECKED =
 const OFFER_STOPPED =
   'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
 
+const DRAFT_CHOICES =
+  'Say repeat or press 7 to hear the request again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
+const DRAFT_CHOICES_UNCHECKED =
+  'Say repeat or press 7 to try again, say no or press 2 to cancel it, or press the hash key for the keypad menu.';
+const OFFER_CHOICES =
+  'Say repeat or press 7 to hear the offer again, say no or press 2 to keep your request, or press the hash key for the keypad menu.';
+
 const SUBJECTS: readonly WaitingSubject[] = ['draft', 'withdrawal'];
 
-const READING = 'reading-1' as UtteranceId;
+describe('[T12] what the line that stops the replays offers while speech is on', () => {
+  it('[T12] for a request: a repeat or 7, a no or 2, and the hash key, each with what to say before the key', () => {
+    expect(stoppedChoices('draft')).toBe(DRAFT_CHOICES);
+    expect(stoppedChoices('draft', true)).toBe(DRAFT_CHOICES);
+  });
 
-/** A pending confirmation of a draft, its first reading in flight, changed as the test says. */
-function pending(change: Partial<Confirmation> = {}): Confirmation {
-  return {
-    id: 'confirmation-1' as ConfirmationId,
-    call: CallHandleSchema.parse('waiting-call'),
-    subject: { kind: 'draft', draftId: DraftIdSchema.parse('draft-1') },
-    targetVersion: VersionSchema.parse(1),
-    state: 'reading',
-    utteranceId: READING,
-    interruptions: 0,
-    expiresAt: 2_000_000,
-    ...change,
-  };
-}
-
-describe('[T06] the state of a waiting confirmation, as a line about it is worded', () => {
-  it('[T06] armed once its reading was heard to the end, also when a 7 had it read again after the replays had stopped', () => {
-    for (const confirmation of [
-      pending({ state: 'armed' }),
-      pending({ state: 'armed', interruptions: 3 }),
-    ]) {
-      expect(waitingStage(confirmation), 'the state').toBe('armed');
+  it('[T12] while the bill cannot be checked, a repeat or 7 is named for a draft by what it does then; the choices of an offer are the same', () => {
+    expect(stoppedChoices('draft', false)).toBe(DRAFT_CHOICES_UNCHECKED);
+    for (const canCheckBill of [true, false]) {
+      expect(stoppedChoices('withdrawal', canCheckBill)).toBe(OFFER_CHOICES);
     }
   });
 
-  it('[T06] stopped, from the snapshot alone, after three interrupted readbacks with no reading in flight, also after more', () => {
-    // The snapshot does not say whether the last reading was not read because the bill could not
-    // be checked: the draft dialog decides that case where it words a confirmation.
-    for (const interruptions of [3, 4]) {
-      const confirmation = pending({ utteranceId: null, interruptions });
-      expect(replaysStopped(confirmation), 'the replays have stopped').toBe(true);
-      expect(waitingStage(confirmation), 'the state').toBe('stopped');
-    }
-  });
-
-  it('[T06] reading otherwise: a reading queued or playing, a replay on its way, a withheld reading before the replays stopped, and the reading a 7 asked for after they stopped', () => {
-    for (const confirmation of [
-      pending(),
-      pending({ utteranceId: null, interruptions: 1 }),
-      pending({ utteranceId: null, interruptions: 2 }),
-      pending({ utteranceId: null }),
-      pending({ interruptions: 3 }),
-    ]) {
-      expect(replaysStopped(confirmation), 'the replays have stopped').toBe(false);
-      expect(waitingStage(confirmation), 'the state').toBe('reading');
+  it('[T12] each names the same keys as the words for the keys alone, never 1 or 0, and a yes is not among what to say', () => {
+    for (const subject of SUBJECTS) {
+      for (const canCheckBill of [true, false]) {
+        const choices = stoppedChoices(subject, canCheckBill);
+        const keys = stoppedKeys(subject, canCheckBill);
+        expect(choices.match(/\d|hash key/gu), subject).toEqual(keys.match(/\d|hash key/gu));
+        expect(choices, subject).not.toMatch(/\b[01]\b|\byes\b/iu);
+        expect(keys, subject).not.toMatch(/\bsay\b/iu);
+      }
     }
   });
 });

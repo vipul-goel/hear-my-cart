@@ -26,10 +26,14 @@ import { createAlertsDialog } from '../../dialog/alerts/index.js';
 import { callHarness, type CallHarness } from '../../dialog/alerts/test-support.js';
 import { createDraftDialog } from '../../dialog/draft/index.js';
 import { draftRefusalText } from '../../dialog/draft/spoken.js';
-import type { Waiting } from '../../dialog/draft/waiting.js';
 import { createGuidedMenu } from '../../dialog/guided/index.js';
 import { createOutcomesDialog } from '../../dialog/outcomes/index.js';
-import { refusalText, resolutionText, statedByRefusal } from '../../dialog/resolve/index.js';
+import {
+  refusalText,
+  resolutionText,
+  statedByRefusal,
+  type FailureForm,
+} from '../../dialog/resolve/index.js';
 import {
   RESOLVE_REFUSALS,
   type AlertsDialog,
@@ -1050,22 +1054,25 @@ describe('[F08] what the review total states', () => {
     if (only === undefined || more.length > 0) throw new Error('expected one line');
     return only;
   };
-  /** What a sentence beside the total says: the state of the basket, and the key. */
+  /** What a sentence beside the total says: the state of the basket, and how to hear it again. */
   const BESIDE: readonly RegExp[] = [
     /^Your basket is (?:marked ready for checkout|no longer marked ready)\.$/,
     /^Your basket was marked ready for checkout\.$/,
     /^Your basket changed after it was marked ready, so the earlier review total no longer stands\.$/,
     /^Press 7 to hear it again\.$/,
+    /^Say repeat to hear it again\.$/,
   ];
+  /** Whether the last sentence may be said, and whether speech is paused as the line is sent. */
+  const WAYS = [true, false].flatMap((keyed) => [true, false].map((paused) => ({ keyed, paused })));
 
   for (const kind of ANNOUNCEMENTS) {
     it(`[F08] ${kind}: the total, exactly when the words give it, by what each sentence says and as changing the total alone changes them; nothing before it is worded`, () => {
       const seen = { stated: 0, not: 0 };
       for (const [name, bill] of [...BILLS, ...OUT_OF_RANGE]) {
-        for (const keyed of [true, false]) {
+        for (const { keyed, paused } of WAYS) {
           const said = lineOf(kind);
           expect(said.states?.()).toEqual([]);
-          const words = said.render(keyed, () => bill);
+          const words = said.render(keyed, () => bill, paused);
           const total = sentencesOf(words).filter((each) => !BESIDE.some((of) => of.test(each)));
           const given = answeredBy(TOTAL, total.join(' '));
           expect(said.states?.(), `${name}: ${words}`).toEqual(given);
@@ -1073,7 +1080,7 @@ describe('[F08] what the review total states', () => {
           if (!isPaise(bill.totalPaise + 1_000)) continue;
           if (!isPaise(bill.totalPaise)) continue;
           const other = { ...bill, totalPaise: bill.totalPaise + 1_000 };
-          expect(lineOf(kind).render(keyed, () => other) !== words).toBe(given.length > 0);
+          expect(lineOf(kind).render(keyed, () => other, paused) !== words).toBe(given.length > 0);
         }
       }
       expect(Math.min(seen.stated, seen.not)).toBeGreaterThan(0);
@@ -1083,10 +1090,16 @@ describe('[F08] what the review total states', () => {
       const said = lineOf(kind);
       const ready = sampleView({ state: 'READY' });
       for (const unavailable of Object.values(UNAVAILABLE)) {
-        expect(said.render(true, () => unavailable)).toMatch(/unavailable right now, because /);
-        expect(said.states?.()).toEqual([]);
-        expect(said.render(true, () => ready)).toContain('one thousand one hundred forty rupees');
-        expect(said.states?.()).toEqual([TOTAL]);
+        for (const paused of [true, false]) {
+          expect(said.render(true, () => unavailable, paused)).toMatch(
+            /unavailable right now, because /,
+          );
+          expect(said.states?.()).toEqual([]);
+          expect(said.render(true, () => ready, paused)).toContain(
+            'one thousand one hundred forty rupees',
+          );
+          expect(said.states?.()).toEqual([TOTAL]);
+        }
       }
     });
   }
@@ -1116,6 +1129,7 @@ const REFUSED: Sentences = [
   [/^Nothing was sent\.$/, null],
   [/^I can't help with that\.$/, null],
   [/^Press 0 for help\.$/, null],
+  [/^Say help to hear what you can ask\.$/, null],
   [/^Please ask for one thing at a time\.$/, null],
   // A fact, and one no question can ask about: the bill has no line of that item.
   [/^(?:Instant coffee|Filter coffee|Rice) is not on the bill\.$/, null],
@@ -1215,23 +1229,24 @@ const TWO_KINDS: readonly (readonly [string, BasketFacts])[] = [
 ];
 
 describe('[F08] what a refusal states', () => {
-  const TEA_WAITS: Waiting = { subject: 'draft', stage: 'armed' };
+  /** The forms a refusal has: a first failure, a later one, and one while a request waits. */
+  const FORMS: readonly FailureForm[] = ['first', 'later', 'waiting'];
 
   /** Every way a refusal is worded: the resolver's two, and the draft dialog's, for each reason. */
   const REFUSALS: readonly {
     readonly reason: ResolveRefusal | DraftRefusal;
-    readonly words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) => string;
+    readonly words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) => string;
   }[] = [
     ...RESOLVE_REFUSALS.flatMap((reason) => [
       {
         reason,
-        words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) =>
-          refusalText(bill, reason, of, waiting),
+        words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) =>
+          refusalText(bill, reason, of, form),
       },
       {
         reason,
-        words: (bill: BasketView, of: SpokenItem | null, waiting: Waiting | null) =>
-          resolutionText(bill, { kind: 'refuse', reason, item: of }, waiting) ?? '',
+        words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) =>
+          resolutionText(bill, { kind: 'refuse', reason, item: of }, form) ?? '',
       },
     ]),
     ...DRAFT_REFUSALS.map((reason) => ({
@@ -1241,14 +1256,14 @@ describe('[F08] what a refusal states', () => {
   ];
   const ITEMS: readonly (SpokenItem | null)[] = [item(SKU.coffee), item(SKU.filterCoffee), null];
 
-  it('[F08] for every reason, however it is worded and with a request waiting or none: the quantity of the line shown exactly when the words say what the bill shows, and nothing otherwise', () => {
+  it('[F08] for every reason, however it is worded, in each form and with a request waiting or none: the quantity of the line shown exactly when the words say what the bill shows, and nothing otherwise', () => {
     const seen = { stated: 0, not: 0 };
     const bills = [...BILLS, ...OUT_OF_RANGE, ...TWO_KINDS];
     for (const { reason, words } of REFUSALS) {
       for (const of of ITEMS) {
-        for (const waiting of [null, TEA_WAITS]) {
+        for (const form of FORMS) {
           for (const [name, bill] of bills) {
-            const said = words(bill, of, waiting);
+            const said = words(bill, of, form);
             // The first line of that item on the bill is the one the words are about.
             const shown = bill.lines.find((each) => said.includes(` of ${each.item.spokenName}.`));
             const given = factsIn(said, REFUSED).map((field) => ({ field, lineId: shown?.lineId }));
@@ -1268,7 +1283,7 @@ describe('[F08] what a refusal states', () => {
         for (const [name, bill] of [...BILLS, ...TWO_KINDS]) {
           const given = changing(
             bill,
-            (each) => ({ words: words(each, of, null), states: [] }),
+            (each) => ({ words: words(each, of, 'later'), states: [] }),
             'quantity',
           );
           expect(statedByRefusal(bill, reason, of), `${name}: ${reason}`).toEqual(given);
@@ -1283,7 +1298,9 @@ describe('[F08] what a refusal states', () => {
     for (const unavailable of Object.values(UNAVAILABLE)) {
       for (const { reason, words } of REFUSALS) {
         for (const of of ITEMS) {
-          expect(factsIn(words(unavailable, of, null), REFUSED)).toEqual([]);
+          for (const form of FORMS) {
+            expect(factsIn(words(unavailable, of, form), REFUSED)).toEqual([]);
+          }
           expect(statedByRefusal(unavailable, reason, of), reason).toEqual([]);
         }
       }

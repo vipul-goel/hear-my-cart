@@ -47,17 +47,17 @@ import type { CreateDraftDialog, DialogDeps, DraftDialog, ProposedChange } from 
 import {
   OFFER_FAILED,
   READBACK_FAILED,
-  READBACK_WITHHELD,
   draftEndedText,
   draftRefusalText,
   keyResultText,
   namedCancelText,
+  readbackWithheld,
+  statusSentence,
   submitRefusalText,
   withdrawRefusalText,
   withdrawalEndedText,
   type KeyLine,
 } from './spoken.js';
-import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
 /*
  * The draft dialog of one call: a validated change becomes a draft, its readback is read through
@@ -93,8 +93,9 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  * - A draft's readback states facts of the bill, so no reading of it is said while the call's view
  *   of the bill is not available, the condition under which a question about the bill is not
  *   answered either. Such a reading renders to no words, which the gate treats as no reading: it
- *   says `READBACK_WITHHELD` in its place, never arms on that line, and tries the reading again at
- *   7, after the caller speaks, and whenever the question is to be asked again. Until a reading
+ *   says `READBACK_WITHHELD` in its place (while speech is paused, the same with the keys alone:
+ *   `readbackWithheld`), never arms on that line, and tries the reading again at 7 or a repeat asked
+ *   for, after the caller speaks, and whenever the question is to be asked again. Until a reading
  *   renders with words, the gate counts no reading it loses to the caller's speech as an interrupted
  *   readback, since none was said. The draft and its confirmation stay meanwhile.
  * - A withdraw offer is bound to the open request as it stands when it is made, and only while
@@ -151,14 +152,6 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   that asked for nothing the call can take up count as an answer that came to nothing; the caller
  *   may have asked for the keys; and once the call has answered them, whatever failed before is past.
  *   Any of them ends a withdraw offer that no longer stands, as above.
- * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
- *   help, its recovery prompt and its refusal of an unsupported request (`stageOf`): the gate's own
- *   state, except that a draft whose reading was not read, as above, with no reading read since (a
- *   reading lost before it was sent is not read), counts as being read, also once the replays have
- *   stopped, since the gate then tries that reading again by itself once the caller has spoken; and
- *   an offer whose request no longer stands as offered counts as being read in every state, since any
- *   key the gate takes ends it. It only reads: the gate's pending confirmation, this dialog's
- *   records, and for an offer the open request.
  * - It says only: why a draft was refused, the same whether a confirmation waits or not, since the
  *   conversation decides whether the question of one that waits is read again after it (`propose`);
  *   why a send or a withdrawal was refused (never a word of success: the request's status is the
@@ -374,14 +367,49 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   /**
-   * Queues a line. `states` says what its words state of the bill (`Utterance.states`), for a line
-   * that says so.
+   * A line as this dialog says it when nobody gives its last sentence about the status another
+   * form: in words, "You can ask for its status.", which name no key, and with the key only while
+   * speech is paused as the line is sent. Whether a line answers a key is the conversation's to
+   * know: it gives the sentence its form after this (`statusSentence`, `../controller/key-places.ts`).
+   * The one thing this dialog can tell is how a change was asked for (`askedByKeys`): the refusal
+   * of one that came by keys names the key (`byKeys`).
    */
-  const say = (session: FlowSession, render: () => string, states?: Utterance['states']): void => {
+  const inOwnForm = (session: FlowSession, line: string, byKeys: boolean): string => {
+    let paused: boolean;
+    try {
+      paused = session.paused();
+    } catch {
+      paused = false;
+    }
+    return statusSentence(line, paused || byKeys ? 'key' : 'words');
+  };
+
+  /**
+   * Whether a change that is proposed now was asked for by keys: no turn of the caller's speech is
+   * live, as one is for every change that was said. Taken as said when that cannot be read.
+   */
+  const askedByKeys = (session: FlowSession): boolean => {
+    try {
+      return session.turns.current() === null;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Queues a line. `states` says what its words state of the bill (`Utterance.states`), for a line
+   * that says so. `byKeys` is true for a line that answers keys (`inOwnForm`).
+   */
+  const say = (
+    session: FlowSession,
+    render: () => string,
+    states?: Utterance['states'],
+    byKeys = false,
+  ): void => {
     try {
       session.speech.say({
         priority: 'answer',
-        render,
+        render: () => inOwnForm(session, render(), byKeys),
         ...(states === undefined ? {} : { states }),
       });
     } catch {
@@ -871,47 +899,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     }
   };
 
-  /**
-   * The state a line said now words the dialog's pending confirmation in (`waiting`): the gate's
-   * own state (`waitingStage`), with two exceptions that a line names no key for.
-   * - A draft whose reading was not read, with no reading read since (`withheldNow`), is being
-   *   read, also once the replays have stopped: the gate then tries that reading again by itself
-   *   when the wait after the caller's speech ends. This follows the gate's own mark: set as the
-   *   reading it waits on renders to no words, which `readbackWithheld` records here, and ended
-   *   only when a reading renders with words, which clears the record here too. Starting a later
-   *   reading ends neither. While that reading is in flight the gate's own state gives the stage;
-   *   if it is lost to the caller's speech, which the gate does not count while its mark stands,
-   *   `withheldNow` holds again; if it renders to no words, the record is set again. If the gate's
-   *   count could not be read as the words were said, the words count as standing while no
-   *   reading is in flight, until a reading renders with words (`withheldUncounted`).
-   * - An offer whose request no longer stands as offered is being read, in every state. Its
-   *   readings render to no words, which the gate marks the same way, though nothing is said in
-   *   their place and so nothing is recorded here; and any key the gate takes ends it (`gateKey`).
-   */
-  const stageOf = (record: Opened, now: Confirmation): WaitingStage => {
-    if (record.kind === 'withdrawal') {
-      return standsAsOffered(record) ? waitingStage(now) : 'reading';
-    }
-    const uncounted =
-      record.readings.withheldUncounted && now.state === 'reading' && now.utteranceId === null;
-    return withheldNow(record, now) || uncounted ? 'reading' : waitingStage(now);
-  };
-
-  /**
-   * The dialog's pending confirmation as a line said now words it (`waiting`): what waits, and the
-   * state it is in (`stageOf`). Null when nothing is pending, when the pending confirmation is not
-   * one this dialog opened, or when the gate cannot be read. It reads only: no gate call but
-   * `pending`, and nothing kept or changed.
-   */
-  const waitingNow = (session: FlowSession): Waiting | null => {
+  /** Whether speech is paused now, as a line is sent. When that cannot be told, it counts as on. */
+  const pausedNow = (session: FlowSession): boolean => {
     try {
-      const now = session.gate.pending();
-      if (now === null) return null;
-      const record = opened.get(now.id);
-      if (record === undefined || !names(record, now.subject)) return null;
-      return { subject: record.kind, stage: stageOf(record, now) };
+      return session.paused();
     } catch {
-      return null;
+      return false;
     }
   };
 
@@ -934,7 +927,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       endIfDraftGone();
       // The refusal alone, also while a confirmation waits: whether its question is read again after
       // it is the conversation's to decide. The line says what its words state of the bill, from the
-      // view they were worded from.
+      // view they were worded from. How the change was asked for is taken now, as the line is
+      // queued, and not from what the caller does until it is sent.
       let shown: BasketView = NO_VIEW;
       say(
         session,
@@ -943,6 +937,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
           return draftRefusalText(shown, reason, item);
         },
         () => statedByRefusal(shown, reason, item),
+        askedByKeys(session),
       );
       return made;
     }
@@ -972,7 +967,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
               const count = interruptionsOf(session, record);
               record.readings.withheldAt = count;
               record.readings.withheldUncounted = count === null;
-              return READBACK_WITHHELD;
+              return readbackWithheld(pausedNow(session));
             },
             expiresAt,
           });
@@ -1180,7 +1175,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
           const draft = record;
           const { id } = pending;
           withheldLine = sayKeyLine(session, () =>
-            stillWithheld(session, id, draft) ? READBACK_WITHHELD : '',
+            stillWithheld(session, id, draft) ? readbackWithheld(pausedNow(session)) : '',
           );
           return;
         }
@@ -1250,11 +1245,6 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         asking.keysAsked = false;
       },
     }),
-
-    waiting(session: FlowSession): Waiting | null {
-      // Reads only: no gate call but `pending`, and nothing kept or changed.
-      return waitingNow(session);
-    },
 
     failures: Object.freeze({
       get count(): number {

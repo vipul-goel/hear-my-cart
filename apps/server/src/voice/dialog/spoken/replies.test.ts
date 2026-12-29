@@ -51,10 +51,75 @@ describe('[T01][F01] the reply in the code entry', () => {
     },
   );
 
-  it.each(['which keys?', 'what are the keys', 'help', 'I need help'])(
-    '[T01][F01] %j asks for the keys',
+  it.each(['which keys?', 'what are the keys'])('[T01][F01] %j asks for the keys', (transcript) => {
+    expect(codeReply(transcript)).toEqual({ kind: 'keys' });
+  });
+
+  it.each(['help', 'I need help', 'What can I say?'])(
+    '[T01][F01] %j asks what can be said there',
     (transcript) => {
-      expect(codeReply(transcript)).toEqual({ kind: 'keys' });
+      expect(codeReply(transcript)).toEqual({ kind: 'help' });
+    },
+  );
+
+  it.each([
+    'go back',
+    'Go back.',
+    'Go back, please.',
+    'um, go back',
+    'take me back',
+    'Let me go back.',
+    "I don't have a code",
+    'I don’t have a code.',
+    'I do not have the code',
+    "I haven't got any code",
+    "No, I don't have a code.",
+    'I have no code',
+    'I have no code.',
+    'No, I have no code.',
+    'nope I have no code',
+    'um, I have no code, please',
+  ])('[T01][F01] %j leads out of the code entry', (transcript) => {
+    expect(codeReply(transcript)).toEqual({ kind: 'back' });
+  });
+
+  it.each([
+    'I have no code?',
+    'Do I have no code?',
+    'I have no code,',
+    'I have no code and',
+    'I have no code 482',
+    'I have no code for the rice',
+    'I have no coat',
+    'no code',
+    'yes, I have no code',
+  ])('[T01][F01] %j does not lead out of it', (transcript) => {
+    expect(codeReply(transcript).kind).not.toBe('back');
+  });
+
+  it.each([
+    ['back', 'none'],
+    ['Back.', 'none'],
+    ['no', 'correction'],
+    ['sorry', 'correction'],
+    ['go back?', 'none'],
+    ['can I go back', 'none'],
+    ['go back,', 'none'],
+    ['go back and', 'none'],
+    ["don't go back", 'correction'],
+    ['the cashier told me to go back', 'none'],
+    ['do I have a code', 'none'],
+    ["I don't have a code for the rice", 'correction'],
+    ["I don't have a code,", 'correction'],
+    ["Don't I have a code?", 'correction'],
+  ])('[T01][F01] %j does not lead out of it: it is %s as before', (transcript, kind) => {
+    expect(codeReply(transcript)).toEqual({ kind });
+  });
+
+  it.each(['go back 482156', 'go back two four', '482156 go back', "I don't have a code 482"])(
+    '[T01][F01] %j, with digits, never leads out of it',
+    (transcript) => {
+      expect(codeReply(transcript).kind).not.toBe('back');
     },
   );
 
@@ -101,7 +166,9 @@ describe('[T01][F01] the reply at the store and lane question', () => {
     ['yes, but wait', 'unclear'],
     ['yes and no', 'unclear'],
     ['which lane?', 'unclear'],
-    ['help', 'unclear'],
+    ['help', 'help'],
+    ['What can I say?', 'help'],
+    ['status', 'unclear'],
     ['send it', 'unclear'],
     ['482156', 'unclear'],
     ['', 'unclear'],
