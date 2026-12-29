@@ -74,40 +74,26 @@ export type Subject = 'draft' | 'offer';
  */
 export type Stage = 'armed' | 'stopped' | 'reading';
 
-/** The two sentences that name the keys for hearing the reading again and for ending it. */
-function sevenAndTwo(subject: Subject): string {
-  return subject === 'draft'
-    ? 'Press 7 to hear your request again, or 2 to cancel it.'
-    : 'Press 7 to hear the offer again, or 2 to keep your request.';
-}
-
-/** When the keypad menu opens, before the replays stop. */
-function menuOnce(subject: Subject): string {
-  return subject === 'draft'
-    ? 'The hash key opens the keypad menu once your request is sent or cancelled.'
-    : 'The hash key opens the keypad menu once the offer is answered.';
-}
-
 const SORRY = "Sorry, I didn't catch that.";
 const USE_THE_KEYPAD = 'You can use the keypad instead.';
 
-/** The recovery prompt while a confirmation is pending, worded by its state when said. */
-export function recoveryLine(subject: Subject, stage: Stage): string {
-  return stage === 'reading' ? SORRY : `${SORRY} ${sevenAndTwo(subject)}`;
+/**
+ * Fails unless what was heard is the recovery prompt, which names no key and no request, and then
+ * the question, once: words that asked for nothing the call could take up are no answer to it.
+ */
+export function expectRecoveryThenReading(heard: readonly string[], reading: string): void {
+  expect(heard, 'the line for the words, and the question again').toEqual([SORRY, reading]);
 }
 
-/** The line after two questions back while a confirmation is pending, by its state when said. */
-export function keypadLine(subject: Subject, stage: Stage): string {
-  switch (stage) {
-    case 'armed':
-      return `${USE_THE_KEYPAD} ${menuOnce(subject)} ${sevenAndTwo(subject)}`;
-    case 'stopped':
-      return subject === 'draft'
-        ? `${USE_THE_KEYPAD} Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.`
-        : `${USE_THE_KEYPAD} Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.`;
-    case 'reading':
-      return `${USE_THE_KEYPAD} ${menuOnce(subject)}`;
-  }
+/**
+ * Fails unless what was heard is the line after two questions back, which names no key and no
+ * request while a confirmation is pending, and then the question, once.
+ */
+export function expectKeypadThenReading(heard: readonly string[], reading: string): void {
+  expect(heard, 'the line for the words, and the question again').toEqual([
+    USE_THE_KEYPAD,
+    reading,
+  ]);
 }
 
 /** The recovery prompt with no confirmation pending. */
@@ -394,12 +380,7 @@ export async function breadOfferArmed(h: ConversationHarness): Promise<Offer> {
 /** The ways a scene reaches the state the line is said in. */
 export type Approach = 'armed' | 'stopped' | 'replay on its way' | 'readback playing';
 
-/** The state each approach leaves the confirmation in when the line is said. */
-export function stageAfter(approach: Approach): Stage {
-  return approach === 'armed' || approach === 'stopped' ? approach : 'reading';
-}
-
-/** Which of the two lines a scene ends with. */
+/** Which of the two lines a scene ends with. The question is read again after either. */
 export type Line = 'recovery prompt' | 'keypad line';
 
 /** A call that has just heard one of the two lines while a confirmation is pending. */
@@ -411,7 +392,7 @@ export interface LineScene {
   readonly reading: string;
   /** The open request the offer is about; null for a request read back. */
   readonly request: Request | null;
-  /** What the caller heard for the words that got the line, the line last. */
+  /** What the caller heard for the words that got the line, with a reading that came with it. */
   readonly heard: readonly string[];
 }
 
@@ -463,9 +444,7 @@ export async function lineScene(
     expect(WHICH_COFFEE, 'the question back').toContain(asked[0]);
     heard = await turn(h, THE_COFFEE, lastWait);
   }
-  expect(stageOf(pendingOf(h)), 'the state of the confirmation after the line').toBe(
-    stageAfter(approach),
-  );
+  expect(stageOf(pendingOf(h)), 'the state of the confirmation after the line').toBe('reading');
   return { h, model, subject, reading, request, heard };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import {
   ASK_ANOTHER,
   BREAD_PRICE,
@@ -115,6 +116,8 @@ interface Moment {
 }
 
 const ONE_PACKET = billNowShows('one packet', 90_000);
+/** An offer to withdraw waits for its answer as long as a draft does (docs/FEATURES.md, section 7.5). */
+const OFFER_LIFE_MS = 45_000;
 /** The request closed while an offer to withdraw it waited for its key. As built. */
 const OFFER_OVERTAKEN =
   'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
@@ -230,6 +233,10 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     expect([[], [TOO_EARLY]]).toContainEqual(early);
     expectNothingSent(call, bill);
     await caller.hearEverythingOut();
+    expect(caller.heard(), 'nobody answers after that line: the request again').toEqual([
+      ONE_COFFEE.readback,
+    ]);
+    await world.pass(world.config.timing.consentGuardMs);
     expect(await caller.press('9'), 'once it was heard').toEqual([]);
     await world.pass(world.config.timing.alertQuietMs);
     expect(caller.heard()).toEqual([]);
@@ -251,6 +258,10 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     said.push(...caller.heard());
     expect(said, 'that the 1 did not count, and nothing else').toEqual([TOO_EARLY]);
     await caller.hearEverythingOut();
+    expect(caller.heard(), 'nobody answers after that line: the request again').toEqual([
+      ONE_COFFEE.readback,
+    ]);
+    await world.pass(world.config.timing.consentGuardMs);
     expect(await caller.press('9')).toEqual([]);
     await world.pass(world.config.timing.alertQuietMs);
     expect(caller.heard()).toEqual([]);
@@ -304,12 +315,15 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     const { world } = shop;
     const bill = billOf(call);
     const sentAt = await sendInDemo(shop, caller, ONE_COFFEE);
+    let offeredAt = world.scheduler.now();
     await hearWithdrawOffer(caller, 'instant coffee');
     // Each offer is refused and the next asked for in the same moment, before it could time out. The
     // last one still waits for its key as the request expires.
-    for (let offers = 0; world.scheduler.now() < sentAt + 80_000; offers += 1) {
+    for (let offers = 0; offeredAt + OFFER_LIFE_MS <= sentAt + 120_000; offers += 1) {
       expect(offers).toBeLessThan(20);
       await world.pass(10_000);
+      expect(caller.heard(), 'asked for an answer, once for each offer').toEqual([SAY_YES_OR_NO]);
+      offeredAt = world.scheduler.now();
       expect(await caller.press('26')).toEqual([
         KEPT_OPEN,
         RECEIVED,
@@ -318,6 +332,7 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
       await caller.hearReadbackOut();
       expect(caller.heard()).toEqual([]);
     }
+    // The last offer was heard to its end less than 5 seconds ago: nobody is asked for an answer yet.
     await world.passUntil(sentAt + 119_999);
     expect(statusOf(call)).toBe('DELIVERED');
     expect(caller.heard()).toEqual([]);

@@ -21,12 +21,12 @@ import {
 } from './conversation-call.js';
 
 /*
- * The wait after a question back and after the recovery prompt, in a whole call (docs/TRD.md,
- * section 9.4; docs/EDGE_CASES.md, EC-CONS-25; docs/TEST_PLAN.md, T06): once a readback or a
- * withdraw offer has played to the end, words the call answers with a question back or with the
- * recovery prompt are not worked out yet. A 1 pressed then sends or withdraws nothing, and the
- * caller hears which request is still waiting; the next fresh 1 sends or withdraws once. While
- * the request waits, the recovery prompt offers only the keys that act.
+ * The wait after a question back, and the new reading after the recovery prompt, in a whole call
+ * (docs/TRD.md, section 9.4; docs/EDGE_CASES.md, EC-CONS-25; docs/TEST_PLAN.md, T06): once a
+ * readback or a withdraw offer has played to the end, words the call answers with a question back
+ * are not worked out yet. A 1 pressed then sends or withdraws nothing, and the caller hears which
+ * request is still waiting; the next fresh 1 sends or withdraws once. After the recovery prompt the
+ * request is read again, and only a 1 after that reading counts.
  *
  * Each call is a solo demo on the sample basket: instant coffee 2, rice 1, bread 1 and tea 1.
  */
@@ -44,10 +44,6 @@ function heldOffer(item: string): string {
 }
 
 const HOW_MANY = 'How many should remain?';
-
-/** The recovery prompt while a request read back waits, armed. */
-const RECOVERY_WHILE_ARMED =
-  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
 
 /** The question which coffee is meant: no document fixes the order of the two. */
 const WHICH_COFFEE: readonly string[] = [
@@ -85,7 +81,7 @@ async function breadOfferHeard(): Promise<Conversation> {
   return conversation;
 }
 
-describe('[T06] after a question back or the recovery prompt, a 1 waits, in a whole call', () => {
+describe('[T06] after a question back a 1 waits, and after the recovery prompt the request is read again, in a whole call', () => {
   it('[T06] the removal of the tea heard to the end; "take some of the coffee off" gets "How many should remain?"; a 1 sends no card and the caller hears that the request for tea is still waiting; the next fresh 1 sends one card, the tea removal', async () => {
     const conversation = await dialIn();
     await startSolo(conversation);
@@ -114,21 +110,23 @@ describe('[T06] after a question back or the recovery prompt, a 1 waits, in a wh
     expectOneCard(conversation, { sku: 'TEA', kind: 'remove', proposedQuantity: 0 });
   });
 
-  it(`[T06] instant coffee from two to one heard to the end; "actually, make it three" and the model times out: the caller hears "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it."; a 1 sends no card and the caller hears that the request for instant coffee is still waiting; the next fresh 1 sends one card, coffee two to one`, async () => {
+  it(`[T06] instant coffee from two to one heard to the end; "actually, make it three" and the model times out: the caller hears "Sorry, I didn't catch that." and the request again; a 1 while it is read sends no card, then or later; a fresh 1 after it sends one card, coffee two to one`, async () => {
     const conversation = await coffeeReadback();
-    await armReadback(conversation, COFFEE);
+    const readback = await armReadback(conversation, COFFEE);
     conversation.model.answer('actually, make it three', timesOut(conversation.timing));
 
     const heard = await spokenAfter(conversation, () =>
       say(conversation, 'actually, make it three'),
     );
-    expect.soft(heard, 'the recovery prompt').toEqual([RECOVERY_WHILE_ARMED]);
+    expect(heard, 'the line for the words, which names no key, and the request again').toEqual([
+      "Sorry, I didn't catch that.",
+      readback.text,
+    ]);
 
-    const told = await spokenAfter(conversation, () => press(conversation, '1'));
-    expectNoCard(conversation, 'a 1 after the recovery prompt sends no card');
-    expect(told, 'what the caller hears for the first 1').toEqual([heldDraft(COFFEE)]);
-
+    await press(conversation, '1');
+    expectNoCard(conversation, 'a 1 over the new reading sends no card');
     await armReadback(conversation, COFFEE);
+    expectNoCard(conversation, 'that 1 does not count later');
     await press(conversation, '1');
     expectCoffeeCard(conversation);
   });

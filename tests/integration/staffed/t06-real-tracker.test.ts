@@ -1,6 +1,8 @@
 import { PLAYBACK_TRACKERS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
+import { sentencesInLog } from '../typed-caller/helpers/log.js';
 import {
   ONE_COFFEE,
   ON_SCREEN,
@@ -17,6 +19,7 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
+import { KEYS_ALONE, KEYS_OF_ANSWER, NOT_COUNTED } from './t06-spoken-support.js';
 
 /*
  * The consent gate on the app the server runs, with each playback tracker it can be set to
@@ -83,23 +86,37 @@ interface Sequence {
    * and after each 1 or 7 while a draft lives, which is 45 seconds. A burst of keys read with the
    * clock standing still is one answer; keys with speech between them are one answer each, as in
    * 'a 1 again and again'.
+   *
+   * The call also reads it again by itself, at most twice in a row, when nobody has said or pressed
+   * anything for about 5 seconds after a reading must be over. By the server's estimate the
+   * readback takes 7.3 seconds, and the line that comes before a further reading 9.1. So in silence
+   * the first reading of its own comes about 12.3 seconds after the request was read back, and the
+   * second about 21.4 seconds after the first. In pause there is none.
    */
   readonly readbacks: number;
 }
 
 const SEQUENCES: readonly Sequence[] = [
+  // The two ones at once bring two readings, which are not over long enough after 20 seconds.
   { what: 'a 1 again and again', readbacks: 6, steps: ['1', '1', 20_000, '1', '1', '1'] },
-  // The first, and one for each second from 1 to 44.
+  // The first, and one for each second from 1 to 44: never a silence.
   { what: 'a 1 every second', readbacks: 45, steps: EVERY_SECOND },
+  // The first, one for the first burst, one by itself in the 30 seconds and one for the second
+  // burst. The last burst comes when the draft is over.
   {
     what: 'a burst of ones early and late',
-    readbacks: 3,
+    readbacks: 4,
     steps: ['1111', 30_000, '1111', 20_000, '1111'],
   },
-  { what: 'a 7 and then a 1, twice', readbacks: 5, steps: ['7', 20_000, '1', '7', 17_000, '1'] },
+  // The first, and one for each key. A 7 brings the line and the readback, 16.4 seconds together, so
+  // a reading of the call's own comes no sooner than about 21.4 seconds after it. Each 1 comes 17
+  // seconds after the 7 before it.
+  { what: 'a 7 and then a 1, twice', readbacks: 5, steps: ['7', 17_000, '1', '7', 17_000, '1'] },
+  // The first, two by itself, after about 12.3 and 33.7 seconds, and one for the 1 that comes a
+  // millisecond before the draft is over.
   {
     what: 'a 1 around the expiry of the draft',
-    readbacks: 2,
+    readbacks: 4,
     steps: [44_999, '1', 1, '1', 1_000, '1'],
   },
   {
@@ -107,23 +124,29 @@ const SEQUENCES: readonly Sequence[] = [
     readbacks: 4,
     steps: ['*', '1', 20_000, ...AGAIN, '1', '*', '1'],
   },
+  // The first, the new request, one by itself in the 20 seconds after it, and one for each 1.
   {
     what: 'the request made again after a cancel',
-    readbacks: 4,
+    readbacks: 5,
     steps: ['2', '1', 9_000, ...AGAIN, '1', '1'],
   },
-  // The 2 in the burst cancels the request, and the ones after it choose in the keypad menu.
+  // The first and one by itself. The 2 in the burst cancels the request, and the ones after it
+  // choose in the keypad menu.
   {
     what: 'every key and then a 1',
-    readbacks: 1,
+    readbacks: 2,
     steps: [20_000, '1234567890*#', 20_000, '1', 20_000, '1'],
   },
+  // The first, one by itself before the second report, and one for each 1.
   {
     what: 'a 1 after a report of playback',
-    readbacks: 3,
+    readbacks: 4,
     steps: [PLAYED, 16_000, PLAYED, 1_000, '1', '1'],
   },
 ];
+
+/** The two forms of the readback: with speech on, and in pause, where only a key can answer it. */
+const READBACKS: readonly string[] = [ONE_COFFEE.readback, `${ONE_COFFEE.readback}${KEYS_ALONE}`];
 
 describe.each(PLAYBACK_TRACKERS)(
   '[T06] the real server with its %s playback tracker',
@@ -178,7 +201,7 @@ describe.each(PLAYBACK_TRACKERS)(
         const lines = caller.heard();
         expect(lines).not.toContain(SENDING);
         expect(lines).not.toContain(ON_SCREEN);
-        const readBack = caller.lines().filter((line) => line === ONE_COFFEE.readback);
+        const readBack = caller.lines().filter((line) => READBACKS.includes(line));
         expect(readBack.length, 'how often the request was read back').toBe(readbacks);
         // Only the event tracker logs the form of a report it was shown, once for each form.
         const reported = world.capture.records().filter((r) => r.event === 'playbackEventShape');
@@ -201,11 +224,15 @@ interface Asked {
 
 /** How long a readback that was cut off waits at the most before it is read again. As built. */
 const READ_AGAIN_MS = 5_000;
-/** What the call says to words that ask for nothing it can do. As built. */
+/** The line for words that ask for nothing the call can do. As built. */
 const CANNOT_HELP = "I can't help with that.";
-/** The same, once the readback was heard and waits for its key. As built. */
-const STILL_WAITING =
-  'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
+/** A clear yes, with a second word that is no fixed answer of a log line either. */
+const SPOKEN_YES = 'Yes, please.';
+
+/** The log holds none of these words, but for the fixed name of what the call made of an answer. */
+function expectNotInLog(world: World, ...words: readonly string[]): void {
+  expect(sentencesInLog(world.capture, words), 'words of the caller in the log').toEqual([]);
+}
 
 describe.each(PLAYBACK_TRACKERS)(
   '[T06] speech reported as on live calls, to the real server with its %s playback tracker',
@@ -310,30 +337,66 @@ describe.each(PLAYBACK_TRACKERS)(
       },
     );
 
-    it(`[T06] with the ${tracker} tracker, a caller who says yes over the readback, or after it, sends nothing (EC-CONS-03, -09)`, async () => {
+    it(`[T06] with the ${tracker} tracker, a yes over the readback sends nothing, then or later: the question is asked again at once, and a 1 after the new reading ${consents ? 'sends the one card' : 'sends nothing either'} (EC-CONS-03, -09)`, async () => {
       const asked = await askedByKeypad();
       const { world, party, pass } = asked;
       const { caller } = party;
       await caller.relay.startPlaying({ pass, sentences: 1 });
-      await caller.relay.cutByVoice('Yes.', { pass });
+      await caller.relay.cutByVoice(SPOKEN_YES, { pass });
       await world.settle();
-      expect(caller.heard()).toEqual([CANNOT_HELP]);
+      // The same line with each tracker: the yes itself began while the readback was still playing,
+      // which the call can tell without knowing whether a readback was ever heard to its end.
+      expect(caller.heard()).toEqual([NOT_COUNTED.draft, ONE_COFFEE.readback]);
       expectNoCardAnywhere(world, 'a yes over the readback');
-      await pass(READ_AGAIN_MS);
-      expect(caller.heard()).toEqual([ONE_COFFEE.readback]);
 
-      // Both lines are heard to their end. Only the event tracker can say so: without it the words may
-      // have come over the readback, which is then read again.
+      const after = await pressAfterTheEnd(asked);
+      expectTheOneToCount(asked, after);
+      expectNotInLog(world, 'Yes', 'please');
+      expectUntouched(asked.bystander, party);
+    });
+
+    it(`[T06] with the ${tracker} tracker, a yes begun after a readback that was reported as played to its end ${consents ? 'sends the one card, and a second yes nothing more' : 'sends nothing: the call cannot tell that the question was heard, says so and asks again'} (EC-CONS-17, -18)`, async () => {
+      const asked = await askedByKeypad();
+      const { world, party, pass } = asked;
+      const { caller } = party;
       await caller.relay.playOut({ pass });
-      await pass(world.config.timing.consentGuardMs);
-      await caller.relay.speak('Yes.', { pass });
+      await pass(world.config.timing.consentGuardMs + WINDOW_AT_LEAST_MS);
+      expect(caller.heard()).toEqual([]);
+      expectNoCardAnywhere(world, 'a readback heard to its end');
+      await caller.relay.speak(SPOKEN_YES, { pass });
       await world.settle();
-      expect(caller.heard()).toEqual([consents ? `${CANNOT_HELP} ${STILL_WAITING}` : CANNOT_HELP]);
-      await caller.relay.playOut({ pass });
-      await pass(READ_AGAIN_MS);
-      expect(caller.heard()).toEqual(consents ? [] : [ONE_COFFEE.readback]);
-      expectNoCardAnywhere(world, 'a yes after the readback');
-      expect(world.capture.lines.join('\n')).not.toMatch(/\byes\b/iu);
+      expectTheOneToCount(asked, caller.heard());
+
+      if (consents) {
+        await caller.relay.speak(SPOKEN_YES, { pass });
+        await world.settle();
+        expect(caller.heard(), 'a second yes').toEqual([]);
+        expect(party.cashier.framesOf('Card'), 'still one card').toHaveLength(1);
+      }
+      expectNotInLog(world, 'Yes', 'please');
+      expectUntouched(asked.bystander, party);
+    });
+
+    it(`[T06] with the ${tracker} tracker, words with a yes in them after the readback send nothing (EC-CONS-03)`, async () => {
+      const asked = await askedByKeypad();
+      const { world, party, pass } = asked;
+      const { caller } = party;
+      // The question names the keys from the second failure in a row, but never on a call that cannot
+      // tell whether it was heard, where no key would count either.
+      const again = consents ? `${ONE_COFFEE.readback}${KEYS_OF_ANSWER}` : ONE_COFFEE.readback;
+      for (const [words, question] of [
+        ['Yes, approve it.', ONE_COFFEE.readback],
+        ['Yes, marmalade.', again],
+      ] as const) {
+        await caller.relay.playOut({ pass });
+        await pass(world.config.timing.consentGuardMs + WINDOW_AT_LEAST_MS);
+        expect(caller.heard(), 'before the words').toEqual([]);
+        await caller.relay.speak(words, { pass });
+        await world.settle();
+        expect(caller.heard(), words).toEqual([CANNOT_HELP, question]);
+        expectNoCardAnywhere(world, words);
+      }
+      expectNotInLog(world, 'Yes', 'approve', 'marmalade');
       expectUntouched(asked.bystander, party);
     });
   },

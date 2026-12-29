@@ -38,11 +38,11 @@ export function laneReadback(lane: string): string {
   return `That is ${lane} at Hear My Cart Demo Store. Shall I connect you?`;
 }
 
-const SEND_KEYS = 'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
-
-export const COFFEE_READBACK = `Instant coffee, 200 g packet. Ask the cashier to change two packets to one? ${SEND_KEYS}`;
-export const BREAD_READBACK = `Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill? ${SEND_KEYS}`;
-export const RICE_READBACK = `Rice, 5 kg bag. Ask the cashier for a discount review of this item? ${SEND_KEYS}`;
+export const COFFEE_READBACK =
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+export const BREAD_READBACK =
+  'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill?';
+export const RICE_READBACK = 'Rice, 5 kg bag. Ask the cashier for a discount review of this item?';
 
 export const TOO_EARLY =
   'That key came before the message finished, so it did not count. Nothing was sent.';

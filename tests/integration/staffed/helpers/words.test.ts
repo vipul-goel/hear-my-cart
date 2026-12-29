@@ -2,6 +2,7 @@ import { isPaise } from '@hear-my-cart/domain/money';
 import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { describe, expect, it } from 'vitest';
 
+import { SAY_YES_OR_NO } from '../t06-spoken-support.js';
 import {
   APPLIED,
   BREAD_PRICE,
@@ -140,7 +141,7 @@ describe('[T06] the sentences of a readback', () => {
     await askFor(world, a, NO_BREAD);
     await caller.hearOut();
     await world.pass(45_000);
-    expect(caller.heard()).toEqual([DRAFT_TIMED_OUT]);
+    expect(caller.heard()).toEqual([SAY_YES_OR_NO, DRAFT_TIMED_OUT]);
     await caller.hearOut();
 
     await askFor(world, a, NO_BREAD);
@@ -191,7 +192,7 @@ describe('[T06] the sentences of a readback', () => {
     await caller.hearOut();
     cashier.stopHeartbeats();
     await world.pass(world.config.timing.staleAfterMs);
-    expect(caller.heard()).toEqual([FEED_LOST]);
+    expect(caller.heard()).toEqual([SAY_YES_OR_NO, FEED_LOST]);
     await caller.hearOut();
     expect(await caller.press('7')).toEqual([READBACK_WITHHELD]);
   });

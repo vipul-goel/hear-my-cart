@@ -3,6 +3,7 @@ import { REPLAY_HOLD_LIMIT_MS } from '@hear-my-cart/server/voice/session';
 import { sessionPrompts } from '@hear-my-cart/server/voice/templates';
 import { describe, expect, it } from 'vitest';
 
+import { WINDOW_AT_LEAST_MS } from '../../../../apps/server/src/voice/session/call/certainly-after.js';
 import {
   COFFEE,
   MAKE_COFFEE_ONE,
@@ -33,6 +34,7 @@ import {
   saysAmount,
   say,
   sayOver,
+  speakUp,
   spokenAfter,
   wait,
   type Conversation,
@@ -41,10 +43,11 @@ import {
 /*
  * The consent gate in a whole call (docs/FEATURES.md, F05 and section 6.5; docs/TRD.md, section
  * 9.4; docs/TEST_PLAN.md, T06; docs/EDGE_CASES.md, EC-CONS): a card is sent only by a fresh 1, a
- * 1 pressed after the readback has played to the end and the guard window has passed. An early,
- * buffered or held 1 sends nothing; speech never confirms, cancels, withdraws or approves; an
- * interrupted readback is read again with the draft kept; a draft expires after 45 seconds; 2
- * cancels; and one consent sends one card.
+ * 1 pressed after the readback has played to the end and the guard window has passed, or by a clear
+ * yes that certainly began after that. An early, buffered or held 1 sends nothing, and neither does
+ * a yes that may have begun too early; no other words confirm, withdraw or approve; an interrupted
+ * readback is read again with the draft kept; a draft expires after 45 seconds; 2 and a clear no
+ * cancel; and one consent sends one card.
  *
  * "No card" means the fake request facade accepted no submit. Each call asks to make the coffee
  * one on the sample basket, where the coffee is at two.
@@ -67,24 +70,71 @@ function expectDraftKept(
 }
 
 describe('[T06] the consent gate in a whole call', () => {
-  it('[T06] spoken "yes" and "send it" after a finished readback send nothing; a fresh 1 then sends one card (EC-CONS-03)', async () => {
-    const conversation = await coffeeReadback();
-    const draftId = currentDraftId(conversation.fake);
-    await armReadback(conversation, COFFEE);
-    for (const text of ['yes', 'yes send it']) {
-      conversation.model.answer(text, replyWith({ kind: 'unsupported' }));
-    }
+  it.each(['yes', 'yes send it'])(
+    '[T06] a spoken "%s" that certainly began after the finished readback and its guard window sends exactly one card and never reaches the model; the same words again, and a 1, send nothing more (EC-CONS-14)',
+    async (yes) => {
+      const conversation = await coffeeReadback();
+      await armReadback(conversation, COFFEE);
+      await wait(conversation, WINDOW_AT_LEAST_MS);
+      expectNoCard(conversation, 'the caller has not answered yet');
+      await speakUp(conversation, yes);
+      const request = expectCoffeeCard(conversation);
 
-    await say(conversation, 'yes', { partials: ['ye'] });
-    await say(conversation, 'yes send it');
-    await drain(conversation);
-    expectNoCard(conversation, 'spoken consent sends nothing');
-    expectDraftKept(conversation, draftId);
+      await speakUp(conversation, yes);
+      await press(conversation, '1');
+      await drain(conversation);
+      expect(cardsSent(conversation.fake), 'still one card').toEqual([request]);
+      expect(modelWasAsked(conversation, yes), 'a yes is no matter for the model').toBe(false);
+    },
+  );
 
-    await armReadback(conversation, COFFEE);
-    await press(conversation, '1');
-    expectCoffeeCard(conversation);
-  });
+  it.each([
+    { yes: 'yes', partials: ['ye'] },
+    { yes: 'yes send it', partials: [] },
+  ])(
+    '[T06] a spoken "$yes" just as the guard window ends, which may have begun over the readback, sends nothing: the question is read again with the draft kept, and only a fresh 1 after that sends one card (EC-CONS-03)',
+    async ({ yes, partials }) => {
+      const conversation = await coffeeReadback();
+      const draftId = currentDraftId(conversation.fake);
+      await armReadback(conversation, COFFEE);
+      const readBefore = readbacksOf(conversation, COFFEE).length;
+
+      await say(conversation, yes, { partials });
+      expectNoCard(conversation, 'a yes that is not certainly an answer sends nothing');
+      expect(readbacksOf(conversation, COFFEE), 'the question is read again').toHaveLength(
+        readBefore + 1,
+      );
+      expect(modelWasAsked(conversation, yes), 'a yes is no matter for the model').toBe(false);
+      await press(conversation, '1');
+      await drain(conversation);
+      expectNoCard(conversation, 'a 1 during the new readback sends nothing');
+      expectDraftKept(conversation, draftId);
+
+      await armReadback(conversation, COFFEE);
+      expectNoCard(conversation, 'the yes does not count later');
+      await press(conversation, '1');
+      expectCoffeeCard(conversation);
+    },
+  );
+
+  it.each(['no', 'cancel it'])(
+    '[T06] a spoken "%s" after the readback cancels the draft, and a yes and a 1 after it send nothing (EC-CONS-10)',
+    async (no) => {
+      const conversation = await coffeeReadback();
+      const draftId = currentDraftId(conversation.fake);
+      await armReadback(conversation, COFFEE);
+      await say(conversation, no);
+      expect(discardReasons(conversation.fake, draftId)).toEqual(['cancelled']);
+      expect(conversation.fake.draft.current(), 'no draft is left').toBeNull();
+      expect(endReasons(conversation)).toEqual(['cancelled']);
+
+      conversation.model.answer('yes', replyWith({ kind: 'unsupported' }));
+      await speakUp(conversation, 'yes');
+      await press(conversation, '1');
+      await drain(conversation);
+      expectNoCard(conversation, 'a yes and a 1 after the cancellation send nothing');
+    },
+  );
 
   it('[T06] a 1 pressed while the readback plays sends nothing and does not count later; a fresh 1 after it sends one card (EC-CONS-01)', async () => {
     const conversation = await coffeeReadback();
@@ -95,6 +145,8 @@ describe('[T06] the consent gate in a whole call', () => {
     await drain(conversation);
     expectNoCard(conversation, 'the early 1 does not count once the readback has finished');
 
+    // The line about the early 1 was said last, so a silence may have brought the question again.
+    await armReadback(conversation, COFFEE);
     await press(conversation, '1');
     expectCoffeeCard(conversation);
   });
@@ -284,10 +336,10 @@ describe('[T06] the consent gate in a whole call', () => {
     expect(conversation.fake.requests.sent().map((sent) => sent.status)).toEqual(['QUEUED']);
   });
 
-  it('[T06] spoken send and cancel phrases change nothing while the readback waits for a 1, and spoken withdraw, approve and cancel phrases change nothing once the card is sent', async () => {
+  it('[T06] spoken words that are no clear yes or no, approve, apply and close phrases among them, send nothing and keep the draft while the readback waits, and spoken withdraw, approve and cancel phrases change nothing once the card is sent', async () => {
     const conversation = await coffeeReadback();
     const draftId = currentDraftId(conversation.fake);
-    const pending = ['send the request', 'cancel that', 'approve it'];
+    const pending = ['send the request', 'yes approve it', 'apply it', 'close it'];
     const open = ['withdraw my request', 'approve the change', 'cancel the request'];
     for (const text of [...pending, ...open]) {
       conversation.model.answer(text, replyWith({ kind: 'unsupported' }));

@@ -74,8 +74,7 @@ const CANNOT_CHECK = 'I cannot check the bill right now.';
 const SENDING = 'Sending your request.';
 
 /** The offer to withdraw the open request, when the offer was made with no item it could name. */
-const OFFER_WITHOUT_ITEM =
-  'Do you want to withdraw your request? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const OFFER_WITHOUT_ITEM = 'Do you want to withdraw your request?';
 
 /** The two reasons the call's view of the bill is not available. */
 const UNAVAILABLE_REASONS = ['stale', 'gap'] as const;

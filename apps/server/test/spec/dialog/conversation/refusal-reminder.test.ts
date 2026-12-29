@@ -46,6 +46,9 @@ import {
  * While a confirmation waits, the line that the call cannot help is said without "Press 0 for
  * help.": 0 does nothing then.
  *
+ * Words that ask for nothing the call can do, and words the model fails on, are a wrong answer to
+ * the waiting question: after their line there is no reminder, and the question is read again.
+ *
  * There is no reminder when nothing waits, when the confirmation has ended, when the waiting request
  * could no longer be sent because the checkout is closed, or after words the call does not refuse:
  * an answer about the bill, a question back, the recovery prompt, or a new request that replaces
@@ -117,8 +120,8 @@ const CHECKOUT_CLOSED = 'The checkout is closed. Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const KEPT = 'Nothing was sent. Your request was not withdrawn and is still open.';
 const HOW_MANY = 'How many should remain?';
-/** The first sentence of the recovery prompt. */
-const RECOVERY_START = "Sorry, I didn't catch that.";
+/** The recovery prompt while a confirmation waits. */
+const RECOVERY_WITH_NO_KEY = "Sorry, I didn't catch that.";
 
 /* What the caller says, and what the model answers. */
 
@@ -190,13 +193,11 @@ const RESOLVER_REFUSALS: readonly Refusal[] = [
     refusal: FILTER_NOT_ON_BILL,
   },
   { name: 'two things at once', words: TWO_THINGS, reply: null, refusal: ONE_THING },
-  {
-    name: 'something the call cannot do',
-    words: SING,
-    reply: cannotDo,
-    refusal: CANNOT_HELP,
-  },
 ];
+
+/** A line that a yes or a 1 could answer: a readback, a withdraw offer, or an offer of the key 1. */
+const ASKS_FOR_ONE =
+  /\bpress 1\b|\bAsk the cashier (?:to|for) [^?]*\?|\bDo you want to withdraw [^?]*\?/i;
 
 /** A request the call may send, as the test expects it. */
 interface SentChange {
@@ -349,6 +350,17 @@ function expectHeard(heard: readonly string[], text: string): void {
   expect.soft(heard, 'what the caller hears for the words').toEqual([text]);
 }
 
+/** Fails unless the same confirmation is being read again, after no interruption more. */
+function expectReadAgain(h: ConversationHarness, before: Confirmation): void {
+  const now = pendingNow(h);
+  expect(
+    { id: now.id, state: now.state, interruptions: now.interruptions },
+    'the confirmation, read again',
+  ).toEqual({ id: before.id, state: 'reading', interruptions: before.interruptions });
+  expect(now.utteranceId, 'the new reading').not.toBeNull();
+  expect(now.utteranceId, 'the new reading').not.toBe(before.utteranceId);
+}
+
 /** The facade calls of this method since `mark`. */
 function callsOf(h: ConversationHarness, mark: number, method: string): string[] {
   return callsSince(h, mark).filter((called) => called === method);
@@ -414,6 +426,30 @@ describe('[T06] a refusal while a draft waits for its key names the request stil
       expectSentOnce(h, mark, COFFEE_TO_ONE);
     },
   );
+
+  it('[T06] the coffee readback heard to the end, then something the call cannot do: the short line that the call cannot help, with no reminder, and then the readback once more; nothing is sent, also not by a 1 over it, and one fresh 1 after it sends exactly the coffee request', async () => {
+    const h = await staffedCall({ lines: BILL });
+    const model = scriptModel(h);
+    const readback = await coffeeDraftArmed(h, model);
+    const before = pendingNow(h);
+    model.answer(SING, cannotDo);
+    const mark = h.fakes.calls.length;
+
+    expect(await turn(h, SING), 'what the caller hears for the words').toEqual([
+      CANNOT_HELP,
+      readback,
+    ]);
+    expectReadAgain(h, before);
+    h.press('1');
+    await h.settle();
+    expect(callsOf(h, mark, 'request.submit'), 'requests sent before the end').toEqual([]);
+
+    await h.armReadback();
+    expect(callsOf(h, mark, 'request.submit'), 'requests sent before a fresh 1').toEqual([]);
+    h.press('1');
+    await h.settle(TURN_MS);
+    expectSentOnce(h, mark, COFFEE_TO_ONE);
+  });
 
   it('[T06] the tea removal heard to the end, then a quantity of coffee out of range: the reminder names the tea, whose request is the one waiting, and one fresh 1 then sends exactly the tea removal', async () => {
     const h = await staffedCall({ lines: BILL });
@@ -605,7 +641,32 @@ describe('[T06] a refusal while the offer to withdraw waits for its key names th
     },
   );
 
-  it('[T06] an offer made while the bill could not be checked names no item; then something the call cannot do: the short line that the call cannot help and, in the same text, that the offer to withdraw the request is still waiting, with no item named', async () => {
+  it('[T06] the offer to withdraw the bread request heard to the end, then something the call cannot do: the short line that the call cannot help, with no reminder, and then the offer once more; nothing is withdrawn, also not by a 1 over it, and one fresh 1 after it withdraws the request once', async () => {
+    const h = await staffedCall({ lines: BILL });
+    const model = scriptModel(h);
+    const { open, offer } = await breadOfferArmed(h);
+    const before = pendingNow(h);
+    model.answer(SING, cannotDo);
+    const mark = h.fakes.calls.length;
+
+    expect(await turn(h, SING), 'what the caller hears for the words').toEqual([
+      CANNOT_HELP,
+      offer,
+    ]);
+    expectReadAgain(h, before);
+    h.press('1');
+    await h.settle();
+    expect(callsOf(h, mark, 'request.withdraw'), 'withdrawals before the end').toEqual([]);
+    expect(h.fakes.request.open(), 'the bread request, as it was').toEqual(open);
+
+    await h.armReadback();
+    expect(callsOf(h, mark, 'request.withdraw'), 'withdrawals before a fresh 1').toEqual([]);
+    h.press('1');
+    await h.settle(TURN_MS);
+    expectWithdrawnOnce(h, mark, open);
+  });
+
+  it('[T06] an offer made while the bill could not be checked names no item; then a question about the total: the line that the bill cannot be checked and, in the same text, that the offer to withdraw the request is still waiting, with no item named', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
     const open = await breadRequestOpen(h);
@@ -616,10 +677,10 @@ describe('[T06] a refusal while the offer to withdraw waits for its key names th
     expect(h.callSession.gate.pending()?.state, 'the offer was heard to the end').toBe('armed');
     h.fresh();
     const before = pendingNow(h);
-    model.answer(SING, cannotDo);
+    model.answer(TOTAL, totalAsked);
     const mark = h.fakes.calls.length;
 
-    expectHeard(await turn(h, SING), `${CANNOT_HELP} ${OFFER_WAITING}`);
+    expectHeard(await turn(h, TOTAL), `${CANNOT_CHECK} ${OFFER_WAITING}`);
     expect(callsOf(h, mark, 'request.withdraw'), 'withdrawals by the words').toEqual([]);
     expect(h.callSession.gate.pending(), 'the offer').toEqual(before);
   });
@@ -661,7 +722,7 @@ describe('[T06] after the replays stopped, the reminder offers 7, 2 and the hash
 
     const heard = await turn(h, TAKE_THREE_OFF);
     expectHeard(heard, `${OUT_OF_RANGE} ${COFFEE_WAITING_STOPPED}`);
-    expect(heard.join(' '), 'what the caller hears offers 1').not.toMatch(/\bpress 1\b/i);
+    expect(heard.join(' '), 'what the caller hears asks for an answer').not.toMatch(ASKS_FOR_ONE);
     expect(h.callSession.gate.pending(), 'the coffee confirmation').toEqual(before);
 
     h.press('1');
@@ -677,16 +738,25 @@ describe('[T06] after the replays stopped, the reminder offers 7, 2 and the hash
     expectSentOnce(h, mark, COFFEE_TO_ONE);
   });
 
-  it('[T06] the coffee readback cut off three times, then something the call cannot do: the short line that the call cannot help and, in the same text, that the coffee request is still waiting with 7, 2 and the hash key', async () => {
+  it('[T06] the coffee readback cut off three times, then something the call cannot do: the short line that the call cannot help, with no reminder, and then the readback once more; one fresh 1 after it sends exactly the coffee request', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
-    await draftReading(h, model, MAKE_COFFEE_ONE, coffeeToOne);
+    const readback = await draftReading(h, model, MAKE_COFFEE_ONE, coffeeToOne);
     await stopReplays(h);
     const before = pendingNow(h);
     model.answer(SING, cannotDo);
+    const mark = h.fakes.calls.length;
 
-    expectHeard(await turn(h, SING), `${CANNOT_HELP} ${COFFEE_WAITING_STOPPED}`);
-    expect(h.callSession.gate.pending(), 'the coffee confirmation').toEqual(before);
+    expect(await turn(h, SING), 'what the caller hears for the words').toEqual([
+      CANNOT_HELP,
+      readback,
+    ]);
+    expectReadAgain(h, before);
+    expect(callsOf(h, mark, 'request.submit'), 'requests sent by the words').toEqual([]);
+    await h.armReadback();
+    h.press('1');
+    await h.settle(TURN_MS);
+    expectSentOnce(h, mark, COFFEE_TO_ONE);
   });
 
   it('[T06] the offer to withdraw the bread request cut off three times, then a new change: the open-request line and, in the same text, that the offer is still waiting with 7, 2 and the hash key; 7 reads the offer again, and one fresh 1 after that reading withdraws the request once', async () => {
@@ -701,7 +771,7 @@ describe('[T06] after the replays stopped, the reminder offers 7, 2 and the hash
 
     const heard = await turn(h, REMOVE_TEA);
     expectHeard(heard, `${REQUEST_OPEN} ${BREAD_OFFER_WAITING_STOPPED}`);
-    expect(heard.join(' '), 'what the caller hears offers 1').not.toMatch(/\bpress 1\b/i);
+    expect(heard.join(' '), 'what the caller hears asks for an answer').not.toMatch(ASKS_FOR_ONE);
     expect(callsOf(h, mark, 'request.withdraw'), 'withdrawals by the words').toEqual([]);
     expect(h.callSession.gate.pending(), 'the offer').toEqual(before);
 
@@ -721,7 +791,6 @@ describe('[T06] after the replays stopped, the reminder offers 7, 2 and the hash
 
 describe('[T06] while the request is still being read, or its reading was withheld, a refusal has no reminder', () => {
   const OVER_THE_READBACK: readonly Refusal[] = [
-    { name: 'something the call cannot do', words: SING, reply: cannotDo, refusal: CANNOT_HELP },
     {
       name: 'a quantity out of range',
       words: TAKE_THREE_OFF,
@@ -756,6 +825,28 @@ describe('[T06] while the request is still being read, or its reading was withhe
     },
   );
 
+  it('[T06] the caller speaks over the coffee readback with something the call cannot do: the refusal and the readback at once, and the readback that was cut off does not come as well', async () => {
+    const h = await staffedCall({ lines: BILL });
+    const model = scriptModel(h);
+    const readback = await draftReading(h, model, MAKE_COFFEE_ONE, coffeeToOne);
+    model.answer(SING, cannotDo);
+    const mark = h.fakes.calls.length;
+
+    h.speak(SING);
+    await h.settle();
+    expect(h.fresh(), 'what the caller hears for the words').toEqual([CANNOT_HELP, readback]);
+    const reading = pendingNow(h);
+    expect(reading.state, 'the confirmation').toBe('reading');
+    expect(reading.utteranceId, 'the readback being read').not.toBeNull();
+
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh(), 'what follows').toEqual([]);
+    await h.armReadback();
+    h.press('1');
+    await h.settle(TURN_MS);
+    expectSentOnce(h, mark, COFFEE_TO_ONE);
+  });
+
   it('[T06] the caller speaks over the offer to withdraw with a new change: only the open-request line, while the offer waits to be read again, and then the offer', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
@@ -780,7 +871,7 @@ describe('[T06] while the request is still being read, or its reading was withhe
     expect(h.fresh(), 'what follows').toEqual([offer]);
   });
 
-  it('[T06] the model answers while the coffee readback is being read again: the short line that the call cannot help, alone', async () => {
+  it('[T06] the model answers while the coffee readback is being read again: the short line that the call cannot help, and then the readback once', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
     const readback = await draftReading(h, model, MAKE_COFFEE_ONE, coffeeToOne);
@@ -794,12 +885,27 @@ describe('[T06] while the request is still being read, or its reading was withhe
     expect(reading?.utteranceId, 'the readback being read').not.toBeNull();
 
     await h.settle(SLOW_MODEL_MS);
-    expect(h.fresh(), 'what the caller hears for the words').toEqual([CANNOT_HELP]);
+    expect(h.fresh(), 'what the caller hears for the words').toEqual([CANNOT_HELP, readback]);
   });
 
-  const AFTER_WITHHELD: readonly Refusal[] = [
-    { name: 'something the call cannot do', words: SING, reply: cannotDo, refusal: CANNOT_HELP },
+  interface AfterWithheld extends Refusal {
+    /** What is said after the refusal, as the test names say it, and the line. */
+    readonly after: string;
+    readonly then: readonly string[];
+  }
+
+  const AFTER_WITHHELD: readonly AfterWithheld[] = [
     {
+      name: 'something the call cannot do',
+      words: SING,
+      reply: cannotDo,
+      refusal: CANNOT_HELP,
+      after: 'the line in place of a reading',
+      then: [WITHHELD],
+    },
+    {
+      after: 'nothing',
+      then: [],
       name: 'a question about the total',
       words: TOTAL,
       reply: totalAsked,
@@ -808,8 +914,8 @@ describe('[T06] while the request is still being read, or its reading was withhe
   ];
 
   it.each(AFTER_WITHHELD)(
-    '[T06] the coffee readback heard to the end; the bill cannot be checked, and 7 gets the line that the request cannot be read back; then $name: only the refusal, and no reminder after it',
-    async ({ words, reply, refusal }) => {
+    '[T06] the coffee readback heard to the end; the bill cannot be checked, and 7 gets the line that the request cannot be read back; then $name: the refusal, then $after, and no reminder',
+    async ({ words, reply, refusal, then }) => {
       const h = await staffedCall({ lines: BILL });
       const model = scriptModel(h);
       await coffeeDraftArmed(h, model);
@@ -823,7 +929,7 @@ describe('[T06] while the request is still being read, or its reading was withhe
       if (reply !== null) model.answer(words, reply);
       h.speak(words);
       await h.settle();
-      expect(h.fresh(), 'what the caller hears for the words').toEqual([refusal]);
+      expect(h.fresh(), 'what the caller hears for the words').toEqual([refusal, ...then]);
       await h.settle(TURN_MS);
       expect(
         h.fresh().filter((text) => text.includes(STILL_WAITING)),
@@ -990,18 +1096,16 @@ describe('[T06] no reminder where nothing waits, where the request cannot be sen
     expect(await turn(h, TAKE_SOME_OFF), 'what the caller hears for the words').toEqual([HOW_MANY]);
   });
 
-  it('[T06] the coffee readback heard to the end, then the model fails: the recovery prompt, with no reminder', async () => {
+  it('[T06] the coffee readback heard to the end, then the model fails: the recovery prompt, with no reminder, and then the readback once more', async () => {
     const h = await staffedCall({ lines: BILL });
     const model = scriptModel(h);
-    await coffeeDraftArmed(h, model);
+    const readback = await coffeeDraftArmed(h, model);
     model.answer(CHANGE_THE_RICE, modelDown);
 
-    const heard = await turn(h, CHANGE_THE_RICE);
-    expect(
-      heard.map((text) => text.startsWith(RECOVERY_START)),
-      'what the caller hears for the words: the recovery prompt, once',
-    ).toEqual([true]);
-    expect(heard.join(' '), 'a reminder').not.toContain(STILL_WAITING);
+    expect(await turn(h, CHANGE_THE_RICE), 'what the caller hears for the words').toEqual([
+      RECOVERY_WITH_NO_KEY,
+      readback,
+    ]);
   });
 
   it('[T06] the coffee readback heard to the end, then a new change the call can read back: only the new readback, which replaces the coffee request', async () => {

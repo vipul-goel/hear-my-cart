@@ -133,7 +133,7 @@ test('[T01] two lanes with a browser and a call each work at the same time: each
     intent: (ref) => ({ kind: 'reviewDraft', ref, subject: 'discount' }),
   });
   expect(await second.say(CHECK_RICE)).toEqual([RICE_READBACK]);
-  const riceCard = await sendRequest(shop, b, second, rice);
+  const riceCard = await sendRequest(shop, b, second, rice, RICE_READBACK);
   await expect(a.reg.cards()).toHaveCount(1);
   await expect(a.reg.card(rice)).toHaveCount(0);
   await expect(b.reg.card(coffee)).toHaveCount(0);

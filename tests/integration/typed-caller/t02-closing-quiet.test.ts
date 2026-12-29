@@ -36,6 +36,7 @@ import {
   withdrawOffer,
 } from '../staffed/helpers/words.js';
 import { NUMBER_A, startWorld, takeWorlds, type World } from '../staffed/helpers/world.js';
+import { SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import {
   AGENT_ENDED,
   CHECK_RICE,
@@ -65,6 +66,8 @@ const QUIET_MS = 10_000;
 const REVIEW_BY_ITSELF_MS = 5_000;
 /** Longer than any quiet, and than the estimate of everything said before it. */
 const LONG_MS = 120_000;
+/** How long after a question to say yes or no to the call asks for an answer. */
+const ASKED_AGAIN_AFTER_MS = 5_000;
 
 const REVIEW_TOTAL = reviewTotal(SAMPLE_TOTAL);
 const TOTAL = totalLine(SAMPLE_TOTAL);
@@ -88,6 +91,23 @@ async function expectEndAfterTheQuiet(shop: Shop, person: Person): Promise<void>
 async function expectNoEnd(person: Person): Promise<void> {
   await person.seesNothingFor(LONG_MS);
   expect(person.terminal.code(), 'the call goes on').toBeNull();
+}
+
+/**
+ * A question was shown to its end just now, and nothing is typed for this long. The call asks for an
+ * answer about 5 seconds after the question, once, and prints nothing else.
+ */
+async function thinksAtAQuestion(shop: Shop, person: Person, ms: number): Promise<void> {
+  if (ms < ASKED_AGAIN_AFTER_MS) {
+    await person.seesNothingFor(ms);
+    return;
+  }
+  const from = shop.now();
+  await person.sees(...agent(SAY_YES_OR_NO));
+  const passed = shop.now() - from;
+  expect(passed, 'not sooner').toBeGreaterThanOrEqual(ASKED_AGAIN_AFTER_MS);
+  expect(passed, 'within the wait').toBeLessThan(ms);
+  await person.seesNothingFor(ms - passed);
 }
 
 async function startDemo(shop: Shop): Promise<Person> {
@@ -146,12 +166,12 @@ describe('[T02] [F06] the closing quiet of a solo demo typed at a terminal', () 
       await person.says(HOW_MANY, TWO_COFFEES);
       await wait();
       await person.says(MAKE_IT_ONE, COFFEE_READBACK);
-      await wait();
+      await thinksAtAQuestion(shop, person, pace);
       await person.presses('1', SENDING, RECEIVED);
       await isReviewed(billNowShows('one packet', 90_000));
       await wait();
       await person.says(CHECK_RICE, RICE_READBACK);
-      await wait();
+      await thinksAtAQuestion(shop, person, pace);
       await person.presses('1', SENDING, RECEIVED);
       await isReviewed(riceDiscountApplied(86_000));
       await wait();
@@ -219,11 +239,11 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
     // The offer to withdraw keeps the request open all through the second, as no review begins
     // before it is answered. By then the request has waited so long that its review begins right
     // after the 2.
-    await person.seesNothingFor(2 * QUIET_MS);
+    await thinksAtAQuestion(shop, person, 2 * QUIET_MS);
     await person.presses('1', SENDING, RECEIVED);
     await person.presses('8', REVIEW_TOTAL_WAITS);
     await person.presses('6', RECEIVED, withdrawOffer('instant coffee'));
-    await person.seesNothingFor(2 * QUIET_MS);
+    await thinksAtAQuestion(shop, person, 2 * QUIET_MS);
     const reviewed = [REVIEW_WITHDRAWN, billNowShows('one packet', 90_000), ASK_ANOTHER];
     await person.presses('2', KEPT_OPEN, ...reviewed);
     await expectNoEnd(person);

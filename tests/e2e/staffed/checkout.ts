@@ -93,16 +93,27 @@ export class PhoneCall {
 
   /**
    * The caller speaks, and hears what the call says to it. The first words after "Connected." come as
-   * on a phone, because the call uses them only when it can tell that they began after the link: the
-   * platform reports that the caller began to speak, the time it takes to speak passes, and the words
-   * come after it. Any other words come at once.
+   * `speak` has them, because the call uses them only when it can tell that they began after the link.
+   * Any other words come at once.
    */
   async say(text: string): Promise<string[]> {
-    if (this.lines().lastIndexOf(CONNECTED) >= this.#linesAtSpeech) {
-      await this.call.speak(text, { pass: (ms) => this.#shop.pass(ms) });
-    } else {
-      this.call.say(text);
-    }
+    if (this.lines().lastIndexOf(CONNECTED) >= this.#linesAtSpeech) return this.speak(text);
+    this.call.say(text);
+    return this.#answered();
+  }
+
+  /**
+   * The caller speaks as on a phone, and hears what the call says to it: the platform reports that
+   * the caller began to speak, the time it takes to speak passes, and the words come after it. A yes
+   * to a request counts only when the call can tell when it began.
+   */
+  async speak(text: string): Promise<string[]> {
+    await this.call.speak(text, { pass: (ms) => this.#shop.pass(ms) });
+    return this.#answered();
+  }
+
+  /** What the call says to words that have just come. */
+  async #answered(): Promise<string[]> {
     this.#linesAtSpeech = this.lines().length;
     await this.#shop.settle();
     return this.heard();

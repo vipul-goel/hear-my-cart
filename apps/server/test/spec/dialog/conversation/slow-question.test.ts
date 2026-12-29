@@ -25,6 +25,7 @@ import {
 } from '../../../../src/voice/dialog/controller/test-support.js';
 import { WAITING_LINE_AFTER_MS } from '../../../../src/voice/dialog/controller/waiting-line.js';
 import { createCallFlow } from '../../../../src/voice/dialog/index.js';
+import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
 import {
   createCallSession,
   createEventPlaybackTracker,
@@ -98,14 +99,18 @@ const WHICH_ITEM = 'Which item do you mean?';
 const NOT_CONFIRMED =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
 const COFFEE_READBACK =
-  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
 const DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const ONE_PACKET_NOW = `Your bill now shows one packet. ${TOTAL_900}`;
 /** The alert of a change of the coffee the caller follows. */
 const ONE_PACKET_ALERT = 'One packet of instant coffee is on the register.';
-/** An offer of 1, as any readback, withdraw offer or reminder makes it. */
-const OFFERS_ONE = /\bpress 1\b/i;
+/**
+ * A line that a yes or a 1 could answer: a readback or a withdraw offer, which ends with its
+ * question, or a line that offers the key 1, as a reminder does.
+ */
+const OFFERS_ONE =
+  /\bpress 1\b|\bAsk the cashier (?:to|for) [^?]*\?$|^Do you want to withdraw [^?]*\?$/i;
 
 /* What the caller says. */
 const HELLO = 'Hello, are you there?';
@@ -211,6 +216,7 @@ function startCall(env: Record<string, string>): CallHarness {
     timing: config.timing,
     tracker: createEventPlaybackTracker({ clock: scheduler, logger }),
     flow: createCallFlow({ ...parts, call: handle, intents, facades: fakes }),
+    readAnswer: yesNo,
   });
   callSession.start();
   const h: CallHarness = {
@@ -378,7 +384,7 @@ async function waitingFor(subject: Subject): Promise<Waiting> {
   mark = h.fakes.calls.length;
   const offered = await press(call, '6');
   const reading = offered.at(-1) ?? '';
-  expect(reading, 'the offer').toMatch(OFFERS_ONE);
+  expect(reading, 'the offer').toBe('Do you want to withdraw your request for instant coffee?');
   expect(pendingOf(h).subject.kind).toBe('withdrawal');
   return {
     ...call,
@@ -532,9 +538,9 @@ describe('[T06] [T12] a slow question whose answer is a request', () => {
     const call = await joined();
     const { h, player, pass, mark } = call;
     await player.cutByVoice(HELLO, { pass });
-    expect(h.fresh()).toEqual([CANNOT_HELP_WHILE_READING]);
+    expect(h.fresh()).toEqual([CANNOT_HELP_WHILE_READING, COFFEE_READBACK]);
     expectNothingSent(h, mark, 'the words over it');
-    expect(await after(call, HOLD_WAIT_MS)).toEqual([COFFEE_READBACK]);
+    expect(await after(call, HOLD_WAIT_MS), 'not once more by itself').toEqual([]);
     await hearOut(call);
     await expectArming(call);
     await expectOneSend(call, mark);
@@ -634,13 +640,15 @@ describe('[T12] "One moment." for a slow question', () => {
     expect(await after(call, TURN_MS)).toEqual([]);
   });
 
-  it('[T12] is not said once the platform has reported an interruption', async () => {
+  it('[T12] is not said once the platform has reported an interruption: when no words follow, the caller is asked once, about 5 seconds later, to say it again', async () => {
     const call = await openCall();
     call.model.answer(TOTAL, theTotal(SLOW_MS));
     expect(await ask(call, TOTAL)).toEqual([]);
     expect(await after(call, 1_000)).toEqual([]);
     call.h.interrupt();
-    expect(await after(call, TURN_MS)).toEqual([]);
+    expect(await after(call, 4_000), 'the words can still come').toEqual([]);
+    expect(await after(call, 2_000)).toEqual(['I did not catch that. Please say it again.']);
+    expect(await after(call, TURN_MS), 'once').toEqual([]);
   });
 
   it('[T12] is not said once the call has ended', async () => {
@@ -1182,8 +1190,11 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
     const expiresAt = pendingOf(h).expiresAt;
     expect(expiresAt, 'a request lives for 45 seconds').toBe(asked + 45_000);
     await h.settle(expiresAt - h.scheduler.now() - 100);
+    expect(h.fresh(), 'the caller was silent').toEqual(['Please say yes or no.']);
     const [reading] = await press(call, '7');
-    expect(reading).toMatch(OFFERS_ONE);
+    expect(reading).toBe(
+      'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?',
+    );
     const said = await cutOff(call, HELLO);
     expect(h.callSession.gate.pending(), 'the request has timed out').toBeNull();
     for (const line of said) expect(line).not.toMatch(OFFERS_ONE);

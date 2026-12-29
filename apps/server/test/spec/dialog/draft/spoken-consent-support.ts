@@ -1,0 +1,581 @@
+import { CallHandleSchema, CallSidSchema, type Intent } from '@hear-my-cart/contracts';
+import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
+import { afterEach, expect } from 'vitest';
+
+import {
+  createFakeFacades,
+  type FakeFacades,
+} from '../../../../../../tests/support/fake-facade/index.js';
+import {
+  relayFrame,
+  type RelayFrameName,
+} from '../../../../../../tests/support/mock-relay-caller/frames.js';
+import {
+  createSpeechPlayer,
+  type SpeechPlayer,
+} from '../../../../../../tests/support/mock-relay-caller/speech.js';
+import {
+  createFakeIntentProvider,
+  type FakeIntentStep,
+  type IntentContext,
+} from '../../../../src/ai/index.js';
+import { loadConfig, type AppConfig } from '../../../../src/config/index.js';
+import {
+  KEYPAD_CHARACTER,
+  createLineCapture,
+  createLogger,
+  type LineCapture,
+} from '../../../../src/logging/index.js';
+import { createCallFlow } from '../../../../src/voice/dialog/index.js';
+import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
+import {
+  KNOWN_START_LEAD_MS,
+  WINDOW_AT_LEAST_MS,
+} from '../../../../src/voice/session/call/certainly-after.js';
+import {
+  createCallSession,
+  createEventPlaybackTracker,
+  createFailClosedPlaybackTracker,
+  createScriptedPlaybackTracker,
+  type CallSession,
+  type ScriptedPlaybackTracker,
+} from '../../../../src/voice/session/index.js';
+import { relayMessages } from '../../../../src/voice/twilio/messages/index.js';
+
+/*
+ * Whole calls for the tests of a spoken yes and no: the real call flow, call session, consent gate
+ * and playback trackers, over fake facades, a scripted model and a fake clock. The platform's
+ * frames go in, and the caller's side comes out: the words said, what was asked of the model, and
+ * what was sent or withdrawn. The tests take nothing from inside the call but whether its gate is
+ * armed, which decides only when the test caller speaks.
+ *
+ * The platform's side of speech is played on every call in the order that live calls have shown.
+ * Whether a line then counts as finished is up to the call's playback tracker: `event` judges it from
+ * those events, `scripted` is told by the test at the same moment, and `fail-closed` never knows.
+ */
+
+export type Kind = 'draft' | 'withdrawal';
+export type Mode = 'staffed' | 'solo';
+export type Tracker = 'event' | 'scripted' | 'fail-closed';
+
+export interface Setting {
+  readonly kind: Kind;
+  readonly mode: Mode;
+  readonly tracker: Tracker;
+  /** How long the model may take, when it is not what a server has with nothing set. */
+  readonly modelTimeoutMs?: number;
+}
+
+/** Every question, on both kinds of call, with every tracker that can tell when a line has ended. */
+export const SETTINGS: readonly Setting[] = (['draft', 'withdrawal'] as const).flatMap((kind) =>
+  (['staffed', 'solo'] as const).flatMap((mode) =>
+    (['event', 'scripted'] as const).map((tracker) => ({ kind, mode, tracker })),
+  ),
+);
+
+export const DRAFTS: readonly Setting[] = SETTINGS.filter(({ kind }) => kind === 'draft');
+export const WITHDRAWALS: readonly Setting[] = SETTINGS.filter(({ kind }) => kind !== 'draft');
+
+/* ------------------------------------------------------------------------------------------ *
+ * The words the caller hears, word for word
+ * ------------------------------------------------------------------------------------------ */
+
+const QUESTIONS: Readonly<Record<Kind, string>> = {
+  draft: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
+  withdrawal: 'Do you want to withdraw your request for instant coffee?',
+};
+const ANSWER_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+
+/** The question as it is read back, and with the keys after it. */
+export const questionOf = (kind: Kind): string => QUESTIONS[kind];
+export const questionWithKeys = (kind: Kind): string => `${QUESTIONS[kind]}${ANSWER_KEYS}`;
+
+/** The line before the question is asked again for a yes that did not count. */
+export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
+  draft: 'Nothing was sent yet. Let me ask again.',
+  withdrawal: 'Your request was not withdrawn yet. Let me ask again.',
+};
+/** The same when it cannot be told whether the question was heard to its end. */
+export const CANNOT_CONFIRM =
+  'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+/** After two readings of the call's own whose end it could not tell. */
+export const STILL_CANNOT_TELL: Readonly<Record<Kind, string>> = {
+  draft:
+    'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.',
+  withdrawal:
+    'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.',
+};
+export const SAY_YES_OR_NO = 'Please say yes or no.';
+export const SAY_AGAIN = 'I did not catch that. Please say it again.';
+export const ALREADY_SENT = 'Your request was already sent. To withdraw it, ask for its status.';
+/** What a no, and a 2, get. */
+export const REFUSED: Readonly<Record<Kind, string>> = {
+  draft: 'Request cancelled. Nothing was sent.',
+  withdrawal: 'Nothing was sent. Your request was not withdrawn and is still open.',
+};
+export const TIMED_OUT =
+  'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
+/** The same for each question. */
+export const TIME_IS_UP: Readonly<Record<Kind, string>> = {
+  draft: TIMED_OUT,
+  withdrawal: 'The offer to withdraw timed out. Nothing was sent. Your request was not withdrawn.',
+};
+
+/** A line that names a key. */
+export const NAMES_A_KEY = /\b(?:press|key|keypad|hash|star)\b/i;
+
+/* ------------------------------------------------------------------------------------------ *
+ * What the caller says, and what the model makes of it
+ * ------------------------------------------------------------------------------------------ */
+
+export const ASK_FOR_ONE = 'Make the coffee one.';
+export const TOTAL_QUESTION = 'What is my total?';
+export const STATUS_QUESTION = 'What about my request?';
+
+export const answerWith = (intent: Intent, delayMs = 0): FakeIntentStep => ({
+  kind: 'intent',
+  intent,
+  delayMs,
+});
+
+const UNSUPPORTED = answerWith({ kind: 'unsupported' });
+
+/** A change of the instant coffee to one, with the reference the call gave the model for it. */
+function coffeeToOne(context: IntentContext): FakeIntentStep {
+  const coffee = context.candidates.find(({ label }) => /instant coffee/i.test(label));
+  if (coffee === undefined) return answerWith({ kind: 'clarify' });
+  return answerWith({ kind: 'quantityDraft', ref: coffee.ref, absoluteQuantity: 1 });
+}
+
+/** The words as the replies are looked up: lower case, without punctuation. */
+const lookup = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/* ------------------------------------------------------------------------------------------ *
+ * The call
+ * ------------------------------------------------------------------------------------------ */
+
+/** The guard window of the configuration these calls have. */
+export const GUARD_MS = configuration().timing.consentGuardMs;
+/** How long the caller speaks: longer than a sign has to come before the words to show a start. */
+export const SPOKEN_MS = KNOWN_START_LEAD_MS + 700;
+/** From the arming of the gate on: a beginning counts from here. */
+export const FIRST_START_MS = WINDOW_AT_LEAST_MS;
+
+function configuration(modelTimeoutMs?: number): AppConfig {
+  const env = modelTimeoutMs === undefined ? {} : { MODEL_TIMEOUT_MS: String(modelTimeoutMs) };
+  // Built at run time: a well-formed session secret, never a real one.
+  const loaded = loadConfig(env, { generateSessionSecret: () => 's'.repeat(48) });
+  if (!loaded.ok) throw new Error('The default configuration was refused.');
+  return loaded.config;
+}
+
+const captures: LineCapture[] = [];
+
+afterEach(() => {
+  for (const capture of captures.splice(0)) {
+    const logged = capture.textWithoutLoggerNumbers();
+    expect(KEYPAD_CHARACTER.test(logged), 'a log line holds a keypad character').toBe(false);
+  }
+});
+
+export class WholeCall {
+  readonly scheduler: FakeScheduler = createFakeScheduler(1_000_000);
+  readonly fakes: FakeFacades;
+  readonly session: CallSession;
+  readonly player: SpeechPlayer;
+  readonly capture = createLineCapture();
+  /** Everything that was put to the model, oldest first. */
+  readonly asked: string[] = [];
+  readonly #replies = new Map<string, (context: IntentContext) => FakeIntentStep>();
+  readonly #lines: string[] = [];
+  readonly #scripted: ScriptedPlaybackTracker | null;
+  #finished = 0;
+  #seen = 0;
+  /** The next frame of the player with this type is followed by a platform error at once. */
+  #errorAfter: 'dtmf' | 'interrupt' | null = null;
+
+  constructor(tracker: Tracker, mode: Mode, modelTimeoutMs?: number) {
+    captures.push(this.capture);
+    const { scheduler } = this;
+    const config = configuration(modelTimeoutMs);
+    const logger = createLogger({ level: 'trace', destination: this.capture.destination });
+    const handle = CallHandleSchema.parse('spokenanswercall');
+    this.fakes = createFakeFacades({
+      clock: scheduler,
+      call: handle,
+      start: mode === 'staffed' ? 'linked' : 'unpaired',
+    });
+    const parts = { config, logger, clock: scheduler, scheduler };
+    const intents = createFakeIntentProvider({
+      ...parts,
+      timeoutMs: config.timing.modelTimeoutMs,
+      fallback: (context) => {
+        this.asked.push(context.utterance);
+        return (this.#replies.get(lookup(context.utterance)) ?? (() => UNSUPPORTED))(context);
+      },
+    });
+    this.#scripted = tracker === 'scripted' ? createScriptedPlaybackTracker() : null;
+    let open = true;
+    const lines = this.#lines;
+    this.session = createCallSession({
+      ...parts,
+      // Built at run time: a well-formed identifier, never a real one.
+      call: { handle, callSid: CallSidSchema.parse('CA' + 'e'.repeat(32)) },
+      port: {
+        get open() {
+          return open;
+        },
+        send(message) {
+          if (open && message.type === 'text') lines.push(message.token);
+          return open;
+        },
+        close() {
+          open = false;
+        },
+      },
+      messages: relayMessages,
+      timing: config.timing,
+      tracker:
+        this.#scripted ??
+        (tracker === 'event'
+          ? createEventPlaybackTracker({ clock: scheduler, logger })
+          : createFailClosedPlaybackTracker()),
+      flow: createCallFlow({ ...parts, call: handle, intents, facades: this.fakes }),
+      readAnswer: yesNo,
+    });
+    this.player = createSpeechPlayer({
+      lines: () => lines,
+      send: (frame) => {
+        this.#deliver(frame);
+        if (this.#errorAfter === null || frame['type'] !== this.#errorAfter) return;
+        this.#errorAfter = null;
+        if (frame['type'] === 'interrupt') this.#cutOff();
+        this.#deliver(relayFrame('error', { description: 'made up' }));
+      },
+      sync: () => this.pass(0),
+    });
+  }
+
+  #deliver(frame: Readonly<Record<string, unknown>>): void {
+    const message = relayMessages.parseInbound(JSON.stringify(frame));
+    if (message.type === 'setup') throw new Error('A set-up message never reaches a session.');
+    this.session.onMessage(message);
+  }
+
+  now(): number {
+    return this.scheduler.now();
+  }
+
+  /** Lets time pass, and what is waiting for the model be worked out. Arrow: it is handed around. */
+  readonly pass = async (ms: number): Promise<void> => {
+    await this.scheduler.advanceByAsync(0);
+    if (ms > 0) await this.scheduler.advanceByAsync(ms);
+  };
+
+  /** The model's answer to these words from now on. */
+  reply(words: string, step: FakeIntentStep | ((context: IntentContext) => FakeIntentStep)): void {
+    this.#replies.set(lookup(words), typeof step === 'function' ? step : () => step);
+  }
+
+  /** What was said since the last look. */
+  heard(): string[] {
+    const fresh = this.#lines.slice(this.#seen);
+    this.#seen = this.#lines.length;
+    return fresh;
+  }
+
+  /** Every line of the call, oldest first. */
+  lines(): readonly string[] {
+    return this.#lines;
+  }
+
+  /** One frame of the platform, now. */
+  async frame(name: RelayFrameName, values: Readonly<Record<string, string>> = {}): Promise<void> {
+    this.#deliver(relayFrame(name, values));
+    await this.pass(0);
+  }
+
+  /** Frames that arrive in one instant, with nothing said in between. */
+  async together(
+    ...frames: readonly (readonly [RelayFrameName, Readonly<Record<string, string>>])[]
+  ): Promise<void> {
+    for (const [name, values] of frames) this.#deliver(relayFrame(name, values));
+    await this.pass(0);
+  }
+
+  async press(keys: string): Promise<void> {
+    for (const digit of keys) await this.frame('dtmf', { digit });
+  }
+
+  /**
+   * A key cuts off what plays, and a platform error comes right after the key or right after the
+   * interrupt that ends the report of the cut. All of it arrives before the call says anything.
+   */
+  async cutWithKeyAndError(key: string, after: 'key' | 'interrupt'): Promise<void> {
+    this.#errorAfter = after === 'key' ? 'dtmf' : 'interrupt';
+    await this.player.cutWithKey(key, { pass: this.pass, answered: 'after-interrupt' });
+    if (this.#errorAfter !== null) throw new Error('No platform error was sent.');
+  }
+
+  /** The words alone, now: the platform gives no sign of when the caller began. */
+  async words(text: string): Promise<void> {
+    await this.frame('promptFinal', { text });
+  }
+
+  /** The caller speaks in silence: the event that speech begins, a while, and the words. */
+  async speak(text: string): Promise<void> {
+    await this.frame('callerSpeaking', { state: 'on' });
+    await this.pass(SPOKEN_MS);
+    await this.frame('callerSpeaking', { state: 'off' });
+    await this.words(text);
+  }
+
+  /** Everything said so far is played to its end, with what comes meanwhile. */
+  async hearOut(): Promise<void> {
+    await this.pass(0);
+    if (this.player.unheard().length === 0) return;
+    await this.player.playOut({ pass: this.pass });
+    this.#finish();
+    await this.pass(0);
+  }
+
+  #finish(): void {
+    if (this.#scripted === null) return;
+    const sent = this.#scripted.sent();
+    for (const { id } of sent.slice(this.#finished)) this.#scripted.finish(id);
+    this.#finished = sent.length;
+  }
+
+  /** The tracker that has to be told learns that what was sent and not heard out was cut off. */
+  #cutOff(): void {
+    if (this.#scripted === null) return;
+    const sent = this.#scripted.sent();
+    for (const { id } of sent.slice(this.#finished)) this.#scripted.interrupt(id);
+    this.#finished = sent.length;
+  }
+
+  /** So long the caller says nothing. Every line that comes is played to its end. */
+  async silence(ms: number): Promise<void> {
+    const until = this.now() + ms;
+    while (this.now() < until) {
+      if (this.player.unheard().length > 0) await this.hearOut();
+      else await this.pass(Math.min(100, until - this.now()));
+    }
+  }
+
+  gate(): 'none' | 'reading' | 'armed' {
+    const state = this.session.gate.pending()?.state;
+    if (state === undefined) return 'none';
+    return state === 'armed' ? 'armed' : 'reading';
+  }
+
+  /** Everything is heard to its end until the gate has just armed on the last line said. */
+  async untilArmed(): Promise<void> {
+    const until = this.now() + 30_000;
+    while (this.now() < until) {
+      if (this.player.unheard().length > 0) await this.hearOut();
+      else if (this.gate() === 'armed') return;
+      else await this.pass(10);
+    }
+    throw new Error(`The gate did not arm. Said last: ${this.#lines.slice(-3).join(' | ')}`);
+  }
+
+  /** The caller answers as soon as a beginning counts. The gate has just armed. */
+  async answer(text: string): Promise<void> {
+    await this.pass(FIRST_START_MS);
+    await this.speak(text);
+  }
+
+  /** How often a request was sent, and how often one was withdrawn: successful or not. */
+  sent(): number {
+    return this.fakes.calls.filter(({ method }) => method === 'request.submit').length;
+  }
+
+  withdrawn(): number {
+    return this.fakes.calls.filter(({ method }) => method === 'request.withdraw').length;
+  }
+}
+
+/** A call whose question is being read back, or has been. */
+export class QuestionCall extends WholeCall {
+  readonly kind: Kind;
+  readonly mode: Mode;
+  /** Whether the call has the default tracker, which never says that a line has finished. */
+  readonly knowsNoEnd: boolean;
+  #sentBefore = 0;
+  #withdrawnBefore = 0;
+
+  constructor({ kind, mode, tracker, modelTimeoutMs }: Setting) {
+    super(tracker, mode, modelTimeoutMs);
+    this.kind = kind;
+    this.mode = mode;
+    this.knowsNoEnd = tracker === 'fail-closed';
+    this.reply(ASK_FOR_ONE, coffeeToOne);
+    this.reply(TOTAL_QUESTION, answerWith({ kind: 'query', field: 'total' }));
+    this.reply(STATUS_QUESTION, answerWith({ kind: 'query', field: 'status' }));
+    this.reply('Help.', answerWith({ kind: 'help' }));
+  }
+
+  get question(): string {
+    return questionOf(this.kind);
+  }
+
+  get withKeys(): string {
+    return questionWithKeys(this.kind);
+  }
+
+  /** The call has its bill, and the lines that say so were heard. */
+  async linked(): Promise<void> {
+    this.session.start();
+    await this.pass(0);
+    // The demo starts here with 1. A linked call goes on to its bill with 2.
+    await this.press(this.mode === 'solo' ? '1' : '2');
+    await this.hearOut();
+    await this.pass(3_000);
+  }
+
+  /** The question was sent, and nothing of it has been played. */
+  async ask(): Promise<void> {
+    await this.linked();
+    await this.askAnew();
+  }
+
+  /** Asks for the change again, on a call with nothing pending. Then as `ask`. */
+  async askAnew(): Promise<void> {
+    await this.pass(3_000);
+    if (this.kind === 'draft') {
+      await this.draftRead();
+      return;
+    }
+    await this.openRequest();
+    this.heard();
+    await this.press('6');
+    await this.pass(0);
+    // Whether the question ends there is a matter of its own test: this only says that it is asked.
+    expect(this.heard().at(-1), 'the offer to withdraw').toContain(this.question);
+    this.#withdrawnBefore = this.withdrawn();
+  }
+
+  async draftRead(): Promise<void> {
+    await this.speak(ASK_FOR_ONE);
+    await this.pass(0);
+    expect(this.heard().at(-1), 'the request is read back').toContain(questionOf('draft'));
+    this.#sentBefore = this.sent();
+    this.#withdrawnBefore = this.withdrawn();
+  }
+
+  /**
+   * The confirmation was given just now: its outcome is heard. A request that was sent reaches the
+   * cashier's screen meanwhile.
+   */
+  async hearOutcome(): Promise<void> {
+    await this.hearOut();
+    const last = this.fakes.requests.sent().at(-1);
+    if (last?.status === 'QUEUED') {
+      this.fakes.requests.update(last.requestId, { status: 'DELIVERED' });
+    }
+    await this.pass(1_000);
+    await this.hearOut();
+  }
+
+  /**
+   * One fresh yes to the question just heard. When another line was said since the question, as the
+   * one for a key that came too early is, a first yes gets the question again and does nothing.
+   */
+  async freshYes(): Promise<void> {
+    await this.untilArmed();
+    if (this.lines().at(-1)?.includes(this.question) !== true) {
+      await this.answer('Yes.');
+      this.expectNothing('a yes after another line');
+      expect(this.lines().at(-1)).toContain(this.question);
+      await this.untilArmed();
+    }
+    await this.answer('Yes.');
+  }
+
+  /** The cashier declines the open request, so that the next one can be asked for. */
+  async declineOpen(): Promise<void> {
+    const open = this.fakes.requests.sent().at(-1);
+    if (open === undefined) throw new Error('No request was sent.');
+    this.fakes.requests.update(open.requestId, { status: 'DECLINED', decision: 'declined' });
+    await this.silence(3_000);
+  }
+
+  /** A request on the cashier's screen, sent with 1. */
+  private async openRequest(): Promise<void> {
+    const open = this.fakes.requests.sent().find(({ status }) => status === 'DELIVERED');
+    if (open !== undefined) return;
+    if (this.knowsNoEnd) this.#placeRequest();
+    else {
+      await this.draftRead();
+      await this.untilArmed();
+      await this.press('1');
+    }
+    await this.hearOutcome();
+    this.#sentBefore = this.sent();
+  }
+
+  /**
+   * A request of this call that is open already. A call that never knows whether a question was heard
+   * cannot send one, so it is placed as if it had been sent before.
+   */
+  #placeRequest(): void {
+    const coffee = this.fakes.register.line('COF-I');
+    if (coffee === null) throw new Error('No instant coffee is on the bill.');
+    const made = this.fakes.draft.create(coffee.lineId, { kind: 'setQuantity', quantity: 1 });
+    if (!made.ok) throw new Error(`The request was refused: ${made.error}`);
+    const { draft } = made.value;
+    const placed = this.fakes.request.submit({
+      id: 'placed-before',
+      call: this.fakes.callHandle,
+      subject: { kind: 'draft', draftId: draft.draftId },
+      targetVersion: draft.lineVersion,
+      state: 'consumed',
+    });
+    if (!placed.ok) throw new Error(`The request was refused: ${placed.error}`);
+  }
+
+  /** How many requests were sent and withdrawn since the question was asked. */
+  #done(): readonly [number, number] {
+    return [this.sent() - this.#sentBefore, this.withdrawn() - this.#withdrawnBefore];
+  }
+
+  /** Nothing was sent or withdrawn since the question was asked. */
+  expectNothing(why = 'nothing was sent or withdrawn'): void {
+    expect(this.#done(), why).toEqual([0, 0]);
+  }
+
+  /** What the question asks for was done exactly once, and nothing else. */
+  expectOnce(): void {
+    expect(this.#done(), 'exactly once').toEqual(this.kind === 'draft' ? [1, 0] : [0, 1]);
+    const status = this.fakes.requests.sent().at(-1)?.status;
+    if (this.kind === 'withdrawal') expect(status).toBe('WITHDRAWN');
+    else expect(status).not.toBe('WITHDRAWN');
+  }
+}
+
+/** The question was sent just now, and nothing of it has been played. */
+export async function asking(setting: Setting): Promise<QuestionCall> {
+  const call = new QuestionCall(setting);
+  await call.ask();
+  return call;
+}
+
+/** The question was heard to its end, and the gate has just armed. */
+export async function armed(setting: Setting): Promise<QuestionCall> {
+  const call = await asking(setting);
+  await call.untilArmed();
+  expect(call.heard()).toEqual([]);
+  return call;
+}
+
+export const titleOf = ({ kind, mode, tracker }: Setting): string =>
+  `a ${kind}, ${mode} call, ${tracker} tracker`;
+
+/** For `describe.each`: the title first, then the setting. */
+export const titledSettings = (settings: readonly Setting[] = SETTINGS) =>
+  settings.map((setting) => [titleOf(setting), setting] as const);

@@ -19,6 +19,7 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
+import { KEYS_ALONE } from './t06-spoken-support.js';
 
 /*
  * Whole requests by the keypad on the app the server runs, with the platform's messages in the order
@@ -77,7 +78,10 @@ function expectOneCard({ world, party: { cashier } }: Call): void {
 }
 
 /** The request of one coffee in the menu. Each menu line is cut off by the key that answers it. */
-async function askOverTheMenu({ party: { caller }, pass }: Call): Promise<void> {
+async function askOverTheMenu(
+  { party: { caller }, pass }: Call,
+  readback: string = ONE_COFFEE.readback,
+): Promise<void> {
   expect(await caller.press('#')).toEqual([menuOpened('Instant coffee, two packets')]);
   await caller.relay.startPlaying({ pass, sentences: 1 });
   await caller.relay.cutWithKey('1', { pass, answered: 'before-stop' });
@@ -86,7 +90,7 @@ async function askOverTheMenu({ party: { caller }, pass }: Call): Promise<void> 
   await caller.relay.cutWithKey('1', { pass, answered: 'after-stop' });
   expect(caller.heard()).toEqual([NEW_QUANTITY]);
   await caller.relay.playOut({ pass });
-  expect(await caller.press('1#')).toEqual([ONE_COFFEE.readback]);
+  expect(await caller.press('1#')).toEqual([readback]);
 }
 
 /** Hears everything to its end and lets the guard window pass. Nothing new is said. */
@@ -111,10 +115,10 @@ async function cutTwice(call: Call): Promise<void> {
   await caller.relay.startPlaying({ pass, sentences: 2 });
   await caller.relay.cutByVoice(SPOKEN, { pass });
   await world.settle();
-  expect(caller.heard()).toEqual([CANNOT_HELP]);
+  expect(caller.heard()).toEqual([CANNOT_HELP, ONE_COFFEE.readback]);
   expectNoCardAnywhere(world, 'a yes over the readback');
   await pass(READ_AGAIN_MS);
-  expect(caller.heard()).toEqual([ONE_COFFEE.readback]);
+  expect(caller.heard(), 'the cut-off reading does not come as well').toEqual([]);
 }
 
 describe('[T06] a whole request in the order of live calls, cut off once by a key and once by the caller’s voice', () => {
@@ -193,7 +197,7 @@ describe('[T06] the event tracker on the real server', () => {
     const { caller } = party;
     expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
     await caller.relay.playOut({ pass });
-    await askOverTheMenu(call);
+    await askOverTheMenu(call, `${ONE_COFFEE.readback}${KEYS_ALONE}`);
     await caller.relay.startPlaying({ pass, sentences: 1 });
     await caller.relay.speak(SPOKEN, { pass });
     expect(caller.heard()).toEqual([]);
@@ -216,7 +220,8 @@ describe('[T06] the event tracker on the real server', () => {
 
     const offer = withdrawOffer('instant coffee');
     expect(await caller.press('6')).toEqual([ON_SCREEN, offer]);
-    await caller.relay.startPlaying({ pass, sentences: 2 });
+    // The news of the screen has played, and the offer is playing.
+    await caller.relay.startPlaying({ pass, sentences: 1 });
     await caller.relay.cutWithKey('1', { pass });
     expect(caller.heard()).toEqual([PLAYBACK_UNCERTAIN, offer]);
     expectOneCard(call);

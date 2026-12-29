@@ -57,8 +57,7 @@ const PROMPT_ONCE_MS = 10_000;
 const NOTHING_AT_WELCOME = 'That key does nothing here. Press 0 to hear the choices again.';
 /** The readback of a removal of the instant coffee, asked for in the keypad menu. */
 const NO_COFFEE_READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? ' +
-  'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 
 /** All that the keys could change: what each side was sent, and what the register holds. */
 function stateOf({ services }: World, cashier: Cashier, caller: Party['caller']): unknown {
@@ -271,6 +270,10 @@ describe('[T02] 8 and 9 on a staffed call', () => {
       expect(caller.heard(), 'after the readback').toEqual([TOO_EARLY]);
       await caller.hearOut();
       await world.pass(5_000);
+      expect(caller.heard(), 'nobody answers after that line: the request again').toEqual([
+        ONE_COFFEE.readback,
+      ]);
+      await caller.hearReadbackOut();
       expect(caller.heard(), 'nothing more by itself').toEqual([]);
       expectNothingSent();
       expectNoSimulatedCashier(shop);

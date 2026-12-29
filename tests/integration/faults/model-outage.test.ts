@@ -16,7 +16,6 @@ import {
   APPLIED,
   COFFEE_READBACK,
   ITEMS,
-  JUST_SPOKEN,
   NO_BREAD,
   ONE_COFFEE,
   ON_SCREEN,
@@ -49,7 +48,7 @@ import { expectLinked } from './helpers/after-fault.js';
  * key once.
  */
 
-/** Said while a readback is about to be read again: the readback gives the keys (EC-MODEL-01). */
+/** Said while a request waits: it names no key, and the request is read again (EC-MODEL-01). */
 const RECOVERY_ALONE = "Sorry, I didn't catch that.";
 
 /** Said once when a question has had no answer for this long (docs/FEATURES.md, section 6.8). */
@@ -86,7 +85,7 @@ async function askByKeypad(caller: Caller): Promise<void> {
 }
 
 describe('[T12] the language model is out of reach', () => {
-  it('[T12] through a whole staffed call: every spoken word gets the recovery line, over a readback too, where it names no key and the next 1 does not count; the keypad takes one correction to one card, the outcome is heard once and 3 and Ready give the fresh total [EC-MODEL-01, EC-MODEL-09]', async () => {
+  it('[T12] through a whole staffed call: every spoken word gets the recovery line, over a readback too, where it names no key, the request is read again and only a 1 after that counts; the keypad takes one correction to one card, the outcome is heard once and 3 and Ready give the fresh total [EC-MODEL-01, EC-MODEL-09]', async () => {
     const { world, a, b } = await openTwoLanes();
     const other = markLane(world, b);
     const { cashier, caller } = a;
@@ -103,14 +102,8 @@ describe('[T12] the language model is out of reach', () => {
     expect(said).toEqual([RECOVERY_ALONE, COFFEE_READBACK]);
     expect(cashier.cards(), 'words send nothing').toEqual([]);
     await caller.hearReadbackOut();
-    // The words were never worked out, so the first 1 after them does not count.
-    const held = await caller.press('1');
-    await world.pass(world.config.timing.alertQuietMs);
-    held.push(...caller.heard());
-    expect(held).toHaveLength(1);
-    expect(held[0]?.startsWith(JUST_SPOKEN), held[0]).toBe(true);
-    expect(cashier.cards()).toEqual([]);
-    await caller.hearOut();
+    // The request was read again after the words, so the first 1 to that reading counts.
+    expect(caller.heard()).toEqual([]);
     expect(await caller.press('1')).toEqual([SENDING, ON_SCREEN]);
     expect(cashier.cards()).toHaveLength(1);
     await caller.hearOut();

@@ -1,6 +1,7 @@
 import type { DraftId } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { WINDOW_AT_LEAST_MS } from '../../../../src/voice/session/call/certainly-after.js';
 import type { ScriptedPlaybackTracker } from '../../../../src/voice/session/index.js';
 import { sessionPrompts } from '../../../../src/voice/templates/index.js';
 import {
@@ -33,6 +34,7 @@ import {
   sayPartly,
   settle,
   speakOverReadbacks,
+  speakUp,
   spokenAfter,
   spokenNameOf,
   submitCalls,
@@ -45,9 +47,13 @@ import {
 /*
  * The consent rules of docs/FEATURES.md (F05, section 6.5) and docs/TEST_PLAN.md (T06), through the
  * draft dialog's entry points and the real consent gate, with the scripted playback tracker: the
- * test says when a readback finished playing. Nothing is ever sent without a fresh 1 after a
- * finished readback and the guard window, and speech never sends, cancels or ends anything.
+ * test says when a readback finished playing. Nothing is ever sent without a fresh 1, or a clear yes
+ * that certainly began after a finished readback and the guard window. A clear no cancels. No other
+ * speech sends, cancels or ends anything.
  */
+
+/** The line before the question is asked again for a yes that did not count. */
+const NOT_SENT_YET = 'Nothing was sent yet. Let me ask again.';
 
 type Call = DialogHarness<ScriptedPlaybackTracker>;
 
@@ -97,7 +103,7 @@ function expectDraftEnded(h: Call, draftId: DraftId, reason: 'cancelled' | 'paus
 }
 
 describe('[T06] the readback and its confirmation', () => {
-  it('[T06] the readback names the item, says the current and proposed counts in words and ends with the instruction to press 1; the confirmation is bound to the call, the draft and the line version', () => {
+  it('[T06] the readback names the item, says the current and proposed counts in words and ends with its question; the confirmation is bound to the call, the draft and the line version', () => {
     const h = coffeeToOne();
     const confirmation = pendingOf(h);
     expect(confirmation.call).toBe(h.fake.callHandle);
@@ -109,13 +115,124 @@ describe('[T06] the readback and its confirmation', () => {
   });
 });
 
-describe('[T06] speech never consents', () => {
-  it('[T06] spoken yes, send it, a partial transcript and spoken cancel, approve or withdraw phrases send nothing and end nothing; a fresh 1 then sends once (EC-CONS-03)', () => {
+/** A yes that comes before it can count: how it gets there from a readback that is playing. */
+const YES_TOO_SOON: readonly {
+  readonly when: string;
+  readonly say: (h: Call, yes: string) => void;
+}[] = [
+  { when: 'while the readback plays', say },
+  {
+    when: 'at the last moment of the guard window',
+    say: (h, yes) => {
+      finishReadback(h);
+      wait(h, GUARD_MS - 1);
+      say(h, yes);
+    },
+  },
+  {
+    when: 'begun in the guard window, said after it',
+    say: (h, yes) => {
+      finishReadback(h);
+      speakUp(h, yes);
+    },
+  },
+  {
+    when: 'just as that window ends, start unknown',
+    say: (h, yes) => {
+      arm(h);
+      say(h, yes);
+    },
+  },
+];
+
+const TWO_FORMS = ['yes', 'send it'] as const;
+
+describe('[T06] of all speech, only a clear yes to a question heard to its end consents', () => {
+  it.each(TWO_FORMS)(
+    '[T06] a spoken "%s" that certainly began after the readback and its guard window sends exactly one request; the same words again, and a 1, send nothing more (EC-CONS-14)',
+    (yes) => {
+      const h = coffeeToOne();
+      arm(h);
+      wait(h, WINDOW_AT_LEAST_MS);
+      expectNothingSent(h, 'the caller has not answered yet');
+      speakUp(h, yes);
+      expectCoffeeToOneSent(h);
+
+      speakUp(h, yes);
+      press(h, '1');
+      wait(h, SPEECH_DRAIN_MS);
+      expectCoffeeToOneSent(h);
+      expect(h.flow.consents, 'the gate reported one consent').toHaveLength(1);
+      expect(submitCalls(h.fake), 'one submit').toHaveLength(1);
+    },
+  );
+
+  it.each(YES_TOO_SOON.flatMap((moment) => TWO_FORMS.map((yes) => ({ ...moment, yes }))))(
+    '[T06] a spoken "$yes" $when sends nothing and ends nothing: the caller hears that nothing was sent yet and the question once more, and only a fresh 1 after that reading sends once (EC-CONS-03)',
+    ({ yes, say: sayTooSoon }) => {
+      const h = coffeeToOne();
+      const draftId = currentDraftId(h.fake);
+      const first = readbackInFlight(h);
+      readbackText(h);
+      const mark = h.port.mark();
+      sayTooSoon(h, yes);
+      expectNothingSent(h);
+
+      const again = readbackInFlight(h);
+      expect(again, 'a new reading').not.toBe(first);
+      const text = textOf(h, again);
+      expectReadback(text, { item: coffeeName(h), counts: ['two', 'one'] });
+      expect(h.port.texts(mark), 'what the caller hears').toEqual([NOT_SENT_YET, text]);
+      expect(discardCalls(h.fake), 'the draft is not discarded').toEqual([]);
+      expect(h.flow.endings, 'nothing ended').toEqual([]);
+      expect(pendingOf(h).subject).toEqual({ kind: 'draft', draftId });
+
+      press(h, '1');
+      expectNothingSent(h, 'a 1 while the question is asked again');
+      arm(h);
+      expectNothingSent(h, 'the yes does not count later');
+      press(h, '1');
+      expectCoffeeToOneSent(h);
+    },
+  );
+
+  it.each([
+    { no: 'no', when: 'while the readback plays', armFirst: false },
+    { no: 'no', when: 'after it has finished', armFirst: true },
+    { no: 'cancel it', when: 'while the readback plays', armFirst: false },
+    { no: 'cancel it', when: 'after it has finished', armFirst: true },
+  ])(
+    '[T06] a spoken "$no" $when cancels the draft, and a yes and a 1 after it send nothing (EC-CONS-10)',
+    ({ no, armFirst }) => {
+      const h = coffeeToOne();
+      const draftId = currentDraftId(h.fake);
+      if (armFirst) arm(h);
+      say(h, no);
+      expectDraftEnded(h, draftId, 'cancelled');
+      wait(h, SPEECH_DRAIN_MS);
+      speakUp(h, 'yes');
+      press(h, '1');
+      expectNothingSent(h);
+    },
+  );
+
+  it('[T06] spoken approve, apply, close, decline and withdraw phrases, a yes with other words and a partial yes send nothing and end nothing; a fresh 1 then sends once (EC-CONS-03)', () => {
     const h = coffeeToOne();
     const draftId = currentDraftId(h.fake);
     arm(h);
-    for (const words of ['yes', 'send it', 'cancel it', 'approve it', 'withdraw it']) {
-      say(h, words);
+    wait(h, WINDOW_AT_LEAST_MS);
+    for (const words of [
+      'approve it',
+      'yes approve it',
+      'apply it',
+      'close it',
+      'decline it',
+      'withdraw it',
+      'yes but not yet',
+      'yes and the tea',
+    ]) {
+      speakUp(h, words);
+      expectNothingSent(h, words);
     }
     sayPartly(h, 'yes');
     wait(h, SPEECH_DRAIN_MS);

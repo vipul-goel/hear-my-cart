@@ -15,6 +15,7 @@ import {
   createLogger,
   type LineCapture,
 } from '../../../src/logging/index.js';
+import { yesNo } from '../../../src/voice/dialog/spoken/index.js';
 import {
   REPLAY_HOLD_LIMIT_MS,
   createCallSession,
@@ -31,6 +32,7 @@ import {
   type ConsumedKeyResult,
   type EventPlaybackTracker,
   type EventPlaybackTrackerDeps,
+  type PendingAnswerResult,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
   type SessionPrompts,
@@ -114,11 +116,17 @@ export const UNCERTAIN_LINE =
   'Test line: it is not certain the request was heard, nothing was sent.';
 export const STOPPED_LINE = 'Test line: the request was interrupted again, nothing was sent.';
 export const FEED_LOSS_LINE = 'Test line: the register feed was lost.';
+/** The lines for a spoken yes that did not count, one for each kind of question. */
+export const NOT_COUNTED_LINES = {
+  draft: 'Test line: that answer was not used, so the request was not sent.',
+  withdrawal: 'Test line: that answer was not used, so the request was not withdrawn.',
+} as const;
 
 export const PROMPTS: SessionPrompts = {
   consentUncertain: () => UNCERTAIN_LINE,
   readbackStopped: () => STOPPED_LINE,
   feedLoss: () => FEED_LOSS_LINE,
+  answerNotCounted: (subject) => NOT_COUNTED_LINES[subject],
 };
 
 /** Distinct readbacks, one per kind of request in these tests. */
@@ -248,6 +256,12 @@ export const FLOW_METHODS = [
 ] as const;
 export type FlowMethod = (typeof FLOW_METHODS)[number];
 
+/** What the gate did with a spoken answer, and the confirmation as the flow was given it. */
+export interface GateAnswerReport {
+  readonly result: PendingAnswerResult;
+  readonly pending: Confirmation | null;
+}
+
 /** One call of a flow method, with the session object it was handed, kept as it was received. */
 export interface Handed {
   readonly method: FlowMethod;
@@ -269,6 +283,11 @@ export class RecordingFlow implements CallFlow {
   readonly consents: Confirmation[] = [];
   readonly endings: Ending[] = [];
   readonly gateKeys: ConsumedKeyResult[] = [];
+  /**
+   * Every report of a spoken answer, in order. Kept beside `handed` and not in it: a session made
+   * without a way to read answers never gives one.
+   */
+  readonly gateAnswers: GateAnswerReport[] = [];
   readonly callEnds: CallEndSource[] = [];
   /** Every flow call in order, with the session it was handed. */
   readonly handed: Handed[] = [];
@@ -336,6 +355,10 @@ export class RecordingFlow implements CallFlow {
     this.onGateKey(result, pending, session);
   }
 
+  gateAnswer(result: PendingAnswerResult, pending: Confirmation | null): void {
+    this.gateAnswers.push({ result, pending });
+  }
+
   ended(source: CallEndSource, session: FlowSessionLike): void {
     this.#record('ended', session);
     this.callEnds.push(source);
@@ -361,9 +384,18 @@ function build<Tracker extends PlaybackTracker>(tracker: Tracker): Harness<Track
   return buildWith(() => tracker);
 }
 
+export interface BuildOptions {
+  /**
+   * True when the session reads a final transcript as a yes or a no, with the list the server uses.
+   * Default: false, and then speech is never an answer.
+   */
+  readonly readsAnswers?: boolean;
+}
+
 /** A session with a tracker that is made from the clock and the logger of the call. */
 export function buildWith<Tracker extends PlaybackTracker>(
   makeTracker: (deps: EventPlaybackTrackerDeps) => Tracker,
+  { readsAnswers = false }: BuildOptions = {},
 ): Harness<Tracker> {
   const scheduler = createFakeScheduler(START_MS);
   const port = new RecordingPort();
@@ -386,6 +418,7 @@ export function buildWith<Tracker extends PlaybackTracker>(
     timing: TIMING,
     tracker,
     flow,
+    ...(readsAnswers ? { readAnswer: yesNo } : {}),
   });
   return { scheduler, port, tracker, flow, session, call, log };
 }

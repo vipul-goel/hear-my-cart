@@ -83,7 +83,7 @@ describe('[F05] a new change while a request is open, in a whole call', () => {
   it('[F05] with the offer to withdraw the bread request heard to the end, "take some of the coffee off" gets only the open-request line, followed in the same text by the offer still waiting with its keys, and nothing is withdrawn', async () => {
     const conversation = await breadRequestOpen({ filterCoffee: false });
     await press(conversation, '6');
-    // The offer names the bread and ends with the instruction to press 1: heard to the end.
+    // The offer names the bread and ends with its question: heard to the end.
     const offer = await armReadback(conversation, 'bread');
     expect(offer.text, 'what was heard to the end is the offer to withdraw').toMatch(
       /\bwithdraw\b/i,

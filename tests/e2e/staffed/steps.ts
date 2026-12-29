@@ -46,6 +46,9 @@ const { coffee, rice, bread } = ITEMS;
 const MAKE_COFFEE_ONE = 'Ask them to make the instant coffee one.';
 const offer = rice.offerDiscountPaise ?? 0;
 
+/** A silence after a line that followed a request: the request is read again by the end of it. */
+const SILENCE_MS = 5_000;
+
 /** The totals above, against the sample data they follow from. */
 const FROM_SAMPLE_DATA: Readonly<Record<keyof typeof TOTALS, number>> = {
   sample: SAMPLE_TOTAL_PAISE,
@@ -134,38 +137,62 @@ export function cardSent({ reg }: Checkout, item: DemoItem): RequestCard {
 }
 
 /**
- * The caller has just been read a request back. A 1 before the end of the readback sends nothing;
- * one fresh 1 after it has finished sends one card, which the page shows with the bill unchanged.
- * The call says that the card is on the screen only once the page's receipt has been processed.
- *
- * The receipt is held on the server's clock until the caller has heard "Sending your request.": the
- * page answers in its own time, and the call rightly drops that line once the card is on the screen.
- * journey.spec.ts has a request with no hold, whose receipt is taken as the page sends it.
+ * The caller has just been read a request back, in these words. A 1 before the end of the readback
+ * sends nothing, and the call says so. Nobody answers after that line, so the request is read again,
+ * once. One fresh 1 after that has finished sends the request, as `confirmRequest` checks.
  */
 export async function sendRequest(
   shop: Shop,
   checkout: Checkout,
   call: PhoneCall,
   item: DemoItem,
+  readback: string,
 ): Promise<Locator> {
   const { reg, lane } = checkout;
-  const { faults } = shop.app.services;
-  if (faults === null) throw new Error('The register has no fault switch.');
   const before = await reg.cards().count();
-  const revision = shop.bill(lane).revision;
-  faults.setReceiptFault(lane, { kind: 'delay', delayMs: 1 });
+  const { revision } = shop.bill(lane);
 
   // The early 1 is answered once the readback has played, and that 1 does not count later.
   expect(await call.press('1'), 'a 1 before the end of the readback').toEqual([]);
   await call.hearOut();
   expect(call.heard()).toEqual([TOO_EARLY]);
+  await call.hearOut();
+  await shop.pass(SILENCE_MS);
+  expect(call.heard(), 'nobody answers after that line: the request again').toEqual([readback]);
   await call.hearReadbackOut();
-  expect(call.heard()).toEqual([]);
+  expect(call.heard(), 'nothing after the request').toEqual([]);
   await expect(reg.cards()).toHaveCount(before);
   expect(shop.app.services.requests.openCards(lane)).toEqual([]);
+  expect(shop.bill(lane).revision, 'an early 1 changes nothing on the bill').toBe(revision);
+
+  return confirmRequest(shop, checkout, call, item, () => call.press('1'));
+}
+
+/**
+ * The caller confirms a request that has been read out to its end, with this answer: one card is
+ * sent, which the page shows with the bill unchanged. The call says that the card is on the screen
+ * only once the page's receipt has been processed.
+ *
+ * The receipt is held on the server's clock until the caller has heard "Sending your request.": the
+ * page answers in its own time, and the call rightly drops that line once the card is on the screen.
+ * journey.spec.ts has a request with no hold, whose receipt is taken as the page sends it.
+ */
+export async function confirmRequest(
+  shop: Shop,
+  checkout: Checkout,
+  call: PhoneCall,
+  item: DemoItem,
+  answer: () => Promise<string[]>,
+): Promise<Locator> {
+  const { reg, lane } = checkout;
+  const { faults } = shop.app.services;
+  if (faults === null) throw new Error('The register has no fault switch.');
+  const before = await reg.cards().count();
+  const { revision } = shop.bill(lane);
+  faults.setReceiptFault(lane, { kind: 'delay', delayMs: 1 });
 
   const since = reg.frames.mark();
-  expect(await call.press('1')).toEqual([SENDING]);
+  expect(await answer()).toEqual([SENDING]);
   const card = reg.card(item);
   await expect(reg.cardStatus(card)).toHaveText(CARD_STATUS.queued);
   await reg.frames.waitForCommand('CardRendered', () => true, { since });
@@ -206,7 +233,7 @@ export async function requestOneCoffee(
   words?: string,
 ): Promise<Locator> {
   await askForOneCoffee(shop, call, words);
-  const card = await sendRequest(shop, checkout, call, coffee);
+  const card = await sendRequest(shop, checkout, call, coffee, COFFEE_READBACK);
   await expect(checkout.reg.cardRequest(card)).toHaveText('Change the quantity from 2 to 1');
   return card;
 }

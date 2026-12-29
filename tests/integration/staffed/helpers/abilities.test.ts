@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { SAY_YES_OR_NO } from '../t06-spoken-support.js';
 import {
   APPLIED,
   APPROVED_WAITING,
@@ -139,6 +140,8 @@ describe('[T01] both lanes at once', () => {
     await askFor(world, b, ONE_FILTER_COFFEE);
     await a.caller.hearReadbackOut();
     await b.caller.hearReadbackOut();
+    // The first caller said nothing while the second one heard the readback out.
+    expect(a.caller.heard()).toEqual([SAY_YES_OR_NO]);
     a.caller.relay.press('1');
     b.caller.relay.press('1');
     await world.settle();

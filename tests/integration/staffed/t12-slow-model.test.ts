@@ -253,6 +253,10 @@ describe('[T06] [T12] a slow model and a request', () => {
     await caller.hearReadbackOut();
     expect(caller.heard(), 'what the early 1 gets').toEqual([TOO_EARLY]);
     await caller.hearOut();
+    expect(caller.heard(), 'nobody answers after that line: the request again').toEqual([
+      ONE_COFFEE.readback,
+    ]);
+    await caller.hearReadbackOut();
     expect(caller.heard()).toEqual([]);
     expect(cashier.cards()).toEqual([]);
     expect(await caller.press('1')).toEqual([SENDING, ON_SCREEN]);

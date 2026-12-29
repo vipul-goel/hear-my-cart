@@ -98,8 +98,12 @@ export const MONEY = /\b(?:rupees?|paise|paisa)\b|₹/i;
 /** A clarifying question. */
 export const CLARIFYING = /\?|\bwhich\b/i;
 
-/** The instruction at the end of a readback. */
-const PRESS_ONE = /\bpress\s+(?:1(?!\d)|one\b)/i;
+/**
+ * The end of a readback, and of an offer to withdraw: its question. From the second answer in a row
+ * that the call did not understand on, one sentence with the keys follows it.
+ */
+const QUESTION_AT_THE_END =
+  /(?:^|[.?!] )(?:Ask the cashier (?:to change [^.?!]+ to [^.?!]+|to remove this item from the bill|for a (?:price|discount) review of this item)|Do you want to withdraw your request(?: for [^.?!]+)?)\?(?: Say yes or no, or press 1 for yes, 2 for no\.)?$/;
 
 /** Any key, named as the call names keys. */
 const ANY_KEY = /(?<![\p{L}\p{N}])[0-9](?![\p{L}\p{N}])|\b(?:star|hash|pound)\b/iu;
@@ -173,8 +177,8 @@ export function expectItemOffered(spoken: readonly string[]): void {
 }
 
 /**
- * Fails unless the text is a readback: it names the item, says each count given as a word, and its
- * last sentence is the instruction to press 1 (FEATURES 6.5).
+ * Fails unless the text is a readback: it names the item, says each count given as a word, and it
+ * ends with its question (FEATURES 6.5).
  */
 export function expectReadback(
   text: string,
@@ -184,9 +188,7 @@ export function expectReadback(
   for (const count of expected.counts ?? []) {
     expect(text, `the readback says "${count}"`).toMatch(wholeWords(count));
   }
-  expect(sentences(text).at(-1) ?? '', 'the readback ends with the instruction to press 1').toMatch(
-    PRESS_ONE,
-  );
+  expect(text, 'the readback ends with its question').toMatch(QUESTION_AT_THE_END);
 }
 
 /**
@@ -507,12 +509,24 @@ export async function say(
   text: string,
   options: { readonly partials?: readonly string[] } = {},
 ): Promise<void> {
-  if (!haveSpoken.has(conversation)) {
-    conversation.call.sendInfo({ name: 'clientSpeaking', value: 'on' });
-    await wait(conversation, UTTERANCE_MS);
-    conversation.call.sendInfo({ name: 'clientSpeaking', value: 'off' });
-  }
+  if (!haveSpoken.has(conversation)) await reportSpeaking(conversation);
   await sayWords(conversation, text, options);
+}
+
+/** The platform reports that the caller begins to speak and, `UTTERANCE_MS` later, that it is over. */
+async function reportSpeaking(conversation: Conversation): Promise<void> {
+  conversation.call.sendInfo({ name: 'clientSpeaking', value: 'on' });
+  await wait(conversation, UTTERANCE_MS);
+  conversation.call.sendInfo({ name: 'clientSpeaking', value: 'off' });
+}
+
+/**
+ * One complete caller utterance, as the platform reports it on a quiet call: that the caller begins to
+ * speak and, `UTTERANCE_MS` later, the final prompt. So the call can tell when the words began.
+ */
+export async function speakUp(conversation: Conversation, text: string): Promise<void> {
+  await reportSpeaking(conversation);
+  await sayWords(conversation, text);
 }
 
 /**
@@ -628,7 +642,7 @@ function gateSpeech(conversation: Conversation): Set<string> {
 
 /**
  * Every readback of an item the call sent, oldest first: speech of the consent gate that names the
- * item and ends with the instruction to press 1.
+ * item and ends with its question.
  */
 export function readbacksOf(conversation: Conversation, item: string): SentUtterance[] {
   const gate = gateSpeech(conversation);
@@ -639,7 +653,7 @@ export function readbacksOf(conversation: Conversation, item: string): SentUtter
       (utterance) =>
         gate.has(utterance.id) &&
         named.test(utterance.text) &&
-        PRESS_ONE.test(sentences(utterance.text).at(-1) ?? ''),
+        QUESTION_AT_THE_END.test(utterance.text),
     );
 }
 
@@ -679,10 +693,7 @@ export function expectEveryDraftReadBack(conversation: Conversation): void {
   const gate = gateSpeech(conversation);
   const readbacks = conversation.tracker
     .sent()
-    .filter(
-      (utterance) =>
-        gate.has(utterance.id) && PRESS_ONE.test(sentences(utterance.text).at(-1) ?? ''),
-    );
+    .filter((utterance) => gate.has(utterance.id) && QUESTION_AT_THE_END.test(utterance.text));
   for (const made of draftsMade(conversation.fake)) {
     const madeAt = made.draft.expiresAt - DRAFT_EXPIRY_MS;
     const item = wholeWords(made.line.item.spokenName);

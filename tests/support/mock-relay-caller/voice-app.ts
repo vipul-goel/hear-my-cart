@@ -38,6 +38,8 @@ import {
 import { createVoiceWiring, type VoiceWiring } from '@hear-my-cart/server/wiring';
 import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
 
+import { yesNo } from '../../../apps/server/src/voice/dialog/spoken/index.js';
+
 /*
  * A voice app for tests that need a readback to finish playing, and say so themselves.
  *
@@ -62,7 +64,8 @@ import Fastify, { LogController, type FastifyBaseLogger } from 'fastify';
  *   - with neither, a call has no facades: with the voice flow `full` it gets the line that the
  *     full conversation is not available, and the call ends.
  * With facades and the voice flow `full`, the call runs the conversation; the probe flow ignores
- * them.
+ * them. As in the real app, only a call of the voice flow `full` can be answered with a spoken yes or
+ * no: the probe flow is confirmed by keys alone.
  *
  * Everything else is the production wiring of the voice plugin, part for part: one call store,
  * one signature validator built from the configuration, the signed webhooks, the signed relay
@@ -299,6 +302,7 @@ export async function createScriptedVoiceApp(
         intents,
         ...(facades === undefined ? {} : { facades }),
       }),
+      ...(config.voiceFlow === 'full' ? { readAnswer: yesNo } : {}),
       metrics,
     });
     session.start();

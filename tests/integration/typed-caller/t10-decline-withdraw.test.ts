@@ -14,6 +14,7 @@ import {
   withdrawOffer,
   withdrawn,
 } from '../staffed/helpers/words.js';
+import { SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import { HOW_MANY, MAKE_IT_ONE, agent, pressed, pressedEarly } from './helpers/screen-words.js';
 import { APPLIED, GUARD_MS, openParty, openShop, type Shop } from './helpers/shop.js';
 
@@ -80,7 +81,10 @@ describe('[T10] a request of a typed call that changes nothing', () => {
     await person.sees(pressed('6'), ...agent(ON_SCREEN));
     await person.types('/1');
     await person.sees(pressedEarly('1'), ...agent(OFFER, TOO_EARLY));
-    await person.seesNothingFor(10_000);
+    // The line about the 1 was the last one said. After a silence the offer is made once more.
+    await person.sees(...agent(OFFER, SAY_YES_OR_NO));
+    expect(cashier.card()).toEqual(card);
+    await person.seesNothingFor(6_000);
     expect(cashier.card()).toEqual(card);
     await person.presses('2', KEPT_OPEN);
     expect(cashier.card()).toEqual(card);

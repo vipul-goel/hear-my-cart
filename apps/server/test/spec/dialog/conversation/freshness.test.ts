@@ -89,7 +89,7 @@ const COFFEE_AGAIN_900 = `Instant coffee was removed and added again. One packet
 const DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const REMOVAL_READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 
 const becauseStale = (what: string): string =>
   `${what} unavailable right now, because the register has stopped sending updates.`;
@@ -1171,7 +1171,8 @@ describe('[T13] a correction and what the caller does', () => {
       expect(heard()).toEqual([
         [0, TOTAL_1140],
         ...menu,
-        [1_200, REMOVAL_READBACK],
+        // In pause nothing said can be an answer, so the question names its two keys.
+        [1_200, `${REMOVAL_READBACK}${paused ? ' Press 1 for yes, 2 for no.' : ''}`],
         [1_900 + SETTLED_MS, TOTAL_1300],
         [sendsAt, SENDING],
         // The caller cut this outcome, so it is kept and said again.

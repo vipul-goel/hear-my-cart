@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { WINDOW_AT_LEAST_MS } from '../../../apps/server/src/voice/session/call/certainly-after.js';
 import { TWO_COFFEES } from '../solo/helpers/words.js';
 import {
   COFFEE_READBACK,
@@ -10,6 +11,7 @@ import {
   TOO_EARLY,
   totalLine,
 } from '../staffed/helpers/words.js';
+import { NOT_COUNTED, SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import { HOW_MANY, MAKE_IT_ONE, agent, pressedEarly, said } from './helpers/screen-words.js';
 import {
   GUARD_MS,
@@ -22,20 +24,19 @@ import {
 } from './helpers/shop.js';
 
 /*
- * A 1 that does not count (docs/FEATURES.md, F05 and section 6.5), typed at a terminal on a lane,
- * with a second lane open. Whether anything was sent is read from the cashiers' screens and from the
+ * A 1 and a yes that do not count (docs/FEATURES.md, F05 and section 6.5), typed at a terminal on a
+ * lane, with a second lane open. Whether anything was sent is read from the cashiers' screens and from the
  * register's own requests, after more time than a card could need.
  */
 
-/** Longer than any line takes to be shown, and shorter than the 45 seconds a request waits. */
-const LATER_MS = 15_000;
+/** Longer than the call waits for an answer before it says something by itself. */
+const LATER_MS = 6_000;
 
 const READBACK = agent(COFFEE_READBACK);
 const ASK_TOTAL = 'What is the total?';
 const TOTAL = totalLine(SAMPLE_TOTAL);
-/** Words that are no question and no request, while a readback waits for its key. As built. */
-const CANNOT_HELP =
-  "I can't help with that. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.";
+/** Words that are no question, no request and no clear yes or no. As built. */
+const CANNOT_HELP = "I can't help with that.";
 
 /** Two lanes, and a person linked to the first. */
 async function linked(): Promise<{ shop: Shop; person: Person }> {
@@ -45,8 +46,13 @@ async function linked(): Promise<{ shop: Shop; person: Person }> {
   return { shop, person };
 }
 
-/** Time passes, and nothing came of that 1, then or later. */
+/**
+ * Time passes, and nothing came of that 1, then or later. The line about it was the last one said, so
+ * after a silence the question comes once more, then the request to answer it, and then nothing.
+ */
 async function expectNothingComesOfIt(shop: Shop, person: Person): Promise<void> {
+  expectNothingSent(shop);
+  await person.sees(...READBACK, ...agent(SAY_YES_OR_NO));
   expectNothingSent(shop);
   await person.seesNothingFor(LATER_MS);
   expectNothingSent(shop);
@@ -70,10 +76,10 @@ describe('[T06] a 1 that sends nothing on a typed call', () => {
     const { shop, person } = await linked();
     await person.says(HOW_MANY, TWO_COFFEES);
     await person.types(MAKE_IT_ONE);
-    // The question to the cashier is on the screen, and the keys are not.
-    await person.sees(said(MAKE_IT_ONE), ...READBACK.slice(0, 2));
+    // The item is on the screen, and the question is not.
+    await person.sees(said(MAKE_IT_ONE), ...READBACK.slice(0, 1));
     await person.types('/1');
-    await person.sees(pressedEarly('1'), ...READBACK.slice(2), ...agent(TOO_EARLY));
+    await person.sees(pressedEarly('1'), ...READBACK.slice(1), ...agent(TOO_EARLY));
     await expectNothingComesOfIt(shop, person);
     await expectAFreshOneSends(shop, person);
   });
@@ -139,21 +145,54 @@ describe('[T06] something said at a readback of a typed call', () => {
 
   it('[T06] a question typed while the readback is being shown, and a 1 in the middle of the new reading: the 1 sends nothing on any lane, and only a fresh 1 after the whole new reading sends', async () => {
     const { shop, person } = await askedDuringReadback();
-    await person.sees(...agent(TOTAL), ...READBACK.slice(0, 2));
+    await person.sees(...agent(TOTAL), ...READBACK.slice(0, 1));
     await person.types('/1');
-    await person.sees(pressedEarly('1'), ...READBACK.slice(2), ...agent(TOO_EARLY));
+    await person.sees(pressedEarly('1'), ...READBACK.slice(1), ...agent(TOO_EARLY));
     await expectNothingComesOfIt(shop, person);
     await expectAFreshOneSends(shop, person);
   });
 
-  it('[T06] "Yes." typed after the whole readback and its guard window sends nothing on any lane, then or later, and no request was ever sent', async () => {
+  /** The readback is on the screen, and its guard window is over. */
+  async function readbackShown(): Promise<{ shop: Shop; person: Person }> {
     const { shop, person } = await linked();
     await person.says(HOW_MANY, TWO_COFFEES);
     await person.says(MAKE_IT_ONE, COFFEE_READBACK);
     await person.seesNothingFor(GUARD_MS);
+    return { shop, person };
+  }
+
+  it('[T06] "Yes." begun just as the guard window is over is too early to be certain: it sends nothing on any lane, then or later, the question is shown again, and no request was ever sent', async () => {
+    const { shop, person } = await readbackShown();
     await person.types('Yes.');
-    await person.sees(said('Yes.'), ...agent(CANNOT_HELP));
-    await expectNothingComesOfIt(shop, person);
+    await person.sees(said('Yes.'), ...agent(NOT_COUNTED.draft, COFFEE_READBACK));
+    expectNothingSent(shop);
+    await person.sees(...agent(SAY_YES_OR_NO));
+    await person.seesNothingFor(LATER_MS);
     await expectNoneWasSent(shop, person);
   });
+
+  it('[T06] "Yes." begun once it is certain to be an answer sends one card, on the caller’s lane alone, and a second "Yes." sends and shows nothing more', async () => {
+    const { shop, person } = await readbackShown();
+    await person.seesNothingFor(WINDOW_AT_LEAST_MS);
+    expectNothingSent(shop);
+    await person.says('Yes.', SENDING, ON_SCREEN);
+    expect(shop.cashiers().map((cashier) => cashier.framesOf('Card').length)).toEqual([1, 0]);
+    await person.says('Yes.');
+    await person.seesNothingFor(LATER_MS);
+    expect(shop.cashiers().map((cashier) => cashier.framesOf('Card').length)).toEqual([1, 0]);
+  });
+
+  it.each(['Yes, approve it.', 'Yes, two bags.', 'Apply it.', 'Okay.'])(
+    '[T06] "%s" typed after the readback sends nothing on any lane, then or later, the question is shown again, and no request was ever sent',
+    async (words) => {
+      const { shop, person } = await readbackShown();
+      await person.seesNothingFor(WINDOW_AT_LEAST_MS);
+      await person.types(words);
+      await person.sees(said(words), ...agent(CANNOT_HELP, COFFEE_READBACK));
+      expectNothingSent(shop);
+      await person.sees(...agent(SAY_YES_OR_NO));
+      await person.seesNothingFor(LATER_MS);
+      await expectNoneWasSent(shop, person);
+    },
+  );
 });

@@ -34,6 +34,7 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
+import { NOT_COUNTED, SAY_YES_OR_NO, hearQuestionAgain } from './t06-spoken-support.js';
 
 /*
  * The consent gate with two calls on two lanes, over the real register socket (docs/TEST_PLAN.md,
@@ -80,15 +81,30 @@ async function pressAndWait(world: World, { caller }: Party, keys: string): Prom
 const CHANGE_AGAIN: ModelAnswer = ONE_COFFEE.answer;
 const TOTAL_ASKED = plainAnswer({ kind: 'query', field: 'total' });
 
-/** Words nobody could place, while a readback that was heard waits for its key. As built. */
-const NOT_UNDERSTOOD_WAITING =
-  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
-/** The same, while an offer to withdraw waits for its key. As built. */
-const NOT_UNDERSTOOD_OFFER =
-  "Sorry, I didn't catch that. Press 7 to hear the offer again, or 2 to keep your request.";
+/** The line for words nobody could place while a question waits. It names no key. */
+const NOT_UNDERSTOOD = "Sorry, I didn't catch that.";
+/** For so long after a request was sent, a bare yes or no is still an answer to its question. */
+const JUST_ANSWERED_MS = 10_000;
 
-describe('[T06] no card without a fresh 1', () => {
-  it('[T06] in one call, a spoken yes, an early 1, digits delivered as the readback ends, an interrupted readback, an expired draft and a 2 each put no card on either lane; a fresh draft and a fresh 1 pressed twice put exactly one card on the own lane (EC-CONS-01, -02, -03, -05, -07, -10, -13, -14)', async () => {
+/**
+ * Hears a line out that answered a key pressed over the question. The question is asked again before
+ * that line has ended here, because the call counts the silence from sooner: it takes a key to have
+ * cut off what was playing, as on a phone, so by its reckoning the line began to play as it was sent.
+ * These calls play the question on to its end, and only then the line.
+ */
+async function hearLineOutAndQuestion(caller: Party['caller'], question: string): Promise<void> {
+  await caller.hearOut();
+  expect(caller.heard(), 'the question again').toEqual([question]);
+}
+
+/** Hears a line out that no question follows by then. */
+async function hearLineOut(caller: Party['caller']): Promise<void> {
+  await caller.hearOut();
+  expect(caller.heard(), 'no question yet').toEqual([]);
+}
+
+describe('[T06] no card without a fresh 1 or a yes that is certainly one', () => {
+  it('[T06] in one call, a spoken yes that came too early, an early 1, digits delivered as the readback ends, an interrupted readback, an expired draft and a 2 each put no card on either lane; a fresh draft and a fresh 1 pressed twice put exactly one card on the own lane (EC-CONS-01, -02, -03, -05, -07, -10, -13, -14)', async () => {
     const { world, a, b } = await openTwoLanes();
     const bystander = markLane(world, b);
     const { caller, cashier } = a;
@@ -96,10 +112,12 @@ describe('[T06] no card without a fresh 1', () => {
     await askFor(world, a, ONE_COFFEE);
     await caller.hearReadbackOut();
     world.model.whenAsked('Yes.', CHANGE_AGAIN);
-    expect(await caller.say('Yes.')).toEqual([NOT_UNDERSTOOD_WAITING]);
+    // The call cannot tell when this yes began, so it may have begun over the readback.
+    expect(await caller.say('Yes.')).toEqual([NOT_COUNTED.draft, ONE_COFFEE.readback]);
+    expect(world.model.asked(), 'a yes is no matter for the model').not.toContain('Yes.');
     await caller.hearEverythingOut();
     expect(caller.heard()).toEqual([]);
-    expectNoCardAnywhere(world, 'a spoken yes');
+    expectNoCardAnywhere(world, 'a spoken yes that came too early');
 
     await askFor(world, a, ONE_COFFEE);
     expect(await caller.press('1')).toEqual([]);
@@ -107,13 +125,14 @@ describe('[T06] no card without a fresh 1', () => {
     expect(caller.heard(), 'the early 1 is answered, and does not count later').toEqual([
       TOO_EARLY,
     ]);
-    await caller.hearOut();
+    await hearLineOutAndQuestion(caller, ONE_COFFEE.readback);
     expectNoCardAnywhere(world, 'a 1 during the readback');
 
     await askFor(world, a, ONE_COFFEE);
     await caller.hearOut();
     expect(await pressAndWait(world, a, '131')).toEqual([TOO_EARLY]);
-    await caller.hearOut();
+    // Nothing was playing when these keys came, so the silence begins only as the line has ended.
+    await hearLineOut(caller);
     expectNoCardAnywhere(world, 'digits delivered as the readback ends');
 
     await askFor(world, a, ONE_COFFEE);
@@ -124,14 +143,21 @@ describe('[T06] no card without a fresh 1', () => {
     expect(await caller.press('1'), 'a 1 while it is read again').toEqual([]);
     await caller.hearReadbackOut();
     expect(caller.heard()).toEqual([TOO_EARLY]);
-    await caller.hearOut();
+    // The key was taken to have cut the readback off, and the silence counted from it was over before
+    // this one had played to its end. So the silence is counted anew, from the end of the line about
+    // the key: nothing while that plays, and the question about 5 seconds after it.
+    await hearLineOut(caller);
+    await world.pass(READ_AGAIN_MS - 1_000);
+    expect(caller.heard(), 'not at once').toEqual([]);
+    await world.pass(3_000);
+    expect(caller.heard(), 'the question, once').toEqual([ONE_COFFEE.readback]);
     expectNoCardAnywhere(world, 'an interrupted readback');
 
     await askFor(world, a, ONE_COFFEE);
     const draftedAt = world.scheduler.now();
     await caller.hearReadbackOut();
     await world.passUntil(draftedAt + DRAFT_LIFE_MS - 1);
-    expect(caller.heard()).toEqual([]);
+    expect(caller.heard(), 'the caller is asked for an answer once').toEqual([SAY_YES_OR_NO]);
     await world.pass(1);
     expect(caller.heard()).toEqual([DRAFT_TIMED_OUT]);
     await caller.hearOut();
@@ -175,16 +201,48 @@ describe('[T06] no card without a fresh 1', () => {
     await caller.hearReadbackOut();
     world.model.whenAsked('Yes, one coffee.', CHANGE_AGAIN);
     expect(await caller.sayUnfinished('Yes, one')).toEqual([]);
-    expect(await caller.say('Yes, one coffee.')).toEqual([NOT_UNDERSTOOD_WAITING]);
-    await caller.hearEverythingOut();
-    expect(caller.heard()).toEqual([]);
-    expect(await pressAndWait(world, a, '1')).toEqual([
-      `${JUST_SPOKEN} Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.`,
-    ]);
+    expectNoCardAnywhere(world, 'a yes that is not finished');
+    const lines = await caller.say('Yes, one coffee.');
+    expect(lines, 'a line, and the question again').toEqual([NOT_UNDERSTOOD, ONE_COFFEE.readback]);
+    expectNoCardAnywhere(world, 'a yes with other words');
+    await hearQuestionAgain(world, caller, 'draft', lines);
     expectNoCardAnywhere(world, 'speech after the readback');
 
     expect(await caller.press('1')).toEqual([SENDING, ON_SCREEN]);
     expectOnlyCard(world, a, cashier.card());
+    expectUntouched(bystander, a);
+  });
+
+  it('[T06] a 1 while words of the caller are still being worked out sends and withdraws nothing, and the call says what is still waiting; the next fresh 1 sends the one card, or withdraws it once (EC-CONS-25)', async () => {
+    const { world, a, b } = await openTwoLanes();
+    const bystander = markLane(world, b);
+    const { caller, cashier } = a;
+    const total = plainAnswer({ kind: 'query', field: 'total' }, { delayMs: 1_000 });
+    world.model.whenAsked("What's the total?", total);
+
+    await askFor(world, a, ONE_COFFEE);
+    await caller.hearReadbackOut();
+    expect(await caller.say("What's the total?")).toEqual([]);
+    expect(await pressAndWait(world, a, '1')).toEqual([
+      `${JUST_SPOKEN} Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.`,
+    ]);
+    expectNoCardAnywhere(world, 'a 1 while the words are worked out');
+    await caller.hearOut();
+    expect(await caller.press('1')).toEqual([SENDING, ON_SCREEN]);
+    const card = cashier.card();
+    expectOnlyCard(world, a, card);
+    await caller.hearOut();
+
+    expect(await caller.press('6')).toEqual([ON_SCREEN, withdrawOffer('instant coffee')]);
+    await caller.hearReadbackOut();
+    expect(await caller.say("What's the total?")).toEqual([]);
+    expect(await pressAndWait(world, a, '1')).toEqual([
+      `${JUST_SPOKEN} The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.`,
+    ]);
+    expectOnlyCard(world, a, card);
+    await caller.hearOut();
+    expect(await caller.press('1')).toEqual([withdrawn('instant coffee', TWO_PACKETS_SHOWN)]);
+    expect(cashier.cardFrames(card.requestId)).toEqual({ cards: 1, updates: 2 });
     expectUntouched(bystander, a);
   });
 
@@ -196,6 +254,8 @@ describe('[T06] no card without a fresh 1', () => {
     await b.caller.hearReadbackOut();
     expectNoCardAnywhere(world, 'two readbacks heard to the end');
     const waiting = markLane(world, b);
+    // The first caller said nothing while the second one heard the readback out.
+    expect(a.caller.heard()).toEqual([SAY_YES_OR_NO]);
 
     expect(await a.caller.press('1')).toEqual([SENDING, ON_SCREEN]);
     const cardOfA = a.cashier.card();
@@ -238,6 +298,8 @@ describe('[T06] no terminal action by voice', () => {
       const { caller, cashier } = a;
       const card = await askAndSend(world, a, ONE_COFFEE);
       await caller.hearOut();
+      await world.pass(JUST_ANSWERED_MS);
+      expect(caller.heard()).toEqual([]);
       const bill = cashier.bill();
       const writes = cashier.writes().length;
 
@@ -255,7 +317,7 @@ describe('[T06] no terminal action by voice', () => {
     },
   );
 
-  it('[T06] the offer to withdraw is taken neither by speech nor by a 1 while it plays; a fresh 1 withdraws the request once (EC-CONS-19)', async () => {
+  it('[T06] the offer to withdraw is taken neither by a yes that came too early nor by a 1 while it plays; a fresh 1 withdraws the request once (EC-CONS-19)', async () => {
     const { world, a, b } = await openTwoLanes();
     const bystander = markLane(world, b);
     const { caller, cashier } = a;
@@ -267,17 +329,19 @@ describe('[T06] no terminal action by voice', () => {
     expect(await caller.press('1')).toEqual([]);
     await caller.hearReadbackOut();
     expect(caller.heard(), 'the early 1 is answered after the offer').toEqual([TOO_EARLY]);
-    await caller.hearOut();
+    await hearLineOutAndQuestion(caller, offer);
     expectOnlyCard(world, a, card);
     world.model.whenAsked('Yes, withdraw it.', () => ({
       kind: 'raw',
       value: { kind: 'withdraw' },
     }));
-    expect(await caller.say('Yes, withdraw it.')).toEqual([NOT_UNDERSTOOD_OFFER]);
-    await caller.hearEverythingOut();
-    expect(await pressAndWait(world, a, '1')).toEqual([
-      `${JUST_SPOKEN} The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.`,
-    ]);
+    expect(await caller.say('Yes, withdraw it.')).toEqual([NOT_COUNTED.withdrawal, offer]);
+    expect(world.model.asked(), 'a yes is no matter for the model').not.toContain(
+      'Yes, withdraw it.',
+    );
+    expectOnlyCard(world, a, card);
+    await caller.hearReadbackOut();
+    expect(caller.heard()).toEqual([]);
     expectOnlyCard(world, a, card);
 
     expect(await caller.press('1')).toEqual([withdrawn('instant coffee', TWO_PACKETS_SHOWN)]);

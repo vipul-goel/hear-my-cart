@@ -626,7 +626,7 @@ describe('[F08] every other case is as before', () => {
     expect(await speak(conversation, QUESTION)).toEqual([TOTAL]);
     const said = await speakOver(conversation, UNCLEAR, conversation.timing.alertQuietMs);
     expect(said).toEqual([
-      expect.stringMatching(/^Sorry, I didn't catch that\./u),
+      "Sorry, I didn't catch that.",
       latestReadback(conversation, COFFEE).text,
     ]);
   });

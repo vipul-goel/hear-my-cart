@@ -36,6 +36,7 @@ import {
   type ContextInput,
 } from '../../../../src/voice/dialog/keypad/index.js';
 import { createPauseDialog } from '../../../../src/voice/dialog/pause/index.js';
+import { yesNo } from '../../../../src/voice/dialog/spoken/index.js';
 import type {
   AlertsDialog,
   CallMode,
@@ -86,13 +87,14 @@ import {
   type FakeFacades,
   type FakeLineSeed,
 } from '../../../../../../tests/support/fake-facade/index.js';
+import { relayFrame } from '../../../../../../tests/support/mock-relay-caller/frames.js';
 import { wholeWords } from '../queries/spoken.js';
 
 /*
  * One call of the conversation's dialog modules, for specification tests at module level: a real
- * call session with a playback tracker the test controls, the fake facades over an in-memory
- * basket, and the dialogs built from their typed entry points. Time moves only on the fake
- * scheduler.
+ * call session with a playback tracker the test controls and the call's own reading of a spoken yes
+ * and no, the fake facades over an in-memory basket, and the dialogs built from their typed entry
+ * points. Time moves only on the fake scheduler.
  *
  * In place of the conversation controller a small test flow routes, and does nothing else: it
  * resolves keys with the keypad tables for the context it is in, applies each context's input when
@@ -628,6 +630,7 @@ function build<Tracker extends PlaybackTracker>(
     timing: { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: COALESCE_MS },
     tracker,
     flow,
+    readAnswer: yesNo,
   });
   session.start();
   scheduler.advanceBy(0);
@@ -699,6 +702,25 @@ export const INTERRUPT_MESSAGE: RelayCallMessage = {
 export function say(h: DialogHarness, text: string): void {
   h.session.onMessage(promptMessage(text, true));
   settle(h);
+}
+
+/**
+ * One complete caller utterance as the platform reports it on a quiet call: the event that the caller
+ * begins to speak and, `UTTERANCE_MS` later, the event that speech is over and the final prompt. So
+ * the call can tell when the words began.
+ */
+export function speakUp(h: DialogHarness, text: string): void {
+  h.session.onMessage(speakingMessage('on'));
+  wait(h, UTTERANCE_MS);
+  h.session.onMessage(speakingMessage('off'));
+  say(h, text);
+}
+
+function speakingMessage(state: 'on' | 'off'): RelayCallMessage {
+  const frame = relayFrame('callerSpeaking', { state });
+  const message = relayMessages.parseInbound(JSON.stringify(frame));
+  if (message.type === 'setup') throw new Error('A set-up message never reaches a session.');
+  return message;
 }
 
 /** Delivers a partial transcript. */
@@ -818,7 +840,7 @@ export function sentences(text: string): string[] {
 
 /**
  * Fails unless the text is a readback: it names the item, says each count given as a word, and
- * ends with the instruction to press 1 (FEATURES 6.5).
+ * ends with its question, what to ask the cashier (FEATURES 6.5).
  */
 export function expectReadback(
   text: string,
@@ -828,8 +850,8 @@ export function expectReadback(
   for (const count of expected.counts ?? []) {
     expect(text, `the readback says "${count}"`).toMatch(wholeWords(count));
   }
-  expect(sentences(text).at(-1) ?? '', 'the readback ends with the instruction to press 1').toMatch(
-    /\bpress\s+1(?!\d)/i,
+  expect(sentences(text).at(-1) ?? '', 'the readback ends with its question').toMatch(
+    /^Ask the cashier (?:to change [^?]+ to [^?]+|to remove this item from the bill|for a (?:price|discount) review of this item)\?$/,
   );
 }
 

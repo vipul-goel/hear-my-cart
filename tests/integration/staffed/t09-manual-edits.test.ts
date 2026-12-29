@@ -41,8 +41,7 @@ const REQUEST_KEPT = 'Nothing was sent. Your request was not withdrawn and is st
 /** The same request once three packets are on the bill: the readback names what is there now. */
 const ONE_COFFEE_OF_THREE: SpokenRequest = {
   ...ONE_COFFEE,
-  readback:
-    'Instant coffee, 200 g packet. Ask the cashier to change three packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
+  readback: 'Instant coffee, 200 g packet. Ask the cashier to change three packets to one?',
 };
 
 interface OpenCard {

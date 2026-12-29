@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { expectNoKey, speak } from '../staffed/spoken-support.js';
+import { SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import {
   BREAD_PRICE,
   BREAD_PRICE_REVIEWED,
@@ -182,7 +183,7 @@ describe('[T02] a caller who wants the request back', () => {
     expect(shop.world.scheduler.now() - receivedAt, 'the 30 seconds are over').toBeGreaterThan(
       LATEST_MS,
     );
-    expect(caller.heard(), 'the offer waits').toEqual([]);
+    expect(caller.heard(), 'the offer waits').toEqual([SAY_YES_OR_NO]);
     expect(reviewsOf(demo), 'not while the offer waits').toBe(0);
     expect(statusesOf(sent)).toEqual(['QUEUED', 'DELIVERED']);
 

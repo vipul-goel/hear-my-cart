@@ -1,6 +1,7 @@
 import type { Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { WINDOW_AT_LEAST_MS } from '../../../../src/voice/session/call/certainly-after.js';
 import type { ScriptedPlaybackTracker } from '../../../../src/voice/session/index.js';
 import {
   SPEECH_DRAIN_MS,
@@ -9,7 +10,12 @@ import {
   pendingOf,
   press,
   quantityChange,
+  readbackInFlight,
+  readbackText,
   say,
+  sayPartly,
+  speakUp,
+  textOf,
   wait,
   withdrawCalls,
   type DialogHarness,
@@ -17,9 +23,13 @@ import {
 
 /*
  * Withdrawal uses the same consent gate as a draft (docs/FEATURES.md, sections 6.2 and 6.5): 6
- * gives the status of an unapproved request and an explicit offer to withdraw it, a fresh 1 after
- * the offer has finished withdraws it once, and 2 keeps it.
+ * gives the status of an unapproved request and an explicit offer to withdraw it. A fresh 1 after
+ * the offer has finished, or a clear yes that certainly began after it, withdraws it once. 2 and a
+ * clear no keep it.
  */
+
+/** The line before the offer is made again for a yes that did not count. */
+const NOT_WITHDRAWN_YET = 'Your request was not withdrawn yet. Let me ask again.';
 
 interface Offered {
   readonly h: DialogHarness<ScriptedPlaybackTracker>;
@@ -90,14 +100,95 @@ describe('[T06] withdrawal through the consent gate', () => {
     expect(h.fake.request.open()?.requestId).toBe(request.requestId);
   });
 
-  it('[T06] spoken withdraw or yes at the withdraw offer withdraws nothing', async () => {
+  it.each(['withdraw it', 'yes'])(
+    '[T06] a spoken "%s" that certainly began after the withdraw offer and its guard window withdraws the request once; the same words again, and a 1, do nothing more (EC-CONS-19)',
+    async (yes) => {
+      const { h } = withdrawOffered();
+      arm(h);
+      wait(h, WINDOW_AT_LEAST_MS);
+      expect(withdrawCalls(h.fake), 'the caller has not answered yet').toEqual([]);
+      speakUp(h, yes);
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake).map((call) => call.result.ok)).toEqual([true]);
+      expect(h.fake.requests.sent().map((sent) => sent.status)).toEqual(['WITHDRAWN']);
+
+      speakUp(h, yes);
+      press(h, '1');
+      wait(h, SPEECH_DRAIN_MS);
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake), 'nothing more is withdrawn').toHaveLength(1);
+      expect(h.fake.requests.sent(), 'nothing more is sent').toHaveLength(1);
+    },
+  );
+
+  it.each(
+    ['withdraw it', 'yes'].flatMap((yes) => [
+      { yes, when: 'while the offer plays', armFirst: false },
+      { yes, when: 'as its guard window ends, start unknown', armFirst: true },
+    ]),
+  )(
+    '[T06] a spoken "$yes" $when withdraws nothing: the caller hears that nothing was withdrawn yet and the offer once more, and only a fresh 1 after that reading withdraws, once',
+    async ({ yes, armFirst }) => {
+      const { h, request } = withdrawOffered();
+      const first = readbackInFlight(h);
+      const offer = readbackText(h);
+      if (armFirst) arm(h);
+      const mark = h.port.mark();
+      say(h, yes);
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake)).toEqual([]);
+      expect(h.fake.request.open()?.requestId).toBe(request.requestId);
+
+      const again = readbackInFlight(h);
+      expect(again, 'a new reading').not.toBe(first);
+      expect(textOf(h, again)).toBe(offer);
+      expect(h.port.texts(mark), 'what the caller hears').toEqual([NOT_WITHDRAWN_YET, offer]);
+      arm(h);
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake), 'the yes does not count later').toEqual([]);
+
+      press(h, '1');
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake).map((call) => call.result.ok)).toEqual([true]);
+    },
+  );
+
+  it('[T06] a spoken no at the withdraw offer keeps the request, and a yes and a 1 after it withdraw nothing (EC-CONS-20)', async () => {
     const { h, request } = withdrawOffered();
     arm(h);
-    say(h, 'withdraw it');
-    say(h, 'yes');
+    say(h, 'no');
+    expect(h.session.gate.pending()).toBeNull();
+    expect(h.flow.endings.map((ending) => ending.reason)).toEqual(['cancelled']);
+    wait(h, SPEECH_DRAIN_MS);
+    speakUp(h, 'yes');
+    press(h, '1');
+    await settleWithdrawal(h);
+    expect(withdrawCalls(h.fake)).toEqual([]);
+    expect(h.fake.request.open()?.requestId, 'the request stays open').toBe(request.requestId);
+  });
+
+  it('[T06] spoken approve, apply, close, cancel and send phrases, a yes with other words and a partial yes at the withdraw offer withdraw nothing', async () => {
+    const { h, request } = withdrawOffered();
+    arm(h);
+    wait(h, WINDOW_AT_LEAST_MS);
+    for (const words of [
+      'approve it',
+      'apply it',
+      'close it',
+      'cancel it',
+      'send it',
+      'yes approve it',
+      'yes but not yet',
+    ]) {
+      speakUp(h, words);
+      await settleWithdrawal(h);
+      expect(withdrawCalls(h.fake), words).toEqual([]);
+    }
+    sayPartly(h, 'yes');
     wait(h, SPEECH_DRAIN_MS);
     await settleWithdrawal(h);
     expect(withdrawCalls(h.fake)).toEqual([]);
     expect(h.fake.request.open()?.requestId).toBe(request.requestId);
+    expect(h.flow.endings, 'nothing ended').toEqual([]);
   });
 });

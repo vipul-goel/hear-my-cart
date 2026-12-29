@@ -7,6 +7,7 @@ import {
   expectOutcomeOnce,
   openTwoLanes,
 } from '../staffed/helpers/index.js';
+import { KEYS_ALONE, SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import {
   ASK_ANOTHER,
   ASK_ANOTHER_PAUSED,
@@ -226,7 +227,7 @@ const WAYS: readonly Way[] = [
       await caller.hearReadbackOut();
       return [...said, ...(await caller.press('2'))];
     },
-    before: [SPEECH_PAUSED, RECEIVED, OFFER],
+    before: [SPEECH_PAUSED, RECEIVED, `${OFFER}${KEYS_ALONE}`],
     next: ASK_ANOTHER_PAUSED,
   },
 ];
@@ -273,6 +274,8 @@ describe('[F06] a solo request kept with 2 is reviewed', () => {
     await caller.hearReadbackOut();
     expect(caller.heard(), 'the key did not count').toEqual([TOO_EARLY]);
     expectWaiting(call);
+    await caller.hearReadbackOut();
+    expect(caller.heard(), 'nobody answers after that line: the offer again').toEqual([OFFER]);
     await caller.hearReadbackOut();
     expect(await pressUntilSilent(world, caller, '9'), '9 while the offer waits').toEqual([]);
     expectWaiting(call);
@@ -569,6 +572,7 @@ describe('[F06] an offer to withdraw that ends without a 2: the request is revie
     const { shop, caller } = call;
     await hearWithdrawOffer(caller, 'instant coffee');
     await shop.world.pass(20_000);
+    expect(caller.heard(), 'asked for an answer, once').toEqual([SAY_YES_OR_NO]);
     expectWaiting(call);
     const said: string[] = [];
     for (let passed = 0; passed < 25_000 && said.length === 0; passed += 10) {
