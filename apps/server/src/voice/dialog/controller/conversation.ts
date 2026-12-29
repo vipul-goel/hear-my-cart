@@ -274,6 +274,8 @@ import {
  * confirmation opens and when it ends, so no utterance counts in both. The welcome and the staffed
  * path keep their own counts.
  * The row of a confirmation is the draft dialog's (`DraftDialog.asking`), and it words the question.
+ * It goes by the same rule for questions back: one sets it back to none, asked or not, and the line
+ * after two of them counts as the second at least, so the question after that line has its keys.
  * Once the gate has given up on that question (`Confirmation.gaveUp`) none is read by itself, so the
  * recovery prompt and the refusal of an unsupported request go by that row themselves
  * (`failureWords`), the answers that failed before the giving up included. The first in the row asks
@@ -404,9 +406,10 @@ import {
  * - Words that asked for nothing the call can take up (`nothingToTakeUp`): an unsupported request, a
  *   caller who is finished, words the resolver could not make out or failed on, and the line after
  *   two questions back. The line that says so is said first, and then the question, whatever else
- *   happened. The draft dialog counts it as an answer that came to nothing, also where no question
- *   follows, and the line goes by that count there (see "Failures in a row"). So it is for "okay" and
- *   its like, which the resolver does not get (see "Okay to a question that waits").
+ *   happened. The draft dialog counts it as an answer that came to nothing, after two questions back
+ *   as the second in a row at least. It does so also where no question follows, and the line goes by
+ *   that count there (see "Failures in a row"). So it is for "okay" and its like, which the resolver
+ *   does not get (see "Okay to a question that waits").
  * - Words that were understood and got their answer, while the same confirmation went on waiting
  *   (`questionAfter`): an answer about the bill, any other refusal, a refused change (but see below),
  *   the line that a request is already open, the status without a new offer, a watch and its end, an
@@ -417,7 +420,7 @@ import {
  * For these two a question back that is still open stays open, and nothing counts as an answer that
  * came to nothing; the resolver is not asked for the words on the closed list.
  * These have no question read again: a question back that the call asks, whose answer is still to
- * come; words the resolver dropped; a
+ * come, though no failed answer is counted any more after it either; words the resolver dropped; a
  * change refused because the checkout is closed or the call is not connected to one; a turn that a
  * step failed on, but for the first kind; and a new draft or a new offer, whose own reading is on its
  * way. After such a refused change the request that waits could not be sent either, so its question
@@ -1518,8 +1521,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * told of this one only after its line is queued (`askAgain`). It is taken once, as the line is
    * queued, so the line has the same number whether it is sent before or after that, and each time it
    * is said again. With nothing waiting, or when the count cannot be read, the failure is the first.
-   * The line after two questions back is the second at least (`atLeast`). Logs nothing, and is no
-   * step.
+   * The line after two questions back is the second at least (`atLeast`), and is counted so then.
+   * Logs nothing, and is no step.
    */
   const numberForQuestion = (atLeast: number): number => {
     let before: unknown = 0;
@@ -1935,12 +1938,19 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * What the caller said in this turn has the question of the pending confirmation read again
    * (`ConsentGate.understood`), after whatever is queued by now in answer to it. The draft dialog is
-   * told first, since it words the reading (`DraftDialog.asking`). True when the gate was told: the
-   * turn is then reported, and needs no other report.
+   * told first, since it words the reading (`DraftDialog.asking`). For words that came to nothing it
+   * is told the least number they have in the question's row of failures too (`atLeast`), the one
+   * that their line went by (`numberForQuestion`). True when the gate was told: the turn is then
+   * reported, and needs no other report.
    */
-  const askAgain = (target: FlowSession, turn: Turn, reason: ReadAgainReason): boolean => {
+  const askAgain = (
+    target: FlowSession,
+    turn: Turn,
+    reason: ReadAgainReason,
+    atLeast = 1,
+  ): boolean => {
     guard('askAgain', () => {
-      draft.asking?.again(reason, target);
+      draft.asking?.again(reason, target, atLeast);
     });
     dropDiscarded(target, pendingId(target));
     return understood(target, turn, reason);
@@ -3069,9 +3079,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * row"): with nothing waiting, a line for words the call could not take up is a failure, whose
    * number in the row is given back, and every other resolution but a dropped one sets the row back
    * to none. While a confirmation waits, or when that cannot be told, the call counts nothing: null.
+   * A question back then sets the row of the question that waits back to none, asked or not
+   * (`QuestionAsking.askedBack`): what any other words do to that row is told with the reason that
+   * the question is read again (`askAgain`), and after a question back that is asked it is not.
+   * Telling it is no step of the turn: a dialog that cannot take it is passed by.
    */
   const countTurn = (target: FlowSession, resolution: Resolution): number | null => {
-    if (resolution.kind === 'abandoned' || !nothingPending(target)) return null;
+    if (resolution.kind === 'abandoned') return null;
+    if (!nothingPending(target)) {
+      if (resolution.kind === 'clarify') {
+        try {
+          draft.asking?.askedBack?.();
+        } catch {
+          // The question is asked back all the same.
+        }
+      }
+      return null;
+    }
     if (!failedToTakeUp(resolution)) {
       noFailure();
       return null;
@@ -3227,7 +3251,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           const failedNow = failedBefore || stepFailures() !== before;
           const counts = workedOut(resolution, failedNow, cameTo === 'askedBack');
           const again = questionAfter(target, resolution, cameTo, counts, waited);
-          if (again !== null) askAgain(target, live, again);
+          if (again !== null) askAgain(target, live, again, leastNumberOf(resolution));
           else if (counts) understood(target, live);
         }
       });

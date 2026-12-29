@@ -85,7 +85,8 @@ import {
  *   is read with the keys alone. Once the caller has asked which keys there are, or once
  *   `KEYS_AFTER_FAILED_ANSWERS` answers in a row have come to nothing, it is read with the keys that
  *   answer it as well. The first lasts until a question about the bill is answered; so does the
- *   second, or until the call has answered other words of the caller (`asking`).
+ *   second, or until the call has answered other words of the caller or asked something back
+ *   (`asking`).
  *   An answer that came to nothing is a clear yes that the gate did not count (`gateAnswer`), a 1
  *   that it held (`gateKey`), or words that asked for nothing the call can take up (`asking`). Two of
  *   them in a row bring the keys on every call, whatever its playback tracker tells of the readings,
@@ -153,11 +154,13 @@ import {
  *   another question, it has the line for that ending name the request that is gone, since the
  *   caller may have meant the other question.
  * - `asking` tells of words that have the question read again, right before the gate reads it: words
- *   that asked for nothing the call can take up count as an answer that came to nothing; the caller
- *   may have asked for the keys; and once the call has answered them, whatever failed before is past.
- *   Any of them ends a withdraw offer that no longer stands, as above. It also says how many answers
- *   in a row have come to nothing (`failedInARow`), for the conversation's own line for such words
- *   where no question follows it.
+ *   that asked for nothing the call can take up count as an answer that came to nothing, and the row
+ *   of them is at least two long after two questions back; the caller may have asked for the keys;
+ *   and once the call has answered them, whatever failed before is past. Any of them ends a withdraw
+ *   offer that no longer stands, as above. It is told of a question back too (`askedBack`): whatever
+ *   failed before is past then as well, and nothing ends. It also says how many answers in a row have
+ *   come to nothing (`failedInARow`), for the conversation's own line for such words where no
+ *   question follows it.
  * - It says only: why a draft was refused, the same whether a confirmation waits or not, since the
  *   conversation decides whether the question of one that waits is read again after it (`propose`);
  *   why a send or a withdrawal was refused (never a word of success: the request's status is the
@@ -240,9 +243,10 @@ interface DraftReadings {
 interface Asking {
   /**
    * The answers in a row that came to nothing: a clear yes that the gate did not count, a 1 that it
-   * held, or words that asked for nothing the call can take up. None again once the call has answered
-   * a question about the bill, or has given any other answer after which the question is read again.
-   * It words the next reading (`endingOf`).
+   * held, or words that asked for nothing the call can take up. The words that get the offer of the
+   * keypad, after two questions back, make it two at least. None again once the call has answered a
+   * question about the bill, has given any other answer after which the question is read again, or
+   * has asked the caller something back. It words the next reading (`endingOf`).
    */
   failed: number;
   /**
@@ -612,9 +616,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     return true;
   };
 
-  /** An answer to the question of this confirmation came to nothing. */
-  const answerFailed = ({ asking }: Opened): void => {
-    asking.failed += 1;
+  /**
+   * An answer to the question of this confirmation came to nothing: one more in the row, which is
+   * then at least `atLeast` long, as the call's own row of failures is counted.
+   */
+  const answerFailed = ({ asking }: Opened, atLeast = 1): void => {
+    asking.failed = Math.max(atLeast, asking.failed + 1);
   };
 
   /** A reading of the question is being sent: it no longer answers a key that comes from now on. */
@@ -1235,19 +1242,23 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     },
 
     asking: Object.freeze({
-      again(reason: ReadAgainReason, session: FlowSession): void {
+      again(reason: ReadAgainReason, session: FlowSession, atLeast?: number): void {
         last = session;
         try {
           if (endIfOfferGone()) return;
           const record = pendingRecord();
           if (record === null) return;
-          if (reason === 'unclear') answerFailed(record);
+          if (reason === 'unclear') answerFailed(record, atLeast);
           else if (reason === 'answered') record.asking.failed = 0;
           else if (reason === 'asked') record.asking.keysAsked = true;
           dropWithheldLine(session);
         } catch {
           failed('question');
         }
+      },
+      askedBack(): void {
+        const asking = pendingRecord()?.asking;
+        if (asking !== undefined) asking.failed = 0;
       },
       answered(): void {
         const asking = pendingRecord()?.asking;

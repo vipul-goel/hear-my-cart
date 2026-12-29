@@ -442,9 +442,105 @@ describe('[T06] the question names its keys once two answers in a row have come 
     expect(r.dialog.failures?.count).toBe(0);
   });
 
+  /** Tells the dialog that these words came to nothing after two questions back, and then the gate. */
+  const offersTheKeypad =
+    ({ dialog }: Rig): Rig['onSpeech'] =>
+    (turn, session) => {
+      dialog.asking?.again('unclear', session, KEYS_AFTER_FAILED_ANSWERS);
+      session.gate.understood(turn.turn, 'unclear');
+    };
+
+  it.each(BOTH)(
+    '[T06] $what: the offer of the keypad after two questions back makes the row two long at least, and one longer when it was that long already, and the question after it comes with its keys',
+    async (waits) => {
+      for (const { before, after } of [
+        { before: 0, after: 2 },
+        { before: 1, after: 2 },
+        { before: 2, after: 3 },
+        { before: 3, after: 4 },
+      ]) {
+        const r = await opened(waits);
+        const count = (): number | undefined => r.dialog.asking?.failedInARow?.();
+        for (let failed = 0; failed < before; failed += 1) await r.says('Yes.');
+        expect(count(), 'before it').toBe(before);
+        r.onSpeech = offersTheKeypad(r);
+        expect(await r.says('The coffee.')).toEqual([waits.question + WITH_KEYS]);
+        expect(count(), `after it, from ${String(before)}`).toBe(after);
+        r.onSpeech = comesTo('unclear')(r);
+        expect(await r.says('Tell me a story.')).toEqual([waits.question + WITH_KEYS]);
+        expect(count(), 'the next one counts as one more').toBe(after + 1);
+        expect(r.acted()).toBe(waits.before);
+      }
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06] $what: only words that came to nothing go by the least number they are told with',
+    async (waits) => {
+      for (const reason of READ_AGAIN_REASONS.filter((each) => each !== 'unclear')) {
+        const r = await opened(waits);
+        r.dialog.asking?.again(reason, r.session(), KEYS_AFTER_FAILED_ANSWERS);
+        expect(r.dialog.asking?.failedInARow?.(), reason).toBe(0);
+      }
+    },
+  );
+
+  it.each(PAIRS)(
+    '[T06] $what: $first.kind, a question back, then $second.kind: the count began again, and only one more brings the keys',
+    async ({ waits, first, second }) => {
+      const r = await opened(waits);
+      const count = (): number | undefined => r.dialog.asking?.failedInARow?.();
+      await first.happens(r);
+      expect(count()).toBe(1);
+      r.dialog.asking?.askedBack?.();
+      expect(count()).toBe(0);
+      await r.h.settle();
+      expect(r.h.fresh(), 'it has nothing read').toEqual([]);
+      expect(await second.happens(r)).toEqual([...second.before(waits), waits.question]);
+      expect(count()).toBe(1);
+      expect(await first.happens(r)).toEqual([...first.before(waits), waits.question + WITH_KEYS]);
+      expect(r.acted()).toBe(waits.before);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06] $what: neither a question back nor the offer of the keypad changes whether the caller has asked for the keys',
+    async (waits) => {
+      const asked = await opened(waits);
+      asked.onSpeech = comesTo('asked')(asked);
+      expect(await asked.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      asked.dialog.asking?.askedBack?.();
+      asked.onSpeech = comesTo('repeat')(asked);
+      await asked.hear();
+      expect(await asked.says('Say it again.')).toEqual([waits.question + WITH_KEYS]);
+
+      const offeredKeypad = await opened(waits);
+      offeredKeypad.onSpeech = offersTheKeypad(offeredKeypad);
+      expect(await offeredKeypad.says('The coffee.')).toEqual([waits.question + WITH_KEYS]);
+      offeredKeypad.dialog.asking?.askedBack?.();
+      offeredKeypad.onSpeech = comesTo('repeat')(offeredKeypad);
+      await offeredKeypad.hear();
+      expect(await offeredKeypad.says('Say it again.'), 'the keys were not asked for').toEqual([
+        waits.question,
+      ]);
+    },
+  );
+
+  it('[T06] a question back ends no offer to withdraw, also when its request was approved meanwhile', async () => {
+    const r = await opened(WITHDRAWAL);
+    await r.hear();
+    r.approve();
+    r.dialog.asking?.askedBack?.();
+    await r.h.settle();
+    expect(r.h.fresh()).toEqual([]);
+    expect(r.pending().subject.kind).toBe('withdrawal');
+    expect(r.acted()).toBe(1);
+  });
+
   it('[T06] with nothing waiting, telling it does nothing', async () => {
     const r = await rig();
-    r.dialog.asking?.again('unclear', r.session());
+    r.dialog.asking?.again('unclear', r.session(), KEYS_AFTER_FAILED_ANSWERS);
+    r.dialog.asking?.askedBack?.();
     r.dialog.asking?.again('asked', r.session());
     r.dialog.asking?.answered();
     await drafted(r);

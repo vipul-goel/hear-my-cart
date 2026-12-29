@@ -267,7 +267,7 @@ import {
  *    2. spoken help says what the caller can say, with no key, and the question is read again
  *    3. a spoken repeat says no line of its own, and the question is read again, as for a 7
  *    4. the recovery prompt names no key, and the question is read again
- *    5. the line after two questions back names no key, and the question is read again
+ *    5. the line after two questions back names no key, and the question is read again with its keys
  *    6. the refusal of <reason> names no key, and the question is read again; one test for each: an
  *       unsupported request, two things at a time, an item not on the bill, a quantity out of range,
  *       the quantity already on the bill, and a question while the bill cannot be checked
@@ -972,6 +972,8 @@ interface Asked {
   ask(w: Waiting): Promise<string[]>;
   /** The line said before the question is read again; null when the reading is all there is. */
   words(w: Waiting): string | null;
+  /** What the question ends with in the reading after that line, when it comes with its keys. */
+  readonly ending?: string;
 }
 
 /**
@@ -1013,10 +1015,12 @@ const ASKED: readonly Asked[] = [
     words: () => recoveryText('timeout', 'waiting'),
   },
   {
-    kind: 'the line after two questions back names no key, and the question is read again',
+    kind: 'the line after two questions back names no key, and the question is read again with its keys',
     ids: '[T06][T12][F04]',
     ask: (w) => speak(w.c, TWO_QUESTIONS_BACK),
     words: () => recoveryText('clarificationLimit', 'waiting'),
+    // It counts as the second failure in a row, whatever came before it.
+    ending: ' Say yes or no, or press 1 for yes, 2 for no.',
   },
   ...REFUSALS.map(({ reason, what, forItem }): Asked => ({
     kind: `the refusal of ${what} names no key, and the question is read again`,
@@ -1077,7 +1081,7 @@ for (const subject of SUBJECTS) {
           stillPending(w, 'reading');
           return;
         }
-        expect(await asked.ask(w)).toEqual([expected, w.reading()]);
+        expect(await asked.ask(w)).toEqual([expected, w.reading() + (asked.ending ?? '')]);
         expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
         stillPending(w, 'reading');
       });

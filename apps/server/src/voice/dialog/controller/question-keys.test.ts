@@ -45,7 +45,9 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
  * Which keys the question of a request is read with (docs/FEATURES.md, F05 and section 6.5;
  * docs/TEST_PLAN.md, T06): none, as long as the caller can simply say yes or no; the keys beside yes
  * and no once the caller has asked which keys there are, or once two answers in a row came to nothing,
- * whatever the call is told of its own readings; and the keys alone while speech is paused. The same
+ * whatever the call is told of its own readings; and the keys alone while speech is paused. A question
+ * that the call asks back begins that count again, and the offer of the keypad after two of them
+ * counts as the second at least, as in the call's own count with nothing waiting. The same
  * holds for what the caller hears where the question is not read: the line in its place while the bill
  * cannot be checked, and the line for words the call cannot take up once it has said that it still
  * cannot tell whether the question was heard. All of it on whole calls, since it takes four parts of
@@ -1273,6 +1275,218 @@ describe('[T06][T12] words the call cannot take up once it has said that it stil
   );
 });
 
+/* ------------------------------------------------------------------------------------------ *
+ * Questions back, and the offer of the keypad after two of them, while a question waits
+ * ------------------------------------------------------------------------------------------ */
+
+const HOW_MANY = 'How many should remain?';
+const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
+
+/** "How many should remain?" about the coffee. */
+function howMany({ h }: Talk): Resolution {
+  const coffee = h.fakes.register.line(COFFEE);
+  if (coffee === null) throw new Error('No coffee is on the bill.');
+  return { kind: 'clarify', question: { kind: 'howManyRemain', item: coffee.item } };
+}
+
+/** The call asks something back: that question alone, and nothing is read after it. */
+async function asksBack(talk: Talk): Promise<void> {
+  expect(await answerAs(talk, howMany(talk))).toEqual([HOW_MANY]);
+}
+
+/** How many answers in a row have come to nothing, as the draft dialog counts them. */
+type Count = () => number | undefined;
+
+/** An opened question on a typed call, and its count. */
+async function counted(waits: Waits): Promise<{ readonly talk: Talk; readonly count: Count }> {
+  let count: Count = () => undefined;
+  const resolver = wordsResolver();
+  const h = await staffedCall({
+    parts: (real) => {
+      count = () => real.draft.asking?.failedInARow?.();
+      return { ...real, resolver };
+    },
+  });
+  await waits.before(h, () => Promise.resolve());
+  expect((await pressKey(h, waits.key)).at(-1)).toBe(waits.question);
+  return { talk: { h, resolver, ...TYPED.parts(h) }, count };
+}
+
+describe('[T06][T12] questions back while a question waits count as they do for the whole call', () => {
+  it.each(EACH)(
+    '[T06][T12] $call, $what: the offer of the keypad after two questions back counts as two failures, so the question after it has its keys at once, until a turn that was understood',
+    async ({ kind, waits }) => {
+      const talk = await opened(kind, waits);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([
+        USE_THE_KEYPAD,
+        waits.question + WITH_KEYS,
+      ]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect((await answerAs(talk, TOTAL)).at(-1)).toBe(waits.question);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(EACH)(
+    '[T06][T12] $call, $what: a failure, a question back and a failure: that one is the first again, so the question has no keys, and one more brings them',
+    async ({ kind, waits }) => {
+      const talk = await opened(kind, waits);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
+      await asksBack(talk);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      await asksBack(talk);
+      expect(await answerAs(talk, TIMEOUT), 'after two of them too').toEqual([
+        SORRY,
+        waits.question,
+      ]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(EACH)(
+    '[T06][T12] $call, $what: a failure, a question back and then the offer of the keypad: the question has its keys',
+    async ({ kind, waits }) => {
+      const talk = await opened(kind, waits);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
+      await asksBack(talk);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([
+        USE_THE_KEYPAD,
+        waits.question + WITH_KEYS,
+      ]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(EACH)(
+    '[T06][F05] $call, $what: a caller who asked for the keys goes on hearing them after a question back, until a question about the bill is answered; the offer of the keypad is no such wish',
+    async ({ kind, waits }) => {
+      const asked = await opened(kind, waits);
+      expect(await answer(asked, 'Which keys can I press?')).toEqual([waits.question + WITH_KEYS]);
+      await asksBack(asked);
+      expect(await answerAs(asked, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect((await answerAs(asked, TOTAL)).at(-1)).toBe(waits.question);
+
+      const offered = await opened(kind, waits);
+      await answerAs(offered, TWO_QUESTIONS_BACK);
+      await asksBack(offered);
+      expect(await answerAs(offered, TIMEOUT)).toEqual([SORRY, waits.question]);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what, once the call has given up on the question: after a question back the first failure names no key, and the second says what acts',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await asksBack(talk);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
+      expect((await answer(talk, 'Repeat.')).at(-1), 'one failure').toBe(waits.question);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP + whatActs(waits)]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(EACH_UNSURE)(
+    '[T06][T12] $call, $what, once the call has given up on the question: the offer of the keypad says what acts, and the question asked for after it has its keys',
+    async ({ kind, waits }) => {
+      const talk = await givenUp(kind, waits);
+      await asksBack(talk);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + whatActs(waits)]);
+      await nothingMore(talk, waits);
+      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06][T12] $what: each of the caller’s sentences counts once: one more for a failure, two at least for the offer of the keypad, and none after a question back',
+    async (waits) => {
+      const { talk, count } = await counted(waits);
+      const row: (number | undefined)[] = [count()];
+      for (const resolution of [
+        TWO_QUESTIONS_BACK,
+        TIMEOUT,
+        TWO_QUESTIONS_BACK,
+        howMany(talk),
+        TIMEOUT,
+        TWO_QUESTIONS_BACK,
+        howMany(talk),
+        howMany(talk),
+        UNSUPPORTED,
+        FINISHED,
+        { kind: 'abandoned' } as const,
+      ]) {
+        await answerAs(talk, resolution);
+        row.push(count());
+      }
+      expect(row).toEqual([0, 2, 3, 4, 0, 1, 2, 0, 0, 1, 2, 2]);
+      expect(acts(talk, waits)).toBe(0);
+    },
+  );
+
+  it('[T06][F05] an offer to withdraw, a question back that is not asked, as a request is open: the line in its place begins the count again too, also when a step of it fails', async () => {
+    for (const fails of [false, true]) {
+      const { talk, count } = await counted(WITHDRAWAL);
+      await answerAs(talk, TIMEOUT);
+      await answerAs(talk, TIMEOUT);
+      expect(count()).toBe(2);
+      talk.resolver.marksQuestions = true;
+      if (fails) {
+        talk.resolver.forgetQuestion = () => {
+          throw new Error('The question cannot be forgotten.');
+        };
+      }
+      const said = await answerAs(talk, howMany(talk));
+      expect(said[0]).toBe(REQUEST_OPEN);
+      if (!fails) expect(said.slice(1)).toEqual([WITHDRAWAL.question]);
+      expect(count(), fails ? 'a step failed' : 'no step failed').toBe(0);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, WITHDRAWAL.question]);
+      expect(acts(talk, WITHDRAWAL)).toBe(0);
+    }
+  });
+
+  it.each([
+    { how: 'is not told of a question back', askedBack: undefined },
+    {
+      how: 'fails when it is told of one',
+      askedBack: (): void => {
+        throw new Error('The draft dialog cannot take it.');
+      },
+    },
+  ])(
+    '[T06][T12] with a draft dialog that $how, the question is asked back all the same, and no step has failed',
+    async ({ askedBack }) => {
+      const resolver = wordsResolver();
+      const h = await staffedCall({
+        parts: (real) => {
+          const { asking } = real.draft;
+          if (asking === undefined) throw new Error('The draft dialog tells of no answers.');
+          const its: QuestionAsking = {
+            again: (reason, session, atLeast) => {
+              asking.again(reason, session, atLeast);
+            },
+            answered: () => {
+              asking.answered();
+            },
+            ...(askedBack === undefined ? {} : { askedBack }),
+          };
+          return { ...real, resolver, draft: Object.assign({}, real.draft, { asking: its }) };
+        },
+      });
+      const talk: Talk = { h, resolver, ...TYPED.parts(h) };
+      await chooseCoffee(h);
+      expect((await pressKey(h, '2')).at(-1)).toBe(DRAFT.question);
+      await asksBack(talk);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, DRAFT.question]);
+      expect(
+        h.capture.records().filter(({ event }) => event === 'conversationFailed'),
+        'steps logged as failed',
+      ).toEqual([]);
+    },
+  );
+});
+
 describe('[T06] an answer once the call has said that it still cannot tell', () => {
   it.each(EACH_UNSURE)(
     '[T06][F05] $call, $what: a yes and a 1 send and withdraw nothing, after words that came to nothing as before them; the yes hears that line again, the 1 has the question read; and nothing is read by itself, to the end',
@@ -1451,8 +1665,11 @@ describe('[T06][T12] the line for such words goes by the state it is sent in, an
           const { asking } = real.draft;
           if (asking === undefined) throw new Error('The draft dialog tells of no answers.');
           const its: QuestionAsking = {
-            again: (reason, session) => {
-              asking.again(reason, session);
+            again: (reason, session, atLeast) => {
+              asking.again(reason, session, atLeast);
+            },
+            askedBack: () => {
+              asking.askedBack?.();
             },
             answered: () => {
               asking.answered();

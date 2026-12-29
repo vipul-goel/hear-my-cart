@@ -54,7 +54,9 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  *    it, or the hash key for the keypad menu.";
  * 3. nothing of the kind either after words that asked for nothing the call can take up: their line,
  *    "I can't help with that.", "Sorry, I didn't catch that." or, after two questions back, "You can
- *    use the keypad instead.", names no key and is followed by the question itself, read again;
+ *    use the keypad instead.", names no key and is followed by the question itself, read again; the
+ *    last of these counts as the second answer in a row that came to nothing, so the question after
+ *    it names its keys;
  * 4. nothing of the kind for a spoken repeat or spoken help, when the call's closed lists do not
  *    hold their words: a repeat has the question itself read again, as 7 does, and help says what
  *    the caller can say, with no key, and is followed by the question, read again. While the bill
@@ -133,6 +135,8 @@ const SENDING = 'Sending your request.';
 
 /** The offer to withdraw that request. */
 const OFFER = 'Do you want to withdraw your request for instant coffee?';
+/** The same once two answers in a row came to nothing. */
+const OFFER_WITH_KEYS = `${OFFER} Say yes or no, or press 1 for yes, 2 for no.`;
 
 /** A line for a draft waiting for its key, as it is sent while the bill can and cannot be checked. */
 interface Worded {
@@ -354,6 +358,11 @@ interface NothingAsked {
   readonly resolution: Resolution;
   readonly line: string;
   /**
+   * True when it counts as the second in a row whatever came before it, so that the question, or the
+   * line in its place, comes with its keys.
+   */
+  readonly withKeys: boolean;
+  /**
    * What follows it in the same line once nothing waits, the first time in a row that the call
    * could not take the words up: what to say, and no key, but after two questions back.
    */
@@ -370,6 +379,7 @@ const NOTHING_ASKED: readonly NothingAsked[] = [
     tags: '[T06][F05]',
     resolution: refused('unsupported', null),
     line: UNSUPPORTED_ALONE,
+    withKeys: false,
     endOnceNothingWaits: 'Say help to hear what you can ask.',
     ends: 'says how to ask for help, with no key',
   },
@@ -378,6 +388,7 @@ const NOTHING_ASKED: readonly NothingAsked[] = [
     tags: '[T06][F04]',
     resolution: TIMED_OUT,
     line: SORRY_ALONE,
+    withKeys: false,
     endOnceNothingWaits: 'Please say it again.',
     ends: 'asks for the words again, with no key',
   },
@@ -386,6 +397,7 @@ const NOTHING_ASKED: readonly NothingAsked[] = [
     tags: '[T06][F04]',
     resolution: TWO_QUESTIONS_BACK,
     line: KEYPAD_LINE_ALONE,
+    withKeys: true,
     endOnceNothingWaits: MENU_OR_HELP,
     ends: 'names the keys that act once nothing waits',
   },
@@ -852,6 +864,8 @@ interface Bill {
   readonly says: string;
   /** What the test names say follows a line after which the question is read again. */
   readonly again: string;
+  /** The same once two answers in a row came to nothing. */
+  readonly againWithKeys: string;
   /** Which words a line for a draft has then. */
   readonly words: keyof Worded;
   /** Brings the bill to that state, once the call is in the state the test needs. */
@@ -862,6 +876,7 @@ const CANNOT_CHECK: Bill = {
   when: 'while the bill cannot be checked',
   says: 'with "7 to try again"',
   again: 'the line in place of the readback, with "repeat to try again"',
+  againWithKeys: 'the line in place of the readback, with its keys',
   words: 'cannotCheck',
   make: (c) => billUnavailable(c),
 };
@@ -870,6 +885,7 @@ const CAN_CHECK: Bill = {
   when: 'while the bill can be checked',
   says: 'word for word as always',
   again: 'the readback, word for word as always',
+  againWithKeys: 'the readback, with its keys',
   words: 'canCheck',
   make: () => Promise.resolve(),
 };
@@ -999,18 +1015,21 @@ for (const bill of BILLS) {
  * ------------------------------------------------------------------------------------------ */
 
 for (const bill of BILLS) {
-  for (const { what, tags, resolution, line } of NOTHING_ASKED) {
-    it(`${tags} a readback heard to the end, ${bill.when}: ${what} names no key, and is followed by ${bill.again}`, async () => {
+  for (const { what, tags, resolution, line, withKeys } of NOTHING_ASKED) {
+    const again = withKeys ? bill.againWithKeys : bill.again;
+    const question = (withKeys ? QUESTION_WITH_KEYS : QUESTION_AGAIN)[bill.words];
+
+    it(`${tags} a readback heard to the end, ${bill.when}: ${what} names no key, and is followed by ${again}`, async () => {
       const c = await draftHeard();
       await bill.make(c);
-      expect(await speak(c, resolution)).toEqual([line, QUESTION_AGAIN[bill.words]]);
+      expect(await speak(c, resolution)).toEqual([line, question]);
       await nothingFollows(c, 'reading');
     });
 
-    it(`${tags} a readback whose replays stopped, ${bill.when}: ${what} names no key, and is followed by ${bill.again}`, async () => {
+    it(`${tags} a readback whose replays stopped, ${bill.when}: ${what} names no key, and is followed by ${again}`, async () => {
       const c = await draftStopped();
       await bill.make(c);
-      expect(await speak(c, resolution)).toEqual([line, QUESTION_AGAIN[bill.words]]);
+      expect(await speak(c, resolution)).toEqual([line, question]);
       // With no reading read, the gate's own count still has the replays stopped, as after a 7.
       await nothingFollows(c, bill.words === 'canCheck' ? 'reading' : 'stopped');
     });
@@ -1511,18 +1530,21 @@ for (const line of OFFER_LINES) {
   });
 }
 
-for (const { what, tags, resolution, line } of NOTHING_ASKED) {
-  it(`${tags} an offer to withdraw heard to the end, while the bill cannot be checked: ${what} names no key, and is followed by the offer, word for word as always`, async () => {
+for (const { what, tags, resolution, line, withKeys } of NOTHING_ASKED) {
+  const again = withKeys ? 'the offer, with its keys' : 'the offer, word for word as always';
+  const offer = withKeys ? OFFER_WITH_KEYS : OFFER;
+
+  it(`${tags} an offer to withdraw heard to the end, while the bill cannot be checked: ${what} names no key, and is followed by ${again}`, async () => {
     const c = await offerHeard();
     await billUnavailable(c);
-    expect(await speak(c, resolution)).toEqual([line, OFFER]);
+    expect(await speak(c, resolution)).toEqual([line, offer]);
     await nothingFollows(c, 'reading');
   });
 
-  it(`${tags} an offer to withdraw whose replays stopped, while the bill cannot be checked: ${what} names no key, and is followed by the offer, word for word as always`, async () => {
+  it(`${tags} an offer to withdraw whose replays stopped, while the bill cannot be checked: ${what} names no key, and is followed by ${again}`, async () => {
     const c = await offerStopped();
     await billUnavailable(c);
-    expect(await speak(c, resolution)).toEqual([line, OFFER]);
+    expect(await speak(c, resolution)).toEqual([line, offer]);
     await nothingFollows(c, 'reading');
   });
 }
@@ -1665,11 +1687,11 @@ for (const state of KEYLESS_STATES) {
     });
   }
 
-  for (const { what, tags, resolution, line } of NOTHING_ASKED) {
-    it(`${tags} ${state.name}, while the bill cannot be checked: ${what} names no key, and is followed at once by the line in place of the readback, said once`, async () => {
+  for (const { what, tags, resolution, line, withKeys } of NOTHING_ASKED) {
+    it(`${tags} ${state.name}, while the bill cannot be checked: ${what} names no key, and is followed at once by the line in place of the readback${withKeys ? ' with its keys' : ''}, said once`, async () => {
       const c = await state.reach();
       const stage = stageOf(c.h);
-      expect(await speak(c, resolution)).toEqual([line, WITHHELD]);
+      expect(await speak(c, resolution)).toEqual([line, withKeys ? WITHHELD_WITH_KEYS : WITHHELD]);
       await nothingFollows(c, stage);
       expect(pendingOf(c.h).subject.kind, 'what still waits for its key').toBe('draft');
     });

@@ -44,6 +44,8 @@ const KEYPAD_WAITING = 'You can use the keypad instead.';
 const REMOVAL_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
+/** The same after two questions back, whose line counts as the second failure in a row. */
+const OFFER_QUESTION_WITH_KEYS = `${OFFER_QUESTION} Say yes or no, or press 1 for yes, 2 for no.`;
 /** With nothing waiting, the first time in a row: what to do or say, and no key. */
 const RECOVERY_NOTHING_WAITING = "Sorry, I didn't catch that. Please say it again.";
 const KEYPAD_NOTHING_WAITING =
@@ -490,7 +492,7 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: false,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    heard: [KEYPAD_WAITING, OFFER_QUESTION],
+    heard: [KEYPAD_WAITING, OFFER_QUESTION_WITH_KEYS],
     failed: [],
   },
   {
@@ -498,7 +500,7 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: true,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    heard: [KEYPAD_WAITING, OFFER_QUESTION],
+    heard: [KEYPAD_WAITING, OFFER_QUESTION_WITH_KEYS],
     failed: [],
   },
 ];

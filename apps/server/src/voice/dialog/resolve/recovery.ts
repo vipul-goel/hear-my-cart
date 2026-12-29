@@ -7,9 +7,10 @@ import { EMPTY_MEMORY, type Memory, type Pending } from './refs.js';
 /*
  * Recovery. A failure of the intent provider, or a reply the checks cannot use, gives the short
  * recovery prompt and changes nothing about the task. A task that needs a second clarification in
- * a row gets the keypad offer instead of the second question. Both are followed by the keypad
- * options. While a confirmation is pending they are said alone and name no key, and its question
- * is read again after them (`recoveryText`).
+ * a row gets the keypad offer instead of the second question. The offer is followed by the keypad
+ * options, and so is the prompt from the second failure in a row on. While a confirmation is pending
+ * they are said alone and name no key, and its question is read again after them (`recoveryText`),
+ * with its keys after the offer, which counts as the second failure at least.
  *
  * A task begins with an utterance when no question is pending, or when the utterance starts a new
  * one (see `startsNewTask`). Clarifications are consecutive when no resolution that ends the task

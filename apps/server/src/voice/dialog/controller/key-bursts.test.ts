@@ -1510,6 +1510,8 @@ interface ResolverLine {
   readonly resolution: Resolution;
   /** The line as it is worded when a confirmation waits for its answer as it is sent: alone. */
   readonly words: (h: ConversationHarness) => string;
+  /** What the question read again after it ends with: its keys, from the second failure in a row. */
+  readonly ending: string;
 }
 
 const RESOLVER_LINES: readonly ResolverLine[] = [
@@ -1518,22 +1520,26 @@ const RESOLVER_LINES: readonly ResolverLine[] = [
     ids: '[T12][F04]',
     resolution: TIMED_OUT,
     words: () => recoveryText('timeout', 'waiting'),
+    ending: '',
   },
   {
     what: 'the line after two questions back',
     ids: '[T12][F04]',
     resolution: TWO_QUESTIONS_BACK,
     words: () => recoveryText('clarificationLimit', 'waiting'),
+    // It counts as the second in a row, whatever came before it.
+    ending: ' Say yes or no, or press 1 for yes, 2 for no.',
   },
   {
     what: 'the refusal of an unsupported request',
     ids: '[F04]',
     resolution: UNSUPPORTED,
     words: (h) => refusalText(h.fakes.query.view(), 'unsupported', null, 'waiting'),
+    ending: '',
   },
 ];
 
-for (const { what, ids, resolution, words } of RESOLVER_LINES) {
+for (const { what, ids, resolution, words, ending } of RESOLVER_LINES) {
   it(`${ids} staffed call: ${what}, then the hash key before it is sent: only the item line`, async () => {
     const c = await linkedCall('staffed');
     await says(c, resolution);
@@ -1557,12 +1563,12 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
 
   for (const subject of ['draft', 'withdrawal'] as const) {
     const waiting = subject === 'draft' ? 'draft' : 'offer';
-    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the line, then the question read again, for which the key came too early; once the caller cuts that reading off too, the hash key ends the confirmation, then the item line`, async () => {
+    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the line, then the question read again${ending === '' ? '' : ' with its keys'}, for which the key came too early; once the caller cuts that reading off too, the hash key ends the confirmation, then the item line`, async () => {
       const c = await stoppedCall(subject);
       const item = lineOf(c.h, COFFEE).item;
       await says(c, resolution);
       c.h.press('#');
-      expect(await heard(c.h)).toEqual([words(c.h), readingOf(c.h, subject)]);
+      expect(await heard(c.h)).toEqual([words(c.h), readingOf(c.h, subject) + ending]);
       expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', subject)]);
       expect(await cutIn(c.h)).toEqual([stoppedLine(c.h)]);
       c.h.press('#');

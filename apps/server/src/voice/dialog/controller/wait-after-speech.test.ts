@@ -25,9 +25,10 @@ import {
  * get the recovery prompt, for any reason, the line after two questions back included, or the line
  * that the call cannot help. In every state each of these is said alone, naming no key, and the
  * question of the confirmation is read again right after it, the second time in a row with its
- * keys. A 1 before that reading has been heard to its end sends nothing, and one 1 after it sends.
- * While the bill cannot be checked, the line said in place of a draft's reading follows instead,
- * also once the replays have stopped.
+ * keys, and after the line for two questions back in any case, as it counts as the second. A 1
+ * before that reading has been heard to its end sends nothing, and one 1 after it sends. While the
+ * bill cannot be checked, the line said in place of a draft's reading follows instead, also once the
+ * replays have stopped.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The resolver answers each
@@ -316,16 +317,28 @@ describe('[T06] words answered with a question back, the recovery prompt or the 
   );
 
   it.each([
-    { what: 'the line after two questions back', resolution: KEYPAD, line: USE_KEYPAD },
-    { what: 'the line that the call cannot help', resolution: UNSUPPORTED, line: CANNOT_HELP },
+    {
+      what: 'the line after two questions back',
+      resolution: KEYPAD,
+      line: USE_KEYPAD,
+      again: 'the question again with its keys, as that line counts as the second in a row',
+      ending: WITH_KEYS,
+    },
+    {
+      what: 'the line that the call cannot help',
+      resolution: UNSUPPORTED,
+      line: CANNOT_HELP,
+      again: 'the question again',
+      ending: '',
+    },
   ])(
-    '[T06] $what while the removal waits armed: the line alone, then the question again; a 1 before it has been heard sends nothing, and one 1 after it sends once',
-    async ({ resolution, line }) => {
+    '[T06] $what while the removal waits armed: the line alone, then $again; a 1 before it has been heard sends nothing, and one 1 after it sends once',
+    async ({ resolution, line, ending }) => {
       const { h, resolver } = await call();
       const readback = await removalArmed(h);
       resolver.next = resolution;
       const answered = await turn(h, 'The coffee.');
-      expect(answered.said, 'what the caller hears').toEqual([line, readback]);
+      expect(answered.said, 'what the caller hears').toEqual([line, readback + ending]);
       await expectReadAgain(h);
       await expectSentByOne(h);
     },
@@ -601,7 +614,7 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
     expect(sends(h), 'requests sent').toBe(0);
   });
 
-  it('[T06] after three interrupted readbacks: the line after two questions back alone, then the line in place of the reading, and once the bill can be checked again, the hash key ends the request as cancelled and opens the keypad menu', async () => {
+  it('[T06] after three interrupted readbacks: the line after two questions back alone, then the line in place of the reading with its keys, and once the bill can be checked again, the hash key ends the request as cancelled and opens the keypad menu', async () => {
     const opening = await menuOpening();
     const { h, resolver } = await call();
     await removalRead(h);
@@ -610,7 +623,10 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
 
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the words').toEqual([USE_KEYPAD, WITHHELD]);
+    expect(keypad.said, 'what the caller hears for the words').toEqual([
+      USE_KEYPAD,
+      WITHHELD_WITH_KEYS,
+    ]);
 
     await billBackWithReplaysStopped(h);
     expect(await pressed(h, '#'), 'what the hash key says').toEqual([

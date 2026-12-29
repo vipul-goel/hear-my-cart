@@ -341,9 +341,18 @@ export interface QuestionAsking {
   /**
    * What the caller said has the question read again, and for this reason (`ConsentGate.understood`).
    * Told right before the gate is. With `answered`, the answers that failed before are past, whatever
-   * the answer was about.
+   * the answer was about. With `unclear`, one more answer has failed, and the row of them is then at
+   * least `atLeast` long: two for the line after two questions back, and one, the default, for any
+   * other. No other reason reads it.
    */
-  again(reason: ReadAgainReason, session: FlowSession): void;
+  again(reason: ReadAgainReason, session: FlowSession, atLeast?: number): void;
+  /**
+   * The caller's words led to a question back, whether the call asks it or says in its place that a
+   * request is already open: the call understood them, so the answers that failed before are past.
+   * The caller's wish to hear the keys stays. It ends nothing and has nothing read. A dialog without
+   * it goes on counting over such a question.
+   */
+  askedBack?(): void;
   /**
    * The call has answered a question about the bill: the answers that failed before are past, and so
    * is the caller's wish to hear the keys.
