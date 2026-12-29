@@ -43,8 +43,8 @@ function openSpeechOfCall() {
   const clock = createFakeScheduler(1_000_000);
   const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
   return {
-    sign: (): void => {
-      open.sign();
+    sign: (reportsStart = true): void => {
+      open.sign(reportsStart);
     },
     startsAfresh: (): void => {
       open.startsAfresh();
@@ -91,6 +91,40 @@ describe('[T15] the signs of an utterance that is open', () => {
     open.startsAfresh();
     open.sign();
     expect(open.ended()).toBe(false);
+  });
+
+  it('[T15] what the first sign was is kept with its time, until a final prompt, and a later sign changes neither', () => {
+    // Four words that come 2 seconds after the mark: only a known start can make them new.
+    const endsSoon = (first: boolean, then: boolean, finalFirst = false): boolean => {
+      const clock = createFakeScheduler(1_000_000);
+      const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
+      if (finalFirst) {
+        open.sign(first);
+        open.ended(WORDS);
+      }
+      open.startsAfresh();
+      clock.advanceBy(PAUSE_MS);
+      if (!finalFirst) open.sign(first);
+      open.sign(then);
+      clock.advanceBy(PAUSE_MS);
+      return open.ended(WORDS);
+    };
+    expect(endsSoon(true, false), 'the report of the start, then another sign').toBe(false);
+    expect(endsSoon(false, true), 'another sign, then the report').toBe(true);
+    expect(endsSoon(false, true, true), 'the other sign was of the utterance before').toBe(false);
+  });
+
+  it('[T15] a final prompt before the mark, or in the same moment, is none since the mark', () => {
+    const clock = createFakeScheduler(1_000_000);
+    const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
+    open.startsAfresh();
+    clock.advanceBy(60_000);
+    expect(open.ended(WORDS)).toBe(false);
+    open.startsAfresh();
+    expect(open.ended(WORDS), 'the one before the mark makes nothing new').toBe(true);
+    clock.advanceBy(PAUSE_MS);
+    expect(open.ended(WORDS), 'nor does the one in the moment of the mark').toBe(true);
+    expect(open.ended(WORDS), 'the one 1 second after it does').toBe(false);
   });
 });
 

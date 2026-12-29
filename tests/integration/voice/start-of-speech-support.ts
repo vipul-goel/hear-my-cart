@@ -29,18 +29,18 @@ import { wordsIn } from './spoken-support.js';
 
 /*
  * What the tests of the first words after a link share. The moment of the link is the cashier's
- * accept, or the start of a demo. The first words after it are used only when they certainly began
- * after it, so every sign of speech and every word here is sent at a time the test chooses, counted
- * in milliseconds from that moment. Nothing but `at` moves the time once a call is linked, and it
- * checks that the clock stands where the test says.
+ * accept, or the start of a demo. Words that come after it are used only when they certainly began
+ * after it, until some have come at least the guard window after it. So every sign of speech and every
+ * word here is sent at a time the test chooses, counted in milliseconds from that moment. Nothing but
+ * `at` moves the time once a call is linked, and it checks that the clock stands where the test says.
  */
 
 /** What the caller hears in place of an answer. */
 export const SAY_AGAIN = 'I did not catch that. Please say it again.';
 
-/** The guard window after the moment, by default. */
+/** The guard window after the moment, by default. No setting makes it shorter for this rule. */
 export const GUARD_MS = 300;
-/** A first sign closer to the words than this tells nothing of when they began. */
+/** The event that the caller began to speak tells nothing when it is closer to the words than this. */
 export const KNOWN_START_MS = 50;
 
 /** With an unknown start: how long after the moment so many words are certain to be new. */
@@ -51,6 +51,8 @@ export function certainAfterMs(words: number): number {
 /** Seven words. The unusual ones are in no fixed line of the log. */
 export const SENTENCE = 'is the marmalade next to the trombone';
 export const SENTENCE_CERTAIN_MS = certainAfterMs(7);
+/** What a caller says right after the sentence. */
+export const SECOND_SENTENCE = 'and the trombone costs more';
 export const TOTAL_QUESTION = 'What is my total?';
 
 /** Longer than any line waits for the caller to be quiet. */
@@ -68,12 +70,13 @@ const ANY_DIGIT =
 /** What the model makes of every utterance here: a question about the total. */
 const TOTAL_ANSWER = plainAnswer({ kind: 'query', field: 'total' });
 
-/** The signs that a caller is speaking. */
-export type Sign = 'speaking' | 'stopped' | 'partial' | 'interrupt';
+/** The signs that a caller is speaking. Only `speaking` can show when an utterance began. */
+export type Sign = 'speaking' | 'stopped' | 'unreadable' | 'partial' | 'interrupt';
 
 export const SIGN_NAMES: Readonly<Record<Sign, string>> = {
   speaking: 'the event that the caller began to speak',
   stopped: 'the event that the caller stopped speaking',
+  unreadable: 'the event of the caller’s speech with a value nobody knows',
   partial: 'a partial prompt',
   interrupt: 'an interruption by the caller’s voice',
 };
@@ -86,6 +89,9 @@ export async function giveSign(world: World, caller: Caller, sign: Sign): Promis
       break;
     case 'stopped':
       caller.relay.sendInfo({ name: 'clientSpeaking', value: 'off' });
+      break;
+    case 'unreadable':
+      caller.relay.sendInfo({ name: 'clientSpeaking', value: 'started' });
       break;
     case 'partial':
       caller.relay.sendFrame(relayFrame('promptPartial', { text: 'is the marmalade' }));
@@ -121,6 +127,12 @@ export interface Utterance {
   readonly text: string;
   readonly wordsAt: number;
   readonly signs?: readonly { readonly sign: Sign; readonly at: number }[];
+  /**
+   * Set when the caller speaks already at the link: the line that says the call is linked can wait for
+   * quiet then, and be said with the answer to these words, or after it. Without this, it must have
+   * been heard before the words.
+   */
+  readonly openingMayWait?: boolean;
 }
 
 /** A call that is linked to a bill, with its own clock that begins at the link. */
@@ -189,7 +201,7 @@ export class LinkedCall {
 
   /** The signs and then the words, each at its time. Gives what the call says to the words. */
   async utter(
-    { text, wordsAt, signs = [] }: Utterance,
+    { text, wordsAt, signs = [], openingMayWait = false }: Utterance,
     answer: ModelAnswer = TOTAL_ANSWER,
   ): Promise<string[]> {
     // If the words are used, the model has an answer, so that a wrong use of them is seen as such.
@@ -199,14 +211,20 @@ export class LinkedCall {
       await giveSign(this.world, this.caller, sign);
     }
     await this.at(wordsAt);
-    expect(this.#opened, 'the caller heard that the call is linked').toBe(true);
+    if (!openingMayWait) {
+      expect(this.#opened, 'the caller heard that the call is linked').toBe(true);
+    }
     // As live: the event that the caller stopped is the last message before the words.
     const given = signs.map(({ sign }) => sign);
     if (given.includes('speaking') && !given.includes('stopped')) {
       await giveSign(this.world, this.caller, 'stopped');
     }
     expect(this.now(), 'the words come at their time').toBe(wordsAt);
-    return sendWords(this.world, this.caller, text);
+    const lines = await sendWords(this.world, this.caller, text);
+    if (this.#opened || lines[0] === SAY_AGAIN) return lines;
+    this.#expectOpening(lines.slice(0, 1));
+    this.#opened = true;
+    return lines.slice(1);
   }
 
   /** The words were used: the model got exactly them, and the caller heard its answer. */
@@ -261,9 +279,27 @@ export class LinkedCall {
     expectNotLogged(this.world, utterance.text);
   }
 
-  /** The next question, straight away and with no sign, is answered as any other. */
+  /**
+   * The next question, straight away and with no sign, is answered as any other. That holds once
+   * words have come at least the guard window after the link.
+   */
   async expectNextAnswered(): Promise<void> {
     await this.expectUsed({ text: TOTAL_QUESTION, wordsAt: this.now() });
+  }
+
+  /** The next question, straight away and with no sign, is not used either: it is asked for too. */
+  async expectNextNotUsed(): Promise<void> {
+    await this.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: this.now() });
+  }
+
+  /** A question that the caller certainly begins after the link, as live, is answered. */
+  async expectLaterAnswered(): Promise<void> {
+    const from = Math.max(this.now(), GUARD_MS) + 500;
+    await this.expectUsed({
+      text: TOTAL_QUESTION,
+      wordsAt: from + 700,
+      signs: [{ sign: 'speaking', at: from }],
+    });
   }
 
   /** Nothing more is said by itself, and the caller was asked to say it again so many times. */
@@ -274,6 +310,38 @@ export class LinkedCall {
     const times = this.caller.lines().filter((line) => line === SAY_AGAIN).length;
     expect(times, 'times the caller was asked to say it again').toBe(askedAgain);
   }
+}
+
+/** When the words of two sentences come that both began before the link. */
+export const BEGUN_BEFORE: readonly {
+  readonly firstAt: number;
+  readonly secondAt: number;
+}[] = [
+  { firstAt: 0, secondAt: 0 },
+  { firstAt: 100, secondAt: 250 },
+  { firstAt: GUARD_MS - 1, secondAt: GUARD_MS - 1 },
+  { firstAt: GUARD_MS - 1, secondAt: GUARD_MS + 50 },
+];
+
+/** The caller speaks as the call is linked. `link` is called 700 ms after that began. */
+export async function linkedWhileSpeaking(at: BeforeLink): Promise<LinkedCall> {
+  await giveSign(at.world, at.caller, 'speaking');
+  await at.world.pass(700);
+  return at.link();
+}
+
+/** Both sentences are kept out, each is asked for again, and a question begun later is answered. */
+export async function expectBothKeptOut(
+  call: LinkedCall,
+  { firstAt, secondAt }: (typeof BEGUN_BEFORE)[number],
+): Promise<void> {
+  const asked = call.world.model.asked();
+  await call.expectNotUsed({ text: SENTENCE, wordsAt: firstAt, openingMayWait: true });
+  await call.expectNotUsed({ text: SECOND_SENTENCE, wordsAt: secondAt, openingMayWait: true });
+  expect(call.world.model.asked(), 'the model is given neither').toEqual(asked);
+  await call.expectLaterAnswered();
+  await call.expectSilence({ askedAgain: 2 });
+  for (const text of [SENTENCE, SECOND_SENTENCE]) expectNotLogged(call.world, text);
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -352,21 +420,30 @@ export interface BeforeLink {
   readonly link: () => Promise<LinkedCall>;
 }
 
-/** The guard window has its default, so the times in the tests are those of production. */
-function expectProductionGuard({ config }: World): void {
-  expect(config.timing.consentGuardMs, 'the default guard window').toBe(GUARD_MS);
+/** What a test may set on the server. With nothing set, every time is that of production. */
+export interface Settings {
+  /** `CONSENT_GUARD_MS`, in milliseconds. */
+  readonly guardMs?: number;
+}
+
+/** A shop whose guard window is the default, or the one given. */
+async function openShopWith({ guardMs }: Settings): Promise<Shop> {
+  const shop = await openShop(guardMs === undefined ? {} : { CONSENT_GUARD_MS: String(guardMs) });
+  const { consentGuardMs } = shop.world.config.timing;
+  expect(consentGuardMs, 'the guard window that is set').toBe(guardMs ?? GUARD_MS);
+  return shop;
 }
 
 /** A caller who said the code and yes, with no key pressed, and heard that the call waits. */
 export async function inWait({
   shop: given,
   number = NUMBER_A,
-}: { readonly shop?: Shop; readonly number?: string } = {}): Promise<
+  ...settings
+}: Settings & { readonly shop?: Shop; readonly number?: string } = {}): Promise<
   BeforeLink & { readonly cashier: Cashier }
 > {
-  const shop = given ?? (await openShop());
+  const shop = given ?? (await openShopWith(settings));
   const { world } = shop;
-  expectProductionGuard(world);
   const cashier = await world.openLane();
   const caller = await world.dial(number);
   await caller.hearEverythingOut();
@@ -403,10 +480,12 @@ export async function inWait({
 }
 
 /** A caller who has heard the welcome out. 1, or words for the demo, start one. */
-export async function atWelcome(by: 'key' | 'words' = 'key'): Promise<BeforeLink> {
-  const shop = await openShop();
+export async function atWelcome(
+  by: 'key' | 'words' = 'key',
+  settings: Settings = {},
+): Promise<BeforeLink> {
+  const shop = await openShopWith(settings);
   const { world } = shop;
-  expectProductionGuard(world);
   const caller = await world.dial(NUMBER_A);
   await caller.hearEverythingOut();
   expect(caller.heard()).toEqual([]);
@@ -437,31 +516,41 @@ export async function atWelcome(by: 'key' | 'words' = 'key'): Promise<BeforeLink
   };
 }
 
+/** The signs that show that somebody speaks, and not since when. */
+export const NO_STARTS: readonly Sign[] = ['partial', 'interrupt', 'stopped', 'unreadable'];
+
 /** Every way in which a call comes to its bill. */
 export const STARTS: readonly {
   readonly start: string;
-  readonly open: () => Promise<BeforeLink>;
-  /** An interruption right after a key may be the key's own, so there it is no sign of speech. */
-  readonly signs: readonly Sign[];
+  readonly open: (settings?: Settings) => Promise<BeforeLink>;
+  /**
+   * Those of NO_STARTS that are surely signs of speech here. An interruption after a key may be the
+   * key's own (docs/TRD.md, section 20). Then it is no sign, and the start is just as unknown; but
+   * what depends on its being one is not tested there.
+   */
+  readonly sureSigns: readonly Sign[];
 }[] = [
   {
     start: 'a staffed call, from the cashier’s accept',
-    open: () => inWait(),
-    signs: ['speaking', 'partial', 'interrupt'],
+    open: (settings) => inWait(settings),
+    sureSigns: NO_STARTS,
   },
   {
     start: 'a solo demo, from the 1 that starts it',
-    open: () => atWelcome('key'),
-    signs: ['speaking', 'partial'],
+    open: (settings) => atWelcome('key', settings),
+    sureSigns: NO_STARTS.filter((sign) => sign !== 'interrupt'),
   },
   {
     start: 'a solo demo, from the words that start it',
-    open: () => atWelcome('words'),
-    signs: ['speaking', 'partial', 'interrupt'],
+    open: (settings) => atWelcome('words', settings),
+    sureSigns: NO_STARTS,
   },
 ];
 
 /** Opens a call and links it. */
-export async function linked(open: () => Promise<BeforeLink>): Promise<LinkedCall> {
-  return (await open()).link();
+export async function linked(
+  open: (settings?: Settings) => Promise<BeforeLink>,
+  settings?: Settings,
+): Promise<LinkedCall> {
+  return (await open(settings)).link();
 }

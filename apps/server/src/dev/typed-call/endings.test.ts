@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SOCKET_MAX_PAYLOAD_BYTES } from '../../app.js';
 import { REDACTED } from '../../logging/index.js';
 import { ENDED_CALL_MEMORY_MS } from '../../voice/twilio/pending-calls.js';
-import { cardsIn, laneWithSample } from '../inject/test-support.js';
+import { cardsIn, laneWithSample, localConfig } from '../inject/test-support.js';
 import { TYPED_CALL_CLOSES } from './protocol.js';
 import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
   GUARD_MS,
+  SENTENCE_MS,
   WORDS,
   closeAll,
   dial,
@@ -22,7 +23,6 @@ import {
   settle,
   startListening,
   types,
-  typesTwice,
   type LiveWorld,
   type Terminal,
 } from './test-support.js';
@@ -98,13 +98,20 @@ describe('[F10] the end of a typed call', () => {
   it.each(ENDINGS)(
     '[F10] when $name, the lane is unlinked, the call ends once and no timer of it is left',
     async ({ end, reason, close }) => {
-      const world = await startListening();
+      // The register counts a code entry for as long as the store remembers an ended call, and for the
+      // time that the sentence below takes besides, so that the timers of both run out together.
+      const config = localConfig();
+      const windowMs = ENDED_CALL_MEMORY_MS + SENTENCE_MS;
+      const world = await startListening({
+        ...config,
+        rateLimit: { ...config.rateLimit, windowMs },
+      });
       // The timers of the app and of a register lane, with no call there.
       await laneWithSample(world, 'Lane B');
       const before = world.scheduler.pendingCount();
       const { terminal, lane } = await linkedCall(world, 'Lane A');
       // In the middle of a readback, so the gate and the draft have timers of their own.
-      await typesTwice(world, terminal, ASK_ONE_COFFEE);
+      await types(world, terminal, ASK_ONE_COFFEE);
       await settle(world, terminal);
       expect(terminal.fresh()).toEqual([WORDS.coffeeReadback]);
       terminal.shown(terminal.numberOf(WORDS.coffeeReadback));

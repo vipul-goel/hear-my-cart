@@ -17,10 +17,10 @@ import { createCallSession } from './call-session.js';
 import { TRACKERS, type Track } from './test-support.js';
 
 /*
- * Which first words the call session hands over marked, by the time at which they and their signs
- * come after the moment at which the flow says that speech starts afresh (docs/FEATURES.md, section 8
+ * Which words the call session hands over marked, by the time at which they and their signs come
+ * after the moment at which the flow says that speech starts afresh (docs/FEATURES.md, section 8
  * "Before pairing"; docs/TEST_PLAN.md, T15). The rule has its own tests in certainly-after.test.ts;
- * here the session has to give it the right times.
+ * here the session has to give it the right times, and to know which sign reports a start.
  */
 
 const GUARD_MS = 300;
@@ -118,20 +118,57 @@ function marked(
   return marks(c)[0] === true;
 }
 
+/** Every sign that does not show when the caller began. */
+const NO_START: readonly (readonly [string, Wire])[] = [
+  ['the event that the caller stopped speaking', CALLER_OFF],
+  ['a partial prompt', PARTIAL],
+  ['an interruption by the caller’s voice', INTERRUPT],
+  ['the event with no value', { type: 'info', name: 'clientSpeaking' }],
+  ['the event with a value of another form', { ...CALLER_ON, value: true }],
+  ['the event with a value in capitals', { ...CALLER_ON, value: 'ON' }],
+  ['the event with the value of a start and a field more', { ...CALLER_ON, extra: 'on' }],
+];
+
 describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({ track }) => {
-  it.each([
-    ['the event that the caller began to speak', CALLER_ON],
-    ['the event that the caller stopped speaking', CALLER_OFF],
-    ['a partial prompt', PARTIAL],
-    ['an interruption by the caller’s voice', INTERRUPT],
-  ])(
-    '[T15] a known start, by %s: not marked from the guard window on, and marked 1 ms before that, however late the words come',
+  it('[T15] a known start, by the event that the caller began to speak: not marked from the guard window on, and marked 1 ms before that, however late the words come', () => {
+    expect(marked(track, [[299, CALLER_ON]], 1_100)).toBe(true);
+    expect(marked(track, [[300, CALLER_ON]], 1_100)).toBe(false);
+    expect(marked(track, [[299, CALLER_ON]], 60_000)).toBe(true);
+  });
+
+  it.each(NO_START)(
+    '[T15] a first sign that is no start, %s: marked however long after the guard window it came, until 2 seconds and 600 ms for each word have passed; and inside that window however late the words come',
     (_name, sign) => {
       expect(marked(track, [[299, sign]], 1_100)).toBe(true);
-      expect(marked(track, [[300, sign]], 1_100)).toBe(false);
+      expect(marked(track, [[300, sign]], 1_100)).toBe(true);
       expect(marked(track, [[299, sign]], 60_000)).toBe(true);
+      for (const signAt of [300, 1_000, CERTAIN_MS - 51]) {
+        expect(marked(track, [[signAt, sign]], CERTAIN_MS - 1), String(signAt)).toBe(true);
+        expect(marked(track, [[signAt, sign]], CERTAIN_MS), String(signAt)).toBe(false);
+      }
     },
   );
+
+  it.each(NO_START)(
+    '[T15] the event that the caller began to speak shows no start when it follows another sign: %s',
+    (_name, sign) => {
+      const signs = [
+        [300, sign],
+        [400, CALLER_ON],
+      ] as const;
+      expect(marked(track, signs, 1_100)).toBe(true);
+      expect(marked(track, signs, CERTAIN_MS - 1)).toBe(true);
+      expect(marked(track, signs, CERTAIN_MS)).toBe(false);
+      expect(marked(track, signs.slice(1), 1_100), 'and does when it is the first').toBe(false);
+    },
+  );
+
+  it('[T15] an interruption by the caller’s voice 300 ms after the moment, and the words 50 ms later: marked', () => {
+    expect(marked(track, [[300, INTERRUPT]], 350)).toBe(true);
+    expect(marked(track, [[300, CALLER_ON]], 350), 'where the report of a start is enough').toBe(
+      false,
+    );
+  });
 
   it('[T15] the first sign decides, and not a later one', () => {
     const signs = [
@@ -140,7 +177,8 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
       [1_099, CALLER_OFF],
     ] as const;
     expect(marked(track, signs, 1_100)).toBe(true);
-    expect(marked(track, signs.slice(1), 1_100)).toBe(false);
+    expect(marked(track, signs.slice(1), 1_100)).toBe(true);
+    expect(marked(track, [[300, CALLER_ON], ...signs.slice(1)], 1_100)).toBe(false);
   });
 
   it('[T15] a first sign 50 ms before the words shows the start, and one 49 ms before does not', () => {
@@ -169,17 +207,60 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
     expect(marked(track, [], 0), 'words at the moment itself').toBe(true);
   });
 
-  it('[T15] the words after them are never marked, however soon they come and whatever their signs', () => {
+  it('[T15] words that come inside the guard window make the words after them no newer: those are judged in the same way, and marked too', () => {
     const c = call(track);
     c.startsAfresh();
     c.says(0);
     c.says(0);
     c.at(1, CALLER_ON);
     c.says(2);
-    expect(marks(c)).toEqual([true, false, false]);
+    expect(marks(c)).toEqual([true, true, true]);
   });
 
-  it('[T15] a pause between: words dropped in it are the first ones, and the next are not marked; signs in it count', () => {
+  it('[T15] once words have come at the end of the guard window or later, none after them is marked, however soon they come and whatever their signs', () => {
+    for (const firstAt of [300, 1_000]) {
+      const c = call(track);
+      c.startsAfresh();
+      c.says(firstAt);
+      c.says(firstAt);
+      c.at(firstAt + 1, INTERRUPT);
+      c.says(firstAt + 2);
+      expect(marks(c), String(firstAt)).toEqual([true, false, false]);
+    }
+    const oneSooner = call(track);
+    oneSooner.startsAfresh();
+    oneSooner.says(299);
+    oneSooner.says(300);
+    oneSooner.says(300);
+    expect(marks(oneSooner)).toEqual([true, true, false]);
+  });
+
+  it('[T15] two sentences begun before the moment, whose words both come inside the guard window: both are marked, and the next is not', () => {
+    for (const signsBefore of [[], [CALLER_ON]]) {
+      const c = call(track);
+      for (const sign of signsBefore) c.at(0, sign);
+      c.at(500, PARTIAL);
+      c.startsAfresh();
+      c.says(100);
+      c.says(299);
+      c.at(700, CALLER_ON);
+      c.says(1_500);
+      expect(marks(c)).toEqual([true, true, false]);
+    }
+  });
+
+  it('[T15] of two sentences begun before the moment, the second is marked too when its words come later than the guard window', () => {
+    const c = call(track);
+    c.at(0, CALLER_ON);
+    c.startsAfresh();
+    c.says(100);
+    c.at(150, CALLER_ON);
+    c.says(3_000);
+    c.says(3_000);
+    expect(marks(c)).toEqual([true, true, false]);
+  });
+
+  it('[T15] a pause between: words dropped in it count as any others, by the time at which they came; signs in it count', () => {
     const dropped = call(track);
     dropped.startsAfresh();
     dropped.session.setPaused(true);
@@ -187,7 +268,16 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
     expect(dropped.turns, 'dropped while paused').toEqual([]);
     dropped.session.setPaused(false);
     dropped.says(200);
-    expect(marks(dropped)).toEqual([false]);
+    expect(marks(dropped)).toEqual([true]);
+
+    const droppedLater = call(track);
+    droppedLater.startsAfresh();
+    droppedLater.session.setPaused(true);
+    droppedLater.says(300);
+    expect(droppedLater.turns, 'dropped while paused').toEqual([]);
+    droppedLater.session.setPaused(false);
+    droppedLater.says(400);
+    expect(marks(droppedLater)).toEqual([false]);
 
     const nothingSaid = call(track);
     nothingSaid.startsAfresh();
@@ -232,7 +322,7 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
     c.startsAfresh();
     c.at(300, CALLER_ON);
     c.says(350);
-    expect(marks(c)).toEqual([false, false, true, false, true, false]);
+    expect(marks(c)).toEqual([false, false, true, true, true, false]);
   });
 
   it('[T15] a flow that never says that speech starts afresh gets no words marked', () => {
@@ -262,18 +352,43 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
 });
 
 describe('[T15] the guard window of the call', () => {
-  it('[T15] a known start is judged with the window the session was given', () => {
+  /** Whether words with a known start at this time are marked, with this guard window. */
+  const markedFrom = (guardMs: number, signAt: number): boolean => {
     const [first] = TRACKERS;
     if (first === undefined) throw new Error('expected a tracker');
-    for (const [signAt, mark] of [
-      [999, true],
-      [1_000, false],
-    ] as const) {
-      const c = call(first.track, 1_000);
-      c.startsAfresh();
-      c.at(signAt, CALLER_ON);
-      c.says(5_000);
-      expect(marks(c)).toEqual([mark]);
+    const c = call(first.track, guardMs);
+    c.startsAfresh();
+    c.at(signAt, CALLER_ON);
+    c.says(5_000);
+    return marks(c)[0] === true;
+  };
+
+  /** Whether words that come at once after others of this time are marked, with this window. */
+  const markedAfterWordsAt = (guardMs: number, earlierAt: number): boolean => {
+    const [first] = TRACKERS;
+    if (first === undefined) throw new Error('expected a tracker');
+    const c = call(first.track, guardMs);
+    c.startsAfresh();
+    c.says(earlierAt);
+    c.says(earlierAt);
+    return marks(c)[1] === true;
+  };
+
+  it('[T15] a known start is judged with the window the session was given, when that is longer than 300 ms', () => {
+    expect(markedFrom(1_000, 999)).toBe(true);
+    expect(markedFrom(1_000, 1_000)).toBe(false);
+    expect(markedAfterWordsAt(1_000, 999)).toBe(true);
+    expect(markedAfterWordsAt(1_000, 1_000)).toBe(false);
+  });
+
+  it('[T15] with a guard window of 1 ms, which the configuration allows, everything is judged as with 300 ms', () => {
+    for (const guardMs of [1, 300]) {
+      expect(markedFrom(guardMs, 1), String(guardMs)).toBe(true);
+      expect(markedFrom(guardMs, 299), String(guardMs)).toBe(true);
+      expect(markedFrom(guardMs, 300), String(guardMs)).toBe(false);
+      expect(markedAfterWordsAt(guardMs, 1), String(guardMs)).toBe(true);
+      expect(markedAfterWordsAt(guardMs, 299), String(guardMs)).toBe(true);
+      expect(markedAfterWordsAt(guardMs, 300), String(guardMs)).toBe(false);
     }
   });
 });

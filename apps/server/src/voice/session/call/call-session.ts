@@ -8,7 +8,7 @@ import {
   type RelayInfo,
   type RelayPrompt,
 } from '../../twilio/types.js';
-import { logViewOf } from '../../twilio/messages/index.js';
+import { logViewOf, speechEventOf } from '../../twilio/messages/index.js';
 import { createGate } from '../gate/index.js';
 import { createSpeechQueue, type FinalPrompt } from '../queue/index.js';
 import { createInputModes, createTurnSerialiser } from '../turns/index.js';
@@ -64,9 +64,9 @@ import { createUnheardSpeech } from './unheard.js';
  * told its words, so that it knows a line of its own from any other.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
- * reaches its basket. The first caller utterance that ends after that is handed to the flow marked
- * (`SpeechTurn.begunBefore`), unless it certainly began after it (open-speech.ts, and
- * certainly-after.ts for the rule).
+ * reaches its basket. A caller utterance that ends after that is handed to the flow marked
+ * (`SpeechTurn.begunBefore`), unless it certainly began after it. That is mostly the first one alone,
+ * and in a rare case more than one (open-speech.ts, and certainly-after.ts for the rule).
  *
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
@@ -94,19 +94,17 @@ function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
 }
 
-/** The name of the platform's event about the caller's speech. */
-const CALLER_SPEAKING_EVENT = 'clientSpeaking';
-
 /**
- * Whether an `info` message is the platform's event about the caller's speech. Its own top-level
- * `name` alone says so. No other field is read, so not whether the speech began or ended either.
- * Live calls have shown the event in this form, in pairs: the first mostly as the caller begins to
- * speak, the second just before the final prompt.
+ * What an `info` message says of the caller's speech: null unless it is the platform's event about
+ * it, which its own top-level `name` alone decides. `reportsStart` is true only for that event in
+ * exactly the form that the playback tracker takes as well, with the value `on`: the caller began to
+ * speak. Live calls have shown the event in pairs, the first mostly as the caller begins to speak
+ * and the second just before the final prompt. That their values are `on` and `off` is assumed.
  */
-function isCallerSpeakingEvent(message: RelayInfo): boolean {
-  const fields: unknown = message.fields;
-  if (typeof fields !== 'object' || fields === null) return false;
-  return Object.getOwnPropertyDescriptor(fields, 'name')?.value === CALLER_SPEAKING_EVENT;
+function callerSpeakingOf(message: RelayInfo): { readonly reportsStart: boolean } | null {
+  const event = speechEventOf(message);
+  if (event?.name !== 'clientSpeaking') return null;
+  return { reportsStart: event.kind === 'speaking' && event.state === 'on' };
 }
 
 type FlowStep =
@@ -503,7 +501,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     // or not. One that may have begun before the flow said that speech starts afresh is marked.
     let begunBefore = false;
     if (prompt.final) begunBefore = openSpeech.ended(prompt.text);
-    else openSpeech.sign();
+    else openSpeech.sign(false);
     // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
     // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is
     // active.
@@ -554,8 +552,9 @@ export const createCallSession: CreateCallSession = (deps) => {
       queue.callerInterrupted(sentBeforeKey);
       return;
     }
-    // The caller has started to speak, paused or not; the end of the utterance is not known yet.
-    openSpeech.sign();
+    // The caller has started to speak, paused or not; the end of the utterance is not known yet. Nor
+    // is its beginning: the platform may cut the speech off well after the caller began.
+    openSpeech.sign(false);
     unheard.cutByVoice();
     gate.interrupted('speaking');
     turns.invalidate('interruption');
@@ -627,15 +626,17 @@ export const createCallSession: CreateCallSession = (deps) => {
       case 'error':
         handleError(message);
         return;
-      case 'info':
+      case 'info': {
         // Evidence for the playback tracker and for what a key cut off, which have had it by now. The
-        // platform's event about the caller's speech is also a sign of an utterance that is open,
-        // whatever it says, and tells the flow that the caller is active.
-        if (isCallerSpeakingEvent(message)) {
-          openSpeech.sign();
+        // platform's event about the caller's speech is also a sign of an utterance that is open, and
+        // tells the flow that the caller is active, both whatever it says.
+        const callerSpeaking = callerSpeakingOf(message);
+        if (callerSpeaking !== null) {
+          openSpeech.sign(callerSpeaking.reportsStart);
           reportCallerActive();
         }
         return;
+      }
       default:
         // `observed` is evidence for the playback tracker only.
         return;

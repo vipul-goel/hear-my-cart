@@ -59,10 +59,16 @@ interface JustLinked {
   says(ms: number, words: string): Promise<string[]>;
 }
 
-/** A call to the real server that a cashier has accepted this moment. */
-async function justLinked(): Promise<JustLinked> {
-  const world = await openWorld({ app: 'failClosed' });
-  expect(world.config.timing.consentGuardMs).toBe(GUARD_MS);
+/**
+ * A call to the real server that a cashier has accepted this moment. Without a guard window the
+ * server has its default.
+ */
+async function justLinked(guardMs?: number): Promise<JustLinked> {
+  const world = await openWorld({
+    app: 'failClosed',
+    ...(guardMs === undefined ? {} : { env: { CONSENT_GUARD_MS: String(guardMs) } }),
+  });
+  expect(world.config.timing.consentGuardMs).toBe(guardMs ?? GUARD_MS);
   const cashier = await world.openLane();
   const caller = await world.dial(NUMBER_A);
   await caller.press('2');
@@ -91,11 +97,14 @@ async function justLinked(): Promise<JustLinked> {
   };
 }
 
-/** The caller was asked to say it again, and the words went neither to the model nor to the log. */
-function expectNotUsed({ world }: JustLinked, lines: readonly string[]): void {
+/**
+ * The caller was asked to say it again, for the first time on the call or for the one given, and the
+ * words went neither to the model nor to the log.
+ */
+function expectNotUsed({ world }: JustLinked, lines: readonly string[], times = 1): void {
   expect(lines).toEqual([SAY_AGAIN]);
   expect(linesWith(world.capture, ASKED), 'questions to the model').toBe(0);
-  expect(linesWith(world.capture, NOT_USED)).toBe(1);
+  expect(linesWith(world.capture, NOT_USED)).toBe(times);
   expect(world.capture.lines.join('')).not.toMatch(/marmalade|gherkins/i);
 }
 
@@ -132,6 +141,25 @@ describe('[T15] the first words after the link, on the server as it runs', () =>
     expectNotUsed(on, await on.says(1_100, CHATTER));
     expectAnswered(on, await on.says(1_100, TOTAL_QUESTION));
     expect(linesWith(on.world.capture, NOT_USED)).toBe(1);
+  });
+
+  it('[T15][F01] two sentences whose words both come inside the guard window: neither is used, the caller is asked for each, and the next question is answered', async () => {
+    const on = await justLinked();
+    expectNotUsed(on, await on.says(100, CHATTER));
+    expectNotUsed(on, await on.says(GUARD_MS - 1, CHATTER), 2);
+    await on.beginsToSpeak(1_000);
+    expectAnswered(on, await on.says(1_800, TOTAL_QUESTION));
+    expect(linesWith(on.world.capture, NOT_USED)).toBe(2);
+  });
+
+  it('[T15][F01] with CONSENT_GUARD_MS set to 1: judged as with the 300 ms of the default', async () => {
+    const inside = await justLinked(1);
+    await inside.beginsToSpeak(GUARD_MS - 1);
+    expectNotUsed(inside, await inside.says(1_100, CHATTER));
+
+    const after = await justLinked(1);
+    await after.beginsToSpeak(GUARD_MS);
+    expectAnswered(after, await after.says(1_100, TOTAL_QUESTION));
   });
 });
 

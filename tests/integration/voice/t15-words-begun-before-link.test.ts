@@ -35,8 +35,10 @@ import { expectModelNeverAsked, wordsIn } from './spoken-support.js';
  * A sentence that a caller begins before the call is linked, or before its demo starts, and ends
  * after that (docs/TEST_PLAN.md, T15; docs/FEATURES.md, section 9). Its words were for the welcome
  * or for the wait, and there may be a code or a name in them. So they are never sent to the
- * language model and do nothing else either: the caller is asked to say it again, and the sentence
- * after that one is answered as any other.
+ * language model and do nothing else either: the caller is asked to say it again. In the tests here
+ * its words come after the line of the link was heard out, so more than the guard window after the
+ * link, and then the next sentence is answered as any other. How it is when words come sooner is
+ * tested in t15-start-of-speech.test.ts.
  */
 
 /** What the caller hears in place of an answer. */
@@ -167,7 +169,7 @@ describe('[T15] a sentence begun in the wait for the cashier and ended after the
     await expectTotalAnswered(at, TOTAL_A);
   });
 
-  it('[T15][F01] only the first sentence after the link can be such a one: the second is answered, whatever signs came before the first', async () => {
+  it('[T15][F01] when the words of the first sentence come after the guard window, the second is answered, whatever signs came before the first', async () => {
     const at = await inWait();
     const { world, caller } = at;
     for (const { give } of SIGNS) await give(at);

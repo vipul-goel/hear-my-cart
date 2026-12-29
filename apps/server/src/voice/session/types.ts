@@ -801,7 +801,8 @@ export interface SpeechTurn {
    * speech starts afresh (`InputModes.speechStartsAfresh`), as call/certainly-after.ts judges it from
    * the signs of the caller's speech and from when the words came. Left out in every other case, and
    * on a call whose flow has not said so. Such words may have been meant for the part of the call
-   * before, so the flow must not use them for the part it is in now.
+   * before, so the flow must not use them for the part it is in now. More than one utterance in a row
+   * can be marked, though rarely (`InputModes.speechStartsAfresh`).
    */
   readonly begunBefore?: boolean;
 }
@@ -851,11 +852,13 @@ export interface InputModes {
   collect(collection: DigitCollection): void;
   /**
    * Optional. The flow says that speech starts afresh here: what the caller says from now on is
-   * for another part of the call than before, as when the call reaches its basket. The first
-   * utterance to end from now on is handed to the flow marked (`SpeechTurn.begunBefore`), unless it
-   * certainly began after this call; one dropped while speech interpretation is paused was that
-   * first one all the same. No later utterance is marked until the flow says this again. Nothing
-   * else changes: no mode, no entry, no turn and no confirmation.
+   * for another part of the call than before, as when the call reaches its basket. An utterance that
+   * ends from now on is handed to the flow marked (`SpeechTurn.begunBefore`), unless it certainly
+   * began after this call. After one that ended inside the window from now (the guard window, and 300
+   * ms at least), the next one can be marked too. Once one has ended at the end of that window or
+   * later, none after it is marked until the flow says this again. One dropped while speech
+   * interpretation is paused counts here like any other. Nothing else changes: no mode, no entry, no
+   * turn and no confirmation.
    */
   speechStartsAfresh?(): void;
 }
@@ -947,8 +950,8 @@ export interface CallFlow {
    * - an `interrupt` message, paused or not, unless it reports what a key cut off: that key was
    *   handled as every key is, and the `interrupt` adds nothing to it;
    * - an `info` message whose own `name` is `clientSpeaking`, the platform's event about the
-   *   caller's speech, paused or not. Nothing else of it is read, so it counts whether it says that
-   *   speech began or that it ended;
+   *   caller's speech, paused or not. It counts whatever else it says: that speech began, that it
+   *   ended, or neither;
    * - a key that a digit entry took and that did not complete it: a digit, or the star that clears
    *   the entry;
    * - a key on which the consent gate failed, which goes nowhere else.
@@ -1017,8 +1020,10 @@ export interface CallFlow {
  * - `observed`: evidence for the playback tracker only.
  * - A partial prompt, an `interrupt` that reports no key, and an `info` whose own `name` is
  *   `clientSpeaking` are each also a sign of the caller utterance that the next final prompt ends,
- *   paused or not. When the first of them came is kept, to judge whether that utterance began after
- *   the flow said that speech starts afresh (`InputModes.speechStartsAfresh`).
+ *   paused or not. When the first of them came is kept, and whether it was that `info` with the value
+ *   `on`, which alone reports that the caller began to speak. When the last final prompt came is kept
+ *   too. From these it is judged whether an utterance began after the flow said that speech starts
+ *   afresh (`InputModes.speechStartsAfresh`).
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
  *   readback again itself when that was the text sent last; three in a row give the feed-loss
  *   notice.

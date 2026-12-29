@@ -87,8 +87,8 @@ export interface TypedCallerOptions {
    * How it is learnt that a person at a keyboard has begun to type a sentence. Called once connected,
    * with what to call each time; what it returns is called once the socket is closed. The server is
    * told, as the platform tells it on a phone call that the caller began to speak. Without this it
-   * learns of a sentence only as the sentence is entered, and it does not use the first words after a
-   * link when it cannot tell that they began after it.
+   * learns of a sentence only as the sentence is entered, and it does not use words soon after a link
+   * when it cannot tell that they began after it.
    */
   readonly onTyping?: (begun: () => void) => () => void;
   /**

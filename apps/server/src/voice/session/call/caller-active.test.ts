@@ -500,7 +500,7 @@ describe('[F06] call session: the flow is told that the caller is active', () =>
     expect(h.fresh()).toEqual(['callerActive']);
   });
 
-  it('[F06] nothing of a clientSpeaking event but its name is read', () => {
+  it('[F06] the name of a clientSpeaking event is enough, and no getter among its other fields is run', () => {
     const h = harness();
     h.fresh();
     const read: string[] = [];

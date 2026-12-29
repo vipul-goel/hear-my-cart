@@ -12,6 +12,14 @@
  */
 
 /**
+ * The shortest window after the moment, in milliseconds. The platform reports speech a little after
+ * it began, so what comes inside the window may be of speech from before the moment. A longer window
+ * can be handed in, and a shorter one is not used. By how much the platform is late is not known, so
+ * this value is provisional.
+ */
+export const WINDOW_AT_LEAST_MS = 300;
+
+/**
  * The first sign of an utterance shows when the caller began only if it came at least this long
  * before the words, in milliseconds. One that came later came together with the words, and says
  * nothing about when they began.
@@ -32,19 +40,31 @@ export const UNKNOWN_START_BASE_MS = 2_000;
 /** What each word adds to `UNKNOWN_START_BASE_MS`, in milliseconds. Provisional in the same way. */
 export const UNKNOWN_START_PER_WORD_MS = 600;
 
+/** The first sign that the caller was speaking, of all that came for one utterance. */
+export interface FirstSign {
+  /** When it came in. */
+  readonly at: number;
+  /**
+   * Whether it was the platform's report that the caller began to speak. No other sign shows a
+   * start: a partial prompt, an interruption, and a report that says anything else can each come
+   * well after the caller began.
+   */
+  readonly reportsStart: boolean;
+}
+
 /** An utterance that is over, and the moment asked about. Every time is in milliseconds, of one clock. */
 export interface UtteranceAndMoment {
   /** The moment that the utterance must have begun after. */
   readonly moment: number;
-  /**
-   * How long after the moment a first sign must come at the earliest: the platform reports speech a
-   * little after it began, so a sign just after the moment may be of speech from before it.
-   */
+  /** The window after the moment that is asked for. The longer of it and `WINDOW_AT_LEAST_MS` is used. */
   readonly guardMs: number;
-  /** Whether another final prompt came in after the moment and before this one, used or dropped. */
-  readonly finalSince: boolean;
-  /** When the first sign of the utterance came in, or null when none did before its words. */
-  readonly firstSignAt: number | null;
+  /**
+   * When the last final prompt before this one came in, used or dropped, or null when none has come
+   * in since the moment.
+   */
+  readonly earlierFinalAt: number | null;
+  /** The first sign of the utterance, or null when none came before its words. */
+  readonly firstSign: FirstSign | null;
   /** When the words came in, with the final prompt. */
   readonly wordsAt: number;
   /** The words as they were transcribed. Only their number is used. */
@@ -68,20 +88,28 @@ export function countSpokenWords(transcript: string): number {
 }
 
 /**
- * Did this utterance certainly begin after this moment? The first of these that applies decides:
- * 1. Another final prompt came in after the moment already: yes, this one began after that.
- * 2. A sign of the utterance came before the moment, or with it: no.
- * 3. The first sign came at least `KNOWN_START_LEAD_MS` before the words, so it shows the start: yes
- *    if it came `guardMs` after the moment or later, otherwise no.
- * 4. The start is not known: yes only if the words came so long after the moment that even slow
- *    speech of so many words, handed over late, fits in between. Otherwise no.
+ * Did this utterance certainly begin after this moment? The window is `guardMs` or
+ * `WINDOW_AT_LEAST_MS`, whichever is longer. The first of these that applies decides:
+ * 1. Another final prompt came in since the moment, at least the window after it: yes. This one began
+ *    once the words of that one were over, and the platform is taken to hand words over within the
+ *    window. After a final prompt that came in sooner, this one can still be from before the moment,
+ *    and the other parts decide.
+ * 2. The first sign of the utterance came before the moment, with it, or inside the window, whatever
+ *    sign it was: no, however late the words come.
+ * 3. The first sign was the platform's report that the caller began to speak, and it came at least
+ *    `KNOWN_START_LEAD_MS` before the words: yes.
+ * 4. The start is not known, since there was no sign, or the first one came together with the words
+ *    or was of another kind: yes only if the words came so long after the moment that even slow
+ *    speech of so many words, handed over late, fits in between. Otherwise no. A report of a start
+ *    that follows another sign does not make the start known.
  */
 export function certainlyBeganAfter(utterance: UtteranceAndMoment): boolean {
-  const { moment, guardMs, finalSince, firstSignAt, wordsAt, words } = utterance;
-  if (finalSince) return true;
-  if (firstSignAt !== null) {
-    if (firstSignAt <= moment) return false;
-    if (wordsAt - firstSignAt >= KNOWN_START_LEAD_MS) return firstSignAt >= moment + guardMs;
+  const { moment, guardMs, earlierFinalAt, firstSign, wordsAt, words } = utterance;
+  const windowEndsAt = moment + Math.max(guardMs, WINDOW_AT_LEAST_MS);
+  if (earlierFinalAt !== null && earlierFinalAt >= windowEndsAt) return true;
+  if (firstSign !== null) {
+    if (!(firstSign.at >= windowEndsAt)) return false;
+    if (firstSign.reportsStart && wordsAt - firstSign.at >= KNOWN_START_LEAD_MS) return true;
   }
   const spokenWithinMs =
     UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS * countSpokenWords(words);

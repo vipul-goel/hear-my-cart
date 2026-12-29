@@ -87,9 +87,10 @@ export interface RelayInterrupt {
  * the speaker and tokens-played events it does subscribe to. Live calls have shown the names and
  * order of three of those, `agentSpeaking`, `tokensPlayed` and `clientSpeaking`, each with those two
  * fields, but not what their values are. So every field other than `type` is passed on as received
- * for the playback tracker to judge. The call session itself reads two things: the event's own
- * `name`, to tell its flow that the caller is active when it is `clientSpeaking`, and whether an
- * `agentSpeaking` event says `on` or `off`. Both also tell it what a key cut off.
+ * for the playback tracker to judge. The call session itself reads three things: the event's
+ * own `name`, to tell its flow that the caller is active when it is `clientSpeaking`; whether an
+ * `agentSpeaking` event says `on` or `off`; and whether a `clientSpeaking` event says `on`, to judge
+ * when the caller began to speak. The first two also tell it what a key cut off.
  *
  * Values are untrusted, and the only one ever logged is the event's own `name`, when it is a string
  * of 1 to 32 ASCII letters: on the relay socket's trace line for the message, or on its refusal

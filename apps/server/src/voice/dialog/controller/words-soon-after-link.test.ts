@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CALLER_ON, inbound, prompt, type Wire } from '../../session/playback/test-support.js';
+import {
+  CALLER_OFF,
+  CALLER_ON,
+  INTERRUPT,
+  inbound,
+  prompt,
+  type Wire,
+} from '../../session/playback/test-support.js';
 import { CODE, LANE } from '../pairing/test-support.js';
 import { conversationHarness, type ConversationHarness } from './test-support.js';
 import { CONNECTED, SAY_AGAIN, SOLO_STARTED } from './words.js';
@@ -92,12 +99,15 @@ const resolved = (h: ConversationHarness): number =>
 const notUsed = (h: ConversationHarness): number =>
   h.capture.records().filter(({ event }) => event === 'speechBegunBefore').length;
 
-/** The caller was asked once, and nothing of the words went to the resolver or to the model. */
-function expectNotUsed(h: ConversationHarness, lines: readonly string[]): void {
+/**
+ * The caller was asked for these words again, for the first time on the call or for the one given,
+ * and nothing said so far went to the resolver or to the model.
+ */
+function expectNotUsed(h: ConversationHarness, lines: readonly string[], times = 1): void {
   expect(lines).toEqual([SAY_AGAIN]);
   expect(resolved(h), 'utterances handed to the resolver').toBe(0);
   expect(h.intents.calls, 'requests to the language model').toBe(0);
-  expect(notUsed(h)).toBe(1);
+  expect(notUsed(h)).toBe(times);
 }
 
 describe.each(WAYS)('[T15] the first words after $basket', (way) => {
@@ -129,12 +139,33 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     expectNotUsed(on.h, await on.says(1_100, CHATTER));
   });
 
-  it('[T15][F01] the caller is asked once and never again: the next words are used however soon they come, with a sign or with none', async () => {
+  it.each([
+    ['a partial prompt', prompt('marmalade', false)],
+    ['an interruption by the caller’s voice', INTERRUPT],
+    ['the event that the caller stopped speaking', CALLER_OFF],
+  ])(
+    '[T15][F01] with %s as their first sign they are not used until they certainly began after it, though the event that the caller began to speak follows it',
+    async (_name, sign) => {
+      const soon = await justReached(way);
+      soon.at(300, sign);
+      soon.at(400, CALLER_ON);
+      expectNotUsed(soon.h, await soon.says(CERTAIN_MS - 1, CHATTER));
+
+      const late = await justReached(way);
+      late.at(300, sign);
+      late.at(400, CALLER_ON);
+      expect(await late.says(CERTAIN_MS, CHATTER)).not.toContain(SAY_AGAIN);
+      expect(resolved(late.h)).toBe(1);
+      expect(notUsed(late.h)).toBe(0);
+    },
+  );
+
+  it('[T15][F01] the caller is asked once when those words came at the end of the guard window or later: the next words are used however soon they come, with a sign or with none', async () => {
     for (const signs of [[], [CALLER_ON]]) {
       const on = await justReached(way);
-      expectNotUsed(on.h, await on.says(100, CHATTER));
-      for (const sign of signs) on.at(101, sign);
-      const lines = await on.says(101, TOTAL_QUESTION);
+      expectNotUsed(on.h, await on.says(300, CHATTER));
+      for (const sign of signs) on.at(301, sign);
+      const lines = await on.says(301, TOTAL_QUESTION);
       expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
       expect(lines).not.toContain(SAY_AGAIN);
       expect(resolved(on.h)).toBe(1);
@@ -142,7 +173,22 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     }
   });
 
-  it('[T15][F01] speech paused and resumed in between makes them no newer, and words dropped in the pause are the first ones', async () => {
+  it('[T15][F01] when those words came inside the guard window the next ones are not used either, with a sign or with none: the caller is asked twice, and the words after that are used', async () => {
+    for (const signs of [[], [CALLER_ON]]) {
+      const on = await justReached(way);
+      expectNotUsed(on.h, await on.says(100, CHATTER));
+      for (const sign of signs) on.at(101, sign);
+      expectNotUsed(on.h, await on.says(101, CHATTER), 2);
+      on.at(1_000, CALLER_ON);
+      const lines = await on.says(2_000, TOTAL_QUESTION);
+      expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
+      expect(lines).not.toContain(SAY_AGAIN);
+      expect(resolved(on.h)).toBe(1);
+      expect(notUsed(on.h), 'nothing more is logged of it').toBe(2);
+    }
+  });
+
+  it('[T15][F01] speech paused and resumed in between makes them no newer, and words dropped in the pause count as words that came', async () => {
     const resumed = await justReached(way);
     resumed.h.press('**');
     await resumed.h.settle();

@@ -194,16 +194,17 @@ import {
  * Words begun before the basket. As the call enters the linked call, on the cashier's accept or as
  * its solo demo starts, the session is told that speech starts afresh
  * (`InputModes.speechStartsAfresh`). An utterance that the caller had begun by then was for the
- * welcome or the staffed path. The session hands the first words after the link over marked
- * (`SpeechTurn.begunBefore`), unless they certainly began after it, so words that did begin after it
- * can be marked too: those that come quickly with no early sign of speech, and those with a sound
- * that was no speech before or just after the link. A marked turn is routed nowhere, in whatever
+ * welcome or the staffed path. The session hands words over marked (`SpeechTurn.begunBefore`) unless
+ * they certainly began after the link, so words that did begin after it can be marked too: those that
+ * come quickly with no early report that the caller began to speak, and those with a sound that was
+ * no speech before or just after the link. A marked turn is routed nowhere, in whatever
  * context it arrives: no closed list and no dialog reads its words, the resolver is not asked, and
  * "I'm finished." in it finishes nothing. The caller hears one fixed line that asks for it again
- * and names no key, and the gate is told at once that the turn was worked out. Only the first words
- * after the link can be marked, so the caller is asked once, and the same words said again are used.
- * When the session fails as it is told, the next words are treated the same, since it is not known
- * whether they were begun before; a session that has no such step marks nothing.
+ * and names no key, and the gate is told at once that the turn was worked out. The words said again
+ * are then used. Only when a sentence ended in the first moment after the link (the guard window) can
+ * the one after it be marked too, as when two were begun before the link: then the caller is asked
+ * for each. When the session fails as it is told, the next words are treated the same, since it is
+ * not known whether they were begun before; a session that has no such step marks nothing.
  *
  * A caller who is finished. A short whole sentence that says so ("I'm finished.", `callCommand`) is
  * read here before the resolver is asked, so that it works while the model is down; the resolver
@@ -1694,8 +1695,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
     // Words that the caller has begun by now were for the welcome or the staffed path: the session
-    // marks the next words as it hands them over, unless they certainly begin after this (see "Words
-    // begun before the basket").
+    // marks words as it hands them over, unless they certainly began after this (see "Words begun
+    // before the basket").
     try {
       target.input.speechStartsAfresh?.();
     } catch {

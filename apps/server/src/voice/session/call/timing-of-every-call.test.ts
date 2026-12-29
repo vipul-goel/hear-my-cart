@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /*
- * No product code can switch off the rule for the first words after the link, or shorten it by a
- * time of its own (docs/FEATURES.md, section 8 "Before pairing"; docs/TEST_PLAN.md, T15), read from
+ * No product code can switch off the rule for words soon after the link, or shorten it by a time of
+ * its own (docs/FEATURES.md, section 8 "Before pairing"; docs/TEST_PLAN.md, T15), read from
  * the source files:
  *
- * - the three times of the rule and the rule itself are in certainly-after.ts, and nothing but
+ * - the four times of the rule and the rule itself are in certainly-after.ts, and nothing but
  *   open-speech.ts asks the rule;
+ * - the shortest window of the rule is 300 ms, and the window handed in is used for one thing there:
+ *   the longer of the two is taken;
  * - the call session alone keeps the signs of speech, with the clock and the guard window it is
  *   handed;
  * - whoever builds a call session hands it the configured timing and the clock as they are, and
@@ -31,6 +33,7 @@ const CONFIG = 'config/config.ts';
 
 /** The files that may hold each name, wherever in the file it stands. */
 const MAY_NAME: Readonly<Record<string, readonly string[]>> = {
+  WINDOW_AT_LEAST_MS: [RULE],
   KNOWN_START_LEAD_MS: [RULE],
   UNKNOWN_START_BASE_MS: [RULE],
   UNKNOWN_START_PER_WORD_MS: [RULE],
@@ -106,10 +109,29 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
 }
 
+/** All that the rule's own code may do with its window, without white space, in this order. */
+const WINDOW_IN_RULE = [
+  'constWINDOW_AT_LEAST_MS=300;',
+  'readonlyguardMs:number;',
+  'const{moment,guardMs,earlierFinalAt,firstSign,wordsAt,words}=utterance;',
+  'constwindowEndsAt=moment+Math.max(guardMs,WINDOW_AT_LEAST_MS);',
+];
+
+/** The lines of code that name the window handed in, or the shortest one, without white space. */
+function windowLinesOf(source: string): string[] {
+  return withoutComments(source)
+    .split(/(?<=;)/)
+    .filter((statement) => /\b(?:guardMs|WINDOW_AT_LEAST_MS|windowEndsAt\s*=)/.test(statement))
+    .map((statement) => statement.replace(/\s/g, '').replace(/^.*?(?=const|readonlyguardMs)/, ''));
+}
+
 /** Everything in these files by which the rule could be asked or timed in another way. */
 function otherTimings(files: readonly File[]): string[] {
   return files.flatMap(([file, source]) => {
     const found: string[] = [];
+    if (file === RULE && windowLinesOf(source).join() !== WINDOW_IN_RULE.join()) {
+      found.push(`${file} takes its window in another way: ${windowLinesOf(source).join(' ')}`);
+    }
     for (const [name, allowed] of Object.entries(MAY_NAME)) {
       if (new RegExp(String.raw`\b${name}\b`).test(source) && !allowed.includes(file)) {
         found.push(`${file} names ${name}`);
@@ -153,7 +175,7 @@ function withChange(file: string, change: (source: string) => string): readonly 
   return productFiles.map((entry) => (entry[0] === file ? [file, after] : entry));
 }
 
-describe('[T15] the rule for the first words after the link has one timing', () => {
+describe('[T15] the rule for words soon after the link has one timing', () => {
   it('[T15] no product file asks the rule or times it in another way', () => {
     expect(otherTimings(productFiles)).toEqual([]);
   });
@@ -234,6 +256,31 @@ describe('[T15] the rule for the first words after the link has one timing', () 
       'a time of the rule used elsewhere',
       'dev/typed-call/calls.ts',
       (source) => `${source}\nimport { UNKNOWN_START_BASE_MS } from './times.js';\n`,
+    ],
+    [
+      'the shortest window made shorter',
+      RULE,
+      (source) => source.replace('WINDOW_AT_LEAST_MS = 300;', 'WINDOW_AT_LEAST_MS = 30;'),
+    ],
+    [
+      'the window handed in used however short it is',
+      RULE,
+      (source) => source.replace('Math.max(guardMs, WINDOW_AT_LEAST_MS)', 'guardMs'),
+    ],
+    [
+      'the shorter of the two windows',
+      RULE,
+      (source) => source.replace('Math.max(guardMs', 'Math.min(guardMs'),
+    ],
+    [
+      'the window handed in used beside the longer of the two',
+      RULE,
+      (source) => source.replace('earlierFinalAt >= windowEndsAt', 'earlierFinalAt >= guardMs'),
+    ],
+    [
+      'the shortest window named elsewhere',
+      SIGNS,
+      (source) => `${source}\nconst least = WINDOW_AT_LEAST_MS / 2;\n`,
     ],
     [
       'a value given to the guard window outside the configuration',

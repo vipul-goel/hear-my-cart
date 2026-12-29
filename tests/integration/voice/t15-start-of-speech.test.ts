@@ -6,6 +6,8 @@ import { expectModelNeverAsked } from './spoken-support.js';
 import {
   GUARD_MS,
   KNOWN_START_MS,
+  NO_STARTS,
+  SECOND_SENTENCE,
   SENTENCE,
   SENTENCE_CERTAIN_MS,
   SIGN_NAMES,
@@ -17,21 +19,26 @@ import {
   linked,
   loggedSince,
   numbersLogged,
+  type LinkedCall,
   type Utterance,
 } from './start-of-speech-support.js';
 
 /*
  * The first words after a call is linked to its bill (docs/TEST_PLAN.md, T15; docs/FEATURES.md,
  * section 8, "Before pairing"). Speech from before the link is never sent to the language model. The
- * platform does not say when an utterance began, so its first words after the link are used only
- * when they certainly began after it: by a sign of speech that came early enough before them and late
- * enough after the link, or, with no such sign, because so much time has passed. All other words are
- * dropped, and the caller is asked to say them again. The next words are used, however quick.
+ * platform does not say when an utterance began, so words after the link are used only when they
+ * certainly began after it. One sign shows a beginning: the platform's event that the caller began to
+ * speak, when it is the first sign of the utterance and comes early enough before the words. A first
+ * sign of any kind that comes less than the guard window after the link means that the words are not
+ * used, however late they come. With any other first sign from then on, or with none, only the time
+ * that has passed can tell. All other words are dropped, and the caller is asked to say them again. Once words have come at least the guard window after the link, used or not, the next are
+ * used, however quick. Before that the caller can be asked more than once.
  *
- * Every time below is counted from the link and has the default values of production.
+ * Every time below is counted from the link and has the default values of production, but for the
+ * tests that name a guard window of their own.
  */
 
-/** One first utterance after the link, described by its signs and times. */
+/** An utterance after the link, described by its signs and times. No words came between them. */
 interface Case extends Utterance {
   readonly title: string;
 }
@@ -45,11 +52,18 @@ const words = (title: string, wordsAt: number, signs: Utterance['signs'] = []): 
 
 const speaking = (at: number) => ({ sign: 'speaking', at }) as const;
 const partial = (at: number) => ({ sign: 'partial', at }) as const;
+const speakingSign = 'speaking' as const;
+
+/** Words so soon after the link that they tell nothing of the next words either. */
+const INSIDE_WINDOW: readonly Case[] = [
+  words('no sign, words at the link itself', 0),
+  words('no sign, words 100 ms after the link', 100),
+  words('no sign, words 299 ms after the link', GUARD_MS - 1),
+];
 
 /** The sentence has seven words, so with an unknown start it is certain to be new after 6200 ms. */
 const NOT_USED: readonly Case[] = [
-  words('no sign, words at the link itself', 0),
-  words('no sign, words 100 ms after the link', 100),
+  words('no sign, words 300 ms after the link', GUARD_MS),
   words('no sign, the long sentence 5 s after the link', 5_000),
   words('no sign, words 1 ms before they are certain to be new', SENTENCE_CERTAIN_MS - 1),
   words('the sign together with the words, 3 s after the link', 3_000, [speaking(3_000)]),
@@ -122,7 +136,20 @@ const COUNTED_WITH_CODE: readonly {
 
 describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
   '[T15] the first words on %s',
-  (_start, { open, signs }) => {
+  (_start, { open, sureSigns }) => {
+    it.each(titled(INSIDE_WINDOW))(
+      '[T15][F01] not used: %s; nor is the next question, at once: the model is given nothing, the log holds nothing of them, the caller is asked each time to say it again with no key named, and a question begun after the guard window is answered',
+      async (_title, utterance) => {
+        const call = await linked(open);
+        await call.expectNotUsed(utterance);
+        await call.expectNextNotUsed();
+        expectModelNeverAsked(call.world);
+        await call.expectLaterAnswered();
+        await call.expectSilence({ askedAgain: 2 });
+        expectNotLogged(call.world, utterance.text);
+      },
+    );
+
     it.each(titled(NOT_USED))(
       '[T15][F01] not used: %s; the model is given nothing, the log holds nothing of them, the caller is asked once to say it again with no key named, and the next question, at once, is answered',
       async (_title, utterance) => {
@@ -145,13 +172,68 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       },
     );
 
-    describe.each(signs.map((sign) => [SIGN_NAMES[sign], sign] as const))(
-      '[T15] with %s as the first sign',
+    describe('[T15] with the event that the caller began to speak as the first sign', () => {
+      it.each([
+        { title: '49 ms before the words', signAt: 2_951, wordsAt: 3_000 },
+        { title: 'together with the words', signAt: 3_000, wordsAt: 3_000 },
+        { title: '299 ms after the link', signAt: GUARD_MS - 1, wordsAt: 1_500 },
+      ])('[T15][F01] $title: the words are not used', async ({ signAt, wordsAt }) => {
+        const call = await linked(open);
+        await call.expectNotUsed({ text: SENTENCE, wordsAt, signs: [speaking(signAt)] });
+        await call.expectNextAnswered();
+      });
+
+      it.each([
+        { title: '50 ms before the words', signAt: 2_950, wordsAt: 3_000 },
+        { title: '300 ms after the link', signAt: GUARD_MS, wordsAt: 1_500 },
+      ])('[T15][F01] $title: the words are used', async ({ signAt, wordsAt }) => {
+        const call = await linked(open);
+        await call.expectUsed({ text: SENTENCE, wordsAt, signs: [speaking(signAt)] });
+      });
+    });
+
+    // Whatever the sign is, somebody spoke before it could be sure that this began after the link.
+    describe.each([speakingSign, ...sureSigns].map((sign) => [SIGN_NAMES[sign], sign] as const))(
+      '[T15] with %s as the first sign, inside the guard window',
+      (_name, sign) => {
+        it.each([
+          { signAt: 1, wordsAt: SENTENCE_CERTAIN_MS },
+          { signAt: 1, wordsAt: 20_000 },
+          { signAt: GUARD_MS - 1, wordsAt: SENTENCE_CERTAIN_MS },
+          { signAt: GUARD_MS - 1, wordsAt: 20_000 },
+        ])(
+          '[T15][F01] $signAt ms after the link: the words are not used, though they come $wordsAt ms after it',
+          async ({ signAt, wordsAt }) => {
+            const call = await linked(open);
+            await call.expectNotUsed({ text: SENTENCE, wordsAt, signs: [{ sign, at: signAt }] });
+            await call.expectNextAnswered();
+          },
+        );
+      },
+    );
+
+    // These show that somebody speaks, and not since when. From the end of the guard window on, only
+    // the time of the words decides.
+    describe.each(NO_STARTS.map((sign) => [SIGN_NAMES[sign], sign] as const))(
+      '[T15] with %s as the first sign, which is no start',
       (_name, sign) => {
         it.each([
           { title: '49 ms before the words', signAt: 2_951, wordsAt: 3_000 },
+          { title: '50 ms before the words', signAt: 2_950, wordsAt: 3_000 },
           { title: 'together with the words', signAt: 3_000, wordsAt: 3_000 },
           { title: '299 ms after the link', signAt: GUARD_MS - 1, wordsAt: 1_500 },
+          { title: '300 ms after the link', signAt: GUARD_MS, wordsAt: 1_500 },
+          { title: '300 ms after it, words 50 ms later', signAt: 300, wordsAt: 350 },
+          {
+            title: '300 ms after it, words 1 ms early',
+            signAt: GUARD_MS,
+            wordsAt: SENTENCE_CERTAIN_MS - 1,
+          },
+          {
+            title: '1 s after it, words 1 ms early',
+            signAt: 1_000,
+            wordsAt: SENTENCE_CERTAIN_MS - 1,
+          },
         ])('[T15][F01] $title: the words are not used', async ({ signAt, wordsAt }) => {
           const call = await linked(open);
           await call.expectNotUsed({ text: SENTENCE, wordsAt, signs: [{ sign, at: signAt }] });
@@ -159,12 +241,47 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
         });
 
         it.each([
-          { title: '50 ms before the words', signAt: 2_950, wordsAt: 3_000 },
-          { title: '300 ms after the link', signAt: GUARD_MS, wordsAt: 1_500 },
-        ])('[T15][F01] $title: the words are used', async ({ signAt, wordsAt }) => {
+          { title: '300 ms after the link', signAt: GUARD_MS },
+          { title: '1 s after the link', signAt: 1_000 },
+          { title: 'together with the words', signAt: SENTENCE_CERTAIN_MS },
+        ])(
+          '[T15][F01] $title: words that come when they are certain to be new are used',
+          async ({ signAt }) => {
+            const call = await linked(open);
+            const wordsAt = SENTENCE_CERTAIN_MS;
+            await call.expectUsed({ text: SENTENCE, wordsAt, signs: [{ sign, at: signAt }] });
+          },
+        );
+      },
+    );
+
+    describe.each(sureSigns.map((sign) => [SIGN_NAMES[sign], sign] as const))(
+      '[T15] with %s first and then the event that the caller began to speak',
+      (_name, sign) => {
+        it.each([3_000, SENTENCE_CERTAIN_MS - 1])(
+          '[T15][F01] the event shows no start: words %i ms after the link are not used',
+          async (wordsAt) => {
+            const call = await linked(open);
+            const signs = [{ sign, at: 1_000 }, speaking(1_500)];
+            await call.expectNotUsed({ text: SENTENCE, wordsAt, signs });
+            await call.expectNextAnswered();
+          },
+        );
+
+        it('[T15][F01] words that come when they are certain to be new are used', async () => {
           const call = await linked(open);
-          await call.expectUsed({ text: SENTENCE, wordsAt, signs: [{ sign, at: signAt }] });
+          const signs = [{ sign, at: 1_000 }, speaking(1_500)];
+          await call.expectUsed({ text: SENTENCE, wordsAt: SENTENCE_CERTAIN_MS, signs });
         });
+      },
+    );
+
+    it.each([speakingSign, ...sureSigns].map((sign) => [SIGN_NAMES[sign], sign] as const))(
+      '[T15][F01] %s at the very time of the link: the words are not used, though they come 20 s after it',
+      async (_name, sign) => {
+        const call = await linked(open);
+        await call.expectNotUsed({ text: SENTENCE, wordsAt: 20_000, signs: [{ sign, at: 0 }] });
+        await call.expectNextAnswered();
       },
     );
 
@@ -254,12 +371,69 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
     });
 
     it.each([0, 1, 50, 400])(
-      '[T15][F01] the second words, %i ms after unused ones and with no sign, are used: the caller is not asked twice',
+      '[T15][F01] the second words, with no sign and %i ms after unused ones that came 100 ms after the link, are not used either: the caller is asked twice',
       async (laterMs) => {
         const call = await linked(open);
         await call.expectNotUsed({ text: SENTENCE, wordsAt: 100 });
-        await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: 100 + laterMs });
+        await call.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: 100 + laterMs });
+        expectModelNeverAsked(call.world);
+        await call.expectLaterAnswered();
+        await call.expectSilence({ askedAgain: 2 });
+      },
+    );
+
+    it.each([0, 1, 50, 400])(
+      '[T15][F01] the second words, with no sign and %i ms after unused ones that came as the guard window ended, are used: the caller is asked once',
+      async (laterMs) => {
+        const call = await linked(open);
+        await call.expectNotUsed({ text: SENTENCE, wordsAt: GUARD_MS });
+        await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: GUARD_MS + laterMs });
         await call.expectSilence({ askedAgain: 1 });
+      },
+    );
+
+    it.each([GUARD_MS, GUARD_MS + 50])(
+      '[T15][F01] after words 299 ms after the link, the second, %i ms after it, are not used either, and the third, at once, are',
+      async (secondAt) => {
+        const call = await linked(open);
+        await call.expectNotUsed({ text: SENTENCE, wordsAt: GUARD_MS - 1 });
+        await call.expectNotUsed({ text: SECOND_SENTENCE, wordsAt: secondAt });
+        expectModelNeverAsked(call.world);
+        await call.expectNextAnswered();
+        await call.expectSilence({ askedAgain: 2 });
+      },
+    );
+
+    describe.each([
+      { guardMs: 1, windowMs: GUARD_MS },
+      { guardMs: 1_000, windowMs: 1_000 },
+    ])(
+      '[T15] on a server with a guard window of $guardMs ms, where $windowMs ms count',
+      ({ guardMs, windowMs }) => {
+        it('[T15][F01] words that began 1 ms before that are not used, and words that began then are', async () => {
+          const early = await linked(open, { guardMs });
+          const signs = [speaking(windowMs - 1)];
+          await early.expectNotUsed({ text: SENTENCE, wordsAt: windowMs + 700, signs });
+          const late = await linked(open, { guardMs });
+          await late.expectUsed({
+            text: SENTENCE,
+            wordsAt: windowMs + 700,
+            signs: [speaking(windowMs)],
+          });
+        });
+
+        it('[T15][F01] words that came 1 ms before that tell nothing of the next, which are not used', async () => {
+          const call = await linked(open, { guardMs });
+          await call.expectNotUsed({ text: SENTENCE, wordsAt: windowMs - 1 });
+          await call.expectNotUsed({ text: SECOND_SENTENCE, wordsAt: windowMs + 50 });
+          await call.expectNextAnswered();
+        });
+
+        it('[T15][F01] after words that came then, the next are used', async () => {
+          const call = await linked(open, { guardMs });
+          await call.expectNotUsed({ text: SENTENCE, wordsAt: windowMs });
+          await call.expectNextAnswered();
+        });
       },
     );
 
@@ -270,18 +444,32 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       await call.expectSilence({ askedAgain: 0 });
     });
 
-    it('[T15][F01] words dropped while speech is paused bring no line, and they are the first after the link: the question right after the pause is used', async () => {
-      const call = await linked(open);
+    /** 100 ms after the link speech is paused, these words are dropped with no line, and it goes on. */
+    async function droppedInPause(call: LinkedCall, wordsAt: number): Promise<void> {
       const { world, caller } = call;
       await call.at(100);
       expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
-      expect(await call.utter({ text: SENTENCE, wordsAt: 200 }), 'no line while paused').toEqual(
-        [],
-      );
+      expect(await call.utter({ text: SENTENCE, wordsAt }), 'no line while paused').toEqual([]);
       expectModelNeverAsked(world);
       expectNotLogged(world, SENTENCE);
-      await call.at(300);
+      await call.at(350);
       expect(await caller.press('*')).toEqual([SPEECH_RESUMED]);
+    }
+
+    it.each([200, GUARD_MS - 1])(
+      '[T15][F01] words dropped %i ms after the link, while speech is paused, bring no line and tell nothing of the next: the question right after the pause is not used, and the one after it is',
+      async (wordsAt) => {
+        const call = await linked(open);
+        await droppedInPause(call, wordsAt);
+        await call.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: 400 });
+        await call.expectNextAnswered();
+        await call.expectSilence({ askedAgain: 1 });
+      },
+    );
+
+    it('[T15][F01] words dropped as the guard window ends, while speech is paused, bring no line, and count: the question right after the pause is used', async () => {
+      const call = await linked(open);
+      await droppedInPause(call, GUARD_MS);
       await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: 400 });
       await call.expectSilence({ askedAgain: 0 });
     });
@@ -298,14 +486,27 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       await call.expectSilence({ askedAgain: 1 });
     });
 
-    it('[T15][F01] a pause after unused words changes nothing for the next: they are used', async () => {
-      const call = await linked(open);
+    /** Unused words, and a pause after them in which nothing is said. */
+    async function unusedThenPause(call: LinkedCall, wordsAt: number): Promise<void> {
       const { caller } = call;
-      await call.expectNotUsed({ text: SENTENCE, wordsAt: 100 });
-      await call.at(200);
+      await call.expectNotUsed({ text: SENTENCE, wordsAt });
+      await call.at(wordsAt + 20);
       expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
-      await call.at(300);
+      await call.at(wordsAt + 40);
       expect(await caller.press('*')).toEqual([SPEECH_RESUMED]);
+    }
+
+    it('[T15][F01] a pause after unused words inside the guard window changes nothing for the next: they are not used either, and the third are', async () => {
+      const call = await linked(open);
+      await unusedThenPause(call, 100);
+      await call.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: 400 });
+      await call.expectNextAnswered();
+      await call.expectSilence({ askedAgain: 2 });
+    });
+
+    it('[T15][F01] a pause after unused words that came as the guard window ended changes nothing for the next: they are used', async () => {
+      const call = await linked(open);
+      await unusedThenPause(call, GUARD_MS);
       await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: 400 });
       await call.expectSilence({ askedAgain: 1 });
     });
