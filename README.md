@@ -46,7 +46,7 @@ After that, try `How many coffees?`, then `Ask them to make it one.` When the wh
 
 ### The typed caller
 
-- **Speech** is a sentence on its own line.
+- **Speech** is a sentence on its own line. If the call says "I did not catch that. Please say it again." to your first words in a demo or after the cashier accepted, type them again: it cannot tell that you began them after that, for example because they were pasted.
 - **Keys** are a line that starts with `/`. `/1` presses 1, `/*` presses star and `/12#` presses 1, 2 and the hash key. `/help` shows this again.
 - **Hang up** with `/hangup`, Ctrl-C or the end of the input.
 - Every line it prints starts with `[mock call]`. `(more)` at the end of a sentence means that the call has not finished the line.
