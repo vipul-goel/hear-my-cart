@@ -16,6 +16,8 @@ export = vitestConfig.defineConfig(({ mode }) => ({
     ],
     setupFiles: ['./tests/support/setup.ts'],
     passWithNoTests: true,
+    // Stops a test that hangs, also on a busy machine. It is no requirement on the product's speed.
+    testTimeout: 40_000,
     ...(mode === 'blockers' ? { runner: './tests/support/blockers-runner.ts' } : {}),
   },
 }));

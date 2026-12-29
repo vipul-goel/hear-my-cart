@@ -401,13 +401,14 @@ describe('redaction: a code split by an ordinary word or said with "o"', () => {
     expect(shortEnds).toBeGreaterThan(0);
   });
 
+  // The work takes a few milliseconds: a scrub that became far slower on long input fails here.
   it('[F04] handles long inputs of split numbers within the limit and without throwing', () => {
     for (const unit of ['4 x ', 'o ', 'four sorry ', 'o x ', '( + ']) {
       const output = redactForModel(unit.repeat(20_000), MAX_UTTERANCE_LENGTH);
       expect(output.length).toBeLessThanOrEqual(MAX_UTTERANCE_LENGTH);
       expect(noNumberLeft(output)).toBe(true);
     }
-  });
+  }, 5_000);
 
   /*
    * Stated limits of the redaction (see "Out of reach" in redact.ts). Each test pins today's

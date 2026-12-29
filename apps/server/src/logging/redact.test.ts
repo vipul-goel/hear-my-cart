@@ -595,13 +595,15 @@ describe('[T15] length caps and linear scrubbing', () => {
     expect(Object.values(output)).toEqual([REDACTED]);
   });
 
+  // The work takes a few milliseconds: a scrub that became far slower on long input fails here.
   it('[T15] a string of a hundred thousand token characters is scrubbed', () => {
     const scrubbed = scrubText('a'.repeat(100_000));
     expect(scrubbed).toBe(`${REDACTED}${TRUNCATED}`);
     const slashed = scrubText('a/'.repeat(50_000));
     expect(slashed.endsWith(TRUNCATED)).toBe(true);
-  });
+  }, 5_000);
 
+  // As above: a scrub that became far slower on long input fails here; it takes a few milliseconds.
   it('[T15] mixed pathological input is scrubbed to a safe result', () => {
     const parts = [
       'token='.repeat(5_000),
@@ -619,5 +621,5 @@ describe('[T15] length caps and linear scrubbing', () => {
     }
     const mixed = parts.join('').slice(0, 120_000);
     expect(scrubText(mixed).endsWith(TRUNCATED)).toBe(true);
-  });
+  }, 5_000);
 });
