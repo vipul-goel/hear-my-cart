@@ -7,8 +7,22 @@ import {
   createTestApp,
   type TestApp,
 } from '../../../../../tests/support/harness.js';
+import {
+  SPEECH_PER_WORD_MS,
+  WORDS_HANDED_OVER_MS,
+  countSpokenWords,
+} from '../../voice/session/call/certainly-after.js';
 import { shownAs, startTerminal } from './real-server/test-support.js';
-import { PIPED_SENTENCE_MS } from './run.js';
+import {
+  MIN_QUIET_MS,
+  PIPED_AFTER_MS,
+  PIPED_AFTER_PER_WORD_MS,
+  PIPED_MARGIN_MS,
+  PIPED_SENTENCE_MS,
+  QUIET_MARGIN_MS,
+  QUIET_POLL_MS,
+  pipedSpeechMs,
+} from './run.js';
 import { keyboardTerminal } from './terminal.js';
 import { keyboard, startCaller, typedInput } from './test-support.js';
 
@@ -131,26 +145,91 @@ describe('[T15] the terminal tells the server that a sentence was begun', () => 
     expect(caller.server.messages()).not.toContainEqual(TYPING);
   });
 
-  it('[T15] a piped sentence’s, this long before it, and none for keys', async () => {
-    expect(PIPED_SENTENCE_MS).toBe(100);
-    const { lines } = typedInput([QUESTION, '/1']);
-    const { server, finish } = await startCaller({
-      lines,
+  it.each([
+    ['the default guard window', 300, {}],
+    ['a longer guard window', 2_000, { CONSENT_GUARD_MS: '2000' }],
+  ])(
+    '[T15] a piped sentence’s, once the call is quiet, and the sentence when a person could have said it, with %s; none for keys, which keep their pace',
+    async (_name, guardMs, env) => {
+      const { lines } = typedInput([QUESTION, '/1', '/2']);
+      const { server, finish } = await startCaller({
+        env,
+        lines,
+        atKeyboard: false,
+        sentenceTakesMs: PIPED_SENTENCE_MS,
+        answer: (message, answering) => {
+          if (message.type !== 'typing' && message.type !== 'shown') answering.say('Yes.');
+        },
+      });
+      server.say('Hello.');
+      expect(await finish()).toBe(0);
+      const told = server.received();
+      expect(told.map(({ message }) => message)).toEqual([
+        { type: 'shown', line: 1 },
+        TYPING,
+        SPEECH,
+        { type: 'shown', line: 2 },
+        { type: 'keys', keys: ['1'] },
+        { type: 'shown', line: 3 },
+        { type: 'keys', keys: ['2'] },
+        { type: 'shown', line: 4 },
+      ]);
+      const at = told.map((entry) => entry.at);
+      const after = (later: number, earlier: number): number =>
+        (at[later] ?? 0) - (at[earlier] ?? 0);
+      const quietMs = Math.max(MIN_QUIET_MS, guardMs + QUIET_MARGIN_MS);
+      for (const wait of [after(1, 0), after(6, 5)]) {
+        expect(wait).toBeGreaterThanOrEqual(quietMs);
+        expect(wait).toBeLessThanOrEqual(quietMs + QUIET_POLL_MS);
+      }
+      // Four words: 2.5 seconds, 600 ms for each of them, the guard window and the margin.
+      expect(after(2, 0)).toBe(guardMs + 2_500 + 4 * 600 + 200);
+    },
+  );
+
+  it('[T15] a piped sentence takes as long as the server’s own rule asks for, by the same count of words, and a margin more', () => {
+    expect(PIPED_AFTER_MS).toBe(WORDS_HANDED_OVER_MS);
+    expect(PIPED_AFTER_PER_WORD_MS).toBe(SPEECH_PER_WORD_MS);
+    expect(PIPED_MARGIN_MS).toBeGreaterThan(0);
+    for (const words of [
+      '',
+      '...',
+      'yes',
+      'Yes, please.',
+      QUESTION,
+      "I'm finished",
+      'I’m finished',
+      'my code is 482156',
+      '4 8 2 - 1 5 6',
+      '2.5 kg at ₹1,140',
+      '100% of it',
+      'TEA & coffee',
+      'co-op',
+      'चाय कितनी है',
+    ]) {
+      expect(pipedSpeechMs(words), words).toBe(
+        WORDS_HANDED_OVER_MS + SPEECH_PER_WORD_MS * countSpokenWords(words),
+      );
+    }
+  });
+
+  it('[T15] a piped sentence that comes long after everything before it is entered a moment after its beginning was told', async () => {
+    const slow = keyboard();
+    const { server, scheduler } = await startCaller({
+      lines: slow.lines,
       atKeyboard: false,
       sentenceTakesMs: PIPED_SENTENCE_MS,
-      answer: (message, answering) => {
-        if (message.type !== 'typing' && message.type !== 'shown') answering.say('Yes.');
-      },
     });
     server.say('Hello.');
-    expect(await finish()).toBe(0);
-    const told = server.received().filter(({ message }) => message.type !== 'shown');
-    expect(told.map(({ message }) => message)).toEqual([
-      TYPING,
-      SPEECH,
-      { type: 'keys', keys: ['1'] },
+    await scheduler.advanceByAsync(20_000);
+    const start = scheduler.now();
+    slow.type(QUESTION);
+    await scheduler.advanceByAsync(1_000);
+    expect(PIPED_SENTENCE_MS).toBe(100);
+    expect(server.received().slice(1)).toEqual([
+      { at: start, message: TYPING },
+      { at: start + PIPED_SENTENCE_MS, message: SPEECH },
     ]);
-    expect((told[1]?.at ?? 0) - (told[0]?.at ?? 0)).toBe(PIPED_SENTENCE_MS);
   });
 
   it('[T15] a call that ends between the two leaves no timer, and the sentence is not sent', async () => {
@@ -235,7 +314,8 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
       const call = await started(begunAfterMs === null);
       await call.pass(begunAfterMs ?? 1_000);
       call.begin();
-      await call.pass(2_000);
+      // Late enough that the sentence after this one is new, however soon it comes.
+      await call.pass(2_500);
       expect(await call.enter(SAY_AGAIN), String(begunAfterMs)).toEqual({ again: 1, used: 0 });
       expect(linesWith(call.server, 'intent proposal')).toBe(0);
       expect(linesWith(call.server, 'words begun before the basket were not used')).toBe(1);
@@ -243,23 +323,35 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
     }
   });
 
-  it('[T15] begun 300 ms into the demo or later, and at least 50 ms before it is entered: answered at once', async () => {
+  /** Four words are used when they are entered this long after the demo started, or later. */
+  const CERTAIN_MS = 4_900;
+
+  it('[T15] begun 300 ms into the demo or later, at least 50 ms before it is entered, and entered once 2.5 seconds and 600 ms for each word have passed: answered at once', async () => {
+    for (const begunAfterMs of [300, CERTAIN_MS - 50]) {
+      const call = await started();
+      await call.pass(begunAfterMs);
+      call.begin();
+      await call.pass(CERTAIN_MS - begunAfterMs);
+      expect(await call.enter(TWO_COFFEES), String(begunAfterMs)).toEqual({ again: 0, used: 1 });
+    }
+  });
+
+  it('[T15] entered sooner than that, though begun in time: the person is asked once to say it again', async () => {
     const call = await started();
     await call.pass(300);
     call.begin();
-    await call.pass(50);
-    expect(await call.enter(TWO_COFFEES)).toEqual({ again: 0, used: 1 });
+    await call.pass(CERTAIN_MS - 1 - 300);
+    expect(await call.enter(SAY_AGAIN)).toEqual({ again: 1, used: 0 });
+    expect(await call.enter(TWO_COFFEES)).toEqual({ again: 1, used: 1 });
   });
 
-  it('[T15] pasted, so that its start comes with it: used only once 2 seconds and 600 ms for each word have passed', async () => {
-    const soon = await started();
-    await soon.pass(4_399);
-    soon.begin();
-    expect(await soon.enter(SAY_AGAIN)).toEqual({ again: 1, used: 0 });
-
-    const late = await started();
-    await late.pass(4_400);
-    late.begin();
-    expect(await late.enter(TWO_COFFEES)).toEqual({ again: 0, used: 1 });
+  it('[T15] pasted, so that its start comes with it: never used, however late it is; the person is asked once to say it again', async () => {
+    for (const ms of [4_399, 4_400, CERTAIN_MS, 30_000]) {
+      const call = await started();
+      await call.pass(ms);
+      call.begin();
+      expect(await call.enter(SAY_AGAIN), String(ms)).toEqual({ again: 1, used: 0 });
+      expect(await call.enter(TWO_COFFEES), String(ms)).toEqual({ again: 1, used: 1 });
+    }
   });
 });

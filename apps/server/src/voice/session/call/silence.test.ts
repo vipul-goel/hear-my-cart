@@ -38,10 +38,12 @@ import {
   QUIET_MS,
   READBACK,
   UNCERTAIN,
+  WELL_AFTER_MS,
   YES_OR_NO,
   eventTracker,
   harness,
   pending,
+  spokenForMs,
   type CallHarness,
 } from './test-support.js';
 
@@ -545,11 +547,11 @@ describe('[T06] a silent call whose question is still held by words that nobody 
     h.hear(SPEECH_ON, ...lines.flatMap(sentencesOf).map(piece), SPEECH_OFF);
   };
 
-  /** The caller says yes, a second after what was played last. */
+  /** The caller says yes, late enough after what was played last for it to be new. */
   const saysYes = (h: CallHarness): void => {
-    h.scheduler.advanceBy(GUARD_MS + 1_000);
+    h.scheduler.advanceBy(GUARD_MS + WELL_AFTER_MS);
     h.hear(CALLER_ON);
-    h.scheduler.advanceBy(400);
+    h.scheduler.advanceBy(spokenForMs('yes'));
     h.hear(CALLER_OFF, prompt('yes'));
   };
 

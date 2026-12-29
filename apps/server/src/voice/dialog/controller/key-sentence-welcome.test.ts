@@ -42,7 +42,7 @@ import {
   sendHeard,
   statusNow,
 } from './menu-repeat-support.js';
-import { LONG_SINCE_MS, conversationHarness, type ConversationHarness } from './test-support.js';
+import { conversationHarness, type ConversationHarness } from './test-support.js';
 import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './words.js';
 
 /*
@@ -117,7 +117,7 @@ function newCall(mode: CallMode, start = startOf(mode)): Call {
   const h = conversationHarness({
     start,
     parts: (real) => ({ ...real, resolver }),
-    reachedBasketAgoMs: LONG_SINCE_MS,
+    spokenOnBasket: true,
   });
   callsOfThisTest.push(h);
   return { h, resolver, mode };

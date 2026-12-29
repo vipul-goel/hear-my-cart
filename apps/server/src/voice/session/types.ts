@@ -316,8 +316,7 @@ export interface EventPlaybackTracker extends PlaybackTracker {
  * order in which live calls have shown them. It answers `unknown` whenever an event is missing,
  * repeated, out of order or not in exactly the expected form. When that shows only after it has
  * answered `finished`, and before anything sent since has begun to play, it takes the answer back: it
- * is `unknown` from then on, and the listeners are called again. The values it expects have not been
- * seen on a live call yet.
+ * is `unknown` from then on, and the listeners are called again.
  */
 export type CreateEventPlaybackTracker = (deps: EventPlaybackTrackerDeps) => EventPlaybackTracker;
 
@@ -347,10 +346,11 @@ export const SPEECH_STARTS = ['after', 'early', 'unknown'] as const;
 /**
  * When the caller began an utterance, held against a moment of the call. One rule judges it, from the
  * signs of speech that the platform gave (`call/certainly-after.ts`).
- * - `after`: certainly after the moment.
+ * - `after`: certainly after the moment, as long as the platform keeps to the times that the rule
+ *   relies on. It promises none of them.
  * - `early`: the first sign of it came before the moment, or so soon after it that the speech may be
  *   from before.
- * - `unknown`: neither can be told.
+ * - `unknown`: neither can be told. However late the words come, that alone never makes it `after`.
  */
 export type SpeechStart = (typeof SPEECH_STARTS)[number];
 
@@ -1022,10 +1022,10 @@ export interface SpeechTurn {
   /**
    * Optional. True unless the caller certainly began this utterance after the flow last said that
    * speech starts afresh (`InputModes.speechStartsAfresh`), as call/certainly-after.ts judges it from
-   * the signs of the caller's speech and from when the words came. Left out in every other case, and
-   * on a call whose flow has not said so. Such words may have been meant for the part of the call
-   * before, so the flow must not use them for the part it is in now. More than one utterance in a row
-   * can be marked, though rarely (`InputModes.speechStartsAfresh`).
+   * the signs of the caller's speech and from when the words of this utterance and of the one before
+   * it came. Left out in every other case, and on a call whose flow has not said so. Such words may
+   * have been meant for the part of the call before, so the flow must not use them for the part it is
+   * in now. More than one utterance in a row can be marked (`InputModes.speechStartsAfresh`).
    */
   readonly begunBefore?: boolean;
 }
@@ -1077,11 +1077,15 @@ export interface InputModes {
    * Optional. The flow says that speech starts afresh here: what the caller says from now on is
    * for another part of the call than before, as when the call reaches its basket. An utterance that
    * ends from now on is handed to the flow marked (`SpeechTurn.begunBefore`), unless it certainly
-   * began after this call. After one that ended inside the window from now (the guard window, or the
-   * shortest one of the rule in call/certainly-after.ts when that is longer), the next one can be
-   * marked too. Once one has ended at the end of that window or later, none after it is marked until
-   * the flow says this again. One dropped while speech interpretation is paused counts here like any
-   * other. Nothing else changes: no mode, no entry, no turn and no confirmation.
+   * began after this call. That is certain in two cases only (call/certainly-after.ts, which has the
+   * times). Either the platform reported its start in time and not soon after the words of another,
+   * and its own words came so late that no words from before this call could still be on their way.
+   * Or the words of another came so long after this call that they were certainly spoken after it.
+   * After such words none is marked until the flow says this again; until then every one whose start
+   * is not known is, however late it comes. One dropped while speech interpretation is paused counts
+   * here like any other, and a final prompt without a word is none. Both cases rely on times that the
+   * platform does not promise; they are named there. Nothing else changes: no mode, no entry, no turn
+   * and no confirmation.
    */
   speechStartsAfresh?(): void;
 }
@@ -1261,10 +1265,11 @@ export interface CallFlow {
  *   whose own `name` is `clientSpeaking` the caller is also reported active, paused or not.
  * - `observed`: evidence for the playback tracker only.
  * - A partial prompt, an `interrupt` that reports no key, and an `info` whose own `name` is
- *   `clientSpeaking` are each also a sign of the caller utterance that the next final prompt ends,
- *   paused or not. When the first of them came is kept, and whether it was that `info` with the value
- *   `on`, which alone reports that the caller began to speak. When the last final prompt came is kept
- *   too. From these it is judged whether an utterance began after the flow said that speech starts
+ *   `clientSpeaking` are each also a sign of the caller utterance that the next final prompt with a
+ *   word in it ends, paused or not. When the first of them came is kept, and whether it reports that
+ *   the caller began to speak, as only two do: that `info` with the value `on`, and a partial prompt
+ *   with the turn state `start`. A final prompt is no sign, whatever its turn state. When the last one
+ *   with a word in it came is kept too; one without a word changes none of this. From these it is judged whether an utterance began after the flow said that speech starts
  *   afresh (`InputModes.speechStartsAfresh`), and whether a yes began after the pending confirmation
  *   armed (`SpokenReply.began`).
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its

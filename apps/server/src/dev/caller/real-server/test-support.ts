@@ -125,7 +125,8 @@ export interface RunningTerminal {
 
 /**
  * Starts the typed caller with its real client, and returns once it is connected or has failed. As
- * the command does, it tells the server a little before each piped sentence that it has begun.
+ * the command does, it tells the server before each piped sentence that it has begun, and gives the
+ * sentence the time that a person's would take.
  */
 export async function startTerminal(
   server: TestApp,

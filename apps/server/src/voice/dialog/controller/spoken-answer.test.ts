@@ -863,7 +863,8 @@ describe('[T06] the caller answers a question that the call asked back', () => {
       delayMs: 1_000,
     });
     expect(await answer(h, 'I want fewer coffees.')).toEqual([]);
-    await h.utter('Yes.', 800);
+    // The word comes long after the question back, so that only its beginning stands against it.
+    await h.utter('Yes.', 800, 4_000);
     await h.settle();
     const [asked, ...rest] = h.fresh();
     expect(asked).toMatch(/\?$/u);

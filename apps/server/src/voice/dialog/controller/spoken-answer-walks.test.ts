@@ -95,9 +95,18 @@ const OTHER_WORDS = [
 /** Every key but the one that is a yes. */
 const OTHER_KEYS = ['0', '2', '3', '4', '5', '6', '7', '8', '9', '#', '*'] as const;
 
-/** How long the caller waits before speaking, and how long the words take. */
-const BEFORE_MS = [0, 1, GUARD_MS, 1_000, 2_000, 6_000] as const;
+/**
+ * How long the caller waits before speaking, and how long the words take. After the first five of
+ * these waits a yes mostly comes too soon to count.
+ */
+const BEFORE_MS = [0, 1, GUARD_MS, 1_000, 2_000, 3_000, 3_000, 3_500, 3_500, 6_000] as const;
 const SPEAKING_MS = [60, 500, 900, 1_500] as const;
+/**
+ * A yes comes at least so long after the question and its guard window, and so much longer for each
+ * of its words; or other words of the caller came at least the first of these after it.
+ */
+const WORDS_LATE_MS = 2_500;
+const FOR_EACH_WORD_MS = 600;
 /** Within so long of the caller's words, with nobody saying more, the call has said something. */
 const ANSWERED_WITHIN_MS = 3_000;
 /** How much of the last line was heard when the caller says no once more: mostly nothing at all. */
@@ -183,6 +192,8 @@ class Talk {
   private linesAtSign = 0;
   /** The caller made a sound that no words have followed yet: it counts as the next words' own. */
   private sound = false;
+  /** When the words of the caller came, the last ones at the end. */
+  private readonly wordsAt: number[] = [];
   /** How many lines had been said at the platform's last report of the call's own speech. */
   private linesReported: number | null = null;
   /** When each question, by its place among the lines said, was heard to its end. */
@@ -236,7 +247,10 @@ class Talk {
     this.h.callSession.onMessage(inbound(message));
     this.linesAtSign = this.h.said().length;
     if (message === INTERRUPT) this.sound = true;
-    else if (message.type === 'prompt') this.sound = false;
+    else if (message.type === 'prompt') {
+      this.sound = false;
+      this.wordsAt.push(this.h.scheduler.now());
+    }
     // Words and keys end the wait that a late question back began, or take it over.
     if (message !== CALLER_ON && message !== CALLER_OFF && message !== INTERRUPT) {
       this.askedBack = null;
@@ -620,7 +634,11 @@ class Talk {
     if (FOR_KEYS_ALONE.test(last)) return 'the question was read for the keys alone';
     const heardAt = this.heardAt.get(place);
     if (heardAt === undefined) return 'the question was not heard to its end';
-    if (!(beganAt > heardAt + GUARD_MS)) return 'they began too early';
+    const from = heardAt + GUARD_MS;
+    if (!(beganAt > from)) return 'they began too early';
+    const [before = -Infinity, came = -Infinity] = this.wordsAt.slice(-2);
+    const inTime = WORDS_LATE_MS + FOR_EACH_WORD_MS * words.split(' ').length;
+    if (came - from < inTime && before - from < WORDS_LATE_MS) return 'they came too soon';
     return null;
   }
 

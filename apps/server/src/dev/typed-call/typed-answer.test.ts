@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { cardsIn, type WatchedLane } from '../inject/test-support.js';
+import { cardsIn, decide, type WatchedLane } from '../inject/test-support.js';
 import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
@@ -21,10 +21,14 @@ import {
  * A yes or a no typed at the terminal, over the real app and a real socket (docs/TEST_PLAN.md, T06). A
  * sentence that is typed is heard as one that is said, so it meets the consent gate by the same rule as
  * a spoken one: the question was shown to its end, the guard window has passed, the typing began after
- * that, and the call has said nothing since. What a 1 does is in `gate.test.ts`.
+ * that, the yes was entered so late that it cannot be from before that either, and the call has said
+ * nothing since. What a 1 does is in `gate.test.ts`.
  */
 
 afterEach(closeAll);
+
+/** How long after the guard window a "yes" is entered at the earliest that counts. */
+const YES_COUNTS_MS = 3_100;
 
 const NOT_YET = 'Nothing was sent yet. Let me ask again.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
@@ -74,7 +78,11 @@ describe('[T06] a yes typed after the question was shown to its end', () => {
       await shown(asked);
       expect(cardsIn(asked.lane.messages)).toEqual([]);
       expect(await answers(asked, words)).toContain(WORDS.sending);
-      newRequestOn(asked.lane);
+      // The cashier's screen has it, so that the call has nothing more to say of it by itself.
+      const requestId = newRequestOn(asked.lane);
+      await decide(asked.world, asked.lane.label, 'CardRendered', requestId);
+      await settle(asked.world, asked.terminal);
+      expect(asked.terminal.fresh()).toEqual([WORDS.onScreen]);
       // The same again finds nothing waiting, and no key does either.
       expect(await answers(asked, words)).toEqual([]);
       asked.terminal.press('1');
@@ -105,14 +113,42 @@ describe('[T06] a typed yes sends nothing, and the question comes again', () => 
     await itStillCan(asked);
   });
 
-  it('[T06] when nothing told that typing had begun', async () => {
-    const asked = await askedForOne();
-    const { world, terminal } = asked;
-    await shown(asked);
-    terminal.say('yes');
-    await settle(world, terminal);
-    expect(terminal.fresh()).toEqual([NOT_YET, WORDS.coffeeReadback]);
-    await itStillCan(asked);
+  it('[T06] when nothing told that typing had begun, however late it comes', async () => {
+    for (const lateMs of [0, YES_COUNTS_MS, 4_500]) {
+      const asked = await askedForOne();
+      const { world, terminal } = asked;
+      await shown(asked);
+      await pass(world, lateMs, terminal);
+      terminal.say('yes');
+      await settle(world, terminal);
+      expect(terminal.fresh(), String(lateMs)).toEqual([NOT_YET, WORDS.coffeeReadback]);
+      await itStillCan(asked);
+    }
+  });
+
+  it('[T06] when it was entered so soon that it could be from before the end of the question, though its typing was told to begin after that; a moment later it sends', async () => {
+    for (const [enteredMs, sent] of [
+      [YES_COUNTS_MS - 1, false],
+      [YES_COUNTS_MS, true],
+    ] as const) {
+      const asked = await askedForOne();
+      const { world, terminal, lane } = asked;
+      // The question takes its time to be shown.
+      await pass(world, 3_000, terminal);
+      await shown(asked);
+      await pass(world, GUARD_MS, terminal);
+      terminal.send({ type: 'typing' });
+      await pass(world, enteredMs - GUARD_MS, terminal);
+      terminal.say('yes');
+      await settle(world, terminal);
+      if (sent) {
+        expect(terminal.fresh()).toEqual([WORDS.sending]);
+        newRequestOn(lane);
+      } else {
+        expect(terminal.fresh()).toEqual([NOT_YET, WORDS.coffeeReadback]);
+        await itStillCan(asked);
+      }
+    }
   });
 
   it('[T06] when the call has answered something else since, and the question after it was not shown to its end', async () => {

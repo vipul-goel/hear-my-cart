@@ -7,6 +7,11 @@ import {
   type TestApp,
 } from '../../../../../tests/support/harness.js';
 import { joinSeparatedDigits, type LineCapture } from '../../logging/index.js';
+import {
+  SPEECH_PER_WORD_MS,
+  WORDS_HANDED_OVER_MS,
+  countSpokenWords,
+} from '../../voice/session/call/certainly-after.js';
 import { SILENCE_MS } from '../../voice/session/call/silence.js';
 import { servicesOfApp } from '../../wiring/test-support.js';
 import { act, laneWithSample, scopeOf, type World } from '../inject/test-support.js';
@@ -18,7 +23,7 @@ import {
   startTerminal,
   type RunningTerminal,
 } from './real-server/test-support.js';
-import { TYPING_MS, isSentence, keyboard, labelled } from './test-support.js';
+import { isSentence, keyboard, labelled } from './test-support.js';
 
 /*
  * Whole typed calls with the default settings: the terminal's own client dials the real server,
@@ -96,13 +101,15 @@ async function atKeyboard() {
     expect(fresh()).toEqual(lines);
   };
   /**
-   * Types a line and lets the server read it. A sentence takes the time to type it, from its first
-   * character on. For a line of keys or a command no time passes.
+   * Types a line and lets the server read it. A sentence takes the time to think of it and to type
+   * it, as the first one after the call reached its bill must: the server uses no words that can be
+   * from before that. For a line of keys or a command no time passes.
    */
   const type = async (line: string): Promise<void> => {
     if (isSentence(line)) {
+      await terminal.pass(WORDS_HANDED_OVER_MS);
       typing.begin();
-      await terminal.pass(TYPING_MS);
+      await terminal.pass(SPEECH_PER_WORD_MS * countSpokenWords(line));
     }
     typing.type(line);
     await terminal.settle();
@@ -134,6 +141,47 @@ describe('[F10] a solo demo in a typed call', () => {
     expect(input.taken()).toBe(typed.length);
     expectCleanEnd(terminal);
   });
+
+  it('[F10] [T06] a piped "yes" after a readback sends the request, once', async () => {
+    const typed = ['/1', ASK_ONE_COFFEE, 'yes', '/9'];
+    const server = await createTestApp();
+    const { terminal } = await runPiped(server, typed);
+    expect(terminal.spoken()).toEqual([
+      ...WELCOME,
+      pressed('1'),
+      ...SOLO_STARTED,
+      said(ASK_ONE_COFFEE),
+      ...READBACK,
+      said('yes'),
+      ...SENDING,
+      ...RECEIVED,
+      pressed('9'),
+      ...NOW_ONE_PACKET,
+      ...ASK_ANOTHER,
+      ...END_OF_INPUT,
+    ]);
+    expect(recordsOf(server, 'consent was given')).toHaveLength(1);
+    expectCleanEnd(terminal);
+  });
+
+  it.each([
+    ['1', '/1', pressed('1')],
+    ['"demo"', 'demo', said('demo')],
+  ])(
+    '[F10] [T15] the first piped question after %s started a demo is used, and answered at once',
+    async (_, start, printed) => {
+      const { terminal } = await runPiped(await createTestApp(), [start, ASK_COFFEES]);
+      expect(terminal.spoken()).toEqual([
+        ...WELCOME,
+        printed,
+        ...SOLO_STARTED,
+        said(ASK_COFFEES),
+        ...TWO_COFFEES,
+        ...END_OF_INPUT,
+      ]);
+      expectCleanEnd(terminal);
+    },
+  );
 
   it('[F10] 2 after a readback cancels the request, and 6 then says that none was sent', async () => {
     const typed = ['/1', ASK_ONE_COFFEE, '/2', '/6'];

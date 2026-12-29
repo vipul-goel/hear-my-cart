@@ -246,14 +246,62 @@ describe('[F08] the prompt message', () => {
     });
   });
 
-  it('[F08] accepts each documented turn state and drops it from the result', () => {
+  it('[F08] reads each documented turn state, on a prompt that is final and on one that is not', () => {
     for (const turnState of ['start', 'interim', 'end']) {
-      expect(parse({ type: 'prompt', voicePrompt: 'a', last: false, turnState })).toEqual({
-        type: 'prompt',
-        text: 'a',
-        final: false,
-        language: null,
-      });
+      for (const last of [true, false]) {
+        const result = parse({ type: 'prompt', voicePrompt: 'a', last, turnState });
+        expect(result).toEqual({
+          type: 'prompt',
+          text: 'a',
+          final: last,
+          language: null,
+          turnState,
+        });
+        expect(isDeepFrozen(result)).toBe(true);
+      }
+    }
+  });
+
+  it('[F08] reads a prompt with any other turn state as the same prompt without one', () => {
+    const values: unknown[] = [
+      'END',
+      'Start',
+      ' start',
+      'started',
+      'other',
+      '',
+      1,
+      0,
+      true,
+      false,
+      null,
+      [],
+      ['start'],
+      {},
+      { turnState: 'start' },
+    ];
+    for (const turnState of values) {
+      for (const last of [true, false]) {
+        const base = { type: 'prompt', voicePrompt: 'a', lang: 'en-US', last };
+        const result = parse({ ...base, turnState });
+        const label = JSON.stringify(turnState);
+        expect(result, label).toEqual(parse(base));
+        expect(result.type, label).toBe('prompt');
+        expect(Object.keys(result), label).toEqual(['type', 'text', 'final', 'language']);
+        expect(isDeepFrozen(result), label).toBe(true);
+      }
+    }
+  });
+
+  it('[F08] a turn state makes no other field of the prompt less strict', () => {
+    const base = { type: 'prompt', voicePrompt: 'a', last: false };
+    for (const turnState of ['start', 'other', 1]) {
+      for (const wrong of [{ voicePrompt: 5 }, { last: 'false' }, { lang: null }, { extra: 1 }]) {
+        const value = { ...base, turnState, ...wrong };
+        expectObserved(parse(value), JSON.stringify(value));
+      }
+      expectObserved(parse({ type: 'prompt', last: false, turnState }));
+      expectObserved(parse({ type: 'prompt', voicePrompt: 'a', turnState }));
     }
   });
 
@@ -267,10 +315,6 @@ describe('[F08] the prompt message', () => {
       { ...base, last: null },
       { ...base, lang: 5 },
       { ...base, lang: null },
-      { ...base, turnState: 'END' },
-      { ...base, turnState: 'other' },
-      { ...base, turnState: 1 },
-      { ...base, turnState: null },
       { type: 'prompt', last: true },
       { type: 'prompt', voicePrompt: 'a' },
       { ...base, confidence: 1 },

@@ -8,12 +8,10 @@ import { isPlainObject, ownValue } from './observed.js';
  * - `tokensPlayed`: a piece of what the call says has been played;
  * - `clientSpeaking`: the caller begins to speak, or stops.
  *
- * Their names, those two fields and their order are known from those calls. Their values are not: no
- * log line holds one. Nor would a line have shown a further field whose name is not a short word of
- * ASCII letters. That a speaking event says `on` or `off`, that `tokensPlayed` holds the text just
- * played, and that neither has a further field, is assumed until a live call confirms it. So a value
- * counts only in exactly that form, in an event with exactly those two fields; any other event is
- * `unreadable`, and proves nothing.
+ * Those calls have shown their names, those two fields and their order, that a speaking event says
+ * `on` or `off`, and that `tokensPlayed` holds the text just played. The platform's message reference
+ * describes none of it. So a value counts only in exactly that form, in an event with exactly those
+ * two fields; any other event is `unreadable`, and proves nothing.
  *
  * Everything is read from property descriptors, so no getter or proxy trap runs.
  */

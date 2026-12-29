@@ -25,6 +25,11 @@ import { notUnderstoodAtWelcome } from '../../dialog/welcome/words.js';
 import { welcome, welcomeChoices } from '../../templates/index.js';
 import { NOT_UNDERSTOOD, codePrompt } from '../../templates/pairing/index.js';
 import { ENDED_CALL_MEMORY_MS, RELAY_TOKEN_TTL_MS, twiml } from '../../twilio/index.js';
+import {
+  SPEECH_PER_WORD_MS,
+  WORDS_HANDED_OVER_MS,
+  countSpokenWords,
+} from '../call/certainly-after.js';
 
 /*
  * Calls of the real app, through its signed webhook and relay socket, driven by the mock relay
@@ -121,9 +126,12 @@ async function flush(call: RelayCall, scheduler: FakeScheduler, ms = 0): Promise
   await call.sync();
 }
 
-/** The caller speaks as on a phone: a moment later, for as long as the words take to say. */
+/**
+ * The caller speaks as on a phone, and so long after everything before that the words, once they
+ * come, were certainly begun after it.
+ */
 async function speak(call: RelayCall, scheduler: FakeScheduler, words: string): Promise<void> {
-  await flush(call, scheduler, 300);
+  await flush(call, scheduler, WORDS_HANDED_OVER_MS + SPEECH_PER_WORD_MS * countSpokenWords(words));
   await call.speak(words, { pass: (ms) => scheduler.advanceByAsync(ms) });
 }
 

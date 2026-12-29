@@ -56,10 +56,39 @@ export const QUIET_MARGIN_MS = 500;
 export const ANSWER_GRACE_MS = 1_500;
 /**
  * How long before each piped sentence the command tells the server that it has begun, in
- * milliseconds: long enough for the server to take it as the start of the sentence, and short enough
- * for a script.
+ * milliseconds, at least: long enough for the server to take it as the start of the sentence. Most
+ * are told earlier, as a piped sentence also takes the time that a person's would (below).
  */
 export const PIPED_SENTENCE_MS = 100;
+/**
+ * How long after the last thing that happened in the call a piped sentence is handed over at the
+ * earliest: the guard window and these, in milliseconds, the second for each of its words. Sooner,
+ * the server cannot tell that a sentence began after a question or a link, and so it takes no "yes"
+ * and no first question from it. It judges a piped sentence as it does any other.
+ */
+export const PIPED_AFTER_MS = 2_500;
+export const PIPED_AFTER_PER_WORD_MS = 600;
+/** What is added to that, in milliseconds, for the way of the messages between the two. */
+export const PIPED_MARGIN_MS = 200;
+
+/**
+ * The words of a piped sentence, counted as the server counts those of a transcript: a mark between
+ * two digits, a sign that is read out, a capital right before another and a run of letters are one
+ * word each, and a digit is two.
+ */
+const PIPED_PART =
+  /\p{N}|(?<=\p{N})[^\s\p{L}\p{N}](?=\p{N})|[\p{S}&@#%*/]|\p{Lu}(?=\p{Lu})|\p{L}[\p{L}\p{M}'’]*/gu;
+const PIPED_DIGIT = /\p{N}/gu;
+
+/**
+ * How long the server allows for these words, from their beginning until it has them, in
+ * milliseconds.
+ */
+export function pipedSpeechMs(words: string): number {
+  const parts = words.match(PIPED_PART)?.length ?? 0;
+  const digits = words.match(PIPED_DIGIT)?.length ?? 0;
+  return PIPED_AFTER_MS + PIPED_AFTER_PER_WORD_MS * (parts + digits);
+}
 
 /** What is printed after keys typed while any line was not yet shown to its end. A fact only. */
 export const NOT_FINISHED_NOTE = ' (the agent had not finished)';
@@ -87,13 +116,15 @@ export interface TypedCallerOptions {
    * How it is learnt that a person at a keyboard has begun to type a sentence. Called once connected,
    * with what to call each time; what it returns is called once the socket is closed. The server is
    * told, as the platform tells it on a phone call that the caller began to speak. Without this it
-   * learns of a sentence only as the sentence is entered, and it does not use words soon after a link
-   * when it cannot tell that they began after it.
+   * learns of a sentence only as the sentence is entered. It then cannot tell when that began, so it
+   * takes no "yes" to a question that was read back, and does not use the first words after a link.
    */
   readonly onTyping?: (begun: () => void) => () => void;
   /**
-   * For a pipe or a file, where nobody types: how long before each sentence the server is told that
-   * it has begun, in milliseconds. Without this the server is not told.
+   * For a pipe or a file, where nobody types: how long before each sentence the server is told at
+   * least that it has begun, in milliseconds. Each sentence then also takes the time that a person's
+   * would (`PIPED_AFTER_MS`). Without this the server is not told, and a sentence is handed over as
+   * soon as the call is quiet.
    */
   readonly sentenceTakesMs?: number;
   /** The terminal's clock and timers. */
@@ -186,6 +217,8 @@ interface TerminalCall {
   endOfInput(): void;
   /** Resolves once the call is quiet, and at once when it is over. */
   quiet(): Promise<void>;
+  /** How long from now a piped sentence with these words is handed over at the earliest. */
+  pipedInMs(words: string): number;
   /** Resolves once this much time has passed, and at once when the call is over. */
   wait(ms: number): Promise<void>;
   /** Prints nothing more and leaves no timer. */
@@ -361,6 +394,11 @@ function runCall({ out, services, timing, connection }: CallDeps): TerminalCall 
       });
     },
 
+    pipedInMs(words: string): number {
+      const from = lastAt + timing.consentGuardMs + PIPED_MARGIN_MS;
+      return from + pipedSpeechMs(words) - clock.now();
+    },
+
     wait(ms: number): Promise<void> {
       return new Promise<void>((resolve) => {
         if (over) {
@@ -381,7 +419,8 @@ function runCall({ out, services, timing, connection }: CallDeps): TerminalCall 
 
 /**
  * Hands the typed lines to the call until the input ends or the call is over. For a pipe, the server
- * is told `sentenceTakesMs` before each sentence that it has begun.
+ * is told that a sentence has begun once the call is quiet, and gets its words when a person could
+ * have said them, `sentenceTakesMs` later or more. Keys are handed over once the call is quiet.
  */
 async function converse(
   call: TerminalCall,
@@ -408,7 +447,7 @@ async function converse(
     const line = readTypedLine(next.value);
     if (!atKeyboard && sentenceTakesMs !== undefined && line.kind === 'speech') {
       call.typing();
-      await call.wait(sentenceTakesMs);
+      await call.wait(Math.max(sentenceTakesMs, call.pipedInMs(line.text)));
     }
     call.type(line);
   }

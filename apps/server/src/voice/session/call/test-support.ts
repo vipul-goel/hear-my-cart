@@ -29,6 +29,7 @@ import type {
   SpeechTurn,
 } from '../types.js';
 import { createCallSession } from './call-session.js';
+import { SPEECH_PER_WORD_MS, WORDS_HANDED_OVER_MS, countSpokenWords } from './certainly-after.js';
 
 /*
  * One call for tests that play the platform's messages to it: the real session, gate and speech
@@ -44,6 +45,17 @@ export const UNCERTAIN = 'I could not tell that you heard all of it. Nothing was
 export const NOT_COUNTED = 'That answer sent nothing yet. Here is the question again.';
 export const YES_OR_NO = 'Is that a yes or a no?';
 export const GIVEN_UP = 'I cannot tell that you hear me. Nothing was sent.';
+
+/**
+ * How long after whatever came before them a caller begins words, for it to be known when they began:
+ * a start that is reported sooner after other words shows nothing.
+ */
+export const WELL_AFTER_MS = WORDS_HANDED_OVER_MS;
+/**
+ * How long a caller who begins that late speaks these words, for them to come late enough after any
+ * moment before that.
+ */
+export const spokenForMs = (words: string): number => SPEECH_PER_WORD_MS * countSpokenWords(words);
 
 export type Track = (scheduler: FakeScheduler, logger: AppLogger) => PlaybackTracker;
 export const eventTracker: Track = (clock, logger) => createEventPlaybackTracker({ clock, logger });

@@ -26,8 +26,10 @@ import {
   NOT_COUNTED,
   QUIET_MS,
   READBACK,
+  WELL_AFTER_MS,
   eventTracker,
   harness,
+  spokenForMs,
   type CallHarness,
 } from './test-support.js';
 
@@ -192,11 +194,11 @@ class Call {
   }
 
   /** The caller says this: the platform reports when that began, and the voice cuts the speech off. */
-  says(words: string): void {
-    this.pass(1_000);
+  says(words: string, afterMs = 1_000, forMs = 800): void {
+    this.pass(afterMs);
     this.h.hear(CALLER_ON);
     if (this.speaking) this.cut();
-    this.pass(800);
+    this.pass(forMs);
     this.answered(() => {
       this.h.hear(CALLER_OFF, prompt(words));
     });
@@ -451,9 +453,9 @@ describe('[T06] call session: 1 pressed several times in a row while something i
       call.playOut();
       expect(call.lines.at(-1)).toBe(READBACK);
       expect(call.state).toBe('armed');
-      call.says('yes');
+      call.says('yes', WELL_AFTER_MS, spokenForMs('yes'));
       expect(call.consents).toBe(1);
-      call.says('yes');
+      call.says('yes', WELL_AFTER_MS, spokenForMs('yes'));
       expect(call.consents).toBe(1);
     },
   );

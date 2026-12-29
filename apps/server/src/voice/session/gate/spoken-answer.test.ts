@@ -274,7 +274,28 @@ describe('[T06] a clear spoken yes', () => {
     },
   );
 
-  it('[T06] while the question has no words, a yes gets the words said in its place, and never counts', () => {
+  it.each(SUBJECTS.flatMap((subject) => STATES.map((state) => ({ subject, ...state }))))(
+    '[T06] $subject, $name: a yes of which nothing shows when it began sends nothing, however late it comes, and the caller hears that and the question again',
+    ({ subject, bring, yes }) => {
+      for (const lateMs of [0, 2_600, 3_100, 30_000]) {
+        const h = opened(subject);
+        bring(h);
+        h.scheduler.advanceBy(lateMs);
+        h.fresh();
+        const before = h.current();
+        const result = h.reply('yes', { began: began('unknown') });
+        // The state can have changed by itself in that time. Without that its reason goes first.
+        if (lateMs === 0) {
+          const later = yes === 'consented' || yes === 'not-last-said';
+          expect(result).toBe(later ? 'start-unknown' : yes);
+        }
+        expect(result, String(lateMs)).not.toBe('consented');
+        expectAskedAgain(h, result, before);
+      }
+    },
+  );
+
+  it('[T06] while the question has no words, a yes gets the words said in its place, and does not count', () => {
     const h = opened('draft');
     h.readable = false;
     expect(h.fresh()).toEqual([WITHHELD]);
@@ -382,7 +403,7 @@ describe('[T06] a clear spoken yes', () => {
     expect(slow.fresh()).toEqual([]);
   });
 
-  it('[T06] a yes to one reading never counts for a later one, not even for one that armed the gate while the target was read', () => {
+  it('[T06] a yes that the gate was offered for one reading does not count for a later one that armed the gate while the target was read', () => {
     const h = armed('draft');
     h.onTargetRead = () => {
       h.onTargetRead = () => undefined;

@@ -132,7 +132,8 @@ interface Harness {
   logged(): Record<string, unknown>[];
   deliver(wire: Record<string, unknown>): void;
   press(keys: string): void;
-  partial(): void;
+  /** An unfinished prompt, with this turn state or with none. */
+  partial(turnState?: string): void;
   final(): void;
   interrupt(): void;
   clientSpeaking(value?: unknown): void;
@@ -287,8 +288,13 @@ function harness(options: HarnessOptions = {}): Harness {
     press(keys) {
       for (const key of keys) h.deliver({ type: 'dtmf', digit: key });
     },
-    partial() {
-      h.deliver({ type: 'prompt', voicePrompt: WORDS, last: false });
+    partial(turnState) {
+      h.deliver({
+        type: 'prompt',
+        voicePrompt: WORDS,
+        last: false,
+        ...(turnState === undefined ? {} : { turnState }),
+      });
     },
     final() {
       h.deliver({ type: 'prompt', voicePrompt: WORDS, last: true });
@@ -377,6 +383,18 @@ interface Input {
 const TOLD: readonly Input[] = [
   { name: 'a partial prompt', first: nothing, happens: (h) => h.partial() },
   { name: 'a partial prompt while paused', first: pause, happens: (h) => h.partial() },
+  ...['start', 'interim', 'end'].flatMap((turnState) => [
+    {
+      name: `a partial prompt with the turn state ${turnState}`,
+      first: nothing,
+      happens: (h: Harness) => h.partial(turnState),
+    },
+    {
+      name: `a partial prompt with the turn state ${turnState} while paused`,
+      first: pause,
+      happens: (h: Harness) => h.partial(turnState),
+    },
+  ]),
   { name: 'a final prompt while paused', first: pause, happens: (h) => h.final() },
   { name: 'an interrupt message', first: nothing, happens: (h) => h.interrupt() },
   { name: 'an interrupt message while paused', first: pause, happens: (h) => h.interrupt() },
@@ -1308,7 +1326,14 @@ interface Walk {
 
 const WALK_STEPS = 150;
 
-function walk(seed: number, options: { active: boolean; reportKeys: boolean }): Walk {
+interface WalkOptions {
+  readonly active: boolean;
+  readonly reportKeys: boolean;
+  /** The turn state of every partial prompt. Without it they have none. */
+  readonly turnState?: string;
+}
+
+function walk(seed: number, options: WalkOptions): Walk {
   const random = seeded(seed);
   const pick = <T>(items: readonly T[]): T => {
     const item = items[Math.floor(random() * items.length)];
@@ -1345,7 +1370,7 @@ function walk(seed: number, options: { active: boolean; reportKeys: boolean }): 
       const key = pick(['1', '1', '1', '2', '7', '4', '0', '#', '*']);
       input('key', () => h.press(key));
     } else if (roll < 0.36) {
-      input('partial', () => h.partial());
+      input('partial', () => h.partial(options.turnState));
     } else if (roll < 0.42) {
       input('final', () => h.final());
     } else if (roll < 0.46) {
@@ -1440,6 +1465,51 @@ describe('[T06] call session: a flow that takes the fact and one that does not',
       'other: ',
       'partial: callerActive',
     ]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The turn state of a partial prompt
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F08] call session: a partial prompt does the same whatever its turn state', () => {
+  it.each(['start', 'interim', 'end'])(
+    '[F08] with %s, over the same walks as with none: the same messages at the same times, log lines, flow calls, gate states and consents, and no word of it anywhere',
+    (turnState) => {
+      let prompts = 0;
+      for (const seed of SEEDS) {
+        const plain = walk(seed, { active: true, reportKeys: true });
+        const stated = walk(seed, { active: true, reportKeys: true, turnState });
+        expect(stated, `seed ${seed}`).toEqual(plain);
+        prompts += stated.heard.filter((entry) => entry === 'partial: callerActive').length;
+      }
+      expect(prompts).toBeGreaterThan(SEEDS.length);
+    },
+  );
+
+  it('[F08] it interrupts a readback in flight, which is read again after the quiet window, and an alert waits for that window too', () => {
+    for (const turnState of [undefined, 'start', 'interim', 'end']) {
+      const h = harness();
+      h.open();
+      h.scheduler.advanceBy(500);
+      h.partial(turnState);
+      expect(h.session.gate.pending(), turnState).toMatchObject({
+        state: 'reading',
+        utteranceId: null,
+        interruptions: 1,
+      });
+      h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
+      expect(h.tokens(), turnState).toEqual([READBACK, READBACK]);
+
+      const alerted = harness();
+      alerted.partial(turnState);
+      alerted.session.speech.say({ priority: 'alert', render: () => 'Tea was scanned.' });
+      alerted.scheduler.advanceBy(QUIET_MS - 1);
+      expect(alerted.tokens(), turnState).toEqual([]);
+      alerted.scheduler.advanceBy(1);
+      expect(alerted.tokens(), turnState).toEqual(['Tea was scanned.']);
+      expect(JSON.stringify([h.sent, h.calls, alerted.sent, alerted.calls])).not.toMatch(WORD);
+    }
   });
 });
 

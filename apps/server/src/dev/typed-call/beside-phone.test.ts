@@ -118,7 +118,9 @@ describe('[T06] a phone call beside a typed call', () => {
     phone.press('1');
     typed.press('1');
     await both(READBACK_MS);
-    phone.say(ASK_ONE_COFFEE);
+    // Both began to speak well after the demo started, and each call is told so before the words.
+    typed.send({ type: 'typing' });
+    await phone.speak(ASK_ONE_COFFEE, { pass: both });
     typed.say(ASK_ONE_COFFEE);
     await both();
     const sofar = [WORDS.welcome, WORDS.soloStarted, WORDS.coffeeReadback];

@@ -251,6 +251,12 @@ async function opened(
   return talk;
 }
 
+/**
+ * From a question heard to its end to the beginning of a "Yes." that counts: the word comes half a
+ * second later, and one that comes sooner than 3.1 seconds after the question does not count.
+ */
+const QUESTION_HEARD_MS = 2_600;
+
 /** The caller says this, and the call answers: every line sent for it. */
 async function answer(
   { h }: Pick<Talk, 'h'>,
@@ -326,7 +332,7 @@ describe('[T06] answers in a row that came to nothing', () => {
         expect(await happens(talk)).toEqual([line(waits), waits.question + WITH_KEYS]);
       }
       await talk.heard();
-      expect(await answer(talk, 'Yes.', 1_000)).toEqual([statusOf(talk)]);
+      expect(await answer(talk, 'Yes.', QUESTION_HEARD_MS)).toEqual([statusOf(talk)]);
       expect(acts(talk, waits)).toBe(1);
     },
   );
@@ -678,7 +684,7 @@ describe('[T06][T12] help once the call cannot tell whether the question was hea
       expect(pending, 'no longer given up').not.toHaveProperty('gaveUp');
       expect(await answer(talk, 'Help.')).toEqual([HELP_WHILE_IT_WAITS, waits.question]);
       await talk.heard();
-      expect(await answer(talk, 'Yes.', 1_000)).toEqual([statusOf(talk)]);
+      expect(await answer(talk, 'Yes.', QUESTION_HEARD_MS)).toEqual([statusOf(talk)]);
       expect(acts(talk, waits)).toBe(1);
     },
   );
@@ -752,7 +758,7 @@ describe('[T06][T12] help while a request waits and the bill cannot be checked',
       await talk.h.settle(holdWaitMs(talk.h));
       expect(talk.h.fresh(), 'nothing more of its own accord').toEqual([]);
 
-      await answer(talk, 'Yes.', 1_000);
+      await answer(talk, 'Yes.', QUESTION_HEARD_MS);
       await talk.h.settle(holdWaitMs(talk.h));
       expect(acts(talk, DRAFT), 'sent for a yes').toBe(0);
       await pressKey(talk.h, '1');
@@ -830,7 +836,7 @@ describe('[T06][T12] help while a request waits and the bill cannot be checked',
     expect(await answer(talk, 'Help.')).toEqual([HELP_WHILE_IT_WAITS, WITHDRAWAL.question]);
     expect(await answerAs(talk, HELP)).toEqual([HELP_WHILE_IT_WAITS, WITHDRAWAL.question]);
     await talk.heard();
-    await answer(talk, 'Yes.', 1_000);
+    await answer(talk, 'Yes.', QUESTION_HEARD_MS);
     expect(acts(talk, WITHDRAWAL)).toBe(1);
   });
 

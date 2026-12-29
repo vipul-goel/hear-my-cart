@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   KNOWN_START_LEAD_MS,
-  UNKNOWN_START_BASE_MS,
-  UNKNOWN_START_PER_WORD_MS,
+  SPEECH_PER_WORD_MS,
   WINDOW_AT_LEAST_MS,
+  WORDS_HANDED_OVER_MS,
   certainlyBeganAfter,
   startOfSpeech,
   type UtteranceAndMoment,
@@ -21,8 +21,10 @@ import { createOpenSpeech } from './open-speech.js';
 
 const MOMENT = 1_000_000;
 const WORDS = 'yes please';
-/** How long after a moment these words are certain to be new when it is not known how they began. */
-const CERTAIN_MS = UNKNOWN_START_BASE_MS + 2 * UNKNOWN_START_PER_WORD_MS;
+/** How long after a moment these words must come, besides a start that was reported in time. */
+const ENOUGH_MS = WORDS_HANDED_OVER_MS + 2 * SPEECH_PER_WORD_MS;
+/** Times long after a moment. Words that come then are no newer for that alone. */
+const LATE = [WORDS_HANDED_OVER_MS, 3_200, ENOUGH_MS, 60_000, 3_600_000];
 
 /** An utterance whose times are given from the moment on. */
 const said = (given: {
@@ -44,48 +46,78 @@ const said = (given: {
 });
 
 describe('[T06] when a spoken answer began, against a moment', () => {
-  it('[T06] after it: a start that was reported once the window was over, and long enough before the words', () => {
-    const sign = WINDOW_AT_LEAST_MS;
-    expect(startOfSpeech(said({ sign, words: sign + KNOWN_START_LEAD_MS }))).toBe('after');
-    expect(startOfSpeech(said({ sign, words: sign + 60_000 }))).toBe('after');
+  it('[T06] after it: a start that was reported once the window was over, and long enough before the words, which came late enough', () => {
+    expect(startOfSpeech(said({ sign: WINDOW_AT_LEAST_MS, words: ENOUGH_MS }))).toBe('after');
+    expect(startOfSpeech(said({ sign: WINDOW_AT_LEAST_MS, words: 60_000 }))).toBe('after');
+    const sign = ENOUGH_MS - KNOWN_START_LEAD_MS;
+    expect(startOfSpeech(said({ sign, words: ENOUGH_MS }))).toBe('after');
+  });
+
+  it('[T06] not known, and not too early: a start that was reported in time, with words that came so soon that they can be older', () => {
+    for (const sign of [WINDOW_AT_LEAST_MS, 1_000, WORDS_HANDED_OVER_MS]) {
+      for (const words of [sign + KNOWN_START_LEAD_MS, ENOUGH_MS - 1]) {
+        expect(startOfSpeech(said({ sign, words })), `${String(sign)}, ${String(words)}`).toBe(
+          'unknown',
+        );
+      }
+    }
   });
 
   it('[T06] too early: any sign of it before the moment or inside the window, however late the words come', () => {
     for (const sign of [-5_000, -1, 0, WINDOW_AT_LEAST_MS - 1]) {
       for (const reportsStart of [true, false]) {
-        for (const words of [WINDOW_AT_LEAST_MS, CERTAIN_MS, 60_000]) {
+        for (const words of [WINDOW_AT_LEAST_MS, ...LATE]) {
           expect(startOfSpeech(said({ sign, reportsStart, words }))).toBe('early');
         }
       }
     }
   });
 
-  it('[T06] not known: no sign, one of another kind, or one together with the words, unless the words come so late that they must be new', () => {
-    const together = CERTAIN_MS - KNOWN_START_LEAD_MS;
-    const open: readonly { readonly sign?: number; readonly reportsStart?: boolean }[] = [
-      {},
-      { sign: WINDOW_AT_LEAST_MS, reportsStart: false },
-      { sign: together + 1, reportsStart: true },
-    ];
-    for (const signs of open) {
-      expect(startOfSpeech(said({ ...signs, words: CERTAIN_MS - 1 }))).toBe('unknown');
-      expect(startOfSpeech(said({ ...signs, words: CERTAIN_MS }))).toBe('after');
+  it('[T06] not known: no sign, one of another kind, or one together with the words, however late the words come', () => {
+    for (const words of [WINDOW_AT_LEAST_MS + KNOWN_START_LEAD_MS, ...LATE]) {
+      const together = words - KNOWN_START_LEAD_MS + 1;
+      expect(startOfSpeech(said({ words })), String(words)).toBe('unknown');
+      expect(
+        startOfSpeech(said({ sign: WINDOW_AT_LEAST_MS, reportsStart: false, words })),
+        String(words),
+      ).toBe('unknown');
+      expect(startOfSpeech(said({ sign: together, words })), String(words)).toBe('unknown');
+      expect(startOfSpeech(said({ sign: words, words })), String(words)).toBe('unknown');
     }
   });
 
-  it('[T06] after another final prompt that came once the window was over, the next words are new', () => {
-    const words = WINDOW_AT_LEAST_MS + 1;
-    expect(startOfSpeech(said({ words, earlierFinal: WINDOW_AT_LEAST_MS }))).toBe('after');
-    expect(startOfSpeech(said({ words, earlierFinal: WINDOW_AT_LEAST_MS - 1 }))).toBe('unknown');
+  it('[T06] not known: a start that was reported soon after another final prompt, which can have come before the moment or after it', () => {
+    for (const earlierFinal of [-1_000, 0, WINDOW_AT_LEAST_MS, WORDS_HANDED_OVER_MS - 1]) {
+      const sign = earlierFinal + WORDS_HANDED_OVER_MS;
+      for (const words of [sign + ENOUGH_MS, sign + 60_000]) {
+        expect(startOfSpeech(said({ earlierFinal, sign: sign - 1, words }))).toBe('unknown');
+        expect(startOfSpeech(said({ earlierFinal, sign, words }))).toBe('after');
+      }
+    }
+  });
+
+  it('[T06] after another final prompt that came so late that its words were said after the moment, the next words are new', () => {
+    const words = WORDS_HANDED_OVER_MS + 1;
+    expect(startOfSpeech(said({ words, earlierFinal: WORDS_HANDED_OVER_MS }))).toBe('after');
+    expect(startOfSpeech(said({ words, earlierFinal: WORDS_HANDED_OVER_MS - 1 }))).toBe('unknown');
+    expect(startOfSpeech(said({ words, earlierFinal: WINDOW_AT_LEAST_MS }))).toBe('unknown');
   });
 
   it('[T06] the shorter and the longer question are one rule: certain is the same as after, for every mix of times', () => {
-    const times = [-1_000, 0, WINDOW_AT_LEAST_MS - 1, WINDOW_AT_LEAST_MS, 1_000, CERTAIN_MS];
+    const times = [
+      -1_000,
+      0,
+      WINDOW_AT_LEAST_MS - 1,
+      WINDOW_AT_LEAST_MS,
+      1_000,
+      WORDS_HANDED_OVER_MS,
+      ENOUGH_MS,
+    ];
     const answers = new Set<string>();
     for (const sign of [undefined, ...times]) {
       for (const reportsStart of [true, false]) {
         for (const earlierFinal of [undefined, ...times]) {
-          for (const words of [0, KNOWN_START_LEAD_MS, WINDOW_AT_LEAST_MS, 1_000, CERTAIN_MS]) {
+          for (const words of [0, KNOWN_START_LEAD_MS, WINDOW_AT_LEAST_MS, 1_000, ...LATE]) {
             for (const guardMs of [0, WINDOW_AT_LEAST_MS, 1_000]) {
               const utterance = said({ sign, reportsStart, words, earlierFinal, guardMs });
               const start = startOfSpeech(utterance);
@@ -100,7 +132,8 @@ describe('[T06] when a spoken answer began, against a moment', () => {
   });
 
   it('[T06] a time that is no number never gives after', () => {
-    const utterance = said({ sign: 1_000, words: 2_000 });
+    const utterance = said({ sign: 1_000, words: ENOUGH_MS });
+    expect(startOfSpeech(utterance)).toBe('after');
     for (const wrong of [{ moment: Number.NaN }, { guardMs: Number.NaN }]) {
       expect(startOfSpeech({ ...utterance, ...wrong })).not.toBe('after');
     }
@@ -121,7 +154,7 @@ describe('[T06] the signs of one answer, held against a moment that is named onc
     open.startsAfresh();
     clock.advanceBy(WINDOW_AT_LEAST_MS);
     open.sign(true);
-    clock.advanceBy(KNOWN_START_LEAD_MS);
+    clock.advanceBy(ENOUGH_MS - WINDOW_AT_LEAST_MS);
     const ended = open.ended(WORDS);
     expect(ended.began(MOMENT)).toBe('after');
     expect(ended.began(MOMENT + 1)).toBe('early');
@@ -132,7 +165,7 @@ describe('[T06] the signs of one answer, held against a moment that is named onc
     const { clock, open } = signs();
     clock.advanceBy(5_000);
     open.sign(true);
-    clock.advanceBy(800);
+    clock.advanceBy(ENOUGH_MS);
     const ended = open.ended(WORDS);
     // The next utterance has begun, and ended, by the time the first one is asked about.
     open.sign(false);
@@ -152,20 +185,24 @@ describe('[T06] the signs of one answer, held against a moment that is named onc
     open.sign(false);
     clock.advanceBy(2_000);
     open.sign(true);
-    clock.advanceBy(500);
+    clock.advanceBy(501);
     expect(open.ended(WORDS).began(MOMENT + 1), 'an earlier sign of it').toBe('early');
     clock.advanceBy(100);
-    // No sign of the next one: the final prompt before it came after the moment and its window.
-    expect(open.ended(WORDS).began(MOMENT + 1)).toBe('after');
+    // No sign of the next one: the words before it came long enough after the moment.
+    const next = open.ended(WORDS);
+    expect(next.began(MOMENT + 1)).toBe('after');
+    expect(next.began(MOMENT + 2), 'and 1 ms too soon after this one').toBe('unknown');
     expect(open.ended(WORDS).began(clock.now()), 'nothing is known of it').toBe('unknown');
   });
 
-  it('[T06] with no sign at all it is not known, unless the words come late enough', () => {
-    const { clock, open } = signs();
-    clock.advanceBy(CERTAIN_MS);
-    const ended = open.ended(WORDS);
-    expect(ended.began(MOMENT)).toBe('after');
-    expect(ended.began(MOMENT + 1)).toBe('unknown');
-    expect(ended.begunBefore, 'nothing was marked').toBe(false);
+  it('[T06] with no sign at all it is not known, however late the words come', () => {
+    for (const words of LATE) {
+      const { clock, open } = signs();
+      clock.advanceBy(words);
+      const ended = open.ended(WORDS);
+      expect(ended.began(MOMENT), String(words)).toBe('unknown');
+      expect(ended.began(MOMENT + 1), String(words)).toBe('unknown');
+      expect(ended.begunBefore, 'nothing was marked').toBe(false);
+    }
   });
 });

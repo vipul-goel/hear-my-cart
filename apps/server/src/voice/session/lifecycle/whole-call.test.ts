@@ -16,6 +16,11 @@ import { createCallFlow } from '../../dialog/index.js';
 import { welcome } from '../../templates/index.js';
 import { messages } from '../../twilio/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import {
+  SPEECH_PER_WORD_MS,
+  WORDS_HANDED_OVER_MS,
+  countSpokenWords,
+} from '../call/certainly-after.js';
 import { createCallSession, createScriptedPlaybackTracker } from '../index.js';
 import { CALLER_OFF, CALLER_ON } from '../playback/test-support.js';
 import type { CallSession, ScriptedPlaybackTracker } from '../types.js';
@@ -133,12 +138,14 @@ function press(call: WholeCall, key: string): void {
 }
 
 /**
- * A final caller utterance, spoken as on a phone: a moment later the platform's event that the caller
- * began to speak, and the words once they have been spoken.
+ * A final caller utterance, spoken as on a phone: the platform's event that the caller began to
+ * speak, and the words once they have been spoken. They come so long after everything before that
+ * they were certainly begun after it.
  */
 function speak(call: WholeCall, text: string): void {
   const { scheduler } = call.world;
-  scheduler.advanceBy(call.guardMs);
+  const wordsInMs = WORDS_HANDED_OVER_MS + SPEECH_PER_WORD_MS * countSpokenWords(text);
+  scheduler.advanceBy(wordsInMs - SPEECH_MS);
   deliver(call, CALLER_ON);
   scheduler.advanceBy(SPEECH_MS);
   deliver(call, CALLER_OFF);

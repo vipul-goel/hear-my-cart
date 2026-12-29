@@ -63,7 +63,6 @@ import {
 } from './key-lines-support.js';
 import { readyRefused, statusNow } from './menu-repeat-support.js';
 import {
-  LONG_SINCE_MS,
   WELCOME_SILENCE_MS,
   conversationHarness,
   soloCall,
@@ -223,7 +222,7 @@ async function newCallHeard(welcomeSent: boolean): Promise<Pick<Call, 'h' | 'res
   const h = followed(
     conversationHarness({
       parts: (real) => ({ ...real, resolver }),
-      reachedBasketAgoMs: LONG_SINCE_MS,
+      spokenOnBasket: true,
     }),
   );
   if (welcomeSent) {

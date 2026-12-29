@@ -10,8 +10,8 @@ import { createEventPlaybackTracker } from './index.js';
 
 /*
  * The platform's messages about speech, for tests of the tracker and of the session. Their names,
- * their fields and the orders they are put in here are those of live calls. Their values are
- * assumed, and every text, key and identifier is made up.
+ * their fields, the orders they are put in here, and the values `on` and `off` are those of live
+ * calls. Every text, key and identifier is made up.
  */
 
 /** A message as it comes over the relay socket. */
@@ -70,7 +70,8 @@ export const cutOff = (part = 'Ask the'): Wire[] => [SPEECH_OFF, piece(part), IN
  *   reported as played;
  * - `caller on`, `caller off`: the caller began to speak, or stopped; `prompt`: a final prompt;
  * - `key`, `interrupt`.
- * Only names, order and times are those of the call. That the events say `on` and `off` is assumed.
+ * Only names, order and times are those of the call. Its log held no values: that the events said `on`
+ * and `off` is taken from later calls.
  */
 export interface ObservedCall {
   readonly name: string;

@@ -23,8 +23,17 @@ import { CONNECTED, SAY_AGAIN, SAY_AGAIN_WITH_KEYS, SOLO_STARTED } from './words
 const CHATTER = 'marmalade with two gherkins';
 const CHATTER_WORDS = /marmalade|gherkins/i;
 const TOTAL_QUESTION = 'What is my total?';
-/** How long after the link four words are used that came with no early sign of speech. */
-const CERTAIN_MS = 4_400;
+/**
+ * How long after the link four words come at the earliest that are used for their reported start.
+ * Words from before the link can come until then.
+ */
+const CERTAIN_MS = 4_900;
+/** Times at which words may come of which nothing shows when they began, up to an hour. */
+const WHENEVER = [4_399, 4_400, CERTAIN_MS, 60_000, 3_600_000];
+/** From the words of one sentence to the first report of a start that is certainly of the next. */
+const HANDED_OVER_MS = 2_500;
+/** An unfinished prompt that reports the start of what the caller says. */
+const STARTED: Wire = { ...prompt('marmalade', false), turnState: 'start' };
 /** Lines among which the caller is asked to say the words again, in either form of that line. */
 const ASKED_AGAIN: unknown = expect.arrayContaining([
   expect.stringMatching(/^I did not catch that\./),
@@ -116,32 +125,47 @@ function expectNotUsed(h: ConversationHarness, lines: readonly string[], times =
 }
 
 describe.each(WAYS)('[T15] the first words after $basket', (way) => {
-  it('[T15][F01] with no sign of speech at all they are not used until they certainly began after it, and are from then on', async () => {
-    const soon = await justReached(way);
-    expectNotUsed(soon.h, await soon.says(CERTAIN_MS - 1, CHATTER));
-
-    const late = await justReached(way);
-    expect(await late.says(CERTAIN_MS, CHATTER)).not.toEqual(ASKED_AGAIN);
-    expect(resolved(late.h)).toBe(1);
-    expect(notUsed(late.h)).toBe(0);
+  it('[T15][F01] with no sign of speech at all they are not used, however late they come', async () => {
+    for (const ms of WHENEVER) {
+      const on = await justReached(way);
+      expectNotUsed(on.h, await on.says(ms, CHATTER));
+    }
   });
 
-  it('[T15][F01] with a first sign inside the guard window they are not used, and with one at its end they are', async () => {
-    const inside = await justReached(way);
-    inside.at(299, CALLER_ON);
-    expectNotUsed(inside.h, await inside.says(1_100, CHATTER));
+  it.each([
+    ['the event that the caller began to speak', CALLER_ON],
+    ['an unfinished prompt with the start', STARTED],
+  ])(
+    '[T15][F01] with a start inside the guard window, by %s, they are not used however late they come, and with one at its end they are',
+    async (_name, start) => {
+      for (const ms of [1_100, ...WHENEVER]) {
+        const inside = await justReached(way);
+        inside.at(299, start);
+        expectNotUsed(inside.h, await inside.says(ms, CHATTER));
+      }
 
-    const after = await justReached(way);
-    after.at(300, CALLER_ON);
-    expect(await after.says(1_100, CHATTER)).not.toEqual(ASKED_AGAIN);
-    expect(resolved(after.h)).toBe(1);
-    expect(notUsed(after.h)).toBe(0);
+      const after = await justReached(way);
+      after.at(300, start);
+      expect(await after.says(CERTAIN_MS, CHATTER)).not.toEqual(ASKED_AGAIN);
+      expect(resolved(after.h)).toBe(1);
+      expect(notUsed(after.h)).toBe(0);
+    },
+  );
+
+  it('[T15][F01] with a start in time they are not used when they come so soon that they can be from before it, and the start of a later sound', async () => {
+    for (const ms of [1_100, CERTAIN_MS - 1]) {
+      const on = await justReached(way);
+      on.at(300, CALLER_ON);
+      expectNotUsed(on.h, await on.says(ms, CHATTER));
+    }
   });
 
   it('[T15][F01] with their first sign together with them they are not used, though it came after the guard window', async () => {
-    const on = await justReached(way);
-    on.at(1_098, CALLER_ON);
-    expectNotUsed(on.h, await on.says(1_100, CHATTER));
+    for (const ms of [1_100, CERTAIN_MS, 60_000]) {
+      const on = await justReached(way);
+      on.at(ms - 2, CALLER_ON);
+      expectNotUsed(on.h, await on.says(ms, CHATTER));
+    }
   });
 
   it.each([
@@ -149,28 +173,23 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     ['an interruption by the caller’s voice', INTERRUPT],
     ['the event that the caller stopped speaking', CALLER_OFF],
   ])(
-    '[T15][F01] with %s as their first sign they are not used until they certainly began after it, though the event that the caller began to speak follows it',
+    '[T15][F01] with %s as their first sign they are not used, however late they come, though the event that the caller began to speak follows it',
     async (_name, sign) => {
-      const soon = await justReached(way);
-      soon.at(300, sign);
-      soon.at(400, CALLER_ON);
-      expectNotUsed(soon.h, await soon.says(CERTAIN_MS - 1, CHATTER));
-
-      const late = await justReached(way);
-      late.at(300, sign);
-      late.at(400, CALLER_ON);
-      expect(await late.says(CERTAIN_MS, CHATTER)).not.toEqual(ASKED_AGAIN);
-      expect(resolved(late.h)).toBe(1);
-      expect(notUsed(late.h)).toBe(0);
+      for (const ms of WHENEVER) {
+        const on = await justReached(way);
+        on.at(300, sign);
+        on.at(400, CALLER_ON);
+        expectNotUsed(on.h, await on.says(ms, CHATTER));
+      }
     },
   );
 
-  it('[T15][F01] the caller is asked once when those words came at the end of the guard window or later: the next words are used however soon they come, with a sign or with none', async () => {
+  it('[T15][F01] the caller is asked once when those words came 2,500 ms after it or later: the next words are used however soon they come, with a sign or with none', async () => {
     for (const signs of [[], [CALLER_ON]]) {
       const on = await justReached(way);
-      expectNotUsed(on.h, await on.says(300, CHATTER));
-      for (const sign of signs) on.at(301, sign);
-      const lines = await on.says(301, TOTAL_QUESTION);
+      expectNotUsed(on.h, await on.says(HANDED_OVER_MS, CHATTER));
+      for (const sign of signs) on.at(HANDED_OVER_MS + 1, sign);
+      const lines = await on.says(HANDED_OVER_MS + 1, TOTAL_QUESTION);
       expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
       expect(lines).not.toEqual(ASKED_AGAIN);
       expect(resolved(on.h)).toBe(1);
@@ -178,18 +197,20 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     }
   });
 
-  it('[T15][F01] when those words came inside the guard window the next ones are not used either, with a sign or with none: the caller is asked twice, the second time with the keypad options, and the words after that are used', async () => {
-    for (const signs of [[], [CALLER_ON]]) {
-      const on = await justReached(way);
-      expectNotUsed(on.h, await on.says(100, CHATTER));
-      for (const sign of signs) on.at(101, sign);
-      expectNotUsed(on.h, await on.says(101, CHATTER), 2);
-      on.at(1_000, CALLER_ON);
-      const lines = await on.says(2_000, TOTAL_QUESTION);
-      expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
-      expect(lines).not.toEqual(ASKED_AGAIN);
-      expect(resolved(on.h)).toBe(1);
-      expect(notUsed(on.h), 'nothing more is logged of it').toBe(2);
+  it('[T15][F01] when those words came sooner than that the next ones are not used either, with a sign or with none: the caller is asked twice, the second time with the keypad options, and words begun well after that are used', async () => {
+    for (const first of [100, 299, 300, HANDED_OVER_MS - 1]) {
+      for (const signs of [[], [CALLER_ON]]) {
+        const on = await justReached(way);
+        expectNotUsed(on.h, await on.says(first, CHATTER));
+        for (const sign of signs) on.at(first + 1, sign);
+        expectNotUsed(on.h, await on.says(first + 100, CHATTER), 2);
+        on.at(first + 100 + HANDED_OVER_MS, CALLER_ON);
+        const lines = await on.says(first + 100 + CERTAIN_MS, TOTAL_QUESTION);
+        expect(lines.length, 'the caller is answered').toBeGreaterThan(0);
+        expect(lines).not.toEqual(ASKED_AGAIN);
+        expect(resolved(on.h)).toBe(1);
+        expect(notUsed(on.h), 'nothing more is logged of it').toBe(2);
+      }
     }
   });
 
@@ -198,20 +219,26 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     resumed.h.press('**');
     await resumed.h.settle();
     resumed.h.fresh();
-    expectNotUsed(resumed.h, await resumed.says(1_000, CHATTER));
+    resumed.at(299, CALLER_ON);
+    expectNotUsed(resumed.h, await resumed.says(CERTAIN_MS, CHATTER));
 
-    const dropped = await justReached(way);
-    dropped.h.press('*');
-    await dropped.h.settle();
-    dropped.h.fresh();
-    expect(await dropped.says(1_000, CHATTER), 'nothing is said for words while paused').toEqual(
-      [],
-    );
-    expect(notUsed(dropped.h)).toBe(0);
-    dropped.h.press('*');
-    await dropped.h.settle();
-    dropped.h.fresh();
-    expect(await dropped.says(1_100, TOTAL_QUESTION)).not.toEqual(ASKED_AGAIN);
-    expect(resolved(dropped.h)).toBe(1);
+    for (const [ms, used] of [
+      [HANDED_OVER_MS - 1, 0],
+      [HANDED_OVER_MS, 1],
+    ] as const) {
+      const dropped = await justReached(way);
+      dropped.h.press('*');
+      await dropped.h.settle();
+      dropped.h.fresh();
+      expect(await dropped.says(ms, CHATTER), 'nothing is said for words while paused').toEqual([]);
+      expect(notUsed(dropped.h)).toBe(0);
+      dropped.h.press('*');
+      await dropped.h.settle();
+      dropped.h.fresh();
+      const lines = await dropped.says(ms + 100, TOTAL_QUESTION);
+      if (used === 0) expectNotUsed(dropped.h, lines);
+      else expect(lines).not.toEqual(ASKED_AGAIN);
+      expect(resolved(dropped.h)).toBe(used);
+    }
   });
 });

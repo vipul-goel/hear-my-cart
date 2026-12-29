@@ -56,6 +56,10 @@ export interface RelaySetup {
   readonly relayToken: string | null;
 }
 
+/** Where in the caller's turn a prompt stands, as the platform says it. */
+export const RELAY_TURN_STATES = ['start', 'interim', 'end'] as const;
+export type RelayTurnState = (typeof RELAY_TURN_STATES)[number];
+
 /** Transcribed caller speech. Only a final prompt may lead to a proposal. */
 export interface RelayPrompt {
   readonly type: 'prompt';
@@ -64,6 +68,8 @@ export interface RelayPrompt {
   readonly final: boolean;
   /** The language the platform reports, or null when it reports none. */
   readonly language: string | null;
+  /** Where in the turn the prompt stands. Absent when the platform says nothing it is known to say. */
+  readonly turnState?: RelayTurnState;
 }
 
 /** One keypad key. */
@@ -84,13 +90,14 @@ export interface RelayInterrupt {
 /**
  * A platform event message: a `name` and a `value`. The platform's message reference shows that
  * form for the configuration event, which this server does not subscribe to, and does not describe
- * the speaker and tokens-played events it does subscribe to. Live calls have shown the names and
- * order of three of those, `agentSpeaking`, `tokensPlayed` and `clientSpeaking`, each with those two
- * fields, but not what their values are. So every field other than `type` is passed on as received
- * for the playback tracker to judge. The call session itself reads three things: the event's
- * own `name`, to tell its flow that the caller is active when it is `clientSpeaking`; whether an
- * `agentSpeaking` event says `on` or `off`; and whether a `clientSpeaking` event says `on`, to judge
- * when the caller began to speak. The first two also tell it what a key cut off.
+ * the speaker and tokens-played events it does subscribe to. Live calls have shown three of those,
+ * each with those two fields: `agentSpeaking` and `clientSpeaking` with the value `on` or `off`, and
+ * `tokensPlayed` with the text just played. As no reference promises that, every field other than
+ * `type` is passed on as received for the playback tracker to judge. The call session itself reads
+ * three things: the event's own `name`, to tell its flow that the caller is active when it is
+ * `clientSpeaking`; whether an `agentSpeaking` event says `on` or `off`; and whether a
+ * `clientSpeaking` event says `on`, to judge when the caller began to speak. The first two also tell
+ * it what a key cut off.
  *
  * Values are untrusted, and the only one ever logged is the event's own `name`, when it is a string
  * of 1 to 32 ASCII letters: on the relay socket's trace line for the message, or on its refusal

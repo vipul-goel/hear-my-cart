@@ -9,7 +9,6 @@ import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
   GUARD_MS,
-  SENTENCE_MS,
   WORDS,
   closeAll,
   dial,
@@ -20,6 +19,7 @@ import {
   newRequestOn,
   pass,
   recordsOf,
+  sentenceMs,
   settle,
   startListening,
   types,
@@ -101,7 +101,7 @@ describe('[F10] the end of a typed call', () => {
       // The register counts a code entry for as long as the store remembers an ended call, and for the
       // time that the sentence below takes besides, so that the timers of both run out together.
       const config = localConfig();
-      const windowMs = ENDED_CALL_MEMORY_MS + SENTENCE_MS;
+      const windowMs = ENDED_CALL_MEMORY_MS + sentenceMs(ASK_ONE_COFFEE);
       const world = await startListening({
         ...config,
         rateLimit: { ...config.rateLimit, windowMs },

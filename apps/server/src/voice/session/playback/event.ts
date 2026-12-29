@@ -23,9 +23,9 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  *   `tokensPlayed` and an `interrupt`.
  * - Lines that the caller's voice cuts off before any of them was heard never open: only the
  *   `interrupt` comes, while the caller is speaking.
- * The values have not been seen on a live call: that the speaking events say `on` and `off`, and that
- * `tokensPlayed` holds the text just played, is assumed. An answer that would rest on any other value
- * is `unknown`, as with the fail-closed tracker.
+ * Live calls have also shown that the speaking events say `on` and `off`, and that `tokensPlayed`
+ * holds the text just played. The platform's message reference describes none of it. An answer that
+ * would rest on any other value is `unknown`, as with the fail-closed tracker.
  *
  * The answers, the same for every line of a stretch:
  * - `finished`: the stretch opened, reported pieces, and closed by itself, with no key, `interrupt`,

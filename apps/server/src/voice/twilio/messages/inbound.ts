@@ -3,6 +3,7 @@ import { CallSidSchema } from '@hear-my-cart/contracts';
 import {
   DTMF_KEYS,
   RELAY_TOKEN_PARAMETER,
+  RELAY_TURN_STATES,
   type DtmfKey,
   type RelayDtmf,
   type RelayInbound,
@@ -12,6 +13,7 @@ import {
   type RelayPlatformError,
   type RelayPrompt,
   type RelaySetup,
+  type RelayTurnState,
 } from '../types.js';
 import { EMPTY_SHAPE, isPlainObject, observedShapeOf, recordableFieldNames } from './observed.js';
 
@@ -19,8 +21,9 @@ import { EMPTY_SHAPE, isPlainObject, observedShapeOf, recordableFieldNames } fro
  * Strict reading of the platform's inbound relay messages. A message is one of the documented
  * types only when it has exactly the documented fields with exactly the documented value types.
  * Any other field, a missing field or a value of another type makes the whole message an
- * observed event, which keeps field names only. Nothing is coerced. The wire field names stay in
- * this file; the application sees its own shapes from `types.ts`.
+ * observed event, which keeps field names only. One field alone is read more loosely, the turn
+ * state of a prompt (`readPrompt`). Nothing is coerced. The wire field names stay in this file; the
+ * application sees its own shapes from `types.ts`.
  */
 
 type Check = (value: unknown) => boolean;
@@ -59,8 +62,12 @@ const isReconnectAttempt: Check = (value) =>
 const isDuration: Check = (value) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-const TURN_STATES: readonly string[] = ['start', 'interim', 'end'];
-const isTurnState: Check = (value) => typeof value === 'string' && TURN_STATES.includes(value);
+function isTurnState(value: unknown): value is RelayTurnState {
+  return typeof value === 'string' && (RELAY_TURN_STATES as readonly string[]).includes(value);
+}
+
+/** The one listed field whose value never makes a message observed: it is read apart from it. */
+const isAnything: Check = () => true;
 
 /** A plain object whose own values are all strings: the TwiML `<Parameter>` values. */
 const isCustomParameters: Check = (value) =>
@@ -134,7 +141,7 @@ export function setupMismatchOf(frame: string): SetupMismatch | null {
 const PROMPT = wireShape(
   'prompt',
   { voicePrompt: isString, last: isBoolean },
-  { lang: isString, turnState: isTurnState },
+  { lang: isString, turnState: isAnything },
 );
 
 const DTMF = wireShape('dtmf', { digit: isDtmfKey }, {});
@@ -184,17 +191,24 @@ function readSetup(message: Readonly<Record<string, unknown>>): RelaySetup | Rel
   });
 }
 
+/**
+ * The caller's words come with a turn state only when the platform is asked for one, and the words
+ * count without it. So a state that is not one of the documented three, of whatever type, refuses no
+ * message: the prompt is read as one without a state.
+ */
 function readPrompt(message: Readonly<Record<string, unknown>>): RelayPrompt | RelayObserved {
   if (!hasExactShape(message, PROMPT)) return observed(message);
   const text = own(message, 'voicePrompt');
   const final = own(message, 'last');
   const language = own(message, 'lang');
+  const turnState = own(message, 'turnState');
   if (typeof text !== 'string' || typeof final !== 'boolean') return observed(message);
   return Object.freeze({
     type: 'prompt',
     text,
     final,
     language: typeof language === 'string' ? language : null,
+    ...(isTurnState(turnState) ? { turnState } : {}),
   });
 }
 

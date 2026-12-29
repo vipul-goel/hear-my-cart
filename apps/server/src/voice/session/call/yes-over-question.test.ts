@@ -22,9 +22,11 @@ import {
   LAST_PIECE,
   NOT_COUNTED,
   READBACK,
+  WELL_AFTER_MS,
   eventTracker,
   harness,
   pending,
+  spokenForMs,
   type CallHarness,
 } from './test-support.js';
 
@@ -76,7 +78,7 @@ const IN_TURN = { where: 'at another place each time', cut: null };
 
 /** The words come once the caller has said them. */
 function saysYes(h: CallHarness): void {
-  h.scheduler.advanceBy(600);
+  h.scheduler.advanceBy(spokenForMs('yes'));
   h.hear(CALLER_OFF, prompt('yes'));
   h.send();
 }
@@ -132,7 +134,7 @@ describe('[T06] a caller who says yes over the question each time', () => {
     }
     h.scheduler.advanceBy(300);
     h.hear(...playedOut(...lines));
-    h.scheduler.advanceBy(GUARD_MS + 1_000);
+    h.scheduler.advanceBy(GUARD_MS + WELL_AFTER_MS);
     h.hear(CALLER_ON);
     saysYes(h);
     expect(told(h).slice(-2)).toEqual(['consented', 'answer consented']);
@@ -177,7 +179,7 @@ describe('[T06] a sound of the caller that no words follow belongs to the next w
   };
   /** Long after anything before it, the caller says yes, and the platform tells when it began. */
   const yes = (h: CallHarness): void => {
-    h.scheduler.advanceBy(1_000);
+    h.scheduler.advanceBy(WELL_AFTER_MS);
     h.hear(CALLER_ON);
     saysYes(h);
   };

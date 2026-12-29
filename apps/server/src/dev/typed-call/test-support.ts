@@ -14,6 +14,11 @@ import {
 import { expect } from 'vitest';
 import WebSocket, { type ClientOptions } from 'ws';
 
+import {
+  SPEECH_PER_WORD_MS,
+  WORDS_HANDED_OVER_MS,
+  countSpokenWords,
+} from '../../voice/session/call/certainly-after.js';
 import { DTMF_KEYS, type DtmfKey } from '../../voice/twilio/types.js';
 import {
   act,
@@ -250,21 +255,22 @@ export async function pass(world: World, ms: number, ...calls: readonly Terminal
   await settle(world, ...calls);
 }
 
-/** How long a person here takes to type a sentence, in milliseconds. */
-const TYPING_MS = 500;
-/** How much time passes in `types`, in milliseconds. */
-export const SENTENCE_MS = GUARD_MS + TYPING_MS;
+/** How long a person here takes to type this sentence, in milliseconds. */
+const typingMs = (text: string): number => SPEECH_PER_WORD_MS * countSpokenWords(text);
+/** How much time passes in `types` for this sentence, in milliseconds. */
+export const sentenceMs = (text: string): number => WORDS_HANDED_OVER_MS + typingMs(text);
 
 /**
- * A person types a sentence, as at a real keyboard: once the guard window has passed the terminal
- * tells that a sentence was begun, the time it takes to type it passes, and the sentence comes after
- * it. Words soon after a link must come so, since the call uses only words that it can tell began
- * after it. `say` sends the sentence alone, with no time passing.
+ * A person types a sentence, as at a real keyboard: after a while the terminal tells that a sentence
+ * was begun, the time it takes to type it passes, and the sentence comes after it. The first words
+ * after a link, and a yes to a question, must come so: the call uses only those that it can tell
+ * began after it, and those typed sooner can be from before it. `say` sends the sentence alone, with
+ * no time passing.
  */
 export async function types(world: World, terminal: Terminal, text: string): Promise<void> {
-  await pass(world, GUARD_MS, terminal);
+  await pass(world, WORDS_HANDED_OVER_MS, terminal);
   terminal.send({ type: 'typing' });
-  await pass(world, TYPING_MS, terminal);
+  await pass(world, typingMs(text), terminal);
   terminal.say(text);
 }
 

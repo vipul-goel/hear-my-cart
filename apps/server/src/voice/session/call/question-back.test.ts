@@ -22,9 +22,11 @@ import {
   NOT_COUNTED,
   READBACK,
   UNCERTAIN,
+  WELL_AFTER_MS,
   eventTracker,
   harness,
   pending,
+  spokenForMs,
   type CallHarness,
   type Track,
 } from './test-support.js';
@@ -88,11 +90,14 @@ function playedOut(h: CallHarness, ...texts: readonly string[]): void {
   h.scheduler.advanceBy(GUARD_MS);
 }
 
-/** The caller says this, beginning so long from now, as the platform reports it. */
-function says(h: CallHarness, words: string, afterMs = 1_000): void {
+/**
+ * The caller says this, beginning so long from now, as the platform reports it. Left to itself, late
+ * and slowly enough for it to be known that the caller began after everything before.
+ */
+function says(h: CallHarness, words: string, afterMs = WELL_AFTER_MS): void {
   h.scheduler.advanceBy(afterMs);
   h.hear(CALLER_ON);
-  h.scheduler.advanceBy(800);
+  h.scheduler.advanceBy(spokenForMs(words));
   h.hear(CALLER_OFF, prompt(words));
 }
 

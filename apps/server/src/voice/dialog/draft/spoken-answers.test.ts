@@ -14,7 +14,6 @@ import { requestStatusAnswer } from '../../templates/query/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import {
   GUARD_MS,
-  LONG_SINCE_MS,
   conversationHarness,
   type ConversationHarness,
 } from '../controller/test-support.js';
@@ -66,7 +65,7 @@ async function rig(): Promise<Rig> {
   const answers: PendingAnswerResult[] = [];
   const h = conversationHarness({
     start: 'linked',
-    reachedBasketAgoMs: LONG_SINCE_MS,
+    spokenOnBasket: true,
     flow: (deps): CallFlow => {
       const { facades } = deps;
       const open = (): Request | null => approved ?? facades.request.open();

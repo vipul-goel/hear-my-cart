@@ -113,8 +113,13 @@ import { createUnheardSpeech } from './unheard.js';
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
  * reaches its basket. A caller utterance that ends after that is handed to the flow marked
- * (`SpeechTurn.begunBefore`), unless it certainly began after it. That is mostly the first one alone,
- * and in a rare case more than one (open-speech.ts, and certainly-after.ts for the rule).
+ * (`SpeechTurn.begunBefore`), unless it certainly began after it. That can be more than one in a row,
+ * when nothing shows when they began (open-speech.ts, and certainly-after.ts for the rule).
+ *
+ * A prompt that is not final only shows that the caller is speaking. It is never an answer and never
+ * a turn: its words go nowhere, and of its turn state only `start` is read, as a report that the
+ * caller began to speak. A final prompt without a word is a turn like any other, but it says nothing
+ * of when the words after it began.
  *
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
@@ -161,8 +166,8 @@ function asksBack(utterance: Utterance): boolean {
  * What an `info` message says of the caller's speech: null unless it is the platform's event about
  * it, which its own top-level `name` alone decides. `reportsStart` is true only for that event in
  * exactly the form that the playback tracker takes as well, with the value `on`: the caller began to
- * speak. Live calls have shown the event in pairs, the first mostly as the caller begins to speak
- * and the second just before the final prompt. That their values are `on` and `off` is assumed.
+ * speak. Live calls have shown the event in pairs, `on` and then `off`: `off` just before the final
+ * prompt, and `on` as the caller begins to speak, or, for a short answer, only together with `off`.
  */
 function callerSpeakingOf(message: RelayInfo): { readonly reportsStart: boolean } | null {
   const event = speechEventOf(message);
@@ -734,10 +739,12 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   const handlePrompt = (prompt: RelayPrompt): void => {
-    // A partial prompt is a sign of an utterance that is open, and a final prompt ends it, paused
-    // or not. One that may have begun before the flow said that speech starts afresh is marked.
+    // An unfinished prompt is a sign of an utterance that is open, and a final prompt with a word in it
+    // ends it, paused or not. One that may have begun before the flow said that speech starts afresh is
+    // marked. Of the unfinished ones only the turn state `start` reports that the caller began to
+    // speak. A final prompt is no sign, whatever its turn state.
     const speech = prompt.final ? openSpeech.ended(prompt.text) : null;
-    if (speech === null) openSpeech.sign(false);
+    if (speech === null) openSpeech.sign(prompt.turnState === 'start');
     // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
     // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is
     // active.

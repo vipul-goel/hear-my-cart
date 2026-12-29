@@ -14,11 +14,6 @@ import {
   sentencesOf,
 } from '../playback/test-support.js';
 import { GATE_ANSWER_RESULTS, READ_AGAIN_REASONS, type SpeechTurn } from '../types.js';
-import {
-  UNKNOWN_START_BASE_MS,
-  UNKNOWN_START_PER_WORD_MS,
-  countSpokenWords,
-} from './certainly-after.js';
 import { ANSWER_AWAITED_MS } from './silence.js';
 import {
   GIVEN_UP,
@@ -88,8 +83,6 @@ class Play {
   private playing: { readonly lines: Line[]; pieces: string[] } | null = null;
   /** When the caller began the words being spoken now. */
   private beganAt: number | null = null;
-  /** Whether the platform never reported that the caller began the words being spoken now. */
-  private startLost = false;
   private opened = 0;
   private version = 5;
   private expiresAt = 0;
@@ -227,9 +220,14 @@ class Play {
   private callerBegins(): void {
     if (this.beganAt !== null) return;
     const { h } = this;
+    // Half of the callers take their time: a yes that comes very soon does not count.
+    if (this.random() < 0.5) {
+      h.scheduler.advanceBy(this.between(1_000, 4_000));
+      this.collect();
+    }
     this.beganAt = h.scheduler.now();
-    this.startLost = !(this.random() < 0.85);
-    if (!this.startLost) h.hear(CALLER_ON);
+    // At times the platform never reports that the caller began.
+    if (this.random() < 0.85) h.hear(CALLER_ON);
     if (this.playing === null && this.queued.length === 0) return;
     h.scheduler.advanceBy(this.between(0, 40));
     this.collect();
@@ -249,10 +247,7 @@ class Play {
     if (this.random() < 0.85) h.hear(CALLER_OFF);
     const roll = this.random();
     if (roll < 0.1) return;
-    const words = this.saidSince(
-      beganAt,
-      roll < 0.6 ? this.pick(YES) : roll < 0.65 ? 'no' : this.pick(OTHER_WORDS),
-    );
+    const words = roll < 0.6 ? this.pick(YES) : roll < 0.65 ? 'no' : this.pick(OTHER_WORDS);
     this.collect();
     const before = h.told.length;
     const wrong = this.whyNot(beganAt, words);
@@ -267,19 +262,6 @@ class Play {
       this.collect();
       expect(this.lines.length, 'the caller hears something').toBeGreaterThan(sent);
     }
-  }
-
-  /**
-   * What the caller has said since that time. When the platform never reported that the caller began,
-   * the rule of when speech began rests on how long so many words can last at most
-   * (certainly-after.ts). The caller here keeps to that: one who has spoken for longer has said more.
-   */
-  private saidSince(beganAt: number, words: string): string {
-    const atMostMs = UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS * countSpokenWords(words);
-    const lastedMs = this.h.scheduler.now() - beganAt;
-    return this.startLost && lastedMs > atMostMs
-      ? 'yes well let me think about that for a moment and then I will tell you'
-      : words;
   }
 
   /** What stands against these words sending the request, by what the caller heard; null for nothing. */

@@ -13,7 +13,8 @@ import { describe, expect, it } from 'vitest';
  *   open-speech.ts asks the rule, in either of its two forms: the consent gate and the call session,
  *   which act on what it says of a spoken yes, are handed its answer and ask nothing;
  * - the shortest window of the rule is 300 ms, and the window handed in is used for one thing there:
- *   the longer of the two is taken;
+ *   the longer of the two is taken. The other three times are used as they stand here, and nothing
+ *   there makes one of them shorter;
  * - the call session alone keeps the signs of speech, with the clock and the guard window it is
  *   handed;
  * - whoever builds a call session hands it the configured timing and the clock as they are, and
@@ -37,8 +38,8 @@ const CONFIG = 'config/config.ts';
 const MAY_NAME: Readonly<Record<string, readonly string[]>> = {
   WINDOW_AT_LEAST_MS: [RULE],
   KNOWN_START_LEAD_MS: [RULE],
-  UNKNOWN_START_BASE_MS: [RULE],
-  UNKNOWN_START_PER_WORD_MS: [RULE],
+  WORDS_HANDED_OVER_MS: [RULE],
+  SPEECH_PER_WORD_MS: [RULE],
   certainlyBeganAfter: [RULE, SIGNS],
   startOfSpeech: [RULE, SIGNS],
   createOpenSpeech: [SIGNS, SESSION],
@@ -112,19 +113,31 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
 }
 
-/** All that the rule's own code may do with its window, without white space, in this order. */
+/** All that the rule's own code may do with its window and its times, without white space, in order. */
 const WINDOW_IN_RULE = [
   'constWINDOW_AT_LEAST_MS=300;',
+  'constKNOWN_START_LEAD_MS=50;',
+  'constWORDS_HANDED_OVER_MS=2_500;',
+  'constSPEECH_PER_WORD_MS=600;',
   'readonlyguardMs:number;',
   'const{moment,guardMs,earlierFinalAt,firstSign,wordsAt,words}=utterance;',
-  'constwindowEndsAt=moment+Math.max(guardMs,WINDOW_AT_LEAST_MS);',
+  'constwindowMs=Math.max(guardMs,WINDOW_AT_LEAST_MS);',
+  'constendedAfterFrom=moment+Math.max(windowMs,WORDS_HANDED_OVER_MS);',
+  "if(earlierFinalAt!==null&&earlierFinalAt>=endedAfterFrom)return'after';",
+  "if(!(firstSign.at>=moment+windowMs))return'early';",
+  'constolderWordsWithinMs=WORDS_HANDED_OVER_MS+SPEECH_PER_WORD_MS*countSpokenWords(words);',
+  'conststartIsKnown=firstSign.reportsStart&&wordsAt-firstSign.at>=KNOWN_START_LEAD_MS&&' +
+    '(earlierFinalAt===null||firstSign.at-earlierFinalAt>=WORDS_HANDED_OVER_MS)&&' +
+    'wordsAt-moment>=olderWordsWithinMs;',
 ];
 
-/** The lines of code that name the window handed in, or the shortest one, without white space. */
+/** The statements that name the window handed in, or one of the rule's times, without white space. */
 function windowLinesOf(source: string): string[] {
+  const named =
+    /\b(?:guardMs|windowMs|endedAfterFrom|olderWordsWithinMs|startIsKnown\s*=|(?:WINDOW_AT_LEAST|KNOWN_START_LEAD|WORDS_HANDED_OVER|SPEECH_PER_WORD)_MS)/;
   return withoutComments(source)
     .split(/(?<=;)/)
-    .filter((statement) => /\b(?:guardMs|WINDOW_AT_LEAST_MS|windowEndsAt\s*=)/.test(statement))
+    .filter((statement) => named.test(statement))
     .map((statement) => statement.replace(/\s/g, '').replace(/^.*?(?=const|readonlyguardMs)/, ''));
 }
 
@@ -133,7 +146,7 @@ function otherTimings(files: readonly File[]): string[] {
   return files.flatMap(([file, source]) => {
     const found: string[] = [];
     if (file === RULE && windowLinesOf(source).join() !== WINDOW_IN_RULE.join()) {
-      found.push(`${file} takes its window in another way: ${windowLinesOf(source).join(' ')}`);
+      found.push(`${file} takes its times in another way: ${windowLinesOf(source).join(' ')}`);
     }
     for (const [name, allowed] of Object.entries(MAY_NAME)) {
       if (new RegExp(String.raw`\b${name}\b`).test(source) && !allowed.includes(file)) {
@@ -272,7 +285,7 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
     [
       'a time of the rule used elsewhere',
       'dev/typed-call/calls.ts',
-      (source) => `${source}\nimport { UNKNOWN_START_BASE_MS } from './times.js';\n`,
+      (source) => `${source}\nimport { WORDS_HANDED_OVER_MS } from './times.js';\n`,
     ],
     [
       'the shortest window made shorter',
@@ -292,7 +305,27 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
     [
       'the window handed in used beside the longer of the two',
       RULE,
-      (source) => source.replace('earlierFinalAt >= windowEndsAt', 'earlierFinalAt >= guardMs'),
+      (source) => source.replace('earlierFinalAt >= endedAfterFrom', 'earlierFinalAt >= guardMs'),
+    ],
+    [
+      'the time in which words are handed over made shorter',
+      RULE,
+      (source) => source.replace('WORDS_HANDED_OVER_MS = 2_500;', 'WORDS_HANDED_OVER_MS = 250;'),
+    ],
+    [
+      'the time of a spoken word made shorter',
+      RULE,
+      (source) => source.replace('SPEECH_PER_WORD_MS = 600;', 'SPEECH_PER_WORD_MS = 60;'),
+    ],
+    [
+      'a reported start that counts however soon the words come',
+      RULE,
+      (source) => source.replace(/ &&\s*wordsAt - moment >= olderWordsWithinMs/, ''),
+    ],
+    [
+      'a reported start that counts however soon it follows other words',
+      RULE,
+      (source) => source.replace(/ &&\s*\(earlierFinalAt === null \|\|[^)]*\)/, ''),
     ],
     [
       'the shortest window named elsewhere',
