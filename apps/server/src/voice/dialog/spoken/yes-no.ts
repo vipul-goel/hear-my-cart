@@ -12,8 +12,8 @@ import type { ReadYesNo, YesNoQuestion } from './types.js';
 
 /*
  * A yes or a no to a question of the call. The whole answer must be one phrase of a closed list,
- * said once or twice. A form that names an act counts only for the question it fits, because at
- * another question the same words may mean the opposite.
+ * said once or twice, or one yes word said three times. A form that names an act counts only for the
+ * question it fits, because at another question the same words may mean the opposite.
  */
 
 /** The phrases of an answer to one question. */
@@ -24,6 +24,22 @@ interface Answers {
 
 /** Yes forms that name no act: they fit every question. */
 const CONSENTS = ['go ahead', 'please do'] as const;
+/** One word in the two spellings that a transcript may have. */
+const OKAY = ['okay', 'ok'] as const;
+/** What people politely add to a yes word. None of these is a yes without one. */
+const BEFORE_YES = OKAY;
+const AFTER_YES = [
+  ...OKAY,
+  'thanks',
+  'thank you',
+  'correct',
+  "that's right",
+  'that is right',
+] as const;
+/** One yes word said three times. */
+const THREE_TIMES: ReadonlySet<string> = new Set(
+  YES_WORDS.map((word) => [word, word, word].join(' ')),
+);
 const NOT = ["don't", 'do not'] as const;
 /** What may be said before the rest of a no: "no, don't", "no, no, stop". */
 const NO_LEADS = [...NO_WORDS, 'no no', 'no no no'] as const;
@@ -37,7 +53,12 @@ const CANCELS = ['cancel', 'cancel it', 'never mind', 'nevermind'] as const;
 function answersTo(act: string | null, cancels: readonly string[]): Answers {
   const acts = act === null ? [] : [act];
   return {
-    yes: new Set([...YES_WORDS, ...phrases(['', ...YES_WORDS], [...CONSENTS, ...acts])]),
+    yes: new Set([
+      ...YES_WORDS,
+      ...phrases(['', ...YES_WORDS], [...CONSENTS, ...acts]),
+      ...phrases(BEFORE_YES, YES_WORDS),
+      ...phrases(YES_WORDS, AFTER_YES),
+    ]),
     no: new Set([
       ...phrases(NO_LEADS, ['', 'thanks', 'thank you']),
       ...phrases(['', ...NO_LEADS], ['stop', ...cancels, ...phrases(NOT, ['', 'do it', ...acts])]),
@@ -80,5 +101,7 @@ export const yesNo: ReadYesNo = (transcript, question) => {
   if (heard === null || heard.question) return 'unclear';
   const answers = ANSWERS.get(question) ?? ANSWERS_TO_ANY;
   if (isOn(answers.no, phraseOf(heard.words))) return 'no';
-  return !trailsOff(heard) && isOn(answers.yes, consentPhrase(heard)) ? 'yes' : 'unclear';
+  if (trailsOff(heard)) return 'unclear';
+  const phrase = consentPhrase(heard);
+  return isOn(answers.yes, phrase) || THREE_TIMES.has(phrase) ? 'yes' : 'unclear';
 };

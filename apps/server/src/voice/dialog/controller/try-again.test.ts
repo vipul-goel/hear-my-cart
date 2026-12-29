@@ -17,6 +17,8 @@ import { conversationParts, createConversationFlow } from './index.js';
 import {
   AFTER_MS,
   COFFEE,
+  HELP_IN_OTHER_WORDS,
+  REPEAT_IN_OTHER_WORDS,
   answerArrives,
   coalesceMs,
   cutIn,
@@ -45,29 +47,30 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  *    just spoken;
  * 2. the keys once three interrupted readbacks have stopped the replays, "Press 7 to hear the
  *    request again, 2 to cancel it, or the hash key for the keypad menu.": in the line that stops
- *    the replays, in the line for a key that did not count, after a refusal, and in the line after
- *    two questions back;
- * 3. "Press 7 to hear your request again, or 2 to cancel it.": after "Sorry, I didn't catch that.",
- *    and in the line after two questions back once the request was heard to the end;
- * 4. help, which a spoken repeat says too: "7 to hear the request again" in each list of keys that
- *    names 7;
+ *    the replays, in the line for a key that did not count, and after a refusal;
+ * 3. nothing of the kind after words that asked for nothing the call can take up: their line, "I
+ *    can't help with that.", "Sorry, I didn't catch that." or, after two questions back, "You can
+ *    use the keypad instead.", names no key and is followed by the question itself, read again;
+ * 4. help, which a spoken repeat says too when the call's closed lists do not hold its words: "7 to
+ *    hear the request again" in each list of keys that names 7;
  * 5. the keypad menu's keys, said for words heard in the keypad menu's input mode once the call is
  *    in the context of a draft: "In the keypad menu, please use the keys. Press 1 to send the
  *    request, 2 to cancel it, 7 to hear the request again, star to pause speech, or the hash key
  *    for the keypad menu.", which names every key of that context, 1 among them, in any state.
  * While the bill cannot be checked they say "Press 1 to send it, 2 to cancel, or 7 to try again.",
- * "Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.", "Press 7 to try
- * again, or 2 to cancel it." and "7 to try again" in help and in the keypad menu's keys. When the
- * conversation cannot read the consent gate as the line that stops the replays is sent, the keypad
- * context stands in for what waits: that line says "7 to try again" in the context of a draft
- * while the bill cannot be checked, and is as always in the context of an offer to withdraw.
+ * "Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu." and "7 to try again"
+ * in help and in the keypad menu's keys, and the question read again in 3 is the line said in its
+ * place. When the conversation cannot read the consent gate as the line that stops the replays is
+ * sent, the keypad context stands in for what waits: that line says "7 to try again" in the context
+ * of a draft while the bill cannot be checked, and is as always in the context of an offer to
+ * withdraw.
  *
  * What stays as it is while the bill cannot be checked: every line of an offer to withdraw a
- * request, whose 7 reads the offer again either way; the readback and its last sentence, which are
- * said only while the bill can be checked; the line said in place of the readback; and the lines
- * that name no key while a readback is being read or is about to be read again, while a reading not
- * read because the bill could not be checked has had none read since, and while the request of an
- * offer no longer stands as offered.
+ * request, whose 7 reads the offer again either way; the readback, which is said only while the
+ * bill can be checked; the line said in place of the readback; and the lines that name no key while
+ * a readback is being read or is about to be read again, while a reading not read because the bill
+ * could not be checked has had none read since, and while the request of an offer no longer stands
+ * as offered. In that last case words that asked for nothing end the offer, which the call says.
  *
  * The calls are staffed calls on the sample basket, whose first item is instant coffee (two
  * packets). The caller asks for the removal of the instant coffee, and a test resolver answers each
@@ -98,7 +101,7 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
  * Tags: [F05] for the lines of the confirmation (docs/FEATURES.md, section 6.5, to which F05
  * points), [F04] for the recovery prompt, the line after two questions back and the keypad menu's
  * keys (section 6.4, to which F04 points), [F03] for help and a spoken repeat, and [T06] where a
- * test checks what a key sends or does not send.
+ * test checks what a key sends or does not send, or that the question is read again.
  */
 
 /* ------------------------------------------------------------------------------------------ *
@@ -107,7 +110,7 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
 
 /** The readback of the removal of instant coffee. */
 const READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 
 /** Said in place of that readback while the bill cannot be checked. */
 const WITHHELD =
@@ -120,8 +123,7 @@ const FEED_LOSS = 'There is a connection problem. I cannot give current bill det
 const SENDING = 'Sending your request.';
 
 /** The offer to withdraw that request. */
-const OFFER =
-  'Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const OFFER = 'Do you want to withdraw your request for instant coffee?';
 
 /** A line for a draft waiting for its key, as it is sent while the bill can and cannot be checked. */
 interface Worded {
@@ -142,7 +144,7 @@ function then(first: Worded, second: Worded): Worded {
   };
 }
 
-/* The four kinds of line. Only the words for 7 differ. */
+/* The kinds of line. Only the words for 7 differ, but for the question itself. */
 
 /** 1. The keys of a request heard to the end. */
 const HEARD_KEYS: Worded = {
@@ -157,11 +159,8 @@ const STOPPED_KEYS: Worded = {
   cannotCheck: 'Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.',
 };
 
-/** 3. 7 and 2 alone. */
-const SEVEN_OR_TWO: Worded = {
-  canCheck: 'Press 7 to hear your request again, or 2 to cancel it.',
-  cannotCheck: 'Press 7 to try again, or 2 to cancel it.',
-};
+/** 3. The question itself, read again. */
+const QUESTION_AGAIN: Worded = { canCheck: READBACK, cannotCheck: WITHHELD };
 
 /** 4. Help, once the request was heard to the end: 1, 2, 7 and star. */
 const HELP_HEARD: Worded = {
@@ -215,30 +214,19 @@ const HELD_LINE = then(
   HEARD_KEYS,
 );
 
-/** The recovery prompt, with the request heard to the end or once the replays have stopped. */
-const SORRY_LINE = then(same("Sorry, I didn't catch that."), SEVEN_OR_TWO);
-
-/** The line after two questions back, with the request heard to the end. */
-const KEYPAD_LINE_HEARD = then(
-  same(
-    'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.',
-  ),
-  SEVEN_OR_TWO,
-);
-
-/** The line after two questions back, once the replays have stopped. */
-const KEYPAD_LINE_STOPPED = then(same('You can use the keypad instead.'), STOPPED_KEYS);
-
 /* Lines that name no key: the same whether the bill can be checked or not. */
 
+/** The recovery prompt, while a confirmation waits. */
 const SORRY_ALONE = "Sorry, I didn't catch that.";
-const KEYPAD_LINE_READING =
-  'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.';
-const OFFER_KEYPAD_LINE_READING =
-  'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered.';
+/** The line after two questions back, while a confirmation waits. */
+const KEYPAD_LINE_ALONE = 'You can use the keypad instead.';
+/** The refusal of an unsupported request, while a confirmation waits. */
+const UNSUPPORTED_ALONE = "I can't help with that.";
 const CANNOT_CHECK_WORDS = 'I cannot check the bill right now.';
 const TOO_EARLY =
   'That key came before the message finished, so it did not count. Nothing was sent.';
+/** A 1 right after the caller spoke, while the request is about to be read again. */
+const HELD_ALONE = 'That 1 did not count, because you had just spoken. Nothing was sent.';
 /** Help while a request is being read: 2 and star, the only keys sure to act as it says then. */
 const HELP_READING = 'Press 2 to cancel it, or star to pause speech.';
 const OFFER_HELP_READING = 'Press 2 to keep it, or star to pause speech.';
@@ -250,12 +238,14 @@ const OFFER_STILL_WAITING =
 const OFFER_HEARD_KEYS = 'Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 const OFFER_STOPPED_KEYS =
   'Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.';
-const OFFER_SEVEN_OR_TWO = 'Press 7 to hear the offer again, or 2 to keep your request.';
 const OFFER_HELP_HEARD =
   'Press 1 to withdraw the request, 2 to keep it, 7 to hear the offer again, or star to pause speech.';
 const OFFER_HELP_STOPPED =
   'Press 2 to keep it, 7 to hear the offer again, star to pause speech, or the hash key for the keypad menu.';
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
+/** The end of an offer whose request the cashier approved, said once the call finds that out. */
+const OFFER_GONE =
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
 /** The keypad menu's keys, said for words heard in the keypad menu, once the offer waits. */
 const MENU_KEYS_FOR_OFFER =
   'In the keypad menu, please use the keys. Press 1 to withdraw the request, 2 to keep it, 7 to hear the offer again, star to pause speech, or the hash key for the keypad menu.';
@@ -316,18 +306,13 @@ interface Refusal {
 }
 
 /**
- * Every reason the resolver refuses with, then a change the draft service refuses. The resolver
- * names instant coffee for an item, which the bill shows: an item not on the bill is then refused
- * with "Nothing was sent." alone. The draft service is asked to make instant coffee two, the
- * quantity on the bill, and refuses it as no change while the bill can be checked, and because the
- * bill cannot be checked otherwise.
+ * Every reason the resolver refuses a request it understood with, then a change the draft service
+ * refuses. The resolver names instant coffee for an item, which the bill shows: an item not on the
+ * bill is then refused with "Nothing was sent." alone. The draft service is asked to make instant
+ * coffee two, the quantity on the bill, and refuses it as no change while the bill can be checked,
+ * and because the bill cannot be checked otherwise.
  */
 const REFUSALS: readonly Refusal[] = [
-  {
-    what: 'an unsupported request',
-    answer: () => refused('unsupported', null),
-    words: same("I can't help with that."),
-  },
   {
     what: 'two things at a time',
     answer: () => refused('oneThingAtATime', null),
@@ -366,6 +351,43 @@ const REFUSALS: readonly Refusal[] = [
   },
 ];
 
+/** Words that asked for nothing the call can take up, and the line they get while a request waits. */
+interface NothingAsked {
+  /** As the test names say it. */
+  readonly what: string;
+  readonly tags: string;
+  readonly resolution: Resolution;
+  readonly line: string;
+  /** What follows it in the same line once nothing waits. */
+  readonly keysOnceNothingWaits: string;
+}
+
+const MENU_OR_HELP = 'Press the hash key for the keypad menu, or 0 for help.';
+
+const NOTHING_ASKED: readonly NothingAsked[] = [
+  {
+    what: 'the refusal of an unsupported request',
+    tags: '[T06][F05]',
+    resolution: refused('unsupported', null),
+    line: UNSUPPORTED_ALONE,
+    keysOnceNothingWaits: 'Press 0 for help.',
+  },
+  {
+    what: '"Sorry, I didn\'t catch that."',
+    tags: '[T06][F04]',
+    resolution: TIMED_OUT,
+    line: SORRY_ALONE,
+    keysOnceNothingWaits: MENU_OR_HELP,
+  },
+  {
+    what: 'the line after two questions back',
+    tags: '[T06][F04]',
+    resolution: TWO_QUESTIONS_BACK,
+    line: KEYPAD_LINE_ALONE,
+    keysOnceNothingWaits: MENU_OR_HELP,
+  },
+];
+
 /** Help or a repeat, asked for in speech. */
 interface Asking {
   /** As the test names say it. */
@@ -375,8 +397,8 @@ interface Asking {
 }
 
 const ASKINGS: readonly Asking[] = [
-  { what: 'spoken help', words: 'What can I press?', resolution: HELP },
-  { what: 'a spoken repeat', words: 'Say that again.', resolution: REPEAT },
+  { what: 'spoken help', words: HELP_IN_OTHER_WORDS, resolution: HELP },
+  { what: 'a spoken repeat', words: REPEAT_IN_OTHER_WORDS, resolution: REPEAT },
 ];
 
 /* ------------------------------------------------------------------------------------------ *
@@ -818,6 +840,8 @@ interface Bill {
   readonly when: string;
   /** What the test names say of the words. */
   readonly says: string;
+  /** What the test names say follows a line after which the question is read again. */
+  readonly again: string;
   /** Which words a line for a draft has then. */
   readonly words: keyof Worded;
   /** Brings the bill to that state, once the call is in the state the test needs. */
@@ -827,6 +851,7 @@ interface Bill {
 const CANNOT_CHECK: Bill = {
   when: 'while the bill cannot be checked',
   says: 'with "7 to try again"',
+  again: 'the line in place of the readback, with "7 to try again"',
   words: 'cannotCheck',
   make: (c) => billUnavailable(c),
 };
@@ -834,6 +859,7 @@ const CANNOT_CHECK: Bill = {
 const CAN_CHECK: Bill = {
   when: 'while the bill can be checked',
   says: 'word for word as always',
+  again: 'the readback, word for word as always',
   words: 'canCheck',
   make: () => Promise.resolve(),
 };
@@ -946,40 +972,29 @@ for (const bill of BILLS) {
       await nothingFollows(c, 'stopped');
     });
   }
-
-  it(`[F04] a readback whose replays stopped, ${bill.when}: the line after two questions back names the keys once the replays have stopped, ${bill.says}`, async () => {
-    const c = await draftStopped();
-    await bill.make(c);
-    expect(await speak(c, TWO_QUESTIONS_BACK)).toEqual([KEYPAD_LINE_STOPPED[bill.words]]);
-    await nothingFollows(c, 'stopped');
-  });
 }
 
 /* ------------------------------------------------------------------------------------------ *
- * 3. 7 and 2 alone
+ * 3. The question itself, after words that asked for nothing the call can take up
  * ------------------------------------------------------------------------------------------ */
 
 for (const bill of BILLS) {
-  it(`[F04] a readback heard to the end, ${bill.when}: "Sorry, I didn't catch that." is followed by 7 and 2, ${bill.says}`, async () => {
-    const c = await draftHeard();
-    await bill.make(c);
-    expect(await speak(c, TIMED_OUT)).toEqual([SORRY_LINE[bill.words]]);
-    await nothingFollows(c, 'armed');
-  });
+  for (const { what, tags, resolution, line } of NOTHING_ASKED) {
+    it(`${tags} a readback heard to the end, ${bill.when}: ${what} names no key, and is followed by ${bill.again}`, async () => {
+      const c = await draftHeard();
+      await bill.make(c);
+      expect(await speak(c, resolution)).toEqual([line, QUESTION_AGAIN[bill.words]]);
+      await nothingFollows(c, 'reading');
+    });
 
-  it(`[F04] a readback whose replays stopped, ${bill.when}: "Sorry, I didn't catch that." is followed by 7 and 2, ${bill.says}`, async () => {
-    const c = await draftStopped();
-    await bill.make(c);
-    expect(await speak(c, TIMED_OUT)).toEqual([SORRY_LINE[bill.words]]);
-    await nothingFollows(c, 'stopped');
-  });
-
-  it(`[F04] a readback heard to the end, ${bill.when}: the line after two questions back says when the hash key opens the keypad menu, then 7 and 2, ${bill.says}`, async () => {
-    const c = await draftHeard();
-    await bill.make(c);
-    expect(await speak(c, TWO_QUESTIONS_BACK)).toEqual([KEYPAD_LINE_HEARD[bill.words]]);
-    await nothingFollows(c, 'armed');
-  });
+    it(`${tags} a readback whose replays stopped, ${bill.when}: ${what} names no key, and is followed by ${bill.again}`, async () => {
+      const c = await draftStopped();
+      await bill.make(c);
+      expect(await speak(c, resolution)).toEqual([line, QUESTION_AGAIN[bill.words]]);
+      // With no reading read, the gate's own count still has the replays stopped, as after a 7.
+      await nothingFollows(c, bill.words === 'canCheck' ? 'reading' : 'stopped');
+    });
+  }
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1138,6 +1153,8 @@ interface Moment {
   /** As the test names say it. */
   readonly how: string;
   readonly says: string;
+  /** What the test names say follows a line after which the question is read again. */
+  readonly again: string;
   readonly queued: (c: Call) => Promise<void>;
   /** Changes the bill while the line waits, without letting any time pass. */
   readonly beforeSent: (c: Call) => void;
@@ -1150,6 +1167,7 @@ const MOMENTS: readonly Moment[] = [
   {
     how: 'queued while the bill could be checked and sent once it could not',
     says: 'says "7 to try again"',
+    again: 'the line in place of the readback, with "7 to try again"',
     queued: () => Promise.resolve(),
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability('stale');
@@ -1160,6 +1178,7 @@ const MOMENTS: readonly Moment[] = [
   {
     how: 'queued while the bill could not be checked and sent once it could',
     says: 'is word for word as always',
+    again: 'the readback, word for word as always',
     queued: (c) => billUnavailable(c),
     beforeSent: (c) => {
       c.h.fakes.register.setAvailability(null);
@@ -1198,7 +1217,7 @@ for (const moment of MOMENTS) {
     await nothingFollows(c, 'stopped');
   });
 
-  it(`[F04] a readback heard to the end: "Sorry, I didn't catch that." waiting behind the line for a held 1, ${moment.how}, ${moment.says}`, async () => {
+  it(`[T06][F04] a readback heard to the end: "Sorry, I didn't catch that." and the question again waiting behind the line for a held 1, ${moment.how}: the first two name no key, and what follows is ${moment.again}`, async () => {
     const c = await draftHeard();
     await moment.queued(c);
     expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
@@ -1207,10 +1226,12 @@ for (const moment of MOMENTS) {
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
       ...moment.notice,
-      HELD_LINE[moment.words],
-      SORRY_LINE[moment.words],
+      HELD_ALONE,
+      SORRY_ALONE,
+      QUESTION_AGAIN[moment.words],
     ]);
-    await nothingFollows(c, 'armed');
+    expect(statuses(c), 'the requests sent').toEqual([]);
+    await nothingFollows(c, 'reading');
   });
 
   it(`[F03] a readback heard to the end: spoken help waiting behind the line for a held 1, ${moment.how}, ${moment.says}`, async () => {
@@ -1218,7 +1239,7 @@ for (const moment of MOMENTS) {
     await moment.queued(c);
     expect(await speak(c, DROPPED, 'Hmm.'), 'what is said for the words').toEqual([]);
     expect(await pressKey(c.h, '1'), 'what is sent before the line').toEqual([]);
-    expect(await speak(c, HELP, 'What can I press?'), 'what is sent before the lines').toEqual([]);
+    expect(await speak(c, HELP, HELP_IN_OTHER_WORDS), 'what is sent before the lines').toEqual([]);
     moment.beforeSent(c);
     expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([
       ...moment.notice,
@@ -1272,17 +1293,20 @@ it('[T06][F05] a readback cut into three times, the bill no longer checkable fro
   await sevenTriesAgain(c);
 });
 
-it(`[T06][F04][F05] a readback heard to the end, while the bill cannot be checked: after "Sorry, I didn't catch that." said "7 to try again", 7 gets the line said in place of the readback; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
+it(`[T06][F04][F05] a readback heard to the end, while the bill cannot be checked: after "Sorry, I didn't catch that." the line in place of the readback said "7 to try again", 7 gets that line again; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once`, async () => {
   const c = await draftHeard();
   await billUnavailable(c);
-  expect(await speak(c, TIMED_OUT), 'the recovery prompt').toEqual([SORRY_LINE.cannotCheck]);
+  expect(await speak(c, TIMED_OUT), 'the recovery prompt, then the line').toEqual([
+    SORRY_ALONE,
+    WITHHELD,
+  ]);
   await sevenTriesAgain(c);
 });
 
 it('[T06][F03][F05] a readback heard to the end, while the bill cannot be checked: after spoken help said "7 to try again", 7 gets the line said in place of the readback; once the bill can be checked again, 7 reads the request back and one fresh 1 sends it once', async () => {
   const c = await draftHeard();
   await billUnavailable(c);
-  expect(await speak(c, HELP, 'What can I press?'), 'help').toEqual([HELP_HEARD.cannotCheck]);
+  expect(await speak(c, HELP, HELP_IN_OTHER_WORDS), 'help').toEqual([HELP_HEARD.cannotCheck]);
   await sevenTriesAgain(c);
 });
 
@@ -1299,10 +1323,11 @@ it('[T06][F05] a readback heard to the end, while the bill cannot be checked for
   await nothingFollows(c, 'armed');
 });
 
-it(`[F04] a readback whose replays stopped, while the bill cannot be checked for a gap in its events: "Sorry, I didn't catch that." is followed by 7 and 2, with "7 to try again"`, async () => {
+it(`[T06][F04] a readback whose replays stopped, while the bill cannot be checked for a gap in its events: "Sorry, I didn't catch that." names no key, and is followed by the line in place of the readback, with "7 to try again"`, async () => {
   const c = await draftStopped();
   await billUnavailable(c, 'gap');
-  expect(await speak(c, TIMED_OUT)).toEqual([SORRY_LINE.cannotCheck]);
+  expect(await speak(c, TIMED_OUT)).toEqual([SORRY_ALONE, WITHHELD]);
+  // With no reading read, the gate's own count still has the replays stopped, as after a 7.
   await nothingFollows(c, 'stopped');
 });
 
@@ -1352,30 +1377,16 @@ const OFFER_LINES: readonly OfferLine[] = [
     stopped: `${REQUEST_OPEN} ${OFFER_STILL_WAITING} ${OFFER_STOPPED_KEYS}`,
   },
   {
-    tags: '[F04]',
-    what: '"Sorry, I didn\'t catch that." is followed by 7 and 2',
-    ask: (c) => speak(c, TIMED_OUT),
-    heard: `${SORRY_ALONE} ${OFFER_SEVEN_OR_TWO}`,
-    stopped: `${SORRY_ALONE} ${OFFER_SEVEN_OR_TWO}`,
-  },
-  {
-    tags: '[F04]',
-    what: 'the line after two questions back',
-    ask: (c) => speak(c, TWO_QUESTIONS_BACK),
-    heard: `${OFFER_KEYPAD_LINE_READING} ${OFFER_SEVEN_OR_TWO}`,
-    stopped: `You can use the keypad instead. ${OFFER_STOPPED_KEYS}`,
-  },
-  {
     tags: '[F03]',
     what: 'spoken help',
-    ask: (c) => speak(c, HELP, 'What can I press?'),
+    ask: (c) => speak(c, HELP, HELP_IN_OTHER_WORDS),
     heard: OFFER_HELP_HEARD,
     stopped: OFFER_HELP_STOPPED,
   },
   {
     tags: '[F03]',
     what: 'a spoken repeat',
-    ask: (c) => speak(c, REPEAT, 'Say that again.'),
+    ask: (c) => speak(c, REPEAT, REPEAT_IN_OTHER_WORDS),
     heard: OFFER_HELP_HEARD,
     stopped: OFFER_HELP_STOPPED,
   },
@@ -1394,6 +1405,22 @@ for (const line of OFFER_LINES) {
     await billUnavailable(c);
     expect(await line.ask(c)).toEqual([line.stopped]);
     await nothingFollows(c, 'stopped');
+  });
+}
+
+for (const { what, tags, resolution, line } of NOTHING_ASKED) {
+  it(`${tags} an offer to withdraw heard to the end, while the bill cannot be checked: ${what} names no key, and is followed by the offer, word for word as always`, async () => {
+    const c = await offerHeard();
+    await billUnavailable(c);
+    expect(await speak(c, resolution)).toEqual([line, OFFER]);
+    await nothingFollows(c, 'reading');
+  });
+
+  it(`${tags} an offer to withdraw whose replays stopped, while the bill cannot be checked: ${what} names no key, and is followed by the offer, word for word as always`, async () => {
+    const c = await offerStopped();
+    await billUnavailable(c);
+    expect(await speak(c, resolution)).toEqual([line, OFFER]);
+    await nothingFollows(c, 'reading');
   });
 }
 
@@ -1495,18 +1522,21 @@ const KEYLESS_STATES: readonly KeylessState[] = [
   {
     name: 'an offer to withdraw heard to the end, whose request the cashier approved before the call heard of it',
     subject: 'withdrawal',
-    reach: async () => {
-      const c = await callWithUnheardApproval();
-      await sendTheRemoval(c);
-      await offerBeingRead(c);
-      await heardToTheEnd(c);
-      c.approveUnheard();
-      await billUnavailable(c);
-      return c;
-    },
+    reach: () => offerForAnApprovedRequest(),
     follows: [],
   },
 ];
+
+/** An offer heard to the end; the cashier then approved its request, which the call has not heard. */
+async function offerForAnApprovedRequest(): Promise<Call> {
+  const c = await callWithUnheardApproval();
+  await sendTheRemoval(c);
+  await offerBeingRead(c);
+  await heardToTheEnd(c);
+  c.approveUnheard();
+  await billUnavailable(c);
+  return c;
+}
 
 interface KeylessLine {
   readonly tags: string;
@@ -1517,18 +1547,6 @@ interface KeylessLine {
 }
 
 const KEYLESS_LINES: readonly KeylessLine[] = [
-  {
-    tags: '[F04]',
-    what: '"Sorry, I didn\'t catch that." names no key',
-    resolution: TIMED_OUT,
-    words: { draft: SORRY_ALONE, withdrawal: SORRY_ALONE },
-  },
-  {
-    tags: '[F04]',
-    what: 'the line after two questions back offers no key to press',
-    resolution: TWO_QUESTIONS_BACK,
-    words: { draft: KEYPAD_LINE_READING, withdrawal: OFFER_KEYPAD_LINE_READING },
-  },
   {
     tags: '[F05]',
     what: 'the refusal of a question while the bill cannot be checked is said alone',
@@ -1552,6 +1570,27 @@ for (const state of KEYLESS_STATES) {
       expect(pendingOf(c.h).subject.kind, 'what still waits for its key').toBe(state.subject);
     });
   }
+
+  if (state.subject !== 'draft') continue;
+  for (const { what, tags, resolution, line } of NOTHING_ASKED) {
+    it(`${tags} ${state.name}, while the bill cannot be checked: ${what} names no key, and is followed at once by the line in place of the readback, said once`, async () => {
+      const c = await state.reach();
+      const stage = stageOf(c.h);
+      expect(await speak(c, resolution)).toEqual([line, WITHHELD]);
+      await nothingFollows(c, stage);
+      expect(pendingOf(c.h).subject.kind, 'what still waits for its key').toBe('draft');
+    });
+  }
+}
+
+for (const { what, tags, resolution, line, keysOnceNothingWaits } of NOTHING_ASKED) {
+  it(`${tags} an offer to withdraw heard to the end, whose request the cashier approved before the call heard of it, while the bill cannot be checked: words that get ${what} end the offer, which the call says; the line names the keys that act once nothing waits`, async () => {
+    const c = await offerForAnApprovedRequest();
+    expect(await speak(c, resolution)).toEqual([`${line} ${keysOnceNothingWaits}`, OFFER_GONE]);
+    expect(c.h.callSession.gate.pending(), 'nothing waits for its key').toBeNull();
+    expect(await saidWithin(c.h, AFTER_MS), 'what follows by itself').toEqual([]);
+    expect(statuses(c), 'the requests').toEqual(['QUEUED']);
+  });
 }
 
 it('[T06][F05] a readback being read when the bill can no longer be checked: a 1 sends nothing and gets the line that it came too early, which names no key', async () => {

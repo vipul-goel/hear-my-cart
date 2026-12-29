@@ -98,6 +98,7 @@ function harness(
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => UNCERTAIN,
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },

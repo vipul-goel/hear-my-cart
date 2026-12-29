@@ -52,7 +52,7 @@ function openSpeechOfCall() {
     },
     ended: (): boolean => {
       clock.advanceBy(SPEAKING_MS);
-      return open.ended(WORDS);
+      return open.ended(WORDS).begunBefore;
     },
   };
 }
@@ -107,7 +107,7 @@ describe('[T15] the signs of an utterance that is open', () => {
       if (!finalFirst) open.sign(first);
       open.sign(then);
       clock.advanceBy(PAUSE_MS);
-      return open.ended(WORDS);
+      return open.ended(WORDS).begunBefore;
     };
     expect(endsSoon(true, false), 'the report of the start, then another sign').toBe(false);
     expect(endsSoon(false, true), 'another sign, then the report').toBe(true);
@@ -117,14 +117,15 @@ describe('[T15] the signs of an utterance that is open', () => {
   it('[T15] a final prompt before the mark, or in the same moment, is none since the mark', () => {
     const clock = createFakeScheduler(1_000_000);
     const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
+    const ended = (): boolean => open.ended(WORDS).begunBefore;
     open.startsAfresh();
     clock.advanceBy(60_000);
-    expect(open.ended(WORDS)).toBe(false);
+    expect(ended()).toBe(false);
     open.startsAfresh();
-    expect(open.ended(WORDS), 'the one before the mark makes nothing new').toBe(true);
+    expect(ended(), 'the one before the mark makes nothing new').toBe(true);
     clock.advanceBy(PAUSE_MS);
-    expect(open.ended(WORDS), 'nor does the one in the moment of the mark').toBe(true);
-    expect(open.ended(WORDS), 'the one 1 second after it does').toBe(false);
+    expect(ended(), 'nor does the one in the moment of the mark').toBe(true);
+    expect(ended(), 'the one 1 second after it does').toBe(false);
   });
 });
 
@@ -153,6 +154,7 @@ function call(track: Track): Call {
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => 'There is a connection problem.',
     },

@@ -88,7 +88,7 @@ const COFFEE_DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const DECLINED_NO_BILL = 'The cashier declined your request.';
 const REMOVAL_READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const WATCHING_COFFEE = 'I am now following instant coffee. I will tell you when it changes.';
 
 type LaneEndReason = Extract<OutcomeAnnouncement, { readonly kind: 'laneEnded' }>['reason'];

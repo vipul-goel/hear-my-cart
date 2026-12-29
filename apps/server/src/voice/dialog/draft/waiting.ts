@@ -6,7 +6,7 @@ import {
 } from '../../session/types.js';
 
 /*
- * A confirmation that is still waiting for its key, as the call's lines speak of it: the state it
+ * A confirmation that is still waiting for its answer, as the call's lines speak of it: the state it
  * is in, and the words for the keys that act on it in that state. A line that speaks of it reads
  * that state when the line is sent, never when it is queued, and names only keys that do what the
  * line says, in that state:
@@ -27,8 +27,9 @@ import {
  *     or at a 7.
  *   So a line said in this state cannot count on a reading to follow it: the only one may have been
  *   said before it, none may come until the caller speaks or presses 7, and one that is tried again
- *   has words only if the bill can be checked then. Every reading that is said gives the keys, and
- *   so do the words said in place of a draft's.
+ *   has words only if the bill can be checked then. The line names no key either way: a reading ends
+ *   with its question, which the caller can answer in speech, or with the keys while speech is
+ *   paused, and the words said in place of a draft's give the keys that act then.
  *
  * `waitingStage` maps the gate's snapshot alone. The snapshot does not say whether a reading was
  * not read with none read since, so a draft whose reading a 7 asked for after the replays stopped,
@@ -51,11 +52,11 @@ import {
 /** The state of a pending confirmation, as a line that speaks of it is worded. */
 export type WaitingStage = 'armed' | 'stopped' | 'reading';
 
-/** What waits for a key: a draft's readback, or the offer to withdraw the open request. */
+/** What waits for its answer: a draft's readback, or the offer to withdraw the open request. */
 export type WaitingSubject = ConfirmationSubject['kind'];
 
 /**
- * A confirmation waiting for its key, as a line said now words it (`DraftDialog.waiting`): what
+ * A confirmation waiting for its answer, as a line said now words it (`DraftDialog.waiting`): what
  * waits, the item its request is for, and the state it is in.
  */
 export interface Waiting {
@@ -110,24 +111,6 @@ export function stoppedKeys(subject: WaitingSubject, canCheckBill = true): strin
     : 'Press 7 to try again, 2 to cancel it, or the hash key for the keypad menu.';
 }
 
-/**
- * 7 and 2, and no other key. For a draft while the bill cannot be checked: "Press 7 to try again,
- * or 2 to cancel it.".
- */
-export function repeatOrEndKeys(subject: WaitingSubject, canCheckBill = true): string {
-  if (subject !== 'draft') return 'Press 7 to hear the offer again, or 2 to keep your request.';
-  return canCheckBill
-    ? 'Press 7 to hear your request again, or 2 to cancel it.'
-    : 'Press 7 to try again, or 2 to cancel it.';
-}
-
-/** When the hash key opens the keypad menu, said before the replays stop. */
-export function menuOnceEnded(subject: WaitingSubject): string {
-  return subject === 'draft'
-    ? 'The hash key opens the keypad menu once your request is sent or cancelled.'
-    : 'The hash key opens the keypad menu once the offer is answered.';
-}
-
 /** The item's spoken name, or nothing when there is none or it cannot be read. */
 function spokenNameOf(item: SpokenItem | null): string {
   try {
@@ -137,10 +120,15 @@ function spokenNameOf(item: SpokenItem | null): string {
   }
 }
 
+/** "request for tea", or "request" without the item's name. */
+export function requestFor(item: SpokenItem | null): string {
+  const name = spokenNameOf(item);
+  return name === '' ? 'request' : `request for ${name}`;
+}
+
 /** "Your request for tea is still waiting.", or for a withdraw offer, that the offer is. */
 function stillWaiting(subject: WaitingSubject, item: SpokenItem | null): string {
-  const name = spokenNameOf(item);
-  const request = name === '' ? 'request' : `request for ${name}`;
+  const request = requestFor(item);
   return subject === 'draft'
     ? `Your ${request} is still waiting.`
     : `The offer to withdraw your ${request} is still waiting.`;
@@ -155,12 +143,11 @@ function stillWaiting(subject: WaitingSubject, item: SpokenItem | null): string 
  *   the hash key for the keypad menu."; for a withdraw offer, "Press 7 to hear the offer again, 2 to
  *   keep your request, or the hash key for the keypad menu.";
  * - reading: null, as "Press 1" would not be true yet. A reading may have been said before the
- *   line, or may come after it, but none is sure to follow (see the header). Every reading that is
- *   said gives the keys, and so do the words said in its place while the bill cannot be checked. An
- *   offer whose request no longer stands as offered counts as being read too: nothing is said in
- *   place of its readings, and any key the gate takes ends it. So does a confirmation whose state
- *   cannot be told for sure: no key is sure to act then. A reading whose send failed was not said,
- *   though the gate takes it as being read.
+ *   line, or may come after it, but none is sure to follow (see the header). An offer whose request
+ *   no longer stands as offered counts as being read too: nothing is said in place of its readings,
+ *   and any key the gate takes, or any yes or no, ends it. So does a confirmation whose state cannot
+ *   be told for sure: no key is sure to act then. A reading whose send failed was not said, though
+ *   the gate takes it as being read.
  * Without the item's name the first sentence is "Your request is still waiting." or "The offer to
  * withdraw your request is still waiting.". For a draft while the bill cannot be checked
  * (`canCheckBill` false), the keys say "7 to try again" in place of "7 to hear it again" and "7 to

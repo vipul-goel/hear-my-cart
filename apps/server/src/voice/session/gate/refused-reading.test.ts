@@ -164,7 +164,11 @@ function fixture(playing: Playing = 'not-finished'): Fixture {
           return true;
         },
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: {
+        consentUncertain: () => UNCERTAIN,
+        answerNotCounted: () => 'Nothing was sent yet.',
+        readbackStopped: () => STOPPED,
+      },
       effects: {
         consented: (confirmation) => {
           effects.push({ kind: 'consented', confirmation, at: scheduler.now() });

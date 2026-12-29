@@ -55,9 +55,16 @@ export const CASHIER_FINISHES = 'The cashier finishes the checkout.';
 
 /**
  * Said to words that the caller began before the call reached its basket: they were for the part
- * of the call before, so none of them is used. It names no key.
+ * of the call before, so none of them is used. Said too when the caller's voice ended a question and
+ * no words came after it. It names no key.
  */
 export const SAY_AGAIN = 'I did not catch that. Please say it again.';
+
+/** The start of the line for a no that came right after the yes that sent a request. */
+export const ALREADY_SENT = 'Your request was already sent.';
+
+/** The whole of that line while the request can still be withdrawn: its status comes with the offer. */
+export const ALREADY_SENT_MAY_WITHDRAW = `${ALREADY_SENT} To withdraw it, ask for its status.`;
 
 /** Said to caller speech in the keypad menu, before the menu's keys. */
 export const USE_THE_KEYS = 'In the keypad menu, please use the keys.';

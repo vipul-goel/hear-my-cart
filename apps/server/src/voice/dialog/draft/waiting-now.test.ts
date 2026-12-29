@@ -82,10 +82,8 @@ afterEach(() => {
 /** Said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
-const COFFEE_TO_ONE =
-  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const COFFEE_OFFER =
-  'Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 const STOPPED_LINE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 

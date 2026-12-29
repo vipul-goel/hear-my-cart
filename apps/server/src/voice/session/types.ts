@@ -32,12 +32,19 @@ import type {
  *
  * The rules these contracts exist to keep:
  * - every word spoken is template output, rendered after validation; model text is never spoken;
- * - nothing is sent or withdrawn without a fresh key 1 after a readback has finished playing;
- * - no spoken word, partial transcript, early key or buffered key ever counts as consent;
+ * - nothing is sent or withdrawn without a fresh answer to a readback that has finished playing: the
+ *   key 1, or a clear spoken yes;
+ * - a spoken yes counts only as a final transcript that a closed list in application code takes for
+ *   a yes as a whole, only when the caller certainly began to say it after that readback had finished
+ *   and the guard window had passed, and only while the call has said nothing since that readback but
+ *   "Please say yes or no."; the language model never decides it;
+ * - no partial transcript, no other spoken words, no early key and no buffered key ever count as
+ *   consent;
  * - a key 1 pressed after the caller spoke, before the call has worked out what was said, sends
- *   nothing;
+ *   nothing, and neither does a yes said before the call has worked out what was said earlier;
  * - when it is not certain that a readback finished playing, the gate stays closed; when that comes
- *   into doubt only once the gate is armed, a key 1 sends nothing.
+ *   into doubt only once the gate is armed, neither a key 1 nor a yes sends anything;
+ * - a clear spoken no cancels at any time, as a key 2 does.
  */
 
 /* ------------------------------------------------------------------------------------------ *
@@ -90,6 +97,30 @@ export interface Utterance {
    * itself. The speech queue never asks it.
    */
   readonly states?: () => readonly Question[];
+  /**
+   * True on a question that the call itself asks back, such as "Do you mean instant coffee?" or "How
+   * many should remain?". While a confirmation waits and this is the last line the call has sent, a
+   * clear yes that the caller certainly began after it was sent is taken as said to this question.
+   * Then it goes to the flow as speech (`CallFlow.speech`), and the consent gate is never offered it.
+   * A copy of the line, said again on request or after a platform error, is marked as it is. The
+   * copy after an error is sent in the question's old place, ahead of every waiting line of its
+   * priority, so that an answer or a reading of the readback that was queued since stays the last
+   * thing said.
+   *
+   * A 1 after such a question is likely meant for it as well. The words that it answers hold a
+   * pending confirmation from the moment they arrive (`ConsentGate.heard`), and a flow does not report
+   * them as worked out, so mostly nothing more is needed. But the hold can have ended while the flow
+   * was still at the words, when the readback was read again in a silence. So when a flow queues the
+   * line (`FlowSpeechQueue.say`) while a turn is current and nothing holds the pending confirmation,
+   * the session has it held by that turn again: the first 1 sends nothing, and that hold ends as
+   * every hold does.
+   *
+   * It can only ever keep a yes from the gate, and have a confirmation held that was not: with it or
+   * without it, no yes counts there once another line than the readback was the last one said
+   * (`SpokenReply.questionLast`), and it never ends a hold, arms a confirmation or consents. It
+   * changes nothing about when or whether the line is said.
+   */
+  readonly asksBack?: boolean;
   /**
    * On the line that tells of a verified request: the clock time at which the request was settled as
    * verified. The speech queue takes the `correction` latency from it once the socket has taken the
@@ -161,10 +192,17 @@ export interface FlowSayOptions {
 /**
  * The speech queue as a call flow sees it, inside its view of the session (`FlowSession`). A line
  * queued here is never the consent gate's: the session reads `replaces` alone from the options,
- * whatever else the object holds, so nothing a flow hands over makes a line one of the gate's.
+ * whatever else the object holds, so nothing a flow hands over makes a line one of the gate's, or one
+ * that leaves a readback the last thing said.
  */
 export interface FlowSpeechQueue extends SpeechQueue {
   say(utterance: Utterance, options?: FlowSayOptions): UtteranceId;
+  /**
+   * Optional: without it, no question asked back is known to be the last thing said. Whether the last
+   * line the call has sent is a question that the call itself has asked back (`Utterance.asksBack`).
+   * It is read from the same record as `SpokenReply.questionLast`, and it is no consent.
+   */
+  readonly askedBackLast?: () => boolean;
   /**
    * Optional: without it such a line is not said. Queues a line at the `answer` priority that is said
    * beside the conversation and is no part of it, such as "One moment." while a question is worked
@@ -304,9 +342,20 @@ export const YES_NO_ANSWERS = ['yes', 'no', 'unclear'] as const;
  */
 export type YesNoAnswer = (typeof YES_NO_ANSWERS)[number];
 
+export const SPEECH_STARTS = ['after', 'early', 'unknown'] as const;
 /**
- * One final transcript as the consent gate is given it: what it is as an answer and when it began,
- * never its words. Nothing builds or takes one yet: a spoken yes confirms nothing today.
+ * When the caller began an utterance, held against a moment of the call. One rule judges it, from the
+ * signs of speech that the platform gave (`call/certainly-after.ts`).
+ * - `after`: certainly after the moment.
+ * - `early`: the first sign of it came before the moment, or so soon after it that the speech may be
+ *   from before.
+ * - `unknown`: neither can be told.
+ */
+export type SpeechStart = (typeof SPEECH_STARTS)[number];
+
+/**
+ * One final transcript as the consent gate is given it: what it is as an answer, and what the call
+ * knows of when it was said, never its words. The call session alone builds one.
  */
 export interface SpokenReply {
   /**
@@ -315,8 +364,29 @@ export interface SpokenReply {
    */
   readonly turn: Turn;
   readonly answer: YesNoAnswer;
-  /** When the caller began to speak, by the server's clock. Null when that is not known. */
-  readonly startedAt: number | null;
+  /**
+   * When the caller began the utterance, against this moment, a time of the call's clock. Only
+   * `after` lets a yes count.
+   */
+  readonly began: (moment: number) => SpeechStart;
+  /**
+   * Whether this reading is still the last thing the call has said, so that the words can only be an
+   * answer to it. True only when the call has sent no other line since that reading, whoever queued
+   * it, but for the line that asks for a yes or a no to that same reading (`GateSpeech.sayFor`). A
+   * line that waits and has not been sent does not count. In any doubt, false.
+   */
+  readonly questionLast: (reading: UtteranceId) => boolean;
+}
+
+/** What the gate tells of a confirmation as a reading of it is rendered. */
+export interface ReadingContext {
+  /**
+   * Whether the playback tracker has given any answer but `unknown` for a reading of this
+   * confirmation. Until it has, nothing shows that it ever will on this call, and then neither a 1
+   * nor a yes could count, whatever the caller does. The tracker is asked at this call, and an answer
+   * that it gave once is not forgotten. It is a report, and no part of what a consent has to meet.
+   */
+  readonly playbackKnown: () => boolean;
 }
 
 /** What the call flow hands to the gate to open a confirmation. */
@@ -333,12 +403,12 @@ export interface ConfirmationRequest {
    */
   readonly currentTargetVersion: () => Version | null;
   /**
-   * Renders the readback. It ends with the instruction to press 1 after the prompt. Rendered
-   * again for every replay, when the speech queue sends it. A reading that renders to no words
-   * (anything but a string that is not empty) is never sent, and the gate treats it as no reading
-   * (`ConsentGate`).
+   * Renders the readback. It ends with its question, which a yes, a no, 1 and 2 answer, and at most
+   * the words that say so follow it. Rendered again for every replay, when the speech queue sends it,
+   * with what the gate can tell then. A reading that renders to no words (anything but a string that
+   * is not empty) is never sent, and the gate treats it as no reading (`ConsentGate`).
    */
-  readonly readback: () => string;
+  readonly readback: (reading: ReadingContext) => string;
   /**
    * The words said in place of a reading that renders to no words. Without them, or when they
    * throw or are no words, nothing is said in its place.
@@ -364,9 +434,10 @@ export interface Confirmation {
   /**
    * `reading` until the bound readback has finished playing and the guard window has passed,
    * then `armed`; `consumed` after the one consent; `cancelled` or `expired` otherwise. An armed one
-   * is `reading` again when a key has the readback read again (`repeating` or `reprompted`). When
-   * the tracker takes back that the readback finished, it stays `armed` until such a key comes, and
-   * no 1 can consent on it.
+   * is `reading` again whenever the readback is read again: for a key (`repeating` or `reprompted`),
+   * for a yes that did not count, for words that the call flow reports so (`ConsentGate.understood`),
+   * or in a silence of the call. When the tracker takes back that the readback finished, it stays
+   * `armed` until such a key, a yes or a silence comes, and neither a 1 nor a yes can consent on it.
    */
   readonly state: ReadbackState;
   /**
@@ -386,6 +457,16 @@ export interface Confirmation {
 /** After this many interrupted readbacks of one confirmation the gate stops replaying. */
 export const MAX_INTERRUPTED_READBACKS = 3;
 
+/**
+ * How many times in a row the gate reads a confirmation again because it cannot be told whether the
+ * reading before finished, when a yes came or nobody spoke. After that it says so, and reads no more
+ * of its own accord. A key that has the readback read again for that reason is not counted. A yes that
+ * found the question cut off is counted as well, but only while the tracker has answered nothing but
+ * `unknown` for every reading of the confirmation: for all that is known then, no reading can count on
+ * this call, and the caller has to hear so at some time.
+ */
+export const MAX_UNCERTAIN_READINGS = 2;
+
 export const CONFIRMATION_END_REASONS = [
   'cancelled',
   'expired',
@@ -397,20 +478,22 @@ export const CONFIRMATION_END_REASONS = [
 ] as const;
 /**
  * Why a confirmation ended without consent.
- * - `cancelled`: the caller pressed 2, or opened the keypad menu after the replays stopped;
+ * - `cancelled`: the caller said a clear no, pressed 2, or opened the keypad menu after the replays
+ *   stopped;
  * - `expired`: its time ran out;
  * - `paused`: the caller paused speech interpretation;
  * - `replaced`: another confirmation was opened;
  * - `targetChanged`: the target's version is no longer the one that was read back;
  * - `callEnded`, `laneReset`: the call or the lane's basket is gone.
- * Speech alone is never a reason.
+ * A clear no is the only speech that is itself a reason. A change asked for in speech replaces a
+ * confirmation once it has become a draft of its own.
  */
 export type ConfirmationEndReason = (typeof CONFIRMATION_END_REASONS)[number];
 
 /**
  * The reasons something other than the gate itself can give: every reason but `expired`, which
- * only the gate's own clock decides. The gate gives `cancelled` itself for a 2; a call flow gives
- * it when the caller opens the keypad menu after the replays stopped.
+ * only the gate's own clock decides. The gate gives `cancelled` itself for a 2 and for a clear no; a
+ * call flow gives it when the caller opens the keypad menu after the replays stopped.
  */
 export type ExternalEndReason = Exclude<ConfirmationEndReason, 'expired'>;
 
@@ -452,7 +535,10 @@ export const GATE_KEY_RESULTS = [
  *   before arming, while the tracker's answer for the readback in flight is `unknown`; and once the
  *   gate had armed, when its answer for the readback that armed it is no longer `finished`, whatever
  *   it is instead. In the second case the confirmation is `reading` again, also when the target's
- *   version had changed before the key. Not an interruption.
+ *   version had changed before the key. It is also the answer to such a key with no readback in
+ *   flight once the gate has given up reading of its own accord (`MAX_UNCERTAIN_READINGS`), since no
+ *   replay comes then: but once the replays have stopped `#` is released and 7 repeats, as ever, and
+ *   7 repeats while the confirmation is marked. Not an interruption.
  * - `ignored`: armed, and the key is not 1, 2, 7 or `*`. Nothing happens; it is not read as a
  *   hotkey.
  * - `consented`: armed and 1: the one consent. `consented` was reported to the effects once. The
@@ -484,24 +570,36 @@ export const GATE_ANSWER_RESULTS = [
   'began-early',
   'start-unknown',
   'held',
+  'not-last-said',
   'stale',
 ] as const;
 /**
- * What the gate did with a spoken answer. Fixed words, so a log line may hold one. No gate gives any
- * of them yet: a spoken yes confirms nothing today.
+ * What the gate did with a spoken answer. Fixed words, so a log line may hold one.
  *
- * - `not-pending`: no confirmation is pending; the answer is not the gate's.
- * - `unclear`: neither a clear yes nor a clear no. Nothing was sent.
- * - `cancelled`: a clear no, armed or not. The confirmation ended `cancelled`.
+ * - `not-pending`: no confirmation is pending, or its time is up; the answer is not the gate's.
+ * - `unclear`: neither a clear yes nor a clear no. Nothing changed in the gate.
+ * - `cancelled`: a clear no, in whatever state. The confirmation ended `cancelled`.
  * - `consented`: a clear yes that counted: the one consent.
  *
- * The others are a clear yes that did not count, so nothing was sent or withdrawn:
+ * The others are a clear yes that did not count, so nothing was sent or withdrawn. For each but
+ * `stale` the confirmation stays pending and is `reading`, and the caller is told so and hears the
+ * question again at once, or, at the limit of such readings, why nothing can come of an answer
+ * (`ConsentGate.answered`):
  * - `not-armed`: the gate had not armed.
- * - `uncertain`: the gate had not armed, and the tracker cannot tell whether the readback finished.
- * - `began-early`: the gate is armed, but the caller began to speak before it armed.
+ * - `uncertain`: the tracker cannot tell whether the readback finished. Either the gate had not armed,
+ *   or it had and the tracker has taken the finish back since.
+ * - `began-early`: the gate is armed, but the caller began to speak before it armed, or so soon after
+ *   it that the speech may be from before.
  * - `start-unknown`: the gate is armed, but it is not known when the caller began to speak.
- * - `held`: an earlier utterance is not worked out yet, so the yes must not confirm the older draft.
- * - `stale`: the target's version changed. The confirmation ended `targetChanged`.
+ * - `held`: the gate is armed, but an earlier utterance is not worked out yet, so the yes must not
+ *   confirm the older draft.
+ * - `not-last-said`: the gate is armed, but the call has said something else since the readback, so
+ *   the yes may be about that.
+ * - `stale`: the target's version changed. The confirmation ended `targetChanged`. It is the answer as
+ *   well when the confirmation ended for any other reason while its target was being read.
+ *
+ * For an armed gate the first of these that holds is given, in this order: `uncertain`, `held`,
+ * `began-early` or `start-unknown`, `not-last-said`, `stale`.
  */
 export type GateAnswerResult = (typeof GATE_ANSWER_RESULTS)[number];
 
@@ -512,6 +610,7 @@ export const UNCOUNTED_YES_REASONS = [
   'began-early',
   'start-unknown',
   'held',
+  'not-last-said',
   'stale',
 ] as const satisfies readonly GateAnswerResult[];
 export type UncountedYesReason = (typeof UNCOUNTED_YES_REASONS)[number];
@@ -526,6 +625,24 @@ export interface SessionPrompts {
    * the readback is read again.
    */
   consentUncertain(): string;
+  /**
+   * A clear yes did not count, for any reason but that one: nothing was sent yet, or nothing was
+   * withdrawn yet, as the subject has it. Said before the readback is read again.
+   */
+  answerNotCounted(subject: ConfirmationSubject['kind']): string;
+  /**
+   * Optional: without it nothing is said there. Asks for a yes or a no, once the caller has been
+   * silent for a while after the question. It is about the question just heard, so it says nothing
+   * of what the question is.
+   */
+  yesOrNo?(): string;
+  /**
+   * Optional: without it nothing is said there. The readback was read again as often as the gate does
+   * so (`MAX_UNCERTAIN_READINGS`), and it still cannot be told whether the caller heard the question
+   * to its end: so the request cannot be sent, or cannot be withdrawn. It names no key, since a 1
+   * could not count either.
+   */
+  stillUncertain?(subject: ConfirmationSubject['kind']): string;
   /**
    * The readback was interrupted for the third time: nothing was sent; 7 reads the request
    * again, 2 cancels it, and the keypad menu is available. While factual replies are withheld, the
@@ -554,6 +671,19 @@ export type InterruptionSignal = (typeof INTERRUPTION_SIGNALS)[number];
  */
 export const REPLAY_HOLD_LIMIT_MS = 5000;
 
+export const READ_AGAIN_REASONS = ['unclear', 'asked', 'repeat'] as const;
+/**
+ * Why what the caller said has the question of the pending confirmation read again
+ * (`ConsentGate.understood`).
+ * - `unclear`: the words asked for nothing the call can take up. It is read at once, in every state,
+ *   but not once the gate reads no more of its own accord (`MAX_UNCERTAIN_READINGS`).
+ * - `asked`: the caller asked for the question in another form, which its next reading has. It is
+ *   read at once, in every state.
+ * - `repeat`: the caller asked to hear it again. The gate does what it does for a 7. Where a 7 does
+ *   nothing, an interrupted readback waits to be read again, and that reading comes without this.
+ */
+export type ReadAgainReason = (typeof READ_AGAIN_REASONS)[number];
+
 /** What the gate reports. Each is called synchronously, at most once per confirmation. */
 export interface ConsentEffects {
   /** The one fresh consent. This call is the only way a request is sent or withdrawn. */
@@ -567,14 +697,17 @@ export interface ConsentEffects {
  *
  * One confirmation is pending at a time. It arms only when the tracker answers `finished` for
  * its readback and the guard window has then passed without interruption; any other answer keeps
- * it closed. While armed, 1 consents once and 7 repeats. 2 cancels at any time while a
- * confirmation is pending, before it armed too. While the call works out what the caller has
- * just said, the confirmation is held and a 1 sends nothing (`heard`).
+ * it closed. While armed, 1 or a clear spoken yes consents once and 7 repeats. 2 or a clear spoken
+ * no cancels at any time while a confirmation is pending, before it armed too. While the call works
+ * out what the caller has just said, the confirmation is held: a 1 sends nothing, and neither does a
+ * later yes (`heard`). A 1 and a yes reach the consent on one path; a yes has to meet more before it
+ * (`answered`).
  *
  * The tracker can take `finished` back once the confirmation is armed. The gate asks it again at
- * every key except `*` and 2, and once more right before the consent. With any other answer then,
- * nothing is sent, the caller is told so, and the readback is read again (`reprompted`); only that
- * reading can arm the confirmation again. Until a key comes nothing is said, and it stays `armed`.
+ * every key except `*` and 2, at every yes, and once more right before the consent. With any other
+ * answer then, nothing is sent, the caller is told so, and the readback is read again (`reprompted`,
+ * `uncertain`); only that reading can arm the confirmation again. Until a key or a yes comes, or the
+ * call has been silent for a while, nothing is said, and it stays `armed`.
  *
  * A reading that renders to no words is no reading. When the reading the pending confirmation
  * waits on renders to no words, the first time it is rendered, the confirmation has no readback
@@ -610,16 +743,38 @@ export interface ConsentGate {
   /** Offers a key to the gate. */
   key(key: DtmfKey): GateKeyResult;
   /**
-   * Optional. Offers a spoken answer to the gate: one final transcript, already judged. Only the
-   * call session may call it, for a final prompt from the call's socket. No gate has it and nothing
-   * calls it yet: a spoken yes confirms nothing today.
+   * Offers a spoken answer to the gate: one final transcript, already judged. Only the call session
+   * may call it, for a final prompt from the call's socket.
+   *
+   * With nothing pending, or once its time is up, nothing happens (`not-pending`). A clear no ends
+   * the confirmation as `cancelled` in every state, whatever the tracker answers, whoever holds it
+   * and whenever the caller began. What is neither a yes nor a no changes nothing (`unclear`).
+   *
+   * A clear yes consents only if all of these hold: the confirmation is armed; the tracker still
+   * answers `finished` for its readback; no turn but the reply's own holds it; the caller certainly
+   * began after the guard window had ended (`SpokenReply.began`); and the readback is the last thing
+   * the call has said (`SpokenReply.questionLast`). Then it takes the path of a 1: the target's
+   * version is still the one that was read back, the time is not up, and the tracker's answer is
+   * still `finished` as the last thing the gate asks before the consent. That the readback is the
+   * last thing said is asked again there too.
+   *
+   * Any other yes sends nothing, then or later (`GateAnswerResult`). `stale` ends the confirmation.
+   * For every other, the caller hears at once why nothing happened and then the question again, as a
+   * new reading, in every state of the confirmation, and only an answer after that reading can count.
+   * It is no interrupted readback: the count, the target version and the expiry stay, and a hold
+   * ends. When it cannot be told whether the reading before finished, that is done at most
+   * `MAX_UNCERTAIN_READINGS` times in a row, silences of the call included, and so are the yeses that
+   * found the question cut off on a call whose tracker has told nothing of any reading; a yes after
+   * that gets the line that says so (`SessionPrompts.stillUncertain`) and no reading, until a reading
+   * is known to have finished or the confirmation ends.
    */
-  answered?(reply: SpokenReply): GateAnswerResult;
+  answered(reply: SpokenReply): GateAnswerResult;
   /**
    * The caller said something, and the call has the words: a final caller utterance, given as
    * the turn the call session began for it. The session calls this for each final prompt it
    * hands to the call flow, before the flow's `speech`, and never while speech interpretation is
-   * paused. A partial prompt or an `interrupt` message is not given: until the utterance is
+   * paused. A clear yes or no to the pending confirmation is not among them: the session gives it to
+   * `answered` alone. A partial prompt or an `interrupt` message is not given: until the utterance is
    * complete the call does not have the words.
    *
    * A confirmation pending now (`reading` or `armed`) is held by this turn; a later call makes its
@@ -627,13 +782,22 @@ export interface ConsentGate {
    * afterwards starts with no hold. While a confirmation is held, 1 sends nothing: armed, it is
    * answered `held` and the confirmation stays pending and armed; not yet armed, or armed by a
    * readback of which the tracker no longer answers `finished`, it gets the answer it would get
-   * anyway (`discarded` or `reprompted`).
+   * anyway (`discarded` or `reprompted`). A yes said in a later turn sends nothing either.
    *
    * The hold ends when the flow calls `understood` with the holding turn while that turn is still
    * current; at the first 1 pressed while held, whatever the gate answers for it, so that the
-   * next fresh 1 can consent; when a key has the readback read again (`repeating` or
-   * `reprompted`); and when the confirmation ends, for any reason. The replay after an
-   * interruption does not end it, and no call of `interrupted` does.
+   * next fresh 1 can consent; when the readback is read again for a key (`repeating` or
+   * `reprompted`), for a yes that did not count or in a silence of the call; and when the confirmation
+   * ends, for any reason. The replay after an interruption does not end it, and no call of
+   * `interrupted` does. Words whose turn ended before they were worked out, as at a key, are never
+   * reported: so a silence that finds an armed confirmation still held has the readback read again, in
+   * place of the line that asks for a yes or a no.
+   *
+   * A hold that such a reading ended while the flow was still working out the words of the turn comes
+   * back when the flow then answers them with a question of its own to the caller
+   * (`Utterance.asksBack`): as that line is queued, the session has a confirmation that nothing holds
+   * held by the current turn, with all that is said here of a hold. That only ever adds a hold, and
+   * such a hold has nothing read as it ends (`understood` with a reason).
    *
    * It never ends, arms, re-reads, replays or consents anything.
    */
@@ -655,10 +819,14 @@ export interface ConsentGate {
    *   report a current turn that the resolver dropped, that it answered with a question back it
    *   asked or with the recovery line, or that such a step failed on: those words are not worked
    *   out, and a 1 may be the caller's answer to the question. No line it says in answer to a turn
-   *   it did not report names 1 for a confirmation waiting for its key, also when the line is an
+   *   it did not report names 1 for a confirmation waiting for its answer, also when the line is an
    *   earlier answer said again for that turn, except the menu's keys said in answer to speech
    *   heard in menu mode while the call is in the context of a confirmation, which name that
-   *   context's keys, 1 among them, in any state, also when said again.
+   *   context's keys, 1 among them, in any state, also when said again. While a confirmation is
+   *   pending, some words are reported with a reason, whatever failed: words that asked for nothing
+   *   the call can take up, those that get the recovery line among them, with `unclear`; a caller
+   *   who asks which keys there are, by its closed list, with `asked`; and a repeat by that list,
+   *   with `repeat`.
    * - The probe flow reports its one question once the language service has answered or failed,
    *   before the fixed line that follows, and at once a turn whose words it does not take up.
    * A flow may call this for a turn that is no longer current, whatever happened to the turn; the
@@ -667,8 +835,17 @@ export interface ConsentGate {
    * When the pending confirmation is held by this turn and the turn is still current, the hold
    * ends. Anything else does nothing and never throws: an older turn, a turn that is no longer
    * current, any turn while nothing is held, or a value that is not a turn at all.
+   *
+   * With a reason (`ReadAgainReason`), the question of the confirmation is then read again as well, as
+   * a new reading after the flow's own answer. That arms, ends and consents nothing: an armed
+   * confirmation is `reading` again from then on, so only an answer after the new reading can count.
+   * It is no interrupted readback, so the count, the target version and the expiry stay. As it needs
+   * the hold that the words set when they arrived (`heard`), words of the caller have the question
+   * read again once at most, and nothing but words of the caller does: a flow cannot have it read of
+   * its own accord, and a hold that came back with a question back of the flow has nothing read as it
+   * ends. A reason that is none of these is passed by.
    */
-  understood(turn: Turn): void;
+  understood(turn: Turn, then?: ReadAgainReason): void;
   /**
    * Caller input cut into the readback, or is still going on. A confirmation that is `reading`
    * loses the readback in flight at once, and that reading can no longer arm the gate. That is one
@@ -697,9 +874,10 @@ export interface ConsentGate {
    *
    * A confirmation that is `armed` stays armed. The gate treats a tracker answer of `interrupted`
    * for the readback in flight as a `speaking` signal; for the readback that armed a confirmation,
-   * it finds that answer at a key (`reprompted`). Speech never consents and never ends a
-   * confirmation, and no signal makes the gate arm: arming needs the tracker's `finished` for the
-   * readback in flight and the guard window after it.
+   * it finds that answer at a key (`reprompted`) or a yes (`uncertain`). No signal consents, ends a
+   * confirmation or makes the gate arm: arming needs the tracker's `finished` for the readback in
+   * flight and the guard window after it. Once the gate has given up reading of its own accord
+   * (`MAX_UNCERTAIN_READINGS`), nothing is read when the wait ends.
    */
   interrupted(signal?: InterruptionSignal): void;
   /**
@@ -715,10 +893,13 @@ export interface ConsentGate {
 /**
  * What a call flow sees of the consent gate, inside its view of the session (`FlowSession`):
  * `begin`, `end`, `interrupted`, `pending` and `understood`. It has no `key`, and that view has no
- * `onMessage` either, so a key reaches the gate only from the call's socket, through the
- * session's own routing. Nor has it `heard`: only the session tells the gate that the caller
- * spoke, from the final prompts the socket delivers. The flow lifts a hold with `understood`. Nor has
- * it `answered`, so no flow can hand the gate a spoken answer.
+ * `onMessage` either, so a key reaches the gate only from the call's socket, through the session's
+ * own routing. Nor has it `heard`: only the session tells the gate that the caller spoke, from the
+ * final prompts the socket delivers. The flow lifts a hold with `understood`. It can have a
+ * confirmation held in one way alone: by a question back that it queues while a turn is current
+ * (`Utterance.asksBack`), which holds one that nothing holds, and no more. Nor has it `answered`,
+ * so no flow can hand the gate a spoken answer: a yes and a no reach the gate only from the socket
+ * too.
  */
 export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard' | 'answered'>;
 
@@ -729,6 +910,16 @@ export type FlowConsentGate = Omit<ConsentGate, 'key' | 'heard' | 'answered'>;
  * answer: that an utterance has finished is told to a flow that takes it (`CallFlow.lineSent`).
  */
 export type FlowPlaybackView = Pick<PlaybackTracker, 'observedShapes'>;
+
+/** The speech queue as the consent gate has it. */
+export interface GateSpeech extends Pick<SpeechQueue, 'say' | 'cancel'> {
+  /**
+   * Optional: without it the line is not said. Queues the line that asks for a yes or a no to this
+   * reading. It is the one line that leaves that reading the last thing the call has said
+   * (`SpokenReply.questionLast`), and only the gate can say it: no flow is given this.
+   */
+  readonly sayFor?: (reading: UtteranceId, utterance: Utterance) => UtteranceId;
+}
 
 export interface ConsentGateDeps {
   readonly call: CallHandle;
@@ -743,8 +934,8 @@ export interface ConsentGateDeps {
    */
   readonly quietMs: number;
   readonly tracker: PlaybackTracker;
-  readonly speech: Pick<SpeechQueue, 'say' | 'cancel'>;
-  readonly prompts: Pick<SessionPrompts, 'consentUncertain' | 'readbackStopped'>;
+  readonly speech: GateSpeech;
+  readonly prompts: Omit<SessionPrompts, 'feedLoss'>;
   readonly effects: ConsentEffects;
 }
 
@@ -854,11 +1045,11 @@ export interface InputModes {
    * Optional. The flow says that speech starts afresh here: what the caller says from now on is
    * for another part of the call than before, as when the call reaches its basket. An utterance that
    * ends from now on is handed to the flow marked (`SpeechTurn.begunBefore`), unless it certainly
-   * began after this call. After one that ended inside the window from now (the guard window, and 300
-   * ms at least), the next one can be marked too. Once one has ended at the end of that window or
-   * later, none after it is marked until the flow says this again. One dropped while speech
-   * interpretation is paused counts here like any other. Nothing else changes: no mode, no entry, no
-   * turn and no confirmation.
+   * began after this call. After one that ended inside the window from now (the guard window, or the
+   * shortest one of the rule in call/certainly-after.ts when that is longer), the next one can be
+   * marked too. Once one has ended at the end of that window or later, none after it is marked until
+   * the flow says this again. One dropped while speech interpretation is paused counts here like any
+   * other. Nothing else changes: no mode, no entry, no turn and no confirmation.
    */
   speechStartsAfresh?(): void;
 }
@@ -896,12 +1087,15 @@ export interface CallFlow {
    */
   digitsRestarted?(session: FlowSession): void;
   /**
-   * A final caller utterance. Not called while speech interpretation is paused. The session has
-   * already told the gate (`ConsentGate.heard`), so a pending confirmation is held by this turn:
-   * the flow calls `session.gate.understood` with `turn.turn` once it has worked out what was
-   * said, or at once when it takes up none of the words, as `ConsentGate.understood` says for each
-   * flow; without that call the hold lasts as `ConsentGate.heard` says. Once the turn is no longer
-   * current, it may call it whatever happened to the turn; the gate ignores that call.
+   * A final caller utterance. Not called while speech interpretation is paused, nor for a clear yes
+   * or no to a pending confirmation, whose words stay with the session (`gateAnswer`). A yes to a
+   * question that the flow itself has asked back is no such answer, and comes here
+   * (`Utterance.asksBack`). The session has already told the gate (`ConsentGate.heard`), so a pending
+   * confirmation is held by this turn: the flow calls `session.gate.understood` with `turn.turn` once
+   * it has worked out what was said, or at once when it takes up none of the words, as
+   * `ConsentGate.understood` says for each flow; without that call the hold lasts as
+   * `ConsentGate.heard` says. Once the turn is no longer current, it may call it whatever happened to
+   * the turn; the gate ignores that call.
    */
   speech(turn: SpeechTurn, session: FlowSession): void;
   /** The one fresh consent for a confirmation this flow opened. */
@@ -929,12 +1123,15 @@ export interface CallFlow {
    */
   gateKey?(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /**
-   * Optional. What the gate did with a spoken answer to a pending confirmation, and the confirmation
-   * as it stood right afterwards, or null when the answer ended it: the counterpart of `gateKey`.
-   * When the answer also led to `consented` or `confirmationEnded`, that call comes first.
+   * Optional. The caller answered a pending confirmation with a clear yes or no: what the gate did
+   * with it, and the confirmation as it stood right afterwards, or null when the answer ended it. It
+   * is the counterpart of `gateKey`, and comes in place of `speech` for that utterance, whose words
+   * are not given. When the answer also led to `consented` or `confirmationEnded`, that call comes
+   * first. An unclear answer comes as `speech`, as all other words do, and not here.
    *
-   * This is a report, never consent: nothing is sent, withdrawn or cancelled because of it. Nothing
-   * calls it yet, since no spoken answer is given to the gate.
+   * This is a report, never consent: nothing is sent, withdrawn or cancelled because of it. The gate
+   * itself has the caller told when a yes did not count, and reads the question again; that reading
+   * is worded after this report.
    */
   gateAnswer?(
     result: PendingAnswerResult,
@@ -954,12 +1151,13 @@ export interface CallFlow {
    *   ended, or neither;
    * - a key that a digit entry took and that did not complete it: a digit, or the star that clears
    *   the entry;
-   * - a key on which the consent gate failed, which goes nowhere else.
+   * - a key, or a spoken yes or no, on which the consent gate failed, which goes nowhere else.
    *
    * Called once for each, after the session has done everything else it does for that input, so one
    * utterance or one entry can give several calls. Not called for what the flow is given as `speech`,
-   * `key`, `digitsCollected` or `gateKey`, nor for a key the gate consumed when the flow has no
-   * `gateKey`, nor once the call is over. It is never consent, and it starts and invalidates no turn.
+   * `key`, `digitsCollected`, `gateKey` or `gateAnswer`, nor for a key or an answer the gate consumed
+   * when the flow has no `gateKey` or `gateAnswer`, nor once the call is over. It is never consent,
+   * and it starts and invalidates no turn.
    */
   callerActive?(session: FlowSession): void;
   /**
@@ -1000,14 +1198,23 @@ export interface CallFlow {
  *   caller reported active, and for star, which clears the entry, a flow that has a
  *   `digitsRestarted` is told so first. Otherwise to the flow's `key`. A key on which the gate fails
  *   counts as consumed, and the caller is reported active.
- * - `prompt`: never consent. While speech interpretation is paused every prompt is dropped: its
- *   words go nowhere, the gate, the turns and the speech queue hear nothing of it, and the caller is
- *   reported active. Otherwise any prompt is reported to the gate as an interruption, which matters
- *   only while a confirmation is `reading`: a partial prompt with the signal `speaking`, a final
- *   prompt with `utteranceEnded`. A partial prompt holds nothing and starts no turn; the caller is
- *   reported active. A final prompt then starts a new turn, which invalidates the earlier one; the
- *   gate is told that the caller spoke in that turn (`heard`), which holds a pending confirmation;
- *   only then does the turn go to the flow's `speech`.
+ * - `prompt`: while speech interpretation is paused every prompt is dropped: its words go nowhere,
+ *   the gate, the turns and the speech queue hear nothing of it, and the caller is reported active.
+ *   Otherwise a partial prompt is reported to the gate as an interruption with the signal
+ *   `speaking`, which matters only while a confirmation is `reading`; it is never an answer, holds
+ *   nothing and starts no turn, and the caller is reported active. A final prompt starts a new turn,
+ *   which invalidates the earlier one. While a confirmation is pending, `CallSessionDeps.readAnswer`
+ *   judges it, and the gate is offered the answer first (`ConsentGate.answered`). When it is a clear
+ *   yes or no, whatever the gate made of it, the words go nowhere else: the gate is told of no
+ *   interruption and holds nothing for it, no language model ever has them, and a flow that has a
+ *   `gateAnswer` is told what the gate did. The one exception is a clear yes to a question that the
+ *   call itself has asked back (`Utterance.asksBack`): when that question is the last line sent and
+ *   the caller certainly began after it was sent, the gate is never offered the yes, on any tracker
+ *   and in any state. That yes, like every other final prompt, is no consent: it is reported to the
+ *   gate as an interruption with the signal `utteranceEnded`; the gate is told that the caller spoke
+ *   in that turn (`heard`), which holds a pending confirmation; and only then does the turn go to the
+ *   flow's `speech`. An answer on which the gate fails counts as consumed, and the caller is reported
+ *   active.
  * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
  *   not, and invalidates the live turn. It holds nothing. The caller is reported active. One that
  *   reports what a key cut off (call/key-cut.ts) is about what was sent before that key alone. So the
@@ -1023,11 +1230,16 @@ export interface CallFlow {
  *   paused or not. When the first of them came is kept, and whether it was that `info` with the value
  *   `on`, which alone reports that the caller began to speak. When the last final prompt came is kept
  *   too. From these it is judged whether an utterance began after the flow said that speech starts
- *   afresh (`InputModes.speechStartsAfresh`).
+ *   afresh (`InputModes.speechStartsAfresh`), and whether a yes began after the pending confirmation
+ *   armed (`SpokenReply.began`).
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
  *   readback again itself when that was the text sent last; three in a row give the feed-loss
  *   notice.
  * Every inbound message is also shown to the playback tracker.
+ *
+ * On a call whose spoken answers count (`CallSessionDeps.readAnswer`) the session also notices when
+ * the call has been silent for a while with a confirmation pending, and tells the gate, which may
+ * ask for a yes or a no then or read the question again (call/silence.ts).
  */
 export interface CallSession extends RelayCallHandler {
   /** The call's internal handle: the only identifier of the call the flow sees. */
@@ -1043,9 +1255,10 @@ export interface CallSession extends RelayCallHandler {
    */
   readonly playback: FlowPlaybackView;
   /**
-   * What the flow sees of the consent gate: all but `key`, `heard` and `answered`. A key reaches the
-   * gate only through `onMessage`, from the call's socket; the flow's view of the session has
-   * neither. Only the session's routing of a final prompt calls `heard`.
+   * What the flow sees of the consent gate: all but `key`, `heard` and `answered`. A key and a spoken
+   * answer reach the gate only through `onMessage`, from the call's socket, which the flow's view of
+   * the session does not have. Only the session's routing of a final prompt calls `heard` and
+   * `answered`.
    */
   readonly gate: FlowConsentGate;
   /** True once the call is over. */
@@ -1088,8 +1301,9 @@ export interface CallSessionDeps {
   readonly flow: CallFlow;
   /**
    * Judges a final transcript as the answer to a pending confirmation of this kind, by a closed list
-   * and never by the language model. Left out, speech is never an answer. The session does not read
-   * it yet, so with it too a spoken yes confirms nothing today.
+   * and never by the language model. Left out, speech is never an answer: a yes sends nothing, a no
+   * cancels nothing, and the call asks for neither when it is silent. One that throws has found no
+   * answer in the words (`unclear`).
    */
   readonly readAnswer?: (transcript: string, subject: ConfirmationSubject['kind']) => YesNoAnswer;
   /** Takes the call's two latencies. Left out, none is recorded. */

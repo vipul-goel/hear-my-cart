@@ -22,6 +22,7 @@ import { requestStatusAnswer } from '../../templates/query/index.js';
 import { createDraftDialog } from '../draft/index.js';
 import type { DraftDialog, ProposedChange, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
+import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
   sendRemovalOfFirstItem,
@@ -178,8 +179,8 @@ function failingDraftDialog(dialog: DraftDialog, doubles: Doubles): DraftDialog 
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, then) => {
+        session.gate.understood(turn, then);
       },
     });
     const view = viewWith(session, speech, gate);
@@ -219,8 +220,8 @@ function failingAsWordsArrive(flow: CallFlow, arrival: Fault): CallFlow {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, then) => {
+        session.gate.understood(turn, then);
       },
     });
     wrapped = viewWith(session, session.speech, gate);
@@ -253,6 +254,9 @@ function failingAsWordsArrive(flow: CallFlow, arrival: Fault): CallFlow {
     },
     gateKey(result, pending, session) {
       flow.gateKey?.(result, pending, view(session));
+    },
+    gateAnswer(result, pending, session) {
+      flow.gateAnswer?.(result, pending, view(session));
     },
     ended(source, session) {
       flow.ended(source, view(session));
@@ -740,8 +744,12 @@ interface Asked {
 }
 
 const ASKED: readonly Asked[] = [
-  { asked: 'spoken help', resolution: { kind: 'help' } as const, words: 'What can I press?' },
-  { asked: 'a spoken repeat', resolution: { kind: 'repeat' } as const, words: 'Say that again.' },
+  { asked: 'spoken help', resolution: { kind: 'help' } as const, words: HELP_IN_OTHER_WORDS },
+  {
+    asked: 'a spoken repeat',
+    resolution: { kind: 'repeat' } as const,
+    words: REPEAT_IN_OTHER_WORDS,
+  },
 ].flatMap((asked) => [DRAFT, OFFER].map((waiting) => ({ ...asked, waiting })));
 
 /**
@@ -794,9 +802,9 @@ describe('[T06] a step that fails inside the draft dialog keeps the wait after t
 
 describe('[T06] a refusal in answer to words a step failed on is said alone', () => {
   for (const waiting of [DRAFT, OFFER]) {
-    it(`[T06] the draft facade throws as it makes the draft for removing the rice, with ${waiting.name} armed: the whole of what the call says for the words is that it cannot check the bill, and nothing follows it`, async () => {
+    it(`[T06] the draft facade throws as it makes the draft for removing the rice, with ${waiting.name} armed: the whole of what the call says for the words is that it cannot check the bill, and only once it has been silent for a while after that is the question read again`, async () => {
       const { h, resolver, doubles } = await call();
-      await waiting.reach(h);
+      const reading = await waiting.reach(h);
       resolver.next = removeRice(h);
       const logged = draftFailures(h).length;
       doubles.create.armed = 1;
@@ -808,7 +816,7 @@ describe('[T06] a refusal in answer to words a step failed on is said alone', ()
       );
       expect(heard.said, 'what the caller hears for the words').toEqual([CANNOT_CHECK]);
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what the call says after that').toEqual([]);
+      expect(h.fresh(), 'what the call says after that silence').toEqual([reading]);
     });
   }
 });

@@ -36,6 +36,7 @@ const READBACK_MS = 12_000;
 
 const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
+const YES_OR_NO = 'Please say yes or no.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 const SAMPLE_TOTAL = 'Your current total is one thousand one hundred forty rupees.';
@@ -135,8 +136,10 @@ describe('[T06] a phone call beside a typed call', () => {
     };
     reportLines();
     await both(READBACK_MS);
-    expect(heard()).toEqual([]);
-    expect(typed.fresh()).toEqual([]);
+    // Nobody spoke. The phone call cannot tell that its question was heard, says so and asks it
+    // again. The typed call knows that its own was, and asks for the answer.
+    expect(heard()).toEqual([UNCERTAIN, WORDS.coffeeReadback]);
+    expect(typed.fresh()).toEqual([YES_OR_NO]);
 
     // The phone call's fresh 1, with reports of the terminal right before and right after it.
     reportLines();

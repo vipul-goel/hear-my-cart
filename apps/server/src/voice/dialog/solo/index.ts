@@ -42,7 +42,7 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * coalescing window. It is not said where neither "I'm finished" nor 8 would give a review total,
  * or where speech and keys are taken for something else. Which words it has, and whether it is
  * said, is decided each time it is about to be sent. Paused or not, it is not said:
- * - the first time, when the keypad menu was open or a confirmation waited for its key once the
+ * - the first time, when the keypad menu was open or a confirmation waited for its answer once the
  *   closing of the request had been handled, or when the call has gone to either since, also if it
  *   has come back. An offer to withdraw the request ends as the request closes, so it does not
  *   count;
@@ -76,7 +76,7 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * When the countdown runs out, the time by which the lines have been spoken is looked at again, and
  * if more was said meanwhile the countdown goes on until the quiet after that is over too. Then the
  * closing words are said and the call ends, but only if nothing is left open: the call is not over,
- * no confirmation waits for its key, no request is open, and the bill can be read and is still
+ * no confirmation waits for its answer, no request is open, and the bill can be read and is still
  * marked ready. When one of these does not hold, or cannot be read, the call goes on. Anything that
  * the caller does cancels the countdown, and the call goes on too. Either way only the next review
  * total starts a countdown again.
@@ -97,8 +97,8 @@ export const OFFER_ANSWERED_MS = 50;
 export interface SoloCall {
   /**
    * The conversation's view of the call's session, to read: whether a confirmation waits for its
-   * key, whether any line waits to be sent, whether speech is paused, or whether the call is over.
-   * Lines are said through `say`.
+   * answer, whether any line waits to be sent, whether speech is paused, or whether the call is
+   * over. Lines are said through `say`.
    */
   readonly session: FlowSession;
   /**
@@ -166,8 +166,8 @@ export interface SoloDialog {
   lineFinished?(): void;
   /**
    * The caller did something: a key, also one that does nothing; a digit entry, once it is complete;
-   * or a turn of speech. It comes before any of these is acted on, 8 and 9 included. Also a key that
-   * the consent gate took, once the gate has acted on it.
+   * or a turn of speech. It comes before any of these is acted on, 8 and 9 included. Also a key, or
+   * a yes or no in speech, that the consent gate took, once the gate has acted on it.
    *
    * Told too is the bare fact that the caller is active, where the conversation is given nothing
    * more (`CallFlow.callerActive`): a key that a digit entry took and that did not complete it;
@@ -197,7 +197,7 @@ interface Received {
   readonly at: number;
   /** When the caller last did something; the receipt itself until then. */
   quietSince: number;
-  /** True while the last look found an offer to withdraw that waited for its key. */
+  /** True while the last look found an offer to withdraw that waited for its answer. */
   offerWaited: boolean;
   /** True once a failure to tell whether the review may begin was logged. */
   failed: boolean;

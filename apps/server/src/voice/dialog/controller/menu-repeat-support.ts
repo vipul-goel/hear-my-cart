@@ -26,10 +26,12 @@ import {
   AFTER_MS,
   BREAD,
   COFFEE,
+  REPEAT_IN_OTHER_WORDS,
   RICE,
   askQuantity,
   chooseCoffee,
   draftRemoval,
+  endingNow,
   hearToTheEnd,
   lineOf,
   openMenu,
@@ -119,19 +121,19 @@ export function menuKeys(context: KeypadContext, mode: CallMode): string {
 
 const REPEAT: Resolution = Object.freeze({ kind: 'repeat' });
 
-/** "Say that again.", which the resolver answers as a repeat: every line sent for it. */
+/** A repeat asked for in speech, which the resolver answers as one: every line sent for it. */
 export function askAgain(c: Call): Promise<string[]> {
   c.resolver.next = REPEAT;
-  return sayWords(c.h, 'Say that again.');
+  return sayWords(c.h, REPEAT_IN_OTHER_WORDS);
 }
 
 /**
- * "Say that again.", which the resolver answers as a repeat, and the answer is acted on. No timer
- * runs, so nothing queued for it, or before it, has been sent.
+ * A repeat asked for in speech, which the resolver answers as one, and the answer is acted on. No
+ * timer runs, so nothing queued for it, or before it, has been sent.
  */
 export async function askAgainAtOnce(c: Call): Promise<void> {
   c.resolver.next = REPEAT;
-  c.h.speak('Say that again.');
+  c.h.speak(REPEAT_IN_OTHER_WORDS);
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
 }
 
@@ -227,7 +229,9 @@ export const EARLIER_ANSWERS: readonly EarlierAnswer[] = [FIRST_LINE, TOTAL];
 export function isReadback(h: MenuCall, said: readonly string[]): void {
   const facts = h.fakes.draft.current();
   if (facts === null) throw new Error('expected a draft');
-  expect(said, 'the readback of the request prepared in the menu').toEqual([draftReadback(facts)]);
+  expect(said, 'the readback of the request prepared in the menu').toEqual([
+    draftReadback(facts, endingNow(h)),
+  ]);
   expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
 }
 
@@ -599,6 +603,7 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
       repeat: (): UtteranceId | null => session.speech.repeat(),
       cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
       waiting: (): number => session.speech.waiting(),
+      askedBackLast: (): boolean => session.speech.askedBackLast?.() === true,
     });
     const gate: FlowConsentGate = Object.freeze({
       begin: (request) => {
@@ -619,8 +624,9 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, then) => {
+        if (then === undefined) session.gate.understood(turn);
+        else session.gate.understood(turn, then);
       },
     });
     wrapped = Object.freeze({
@@ -666,6 +672,9 @@ export function gateReadAs(flow: CallFlow, access: GateAccess): CallFlow {
     },
     gateKey(result, pending, session) {
       flow.gateKey?.(result, pending, view(session));
+    },
+    gateAnswer(result, pending, session) {
+      flow.gateAnswer?.(result, pending, view(session));
     },
     ended(source, session) {
       flow.ended(source, view(session));
@@ -717,6 +726,7 @@ export function queueLosing(flow: CallFlow, fault: QueueFault): CallFlow {
         repeat: (): UtteranceId | null => session.speech.repeat(),
         cancel: (id: UtteranceId): boolean => session.speech.cancel(id),
         waiting: (): number => session.speech.waiting(),
+        askedBackLast: (): boolean => session.speech.askedBackLast?.() === true,
       }),
       playback: session.playback,
       gate: session.gate,
@@ -758,6 +768,9 @@ export function queueLosing(flow: CallFlow, fault: QueueFault): CallFlow {
     },
     gateKey(result, pending, session) {
       flow.gateKey?.(result, pending, view(session));
+    },
+    gateAnswer(result, pending, session) {
+      flow.gateAnswer?.(result, pending, view(session));
     },
     ended(source, session) {
       flow.ended(source, view(session));
@@ -812,9 +825,9 @@ export async function riceRemovalArmedUnread(c: GateCall): Promise<LineFacts> {
 }
 
 /**
- * "Say that again." while the gate cannot be read as the words arrive or as they are routed: what
- * the caller heard for it, and the steps that failed for it. The gate can be read again once the
- * line for it has been sent.
+ * A repeat asked for in speech while the gate cannot be read as the words arrive or as they are
+ * routed: what the caller heard for it, and the steps that failed for it. The gate can be read again
+ * once the line for it has been sent.
  */
 export async function unreportedRepeat(
   c: GateCall,

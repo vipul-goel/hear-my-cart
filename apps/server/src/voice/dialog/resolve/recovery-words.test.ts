@@ -10,11 +10,11 @@ import { clarifyText, recoveryText, resolutionText, type WaitingConfirmation } f
 
 /*
  * The short recovery prompt, and the line after a second question back on the same task
- * (docs/FEATURES.md, F04; docs/TRD.md, section 9.4). With nothing waiting for a key, each is
- * followed by the keypad options. While a request read back or the offer to withdraw waits for its
- * key, each is worded by the state the confirmation is in when the line is said, and offers only
- * keys that act then: never 1, since the caller's words hold the confirmation, and never 0, and the
- * hash key only once the replays have stopped. Every expectation is the exact sentence.
+ * (docs/FEATURES.md, F04; docs/TRD.md, section 9.4). With no confirmation waiting, each is followed
+ * by the keypad options. While a request read back or the offer to withdraw waits for its answer,
+ * each is said alone, in every state of the confirmation: its question is read again right after
+ * the line, so the line names no key and nothing that waits. Every expectation is the exact
+ * sentence.
  */
 
 const NOTHING_WAITING_RECOVERY =
@@ -29,45 +29,14 @@ interface Lines {
   readonly keypad: string;
 }
 
+const ALONE: Lines = {
+  recovery: "Sorry, I didn't catch that.",
+  keypad: 'You can use the keypad instead.',
+};
+
 const WHILE_WAITING: Readonly<Record<WaitingSubject, Readonly<Record<WaitingStage, Lines>>>> = {
-  draft: {
-    armed: {
-      recovery:
-        "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.",
-      keypad:
-        'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled. Press 7 to hear your request again, or 2 to cancel it.',
-    },
-    stopped: {
-      recovery:
-        "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.",
-      keypad:
-        'You can use the keypad instead. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.',
-    },
-    reading: {
-      recovery: "Sorry, I didn't catch that.",
-      keypad:
-        'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.',
-    },
-  },
-  withdrawal: {
-    armed: {
-      recovery:
-        "Sorry, I didn't catch that. Press 7 to hear the offer again, or 2 to keep your request.",
-      keypad:
-        'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered. Press 7 to hear the offer again, or 2 to keep your request.',
-    },
-    stopped: {
-      recovery:
-        "Sorry, I didn't catch that. Press 7 to hear the offer again, or 2 to keep your request.",
-      keypad:
-        'You can use the keypad instead. Press 7 to hear the offer again, 2 to keep your request, or the hash key for the keypad menu.',
-    },
-    reading: {
-      recovery: "Sorry, I didn't catch that.",
-      keypad:
-        'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered.',
-    },
-  },
+  draft: { armed: ALONE, stopped: ALONE, reading: ALONE },
+  withdrawal: { armed: ALONE, stopped: ALONE, reading: ALONE },
 };
 
 const SUBJECTS: readonly WaitingSubject[] = ['draft', 'withdrawal'];
@@ -90,7 +59,7 @@ function itemOf(sku: string): SpokenItem {
 }
 
 describe('[T06] the recovery prompt and the line after two questions back', () => {
-  it('[T06] with nothing waiting for a key: as before, the keypad menu and help', () => {
+  it('[T06] with no confirmation waiting: as before, the keypad menu and help', () => {
     for (const failure of INTENT_FAILURES) {
       expect(recoveryText(failure), failure).toBe(NOTHING_WAITING_RECOVERY);
       expect(recoveryText(failure, null), failure).toBe(NOTHING_WAITING_RECOVERY);
@@ -99,7 +68,7 @@ describe('[T06] the recovery prompt and the line after two questions back', () =
     expect(recoveryText('clarificationLimit', null)).toBe(NOTHING_WAITING_KEYPAD);
   });
 
-  it('[T06] while a request read back waits for its key: worded by the state it is in when said, the same for every reason the model fails for', () => {
+  it('[T06] while a request read back waits for its answer: each line alone, in every state, the same for every reason the model fails for', () => {
     for (const stage of STAGES) {
       const lines = WHILE_WAITING.draft[stage];
       for (const failure of INTENT_FAILURES) {
@@ -113,7 +82,7 @@ describe('[T06] the recovery prompt and the line after two questions back', () =
     }
   });
 
-  it('[T06] while the offer to withdraw waits for its key: worded by the state it is in when said, the same for every reason the model fails for', () => {
+  it('[T06] while the offer to withdraw waits for its answer: each line alone, in every state, the same for every reason the model fails for', () => {
     for (const stage of STAGES) {
       const lines = WHILE_WAITING.withdrawal[stage];
       for (const failure of INTENT_FAILURES) {
@@ -128,20 +97,14 @@ describe('[T06] the recovery prompt and the line after two questions back', () =
     }
   });
 
-  it('[T06] while a confirmation waits, neither line offers 1 or 0 or says "Press the hash key", and the hash key opens the menu at once only after the replays stopped', () => {
+  it('[T06] while a confirmation waits, neither line names a key or says that anything waits, in any state', () => {
     for (const subject of SUBJECTS) {
       for (const stage of STAGES) {
         for (const reason of REASONS) {
           const line = recoveryText(reason, { subject, stage });
           const what = `${subject}, ${stage}, ${reason}`;
-          expect(line, what).not.toMatch(/\b[01]\b/);
-          expect(line, what).not.toContain('Press the hash key');
-          expect(line.includes('or the hash key for the keypad menu'), what).toBe(
-            stage === 'stopped' && reason === 'clarificationLimit',
-          );
-          expect(line.includes('opens the keypad menu once'), what).toBe(
-            stage !== 'stopped' && reason === 'clarificationLimit',
-          );
+          expect(line, what).not.toMatch(/\d|\bpress\b|\bkey\b|\bstar\b/i);
+          expect(line, what).not.toMatch(/\bwaiting\b|\brequest\b|\boffer\b/i);
         }
       }
     }

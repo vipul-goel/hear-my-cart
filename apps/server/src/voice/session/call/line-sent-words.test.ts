@@ -26,6 +26,7 @@ function call(track: Track, sendThrows: () => boolean = () => false) {
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => NOTICE,
     },

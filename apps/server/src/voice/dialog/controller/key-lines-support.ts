@@ -8,7 +8,12 @@ import {
   type Confirmation,
 } from '../../session/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
-import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import {
+  ANSWER_KEYS_ALONE,
+  draftReadback,
+  withdrawOffer,
+  type QuestionEnding,
+} from '../../templates/readback/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import type { DtmfKey } from '../../twilio/types.js';
 import type { WaitingStage, WaitingSubject } from '../draft/waiting.js';
@@ -189,6 +194,14 @@ export function stageOf(h: KeyLinesCall): WaitingStage {
   return stopped ? 'stopped' : 'reading';
 }
 
+/**
+ * What follows the question of a confirmation that is read now for the first time: nothing, or the
+ * keys alone while speech is paused, when nothing said can be an answer.
+ */
+export function endingNow(h: Pick<KeyLinesCall, 'callSession'>): QuestionEnding {
+  return h.callSession.paused() ? ANSWER_KEYS_ALONE : '';
+}
+
 /* ------------------------------------------------------------------------------------------ *
  * Bringing a call to a context, one input at a time
  * ------------------------------------------------------------------------------------------ */
@@ -219,7 +232,7 @@ export async function draftRemoval(h: KeyLinesCall): Promise<DraftFacts> {
   const said = await pressKey(h, '2');
   const facts = h.fakes.draft.current();
   if (facts === null) throw new Error('expected a draft');
-  expect(said, 'the readback of the removal').toEqual([draftReadback(facts)]);
+  expect(said, 'the readback of the removal').toEqual([draftReadback(facts, endingNow(h))]);
   expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
   expect(stageOf(h), 'the readback is being read').toBe('reading');
   return facts;
@@ -256,6 +269,11 @@ export function stoppedLine(): string {
  */
 export function repromptLine(): string {
   return sessionPrompts.consentUncertain();
+}
+
+/** What the call says once the question of an armed confirmation has been followed by silence. */
+export function yesOrNoLine(): string {
+  return sessionPrompts.yesOrNo();
 }
 
 /** The feed-loss notice, which a staffed call says by itself as the source of the bill turns stale. */
@@ -298,7 +316,7 @@ export async function offerWithdrawal(h: KeyLinesCall): Promise<void> {
   const status = statusForSix(h);
   const item = lineOf(h, COFFEE).item;
   const said = await pressKey(h, '6');
-  expect(said, 'the status, then the offer').toEqual([status, withdrawOffer(item)]);
+  expect(said, 'the status, then the offer').toEqual([status, withdrawOffer(item, endingNow(h))]);
   expect(pendingOf(h).subject.kind, 'the offer waits for its key').toBe('withdrawal');
   expect(stageOf(h), 'the offer is being read').toBe('reading');
 }
@@ -344,6 +362,16 @@ export function waitingHelp(
 /* ------------------------------------------------------------------------------------------ *
  * A resolver the test drives
  * ------------------------------------------------------------------------------------------ */
+
+/**
+ * Words that ask for help, and words that ask for the last answer again, in a form that is on no
+ * closed list of the call: they reach the resolver in every state, which reads them as the test says.
+ * The words on the lists, such as "Which keys?" and "Say that again.", do so only while no
+ * confirmation is pending. With one pending the call reads its question again for them, and asks no
+ * resolver (spoken-answer.test.ts).
+ */
+export const HELP_IN_OTHER_WORDS = 'What are my options here?';
+export const REPEAT_IN_OTHER_WORDS = 'Could I hear the last part a second time?';
 
 const ABANDONED: Resolution = Object.freeze({ kind: 'abandoned' });
 

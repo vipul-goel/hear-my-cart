@@ -25,6 +25,8 @@ import {
   AFTER_MS,
   BREAD,
   COFFEE,
+  HELP_IN_OTHER_WORDS,
+  REPEAT_IN_OTHER_WORDS,
   RICE,
   TEA,
   askQuantity,
@@ -32,6 +34,7 @@ import {
   coalesceMs,
   cutIn,
   draftRemoval,
+  endingNow,
   feedLossLine,
   hearToTheEnd,
   itemLineOf,
@@ -49,6 +52,7 @@ import {
   stoppedLine,
   waitingHelp,
   wordsResolver,
+  yesOrNoLine,
   type WordsResolver,
 } from './key-lines-support.js';
 import {
@@ -71,9 +75,9 @@ import {
  * Today's words of every line that names a key, for one input at a time (docs/FEATURES.md,
  * sections 6.1 to 6.7; docs/TEST_PLAN.md, T06 and T12). Each key, utterance or interruption is
  * given only once every line said for the one before it has been sent. Each test checks the whole
- * list of lines sent for its input, built from the exported words and templates, and then that
- * nothing more follows by itself; where a request waits for its key, it also checks the state of
- * the consent gate afterwards. No test looks at which module a line came from.
+ * list of lines sent for its input, built from the exported words and templates, and then what
+ * follows by itself, which is mostly nothing; where a request waits for its answer, it also checks
+ * the state of the consent gate afterwards. No test looks at which module a line came from.
  *
  * The calls run on the fake scheduler, with the scripted playback tracker and, for speech, a test
  * resolver instead of the model: the welcome of a new call; the linked call of a solo demo and of
@@ -198,7 +202,7 @@ import {
  *   j. Said only in their own contexts: tables 1 and 3.
  *   On a staffed call the receipt, and the status in row 23, say that the request is on the
  *   cashier's screen, and on a solo call that the simulated cashier received it and is checking it.
- *   Neither names a key; the offer after it does.
+ *   Neither names a key; the offer after it does only while speech is paused.
  *
  * 3. The keypad menu, on a staffed call. Columns: item list; action menu; quantity entry.
  *    1. the hash key opens the keypad menu at the first item, with the opened lead
@@ -255,11 +259,12 @@ import {
  *    1. the third interruption of its reading gets the stopped line
  *    2. spoken help names only the keys that act
  *    3. a spoken repeat gets the words of help
- *    4. the recovery prompt names only the keys that act
- *    5. the line after two questions back names only the keys that act
- *    6. the refusal of <reason> is followed by what still waits: one test for each of an
- *       unsupported request, two things at a time, an item not on the bill, a quantity out of
- *       range, the quantity already on the bill, and a question while the bill cannot be checked
+ *    4. the recovery prompt names no key, and the question is read again
+ *    5. the line after two questions back names no key, and the question is read again
+ *    6. the refusal of <reason>: that of an unsupported request names no key, and the question is
+ *       read again; one test for each of the others, which is followed by what still waits: two
+ *       things at a time, an item not on the bill, a quantity out of range, the quantity already on
+ *       the bill, and a question while the bill cannot be checked
  *    7. the open-request line in place of a question back is followed by what still waits
  *    8. star gets the pause message, and the confirmation ends
  *    9. 7 is answered as the gate takes it
@@ -289,9 +294,13 @@ import {
  *   | 14  | t              | t            | t              | t              | t            | t              |
  *   | 15  | u              | u            | u              | u              | u            | u              |
  *
+ *   Rows 2 and 3 are for words that the resolver reads as help or as a repeat. The words on the
+ *   call's closed list, such as "Which keys?" and "Say that again.", have the question read again
+ *   (spoken-answer.test.ts).
  *   Rows 9 to 12: while it is being read, 7, the hash key and each digit the gate takes get the
  *   line that the key came too early; armed, 7 has it read again, and the hash key and those
- *   digits get nothing; stopped, 7 has it read again, those digits get the line for a key after
+ *   digits get nothing of their own: the caller hears "Please say yes or no." once nothing has been
+ *   said for a while; stopped, 7 has it read again, those digits get the line for a key after
  *   the replays stopped, and the hash key ends it and opens the keypad menu, whose item line
  *   follows. While the bill cannot be checked, 7 gets the words said in place of a draft's
  *   readback, and the offer, which names only the item, is read again. The reading itself is
@@ -406,9 +415,12 @@ async function receiveRequest(c: Call): Promise<string[]> {
   return saidWithin(c.h, 0);
 }
 
-/** The status of the latest request as 6 says it, then the offer to withdraw it. */
+/**
+ * The status of the latest request as 6 says it, then the offer to withdraw it, with the keys alone
+ * after its question while speech is paused.
+ */
 function statusThenOffer(c: Call): string[] {
-  return [statusForSix(c.h), withdrawOffer(lineOf(c.h, COFFEE).item)];
+  return [statusForSix(c.h), withdrawOffer(lineOf(c.h, COFFEE).item, endingNow(c.h))];
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -930,6 +942,15 @@ async function afterSpeech(w: Waiting): Promise<void> {
   stillPending(w, w.stage);
 }
 
+/**
+ * What follows by itself after a key that the gate took without acting on it: armed, the question
+ * was heard and still waits for its answer, so the call says once what it waits for; otherwise
+ * nothing.
+ */
+function afterKey(stage: WaitingStage): string[] {
+  return stage === 'armed' ? [yesOrNoLine()] : [];
+}
+
 /** What one key is answered with once its coalescing window has passed. */
 async function keyAnswer(w: Waiting, key: DtmfKey): Promise<string[]> {
   const atOnce = await pressKey(w.c.h, key);
@@ -943,13 +964,16 @@ interface Asked {
   readonly ids: string;
   /** Only for a withdraw offer: a draft cannot wait while a request is open. */
   readonly offerOnly?: boolean;
+  /** The words ask for nothing that the call can take up: the question is read again after the line. */
+  readonly forNothing?: boolean;
   ask(w: Waiting): Promise<string[]>;
   words(w: Waiting): string;
 }
 
 /**
  * Every reason the resolver refuses with. Without a confirmation waiting, only the first names a
- * key, and is pinned for the linked call above; while one waits, each is followed by what waits.
+ * key, and is pinned for the linked call above. While one waits, the first is said alone and the
+ * question is read again after it, and each of the others is followed by what waits.
  */
 const REFUSALS: readonly {
   readonly reason: ResolveRefusal;
@@ -969,30 +993,36 @@ const ASKED: readonly Asked[] = [
   {
     kind: 'spoken help names only the keys that act',
     ids: '[T06][T12][F03]',
-    ask: (w) => speak(w.c, HELP, 'What can I press?'),
+    ask: (w) => speak(w.c, HELP, HELP_IN_OTHER_WORDS),
     words: (w) => waitingHelp(w.subject, w.stage, 'staffed'),
   },
   {
     kind: 'a spoken repeat gets the words of help',
     ids: '[T06][T12][F03]',
-    ask: (w) => speak(w.c, REPEAT, 'Say that again.'),
+    ask: (w) => speak(w.c, REPEAT, REPEAT_IN_OTHER_WORDS),
     words: (w) => waitingHelp(w.subject, w.stage, 'staffed'),
   },
   {
-    kind: 'the recovery prompt names only the keys that act',
+    kind: 'the recovery prompt names no key, and the question is read again',
     ids: '[T06][T12][F04]',
+    forNothing: true,
     ask: (w) => speak(w.c, TIMED_OUT),
     words: (w) => recoveryText('timeout', waitingOf(w)),
   },
   {
-    kind: 'the line after two questions back names only the keys that act',
+    kind: 'the line after two questions back names no key, and the question is read again',
     ids: '[T06][T12][F04]',
+    forNothing: true,
     ask: (w) => speak(w.c, TWO_QUESTIONS_BACK),
     words: (w) => recoveryText('clarificationLimit', waitingOf(w)),
   },
   ...REFUSALS.map(({ reason, what, forItem }): Asked => ({
-    kind: `the refusal of ${what} is followed by what still waits`,
+    kind:
+      reason === 'unsupported'
+        ? `the refusal of ${what} names no key, and the question is read again`
+        : `the refusal of ${what} is followed by what still waits`,
     ids: '[T06][F04]',
+    forNothing: reason === 'unsupported',
     ask: (w) => speak(w.c, refused(reason, forItem ? w.item : null)),
     words: (w) =>
       refusalText(w.c.h.fakes.query.view(), reason, forItem ? w.item : null, waitingOf(w)),
@@ -1039,6 +1069,12 @@ for (const subject of SUBJECTS) {
       it(`${asked.ids} ${at}: ${asked.kind}`, async () => {
         const w = await waitingCall(subject, stage);
         const expected = asked.words(w);
+        if (asked.forNothing === true) {
+          expect(await asked.ask(w)).toEqual([expected, w.reading()]);
+          expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
+          stillPending(w, 'reading');
+          return;
+        }
         expect(await asked.ask(w)).toEqual([expected]);
         await afterSpeech(w);
       });
@@ -1075,7 +1111,8 @@ for (const subject of SUBJECTS) {
         };
         expect(await keyAnswer(w, key)).toEqual(expected[stage]);
         stillPending(w, stage);
-        expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
+        expect(await saidWithin(w.c.h, AFTER_MS)).toEqual(afterKey(stage));
+        stillPending(w, stage);
       });
     }
 
@@ -1094,7 +1131,7 @@ for (const subject of SUBJECTS) {
         expect(await keyAnswer(w, '#')).toEqual(expected);
         stillPending(w, stage);
       }
-      expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
+      expect(await saidWithin(w.c.h, AFTER_MS)).toEqual(afterKey(stage));
     });
   }
 

@@ -12,18 +12,21 @@ import {
 } from './test-support.js';
 
 /*
- * The wait after speech while a confirmation waits for its key (docs/TRD.md, section 9.4;
+ * The wait after speech while a confirmation waits for its answer (docs/TRD.md, section 9.4;
  * docs/EDGE_CASES.md, EC-CONS-25). The caller's words hold the confirmation until the call has
- * worked them out. Words answered with a question back that the call asks, or with the recovery
- * prompt for any reason, the line after two questions back included, are not worked out: the first
- * 1 after them sends nothing and gets the line for a held 1, which names the request still waiting
- * and the keys that act on it as the confirmation stands when the line is sent, and the next fresh
- * 1 sends. Words worked out later, a refusal, an answer from the bill, and the line that a request
- * is already open, said in place of a question, end the wait as before. While a confirmation
- * waits, the recovery prompt is worded by the state it is in when the prompt is said. A request
- * whose last reading was withheld, as the bill could not be checked, with nothing read since, is
- * still being read, also once the replays have stopped: the reading is tried again by itself after
- * the caller's words.
+ * worked them out. Words answered with a question back that the call asks are not worked out: the
+ * first 1 after them sends nothing and gets the line for a held 1, which names the request still
+ * waiting and the keys that act on it as the confirmation stands when the line is sent, and the
+ * next fresh 1 sends. Words worked out later, a refusal, an answer from the bill, and the line that
+ * a request is already open, said in place of a question, end the wait as before.
+ *
+ * Words that asked for nothing the call can take up do not leave the confirmation as it was. They
+ * get the recovery prompt, for any reason, the line after two questions back included, or the line
+ * that the call cannot help. In every state each of these is said alone, naming no key, and the
+ * question of the confirmation is read again right after it, the second time in a row with its
+ * keys. A 1 before that reading has been heard to its end sends nothing, and one 1 after it sends.
+ * While the bill cannot be checked, the line said in place of a draft's reading follows instead,
+ * also once the replays have stopped.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The resolver answers each
@@ -43,24 +46,22 @@ const HELD_DRAFT =
 const HELD_OFFER =
   'That 1 did not count, because you had just spoken. Nothing was sent. The offer to withdraw your request for instant coffee is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
 
-const RECOVERY_DRAFT =
-  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
-const RECOVERY_OFFER =
-  "Sorry, I didn't catch that. Press 7 to hear the offer again, or 2 to keep your request.";
-const RECOVERY_READING = "Sorry, I didn't catch that.";
+/** The recovery prompt, and the line after two questions back, while a confirmation waits. */
+const RECOVERY = "Sorry, I didn't catch that.";
+const USE_KEYPAD = 'You can use the keypad instead.';
 const RECOVERY_NOTHING_WAITING =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
-const KEYPAD_DRAFT_ARMED =
-  'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled. Press 7 to hear your request again, or 2 to cancel it.';
-const KEYPAD_OFFER_ARMED =
-  'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered. Press 7 to hear the offer again, or 2 to keep your request.';
-const KEYPAD_DRAFT_STOPPED =
-  'You can use the keypad instead. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
-const KEYPAD_DRAFT_READING =
-  'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.';
 const KEYPAD_NOTHING_WAITING =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
+/** The line that the call cannot help, while a confirmation waits. */
+const CANNOT_HELP = "I can't help with that.";
+const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
 const HOW_MANY = 'How many should remain?';
+const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
+/** What a question ends with once the caller was not understood twice in a row. */
+const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+const TOO_EARLY =
+  'That key came before the message finished, so it did not count. Nothing was sent.';
 /** The line said in place of a reading while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
@@ -70,6 +71,7 @@ const MODEL_FAILURES: readonly RecoveryReason[] = ['timeout', 'invalid', 'refuse
 
 const TOTAL: Resolution = { kind: 'query', question: { field: 'total' } };
 const UNSUPPORTED: Resolution = { kind: 'refuse', reason: 'unsupported', item: null };
+const TOO_MANY: Resolution = { kind: 'refuse', reason: 'quantityOutOfRange', item: null };
 const KEYPAD: Resolution = { kind: 'recover', reason: 'clarificationLimit' };
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
@@ -249,7 +251,21 @@ async function expectSentByOne(h: ConversationHarness): Promise<void> {
   expect(h.fakes.requests.sent(), 'requests the call has sent').toHaveLength(1);
 }
 
-describe('[T06] words answered with a question back or the recovery prompt do not end the wait', () => {
+/**
+ * The question is being read again. A 1 now comes too early and does nothing; heard to its end, the
+ * question then waits for its answer.
+ */
+async function expectReadAgain(h: ConversationHarness): Promise<void> {
+  expect(pendingOf(h).state, 'the question is read again').toBe('reading');
+  const before = [sends(h), withdrawals(h)];
+  expect(await pressed(h, '1'), 'what the caller hears for a 1 while it is read').toEqual([
+    TOO_EARLY,
+  ]);
+  expect([sends(h), withdrawals(h)], 'sent and withdrawn by that 1').toEqual(before);
+  await arm(h);
+}
+
+describe('[T06] words answered with a question back, the recovery prompt or the line that the call cannot help do not end the wait', () => {
   it('[T06] a question back the call asks while the removal waits armed: the turn is not reported; the first 1 sends nothing and names the request still waiting with 1, 2 and 7; the next fresh 1 sends it once', async () => {
     const { h, resolver } = await call();
     await removalArmed(h);
@@ -260,40 +276,13 @@ describe('[T06] words answered with a question back or the recovery prompt do no
     await expectHeldThenSent(h, HELD_DRAFT);
   });
 
-  it.each(MODEL_FAILURES)(
-    '[T06] the recovery prompt after the model failure "%s" while the removal waits armed: 7 and 2 only, the turn is not reported, the first 1 is held and the next fresh 1 sends once',
-    async (reason) => {
-      const { h, resolver } = await call();
-      await removalArmed(h);
-      resolver.next = { kind: 'recover', reason };
-      const recovery = await turn(h, 'Actually, wait.');
-      expect(recovery.said, 'what the caller hears').toEqual([RECOVERY_DRAFT]);
-      expect(recovery.reported, 'the turn was reported as worked out').toBe(false);
-      await expectHeldThenSent(h, HELD_DRAFT);
-    },
-  );
-
-  it('[T06] the line after two questions back while the removal waits armed: when the hash key opens the menu, then 7 and 2; the turn is not reported, the first 1 is held and the next fresh 1 sends once', async () => {
-    const { h, resolver } = await call();
-    await removalArmed(h);
-    resolver.next = KEYPAD;
-    const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears').toEqual([KEYPAD_DRAFT_ARMED]);
-    expect(keypad.reported, 'the turn was reported as worked out').toBe(false);
-    await expectHeldThenSent(h, HELD_DRAFT);
-  });
-
-  it('[T06] the offer to withdraw waits armed: both lines in the words of the offer, neither turn reported; the first 1 withdraws nothing and names the offer still waiting with 1, 2 and 7; the next fresh 1 withdraws once', async () => {
+  it('[T06] the same question back while the offer to withdraw waits armed: the first 1 withdraws nothing and names the offer still waiting with 1, 2 and 7; the next fresh 1 withdraws once', async () => {
     const { h, resolver } = await call();
     const request = await offerArmed(h);
-    resolver.next = { kind: 'recover', reason: 'timeout' };
-    const recovery = await turn(h, 'Wait, leave it.');
-    expect(recovery.said, 'what the caller hears for the first words').toEqual([RECOVERY_OFFER]);
-    expect(recovery.reported, 'the first turn was reported as worked out').toBe(false);
-    resolver.next = KEYPAD;
-    const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([KEYPAD_OFFER_ARMED]);
-    expect(keypad.reported, 'the next turn was reported as worked out').toBe(false);
+    resolver.next = howMany(h);
+    const asked = await turn(h, 'Take some of the coffee off.');
+    expect(asked.said, 'what the caller hears').toEqual([HOW_MANY]);
+    expect(asked.reported, 'the turn was reported as worked out').toBe(false);
 
     const before = withdrawals(h);
     expect(await pressed(h, '1'), 'what the caller hears for the first 1').toEqual([HELD_OFFER]);
@@ -301,6 +290,59 @@ describe('[T06] words answered with a question back or the recovery prompt do no
     expect(h.fakes.request.open()?.requestId, 'the request is still open').toBe(request.requestId);
     await pressed(h, '1');
     expect(withdrawals(h) - before, 'withdrawals by the next fresh 1').toBe(1);
+    expect(h.fakes.request.open(), 'the open request').toBeNull();
+  });
+
+  it.each(MODEL_FAILURES)(
+    '[T06] the recovery prompt after the model failure "%s" while the removal waits armed: the prompt alone, then the question again; a 1 before it has been heard sends nothing, and one 1 after it sends once',
+    async (reason) => {
+      const { h, resolver } = await call();
+      const readback = await removalArmed(h);
+      resolver.next = { kind: 'recover', reason };
+      const recovery = await turn(h, 'Actually, wait.');
+      expect(recovery.said, 'what the caller hears').toEqual([RECOVERY, readback]);
+      await expectReadAgain(h);
+      await expectSentByOne(h);
+    },
+  );
+
+  it.each([
+    { what: 'the line after two questions back', resolution: KEYPAD, line: USE_KEYPAD },
+    { what: 'the line that the call cannot help', resolution: UNSUPPORTED, line: CANNOT_HELP },
+  ])(
+    '[T06] $what while the removal waits armed: the line alone, then the question again; a 1 before it has been heard sends nothing, and one 1 after it sends once',
+    async ({ resolution, line }) => {
+      const { h, resolver } = await call();
+      const readback = await removalArmed(h);
+      resolver.next = resolution;
+      const answered = await turn(h, 'The coffee.');
+      expect(answered.said, 'what the caller hears').toEqual([line, readback]);
+      await expectReadAgain(h);
+      await expectSentByOne(h);
+    },
+  );
+
+  it('[T06] the offer to withdraw waits armed: after each of both lines its question again, the second time with its keys; a 1 before that has been heard withdraws nothing, and one 1 after it withdraws once', async () => {
+    const { h, resolver } = await call();
+    const request = await offerArmed(h);
+    resolver.next = { kind: 'recover', reason: 'timeout' };
+    const recovery = await turn(h, 'Wait, leave it.');
+    expect(recovery.said, 'what the caller hears for the first words').toEqual([
+      RECOVERY,
+      OFFER_QUESTION,
+    ]);
+    resolver.next = KEYPAD;
+    const keypad = await turn(h, 'The coffee.');
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([
+      USE_KEYPAD,
+      `${OFFER_QUESTION}${WITH_KEYS}`,
+    ]);
+
+    await expectReadAgain(h);
+    expect(h.fakes.request.open()?.requestId, 'the request is still open').toBe(request.requestId);
+    const before = withdrawals(h);
+    await pressed(h, '1');
+    expect(withdrawals(h) - before, 'withdrawals by one 1').toBe(1);
     expect(h.fakes.request.open(), 'the open request').toBeNull();
   });
 });
@@ -318,8 +360,8 @@ describe('[T06] words that end the wait as before', () => {
     await expectSentByOne(h);
   });
 
-  it('[T06] a refusal, and an answer from the bill, are reported as worked out, and one 1 after either sends the removal', async () => {
-    for (const resolution of [UNSUPPORTED, TOTAL]) {
+  it('[T06] a refusal of something the call understood, and an answer from the bill, are reported as worked out, and one 1 after either sends the removal', async () => {
+    for (const resolution of [TOO_MANY, TOTAL]) {
       const { h, resolver } = await call();
       await removalArmed(h);
       resolver.next = resolution;
@@ -368,49 +410,78 @@ describe('[T06] the line for a held 1 is worded when it is sent', () => {
 });
 
 describe('[T06] while a confirmation waits, the recovery prompt is worded when it is said', () => {
-  it('[T06] after the replays stopped: the recovery prompt with 7 and 2, and the line after two questions back with 7, 2 and the hash key; neither turn is reported', async () => {
+  it('[T06] after the replays stopped: each of both lines alone, then the question again, the second time with its keys; a 1 before that has been heard sends nothing, and one 1 after it sends once', async () => {
     const { h, resolver } = await call();
-    await removalRead(h);
+    const readback = await removalRead(h);
     await stopReplays(h);
     resolver.next = { kind: 'recover', reason: 'unavailable' };
     const recovery = await turn(h, 'Actually, wait.');
-    expect(recovery.said, 'what the caller hears for the first words').toEqual([RECOVERY_DRAFT]);
-    expect(recovery.reported, 'the first turn was reported as worked out').toBe(false);
+    expect(recovery.said, 'what the caller hears for the first words').toEqual([
+      RECOVERY,
+      readback,
+    ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([KEYPAD_DRAFT_STOPPED]);
-    expect(keypad.reported, 'the next turn was reported as worked out').toBe(false);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([
+      USE_KEYPAD,
+      `${readback}${WITH_KEYS}`,
+    ]);
+    await expectReadAgain(h);
+    await expectSentByOne(h);
   });
 
-  it('[T06] while the removal is being read: the recovery prompt alone, and the line after two questions back saying when the hash key opens the menu; neither turn is reported', async () => {
+  it('[T06] while the removal is being read: each of both lines alone, then the question again at once, the second time with its keys, and nothing after it by itself', async () => {
     const { h, resolver } = await call();
-    await removalRead(h);
+    const readback = await removalRead(h);
     resolver.next = { kind: 'recover', reason: 'invalid' };
     const recovery = await turn(h, 'Actually, wait.', 0);
-    expect(recovery.said, 'what the caller hears for the first words').toEqual([RECOVERY_READING]);
-    expect(recovery.reported, 'the first turn was reported as worked out').toBe(false);
+    expect(recovery.said, 'what the caller hears for the first words').toEqual([
+      RECOVERY,
+      readback,
+    ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.', 0);
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([KEYPAD_DRAFT_READING]);
-    expect(keypad.reported, 'the next turn was reported as worked out').toBe(false);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([
+      USE_KEYPAD,
+      `${readback}${WITH_KEYS}`,
+    ]);
+    await h.settle(HOLD_WAIT_MS);
+    expect(h.fresh(), 'what the caller hears by itself after that').toEqual([]);
+    await expectReadAgain(h);
+    await expectSentByOne(h);
   });
 
-  it('[T06] queued behind the line for a held 1, with a 7 pressed before either is sent: both lines are worded as the request is read again, naming no key', async () => {
+  it('[T06] a refusal queued behind the line for a held 1, with a 7 pressed before either is sent: both lines are worded as the request is read again, naming no key', async () => {
     const { h, resolver } = await call();
     const readback = await removalArmed(h);
     resolver.next = howMany(h);
     const asked = await turn(h, 'Take some of the coffee off.');
     expect(asked.said, 'what the caller hears for the first words').toEqual([HOW_MANY]);
     // The 1 is held, and its line waits out the coalescing window. More words come meanwhile, and
-    // their answer, the recovery prompt, waits behind that line. The 7 then has the request read
-    // again, before either line is sent.
+    // their answer, the refusal, waits behind that line. The 7 then has the request read again,
+    // before either line is sent.
+    h.press('1');
+    resolver.next = TOO_MANY;
+    h.speak('Make it a hundred.');
+    await h.settle();
+    h.press('7');
+    await h.settle(TURN_MS);
+    expect(h.fresh(), 'what the caller hears').toEqual([JUST_SPOKEN, OUT_OF_RANGE, readback]);
+    expect(sends(h), 'requests sent').toBe(0);
+  });
+
+  it('[T06] the recovery prompt queued behind the line for a held 1: the question is already to be read again, so a 7 pressed before anything is sent comes too early; its line takes the place of the line for the 1, and nothing is sent', async () => {
+    const { h, resolver } = await call();
+    const readback = await removalArmed(h);
+    resolver.next = howMany(h);
+    await turn(h, 'Take some of the coffee off.');
     h.press('1');
     resolver.next = { kind: 'recover', reason: 'timeout' };
     h.speak('Actually, wait.');
     await h.settle();
     h.press('7');
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([JUST_SPOKEN, RECOVERY_READING, readback]);
+    expect(h.fresh(), 'what the caller hears').toEqual([RECOVERY, readback, TOO_EARLY]);
     expect(sends(h), 'requests sent').toBe(0);
   });
 
@@ -459,8 +530,8 @@ async function menuOpening(): Promise<string[]> {
   return pressed(h, '#');
 }
 
-describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot be checked, the recovery prompt is worded by the state the request is in', () => {
-  it('[T06] before the replays stop: the recovery prompt alone, and the line after two questions back with only when the keypad menu opens; each followed by the line in place of the reading tried again, and nothing is sent', async () => {
+describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot be checked, the recovery prompt is followed by the line said in place of the reading', () => {
+  it('[T06] before the replays stop: the recovery prompt alone, and the line after two questions back alone; each followed by the line in place of the reading tried again, and nothing is sent', async () => {
     const { h, resolver } = await call();
     await removalArmed(h);
     await readingWithheldBySeven(h);
@@ -469,20 +540,17 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
     resolver.next = { kind: 'recover', reason: 'timeout' };
     const recovery = await turn(h, 'Actually, wait.');
     expect(recovery.said, 'what the caller hears for the first words').toEqual([
-      RECOVERY_READING,
+      RECOVERY,
       WITHHELD,
     ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([
-      KEYPAD_DRAFT_READING,
-      WITHHELD,
-    ]);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([USE_KEYPAD, WITHHELD]);
     expect(sends(h), 'requests sent').toBe(0);
     expect(h.fakes.requests.sent(), 'requests the call has sent').toEqual([]);
   });
 
-  it('[T06] after three interrupted readbacks: both lines as while the request is being read, the recovery prompt alone and the line after two questions back with only when the keypad menu opens, each followed by the line in place of the reading tried again; once the bill can be checked again, 7 reads the request again', async () => {
+  it('[T06] after three interrupted readbacks: each of both lines alone, followed by the line in place of the reading tried again; once the bill can be checked again, 7 reads the request again, with its keys', async () => {
     const { h, resolver } = await call();
     const readback = await removalRead(h);
     await stopReplays(h);
@@ -492,22 +560,21 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
     resolver.next = { kind: 'recover', reason: 'refused' };
     const recovery = await turn(h, 'Actually, wait.');
     expect(recovery.said, 'what the caller hears for the first words').toEqual([
-      RECOVERY_READING,
+      RECOVERY,
       WITHHELD,
     ]);
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the next words').toEqual([
-      KEYPAD_DRAFT_READING,
-      WITHHELD,
-    ]);
+    expect(keypad.said, 'what the caller hears for the next words').toEqual([USE_KEYPAD, WITHHELD]);
 
     await billBackWithReplaysStopped(h);
-    expect(await pressed(h, '7'), 'what 7 says once the bill can be checked').toEqual([readback]);
+    expect(await pressed(h, '7'), 'what 7 says once the bill can be checked').toEqual([
+      `${readback}${WITH_KEYS}`,
+    ]);
     expect(sends(h), 'requests sent').toBe(0);
   });
 
-  it('[T06] after three interrupted readbacks: the line after two questions back with only when the keypad menu opens, and once the bill can be checked again, the hash key ends the request as cancelled and opens the keypad menu', async () => {
+  it('[T06] after three interrupted readbacks: the line after two questions back alone, then the line in place of the reading, and once the bill can be checked again, the hash key ends the request as cancelled and opens the keypad menu', async () => {
     const opening = await menuOpening();
     const { h, resolver } = await call();
     await removalRead(h);
@@ -516,10 +583,7 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
 
     resolver.next = KEYPAD;
     const keypad = await turn(h, 'The coffee.');
-    expect(keypad.said, 'what the caller hears for the words').toEqual([
-      KEYPAD_DRAFT_READING,
-      WITHHELD,
-    ]);
+    expect(keypad.said, 'what the caller hears for the words').toEqual([USE_KEYPAD, WITHHELD]);
 
     await billBackWithReplaysStopped(h);
     expect(await pressed(h, '#'), 'what the hash key says').toEqual([

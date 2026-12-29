@@ -7,18 +7,25 @@ import type {
 } from '../../../services/facade.js';
 import type { ConfirmationEndReason } from '../../session/types.js';
 import { refusalText, withReminder, type WaitingConfirmation } from '../resolve/spoken.js';
-import { stoppedKeys, waitingReminder, type WaitingStage, type WaitingSubject } from './waiting.js';
+import {
+  requestFor,
+  stoppedKeys,
+  waitingReminder,
+  type WaitingStage,
+  type WaitingSubject,
+} from './waiting.js';
 
 /*
  * The words the draft dialog says itself: why a draft or a send was refused, how a confirmation
  * ended without consent, what happened to a key the consent gate took, and why a draft's readback
  * cannot be read now. The readback and the withdraw offer are the gate's to read
- * (../../templates/readback). Request status lines belong to the controller.
+ * (../../templates/readback), and so is what is said for a yes that did not count
+ * (../../templates/session-prompts.ts). Request status lines belong to the controller.
  *
  * Every line here is fixed words around catalog names. None ever says a request was sent or
  * withdrawn: success is told by the request's status, which the controller speaks. Every line
  * about a confirmation that ended without consent, or a key that did not count, says "Nothing was
- * sent." A refused draft, while another confirmation waits for its key, is followed in the same
+ * sent." A refused draft, while another confirmation waits for its answer, is followed in the same
  * line by what is still waiting, unless that request could not be sent anyway. Where a line names
  * 7 for a draft still waiting, its words follow whether the call can check the bill as the line is
  * sent, which the caller passes (`canCheckBill`, true when left out): "7 to try again" while it
@@ -80,7 +87,7 @@ function changedOnBill(item: SpokenItem | null): string {
  * - `requestOpen`: "A request is already open. Press 6 for its status.";
  * - `notLinked`: "This call is not connected to a checkout. Nothing was sent.";
  * - `basketClosed`: "The checkout is closed. Nothing was sent.".
- * `waiting` is the confirmation waiting for its key as the words are said, or null when none is.
+ * `waiting` is the confirmation that waits as the words are said, or null when none does.
  * The first five are followed in the same line by what is still waiting (`withReminder`): for
  * example "A request is already open. Press 6 for its status. The offer to withdraw your request
  * for bread is still waiting. Press 1 to withdraw it, 2 to keep it, or 7 to hear this again.".
@@ -190,6 +197,15 @@ export function draftEndedText(
 }
 
 /**
+ * A draft cancelled by a spoken no that came after the call had asked something else, such as "Do you
+ * mean instant coffee?": "Your request for tea was cancelled. Nothing was sent.". It names the
+ * request that is gone, since the caller may have meant the no for that other question.
+ */
+export function namedCancelText(item: SpokenItem | null): string {
+  return `Your ${requestFor(item)} was cancelled. ${NOTHING_SENT}`;
+}
+
+/**
  * How a withdraw offer ended without consent, or null when the dialog says nothing: a
  * replacement, the end of the call or of the lane. `stillOpen` is whether the request is the open
  * request now, read when the words are said.
@@ -216,11 +232,11 @@ export const KEY_LINES = ['held', 'early', 'interrupted', 'lost', 'stopped'] as 
 /**
  * What the dialog says about a key the gate took without acting on it:
  * - `held`: a 1 right after the caller spoke, before the call had worked out the words: words it
- *   is still working out, words it answered with a question back or the recovery prompt, or words
- *   it dropped. The key ends that turn, so the words are not acted on, and the next fresh 1
- *   counts. The line says the 1 did not count and that nothing was sent, then names the request
- *   still waiting with the keys that act on it, as the confirmation stands when the line is sent
- *   (`waitingReminder`): none while it is being read again;
+ *   is still working out, words it answered with a question back, or words it dropped. The key ends
+ *   that turn, so the words are not acted on, and the next fresh 1 counts. The line says the 1 did
+ *   not count and that nothing was sent, then names the request still waiting with the keys that act
+ *   on it, as the confirmation stands when the line is sent (`waitingReminder`): none while it is
+ *   being read again;
  * - `early`: a key while the readback was still playing, or before the gate armed;
  * - `interrupted`: a key while an interrupted readback waits to be read again;
  * - `lost`: a key while no reading of a draft is in flight, with nothing read since the words were

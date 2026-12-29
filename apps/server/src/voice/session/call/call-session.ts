@@ -12,35 +12,43 @@ import { logViewOf, speechEventOf } from '../../twilio/messages/index.js';
 import { createGate } from '../gate/index.js';
 import { createSpeechQueue, type FinalPrompt } from '../queue/index.js';
 import { createInputModes, createTurnSerialiser } from '../turns/index.js';
-import type {
-  CallSession,
-  CollectedDigits,
-  Confirmation,
-  ConfirmationEndReason,
-  ConfirmationRequest,
-  ConsumedKeyResult,
-  CreateCallSession,
-  DigitCollection,
-  ExternalEndReason,
-  FlowConsentGate,
-  FlowPlaybackView,
-  FlowSayOptions,
-  FlowSession,
-  FlowSpeechQueue,
-  GateKeyResult,
-  InputModes,
-  InterruptionSignal,
-  PlaybackAnswer,
-  PlaybackTracker,
-  SentUtterance,
-  SpeechTurn,
-  Turn,
-  Utterance,
-  UtteranceId,
+import {
+  YES_NO_ANSWERS,
+  type CallSession,
+  type CollectedDigits,
+  type Confirmation,
+  type ConfirmationEndReason,
+  type ConfirmationRequest,
+  type ConfirmationSubject,
+  type ConsumedKeyResult,
+  type CreateCallSession,
+  type DigitCollection,
+  type ExternalEndReason,
+  type FlowConsentGate,
+  type FlowPlaybackView,
+  type FlowSayOptions,
+  type FlowSession,
+  type FlowSpeechQueue,
+  type GateAnswerResult,
+  type GateKeyResult,
+  type InputModes,
+  type InterruptionSignal,
+  type PendingAnswerResult,
+  type PlaybackAnswer,
+  type PlaybackTracker,
+  type ReadAgainReason,
+  type SentUtterance,
+  type SpeechTurn,
+  type SpokenReply,
+  type Turn,
+  type Utterance,
+  type UtteranceId,
+  type YesNoAnswer,
 } from '../types.js';
 import { createKeyCuts } from './key-cut.js';
-import { createOpenSpeech } from './open-speech.js';
+import { createOpenSpeech, type EndedSpeech } from './open-speech.js';
 import { createSerialRunner } from './serial.js';
+import { createSilence, type CallerThen, type Silence } from './silence.js';
 import { createUnheardSpeech } from './unheard.js';
 
 /*
@@ -50,11 +58,44 @@ import { createUnheardSpeech } from './unheard.js';
  *
  * Every flow method is handed the flow's view of the session (`FlowSession`): one frozen object,
  * the same on every call, without the relay's handler (`onMessage`, `onClosed`) and without
- * `start`. In it the gate has no `key` and no `heard`, and the tracker shows only the shapes it
- * recorded. So a key reaches the gate only from the socket, through `handleKey`; only a final
- * prompt from the socket, through `handlePrompt`, tells the gate that the caller spoke; and the
- * tracker hears of an inbound message only from the socket and of a send only from the speech
- * queue.
+ * `start`. In it the gate has no `key`, no `answered` and no `heard`, and the tracker shows only the
+ * shapes it recorded. So a key reaches the gate only from the socket, through `handleKey`; only a
+ * final prompt from the socket, through `handlePrompt`, hands the gate a spoken answer or tells it
+ * that the caller spoke; and the tracker hears of an inbound message only from the socket and of a
+ * send only from the speech queue.
+ *
+ * While a confirmation is pending, a final prompt is first of all a possible answer to it. The
+ * judge the session was built with (`CallSessionDeps.readAnswer`, a closed list) says whether it is
+ * a clear yes or no. The gate decides what comes of that, from the answer, from when the caller
+ * began to say it (open-speech.ts) and from whether the question is still the last thing the call
+ * has said, which the speech queue knows from what the socket took. A clear yes or no goes nowhere
+ * else, whatever the gate made of it: not to the flow as speech, and so not to a language model. The
+ * flow hears only what became of it. Everything else goes the way it goes with nothing pending.
+ *
+ * One clear yes is not the gate's: when the flow has itself asked something back since the readback
+ * ("Do you mean instant coffee?"), that question is the last line sent, and the caller certainly
+ * began after it was sent, the yes answers that question. Then the gate is never offered it, and it
+ * goes to the flow as any other words do. In every doubt the gate gets it, where it does not count,
+ * since the readback is then not the last thing said. A no is always the gate's.
+ *
+ * A 1 after such a question is likely meant for it too, so it must not send or withdraw what waits.
+ * Mostly that follows from the hold alone: the words that the flow answers with a question back hold
+ * the confirmation from the moment they arrive, and the flow does not report them as worked out. But
+ * a reading of the readback ends a hold, and one can come in a silence while the flow is still at the
+ * words, with nothing said to their turn. So as the flow hands over a line marked as a question back
+ * while a turn is current, the session tells the gate before it queues the line
+ * (`CallConsentGate.askedBack`), and a confirmation that nothing holds is held by that turn again. It
+ * is the same whether that reading still waits to be sent, is being said or has armed the
+ * confirmation by then. The first 1 is then answered as while any words are open, and the next fresh
+ * one counts. Nothing a flow marks can do more than that: the mark only ever adds a hold where none
+ * is, and takes a yes from the gate. The gate is told of the lines that a flow hands over, and of no
+ * other: not of a copy of a question back that the speech queue itself sends again after a platform
+ * error, or says again as the last answer. The copy after an error needs no hold of its own: the
+ * queue sends it ahead of every answer and every line of the gate that was queued after the question
+ * (`CallSpeechQueue.platformError`), so whatever ended a hold since is still the last thing said.
+ *
+ * On a call that has a judge the session also notices when nobody has spoken for a while with a
+ * confirmation pending, and tells the gate (silence.ts).
  *
  * One answer of the tracker reaches a flow that asks for it (`CallFlow.lineSent`): that an
  * utterance has finished. The flow is told it once, after the queue and the gate have heard the
@@ -77,7 +118,9 @@ import { createUnheardSpeech } from './unheard.js';
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
- * fixed words: never a key, a transcript, spoken text, a relay message's values or a call SID.
+ * fixed words: never a key, a transcript, spoken text, a relay message's values or a call SID. The one
+ * line for a spoken answer to a pending confirmation holds what it was judged to be and what the gate
+ * did with it, and no more: not when it was said, nor in how many words.
  */
 
 /** Platform errors in a row that give the feed-loss notice. */
@@ -92,6 +135,19 @@ export const SENDS_AWAITED = 32;
 
 function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
+}
+
+function isAnswer(value: unknown): value is YesNoAnswer {
+  return typeof value === 'string' && (YES_NO_ANSWERS as readonly string[]).includes(value);
+}
+
+/**
+ * Whether a flow marked this line as a question that the call asks back, read as the speech queue
+ * reads it. Whatever is no line at all is none, and is left for the queue to refuse.
+ */
+function asksBack(utterance: Utterance): boolean {
+  const line: unknown = utterance;
+  return typeof line === 'object' && line !== null && utterance.asksBack === true;
 }
 
 /**
@@ -116,6 +172,7 @@ type FlowStep =
   | 'consented'
   | 'confirmationEnded'
   | 'gateKey'
+  | 'gateAnswer'
   | 'callerActive'
   | 'lineSent'
   | 'lineFinished'
@@ -168,6 +225,9 @@ export const createCallSession: CreateCallSession = (deps) => {
     });
   };
 
+  /** When nobody speaks while a question waits; null on a call whose spoken answers do not count. */
+  let silence: Silence | null = null;
+
   /** What to call once each utterance has finished (`CallFlow.lineSent`), the oldest send first. */
   const awaited = new Map<UtteranceId, () => void>();
 
@@ -198,14 +258,15 @@ export const createCallSession: CreateCallSession = (deps) => {
    */
   const playbackChanged = (id: UtteranceId): void => {
     const finished = awaited.get(id);
-    if (finished === undefined) return;
+    if (finished === undefined && silence === null) return;
     let answer: PlaybackAnswer;
     try {
       answer = tracker.answer(id);
     } catch {
       return;
     }
-    if (answer !== 'finished' && answer !== 'interrupted') return;
+    if (answer === 'finished') silence?.finished(id);
+    if (finished === undefined || (answer !== 'finished' && answer !== 'interrupted')) return;
     awaited.delete(id);
     if (answer === 'interrupted') return;
     toFlow('lineFinished', () => {
@@ -217,7 +278,10 @@ export const createCallSession: CreateCallSession = (deps) => {
   const keyCuts = createKeyCuts(clock);
   /** What the caller's voice cut off before any of it was heard. */
   const unheard = createUnheardSpeech();
-  /** Whether a caller utterance may have begun before the flow said that speech starts afresh. */
+  /**
+   * The signs of the caller's speech: whether an utterance may have begun before the flow said that
+   * speech starts afresh, and when it began against a moment that the gate names.
+   */
   const openSpeech = createOpenSpeech({ clock, guardMs: deps.timing.consentGuardMs });
 
   /**
@@ -230,6 +294,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       awaitFinish(utterance.id, utterance.text);
       keyCuts.utteranceSent(utterance.id);
       unheard.utteranceSent(utterance.id, utterance.priority);
+      silence?.said(utterance.id, utterance.text);
       tracker.utteranceSent(utterance);
     },
     observe(message: RelayCallMessage): void {
@@ -253,8 +318,9 @@ export const createCallSession: CreateCallSession = (deps) => {
   });
 
   /**
-   * The latest final prompt, for the `reply` latency: the one the current turn was begun for. What
-   * the flow queues while it is handed that prompt, or in an action of the turn, answers it.
+   * The latest final prompt: the one the current turn was begun for. What the flow queues while it is
+   * handed that prompt, or in an action of the turn, answers it. So does what the gate and the flow
+   * say for a yes or a no. The `reply` latency and the silence of the call go by it.
    */
   let lastPrompt: FinalPrompt | null = null;
 
@@ -297,6 +363,18 @@ export const createCallSession: CreateCallSession = (deps) => {
   /** The last utterance the gate queued. Null before the first, and once the gate dropped it unsent. */
   let lastOfGate: UtteranceId | null = null;
 
+  /** Whether this reading is still the last thing the call has said, by what the socket took. */
+  const questionLast = (reading: UtteranceId): boolean => queue.lastLine()?.id === reading;
+
+  /** Whether the last thing the call has said is a question that the flow has asked back. */
+  const askedBackLast = (): boolean => queue.lastLine()?.asksBack === true;
+
+  /**
+   * The final prompt that the gate is being asked about now, so that what it leads to counts as said
+   * in answer to that prompt. Null while the gate acts for anything else.
+   */
+  let judging: FinalPrompt | null = null;
+
   const gate = createGate(
     {
       call: deps.call.handle,
@@ -311,34 +389,46 @@ export const createCallSession: CreateCallSession = (deps) => {
           lastOfGate = id;
           return id;
         },
+        sayFor: (reading: UtteranceId, utterance: Utterance): UtteranceId => {
+          const id = queue.say(utterance, { gate: true, asksFor: reading });
+          lastOfGate = id;
+          return id;
+        },
         cancel: (id: UtteranceId): boolean => {
           const dropped = queue.cancel(id);
           if (dropped && id === lastOfGate) lastOfGate = null;
           return dropped;
         },
       },
-      prompts: {
-        consentUncertain: () => flow.prompts.consentUncertain(),
-        readbackStopped: () => flow.prompts.readbackStopped(),
-      },
+      prompts: flow.prompts,
       effects: {
         consented: (confirmation: Confirmation) => {
+          silence?.stop();
           log(
             'info',
             { event: 'consentGiven', confirmation: confirmation.id },
             'consent was given',
           );
-          toFlow('consented', (target) => flow.consented(confirmation, target));
+          const prompt = judging;
+          toFlow('consented', (target) => {
+            queue.inAnswerTo(prompt, () => {
+              flow.consented(confirmation, target);
+            });
+          });
         },
         ended: (confirmation: Confirmation, reason: ConfirmationEndReason) => {
+          silence?.stop();
           log(
             'info',
             { event: 'confirmationEnded', confirmation: confirmation.id, reason },
             'a confirmation ended without consent',
           );
-          toFlow('confirmationEnded', (target) =>
-            flow.confirmationEnded(confirmation, reason, target),
-          );
+          const prompt = judging;
+          toFlow('confirmationEnded', (target) => {
+            queue.inAnswerTo(prompt, () => {
+              flow.confirmationEnded(confirmation, reason, target);
+            });
+          });
         },
       },
     },
@@ -349,6 +439,37 @@ export const createCallSession: CreateCallSession = (deps) => {
     },
   );
 
+  /**
+   * Nobody has spoken for a while, with a confirmation pending: the gate decides whether anything is
+   * said (`CallConsentGate.silent`).
+   */
+  const callSilent = (caller: CallerThen): void => {
+    runner.post(() => {
+      if (closed || paused) return;
+      try {
+        gate.silent({ ...caller, questionLast });
+      } catch {
+        log('error', { event: 'gateFailed' }, 'the consent gate failed in a silence');
+      }
+    });
+  };
+
+  // Silences are timed only on a call whose spoken answers count, and not while speech interpretation
+  // is paused: then no answer can be heard, so none is asked for. The caller waits for the call while
+  // the turn of the last final prompt is live and nothing has been said in answer to it.
+  if (deps.readAnswer !== undefined) {
+    silence = createSilence({
+      clock,
+      scheduler,
+      questionWaits: () => !paused && gate.pending() !== null,
+      answerAwaitedSince: () =>
+        lastPrompt === null || lastPrompt.answered || turns.current() === null
+          ? null
+          : lastPrompt.at,
+      silent: callSilent,
+    });
+  }
+
   // Last of the three that listen to the tracker: the queue and the gate hear of a change first.
   let stopPlayback: () => void = () => undefined;
   try {
@@ -357,16 +478,37 @@ export const createCallSession: CreateCallSession = (deps) => {
     // A tracker that takes no listener reports nothing. The queue has logged it for itself.
   }
 
+  /**
+   * A flow hands over a question of its own to the caller (`Utterance.asksBack`). While a turn is
+   * current, the question is the answer to its words, which are not worked out with it, and the gate
+   * is told: a pending confirmation that nothing holds is held by that turn
+   * (`CallConsentGate.askedBack`). Mostly that turn holds it already, since `handlePrompt` began it.
+   * With no turn current there are no words of the caller that the question could be about, and
+   * nothing is held.
+   */
+  const questionBackAsked = (): void => {
+    const turn = turns.current();
+    if (turn !== null) gate.askedBack(turn);
+  };
+
   const speech: FlowSpeechQueue = Object.freeze({
     /**
      * Queues a line of the flow. The queue's own options are made here, field by field: the key of
      * the feed-loss notice below, for a safety line that asks to replace one, and nothing else. So
-     * nothing a flow hands over can make a line one of the gate's (`SayOptions.gate`).
+     * nothing a flow hands over can make a line one of the gate's (`SayOptions.gate`), or have a
+     * readback stay the last thing said after it (`SayOptions.asksFor`).
+     *
+     * For a question back the gate is told first, so that such a line is never in the queue while a
+     * confirmation that should be held is not: a line that the gate could not be told of is not
+     * queued.
      */
-    say: (utterance: Utterance, options?: FlowSayOptions): UtteranceId =>
-      options?.replaces === 'feedLoss' && utterance.priority === 'safety'
+    say: (utterance: Utterance, options?: FlowSayOptions): UtteranceId => {
+      if (asksBack(utterance)) questionBackAsked();
+      return options?.replaces === 'feedLoss' && utterance.priority === 'safety'
         ? queue.say(utterance, { replaceKey: 'feedLoss' })
-        : queue.say(utterance),
+        : queue.say(utterance);
+    },
+    askedBackLast,
     sayAside: (render: () => string): UtteranceId =>
       queue.say({ priority: 'answer', render }, { aside: true }),
     cutUnheard: (id: UtteranceId): boolean => unheard.has(id),
@@ -376,11 +518,12 @@ export const createCallSession: CreateCallSession = (deps) => {
   });
 
   /**
-   * What the flow sees of the gate: `begin`, `pending`, `interrupted`, `end` and `understood`.
-   * There is no `key` on it, not even one that refuses, and the flow's view of the session has no
-   * `onMessage`: a key reaches the gate only from the socket, through `handleKey` below. Nor is
-   * `heard` on it: only `handlePrompt` below tells the gate that the caller spoke. Nor is the
-   * session's end-of-call control on it.
+   * What the flow sees of the gate: `begin`, `pending`, `interrupted`, `end` and `understood`. There
+   * is no `key` on it, not even one that refuses, and the flow's view of the session has no
+   * `onMessage`: a key reaches the gate only from the socket, through `handleKey` below. Nor are
+   * `answered` and `heard` on it: only `handlePrompt` below hands the gate a spoken answer, or tells it
+   * that the caller spoke. Nor are the session's own controls of the gate, for the end of the call, a
+   * platform error, a silence and a question back that the flow queues.
    */
   const gateView: FlowConsentGate = Object.freeze({
     begin: (request: ConfirmationRequest): Confirmation => gate.begin(request),
@@ -391,8 +534,8 @@ export const createCallSession: CreateCallSession = (deps) => {
     end: (reason: ExternalEndReason): void => {
       gate.end(reason);
     },
-    understood: (turn: Turn): void => {
-      gate.understood(turn);
+    understood: (turn: Turn, then?: ReadAgainReason): void => {
+      gate.understood(turn, then);
     },
   });
 
@@ -439,6 +582,22 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   /**
+   * Tells a flow that asks for it what the gate did with a clear yes or no, and how the confirmation
+   * stood right afterwards: a report only, as for a key, after any `consented` or
+   * `confirmationEnded` that the answer caused, and without the words. What the flow says for it is
+   * said in answer to the prompt.
+   */
+  const reportGateAnswer = (result: PendingAnswerResult, prompt: FinalPrompt): void => {
+    if (typeof flow.gateAnswer !== 'function') return;
+    const after = gate.pending();
+    toFlow('gateAnswer', (target) => {
+      queue.inAnswerTo(prompt, () => {
+        flow.gateAnswer?.(result, after, target);
+      });
+    });
+  };
+
+  /**
    * Tells a flow that asks for it that the caller is active, for an input that reaches it in no
    * other way (`CallFlow.callerActive`). The bare fact alone: nothing of what was said or pressed is
    * taken here, so none of it can be handed on. Called last for an input, when the gate, the turns
@@ -472,6 +631,7 @@ export const createCallSession: CreateCallSession = (deps) => {
    */
   const handleKey = (key: DtmfKey): void => {
     turns.invalidate('newInput');
+    silence?.caller('key');
     let result: GateKeyResult;
     try {
       result = gate.key(key);
@@ -496,12 +656,81 @@ export const createCallSession: CreateCallSession = (deps) => {
     toFlow('key', (target) => flow.key(key, target));
   };
 
+  /** What these words are as an answer to a confirmation of this kind. A judge that fails found none. */
+  const answerIn = (words: string, subject: ConfirmationSubject['kind']): YesNoAnswer => {
+    try {
+      const answer: unknown = deps.readAnswer?.(words, subject);
+      return isAnswer(answer) ? answer : 'unclear';
+    } catch {
+      return 'unclear';
+    }
+  };
+
+  /**
+   * Whether a clear yes is one to a question that the flow has asked back, and not to the pending
+   * confirmation: that question is the last line sent, and the caller certainly began after it was
+   * sent, as the one rule judges it from the signs of this utterance. Nothing is asked of whether the
+   * question was heard to its end, since the caller may well speak over it.
+   */
+  const answersQuestionBack = (speech: EndedSpeech): boolean => {
+    const last = queue.lastLine();
+    return last !== null && last.asksBack && speech.began(last.sentAt) === 'after';
+  };
+
+  /**
+   * Offers a final prompt to the gate, before anything else is made of it, while a confirmation is
+   * pending on a call whose spoken answers count. True when it was a clear yes or no to that
+   * confirmation: whatever the gate made of it, the words then go nowhere else, and the flow is told
+   * what became of them. False for every other prompt; for a yes or a no that came once the time of
+   * the confirmation was up; and for a yes to a question that the flow has asked back, which the gate
+   * is never offered. Those go on as every other prompt does.
+   */
+  const settledByGate = (
+    words: string,
+    turn: Turn,
+    speech: EndedSpeech,
+    prompt: FinalPrompt,
+  ): boolean => {
+    if (deps.readAnswer === undefined) return false;
+    const asked = gate.pending();
+    if (asked === null) return false;
+    const answer = answerIn(words, asked.subject.kind);
+    if (answer === 'yes' && answersQuestionBack(speech)) return false;
+    const reply: SpokenReply = Object.freeze({ turn, answer, began: speech.began, questionLast });
+    // What the gate says for it, and what the flow says for an end of the confirmation that it
+    // brings about, is said in answer to the prompt.
+    let result: GateAnswerResult;
+    judging = prompt;
+    try {
+      result = queue.inAnswerTo(prompt, () => gate.answered(reply));
+    } catch {
+      log('error', { event: 'gateFailed' }, 'the consent gate failed on a spoken answer');
+      // As for a key: an answer the gate failed on never becomes anything else.
+      if (answer === 'unclear') return false;
+      queue.callerSpoke(true);
+      reportCallerActive();
+      return true;
+    } finally {
+      judging = null;
+    }
+    if (result === 'not-pending') return false;
+    log(
+      'info',
+      { event: 'spokenAnswer', answer, result },
+      'a spoken answer to a pending confirmation was judged',
+    );
+    if (answer === 'unclear') return false;
+    // The caller has spoken: alerts wait for the quiet window after this.
+    queue.callerSpoke(true);
+    reportGateAnswer(result, prompt);
+    return true;
+  };
+
   const handlePrompt = (prompt: RelayPrompt): void => {
     // A partial prompt is a sign of an utterance that is open, and a final prompt ends it, paused
     // or not. One that may have begun before the flow said that speech starts afresh is marked.
-    let begunBefore = false;
-    if (prompt.final) begunBefore = openSpeech.ended(prompt.text);
-    else openSpeech.sign(false);
+    const speech = prompt.final ? openSpeech.ended(prompt.text) : null;
+    if (speech === null) openSpeech.sign(false);
     // While speech interpretation is paused, a prompt is dropped: its words go nowhere, and the
     // gate, the turns and the queue hear nothing of it. The flow is told only that the caller is
     // active.
@@ -509,20 +738,26 @@ export const createCallSession: CreateCallSession = (deps) => {
       reportCallerActive();
       return;
     }
-    // A partial prompt means the caller is still speaking. A final prompt ends the utterance:
-    // unless the caller speaks again, an interrupted readback is read again after the quiet
-    // window from now.
-    gate.interrupted(prompt.final ? 'utteranceEnded' : 'speaking');
-    // The caller is speaking: alerts and replays wait for the quiet window after this.
-    queue.callerSpoke(prompt.final);
-    // Until the utterance is complete the call does not have the words: nothing is held.
-    if (!prompt.final) {
+    // A partial prompt means the caller is still speaking: alerts and replays wait for the quiet
+    // window after this. Until the utterance is complete the call does not have the words, so it is
+    // no answer, and nothing is held.
+    if (speech === null) {
+      gate.interrupted('speaking');
+      queue.callerSpoke(false);
+      silence?.caller('sound');
       reportCallerActive();
       return;
     }
+    silence?.caller('words');
     const answered: FinalPrompt = { at: clock.now(), answered: false };
     lastPrompt = answered;
     const turn = turns.begin();
+    // A clear yes or no to a pending confirmation is the gate's, and nothing else is made of it.
+    if (settledByGate(prompt.text, turn, speech, answered)) return;
+    // The utterance has ended: unless the caller speaks again, an interrupted readback is read again
+    // after the quiet window from now, and alerts wait for that window too.
+    gate.interrupted('utteranceEnded');
+    queue.callerSpoke(true);
     // The flow has not worked out these words yet: a pending confirmation is held by this turn
     // until the flow says it has, so a 1 pressed meanwhile sends nothing.
     gate.heard(turn);
@@ -530,7 +765,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       turn,
       text: prompt.text,
       mode: digits.mode(),
-      ...(begunBefore ? { begunBefore } : {}),
+      ...(speech.begunBefore ? { begunBefore: true } : {}),
     });
     toFlow('speech', (target) => {
       queue.inAnswerTo(answered, () => {
@@ -559,6 +794,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     gate.interrupted('speaking');
     turns.invalidate('interruption');
     queue.callerInterrupted();
+    silence?.caller('interruption');
     reportCallerActive();
   };
 
@@ -633,6 +869,7 @@ export const createCallSession: CreateCallSession = (deps) => {
         const callerSpeaking = callerSpeakingOf(message);
         if (callerSpeaking !== null) {
           openSpeech.sign(callerSpeaking.reportsStart);
+          silence?.caller('sound');
           reportCallerActive();
         }
         return;
@@ -734,6 +971,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       digits.close();
       queue.close();
       stopGate('over');
+      silence?.stop();
       awaited.clear();
       try {
         stopPlayback();

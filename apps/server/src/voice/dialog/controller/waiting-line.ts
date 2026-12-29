@@ -17,13 +17,13 @@ import { oneMoment } from '../../templates/waiting.js';
  * It is queued as an aside (`FlowSpeechQueue.sayAside`): it is never the last thing said, for 7 and a
  * spoken repeat, and never the reply that the reply latency measures.
  *
- * Never while a confirmation waits for its key, a draft's or a withdrawal's. The consent gate reads
- * an interrupted readback again after a quiet window counted from the final prompt, as long as this
- * wait, and arms only once the playback tracker has reported that reading as finished. Lines sent
- * close together are played in one stretch, and the tracker gives one answer for the whole of it. So
- * this line beside a reading could delay the arming, or leave the reading unproven and have it read
- * once more. The caller of a pending confirmation has the reading itself to hear, so nothing is said
- * here. A gate that cannot be read counts as having one pending.
+ * Never while a confirmation waits for its answer, a draft's or a withdrawal's. The consent gate
+ * reads an interrupted readback again after a quiet window counted from the final prompt, as long as
+ * this wait, and arms only once the playback tracker has reported that reading as finished. Lines
+ * sent close together are played in one stretch, and the tracker gives one answer for the whole of
+ * it. So this line beside a reading could delay the arming, or leave the reading unproven and have it
+ * read once more. The caller of a pending confirmation has the reading itself to hear, so nothing is
+ * said here. A gate that cannot be read counts as having one pending.
  */
 
 /**
@@ -37,6 +37,15 @@ export const WAITING_LINE_AFTER_MS = 1_500;
 export function nothingPending(session: FlowSession): boolean {
   try {
     return session.gate.pending() === null;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the consent gate surely holds a confirmation. False when it cannot be read. */
+export function confirmationPending(session: FlowSession): boolean {
+  try {
+    return session.gate.pending() !== null;
   } catch {
     return false;
   }

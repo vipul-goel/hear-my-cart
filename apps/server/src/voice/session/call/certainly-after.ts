@@ -1,3 +1,5 @@
+import type { SpeechStart } from '../types.js';
+
 /*
  * Whether the caller certainly began an utterance after a moment of the call.
  *
@@ -7,8 +9,9 @@
  * every doubt is answered no: the words may have begun before the moment, and must not be used as if
  * they had been said after it.
  *
- * One function, with everything it judges by handed to it: it reads no clock and keeps nothing. The
- * moment is the caller's of the function to name.
+ * One rule, with everything it judges by handed to it: it reads no clock and keeps nothing. The
+ * moment is the caller's of the function to name. `startOfSpeech` says besides why it is not certain:
+ * the speech began too early, or its beginning is not known.
  */
 
 /**
@@ -59,8 +62,8 @@ export interface UtteranceAndMoment {
   /** The window after the moment that is asked for. The longer of it and `WINDOW_AT_LEAST_MS` is used. */
   readonly guardMs: number;
   /**
-   * When the last final prompt before this one came in, used or dropped, or null when none has come
-   * in since the moment.
+   * When the last final prompt before this one came in, used or dropped, or null when none has. One
+   * that came in before the moment decides nothing.
    */
   readonly earlierFinalAt: number | null;
   /** The first sign of the utterance, or null when none came before its words. */
@@ -88,30 +91,35 @@ export function countSpokenWords(transcript: string): number {
 }
 
 /**
- * Did this utterance certainly begin after this moment? The window is `guardMs` or
+ * When did this utterance begin, held against this moment? The window is `guardMs` or
  * `WINDOW_AT_LEAST_MS`, whichever is longer. The first of these that applies decides:
- * 1. Another final prompt came in since the moment, at least the window after it: yes. This one began
- *    once the words of that one were over, and the platform is taken to hand words over within the
- *    window. After a final prompt that came in sooner, this one can still be from before the moment,
- *    and the other parts decide.
+ * 1. Another final prompt came in since the moment, at least the window after it: `after`. This one
+ *    began once the words of that one were over, and the platform is taken to hand words over within
+ *    the window. After a final prompt that came in sooner, this one can still be from before the
+ *    moment, and the other parts decide.
  * 2. The first sign of the utterance came before the moment, with it, or inside the window, whatever
- *    sign it was: no, however late the words come.
+ *    sign it was: `early`, however late the words come.
  * 3. The first sign was the platform's report that the caller began to speak, and it came at least
- *    `KNOWN_START_LEAD_MS` before the words: yes.
+ *    `KNOWN_START_LEAD_MS` before the words: `after`.
  * 4. The start is not known, since there was no sign, or the first one came together with the words
- *    or was of another kind: yes only if the words came so long after the moment that even slow
- *    speech of so many words, handed over late, fits in between. Otherwise no. A report of a start
- *    that follows another sign does not make the start known.
+ *    or was of another kind: `after` only if the words came so long after the moment that even slow
+ *    speech of so many words, handed over late, fits in between. Otherwise `unknown`. A report of a
+ *    start that follows another sign does not make the start known.
  */
-export function certainlyBeganAfter(utterance: UtteranceAndMoment): boolean {
+export function startOfSpeech(utterance: UtteranceAndMoment): SpeechStart {
   const { moment, guardMs, earlierFinalAt, firstSign, wordsAt, words } = utterance;
   const windowEndsAt = moment + Math.max(guardMs, WINDOW_AT_LEAST_MS);
-  if (earlierFinalAt !== null && earlierFinalAt >= windowEndsAt) return true;
+  if (earlierFinalAt !== null && earlierFinalAt >= windowEndsAt) return 'after';
   if (firstSign !== null) {
-    if (!(firstSign.at >= windowEndsAt)) return false;
-    if (firstSign.reportsStart && wordsAt - firstSign.at >= KNOWN_START_LEAD_MS) return true;
+    if (!(firstSign.at >= windowEndsAt)) return 'early';
+    if (firstSign.reportsStart && wordsAt - firstSign.at >= KNOWN_START_LEAD_MS) return 'after';
   }
   const spokenWithinMs =
     UNKNOWN_START_BASE_MS + UNKNOWN_START_PER_WORD_MS * countSpokenWords(words);
-  return wordsAt - moment >= spokenWithinMs;
+  return wordsAt - moment >= spokenWithinMs ? 'after' : 'unknown';
+}
+
+/** Did this utterance certainly begin after this moment? Every doubt is answered no. */
+export function certainlyBeganAfter(utterance: UtteranceAndMoment): boolean {
+  return startOfSpeech(utterance) === 'after';
 }

@@ -21,6 +21,7 @@ import type {
 } from '../../../services/facade.js';
 import {
   MAX_INTERRUPTED_READBACKS,
+  UNCOUNTED_YES_REASONS,
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationId,
@@ -28,10 +29,19 @@ import {
   type ConfirmationSubject,
   type ConsumedKeyResult,
   type FlowSession,
+  type PendingAnswerResult,
+  type ReadAgainReason,
+  type ReadingContext,
   type Utterance,
   type UtteranceId,
 } from '../../session/types.js';
-import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import {
+  ANSWER_KEYS,
+  ANSWER_KEYS_ALONE,
+  draftReadback,
+  withdrawOffer,
+  type QuestionEnding,
+} from '../../templates/readback/index.js';
 import { statedByRefusal } from '../resolve/index.js';
 import type { CreateDraftDialog, DialogDeps, DraftDialog, ProposedChange } from '../types.js';
 import {
@@ -41,6 +51,7 @@ import {
   draftEndedText,
   draftRefusalText,
   keyResultText,
+  namedCancelText,
   submitRefusalText,
   withdrawRefusalText,
   withdrawalEndedText,
@@ -51,39 +62,52 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 
 /*
  * The draft dialog of one call: a validated change becomes a draft, its readback is read through
- * the consent gate, and a request is sent only from `consented`, after one fresh key 1 once the
- * readback has finished. The same gate offers to withdraw an open request that is still
- * unapproved.
+ * the consent gate, and a request is sent only from `consented`, after one fresh key 1 or one clear
+ * spoken yes once the readback has finished. The same gate offers to withdraw an open request that
+ * is still unapproved.
  *
  * What it keeps to:
  * - Only `consented` sends or withdraws, and only for a confirmation this dialog opened that the
  *   gate reports as consumed and no longer holds as pending: it calls `submit` for a draft, or
  *   `withdraw` for a withdrawal, once, with that confirmation as the consent. It keeps the IDs of
  *   the confirmations it opened; a consent or an ending for any other ID does nothing, and neither
- *   does a report of a confirmation the gate has not closed. Nothing else here calls either.
+ *   does a report of a confirmation the gate has not closed. Nothing else here calls either. Of each
+ *   consent to withdraw it tells the conversation once whether the request was withdrawn, as soon as
+ *   that is known (`withdrawn`).
  * - A refused draft opens nothing. It leaves an earlier draft and its confirmation as they were,
  *   unless the earlier draft is no longer current (the book replaced it before the refusal): then
- *   that confirmation ends without a word as `replaced`, since a 1 for it could only fail.
- * - A draft ends by consent, by 2 or the keypad menu (`cancelled`), by pause, by its own expiry,
- *   by a new draft (`replaced`), when its target line changes, and when the call ends or the lane
- *   is reset. Speech never ends one: the gate replays an interrupted readback by itself.
+ *   that confirmation ends without a word as `replaced`, since a yes or a 1 for it could only fail.
+ * - A draft ends by consent, by 2, a clear spoken no or the keypad menu (`cancelled`), by pause, by
+ *   its own expiry, by a new draft (`replaced`), when its target line changes, and when the call ends
+ *   or the lane is reset. No other words end one, but for a change they ask for: the gate replays an
+ *   interrupted readback by itself.
+ * - The question of a confirmation is read as it is, and names no key, but for these cases, looked at
+ *   as each reading is sent (`endingOf`). While speech is paused only a key can be an answer, so it
+ *   is read with the keys alone. Once the caller has asked which keys there are, or once
+ *   `KEYS_AFTER_FAILED_ANSWERS` answers in a row have come to nothing, it is read with the keys that
+ *   answer it as well, until a question about the bill is answered. Answers that came to nothing
+ *   bring the keys only when the playback tracker has told anything of a reading of this
+ *   confirmation: until then a 1 could not count either, and is not offered. Such an answer is a
+ *   clear yes that the gate did not count (`gateAnswer`), or words that asked for nothing the call can
+ *   take up (`asking`).
  * - A draft's readback states facts of the bill, so no reading of it is said while the call's view
  *   of the bill is not available, the condition under which a question about the bill is not
  *   answered either. Such a reading renders to no words, which the gate treats as no reading: it
  *   says `READBACK_WITHHELD` in its place, never arms on that line, and tries the reading again at
- *   7 and after the caller speaks. Until a reading renders with words, the gate counts no reading
- *   it loses to the caller's speech as an interrupted readback, since none was said. The draft and
- *   its confirmation stay meanwhile.
+ *   7, after the caller speaks, and whenever the question is to be asked again. Until a reading
+ *   renders with words, the gate counts no reading it loses to the caller's speech as an interrupted
+ *   readback, since none was said. The draft and its confirmation stay meanwhile.
  * - A withdraw offer is bound to the open request as it stands when it is made, and only while
- *   that request is unapproved. It ends by consent, by 2 or the keypad menu (`cancelled`), by
- *   pause, by its own expiry after `WITHDRAW_OFFER_MS`, by another confirmation (`replaced`), when
- *   the call ends or the lane is reset, and as `targetChanged` when the request's status changes or
- *   the cashier approves it. Its words are said only while the request still stands as offered, so
- *   no reading or replay offers a request that was approved before the call heard of it; and any
- *   key the gate takes while it no longer stands ends it at once, before the gate's own words about
- *   that key are sent: a 2 as `cancelled`, and any other as `targetChanged`. The keys the gate
- *   leaves to the call are not reported here: the hash key, once the replays have stopped, and a
- *   star that pauses speech end it as ever, and a star that turns speech on again leaves it waiting.
+ *   that request is unapproved. It ends by consent, by 2, a clear spoken no or the keypad menu
+ *   (`cancelled`), by pause, by its own expiry after `WITHDRAW_OFFER_MS`, by another confirmation
+ *   (`replaced`), when the call ends or the lane is reset, and as `targetChanged` when the request's
+ *   status changes or the cashier approves it. Its words are said only while the request still stands
+ *   as offered, so no reading or replay offers a request that was approved before the call heard of
+ *   it. While it no longer stands, any key the gate takes ends it at once, and so does a clear yes,
+ *   or anything the caller says that has its question read again, before the gate's own words are
+ *   sent: a 2 and a no as `cancelled`, and any other as `targetChanged`. The keys the gate leaves to
+ *   the call are not reported here: the hash key, once the replays have stopped, and a star that
+ *   pauses speech end it as ever, and a star that turns speech on again leaves it waiting.
  * - It hears the call's basket and messages from the moment it is built:
  *   - a change of the target line, or a view made whole again that shows the line changed or gone,
  *     ends the pending draft confirmation as `targetChanged`;
@@ -123,8 +147,14 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   to try again" in place of the words for hearing the request again. The line for a held 1
  *   reads the view before the confirmation, since reading it can end the confirmation. An offer's
  *   lines read no view, and their words do not change.
+ * - `gateAnswer` is a report as well, of a clear yes or no, and never consent. For a yes that did not
+ *   count it ends a withdraw offer that no longer stands, as above, and otherwise counts the answer
+ *   as one that came to nothing. It says nothing: the gate has said so, and reads the question again,
+ *   which is worded after this. For a no that cancelled a draft after the call had asked back
+ *   another question, it has the line for that ending name the request that is gone, since the
+ *   caller may have meant the other question.
  * - `waiting` gives the confirmation waiting now as a line said now words it, for the controller's
- *   recovery prompt and refusals, and here for the refusal of a draft and the line for a held 1
+ *   refusals and its help, and here for the refusal of a draft and the line for a held 1
  *   (`stageOf`): the gate's own state, except that a draft whose reading was not read, as above,
  *   with no reading read since (a reading lost before it was sent is not read), counts as being
  *   read, also once the replays have stopped, since the gate then tries that reading again by
@@ -133,7 +163,7 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   for either. It only reads: the gate's pending confirmation, this dialog's records, and for an
  *   offer the open request.
  * - It says only: why a draft was refused, followed in the same line, while a confirmation of this
- *   dialog waits for its key, by what is still waiting and the keys that act on it, as `waiting`
+ *   dialog waits for its answer, by what is still waiting and the keys that act on it, as `waiting`
  *   gives it when the line is sent (nothing while it is being read, nothing after `notLinked` or
  *   `basketClosed`, when that request could not be sent either, nothing after a reason with no
  *   words of its own, and nothing in answer to a speech turn that is not known by then to have
@@ -142,7 +172,7 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
  *   "7 to try again" while the view read for the line shows that the bill cannot be checked); why
  *   a send or a withdrawal was refused (never a word of success: the request's status is the
  *   controller's to say); how a confirmation ended without consent; and what happened to a key.
- *   The readback and the withdraw offer are the gate's.
+ *   The readback, the withdraw offer and what is said for a yes that did not count are the gate's.
  * - Every failure of a step it takes is logged (`draftDialogFailed`) and counted (`failures`). A
  *   read that fails on its own (of the view, the open request, the current draft or the gate's
  *   pending confirmation) is neither logged nor counted: it answers as if there were nothing there,
@@ -157,6 +187,13 @@ import { waitingStage, type Waiting, type WaitingStage } from './waiting.js';
 /** How long a withdraw offer stays open: as long as a draft. */
 export const WITHDRAW_OFFER_MS = 45_000;
 
+/**
+ * From this many failed answers in a row, the question of a confirmation is read with the keys that
+ * answer it as well (docs/FEATURES.md, section 6.5): the call has then failed to understand twice.
+ * That is so only on a call on which a 1 can count, as far as is known (`endingOf`).
+ */
+export const KEYS_AFTER_FAILED_ANSWERS = 2;
+
 /** The one coalescing key of every line about a key the gate took. */
 export const KEY_RESULT_COALESCE_KEY = 'draftKeyResult';
 
@@ -166,6 +203,11 @@ const UNAPPROVED: ReadonlySet<RequestStatus> = new Set<RequestStatus>([
   'DELIVERED',
   'DISCUSS',
 ]);
+
+/** What the gate made of a clear yes that did not count and left its confirmation pending. */
+const ASKED_AGAIN: ReadonlySet<PendingAnswerResult> = new Set<PendingAnswerResult>(
+  UNCOUNTED_YES_REASONS.filter((reason) => reason !== 'stale'),
+);
 
 /** Words read when the view could not be read: they state no fact about the bill. */
 const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
@@ -200,6 +242,20 @@ interface DraftReadings {
   withheldUncounted: boolean;
 }
 
+/**
+ * What became of the answers to the question of a confirmation, for how its next reading ends
+ * (`endingOf`). An answered question about the bill sets both back.
+ */
+interface Asking {
+  /**
+   * The answers in a row that came to nothing: a clear yes that the gate did not count, or words
+   * that asked for nothing the call can take up.
+   */
+  failed: number;
+  /** Whether the caller has asked which keys there are. */
+  keysAsked: boolean;
+}
+
 /** A draft confirmation this dialog opened. */
 interface DraftRecord {
   readonly kind: 'draft';
@@ -208,6 +264,7 @@ interface DraftRecord {
   readonly lineVersion: Version;
   readonly item: SpokenItem;
   readonly readings: DraftReadings;
+  readonly asking: Asking;
 }
 
 /** A withdraw offer this dialog opened. */
@@ -216,6 +273,7 @@ interface WithdrawalRecord {
   readonly requestId: RequestId;
   readonly version: Version;
   readonly item: SpokenItem | null;
+  readonly asking: Asking;
 }
 
 type Opened = DraftRecord | WithdrawalRecord;
@@ -237,7 +295,7 @@ interface Answer {
 }
 
 /**
- * The confirmation waiting for its key, as a line in answer to a speech turn words it: as it
+ * The confirmation waiting for its answer, as a line in answer to a speech turn words it: as it
  * stands once the turn is known to have been reported to the gate as worked out, and for a line
  * that answers no speech turn; otherwise as being read, so that the line is said alone and names no
  * key, since the gate may still hold the confirmation for that turn and a 1 would then not count.
@@ -275,6 +333,11 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   let withheldLine: UtteranceId | null = null;
   /** Which reading of which confirmation the last line about an early key was for. */
   let keyLineFor: string | null = null;
+  /**
+   * The line that says a draft was cancelled, from the report of that ending until the report of the
+   * key or the answer that ended it: whether it names the request that is gone.
+   */
+  let cancelledLine: { named: boolean } | null = null;
   /** How many failures this dialog has logged (`draftDialogFailed`, `DraftDialog.failures`). */
   let failuresLogged = 0;
   /** The answer to a speech turn the conversation is acting on now, from `begin` to `end`. */
@@ -551,11 +614,59 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
 
   /**
    * A pending draft confirmation of this dialog whose draft is no longer the call's current one
-   * could only fail at a 1: it ends without a word.
+   * could only fail at a yes or a 1: it ends without a word.
    */
   const endIfDraftGone = (): void => {
     const record = pendingRecord();
     if (record?.kind === 'draft' && currentDraftId() !== record.draftId) endPending('replaced');
+  };
+
+  /**
+   * A pending withdraw offer whose request no longer stands as offered ends now: no answer can
+   * withdraw the request, and a reading of the offer has no words. A reading sent from then on cannot
+   * arm the gate, and the gate's own check of the request's version refuses a yes or a 1 after one
+   * said before. The gate drops its own lines for the offer that are still unsent, and the ending
+   * says that the status changed. The offer stays when the gate cannot be read here, or fails to end
+   * it. True when it was one.
+   */
+  const endIfOfferGone = (): boolean => {
+    const offered = pendingRecord();
+    if (offered?.kind !== 'withdrawal' || standsAsOffered(offered)) return false;
+    endPending('targetChanged');
+    return true;
+  };
+
+  /** An answer to the question of this confirmation came to nothing. */
+  const answerFailed = ({ asking }: Opened): void => {
+    asking.failed += 1;
+  };
+
+  /** Whether speech is paused now. When that cannot be read, it is taken as heard. */
+  const speechPaused = (session: FlowSession): boolean => {
+    try {
+      return session.paused();
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * How the question of this confirmation ends in the reading that is sent now:
+   * - with the keys alone while speech is paused, since nothing said can be an answer then;
+   * - with the keys beside yes and no, once the caller has asked which keys there are;
+   * - the same once answers have failed, but only when the tracker has told anything of a reading of
+   *   this confirmation. On a call whose tracker never does, a 1 can count no more than a yes;
+   * - otherwise with the question itself.
+   */
+  const endingOf = (
+    session: FlowSession,
+    { asking }: Opened,
+    reading: ReadingContext,
+  ): QuestionEnding => {
+    if (speechPaused(session)) return ANSWER_KEYS_ALONE;
+    if (asking.keysAsked) return ANSWER_KEYS;
+    const failed = asking.failed >= KEYS_AFTER_FAILED_ANSWERS;
+    return failed && reading.playbackKnown() ? ANSWER_KEYS : '';
   };
 
   /**
@@ -593,10 +704,18 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     say(session, () => submitRefusalText(reason, record.item));
   };
 
-  /** Asks for the withdrawal once, and acts once when the answer settles. */
-  const withdraw = (consent: Confirmation, session: FlowSession): void => {
+  /**
+   * Asks for the withdrawal once, and acts once when the answer settles. Whether the request was
+   * withdrawn is told last (`withdrawn`), once what this dialog says for it is queued.
+   */
+  const withdraw = (
+    consent: Confirmation,
+    session: FlowSession,
+    withdrawn: (went: boolean) => void,
+  ): void => {
     const refused = (reason: WithdrawRefusal | null): void => {
       say(session, () => withdrawRefusalText(reason));
+      withdrawn(false);
     };
     let answer: Promise<Result<Request, WithdrawRefusal>>;
     try {
@@ -610,6 +729,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       (result) => {
         if (result.ok) {
           log({ event: 'requestWithdrawn' }, 'a request was withdrawn');
+          withdrawn(true);
           return;
         }
         log({ event: 'withdrawalRefused', reason: result.error }, 'a request was not withdrawn');
@@ -646,7 +766,15 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         break;
     }
     const words = draftEndedText(reason, record.item);
-    if (words !== null) say(session, () => words);
+    if (words === null) return;
+    if (reason !== 'cancelled') {
+      say(session, () => words);
+      return;
+    }
+    // The report of what ended it comes right after this one, before the line is sent (`gateAnswer`).
+    const line = { named: false };
+    cancelledLine = line;
+    say(session, () => (line.named ? namedCancelText(record.item) : words));
   };
 
   const withdrawalEnded = (
@@ -741,10 +869,15 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
    * in its place. Reading the view can end the confirmation (a view made whole again may show the
    * line changed): nothing is read for a confirmation that has ended.
    */
-  const draftReadbackNow = (record: DraftRecord, facts: DraftFacts): string => {
+  const draftReadbackNow = (
+    session: FlowSession,
+    record: DraftRecord,
+    facts: DraftFacts,
+    reading: ReadingContext,
+  ): string => {
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
-    const words = draftReadback(facts);
+    const words = draftReadback(facts, endingOf(session, record, reading));
     if (words !== '') {
       record.readings.withheldAt = null;
       record.readings.withheldUncounted = false;
@@ -855,7 +988,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       log({ event: 'draftRefused', reason }, 'a draft was refused');
       // A refusal leaves the earlier draft, unless the book had already replaced it.
       endIfDraftGone();
-      // One line: the refusal, then what still waits for its key as it stands when the line is
+      // One line: the refusal, then what still waits for its answer as it stands when the line is
       // sent, unless the line answers a speech turn not known by then to have been reported to the
       // gate as worked out, its own or, said again, a later spoken repeat's: then the refusal alone
       // (`asAnswered`). The view is read first, since reading it can end the confirmation; it also
@@ -886,8 +1019,9 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       lineVersion,
       item: facts.line.item,
       readings: { withheldAt: null, withheldUncounted: false },
+      asking: { failed: 0, keysAsked: false },
     };
-    // A readback that cannot state the draft exactly is never opened: nothing could invite a 1.
+    // A readback that cannot state the draft exactly is never opened: nothing could ask for a yes.
     const confirmation =
       draftReadback(facts) === ''
         ? null
@@ -895,7 +1029,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
             subject: { kind: 'draft', draftId },
             targetVersion: lineVersion,
             currentTargetVersion: () => facades.draft.targetVersion(draftId),
-            readback: () => draftReadbackNow(record, facts),
+            readback: (reading) => draftReadbackNow(session, record, facts, reading),
             // The gate asks for these only when the reading it waits on rendered to no words.
             readbackWithheld: () => {
               const count = interruptionsOf(session, record);
@@ -932,6 +1066,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       requestId,
       version,
       item: itemOf(now.lineId),
+      asking: { failed: 0, keysAsked: false },
     };
     const confirmation = open(session, record, {
       subject: { kind: 'withdrawal', requestId },
@@ -941,8 +1076,12 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         return current?.requestId === requestId ? current.version : null;
       },
       // Rendered as each reading is sent: an offer for a request approved since is never read, even
-      // before the call hears of the approval. A key meanwhile ends the offer (`gateKey`).
-      readback: () => (standsAsOffered(record) ? withdrawOffer(record.item) : ''),
+      // before the call hears of the approval. A key or an answer meanwhile ends the offer
+      // (`endIfOfferGone`).
+      readback: (reading) =>
+        standsAsOffered(record)
+          ? withdrawOffer(record.item, endingOf(session, record, reading))
+          : '',
       expiresAt: clock.now() + WITHDRAW_OFFER_MS,
     });
     if (confirmation !== null) {
@@ -1026,8 +1165,14 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       }
     },
 
-    consented(confirmation: Confirmation, session: FlowSession): void {
+    consented(
+      confirmation: Confirmation,
+      session: FlowSession,
+      withdrawn: (went: boolean) => void = () => undefined,
+    ): void {
       last = session;
+      /** Whether the request facade was asked: only then is there an answer to wait for. */
+      let asked = false;
       try {
         // Only the gate's report of the one consent sends anything: it gives the confirmation as
         // consumed, and no longer holds it as pending.
@@ -1039,10 +1184,13 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
           failed('consent');
           return;
         }
+        asked = true;
         if (record.kind === 'draft') send(confirmation, record, session);
-        else withdraw(confirmation, session);
+        else withdraw(confirmation, session, withdrawn);
       } catch {
         failed('consent');
+      } finally {
+        if (!asked && confirmation.subject.kind === 'withdrawal') withdrawn(false);
       }
     },
 
@@ -1052,6 +1200,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       session: FlowSession,
     ): void {
       last = session;
+      cancelledLine = null;
       try {
         // The gate reports an ending with the confirmation closed, cancelled or expired, and no
         // longer pending.
@@ -1069,20 +1218,13 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
 
     gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void {
       last = session;
+      cancelledLine = null;
       try {
         // First, whatever the gate did with the key, short of ending the offer itself: a withdraw
-        // offer whose request no longer stands as offered ends now. A reading of it sent from then
-        // on has no words, so it cannot arm the gate; one said before can have, and the gate's own
-        // check of the request's version then refuses a 1. The gate drops its own lines for the
-        // offer that are still unsent: a re-prompt, or the offer read again. Its ending says the
-        // status changed. Only a key the gate took comes here: a star, or the hash key once the
-        // replays have stopped, goes to the call, and a star that turns speech on again ends
-        // nothing. An offer also stays when the gate cannot be read here, or fails to end it.
-        const offered = pendingRecord();
-        if (offered?.kind === 'withdrawal' && !standsAsOffered(offered)) {
-          endPending('targetChanged');
-          return;
-        }
+        // offer whose request no longer stands as offered ends now. Only a key the gate took comes
+        // here: a star, or the hash key once the replays have stopped, goes to the call, and a star
+        // that turns speech on again ends nothing.
+        if (endIfOfferGone()) return;
         // A 7 or a re-prompt started a later reading: a line still waiting with the words said in
         // place of an earlier reading is not said after it.
         if (result === 'repeating' || result === 'reprompted') dropWithheldLine(session);
@@ -1142,6 +1284,58 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
         failed('key');
       }
     },
+
+    gateAnswer(
+      result: PendingAnswerResult,
+      pending: Confirmation | null,
+      session: FlowSession,
+    ): void {
+      last = session;
+      const cancelled = cancelledLine;
+      cancelledLine = null;
+      try {
+        if (result === 'cancelled') {
+          // After a question the call has asked back, the caller may have meant the no for that
+          // one: the line that waits says which request is gone.
+          if (cancelled !== null && session.speech.askedBackLast?.() === true)
+            cancelled.named = true;
+          return;
+        }
+        // A yes that counted, or that found the target changed, ended the confirmation: that is
+        // spoken for already. Any other did not count: the gate says so and reads the question
+        // again, worded after this report. But an offer whose request no longer stands as offered
+        // ends now, as it does for a key.
+        if (!ASKED_AGAIN.has(result) || endIfOfferGone()) return;
+        const record = pending === null ? undefined : opened.get(pending.id);
+        if (record === undefined) return;
+        answerFailed(record);
+        dropWithheldLine(session);
+      } catch {
+        failed('answer');
+      }
+    },
+
+    asking: Object.freeze({
+      again(reason: ReadAgainReason, session: FlowSession): void {
+        last = session;
+        try {
+          if (endIfOfferGone()) return;
+          const record = pendingRecord();
+          if (record === null) return;
+          if (reason === 'unclear') answerFailed(record);
+          else if (reason === 'asked') record.asking.keysAsked = true;
+          dropWithheldLine(session);
+        } catch {
+          failed('question');
+        }
+      },
+      answered(): void {
+        const asking = pendingRecord()?.asking;
+        if (asking === undefined) return;
+        asking.failed = 0;
+        asking.keysAsked = false;
+      },
+    }),
 
     waiting(session: FlowSession): Waiting | null {
       // Reads only: no gate call but `pending`, and nothing kept or changed.

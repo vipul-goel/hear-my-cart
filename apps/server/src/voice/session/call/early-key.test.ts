@@ -242,6 +242,7 @@ function call(
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => UNCERTAIN,
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'The message was interrupted three times, so nothing was sent.',
       feedLoss: () => 'There is a connection problem.',
     },

@@ -40,7 +40,9 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * session to read; nothing is noted of it. An aside (`FlowSpeechQueue.sayAside`), such as "One
  * moment.", is handed on as it is, and the view notes nothing of the line itself. It is not watched,
  * never counts as waiting, as the last answer sent or as the last line said, and is not told to
- * `rendered`. Once the end of the call was asked, the session does not queue it.
+ * `rendered`. Once the end of the call was asked, the session does not queue it. What the session
+ * says of the lines it has sent (`cutUnheard`, `askedBackLast`) is asked of it each time; where it
+ * does not say it, the answer is no.
  *
  * Which ids are noted. While the conversation watches (`watch`), `say` notes the id of each answer
  * it queues: in `said` when it has no coalescing key, as every dialog says its lines but for the
@@ -112,7 +114,8 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  *   review total, queued while a menu was open, does not.
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent, and with it what the line states (`states`), so
- * that the line said again states it too.
+ * that the line said again states it too, and whether it is a question asked back (`asksBack`), so
+ * that it is asked back again.
  *
  * What the last answer was sent as (`lastAnswer`). With the last answer sent, when it is from outside
  * the menu, the view gives the id the queue sent it under: its own for the first rendering, and for
@@ -182,6 +185,9 @@ export interface SentAnswer extends Pick<Utterance, 'render' | 'states'> {
   readonly aboutWatch: boolean;
 }
 
+/** An answer that was sent, as the conversation queues it again. */
+export type AnswerAgain = Pick<Utterance, 'render' | 'states' | 'asksBack'>;
+
 /** The ids that came back for the lines queued through a view while the conversation watched. */
 export interface Queued {
   /** Answers queued with `say`, with no coalescing key. */
@@ -248,10 +254,11 @@ export interface WatchedSessions {
   lastSentIsMenuLine(view: FlowSession): boolean;
   /**
    * The last answer sent through the view of a session from outside the keypad menu (see the
-   * header): its own render function, and what it was queued with to say what its words state. Null
-   * when none has been sent, and for a session never viewed.
+   * header): its own render function, what it was queued with to say what its words state, and
+   * whether it is a question asked back. Null when none has been sent, and for a session never
+   * viewed.
    */
-  lastSentOutsideMenu(view: FlowSession): Pick<Utterance, 'render' | 'states'> | null;
+  lastSentOutsideMenu(view: FlowSession): AnswerAgain | null;
   /**
    * The last answer sent through the view of a session, with the id it was sent under (see the
    * header). Null when that answer is a line of the keypad menu or has no known id, when none has
@@ -300,6 +307,8 @@ interface Line {
   readonly render: () => string;
   /** What the line was queued with to say what its words state, if anything. */
   readonly states?: Utterance['states'];
+  /** True for a question that the call asked back (`Utterance.asksBack`). */
+  readonly asksBack: boolean;
   /** The id it was last sent under; null while that is not known. */
   sentAs: UtteranceId | null;
   /** True for a line marked as one of the keypad menu (`markMenuLines`). */
@@ -540,6 +549,7 @@ export function watchSessions(
       const line: Line = {
         render,
         states,
+        asksBack: utterance.asksBack === true,
         sentAs: null,
         menuLine: false,
         inMenu: menuOpenNow(),
@@ -628,6 +638,7 @@ export function watchSessions(
       },
       waiting: (): number => session.speech.waiting(),
       cutUnheard: (id: UtteranceId): boolean => session.speech.cutUnheard?.(id) === true,
+      askedBackLast: (): boolean => session.speech.askedBackLast?.() === true,
       ...(sayAside === undefined ? {} : { sayAside }),
     });
     const view: FlowSession = Object.freeze({
@@ -710,7 +721,7 @@ export function watchSessions(
   const lastSentIsMenuLine = (view: FlowSession): boolean =>
     known.get(view)?.track.last?.menuLine === true;
 
-  const lastSentOutsideMenu = (view: FlowSession): Pick<Utterance, 'render' | 'states'> | null =>
+  const lastSentOutsideMenu = (view: FlowSession): AnswerAgain | null =>
     known.get(view)?.track.outside ?? null;
 
   const lastAnswer = (view: FlowSession): SentAnswer | null => {

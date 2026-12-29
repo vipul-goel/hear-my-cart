@@ -18,13 +18,15 @@ import { conversationParts, createConversationFlow } from './index.js';
 import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
 
 /*
- * What follows a refusal while a confirmation waits for its key (docs/TEST_PLAN.md, T06;
+ * What follows a refusal while a confirmation waits for its answer (docs/TEST_PLAN.md, T06;
  * docs/FEATURES.md, F05): the refusal and, in the same line, what is still waiting with the keys
  * that act on it in the state it is in as the line is sent. The resolver's refusals are followed
  * so, and so are the draft dialog's refusal of a new change and the open-request line said in place
- * of a question back. The line is queued once, with one render function, and worded when it is
- * sent: a repeat of it after the confirmation ended names nothing still waiting, and says the line
- * that the call cannot help with "Press 0 for help." again.
+ * of a question back. One refusal is not: "I can't help with that." is said alone, as the words
+ * asked for nothing the call can take up, and the question of the confirmation is read again after
+ * it. Each line is queued once, with one render function, and worded when it is sent: a repeat of it
+ * after the confirmation ended names nothing still waiting, and says the line that the call cannot
+ * help with "Press 0 for help." again.
  *
  * What must hold:
  * - the words after the refusal change nothing: worded again, they ask the call's session for the
@@ -32,7 +34,8 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  *   confirmation as it was;
  * - a refusal counts as worked out, so the 1 the words offer counts at once;
  * - the words are never sent to the model, and state no fact of the bill;
- * - the refusal and the words after it are one line, worded as it is sent.
+ * - the refusal and the words after it are one line, worded as it is sent;
+ * - after a question that is read again, a 1 counts only once that reading was heard to its end.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The resolver answers each
@@ -48,6 +51,12 @@ const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was s
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const REQUEST_OPEN = 'A request is already open. Press 6 for its status.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
+const TOO_EARLY =
+  'That key came before the message finished, so it did not count. Nothing was sent.';
+const ONE_AT_A_TIME = 'Please ask for one thing at a time.';
+/** The question of the removal, as the gate reads it. */
+const REMOVAL_QUESTION =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const REMOVAL_WAITING =
   'Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
 const OFFER_WAITING =
@@ -288,42 +297,60 @@ function answerWith(current: Call, line: RefusalLine): void {
 }
 
 describe('[T06] a refusal and what is still waiting are one line, worded as it is sent', () => {
-  it('[T06] the line is queued once, with one render function: with the removal armed it gives the refusal and the removal still waiting; once 2 has cancelled the removal, the same function gives the refusal alone, with 0 for help', async () => {
-    const { h, resolver } = await call();
-    await removalArmed(h);
-    resolver.next = UNSUPPORTED;
-    const queued = h.queued.length;
+  it.each([
+    {
+      // The refusal and what still waits; once cancelled, the refusal alone.
+      what: 'a quantity out of range',
+      refusal: OUT_OF_RANGE_REFUSAL,
+      whileWaiting: `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
+      after: [],
+      onceCancelled: OUT_OF_RANGE,
+    },
+    {
+      // The refusal alone, and the question again after it; once cancelled, 0 for help as well.
+      what: 'something the call cannot help with',
+      refusal: UNSUPPORTED,
+      whileWaiting: CANNOT_HELP,
+      after: [REMOVAL_QUESTION],
+      onceCancelled: CANNOT_HELP_WITH_HELP_KEY,
+    },
+  ])(
+    '[T06] $what: the line is queued once, with one render function, worded with the removal armed as it waits, and once 2 has cancelled the removal as if nothing waited',
+    async ({ refusal, whileWaiting, after, onceCancelled }) => {
+      const { h, resolver } = await call();
+      await removalArmed(h);
+      resolver.next = refusal;
+      const queued = h.queued.length;
 
-    h.speak('Sing me a song.');
-    await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([`${CANNOT_HELP} ${REMOVAL_WAITING}`]);
-    const lines = h.queued.slice(queued);
-    expect(
-      lines.map((line) => line.priority),
-      'the lines queued for the words',
-    ).toEqual(['answer']);
-    const [line] = lines;
-    if (line === undefined) throw new Error('No line was queued.');
-    expect(line.render(), 'the line, worded again').toBe(`${CANNOT_HELP} ${REMOVAL_WAITING}`);
+      h.speak('Sing me a song.');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears').toEqual([whileWaiting, ...after]);
+      const lines = h.queued.slice(queued);
+      expect(
+        lines.map((line) => line.priority),
+        'the lines queued for the words',
+      ).toEqual(['answer']);
+      const [line] = lines;
+      if (line === undefined) throw new Error('No line was queued.');
+      expect(line.render(), 'the line, worded again').toBe(whileWaiting);
 
-    h.press('2');
-    await h.settle(TURN_MS);
-    expect(h.fresh(), 'what 2 gets').toEqual([CANCELLED]);
-    expect(line.render(), 'the line, worded once the removal is cancelled').toBe(
-      CANNOT_HELP_WITH_HELP_KEY,
-    );
-  });
+      h.press('2');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what 2 gets').toEqual([CANCELLED]);
+      expect(line.render(), 'the line, worded once the removal is cancelled').toBe(onceCancelled);
+    },
+  );
 
   it.each([
     {
       what: 'the line that the call cannot help',
       refusal: UNSUPPORTED,
-      armed: `${CANNOT_HELP} ${REMOVAL_WAITING}`,
+      armed: [CANNOT_HELP, REMOVAL_QUESTION],
     },
     {
       what: 'a quantity out of range',
       refusal: OUT_OF_RANGE_REFUSAL,
-      armed: `${OUT_OF_RANGE} ${REMOVAL_WAITING}`,
+      armed: [`${OUT_OF_RANGE} ${REMOVAL_WAITING}`],
     },
   ])(
     '[T06] $what with the removal armed, then the lane ends and the confirmation with it: the call says the words to pair again and ends, with nothing sent, and a spoken repeat after the end gets nothing said',
@@ -333,7 +360,7 @@ describe('[T06] a refusal and what is still waiting are one line, worded as it i
       resolver.next = refusal;
       h.speak('Actually, wait.');
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what the caller hears for the words').toEqual([armed]);
+      expect(h.fresh(), 'what the caller hears for the words').toEqual(armed);
 
       // The lane's end ends the confirmation, and the call says the words to pair again and ends.
       h.fakes.pairing.deliver({
@@ -414,43 +441,67 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
     },
   );
 
-  it('[T06] the words after a refusal never reach the model: the next words go to it with no part of them, and one 1 then sends the removal', async () => {
-    const h = await staffedCall();
-    const contexts: IntentContext[] = [];
-    const propose = h.intents.propose.bind(h.intents);
-    h.intents.propose = (context, signal) => {
-      contexts.push(context);
-      return propose(context, signal);
-    };
-    await removalArmed(h);
-    h.intents.script('Sing me a song.', { kind: 'intent', intent: { kind: 'unsupported' } });
-    h.speak('Sing me a song.');
-    await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([`${CANNOT_HELP} ${REMOVAL_WAITING}`]);
+  it.each([
+    {
+      what: 'two things at a time',
+      words: 'Remove the bread and make the coffee one.',
+      heard: [`${ONE_AT_A_TIME} ${REMOVAL_WAITING}`],
+    },
+    {
+      what: 'something the call cannot help with',
+      words: 'Sing me a song.',
+      heard: [CANNOT_HELP, REMOVAL_QUESTION],
+    },
+  ])(
+    '[T06] $what: the words after the refusal never reach the model: the next words go to it with no part of them, and one 1 then sends the removal, whose question, if it was read again, has been heard to its end',
+    async ({ words, heard }) => {
+      const h = await staffedCall();
+      const contexts: IntentContext[] = [];
+      const propose = h.intents.propose.bind(h.intents);
+      h.intents.propose = (context, signal) => {
+        contexts.push(context);
+        return propose(context, signal);
+      };
+      await removalArmed(h);
+      h.intents.script('Sing me a song.', { kind: 'intent', intent: { kind: 'unsupported' } });
+      h.speak(words);
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'what the caller hears').toEqual(heard);
+      if (heard.includes(REMOVAL_QUESTION)) {
+        // A 1 before the new reading has been heard to its end sends nothing.
+        const early = h.fakes.calls.length;
+        h.press('1');
+        await h.settle(TURN_MS);
+        expect(h.fresh(), 'what a 1 gets while it is read').toEqual([TOO_EARLY]);
+        expect(sendsAndWithdrawals(h, early), 'what that 1 did').toEqual([]);
+        await h.armReadback();
+      }
 
-    const asked = contexts.length;
-    h.intents.script('What is the total?', {
-      kind: 'intent',
-      intent: { kind: 'query', field: 'total' },
-    });
-    h.speak('What is the total?');
-    await h.settle(TURN_MS);
-    expect(h.fresh(), 'the answer').toEqual([
-      queryAnswer(h.fakes.query.view(), { field: 'total' }),
-    ]);
-    expect(
-      contexts.slice(asked).map((context) => context.utterance),
-      'what the model was asked about',
-    ).toEqual(['What is the total?']);
-    const sent = JSON.stringify(contexts);
-    expect(sent, 'what the model was sent').not.toContain('still waiting');
-    expect(sent, 'what the model was sent').not.toContain('Press 1');
+      const asked = contexts.length;
+      h.intents.script('What is the total?', {
+        kind: 'intent',
+        intent: { kind: 'query', field: 'total' },
+      });
+      h.speak('What is the total?');
+      await h.settle(TURN_MS);
+      expect(h.fresh(), 'the answer').toEqual([
+        queryAnswer(h.fakes.query.view(), { field: 'total' }),
+      ]);
+      expect(
+        contexts.slice(asked).map((context) => context.utterance),
+        'what the model was asked about',
+      ).toEqual(['What is the total?']);
+      const sent = JSON.stringify(contexts);
+      expect(sent, 'what the model was sent').not.toContain('still waiting');
+      expect(sent, 'what the model was sent').not.toContain('Press 1');
+      expect(sent, 'what the model was sent').not.toContain('Ask the cashier');
 
-    const mark = h.fakes.calls.length;
-    h.press('1');
-    await h.settle(TURN_MS);
-    expect(sendsAndWithdrawals(h, mark), 'what the 1 did').toEqual(['request.submit']);
-  });
+      const mark = h.fakes.calls.length;
+      h.press('1');
+      await h.settle(TURN_MS);
+      expect(sendsAndWithdrawals(h, mark), 'what the 1 did').toEqual(['request.submit']);
+    },
+  );
 });
 
 describe('[T06] a refusal while a confirmation waits that the draft dialog gives no state for', () => {
@@ -458,7 +509,7 @@ describe('[T06] a refusal while a confirmation waits that the draft dialog gives
     { what: 'gives nothing for it', throws: false, failed: [] },
     { what: 'throws when asked', throws: true, failed: ['waiting'] },
   ])(
-    '[T06] the draft dialog $what: the line that the call cannot help without 0, naming nothing still waiting, and the turn reported',
+    '[T06] the draft dialog $what: the line that the call cannot help without 0, naming nothing still waiting, then the question again, and the turn reported',
     async ({ throws, failed }) => {
       const resolver = testResolver();
       const h = await staffedCall({
@@ -481,7 +532,7 @@ describe('[T06] a refusal while a confirmation waits that the draft dialog gives
 
       h.speak('Sing me a song.');
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP]);
+      expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP, REMOVAL_QUESTION]);
       expect(failedSteps(h).slice(logged), 'the steps logged as failed').toEqual(failed);
       const spoken = h.turns[before];
       expect(
@@ -624,8 +675,8 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     expect(h.fakes.requests.sent(), 'requests sent').toEqual([]);
   });
 
-  it('[T06] the offer to withdraw heard to the end, then its request changed before the call heard of it: something the call cannot do gets the short line alone, with no reminder; any key then ends the offer, and nothing is withdrawn', async () => {
-    const { h, resolver } = await call();
+  /** The offer to withdraw is heard to the end, then its request changes before the call hears of it. */
+  async function offerOutOfDate(h: ConversationHarness): Promise<void> {
     await offerArmed(h);
     const open = h.fakes.request.open();
     if (open === null) throw new Error('No request is open.');
@@ -633,17 +684,35 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     await h.settle();
     expect(h.fresh(), 'said as the request changed').toEqual([]);
     expect(h.callSession.gate.pending()?.state, 'the gate’s state').toBe('armed');
+  }
 
-    resolver.next = UNSUPPORTED;
+  it('[T06] the offer to withdraw heard to the end, then its request changed before the call heard of it: a quantity out of range gets the refusal alone, with no reminder; any key then ends the offer, and nothing is withdrawn', async () => {
+    const { h, resolver } = await call();
+    await offerOutOfDate(h);
+
+    resolver.next = OUT_OF_RANGE_REFUSAL;
     const mark = h.fakes.calls.length;
-    h.speak('Sing me a song.');
+    h.speak('Make the coffee a hundred.');
     await h.settle(TURN_MS);
-    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP]);
+    expect(h.fresh(), 'what the caller hears').toEqual([OUT_OF_RANGE]);
 
     h.press('5');
     await h.settle(TURN_MS);
     expect(h.callSession.gate.pending(), 'the offer').toBeNull();
     expect(h.fresh(), 'what the key gets').toEqual([STATUS_CHANGED]);
+    expect(sendsAndWithdrawals(h, mark), 'withdrawals').toEqual([]);
+  });
+
+  it('[T06] the same offer: something the call cannot do has its question asked again, which ends the offer at once, since its request no longer stands as offered; the caller hears both, and nothing is withdrawn', async () => {
+    const { h, resolver } = await call();
+    await offerOutOfDate(h);
+
+    resolver.next = UNSUPPORTED;
+    const mark = h.fakes.calls.length;
+    h.speak('Sing me a song.');
+    await h.settle(TURN_MS);
+    expect(h.callSession.gate.pending(), 'the offer').toBeNull();
+    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP_WITH_HELP_KEY, STATUS_CHANGED]);
     expect(sendsAndWithdrawals(h, mark), 'withdrawals').toEqual([]);
   });
 });

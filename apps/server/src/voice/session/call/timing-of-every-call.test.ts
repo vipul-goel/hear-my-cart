@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
  * the source files:
  *
  * - the four times of the rule and the rule itself are in certainly-after.ts, and nothing but
- *   open-speech.ts asks the rule;
+ *   open-speech.ts asks the rule, in either of its two forms: the consent gate and the call session,
+ *   which act on what it says of a spoken yes, are handed its answer and ask nothing;
  * - the shortest window of the rule is 300 ms, and the window handed in is used for one thing there:
  *   the longer of the two is taken;
  * - the call session alone keeps the signs of speech, with the clock and the guard window it is
@@ -29,6 +30,7 @@ const serverSource = resolve(here, '..', '..', '..');
 const RULE = 'voice/session/call/certainly-after.ts';
 const SIGNS = 'voice/session/call/open-speech.ts';
 const SESSION = 'voice/session/call/call-session.ts';
+const GATE = 'voice/session/gate/consent-gate.ts';
 const CONFIG = 'config/config.ts';
 
 /** The files that may hold each name, wherever in the file it stands. */
@@ -38,6 +40,7 @@ const MAY_NAME: Readonly<Record<string, readonly string[]>> = {
   UNKNOWN_START_BASE_MS: [RULE],
   UNKNOWN_START_PER_WORD_MS: [RULE],
   certainlyBeganAfter: [RULE, SIGNS],
+  startOfSpeech: [RULE, SIGNS],
   createOpenSpeech: [SIGNS, SESSION],
   createCallSession: [
     SESSION,
@@ -191,6 +194,15 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
     expect(handedTo('createOpenSpeech', signs ?? '')).toHaveLength(1);
   });
 
+  it('[T06] the consent gate, which acts on when a yes began, is a file the search reads, and names neither form of the rule', () => {
+    const gate = productFiles.find(([name]) => name === GATE)?.[1] ?? '';
+    expect(gate, 'the gate asks for the start of a reply').toMatch(/\breply\.began\(/);
+    for (const form of ['certainlyBeganAfter', 'startOfSpeech']) {
+      expect(MAY_NAME[form], form).not.toContain(GATE);
+      expect(gate, form).not.toContain(form);
+    }
+  });
+
   const TIMING = 'timing: config.timing,';
   it.each<readonly [string, string, (source: string) => string]>([
     [
@@ -251,6 +263,11 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
       'the rule asked by another file',
       'voice/plugin.ts',
       (source) => `${source}\ncertainlyBeganAfter({ ...said, guardMs: 0 });\n`,
+    ],
+    [
+      'the rule asked by the gate itself for a spoken yes',
+      GATE,
+      (source) => `${source}\nstartOfSpeech({ ...said, guardMs: 0 });\n`,
     ],
     [
       'a time of the rule used elsewhere',

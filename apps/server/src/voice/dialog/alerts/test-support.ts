@@ -39,6 +39,7 @@ import {
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { DtmfKey, OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import { yesNo } from '../spoken/index.js';
 import type { DialogDeps } from '../types.js';
 
 /*
@@ -255,6 +256,7 @@ export function callHarness(options: CallHarnessOptions = {}): CallHarness {
     timing: config.timing,
     tracker,
     flow,
+    readAnswer: yesNo,
   });
   callSession.start();
   const startedView = (): FlowSession => {

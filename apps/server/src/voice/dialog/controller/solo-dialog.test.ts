@@ -1712,7 +1712,7 @@ describe('[F06] a solo dialog that says nothing changes nothing', () => {
       welcome(),
       SOLO_STARTED,
       TOTAL_1140,
-      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
+      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
       SENDING,
       RECEIVED,
       COFFEE_GONE,

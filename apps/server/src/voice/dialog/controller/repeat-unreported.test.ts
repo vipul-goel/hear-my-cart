@@ -20,6 +20,7 @@ import { keypad } from '../keypad/index.js';
 import { refusalText, type WaitingConfirmation } from '../resolve/spoken.js';
 import type { KeyAction, KeyTable, Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
+import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
 import { breadAlert, repeatAlertsOn } from './menu-repeat-support.js';
 import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from './test-support.js';
 
@@ -46,10 +47,10 @@ import { sendRemovalOfFirstItem, staffedCall, type ConversationHarness } from '.
  *    makes), and no such line is sent until step 5. So the call stays outside the context of a
  *    confirmation, and the turn is not reported.
  * 3. The readback is heard to the end and the guard window passes: the removal is armed.
- * 4. "Say that again." The gate cannot be read as the words arrive or as they are routed, so the
- *    turn is not reported, and outside the context of a confirmation a spoken repeat says the last
- *    answer again: the readback of step 2 came after a decline in step 1, so the repeat does not
- *    say that request's status. The gate holds the removal for these words.
+ * 4. A repeat is asked for in speech. The gate cannot be read as the words arrive or as they are
+ *    routed, so the turn is not reported, and outside the context of a confirmation a spoken repeat
+ *    says the last answer again: the readback of step 2 came after a decline in step 1, so the repeat
+ *    does not say that request's status. The gate holds the removal for these words.
  * 5. The gate can be read again by the time the line is sent.
  * A 1 pressed as soon as the line has been heard then sends nothing and gets the line for a held 1,
  * and the next fresh 1 sends the removal once.
@@ -83,8 +84,8 @@ interface Asking {
 }
 
 const ASKINGS: readonly Asking[] = [
-  { asking: 'spoken help', words: 'What can I press?', resolution: HELP },
-  { asking: 'a spoken repeat', words: 'Say that again.', resolution: REPEAT },
+  { asking: 'spoken help', words: HELP_IN_OTHER_WORDS, resolution: HELP },
+  { asking: 'a spoken repeat', words: REPEAT_IN_OTHER_WORDS, resolution: REPEAT },
 ];
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
@@ -569,10 +570,10 @@ async function riceRemovalArmed(c: GateCall): Promise<LineFacts> {
   return rice;
 }
 
-/** Steps 4 and 5: what the caller heard for "Say that again.", and the steps that failed for it. */
+/** Steps 4 and 5: what the caller heard for the spoken repeat, and the steps that failed for it. */
 async function repeatAskedFor(c: GateCall): Promise<{ heard: string[]; failed: unknown[] }> {
   const before = failedSteps(c.h).length;
-  const heard = await say(c, REPEAT, 'Say that again.');
+  const heard = await say(c, REPEAT, REPEAT_IN_OTHER_WORDS);
   // The line has been sent: every read of the gate works again from now on.
   c.access.reading = 'readable';
   return { heard, failed: failedSteps(c.h).slice(before) };

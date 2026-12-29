@@ -178,7 +178,11 @@ function fixture(tracking: Tracking = 'scripted'): Fixture {
           return true;
         },
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: {
+        consentUncertain: () => UNCERTAIN,
+        answerNotCounted: () => 'Nothing was sent yet.',
+        readbackStopped: () => STOPPED,
+      },
       effects: {
         consented: (confirmation) => {
           effects.push({ kind: 'consented', confirmation, reason: null, at: scheduler.now() });

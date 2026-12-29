@@ -40,6 +40,7 @@ import {
   askQuantity,
   chooseCoffee,
   coalesceMs,
+  cutIn,
   draftRemoval,
   feedLossLine,
   hearToTheEnd,
@@ -55,6 +56,7 @@ import {
   sendRemoval,
   stageOf,
   stopReplays,
+  stoppedLine,
   wordsResolver,
   type WordsResolver,
 } from './key-lines-support.js';
@@ -117,7 +119,9 @@ import {
  * - The line that the review total waits, the recovery prompt, the line after two questions back,
  *   the refusal of an unsupported request and the two lines that a request is already open (said
  *   in place of a question back, and the draft dialog's refusal of a change) are not said once the
- *   keypad menu is opened; otherwise they are worded as they are sent.
+ *   keypad menu is opened; otherwise they are worded as they are sent. While a confirmation waits,
+ *   the recovery prompt, the line after two questions back and the refusal of an unsupported
+ *   request are followed by its question read again, so the hash key opens no menu then.
  * - Nothing is logged as sent for a line that is not said, and no line is dropped as empty: after
  *   every test, each call made here is checked for both.
  *
@@ -1490,10 +1494,17 @@ for (const { what, ids, resolution, words } of RESOLVER_LINES) {
 
   for (const subject of ['draft', 'withdrawal'] as const) {
     const waiting = subject === 'draft' ? 'draft' : 'offer';
-    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the confirmation ends, then the item line`, async () => {
+    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the line, then the question read again, for which the key came too early; once the caller cuts that reading off too, the hash key ends the confirmation, then the item line`, async () => {
       const c = await stoppedCall(subject);
       const item = lineOf(c.h, COFFEE).item;
       await says(c, resolution);
+      c.h.press('#');
+      expect(await heard(c.h)).toEqual([
+        words(c.h, beingRead(c.h, subject)),
+        readingOf(c.h, subject),
+      ]);
+      expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', subject)]);
+      expect(await cutIn(c.h)).toEqual([stoppedLine()]);
       c.h.press('#');
       const ended =
         subject === 'draft'

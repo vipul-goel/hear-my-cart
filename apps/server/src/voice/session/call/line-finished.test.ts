@@ -110,6 +110,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => 'I could not confirm that the message finished playing.',
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'The message was interrupted three times, so nothing was sent.',
       feedLoss: () => FEED_LOSS,
     },

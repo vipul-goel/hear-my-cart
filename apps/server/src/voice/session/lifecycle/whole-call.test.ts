@@ -43,13 +43,12 @@ const ITEM_LINE =
 const ACTION_LINE =
   'You chose instant coffee. Press 1 to change the quantity, 2 to remove it, 3 for a price review, 4 for a discount review, or 0 to go back to the item list.';
 const READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 const SENDING = 'Sending your request.';
 const RECEIPT_OUTSTANDING =
   'The register has not yet confirmed that your request is on the cashier’s screen.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
-const WITHDRAW_OFFER =
-  'Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+const WITHDRAW_OFFER = 'Do you want to withdraw your request for instant coffee?';
 const WITHDRAWN = 'You withdrew your request for instant coffee. Two packets are on the register.';
 const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashier.';

@@ -9,6 +9,19 @@ import { yesNo, type YesNoQuestion } from './index.js';
 
 const QUESTIONS: readonly YesNoQuestion[] = ['draft', 'withdrawal', 'lane'];
 
+/** What may stand beside a yes word, and one yes word three times. */
+const BESIDE_YES = ['yes', 'yeah', 'yep', 'yup'].flatMap((word) => [
+  `okay ${word}`,
+  `${word} okay`,
+  `ok ${word}`,
+  `${word} ok`,
+  `${word} thanks`,
+  `${word} thank you`,
+  `${word} correct`,
+  `${word} that's right`,
+  `${word} that is right`,
+  `${word} ${word} ${word}`,
+]);
 const ANY_YES = [
   'yes',
   'yeah',
@@ -28,6 +41,9 @@ const ANY_YES = [
   'go ahead go ahead',
   'please do please do',
   'yes please yes please',
+  ...BESIDE_YES,
+  'yes thats right',
+  'yes please thank you',
 ];
 const ACT_YES: Readonly<Record<YesNoQuestion, readonly string[]>> = {
   draft: ['send it', 'yes send it', 'yep send it please', 'send it send it'],
@@ -73,8 +89,19 @@ const NEITHER = [
   'do',
   'okay',
   'ok',
+  'okay okay',
+  'ok ok',
+  'ok okay',
+  'ok please',
+  'ok go ahead',
+  'ok that is right',
   'sure',
   'right',
+  "that's right",
+  'that is right',
+  'correct',
+  'thanks',
+  'thank you',
   'hmm',
   'mm hmm',
   'uh huh',
@@ -84,9 +111,16 @@ const NEITHER = [
   'go on',
   'yes sir',
   'yes madam',
-  'yes okay',
   'yes right',
-  'yes thank you',
+  'correct yes',
+  'thank you yes',
+  "that's right yes",
+  'yes that',
+  "yes that's",
+  'yes that is',
+  'okay yes okay',
+  'ok yes ok',
+  'ok yes okay',
   'yes to all',
   'yes one',
   'yes 1',
@@ -95,7 +129,9 @@ const NEITHER = [
   'yes do it',
   'please do it',
   'yes we’ll',
-  'yes yes yes',
+  'yes yes yes yes',
+  'yes yes yes yes yes yes',
+  'yes yes yeah',
   'yes yeah',
   'yes but not the rice',
   'yes wait',
@@ -121,6 +157,13 @@ const NEITHER = [
   'yes & no',
   'sí',
 ];
+
+/** The words without "please", which says nothing of its own but in "please do". */
+const withoutPlease = (phrase: string): string =>
+  phrase
+    .split(' ')
+    .filter((word, at, words) => word !== 'please' || words[at + 1] === 'do')
+    .join(' ');
 
 /** A phrase as a transcript may write it. */
 function written(phrase: string): string[] {
@@ -164,13 +207,17 @@ describe('[F05][T06] a spoken yes', () => {
     ].flatMap((line) => line.split(' '));
     let mixes = 0;
     for (const question of QUESTIONS) {
-      for (const yes of [...ANY_YES, ...ACT_YES[question]]) {
+      const listed = new Set([...ANY_YES, ...ACT_YES[question]]);
+      for (const yes of listed) {
         const words = yes.split(' ');
         for (const other of others) {
           for (let at = 0; at <= words.length; at += 1) {
             const mix = [...words.slice(0, at), other, ...words.slice(at)].join(' ');
-            // "Do" after a closing "please" makes the listed form "please do".
-            if (other === 'do' && ['yes please do', 'please do'].includes(mix)) continue;
+            // One word more can make another listed form, such as "yes okay" or "please do".
+            if (listed.has(withoutPlease(mix))) {
+              expect(yesNo(mix, question), `${question}: ${mix}`).toBe('yes');
+              continue;
+            }
             expect(yesNo(mix, question), `${question}: ${mix}`).not.toBe('yes');
             expect(yesNo(mix.replaceAll(' ', ', '), question), mix).not.toBe('yes');
             mixes += 1;

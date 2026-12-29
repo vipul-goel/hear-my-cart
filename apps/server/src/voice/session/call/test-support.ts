@@ -14,6 +14,7 @@ import {
   type AppLogger,
   type LineCapture,
 } from '../../../logging/index.js';
+import { yesNo } from '../../dialog/spoken/index.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { DtmfKey, OutboundRelayMessage } from '../../twilio/types.js';
 import { createEventPlaybackTracker, createFailClosedPlaybackTracker } from '../playback/index.js';
@@ -21,9 +22,11 @@ import { SPEECH_ON, inbound, piece, sentencesOf, type Wire } from '../playback/t
 import type {
   CallFlow,
   CallSession,
+  CallSessionDeps,
   ConfirmationRequest,
   FlowSession,
   PlaybackTracker,
+  SpeechTurn,
 } from '../types.js';
 import { createCallSession } from './call-session.js';
 
@@ -38,6 +41,9 @@ export const READBACK = 'Ask the cashier to change two packets to one? Press 1 a
 /** The two pieces the readback is played in. */
 export const [FIRST_PIECE = '', LAST_PIECE = ''] = sentencesOf(READBACK);
 export const UNCERTAIN = 'I could not tell that you heard all of it. Nothing was sent.';
+export const NOT_COUNTED = 'That answer sent nothing yet. Here is the question again.';
+export const YES_OR_NO = 'Is that a yes or a no?';
+export const GIVEN_UP = 'I cannot tell that you hear me. Nothing was sent.';
 
 export type Track = (scheduler: FakeScheduler, logger: AppLogger) => PlaybackTracker;
 export const eventTracker: Track = (clock, logger) => createEventPlaybackTracker({ clock, logger });
@@ -57,10 +63,14 @@ afterEach(() => {
 export interface CallHarness {
   readonly session: CallSession;
   readonly scheduler: FakeScheduler;
+  /** What the call has logged. */
+  readonly capture: LineCapture;
   /** What the flow was told, in order. */
   readonly told: string[];
   /** What the flow does with a key it is handed. */
   onKey: (key: DtmfKey, session: FlowSession) => void;
+  /** What the flow does with the caller's words it is handed. */
+  onSpeech: (turn: SpeechTurn, session: FlowSession) => void;
   /** The texts sent since this was asked last. */
   fresh(): string[];
   /** Messages arrive, one after another at the same time. */
@@ -69,12 +79,20 @@ export interface CallHarness {
   send(): void;
   say(priority: 'answer' | 'outcome', words: string): void;
   /** Opens a confirmation, whose readback then waits to be sent. */
-  ask(request?: Partial<Pick<ConfirmationRequest, 'readback' | 'readbackWithheld'>>): void;
+  ask(request?: Partial<ConfirmationRequest>): void;
   /** Opens a confirmation, says its readback and has the first piece of it played. */
   reading(): void;
 }
 
-export function harness(track: Track): CallHarness {
+export interface CallHarnessOptions {
+  /** What judges a spoken answer: the closed list as a rule; null for a call that has no judge. */
+  readonly readAnswer?: NonNullable<CallSessionDeps['readAnswer']> | null;
+}
+
+export function harness(
+  track: Track,
+  { readAnswer = yesNo }: CallHarnessOptions = {},
+): CallHarness {
   const scheduler = createFakeScheduler(1_000_000);
   const capture = createLineCapture();
   captures.push(capture);
@@ -86,6 +104,9 @@ export function harness(track: Track): CallHarness {
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => UNCERTAIN,
+      answerNotCounted: () => NOT_COUNTED,
+      yesOrNo: () => YES_OR_NO,
+      stillUncertain: () => GIVEN_UP,
       readbackStopped: () => 'The message was interrupted three times.',
       feedLoss: () => 'There is a connection problem.',
     },
@@ -95,10 +116,14 @@ export function harness(track: Track): CallHarness {
       h.onKey(key, session);
     },
     digitsCollected: () => undefined,
-    speech: () => told.push('speech'),
+    speech: (turn, session) => {
+      told.push('speech');
+      h.onSpeech(turn, session);
+    },
     consented: () => told.push('consented'),
     confirmationEnded: (_, reason) => told.push(reason),
     gateKey: (result) => told.push(`key ${result}`),
+    gateAnswer: (result) => told.push(`answer ${result}`),
     callerActive: () => told.push('caller active'),
     ended: () => undefined,
   };
@@ -113,12 +138,15 @@ export function harness(track: Track): CallHarness {
     timing: { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: 750 },
     tracker: track(scheduler, logger),
     flow,
+    ...(readAnswer === null ? {} : { readAnswer }),
   });
   const h: CallHarness = {
     session,
     scheduler,
+    capture,
     told,
     onKey: () => undefined,
+    onSpeech: () => undefined,
     fresh() {
       const texts = sent.flatMap((message) => (message.type === 'text' ? [message.token] : []));
       const more = texts.slice(read);

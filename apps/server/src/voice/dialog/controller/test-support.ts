@@ -45,6 +45,7 @@ import { CALLER_OFF, CALLER_ON } from '../../session/playback/test-support.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
+import { yesNo } from '../spoken/index.js';
 import type { DialogDeps, Resolution, Resolver } from '../types.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
 import { conversationParts, createConversationFlow, type ConversationParts } from './index.js';
@@ -83,6 +84,8 @@ export const LONG_SINCE_MS = 60_000;
 const BEFORE_SPEECH_MS = GUARD_MS;
 /** How long that caller speaks: the shortest time from the first sign to the words on a live call. */
 const SPEECH_MS = 500;
+/** How long a caller thinks before answering a question that the call has just asked. */
+const BEFORE_ANSWER_MS = 1_000;
 /** The silence before the welcome choices are said again, as the default configuration gives it. */
 export const WELCOME_SILENCE_MS = 8_000;
 
@@ -186,6 +189,14 @@ export interface ConversationHarness {
    * to speak, and the words once they have been spoken. All others come at once, with no time passing.
    */
   speak(text: string, final?: boolean): void;
+  /**
+   * The caller says this as on a phone, beginning so long from now, a second unless the test says
+   * otherwise: the platform reports that the caller began to speak and, half a second later, that the
+   * caller stopped, and hands over the words. Whatever is due meanwhile happens, and what is said
+   * for the words at once is sent. This is how a yes to a question is said: with `speak` nothing
+   * shows when the words began.
+   */
+  utter(text: string, afterMs?: number): Promise<void>;
   /** The platform reports that the caller cut into the speech. */
   interrupt(): void;
   /** Lets due timers and pending model answers run, then moves time on by `ms`. */
@@ -336,6 +347,7 @@ function recordingView(
     // An aside is no utterance of the conversation, so it is not among those recorded.
     ...(sayAside === undefined ? {} : { sayAside }),
     cutUnheard: (id: UtteranceId): boolean => inner.speech.cutUnheard?.(id) === true,
+    askedBackLast: (): boolean => inner.speech.askedBackLast?.() === true,
   });
   const gate: FlowConsentGate = Object.freeze({
     begin: (request) => inner.gate.begin(request),
@@ -346,9 +358,10 @@ function recordingView(
     end: (reason) => {
       inner.gate.end(reason);
     },
-    understood: (turn) => {
+    understood: (turn, then) => {
       understood.push(turn);
-      inner.gate.understood(turn);
+      if (then === undefined) inner.gate.understood(turn);
+      else inner.gate.understood(turn, then);
     },
   });
   return Object.freeze({
@@ -535,6 +548,9 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     gateKey(result, pending, target) {
       inner.gateKey?.(result, pending, viewOf(target));
     },
+    gateAnswer(result, pending, target) {
+      inner.gateAnswer?.(result, pending, viewOf(target));
+    },
     callerActive(target) {
       inner.callerActive?.(viewOf(target));
     },
@@ -557,6 +573,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     timing: config.timing,
     tracker: options.track === undefined ? tracker : options.track(tracker),
     flow,
+    readAnswer: yesNo,
   });
 
   const deliver = (wire: Record<string, unknown>): void => {
@@ -614,6 +631,15 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       }
       if (final) reachedBasketAt = null;
       deliver({ type: 'prompt', voicePrompt: text, last: final });
+    },
+    async utter(text, afterMs = BEFORE_ANSWER_MS) {
+      await scheduler.advanceByAsync(afterMs);
+      deliver(CALLER_ON);
+      await scheduler.advanceByAsync(SPEECH_MS);
+      deliver(CALLER_OFF);
+      reachedBasketAt = null;
+      deliver({ type: 'prompt', voicePrompt: text, last: true });
+      await scheduler.advanceByAsync(0);
     },
     interrupt() {
       deliver({ type: 'interrupt' });

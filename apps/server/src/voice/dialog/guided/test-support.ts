@@ -48,6 +48,7 @@ import {
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { DtmfKey, OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
 import { contextInputs, keypad } from '../keypad/index.js';
+import { yesNo } from '../spoken/index.js';
 import type {
   CallMode,
   DialogDeps,
@@ -338,6 +339,7 @@ export const WITHDRAW_OFFER = 'Test offer: withdraw the open request? Press 1 af
 
 const PROMPTS: SessionPrompts = {
   consentUncertain: () => 'Test line: it is not certain the readback was heard.',
+  answerNotCounted: () => 'Test line: the yes did not count.',
   readbackStopped: () => STOPPED_LINE,
   feedLoss: () => 'Test line: the register feed was lost.',
 };
@@ -558,6 +560,7 @@ export function callHarness(
     timing: { consentGuardMs: GUARD_MS, alertQuietMs: QUIET_MS, coalesceMs: 750 },
     tracker,
     flow,
+    readAnswer: yesNo,
   });
 
   const settle = (): void => {

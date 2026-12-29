@@ -6,6 +6,7 @@ import { createMetricsRecorder } from '../metrics/index.js';
 import type { AppPlugin } from '../plugins.js';
 import type { VoiceFacades } from '../services/facade.js';
 import { createCallFlow } from './dialog/probe/index.js';
+import { yesNo } from './dialog/spoken/index.js';
 import { createCallSession, createPlaybackTracker } from './session/index.js';
 import { registerVoiceWebhooks } from './twilio/http/index.js';
 import { relayMessages } from './twilio/messages/index.js';
@@ -55,7 +56,9 @@ function voiceWiringOf(fastify: FastifyInstance): VoiceWiring | null {
  *   store of calls once, before any call, and is asked for the facades of each call that connects.
  *   A call gets none when the wiring gives none, or when building them throws, which is logged;
  * - per call: a playback tracker of the configured kind, the call flow the configuration names,
- *   over the call's facades when it has them, and the session that joins them to the socket.
+ *   over the call's facades when it has them, and the session that joins them to the socket. The
+ *   session is given the closed lists of `yesNo`, which say what is a spoken yes or no to a readback.
+ *   The flow of the first live-call checks takes keys alone, and its session is given none.
  *
  * All state belongs to the app that registered the plugin.
  */
@@ -121,6 +124,7 @@ export const voicePlugin: AppPlugin = async (fastify, context) => {
         intents,
         ...(facades === undefined ? {} : { facades }),
       }),
+      readAnswer: config.voiceFlow === 'probe' ? undefined : yesNo,
       metrics,
     });
     session.start();

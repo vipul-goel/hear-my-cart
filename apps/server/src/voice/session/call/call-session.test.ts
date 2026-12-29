@@ -248,6 +248,7 @@ function harness(options: HarnessOptions = {}): Harness {
     ...keyReports,
     prompts: {
       consentUncertain: () => UNCERTAIN,
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },
@@ -2833,6 +2834,7 @@ function clearHarness(options: ClearHarnessOptions = {}): ClearHarness {
     ...clearReports,
     prompts: {
       consentUncertain: () => UNCERTAIN,
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },

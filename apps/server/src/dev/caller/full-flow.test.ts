@@ -7,6 +7,7 @@ import {
   type TestApp,
 } from '../../../../../tests/support/harness.js';
 import { joinSeparatedDigits, type LineCapture } from '../../logging/index.js';
+import { SILENCE_MS } from '../../voice/session/call/silence.js';
 import { servicesOfApp } from '../../wiring/test-support.js';
 import { act, laneWithSample, scopeOf, type World } from '../inject/test-support.js';
 import { MOCK_CALL_LABEL } from './label.js';
@@ -45,7 +46,6 @@ const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.
 const READBACK = shownAs(
   'Instant coffee, 200 g packet.',
   'Ask the cashier to change two packets to one?',
-  'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
 );
 const TOO_EARLY = shownAs(
   'That key came before the message finished, so it did not count.',
@@ -165,9 +165,9 @@ describe('[F10] a solo demo in a typed call', () => {
     await type('/1');
     await expectNext(pressed('1'), ...SOLO_STARTED);
     await type(ASK_ONE_COFFEE);
-    await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 2));
+    await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 1));
 
-    // The last sentence of the readback, with the keys in it, is not on the screen yet.
+    // The last sentence of the readback, its question, is not on the screen yet.
     const [at, read] = [server.scheduler.now(), keysRead()];
     await type('/1');
     expect(keysRead()).toBe(read + 1);
@@ -175,11 +175,15 @@ describe('[F10] a solo demo in a typed call', () => {
     expect(terminal.timers()).toBeGreaterThan(0);
     await expectNext(
       labelled('You pressed: 1 (the agent had not finished)'),
-      ...READBACK.slice(2),
+      ...READBACK.slice(1),
       ...TOO_EARLY,
     );
-    // Nothing comes of that 1 later either.
-    await terminal.pass(5_000);
+    // Nothing comes of that 1 later either. The line about it is now the last thing said, so after
+    // a while of silence the question is asked again.
+    await terminal.pass(SILENCE_MS);
+    await expectNext(...READBACK);
+    // The guard window after it passes, well before the call would ask for an answer.
+    await terminal.pass(1_000);
     await expectNext();
 
     await type('/1');

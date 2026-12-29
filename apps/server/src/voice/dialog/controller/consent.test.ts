@@ -6,6 +6,7 @@ import { sessionPrompts } from '../../templates/session-prompts.js';
 import { keyResultText } from '../draft/spoken.js';
 import { actionLine, itemLine } from '../guided/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
+import { HELP_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
   scriptedResolver,
@@ -17,8 +18,9 @@ import {
 
 /*
  * Consent: a request is sent or withdrawn only from inside the draft dialog's `consented`, after
- * the consent gate's one fresh 1. Nothing else the call flow hears (a key that reaches it, speech, a
- * model reply) sends or withdraws anything.
+ * the consent gate's one consent: a fresh 1, as here, or a clear yes that the gate takes
+ * (./spoken-answer.test.ts). Nothing else the call flow hears (a key that reaches it, any other
+ * speech, a model reply) sends or withdraws anything.
  */
 
 /** How long the gate waits before it reads an interrupted readback again. */
@@ -130,7 +132,7 @@ describe('[T06] a request is sent or withdrawn only by consent', () => {
     expect(h.fakes.requests.sent()).toEqual([]);
   });
 
-  it('[T06] speech over an armed readback never consents', async () => {
+  it('[T06] speech over an armed readback that is no clear yes, or a yes that cannot be told to have begun after it, never consents', async () => {
     const h = await staffedCall();
     await readbackPending(h);
     await h.armReadback();
@@ -233,7 +235,7 @@ describe('[T06][F03] help while a confirmation is pending names only the keys th
   async function askForHelp(h: ConversationHarness): Promise<string[]> {
     h.fresh();
     h.freshCalls();
-    h.speak('what can I press');
+    h.speak(HELP_IN_OTHER_WORDS);
     await h.settle();
     expect(h.freshCalls()).toEqual(['resolver.resolve', 'draft.waiting']);
     return h.fresh();

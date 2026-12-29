@@ -155,7 +155,8 @@ const DISCOUNTS_INCOMPLETE = 'the discount information is incomplete';
 /** Ends the status of a verified request when the bill cannot be read. */
 export const BILL_UNAVAILABLE = 'Current bill details are unavailable right now.';
 const QUERY_FALLBACK = 'I cannot answer that right now.';
-const STATUS_FALLBACK = 'The status of your request is unavailable right now.';
+/** Said when the status of a request that was sent cannot be told. */
+export const STATUS_FALLBACK = 'The status of your request is unavailable right now.';
 
 /** What a question asks about, as the subject of a sentence. */
 function subjectOf(field: Field): { readonly text: string; readonly verb: 'is' | 'are' } {

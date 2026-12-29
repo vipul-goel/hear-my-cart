@@ -15,17 +15,18 @@ import {
  * The recovery prompt when the consent gate cannot be read as the prompt is sent (docs/TRD.md,
  * section 9.4; docs/FEATURES.md, F04). The failure is logged once, and the keypad context decides
  * the words, as it names the confirmation last known to be pending. In a confirmation context the
- * prompt takes the words for a confirmation still being read, which name no key that might not act
- * then: "Sorry, I didn't catch that." alone, or "You can use the keypad instead." with only when
- * the keypad menu opens. In any other context it takes the words for none pending. A question back
- * is said without reading the gate: with the gate unreadable as it is sent, it is said as ever, and
- * nothing is logged. A refusal reads the gate as it is sent, as the recovery prompt does, to name
- * what is still waiting after it: with the gate unreadable, the failure is logged once and the
- * keypad context decides the same way. In a confirmation context the refusal names nothing still
- * waiting, and the line that the call cannot help is said without "Press 0 for help."; in any
- * other the refusal is said as ever. A confirmation pending that the draft dialog gives no state
- * for, or a draft dialog that throws when asked, gives the same words for that confirmation being
- * read; a throw is logged once.
+ * prompt takes the words for a confirmation that waits, which name no key: "Sorry, I didn't catch
+ * that." alone, or "You can use the keypad instead." alone. Its question is not read again for the
+ * words then, since the call cannot tell that one waits. In any other context the prompt takes the
+ * words for none pending. A question back is said without reading the gate: with the gate
+ * unreadable as it is sent, it is said as ever, and nothing is logged. A refusal reads the gate as
+ * it is sent, as the recovery prompt does, to name what is still waiting after it: with the gate
+ * unreadable, the failure is logged once and the keypad context decides the same way. In a
+ * confirmation context the refusal names nothing still waiting, and the line that the call cannot
+ * help is said without "Press 0 for help."; in any other the refusal is said as ever. A
+ * confirmation pending that the draft dialog gives no state for, or a draft dialog that throws when
+ * asked, gives the prompt the same words, and its question is read again after them, as it is after
+ * every such prompt while the call knows that one waits; a throw is logged once.
  *
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. The conversation sees the
@@ -37,13 +38,12 @@ import {
 /** Long enough for an answer to be acted on and said: past every coalescing and quiet window. */
 const TURN_MS = 5_000;
 
-const RECOVERY_READING = "Sorry, I didn't catch that.";
-const RECOVERY_DRAFT =
-  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
-const KEYPAD_DRAFT_READING =
-  'You can use the keypad instead. The hash key opens the keypad menu once your request is sent or cancelled.';
-const KEYPAD_OFFER_READING =
-  'You can use the keypad instead. The hash key opens the keypad menu once the offer is answered.';
+const RECOVERY_WAITING = "Sorry, I didn't catch that.";
+const KEYPAD_WAITING = 'You can use the keypad instead.';
+/** The question of the removal, and of the offer to withdraw it, as the gate reads them. */
+const REMOVAL_QUESTION =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
 const RECOVERY_NOTHING_WAITING =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
 const KEYPAD_NOTHING_WAITING =
@@ -73,8 +73,8 @@ function withUnreadableGate(flow: CallFlow, reads: GateReads): CallFlow {
       end: (reason) => {
         session.gate.end(reason);
       },
-      understood: (turn) => {
-        session.gate.understood(turn);
+      understood: (turn, then) => {
+        session.gate.understood(turn, then);
       },
     });
     wrapped = Object.freeze({
@@ -120,6 +120,9 @@ function withUnreadableGate(flow: CallFlow, reads: GateReads): CallFlow {
     },
     gateKey(result, pending, session) {
       flow.gateKey?.(result, pending, view(session));
+    },
+    gateAnswer(result, pending, session) {
+      flow.gateAnswer?.(result, pending, view(session));
     },
     ended(source, session) {
       flow.ended(source, view(session));
@@ -235,25 +238,25 @@ const CASES: readonly Case[] = [
     what: 'a draft waits for its key and the model times out',
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'timeout' },
-    words: RECOVERY_READING,
+    words: RECOVERY_WAITING,
   },
   {
     what: 'a draft waits for its key and a second question back would be needed',
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    words: KEYPAD_DRAFT_READING,
+    words: KEYPAD_WAITING,
   },
   {
     what: 'the offer to withdraw waits and the model is unavailable',
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'unavailable' },
-    words: RECOVERY_READING,
+    words: RECOVERY_WAITING,
   },
   {
     what: 'the offer to withdraw waits and a second question back would be needed',
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    words: KEYPAD_OFFER_READING,
+    words: KEYPAD_WAITING,
   },
   {
     what: 'nothing waits for a key and the reply cannot be used',
@@ -295,15 +298,18 @@ describe('[T06] the recovery prompt when the gate cannot be read as it is sent',
     },
   );
 
-  it('[T06] once the gate can be read again, the next prompt is worded by the state the confirmation is in, and nothing is logged', async () => {
+  it('[T06] once the gate can be read again, the question of the confirmation is read again after the next prompt, and nothing is logged', async () => {
     const current = await call();
     await removalArmed(current.h);
     const unread = await answered(current, { kind: 'recover', reason: 'timeout' }, true);
     expect(unread.said, 'what the caller hears with the gate unreadable').toEqual([
-      RECOVERY_READING,
+      RECOVERY_WAITING,
     ]);
     const read = await answered(current, { kind: 'recover', reason: 'timeout' }, false);
-    expect(read.said, 'what the caller hears with the gate readable').toEqual([RECOVERY_DRAFT]);
+    expect(read.said, 'what the caller hears with the gate readable').toEqual([
+      RECOVERY_WAITING,
+      REMOVAL_QUESTION,
+    ]);
     expect(read.failed, 'the steps logged as failed').toEqual([]);
   });
 });
@@ -443,7 +449,8 @@ interface FallbackCase {
   readonly throws: boolean;
   readonly setUp: (h: ConversationHarness) => Promise<void>;
   readonly resolution: Resolution;
-  readonly words: string;
+  /** The prompt, then the question read again. */
+  readonly heard: readonly string[];
   readonly failed: readonly string[];
 }
 
@@ -453,7 +460,7 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: false,
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'timeout' },
-    words: RECOVERY_READING,
+    heard: [RECOVERY_WAITING, REMOVAL_QUESTION],
     failed: [],
   },
   {
@@ -461,7 +468,7 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: true,
     setUp: removalArmed,
     resolution: { kind: 'recover', reason: 'timeout' },
-    words: RECOVERY_READING,
+    heard: [RECOVERY_WAITING, REMOVAL_QUESTION],
     failed: ['waiting'],
   },
   {
@@ -469,7 +476,7 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: false,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    words: KEYPAD_OFFER_READING,
+    heard: [KEYPAD_WAITING, OFFER_QUESTION],
     failed: [],
   },
   {
@@ -477,21 +484,28 @@ const FALLBACK_CASES: readonly FallbackCase[] = [
     throws: true,
     setUp: offerArmed,
     resolution: { kind: 'recover', reason: 'clarificationLimit' },
-    words: KEYPAD_OFFER_READING,
+    heard: [KEYPAD_WAITING, OFFER_QUESTION],
     failed: ['waiting'],
   },
 ];
 
 describe('[T06] the recovery prompt while a confirmation waits that the draft dialog gives no state for', () => {
   it.each(FALLBACK_CASES)(
-    '[T06] $what: the words for that confirmation being read, which name no key that might not act, and the turn not reported',
-    async ({ throws, setUp, resolution, words, failed }) => {
+    '[T06] $what: the words for a confirmation that waits, which name no key, then its question again: a 1 then sends and withdraws nothing, as that reading has not been heard',
+    async ({ throws, setUp, resolution, heard, failed }) => {
       const current = await callWhereDialogGivesNothing(throws);
-      await setUp(current.h);
+      const { h } = current;
+      await setUp(h);
+      const calls = h.fakes.calls.length;
       const result = await answered(current, resolution, false);
-      expect(result.said, 'what the caller hears').toEqual([words]);
+      expect(result.said, 'what the caller hears').toEqual(heard);
       expect(result.failed, 'the steps logged as failed').toEqual(failed);
-      expect(result.reported, 'the turn was reported as worked out').toBe(false);
+      expect(h.callSession.gate.pending()?.state, 'the confirmation').toBe('reading');
+      h.press('1');
+      await h.settle(TURN_MS);
+      const made = h.fakes.calls.slice(calls).map(({ method }) => method);
+      expect(made, 'sends and withdrawals').not.toContain('request.submit');
+      expect(made, 'sends and withdrawals').not.toContain('request.withdraw');
     },
   );
 });

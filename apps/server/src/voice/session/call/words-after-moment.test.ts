@@ -51,6 +51,7 @@ function call(track: Track, guardMs = GUARD_MS): Call {
   const flow: CallFlow = {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => 'There is a connection problem.',
     },

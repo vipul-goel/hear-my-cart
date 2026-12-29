@@ -23,6 +23,7 @@ import {
   sayWords,
   stopReplays,
   wordsResolver,
+  yesOrNoLine,
 } from './key-lines-support.js';
 import { SOLO_RECEIVED, coffeeRemoval, openNow } from './key-sentence-support.js';
 import {
@@ -82,8 +83,7 @@ import { soloCall, staffedCall, type ConversationHarness } from './test-support.
 const EARLY = 'That key came before the message finished, so it did not count. Nothing was sent.';
 const JUST_SPOKEN =
   'That 1 did not count, because you had just spoken. Nothing was sent. Your request for instant coffee is still waiting. Press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const DID_NOT_CATCH =
-  "Sorry, I didn't catch that. Press 7 to hear your request again, or 2 to cancel it.";
+const WHICH_ITEM = 'Which item do you mean?';
 const CANNOT_READ_BACK =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Press 7 to try again, or 2 to cancel it.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
@@ -196,9 +196,10 @@ const UNCOUNTED: readonly Uncounted[] = [
     name: 'a 1 right after the caller spoke',
     press: async (c) => {
       await hearToTheEnd(c.h);
-      c.resolver.next = { kind: 'recover', reason: 'timeout' };
+      // A question back: its answer is still to come, so the first 1 after it does not count.
+      c.resolver.next = { kind: 'clarify', question: { kind: 'whichItem', items: [] } };
       expect(await sayWords(c.h, 'Actually, wait.'), 'the answer to the words').toEqual([
-        DID_NOT_CATCH,
+        WHICH_ITEM,
       ]);
       expect(await keyAndItsLine(c.h, '1'), 'the line for the 1').toEqual([JUST_SPOKEN]);
     },
@@ -528,9 +529,10 @@ const NOTHING_SENT_LINES: readonly NothingSent[] = [
       const facts = c.h.fakes.draft.current();
       if (facts === null) throw new Error('expected the removal of rice drafted');
       const untilExpiry = facts.draft.expiresAt - c.h.scheduler.now();
-      expect(await saidWithin(c.h, untilExpiry), 'what is said as it times out').toEqual([
-        TIMED_OUT,
-      ]);
+      expect(
+        await saidWithin(c.h, untilExpiry),
+        'what is said once in the silence, then as it times out',
+      ).toEqual([yesOrNoLine(), TIMED_OUT]);
       c.h.tracker.finish();
     },
   },

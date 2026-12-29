@@ -146,7 +146,11 @@ function fixture(): Fixture {
           return true;
         },
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => 'It has stopped.' },
+      prompts: {
+        consentUncertain: () => UNCERTAIN,
+        answerNotCounted: () => 'Nothing was sent yet.',
+        readbackStopped: () => 'It has stopped.',
+      },
       effects: {
         consented: (confirmation) => {
           happened('consented', confirmation);

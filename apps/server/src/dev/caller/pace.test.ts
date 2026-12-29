@@ -11,14 +11,14 @@ import {
 } from './pace.js';
 
 const READBACK =
-  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Say yes or no, or press 1 for yes, 2 for no.';
 
 describe('the sentences of a line', () => {
   it('[F10] a line is split at a sentence end followed by space, and nowhere else', () => {
     expect(splitSentences(READBACK)).toEqual([
       'Instant coffee, 200 g packet.',
       'Ask the cashier to change two packets to one?',
-      'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
+      'Say yes or no, or press 1 for yes, 2 for no.',
     ]);
     expect(splitSentences('It costs 2.50 today! Is that all')).toEqual([
       'It costs 2.50 today!',
@@ -66,11 +66,8 @@ describe('showing lines', () => {
     expect(events).toEqual([
       { at: 800, what: `Instant coffee, 200 g packet.${MORE_MARK}` },
       { at: 2_240, what: `Ask the cashier to change two packets to one?${MORE_MARK}` },
-      {
-        at: 4_960,
-        what: 'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.',
-      },
-      { at: 4_960, what: 4 },
+      { at: 4_160, what: 'Say yes or no, or press 1 for yes, 2 for no.' },
+      { at: 4_160, what: 4 },
     ]);
     expect(lines.busy).toBe(false);
     expect(scheduler.pendingCount()).toBe(0);

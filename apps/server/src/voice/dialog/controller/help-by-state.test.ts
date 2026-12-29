@@ -21,6 +21,7 @@ import { itemLine } from '../guided/index.js';
 import { SPEECH_PAUSED } from '../pause/words.js';
 import type { Resolution, Resolver } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
+import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
   sendRemovalOfFirstItem,
@@ -56,7 +57,9 @@ import {
  * Each call is a staffed call on the sample basket, whose first item is instant coffee: the keypad
  * menu drafts its removal, or sends it, and then 6 offers to withdraw it. A test resolver answers
  * each utterance as the test says, with no model, and can hold its answer back until the test
- * releases it. A line can also wait after it is queued: the line for a 1 that did not count waits
+ * releases it. Help and a repeat are asked for in words on no closed list, as the listed ones have
+ * the question of a waiting request read again (spoken-answer.test.ts).
+ * A line can also wait after it is queued: the line for a 1 that did not count waits
  * out its coalescing window before it is sent, and a line queued after it waits behind it, so the
  * confirmation can change between the moment a line is queued and the moment it is sent.
  */
@@ -128,12 +131,12 @@ interface Asking {
 
 const SPOKEN_HELP: Asking = {
   asking: 'spoken help',
-  words: 'What can I press?',
+  words: HELP_IN_OTHER_WORDS,
   resolution: HELP,
 };
 const SPOKEN_REPEAT: Asking = {
   asking: 'a spoken repeat',
-  words: 'Say that again.',
+  words: REPEAT_IN_OTHER_WORDS,
   resolution: REPEAT,
 };
 const ASKINGS: readonly Asking[] = [SPOKEN_HELP, SPOKEN_REPEAT];

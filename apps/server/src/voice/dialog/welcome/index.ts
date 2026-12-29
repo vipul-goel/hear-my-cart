@@ -1,5 +1,6 @@
 import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
+import { estimatedSpeakingMs } from '../../session/speaking-time.js';
 import type { FlowSession, UtteranceId } from '../../session/types.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type { WelcomeChoice } from '../spoken/types.js';
@@ -13,6 +14,12 @@ import type {
 } from '../types.js';
 import { KEYS_AT_WELCOME, WELCOME_GOODBYE, notUnderstoodAtWelcome } from './words.js';
 
+// How long the menu allows for a line to be said before its silence starts.
+export {
+  ESTIMATED_MS_PER_WORD,
+  ESTIMATED_START_MS,
+  estimatedSpeakingMs,
+} from '../../session/speaking-time.js';
 export { KEYS_AT_WELCOME, WELCOME_GOODBYE, notUnderstoodAtWelcome } from './words.js';
 
 /*
@@ -115,30 +122,6 @@ export { KEYS_AT_WELCOME, WELCOME_GOODBYE, notUnderstoodAtWelcome } from './word
  * method throws. Log lines carry fixed words only: never a digit of a code said at the welcome, nor
  * that there was one.
  */
-
-/**
- * Milliseconds allowed for each word when the time a line takes to say is estimated: about 133
- * words a minute, pauses at commas and full stops included. The call's voice is expected to speak
- * faster than that, so the estimate errs long.
- */
-export const ESTIMATED_MS_PER_WORD = 450;
-
-/** Milliseconds added to the estimate of every line: the time for it to reach the platform and start. */
-export const ESTIMATED_START_MS = 1_000;
-
-/** A word: a run of characters between spaces with at least one letter or digit in it. */
-const WORD = /[\p{L}\p{N}]/u;
-
-/**
- * The estimated time it takes to say a line, in milliseconds, from its text alone:
- * `ESTIMATED_MS_PER_WORD` for every word, plus `ESTIMATED_START_MS`. A text with no word takes no
- * time. A pure function: the same text always gives the same estimate.
- */
-export function estimatedSpeakingMs(text: string): number {
-  if (typeof text !== 'string') return 0;
-  const words = text.split(/\s+/u).filter((part) => WORD.test(part)).length;
-  return words === 0 ? 0 : ESTIMATED_START_MS + words * ESTIMATED_MS_PER_WORD;
-}
 
 /** How many times the choices are said again with no answer before the call says goodbye. */
 export const UNANSWERED_REPEATS = 2;

@@ -1,8 +1,16 @@
 import type { IntentFailure } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { ANSWER_KEYS, draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
-import { draftRemoval, hearToTheEnd, offerWithdrawal, sendRemoval } from './key-lines-support.js';
+import {
+  COFFEE,
+  draftRemoval,
+  hearToTheEnd,
+  lineOf,
+  offerWithdrawal,
+  sendRemoval,
+} from './key-lines-support.js';
 import {
   sendRemovalOfFirstItem,
   soloCall,
@@ -15,8 +23,8 @@ import {
  * 6.5; docs/TEST_PLAN.md, T02). In a solo demo the words do what 8 does: the same call is run once
  * with the key and once with the words, and says, signals and logs the same. On a staffed call they
  * change nothing, and the call says who finishes the checkout. While a draft or an offer to
- * withdraw waits for its key, they are answered as an unsupported request, and nothing is ended by
- * them.
+ * withdraw waits for its answer, they are answered as an unsupported request, its question is read
+ * again, and nothing is ended by them.
  *
  * The words come two ways: a short sentence of the closed list, read before the model is asked, and
  * any other sentence that the model reads as finishing. The calls are on the sample basket (two
@@ -257,48 +265,53 @@ describe('[T02][F06] a caller who is finished on a staffed call changes nothing'
   });
 });
 
-describe('[T02][F06] while a confirmation waits for its key, "I\'m finished." ends nothing', () => {
+describe('[T02][F06] while a confirmation waits for its answer, "I\'m finished." ends nothing', () => {
   for (const mode of ['solo', 'staffed'] as const) {
     const call = (): Promise<ConversationHarness> => (mode === 'solo' ? soloCall() : staffedCall());
 
     for (const heard of [true, false]) {
       const when = heard ? 'heard to the end' : 'still being read';
 
-      it(`[T02][F06] ${mode} call, a draft ${when}: the words are refused as ever; the draft waits on and nothing is sent, and a fresh 1 then sends it`, async () => {
+      it(`[T02][F06] ${mode} call, a draft ${when}: the words are refused as ever, and the draft's question is read again, the second time with the keys; the draft waits on and nothing is sent, and a fresh 1 sends it once that reading is heard`, async () => {
         const h = await call();
-        await draftRemoval(h);
+        const facts = await draftRemoval(h);
         if (heard) await hearToTheEnd(h);
         const pending = h.callSession.gate.pending();
         const made = h.fakes.calls.length;
-        for (const said of [BY_LIST, BY_MODEL]) {
+        for (const [index, said] of [BY_LIST, BY_MODEL].entries()) {
           const lines = await says(h, { ...said, asked: 1 });
-          expect(lines.join(' ')).toContain(CANNOT_HELP);
+          expect(lines).toEqual([
+            CANNOT_HELP,
+            draftReadback(facts, index === 1 ? ANSWER_KEYS : ''),
+          ]);
         }
         expect(h.callSession.gate.pending()?.subject).toEqual(pending?.subject);
         expect(h.fakes.calls.slice(made)).toEqual([]);
         expect(h.fakes.requests.sent()).toEqual([]);
         noWordLogged(h);
         await h.settle(5_000);
-        if (!heard) {
-          // The words cut into the reading, which the gate then reads again.
-          h.fresh();
-          await hearToTheEnd(h);
-        }
+        expect(h.fresh(), 'the question was read once for each').toEqual([]);
+        h.press('1');
+        await h.settle(5_000);
+        expect(h.fakes.requests.sent(), 'a 1 while it is read').toEqual([]);
+        h.fresh();
+        await hearToTheEnd(h);
         h.press('1');
         await h.settle();
         expect(h.fakes.requests.sent()).toHaveLength(1);
       });
 
-      it(`[T02][F06] ${mode} call, an offer to withdraw ${when}: the words are refused as ever; the offer waits on, and the request is neither withdrawn nor reviewed`, async () => {
+      it(`[T02][F06] ${mode} call, an offer to withdraw ${when}: the words are refused as ever, and the offer is read again, the second time with the keys; the offer waits on, and the request is neither withdrawn nor reviewed`, async () => {
         const h = await call();
         await sendRemoval(h);
         await offerWithdrawal(h);
         if (heard) await hearToTheEnd(h);
         const pending = h.callSession.gate.pending();
         const made = h.fakes.calls.length;
-        for (const said of [BY_LIST, BY_MODEL]) {
+        const { item } = lineOf(h, COFFEE);
+        for (const [index, said] of [BY_LIST, BY_MODEL].entries()) {
           const lines = await says(h, { ...said, asked: 1 });
-          expect(lines.join(' ')).toContain(CANNOT_HELP);
+          expect(lines).toEqual([CANNOT_HELP, withdrawOffer(item, index === 1 ? ANSWER_KEYS : '')]);
         }
         expect(h.callSession.gate.pending()?.subject).toEqual(pending?.subject);
         expect(h.fakes.calls.slice(made)).toEqual([]);

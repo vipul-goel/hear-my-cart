@@ -95,6 +95,7 @@ function rig(options: RigOptions = {}): Rig {
     },
     prompts: {
       consentUncertain: () => 'Nothing was sent. I will read it again.',
+      answerNotCounted: () => 'Nothing was sent yet.',
       readbackStopped: () => 'Nothing was sent. Press 7, 2 or the hash key.',
     },
     effects: {

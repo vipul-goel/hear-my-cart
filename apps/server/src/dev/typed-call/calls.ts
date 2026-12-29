@@ -5,6 +5,7 @@ import type { AppLogger } from '../../logging/index.js';
 import { NO_METRICS } from '../../metrics/index.js';
 import type { VoiceFacades } from '../../services/facade.js';
 import { createCallFlow } from '../../voice/dialog/index.js';
+import { yesNo } from '../../voice/dialog/spoken/index.js';
 import { createCallSession } from '../../voice/session/index.js';
 import { relayMessages } from '../../voice/twilio/messages/index.js';
 import { createPendingCallStore } from '../../voice/twilio/pending-calls.js';
@@ -35,10 +36,12 @@ export interface TypedCalls {
  * are the app's.
  *
  * Per call there is a flow of the kind the configuration names, and a session with the configured
- * timing. The tracker is not the configured one: it is the call's own, which the terminal's reports
- * drive (see `playback.ts`). A phone call cannot be given it. The trackers a configuration can name
- * are the fail-closed one and the one that reads the platform's events, and the voice plugin builds
- * one of those two for every phone call; nothing outside the development folder builds this one.
+ * timing and the same reading of a spoken yes or no as on a phone call: a sentence that is typed is
+ * heard as one that is said. The tracker is not the configured one: it is the call's own, which the
+ * terminal's reports drive (see `playback.ts`). A phone call cannot be given it. The trackers a
+ * configuration can name are the fail-closed one and the one that reads the platform's events, and
+ * the voice plugin builds one of those two for every phone call; nothing outside the development
+ * folder builds this one.
  * A typed call's latencies are not recorded, so that the recorded ones are of phone calls alone.
  */
 function buildShared(options: DevRouteOptions): TypedConnectionDeps {
@@ -88,6 +91,7 @@ function buildShared(options: DevRouteOptions): TypedConnectionDeps {
         intents,
         ...(facades === undefined ? {} : { facades }),
       }),
+      readAnswer: config.voiceFlow === 'probe' ? undefined : yesNo,
       metrics: NO_METRICS,
     });
     session.start();

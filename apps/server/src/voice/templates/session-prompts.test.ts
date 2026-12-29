@@ -4,14 +4,44 @@ import type { SessionPrompts } from '../session/types.js';
 import { readbackStoppedTryAgain, sessionPrompts } from './session-prompts.js';
 
 describe('sessionPrompts', () => {
-  it('[F05] satisfies the session prompt interface with all three lines', () => {
+  it('[F05] satisfies the session prompt interface with every line', () => {
     const prompts: SessionPrompts = sessionPrompts;
     for (const line of [
       prompts.consentUncertain(),
+      prompts.answerNotCounted('draft'),
+      prompts.answerNotCounted('withdrawal'),
+      prompts.yesOrNo?.() ?? '',
+      prompts.stillUncertain?.('draft') ?? '',
+      prompts.stillUncertain?.('withdrawal') ?? '',
       prompts.readbackStopped(),
       prompts.feedLoss(),
     ]) {
       expect(line.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('[T06] the lines for a yes that did not count say of a draft that nothing was sent, and of an offer that nothing was withdrawn, word for word', () => {
+    expect(sessionPrompts.answerNotCounted('draft')).toBe(
+      'Nothing was sent yet. Let me ask again.',
+    );
+    expect(sessionPrompts.answerNotCounted('withdrawal')).toBe(
+      'Your request was not withdrawn yet. Let me ask again.',
+    );
+  });
+
+  it('[F05] the line after a silence asks for a yes or a no and nothing else, word for word', () => {
+    expect(sessionPrompts.yesOrNo()).toBe('Please say yes or no.');
+  });
+
+  it('[T06] the lines for when it still cannot be told whether the question was heard say what cannot be done, word for word, and invite no key', () => {
+    expect(sessionPrompts.stillUncertain('draft')).toBe(
+      'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.',
+    );
+    expect(sessionPrompts.stillUncertain('withdrawal')).toBe(
+      'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.',
+    );
+    for (const subject of ['draft', 'withdrawal'] as const) {
+      expect(sessionPrompts.stillUncertain(subject)).not.toMatch(/press|key|\d/iu);
     }
   });
 
@@ -37,6 +67,7 @@ describe('sessionPrompts', () => {
 
   it('[F05] each line is the same text every time', () => {
     expect(sessionPrompts.consentUncertain()).toBe(sessionPrompts.consentUncertain());
+    expect(sessionPrompts.yesOrNo()).toBe(sessionPrompts.yesOrNo());
     expect(sessionPrompts.readbackStopped()).toBe(sessionPrompts.readbackStopped());
     expect(sessionPrompts.feedLoss()).toBe(sessionPrompts.feedLoss());
   });

@@ -1,0 +1,430 @@
+import type { Request } from '@hear-my-cart/contracts';
+import { describe, expect, it } from 'vitest';
+
+import {
+  MAX_INTERRUPTED_READBACKS,
+  type CallFlow,
+  type Confirmation,
+  type FlowSession,
+  type PendingAnswerResult,
+  type SpeechTurn,
+} from '../../session/index.js';
+import { requestStatusAnswer } from '../../templates/query/index.js';
+import { sessionPrompts } from '../../templates/session-prompts.js';
+import {
+  GUARD_MS,
+  LONG_SINCE_MS,
+  conversationHarness,
+  type ConversationHarness,
+} from '../controller/test-support.js';
+import type { DraftDialog } from '../types.js';
+import { KEYS_AFTER_FAILED_ANSWERS, createDraftDialog } from './index.js';
+
+/*
+ * What the draft dialog does with the consent gate's report of a spoken answer, and how it words the
+ * question of a confirmation from then on (docs/FEATURES.md, F05 and section 6.5; docs/TEST_PLAN.md,
+ * T06). The report is never consent: a request is sent or withdrawn from `consented` alone.
+ *
+ * The dialog runs on the real call session and consent gate, on a call linked to the sample basket
+ * (two packets of instant coffee). In place of the conversation a small flow hands it the gate's
+ * reports; what is done with the caller's other words is the test's to say.
+ */
+
+const REMOVAL =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+const OFFER = 'Do you want to withdraw your request for instant coffee?';
+const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+const STATUS_CHANGED =
+  'The status of your request changed, so it was not withdrawn. Nothing was sent. Press 6 for its status.';
+const HOW_MANY = 'How many should remain?';
+
+interface Rig {
+  readonly h: ConversationHarness;
+  readonly dialog: DraftDialog;
+  /** The gate's reports of spoken answers, oldest first. */
+  readonly answers: readonly PendingAnswerResult[];
+  /** What the call does with words that are no answer. Default: nothing, and they stay open. */
+  onSpeech: (turn: SpeechTurn, session: FlowSession) => void;
+  session(): FlowSession;
+  pending(): Confirmation;
+  /** Lets the question be heard to its end, with the guard window. */
+  hear(): Promise<void>;
+  /** The caller says this, a second from now. What the call says for it. */
+  says(words: string): Promise<readonly string[]>;
+  /** How often a send or a withdrawal was asked for. */
+  acted(): number;
+  /** The cashier approves the open request, and the call has not heard of it yet. */
+  approve(): void;
+}
+
+async function rig(): Promise<Rig> {
+  let dialog: DraftDialog | null = null;
+  let view: FlowSession | null = null;
+  let approved: Request | null = null;
+  const answers: PendingAnswerResult[] = [];
+  const h = conversationHarness({
+    start: 'linked',
+    reachedBasketAgoMs: LONG_SINCE_MS,
+    flow: (deps): CallFlow => {
+      const { facades } = deps;
+      const open = (): Request | null => approved ?? facades.request.open();
+      const draft = createDraftDialog({
+        ...deps,
+        facades: { ...facades, request: { ...facades.request, open } },
+      });
+      dialog = draft;
+      return {
+        prompts: sessionPrompts,
+        started: (session) => {
+          view = session;
+        },
+        key: () => undefined,
+        digitsCollected: () => undefined,
+        speech: (turn, session) => {
+          r.onSpeech(turn, session);
+        },
+        consented: (confirmation, session) => {
+          draft.consented(confirmation, session);
+        },
+        confirmationEnded: (confirmation, reason, session) => {
+          draft.confirmationEnded(confirmation, reason, session);
+        },
+        gateKey: (result, pending, session) => {
+          draft.gateKey(result, pending, session);
+        },
+        gateAnswer: (result, pending, session) => {
+          answers.push(result);
+          draft.gateAnswer?.(result, pending, session);
+        },
+        ended: () => undefined,
+      };
+    },
+  });
+  const session = (): FlowSession => {
+    if (view === null) throw new Error('The call has not started.');
+    return view;
+  };
+  if (dialog === null) throw new Error('The dialog was not built.');
+  const r: Rig = {
+    h,
+    dialog,
+    answers,
+    onSpeech: () => undefined,
+    session,
+    pending() {
+      const pending = h.callSession.gate.pending();
+      if (pending === null) throw new Error('Nothing is pending.');
+      return pending;
+    },
+    hear: () => h.armReadback(),
+    async says(words) {
+      expect(h.fresh(), 'lines that the test did not read').toEqual([]);
+      await h.utter(words);
+      await h.settle();
+      return h.fresh();
+    },
+    acted: () => h.fakes.calls.filter(({ method }) => /submit|withdraw/u.test(method)).length,
+    approve() {
+      const open = h.fakes.request.open();
+      if (open === null) throw new Error('No request is open.');
+      approved = { ...open, status: 'APPROVED_PENDING', version: open.version + 1 };
+      expect(r.pending().subject.kind, 'what still waits').toBe('withdrawal');
+    },
+  };
+  await h.settle();
+  return r;
+}
+
+/** Acts as the conversation does, inside a turn. */
+function act(r: Rig, action: (session: FlowSession) => void): void {
+  let ran = false;
+  r.h.callSession.turns.begin().act(() => {
+    action(r.session());
+    ran = true;
+  });
+  if (!ran) throw new Error('The action did not run.');
+}
+
+/** A removal of the coffee is read back. */
+async function drafted(r: Rig): Promise<void> {
+  const coffee = r.h.fakes.register.line('COF-I');
+  if (coffee === null) throw new Error('No coffee is on the bill.');
+  act(r, (session) => {
+    r.dialog.propose({ lineId: coffee.lineId, proposal: { kind: 'remove' } }, session);
+  });
+  await r.h.settle();
+}
+
+/** That removal was sent, and an offer to withdraw it is read. */
+async function offered(r: Rig): Promise<void> {
+  await drafted(r);
+  await r.hear();
+  r.h.press('1');
+  await r.h.settle();
+  const open = r.h.fakes.request.open();
+  if (open === null) throw new Error('No request is open.');
+  r.h.fresh();
+  act(r, (session) => {
+    r.dialog.offerWithdrawal(open, session);
+  });
+  await r.h.settle();
+}
+
+interface Waits {
+  readonly what: string;
+  readonly open: (r: Rig) => Promise<void>;
+  readonly question: string;
+  readonly notCounted: string;
+  /** How many sends and withdrawals it took to bring the call here. */
+  readonly before: number;
+}
+
+const DRAFT: Waits = {
+  what: 'a draft',
+  open: drafted,
+  question: REMOVAL,
+  notCounted: sessionPrompts.answerNotCounted('draft'),
+  before: 0,
+};
+const WITHDRAWAL: Waits = {
+  what: 'an offer to withdraw',
+  open: offered,
+  question: OFFER,
+  notCounted: sessionPrompts.answerNotCounted('withdrawal'),
+  before: 1,
+};
+const BOTH = [DRAFT, WITHDRAWAL];
+
+async function opened(waits: Waits): Promise<Rig> {
+  const r = await rig();
+  await waits.open(r);
+  expect(r.h.fresh()).toEqual([waits.question]);
+  return r;
+}
+
+/** Tells the dialog and then the gate what came of the words, as the conversation does. */
+function comesTo(reason: 'unclear' | 'asked' | 'repeat') {
+  return ({ dialog }: Rig): Rig['onSpeech'] =>
+    (turn, session) => {
+      dialog.asking?.again(reason, session);
+      session.gate.understood(turn.turn, reason);
+    };
+}
+
+describe('[T06] a spoken answer is reported to the draft dialog, and is never consent there', () => {
+  it.each(BOTH)(
+    '[T06] $what: a report of an answer sends and withdraws nothing, whatever it says',
+    async (waits) => {
+      const r = await opened(waits);
+      await r.hear();
+      const pending = r.pending();
+      const results: readonly PendingAnswerResult[] = [
+        'unclear',
+        'cancelled',
+        'consented',
+        'not-armed',
+        'uncertain',
+        'began-early',
+        'start-unknown',
+        'held',
+        'not-last-said',
+        'stale',
+      ];
+      for (const result of results) {
+        r.dialog.gateAnswer?.(result, pending, r.session());
+        r.dialog.gateAnswer?.(result, { ...pending, state: 'consumed' }, r.session());
+        r.dialog.gateAnswer?.(result, null, r.session());
+      }
+      await r.h.settle(GUARD_MS);
+      expect(r.acted()).toBe(waits.before);
+      expect(r.h.fresh(), 'nothing is said for a report').toEqual([]);
+      expect(r.h.callSession.gate.pending()?.id).toBe(pending.id);
+      expect(r.dialog.failures?.count).toBe(0);
+    },
+  );
+
+  it.each(BOTH)(
+    '[T06] $what: the yes that counts is acted on in `consented`, once',
+    async (waits) => {
+      const r = await opened(waits);
+      await r.hear();
+      await r.says('Yes.');
+      expect(r.answers).toEqual(['consented']);
+      expect(r.acted()).toBe(waits.before + 1);
+      const latest = r.h.fakes.request.latest();
+      expect(latest?.status).toBe(waits === DRAFT ? 'QUEUED' : 'WITHDRAWN');
+      expect(requestStatusAnswer(latest, r.h.fakes.query.view())).not.toBe('');
+      await r.says('Yes.');
+      expect(r.acted()).toBe(waits.before + 1);
+    },
+  );
+});
+
+describe('[T06] the question names its keys once two answers in a row have come to nothing', () => {
+  it('[T06] two, and no other number', () => {
+    expect(KEYS_AFTER_FAILED_ANSWERS).toBe(2);
+  });
+
+  it.each(BOTH)('[T06] $what: answers that the gate did not count', async (waits) => {
+    const r = await opened(waits);
+    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
+    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+    expect(r.answers).toEqual(['not-armed', 'not-armed', 'not-armed']);
+  });
+
+  it.each(BOTH)('[T06] $what: words that asked for nothing', async (waits) => {
+    const r = await opened(waits);
+    r.onSpeech = comesTo('unclear')(r);
+    expect(await r.says('Tell me a story.')).toEqual([waits.question]);
+    expect(await r.says('Tell me a story.')).toEqual([waits.question + WITH_KEYS]);
+  });
+
+  it.each(BOTH)('[T06] $what: one of each', async (waits) => {
+    const r = await opened(waits);
+    r.onSpeech = comesTo('unclear')(r);
+    expect(await r.says('Tell me a story.')).toEqual([waits.question]);
+    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+  });
+
+  it.each(BOTH)(
+    '[T06] $what: at once when the caller asks for the keys, and until a question about the bill is answered',
+    async (waits) => {
+      const r = await opened(waits);
+      r.onSpeech = comesTo('asked')(r);
+      expect(await r.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      await r.hear();
+      r.onSpeech = comesTo('repeat')(r);
+      expect(await r.says('Say it again.')).toEqual([waits.question + WITH_KEYS]);
+      await r.hear();
+      r.dialog.asking?.answered();
+      expect(await r.says('Say it again.')).toEqual([waits.question]);
+      // The count began again too: this is the first that came to nothing.
+      expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
+    },
+  );
+
+  it.each(BOTH)('[T06] $what: to ask for it again is no answer that failed', async (waits) => {
+    const r = await opened(waits);
+    r.onSpeech = comesTo('repeat')(r);
+    for (let time = 0; time < 3; time += 1) {
+      await r.hear();
+      expect(await r.says('Say it again.')).toEqual([waits.question]);
+    }
+    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
+  });
+
+  it('[T06] the next request starts with none, and what is told of one is not kept for another', async () => {
+    const r = await opened(DRAFT);
+    await r.says('Yes.');
+    await r.says('Yes.');
+    await drafted(r);
+    expect(r.h.fresh(), 'the new request').toEqual([REMOVAL]);
+    expect(await r.says('Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
+  });
+
+  it('[T06] with nothing waiting, telling it does nothing', async () => {
+    const r = await rig();
+    r.dialog.asking?.again('unclear', r.session());
+    r.dialog.asking?.again('asked', r.session());
+    r.dialog.asking?.answered();
+    await drafted(r);
+    expect(r.h.fresh()).toEqual([REMOVAL]);
+    expect(r.dialog.failures?.count).toBe(0);
+  });
+});
+
+describe('[T06] a no after a question that the call asked back names the request that is gone', () => {
+  /** The call asks something back, once the question was heard to its end. */
+  function askBack(r: Rig): void {
+    r.session().speech.say({ priority: 'answer', render: () => HOW_MANY, asksBack: true });
+  }
+
+  it('[T06] a draft', async () => {
+    const r = await opened(DRAFT);
+    await r.hear();
+    askBack(r);
+    await r.h.settle();
+    expect(r.h.fresh()).toEqual([HOW_MANY]);
+    expect(await r.says('No.')).toEqual([
+      'Your request for instant coffee was cancelled. Nothing was sent.',
+    ]);
+    expect(r.answers).toEqual(['cancelled']);
+    expect(r.h.callSession.gate.pending()).toBeNull();
+    expect(r.acted()).toBe(0);
+  });
+
+  it('[T06] an offer to withdraw keeps the words of a 2: the request stays, and is not gone', async () => {
+    const r = await opened(WITHDRAWAL);
+    await r.hear();
+    askBack(r);
+    await r.h.settle();
+    r.h.fresh();
+    expect(await r.says('No.')).toEqual([
+      'Nothing was sent. Your request was not withdrawn and is still open.',
+    ]);
+    expect(r.acted()).toBe(1);
+  });
+
+  it('[T06] with no such question last, and for a 2 in any case, the line names none', async () => {
+    const plain = await opened(DRAFT);
+    expect(await plain.says('No.')).toEqual(['Request cancelled. Nothing was sent.']);
+
+    const byKey = await opened(DRAFT);
+    await byKey.hear();
+    askBack(byKey);
+    await byKey.h.settle();
+    byKey.h.fresh();
+    byKey.h.press('2');
+    await byKey.h.settle();
+    expect(byKey.h.fresh()).toEqual(['Request cancelled. Nothing was sent.']);
+  });
+});
+
+describe('[T06] an offer whose request was approved, before the call heard of it, ends at an answer', () => {
+  it.each([
+    { state: 'heard to its end', ready: (r: Rig) => r.hear() },
+    { state: 'being read', ready: () => Promise.resolve() },
+    {
+      state: 'interrupted three times',
+      ready: async (r: Rig) => {
+        for (let cut = 0; cut < MAX_INTERRUPTED_READBACKS; cut += 1) {
+          r.h.interrupt();
+          await r.h.settle(6_000);
+        }
+        r.h.fresh();
+      },
+    },
+  ])('[T06] a yes, $state: it is not withdrawn, and says why', async ({ ready }) => {
+    const r = await opened(WITHDRAWAL);
+    await ready(r);
+    r.approve();
+    expect(await r.says('Yes.')).toEqual([STATUS_CHANGED]);
+    expect(r.h.callSession.gate.pending()).toBeNull();
+    expect(r.acted()).toBe(1);
+  });
+
+  it.each(['unclear', 'asked', 'repeat'] as const)(
+    '[T06] words that have the question read again (%s) end it instead',
+    async (reason) => {
+      const r = await opened(WITHDRAWAL);
+      await r.hear();
+      r.approve();
+      r.onSpeech = comesTo(reason)(r);
+      expect(await r.says('Say it again.')).toEqual([STATUS_CHANGED]);
+      expect(r.h.callSession.gate.pending()).toBeNull();
+      expect(r.acted()).toBe(1);
+    },
+  );
+
+  it('[T06] a no keeps the words of a 2', async () => {
+    const r = await opened(WITHDRAWAL);
+    await r.hear();
+    r.approve();
+    expect(await r.says('No.')).toEqual([
+      'Nothing was sent. Your request was not withdrawn and is still open.',
+    ]);
+    expect(r.answers).toEqual(['cancelled']);
+    expect(r.acted()).toBe(1);
+  });
+});

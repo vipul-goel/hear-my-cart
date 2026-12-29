@@ -30,6 +30,7 @@ import {
   stopReplays,
   waitingHelp,
   wordsResolver,
+  yesOrNoLine,
 } from './key-lines-support.js';
 import { WELCOME_DISCLOSURE, firstLineAlone } from './key-sentence-support.js';
 import {
@@ -153,7 +154,7 @@ import {
  *
  * Every step gives the call one input and lets its timers run, and checks every line sent for it,
  * built from the exported words and templates; a test that gives inputs at once says so. Each test
- * names how the repeat was asked for: 7, or "Say that again.", which a test resolver answers as a
+ * names how the repeat was asked for: 7, or speech, in words that a test resolver answers as a
  * repeat. The calls are those of the conversation tests: instant coffee (two packets), rice, bread
  * and tea (one each) on the bill.
  */
@@ -433,9 +434,10 @@ const CLOSINGS: readonly Closing[] = [
       await hearToTheEnd(c.h);
       const ended = endedLine('expired', lineOf(c.h, COFFEE).item);
       const untilExpiry = facts.draft.expiresAt - c.h.scheduler.now();
-      expect(await saidWithin(c.h, untilExpiry), 'the line that the request timed out').toEqual([
-        ended,
-      ]);
+      expect(
+        await saidWithin(c.h, untilExpiry),
+        'what the call says once in the silence, then the line that the request timed out',
+      ).toEqual([yesOrNoLine(), ended]);
       expect(c.h.callSession.gate.pending(), 'what waits for its key').toBeNull();
       expect(c.h.fakes.request.open(), 'the request sent').toBeNull();
       return ended;

@@ -24,7 +24,9 @@ import {
  * an utterance to finish playing, because nothing on the server can know that for certain.
  *
  * What holds an utterance back:
- * - a higher-priority utterance ahead of it, or an older one of the same priority;
+ * - a higher-priority utterance ahead of it, or an older one of the same priority. One utterance
+ *   takes the place of an older one: the copy of a question that the call asked back, queued again
+ *   after a platform error, stands where that question stood (`platformError`);
  * - its coalescing window, when it has a coalescing key;
  * - for an alert: caller speech, the quiet window after it, pause mode, and an interrupted
  *   outcome still waiting to be said again;
@@ -75,7 +77,7 @@ export interface SpeechQueueDeps {
   readonly metrics?: MetricsRecorder;
 }
 
-/** A final caller prompt, for the `reply` latency. */
+/** A final caller prompt, as the call answers it (`CallSpeechQueue.inAnswerTo`). */
 export interface FinalPrompt {
   /** The clock time at which it reached the session. */
   readonly at: number;
@@ -105,6 +107,25 @@ export interface SayOptions {
    * of the call was asked, it is not queued at all: its id names nothing that will be sent.
    */
   readonly aside?: boolean;
+  /**
+   * The line asks for a yes or a no to this utterance, a readback. If that is still the last line as
+   * this one is sent, it stays so (`LastLine.id`), since an answer after this line is an answer to
+   * that readback too. For the consent gate alone.
+   */
+  readonly asksFor?: UtteranceId;
+}
+
+/** The last line the call has sent, as far as what the caller says next can be an answer to it. */
+export interface LastLine {
+  /**
+   * The line itself; or the readback that the last line asks for an answer to, if nothing else was
+   * sent since that readback (`SayOptions.asksFor`).
+   */
+  readonly id: UtteranceId;
+  /** When it was sent, by the clock of the call. */
+  readonly sentAt: number;
+  /** Whether it is a question that the call itself has asked back (`Utterance.asksBack`). */
+  readonly asksBack: boolean;
 }
 
 /** The queue plus what the call session needs to drive it. */
@@ -119,11 +140,13 @@ export interface CallSpeechQueue extends SpeechQueue {
    */
   callerSpoke(final: boolean): void;
   /**
-   * Runs `work`, the flow's handling of a final prompt. An answer or an outcome queued meanwhile,
-   * the gate's included, counts as said in answer to it; an alert or a safety notice does not. For
-   * the `reply` latency alone: it changes nothing about what is said.
+   * Runs `work`, the handling of a final prompt by the flow or the gate, and gives what it gives. An
+   * answer or an outcome queued meanwhile, the gate's included, counts as said in answer to the
+   * prompt; an alert or a safety notice does not. It changes nothing about what is said: the `reply`
+   * latency is taken from it, and the call knows by it that the caller no longer waits for an answer
+   * (`FinalPrompt.answered`).
    */
-  inAnswerTo(prompt: FinalPrompt | null, work: () => void): void;
+  inAnswerTo<Given>(prompt: FinalPrompt | null, work: () => Given): Given;
   /**
    * The platform reported that the caller interrupted agent speech. Every outcome sent since the
    * caller's last final prompt that is not known to have finished is kept and said again at the
@@ -141,8 +164,23 @@ export interface CallSpeechQueue extends SpeechQueue {
    * often this is asked, so that the gate can be told (`CallConsentGate.refused`). Null in every other
    * case: nothing was sent yet, the speech is not the gate's, or the end of the call was sent or
    * the call is over.
+   *
+   * The copy waits behind everything of its priority that waits already, with one exception: a
+   * question that the call asked back (`Utterance.asksBack`) is queued again in its old place, ahead
+   * of every waiting utterance of its priority, each of which was queued after it. When the caller
+   * has pressed or said something since, the gate's new reading, or the answer to a key, is then
+   * still the last thing said, after the question and not before it. A 1 after a question back that
+   * was said last could be meant for that question, and would send or withdraw what waits. The
+   * priorities above it still go first, and nothing is dropped.
    */
   platformError(): UtteranceId | null;
+  /**
+   * The last line the call has sent, or null before the first. Every line counts, whoever queued it
+   * and at whatever priority, an aside and a copy included, from the moment it is handed to the
+   * socket. One that waits does not, and neither does one the socket did not take. When a line fails
+   * as it is sent it is not known whether it went out: then this is null until the next one.
+   */
+  lastLine(): LastLine | null;
   /** Sends a control message at once, ahead of speech still waiting. False when nothing was sent. */
   sendControl(message: OutboundRelayMessage): boolean;
   /**
@@ -167,6 +205,10 @@ interface Entry {
   readonly copy: boolean;
   /** True for a line said beside the conversation (`SayOptions.aside`). */
   readonly aside: boolean;
+  /** The readback the line asks for an answer to (`SayOptions.asksFor`). */
+  readonly asksFor: UtteranceId | undefined;
+  /** True for a question the call itself asks back (`Utterance.asksBack`), and for a copy of one. */
+  readonly asksBack: boolean;
   /** For an outcome: how many times it has already been said again after interruptions. */
   readonly replays: number;
   /** The final prompt it was queued in answer to, if any. */
@@ -183,6 +225,7 @@ interface SentRecord {
   readonly gate: boolean;
   readonly copy: boolean;
   readonly aside: boolean;
+  readonly asksBack: boolean;
   readonly replays: number;
   requeued: boolean;
   kept: boolean;
@@ -224,7 +267,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   const history: SentRecord[] = [];
   /** Outcomes sent since the caller's last final prompt. */
   let outcomesThisTurn = new Set<UtteranceId>();
-  let lastAnswer: (() => string) | null = null;
+  let lastAnswer: Pick<Entry, 'render' | 'asksBack'> | null = null;
+  let lastLine: LastLine | null = null;
 
   let started = false;
   let paused = false;
@@ -278,6 +322,16 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     entries.splice(index, 0, entry);
   };
 
+  /**
+   * Puts an entry where the line it copies stood: ahead of every waiting one of its own priority,
+   * and behind those of a higher one. A line is sent before every line of its priority that is
+   * queued after it, so each of those was queued after the line that is copied.
+   */
+  const insertAhead = (entry: Entry): void => {
+    const index = entries.findIndex((waiting) => RANK[waiting.priority] >= RANK[entry.priority]);
+    entries.splice(index === -1 ? entries.length : index, 0, entry);
+  };
+
   const enqueue = (
     priority: SpeechPriority,
     render: () => string,
@@ -287,8 +341,12 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       readonly gate?: boolean;
       readonly copy?: boolean;
       readonly aside?: boolean;
+      readonly asksFor?: UtteranceId;
+      readonly asksBack?: boolean;
       readonly replays?: number;
       readonly verifiedAt?: number;
+      /** Queued ahead of what waits at its priority (`insertAhead`), and not behind it. */
+      readonly ahead?: boolean;
     } = {},
   ): Entry => {
     const now = clock.now();
@@ -305,12 +363,15 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       gate: extra.gate === true,
       copy: extra.copy === true,
       aside,
+      asksFor: extra.asksFor,
+      asksBack: extra.asksBack ?? false,
       replays: extra.replays ?? 0,
       prompt: answers ? answering : null,
       verifiedAt: extra.verifiedAt,
     };
     nextSeq += 1;
-    insert(entry);
+    if (extra.ahead === true) insertAhead(entry);
+    else insert(entry);
     return entry;
   };
 
@@ -379,10 +440,16 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     try {
       accepted = port.send(deps.outbound.text({ token: text, last: true }));
     } catch {
+      // It may have gone out all the same, so nothing said before it is certain to be the last.
+      lastLine = null;
       log('warn', { event: 'speechSendFailed', priority: entry.priority }, 'speech was not sent');
       return 'dropped';
     }
     if (!accepted) return 'refused';
+    const sentAt = clock.now();
+    if (entry.asksFor === undefined || entry.asksFor !== lastLine?.id) {
+      lastLine = Object.freeze({ id: entry.id, sentAt, asksBack: entry.asksBack });
+    }
     // One line per utterance the socket accepted: which one, how urgent, whether it is the
     // gate's. Never its text or its length.
     log(
@@ -391,7 +458,6 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       'speech was sent',
     );
 
-    const sentAt = clock.now();
     remember({
       id: entry.id,
       priority: entry.priority,
@@ -400,12 +466,15 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       gate: entry.gate,
       copy: entry.copy,
       aside: entry.aside,
+      asksBack: entry.asksBack,
       replays: entry.replays,
       requeued: false,
       kept: false,
     });
     if (entry.priority === 'outcome') outcomesThisTurn.add(entry.id);
-    if (entry.priority === 'answer' && !entry.gate && !entry.aside) lastAnswer = entry.render;
+    if (entry.priority === 'answer' && !entry.gate && !entry.aside) {
+      lastAnswer = { render: entry.render, asksBack: entry.asksBack };
+    }
     const sent: SentUtterance = Object.freeze({
       id: entry.id,
       priority: entry.priority,
@@ -536,6 +605,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
         replaceKey,
         gate: options.gate === true,
         aside,
+        asksFor: options.asksFor,
+        asksBack: utterance.asksBack === true,
         verifiedAt: utterance.verifiedAt,
       });
       requestFlush(entry.readyAt);
@@ -545,8 +616,10 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     repeat(): UtteranceId | null {
       if (closed || endSent) return null;
       if (kept.length > 0) releaseKept();
-      const render = lastAnswer;
-      const entry = render === null ? null : enqueue('answer', render);
+      const last = lastAnswer;
+      // A question asked back that is said again is asked back again.
+      const entry =
+        last === null ? null : enqueue('answer', last.render, { asksBack: last.asksBack });
       requestFlush(clock.now());
       return entry?.id ?? null;
     },
@@ -575,11 +648,11 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       requestFlush(now + deps.quietMs);
     },
 
-    inAnswerTo(prompt: FinalPrompt | null, work: () => void): void {
+    inAnswerTo<Given>(prompt: FinalPrompt | null, work: () => Given): Given {
       const before = answering;
       answering = prompt;
       try {
-        work();
+        return work();
       } finally {
         answering = before;
       }
@@ -619,10 +692,15 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       const answer = answerOf(record.id);
       if (answer === 'finished' || answer === 'interrupted') return null;
       record.requeued = true;
+      // What was queued after a question that the call asked back, a reading of the gate or an
+      // answer to a key, must stay the last thing said, and not that question. So the copy of a
+      // question back goes where the question stood, and every other copy behind what waits.
       const entry = enqueue(record.priority, record.render, {
         replaceKey: record.replaceKey,
         copy: true,
+        asksBack: record.asksBack,
         replays: record.replays,
+        ahead: record.asksBack,
       });
       log(
         'info',
@@ -632,6 +710,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       requestFlush(entry.readyAt);
       return null;
     },
+
+    lastLine: (): LastLine | null => lastLine,
 
     sendControl(message: OutboundRelayMessage): boolean {
       if (!canSend()) return false;

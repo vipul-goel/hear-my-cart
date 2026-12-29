@@ -75,14 +75,16 @@ afterEach(() => {
  * the caller. Time moves only through the scheduler.
  */
 
-const SEND_KEYS = 'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
-const COFFEE_TO_ONE = `Instant coffee, 200 g packet. Ask the cashier to change two packets to one? ${SEND_KEYS}`;
-const RICE_REMOVAL = `Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? ${SEND_KEYS}`;
-const BREAD_REMOVAL = `Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill? ${SEND_KEYS}`;
-const TEA_PRICE_REVIEW = `Tea, 250 g box. Ask the cashier for a price review of this item? ${SEND_KEYS}`;
-const RICE_DISCOUNT_REVIEW = `Rice, 5 kg bag. Ask the cashier for a discount review of this item? ${SEND_KEYS}`;
-const COFFEE_OFFER =
-  'Do you want to withdraw your request for instant coffee? After this message, press 1 to withdraw it, 2 to keep it, or 7 to hear this again.';
+/** How every readback of a draft ends. */
+const READBACK_END = /\bAsk the cashier [^.?]*\?$/u;
+const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+const RICE_REMOVAL =
+  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
+const BREAD_REMOVAL =
+  'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill?';
+const TEA_PRICE_REVIEW = 'Tea, 250 g box. Ask the cashier for a price review of this item?';
+const RICE_DISCOUNT_REVIEW = 'Rice, 5 kg bag. Ask the cashier for a discount review of this item?';
+const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
 
 const NOTHING_SENT = 'Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
@@ -169,6 +171,8 @@ interface Rig {
   readonly consents: Confirmation[];
   /** What the gate did with every key it consumed, as the session reported it, oldest first. */
   readonly keyResults: ConsumedKeyResult[];
+  /** What the dialog told of the consents it was handed: whether a request was withdrawn. */
+  readonly withdrawn: boolean[];
   /** The session as the flow sees it. */
   view(): FlowSession;
   /** The turn of the last final caller utterance the flow was handed. */
@@ -222,6 +226,7 @@ function rig(options: RigOptions = {}): Rig {
 
   const consents: Confirmation[] = [];
   const keyResults: ConsumedKeyResult[] = [];
+  const withdrawn: boolean[] = [];
   const turns: Turn[] = [];
   let flowSession: FlowSession | null = null;
   const flow: CallFlow = {
@@ -241,7 +246,7 @@ function rig(options: RigOptions = {}): Rig {
     },
     consented(confirmation, session) {
       consents.push(confirmation);
-      dialog.consented(confirmation, session);
+      dialog.consented(confirmation, session, (went) => withdrawn.push(went));
     },
     confirmationEnded(confirmation, reason, session) {
       dialog.confirmationEnded(confirmation, reason, session);
@@ -309,6 +314,7 @@ function rig(options: RigOptions = {}): Rig {
     config: settings,
     consents,
     keyResults,
+    withdrawn,
     view,
     lastTurn() {
       const turn = turns.at(-1);
@@ -1028,7 +1034,7 @@ describe('[F05] drafts the dialog refuses', () => {
     expect(r.spoken().at(-1)).toBe('This call is not connected to a checkout. Nothing was sent.');
 
     expect(r.pending()).toBeNull();
-    expect(r.spoken().some((text) => text.endsWith(SEND_KEYS))).toBe(false);
+    expect(r.spoken().some((text) => READBACK_END.test(text))).toBe(false);
     expect(r.calls('draft.create').every((call) => !call.result.ok)).toBe(true);
   });
 
@@ -1044,7 +1050,7 @@ describe('[F05] drafts the dialog refuses', () => {
 });
 
 describe('[F05] the readback the gate reads', () => {
-  it('[F05] states the exact item and variant, the quantities, the removal or the review type, and ends with the press-1 instruction', async () => {
+  it('[F05] states the exact item and variant, the quantities, the removal or the review type, and ends with its question', async () => {
     const r = rig();
     await r.settle();
     const cases: [Sku, Proposal, string][] = [
@@ -1059,6 +1065,7 @@ describe('[F05] the readback the gate reads', () => {
       await r.settle();
       expect(r.spoken().at(-1)).toBe(readback);
       expect(draftReadback(facts)).toBe(readback);
+      expect(readback).toMatch(READBACK_END);
     }
   });
 
@@ -1468,6 +1475,85 @@ describe('[T06] withdrawal goes through the same gate', () => {
     await r.settle();
     expect(asked).toHaveLength(2);
     expect(r.spoken().at(-1)).toBe(WITHDRAW_FAILED);
+  });
+
+  it('[T06] of a consent to withdraw it tells once whether the request was withdrawn, once the answer is there, and after its own line for a refusal', async () => {
+    type Answer = ReturnType<VoiceFacades['request']['withdraw']>;
+    const lost = new Error('lost');
+    const answers: readonly {
+      readonly how: string;
+      readonly answer: (real: () => Answer) => Answer;
+      readonly went: boolean;
+      readonly said: string | null;
+      /** Whether it is told while the consent is being handled, with no answer to wait for. */
+      readonly atOnce?: boolean;
+    }[] = [
+      { how: 'withdrawn', answer: (real) => real(), went: true, said: null },
+      {
+        how: 'refused',
+        answer: () => Promise.resolve(err('notAllowed')),
+        went: false,
+        said: WITHDRAW_REFUSED,
+      },
+      {
+        how: 'an answer that never came',
+        answer: () => Promise.reject(lost),
+        went: false,
+        said: WITHDRAW_FAILED,
+      },
+      {
+        how: 'a step that failed',
+        answer: () => {
+          throw lost;
+        },
+        went: false,
+        said: WITHDRAW_FAILED,
+        atOnce: true,
+      },
+    ];
+    for (const { how, answer, went, said, atOnce = false } of answers) {
+      const r = rig({
+        wrap: (fakes) => ({
+          ...fakes,
+          request: {
+            ...fakes.request,
+            withdraw: (consent) => answer(() => fakes.request.withdraw(consent)),
+          },
+        }),
+      });
+      await r.settle();
+      r.offer(await deliveredCoffee(r));
+      expect(r.withdrawn, 'a consent to send is not told of').toEqual([]);
+      await r.settle();
+      await r.arm(COFFEE_OFFER);
+      const before = r.spoken().length;
+      r.press('1');
+      expect(r.withdrawn, how).toEqual(atOnce ? [went] : []);
+      await r.settle();
+      expect(r.withdrawn, how).toEqual([went]);
+      expect(r.spoken().slice(before), how).toEqual(said === null ? [] : [said]);
+      await r.settle(60_000);
+      expect(r.withdrawn, how).toEqual([went]);
+    }
+  });
+
+  it('[T06] of a consent for which it asks for nothing it tells at once that nothing was withdrawn', async () => {
+    const r = rig();
+    await r.settle();
+    r.offer(await deliveredCoffee(r));
+    await r.settle();
+    const pending = r.pending();
+    if (pending === null) throw new Error('expected a confirmation');
+    const told: string[] = [];
+    const consent = (confirmation: Confirmation, name: string): void => {
+      r.dialog.consented(confirmation, r.view(), (went) => told.push(`${name}: ${String(went)}`));
+    };
+    // One that the gate still holds, and one that this dialog never opened.
+    consent({ ...pending, state: 'consumed' }, 'held');
+    consent({ ...pending, id: 'stranger' as ConfirmationId, state: 'consumed' }, 'stranger');
+    expect(told).toEqual(['held: false', 'stranger: false']);
+    expect(r.calls('request.withdraw')).toEqual([]);
+    expect(r.pending(), 'the offer still waits').toEqual(pending);
   });
 
   it('[T06] an offer that times out says the request was not withdrawn', async () => {

@@ -23,11 +23,13 @@ import {
   GUARD_MS,
   LAST_PIECE,
   LOST,
+  NOT_COUNTED,
   QUIET_MS,
   READBACK,
   TRACKERS,
   UNCERTAIN,
   UNDISTURBED,
+  YES_OR_NO,
   harness,
   later,
   pending,
@@ -278,10 +280,11 @@ describe.each(TRACKERS)('[T06] call session with $name: a key that cuts the spee
       expect(h.fresh()).toEqual([UNCERTAIN, READBACK]);
       expect(pending(h)).toEqual(UNDISTURBED);
 
-      // It is played, and nothing else is said however long the caller waits.
+      // It is played, and is not read again however long the caller waits. Where the tracker can tell
+      // that it was heard to its end, the silence after it is one in which the call asks for an answer.
       later(h, [300, SPEECH_ON], [4_000, piece(`${UNCERTAIN} ${READBACK}`)], [0, SPEECH_OFF]);
       h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS + QUIET_MS);
-      expect(h.fresh()).toEqual([]);
+      expect(h.fresh()).toEqual(followsEvents ? [YES_OR_NO] : []);
       // A fresh key counts where the tracker can tell that the reading was heard to its end.
       h.hear(keyPress('1'));
       expect(h.told.slice(1)).toEqual(
@@ -601,11 +604,28 @@ describe.each(TRACKERS)('[T06] call session with $name: a key that cuts the spee
     h.reading();
     h.hear(piece('Press 1 after the prompt.'), SPEECH_OFF);
     h.scheduler.advanceBy(GUARD_MS);
+    // A yes that begins just as the guard window ends sends nothing, on either tracker, and has the
+    // question read again, so the 1 after it meets a new reading.
     h.hear(CALLER_ON, CALLER_OFF, prompt('yes send it'));
+    const result = followsEvents ? 'answer began-early' : 'answer uncertain';
+    expect(h.told).toEqual(['caller active', 'caller active', result]);
+    expect(pending(h)).toEqual(UNDISTURBED);
+    h.send();
+    expect(h.fresh()).toEqual([followsEvents ? NOT_COUNTED : UNCERTAIN, READBACK]);
+    h.hear(keyPress('1'));
+    expect(h.told).not.toContain('consented');
+  });
+
+  it('[T06] words that are no answer, after a reading that ended by itself, hold the confirmation: the first 1 after them sends nothing', () => {
+    const h = harness(track);
+    h.reading();
+    h.hear(piece('Press 1 after the prompt.'), SPEECH_OFF);
+    h.scheduler.advanceBy(GUARD_MS);
+    h.hear(CALLER_ON, CALLER_OFF, prompt('how many packets are there'));
     expect(h.told).toEqual(['caller active', 'caller active', 'speech']);
     expect(pending(h)?.state).toBe(followsEvents ? 'armed' : 'reading');
-    // Speech never consents. It holds the confirmation, so the first 1 after it sends nothing.
     h.hear(keyPress('1'));
+    expect(h.told.at(-1)).toBe(followsEvents ? 'key held' : 'key discarded');
     expect(h.told).not.toContain('consented');
   });
 });

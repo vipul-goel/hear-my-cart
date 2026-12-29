@@ -23,7 +23,6 @@ import {
   type Confirmation,
   type ConfirmationEndReason,
   type ConfirmationRequest,
-  type ConsentGate,
   type InterruptionSignal,
   type PlaybackTracker,
   type ScriptedPlaybackTracker,
@@ -45,6 +44,11 @@ const DRAFT_LIFE_MS = 45_000;
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const UNCERTAIN = 'Nothing was sent. I will read it again.';
 const STOPPED = 'Nothing was sent. Press 7, 2 or the hash key.';
+const PROMPTS = {
+  consentUncertain: () => UNCERTAIN,
+  answerNotCounted: () => 'Nothing was sent yet.',
+  readbackStopped: () => STOPPED,
+};
 
 interface Said {
   readonly id: UtteranceId;
@@ -139,7 +143,7 @@ function fixture(options: FixtureOptions = {}): Fixture {
           return true;
         },
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: PROMPTS,
       effects: {
         consented: (confirmation) => {
           effect({ kind: 'consented', confirmation });
@@ -154,19 +158,12 @@ function fixture(options: FixtureOptions = {}): Fixture {
     { reportError: (error) => errors.push(error) },
   );
   const gate: CallConsentGate = Object.freeze({
+    ...raw,
     begin(request: ConfirmationRequest): Confirmation {
       const confirmation = raw.begin(request);
       opened.push(confirmation);
       return confirmation;
     },
-    pending: () => raw.pending(),
-    key: (key: DtmfKey) => raw.key(key),
-    heard: (turn: Turn) => raw.heard(turn),
-    understood: (turn: Turn) => raw.understood(turn),
-    interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
-    end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
-    stop: (stage: 'ending' | 'over') => raw.stop(stage),
-    refused: (id: UtteranceId) => raw.refused(id),
   });
 
   const fx: Fixture = {
@@ -1048,7 +1045,7 @@ describe('[T06] consent gate: the replay waits for the end of the caller’s utt
         },
         cancel: () => false,
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: PROMPTS,
       effects: { consented: () => undefined, ended: () => undefined },
     });
     gate.begin({
@@ -1359,7 +1356,7 @@ describe('[T06] consent gate: ending', () => {
       quietMs: QUIET_MS,
       tracker: createFailClosedPlaybackTracker(),
       speech: { say: () => 'ua' as UtteranceId, cancel: () => false },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: PROMPTS,
       effects: { consented: () => undefined, ended: () => undefined },
     });
     expect(gate.key('1')).toBe('not-pending');
@@ -1372,7 +1369,7 @@ describe('[T06] consent gate: ending', () => {
         quietMs: QUIET_MS,
         tracker: createFailClosedPlaybackTracker(),
         speech: { say: () => 'ua' as UtteranceId, cancel: () => false },
-        prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+        prompts: PROMPTS,
         effects: { consented: () => undefined, ended: () => undefined },
       }),
     ).toThrow(RangeError);
@@ -2576,7 +2573,7 @@ function speechFixture(options: SpeechFixtureOptions = {}): SpeechFixture {
           return true;
         },
       },
-      prompts: { consentUncertain: () => UNCERTAIN, readbackStopped: () => STOPPED },
+      prompts: PROMPTS,
       effects: {
         consented: (confirmation) => {
           effects.push({ kind: 'consented', confirmation });
@@ -2589,19 +2586,12 @@ function speechFixture(options: SpeechFixtureOptions = {}): SpeechFixture {
     { reportError: (error) => errors.push(error) },
   );
   const gate: CallConsentGate = Object.freeze({
+    ...raw,
     begin(request: ConfirmationRequest): Confirmation {
       const confirmation = raw.begin(request);
       opened.push(confirmation);
       return confirmation;
     },
-    pending: () => raw.pending(),
-    key: (key: DtmfKey) => raw.key(key),
-    heard: (turn: Turn) => raw.heard(turn),
-    understood: (turn: Turn) => raw.understood(turn),
-    interrupted: (signal?: InterruptionSignal) => raw.interrupted(signal),
-    end: (reason: Parameters<ConsentGate['end']>[0]) => raw.end(reason),
-    stop: (stage: 'ending' | 'over') => raw.stop(stage),
-    refused: (id: UtteranceId) => raw.refused(id),
   });
 
   const sendNext = (): boolean => {

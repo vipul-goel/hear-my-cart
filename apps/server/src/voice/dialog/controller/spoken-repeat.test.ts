@@ -8,6 +8,7 @@ import {
 import { queryAnswer } from '../../templates/query/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import type { Resolution } from '../types.js';
+import { HELP_IN_OTHER_WORDS, REPEAT_IN_OTHER_WORDS } from './key-lines-support.js';
 import {
   QUIET_MS,
   scriptedResolver,
@@ -18,11 +19,12 @@ import {
 } from './test-support.js';
 
 /*
- * A repeat asked for in speech while a request waits for its key (docs/FEATURES.md, F03 and section
- * 6.5; docs/TRD.md, section 9.4). Once a readback or an offer to withdraw has been read, only 7 reads
- * it again. "Say that again" then gets exactly the words that spoken help gets in the same state: the
- * keys that act as the confirmation stands, which say what 7 does whenever 7 acts. It sends,
- * withdraws, reads back and ends nothing, and the turn counts as worked out, as spoken help does.
+ * A repeat asked for in speech while a request waits for its answer, in words that only the resolver
+ * reads as one (docs/FEATURES.md, F03 and section 6.5; docs/TRD.md, section 9.4). It gets exactly the
+ * words that spoken help gets in the same state: the keys that act as the confirmation stands, which
+ * say what 7 does whenever 7 acts. It sends, withdraws, reads back and ends nothing, and the turn
+ * counts as worked out, as spoken help does. The words on the closed list, such as "Say that again.",
+ * never reach the resolver then, and have the question read again as 7 does (spoken-answer.test.ts).
  * With no confirmation pending, a spoken repeat says the last answer again, as 7 does.
  */
 
@@ -32,8 +34,8 @@ const HOLD_WAIT_MS = Math.max(REPLAY_HOLD_LIMIT_MS, QUIET_MS);
 /** How long a test waits after the words for anything more the call says or does. */
 const AFTER_MS = 5_000;
 
-const ASK_FOR_A_REPEAT = 'Say that again.';
-const ASK_FOR_HELP = 'What can I press?';
+const ASK_FOR_A_REPEAT = REPEAT_IN_OTHER_WORDS;
+const ASK_FOR_HELP = HELP_IN_OTHER_WORDS;
 
 const REPEAT: Resolution = Object.freeze({ kind: 'repeat' });
 const HELP: Resolution = Object.freeze({ kind: 'help' });

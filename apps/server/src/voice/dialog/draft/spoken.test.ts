@@ -13,6 +13,7 @@ import {
   draftEndedText,
   draftRefusalText,
   keyResultText,
+  namedCancelText,
   submitRefusalText,
   withdrawRefusalText,
   withdrawalEndedText,
@@ -39,7 +40,7 @@ const SEND_REFUSALS: readonly (SubmitRefusal | null)[] = [
 
 /** Every line the dialog can say, for every reason it can be given. */
 function everyLine(): string[] {
-  const lines = [READBACK_FAILED, OFFER_FAILED];
+  const lines = [READBACK_FAILED, OFFER_FAILED, namedCancelText(COFFEE), namedCancelText(null)];
   for (const reason of DRAFT_REFUSALS) lines.push(draftRefusalText(VIEW, reason, COFFEE));
   for (const reason of SEND_REFUSALS) {
     lines.push(submitRefusalText(reason, COFFEE), withdrawRefusalText(reason));
@@ -95,6 +96,15 @@ describe('[T06] the words of the draft dialog', () => {
     // While the request is still open no reason names 9: the simulated cashier reviews by itself.
     for (const reason of CONFIRMATION_END_REASONS) {
       expect(withdrawalEndedText(reason, true) ?? '').not.toMatch(/Press 9|simulated/);
+    }
+  });
+
+  it('[T06] a no that may have been meant for another question names the request that is gone, when its item has a name', () => {
+    expect(namedCancelText(COFFEE)).toBe(
+      'Your request for instant coffee was cancelled. Nothing was sent.',
+    );
+    for (const item of [null, { ...COFFEE, spokenName: '' }, { ...COFFEE, spokenName: '  ' }]) {
+      expect(namedCancelText(item)).toBe('Your request was cancelled. Nothing was sent.');
     }
   });
 

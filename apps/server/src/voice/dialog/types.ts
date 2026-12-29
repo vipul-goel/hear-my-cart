@@ -19,6 +19,8 @@ import type {
   ConfirmationEndReason,
   ConsumedKeyResult,
   FlowSession,
+  PendingAnswerResult,
+  ReadAgainReason,
 } from '../session/types.js';
 import type { DtmfKey } from '../twilio/types.js';
 import type { Waiting } from './draft/waiting.js';
@@ -123,15 +125,15 @@ export type KeyAction =
   | { readonly kind: 'quantityDigit' }
   /** `#` after the guided quantity: the quantity entry completes. */
   | { readonly kind: 'endQuantity' }
-  /** 1 after a draft's readback: the consent gate sends once. */
+  /** 1 after a draft's readback, as a clear spoken yes: the consent gate sends once. */
   | { readonly kind: 'send' }
-  /** 2 at a draft's readback: the consent gate cancels. */
+  /** 2 at a draft's readback, as a clear spoken no: the consent gate cancels. */
   | { readonly kind: 'cancel' }
   /** 7 at a readback or a withdraw offer: the consent gate reads it again. */
   | { readonly kind: 'repeatReadback' }
-  /** A fresh 1 after the withdraw offer: the consent gate withdraws. */
+  /** A fresh 1 after the withdraw offer, as a clear spoken yes: the consent gate withdraws. */
   | { readonly kind: 'withdraw' }
-  /** 2 at the withdraw offer: the consent gate cancels the offer and the request stays. */
+  /** 2 at the withdraw offer, as a clear spoken no: the offer is cancelled and the request stays. */
   | { readonly kind: 'keepRequest' };
 
 export type KeyActionKind = KeyAction['kind'];
@@ -234,9 +236,10 @@ export const RESOLVE_REFUSALS = [
 ] as const;
 /**
  * Why an utterance leads to nothing but words saying so. Nothing is drafted. While a confirmation
- * waits for its key, the same line can go on with what is still waiting, depending on the state of
+ * waits for its answer, the same line can go on with what is still waiting, depending on the state of
  * that confirmation (`refusalText`).
- * - `unsupported`: not something the call can do; no fact is invented.
+ * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits,
+ *   its question is read again after the line, which says nothing more then.
  * - `oneThingAtATime`: two tasks in one utterance.
  * - `notOnBill`: the item named is not on the bill.
  * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
@@ -247,8 +250,8 @@ export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
 
 /**
  * Why the call gives the recovery prompt: the intent provider's failure, or a second consecutive
- * clarification on the same task. It is followed by the keypad options, or while a confirmation is
- * pending, by words that name only keys that act on it when the prompt is said, if any.
+ * clarification on the same task. It is followed by the keypad options, or, while a confirmation is
+ * pending, by the question of that confirmation, read again.
  */
 export type RecoveryReason = IntentFailure | 'clarificationLimit';
 
@@ -329,7 +332,7 @@ export interface FailureCount {
 /**
  * Tells a dialog module when the conversation acts on the answer to a speech turn, and then whether
  * that turn was reported to the consent gate as worked out (docs/TRD.md, section 9.4). A line the
- * module queues in between answers that turn: it names 1 for a confirmation waiting for its key
+ * module queues in between answers that turn: it names 1 for a confirmation waiting for its answer
  * only once the turn is known to have been reported, since until then the gate may still hold the
  * confirmation for that turn, and a 1 would not count.
  */
@@ -344,6 +347,24 @@ export interface SpokenAnswers {
 }
 
 /**
+ * Where the conversation tells the draft dialog what became of the caller's words, for how the
+ * question of the pending confirmation is worded when it is read next: with the keys that answer it
+ * as well, once the caller has asked for them, or once the call has failed to understand the caller
+ * twice in a row and is known to be one on which a 1 can count. It never opens, ends or consents a
+ * confirmation, but for a withdraw offer whose request no longer stands as offered, which any of this
+ * ends as a key does.
+ */
+export interface QuestionAsking {
+  /**
+   * What the caller said has the question read again, and for this reason (`ConsentGate.understood`).
+   * Told right before the gate is.
+   */
+  again(reason: ReadAgainReason, session: FlowSession): void;
+  /** The call has answered a question about the bill: whatever failed before is past. */
+  answered(): void;
+}
+
+/**
  * Drafts, their readback, and the confirmations of drafts and withdrawals at the consent gate. A
  * request is sent and withdrawn only from `consented`.
  */
@@ -351,7 +372,7 @@ export interface DraftDialog {
   /**
    * Makes a draft of the change and opens its confirmation, which reads it back. It replaces a
    * pending draft. When the draft is refused the call says why, and nothing is read back. While a
-   * confirmation waits for its key, the same line can go on with what is still waiting, depending
+   * confirmation waits for its answer, the same line can go on with what is still waiting, depending
    * on the reason and on the state of that confirmation (`draftRefusalText`), and, when the line
    * answers a speech turn, on whether that turn was reported to the gate (`answers`). The line
    * answers the turn the change was asked for in, or none for a change asked for by key, until the
@@ -362,8 +383,18 @@ export interface DraftDialog {
   propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */
   offerWithdrawal(request: Request, session: FlowSession): void;
-  /** The one fresh consent for a confirmation this dialog opened. */
-  consented(confirmation: Confirmation, session: FlowSession): void;
+  /**
+   * The one fresh consent for a confirmation this dialog opened. For a consent to withdraw,
+   * `withdrawn` is told once whether the request was withdrawn, as soon as that is known: when the
+   * request facade has answered, with false for a refusal and for a step that failed; and at once,
+   * with false, when the facade was not asked at all. It is a report, and changes nothing here. It is
+   * not told of a consent to send.
+   */
+  consented(
+    confirmation: Confirmation,
+    session: FlowSession,
+    withdrawn?: (went: boolean) => void,
+  ): void;
   /** A confirmation this dialog opened ended without consent. */
   confirmationEnded(
     confirmation: Confirmation,
@@ -373,7 +404,23 @@ export interface DraftDialog {
   /** What the consent gate did with a key it took, as the call flow's `gateKey` reports it. */
   gateKey(result: ConsumedKeyResult, pending: Confirmation | null, session: FlowSession): void;
   /**
-   * The confirmation waiting for its key now, as a line said now words it: what waits, the item its
+   * What the consent gate did with a clear yes or no, as the call flow's `gateAnswer` reports it: a
+   * report, never consent. A dialog without it words every question as before the answer, and every
+   * ending as for a key.
+   */
+  gateAnswer?(
+    result: PendingAnswerResult,
+    pending: Confirmation | null,
+    session: FlowSession,
+  ): void;
+  /**
+   * How the question of the pending confirmation is worded when it is read next (`QuestionAsking`). A
+   * value, not a method: telling it is no step of the dialog. A dialog without it always reads the
+   * question alone.
+   */
+  readonly asking?: QuestionAsking;
+  /**
+   * The confirmation waiting for its answer now, as a line said now words it: what waits, the item its
    * request is for, and the state it is in. That is the gate's own state, with two exceptions that
    * name no key. A draft whose reading was not read, because the bill could not be checked, with no
    * reading of it said since (a reading lost to the caller's speech before it was sent is not

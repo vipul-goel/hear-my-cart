@@ -41,8 +41,6 @@ export const GUARD_MS = 300;
  * What the calls say
  */
 
-const SEND_KEYS = 'After this message, press 1 to send it, 2 to cancel, or 7 to hear it again.';
-
 export const WORDS = Object.freeze({
   welcome:
     'Welcome to Hear My Cart. I am an automated AI assistant, and this store is a simulation. ' +
@@ -52,7 +50,7 @@ export const WORDS = Object.freeze({
   waiting: 'Waiting for the cashier to accept.',
   connected: 'Connected. Ask about your bill or press 0 for help.',
   sayAgain: 'I did not catch that. Please say it again.',
-  coffeeReadback: `Instant coffee, 200 g packet. Ask the cashier to change two packets to one? ${SEND_KEYS}`,
+  coffeeReadback: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
   tooEarly: 'That key came before the message finished, so it did not count. Nothing was sent.',
   sending: 'Sending your request.',
   onScreen: 'Your request is on the cashier’s screen.',
