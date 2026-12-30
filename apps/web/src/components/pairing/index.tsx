@@ -1,6 +1,7 @@
 import type { CommandDraft, Panel } from '../../state/view.js';
 import '../controls/register-controls.css';
 import { formatClockTime } from '../lane/session.js';
+import { buttonClass, nextStep } from '../next-step.js';
 import {
   LINKED_NOTE,
   acceptDeadline,
@@ -22,7 +23,7 @@ import './pairing.css';
  * Issue new code after any void, off while a call is linked. The code appears only here, never in
  * a live region. When the latest pairing command was refused, the reason is given in a polite
  * status region. The pending caller itself is announced by the register's live region. Focus never
- * moves.
+ * moves. Accept caller, or the Issue button, is drawn solid while it is the next step.
  */
 export const PairingPanel: Panel = ({ view, actions }) => {
   const offer = view.pairingOffer;
@@ -33,6 +34,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
   const accept = acceptPairCommand(view);
   const reject = rejectPairCommand(view);
   const refusal = latestPairingRefusal(view);
+  const step = nextStep(view);
   const sendIfOn = (command: CommandDraft | null) => {
     if (command !== null) actions.send(command);
   };
@@ -72,7 +74,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
           <div className="register-actions">
             <button
               type="button"
-              className="register-button"
+              className={buttonClass(step?.control === 'acceptCaller')}
               disabled={accept === null}
               onClick={() => sendIfOn(accept)}
             >
@@ -94,7 +96,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
           <div className="register-actions">
             <button
               type="button"
-              className="register-button"
+              className={buttonClass(step?.control === 'issueCode')}
               disabled={issue.command === null}
               onClick={() => sendIfOn(issue.command)}
             >

@@ -1,5 +1,6 @@
 import type { Panel } from '../../state/view.js';
 import '../controls/register-controls.css';
+import { buttonClass, nextStep } from '../next-step.js';
 import './lane.css';
 import {
   LANE_ERROR_WORDS,
@@ -17,13 +18,14 @@ import {
 /**
  * The lane: its label; the connection, a failed lane request, the server's last error and the idle
  * warning, in a polite status region; Stay signed in; and opening a lane with an empty basket or
- * with the sample lines. Focus never moves.
+ * with the sample lines, which is drawn solid while it is the next step. Focus never moves.
  */
 export const LanePanel: Panel = ({ view, actions }) => {
   const warning = idleWarning(view);
   const extend = extendSessionCommand(view);
   const sample = loadSampleCommand(view);
   const canOpen = canOpenLane(view.phase);
+  const step = nextStep(view);
   return (
     <>
       {view.lane !== null && (
@@ -88,7 +90,7 @@ export const LanePanel: Panel = ({ view, actions }) => {
             </button>
             <button
               type="button"
-              className="register-button"
+              className={buttonClass(step?.control === 'loadSample')}
               disabled={!canOpen}
               onClick={() => {
                 if (canOpen) actions.openLane('sample');

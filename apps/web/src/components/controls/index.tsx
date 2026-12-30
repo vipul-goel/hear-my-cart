@@ -1,4 +1,5 @@
 import type { CommandDraft, Panel } from '../../state/view.js';
+import { buttonClass, nextStep } from '../next-step.js';
 import {
   END_TEXT,
   READY_TEXT,
@@ -14,7 +15,8 @@ import './register-controls.css';
 /**
  * Ready, End and Reset, each acting on the basket's current generation. End's text says what it
  * does now, and its command names the same state. When the latest of them was refused, the reason is
- * given in a polite status region; focus never moves.
+ * given in a polite status region; focus never moves. Ready or End is drawn solid while it is the
+ * next step.
  */
 export const ControlsPanel: Panel = ({ view, actions }) => {
   const { basket } = view;
@@ -22,6 +24,7 @@ export const ControlsPanel: Panel = ({ view, actions }) => {
   const ready = readyCommand(view);
   const end = endCommand(view);
   const reset = resetCommand(view);
+  const step = nextStep(view);
   const sendIfOn = (command: CommandDraft | null) => {
     if (command !== null) actions.send(command);
   };
@@ -36,7 +39,7 @@ export const ControlsPanel: Panel = ({ view, actions }) => {
           <div className="register-actions">
             <button
               type="button"
-              className="register-button"
+              className={buttonClass(step?.control === 'ready')}
               disabled={ready === null}
               onClick={() => sendIfOn(ready)}
             >
@@ -44,7 +47,7 @@ export const ControlsPanel: Panel = ({ view, actions }) => {
             </button>
             <button
               type="button"
-              className="register-button"
+              className={buttonClass(step?.control === 'end')}
               disabled={end === null}
               onClick={() => sendIfOn(end)}
             >

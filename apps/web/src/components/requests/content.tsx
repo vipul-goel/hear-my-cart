@@ -1,7 +1,8 @@
-import type { RequestCard } from '@hear-my-cart/contracts';
+import type { CardAction, RequestCard } from '@hear-my-cart/contracts';
 
 import type { PanelProps, RegisterActions, SessionPhase } from '../../state/view.js';
 import '../controls/register-controls.css';
+import { buttonClass, nextStep } from '../next-step.js';
 import { formatRupees } from '../total/money.js';
 import {
   cardControls,
@@ -40,6 +41,8 @@ interface RequestCardItemProps {
   readonly card: RequestCard;
   readonly phase: SessionPhase;
   readonly actions: RegisterActions;
+  /** The control of this card that is the next step, drawn solid; null when none is. */
+  readonly nextAction: CardAction | null;
 }
 
 /** The classes of a card's list item: open or closed, and whether it closed as verified. */
@@ -63,7 +66,7 @@ function changeOf(card: RequestCard): { readonly from: number; readonly to: numb
 }
 
 /** One persistent card: item and size, unit price, the request, its status and its controls. */
-function RequestCardItem({ card, phase, actions }: RequestCardItemProps) {
+function RequestCardItem({ card, phase, actions, nextAction }: RequestCardItemProps) {
   const change = changeOf(card);
   return (
     <li className={cardClass(card)}>
@@ -101,7 +104,7 @@ function RequestCardItem({ card, phase, actions }: RequestCardItemProps) {
           <button
             key={control.action}
             type="button"
-            className="register-button"
+            className={buttonClass(control.action === nextAction)}
             disabled={control.command === null}
             onClick={() => {
               if (control.command !== null) actions.send(control.command);
@@ -130,6 +133,9 @@ export function RequestPanelContent({
 }: RequestPanelContentProps) {
   const { cards, closedWhileDisconnected, phase } = view;
   const open = openCards(cards);
+  const step = nextStep(view);
+  const nextActionOf = (card: RequestCard) =>
+    step?.control === 'card' && step.requestId === card.requestId ? step.action : null;
   return (
     <>
       {open.length > 0 && (
@@ -155,7 +161,13 @@ export function RequestPanelContent({
           {phase !== 'live' && <p className="register-note">{NOT_LIVE_NOTE}</p>}
           <ol className="request-list">
             {cards.map((card) => (
-              <RequestCardItem key={card.requestId} card={card} phase={phase} actions={actions} />
+              <RequestCardItem
+                key={card.requestId}
+                card={card}
+                phase={phase}
+                actions={actions}
+                nextAction={nextActionOf(card)}
+              />
             ))}
           </ol>
         </>

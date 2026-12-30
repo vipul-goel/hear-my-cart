@@ -6,6 +6,7 @@ import type { PanelProps } from '../../state/view.js';
 import { lineItemName, lineLabel } from '../catalog/items.js';
 import '../controls/register-controls.css';
 import { formatRupees } from '../total/money.js';
+import { askOfLine, askText, isLineVerified } from './asks.js';
 import './basket.css';
 import {
   parseQuantity,
@@ -46,11 +47,20 @@ interface LineRowProps extends BasketPanelProps {
 /**
  * One basket line. Its quantity form sets an absolute quantity; the browser checks that the typed
  * value is a whole number from 0 to 99 before the form is sent.
+ *
+ * A line that an open request is about is marked, and what the shopper asks stands under the item's
+ * name. A screen reader repeats a row's header with its cells, so the header's name stays the item's
+ * alone: the words under it are for the eye, and the same words follow the size, the first cell read
+ * after the item. There they stand in brackets, because the browser puts a space between the two and
+ * a full stop would stand alone. They are not announced; the request card is.
  */
 function LineRow({ view, actions, line, fields }: LineRowProps) {
   const label = lineLabel(view.catalog, line);
   const removal = removeLineCommand(view, line.lineId);
   const off = removal === null;
+  const card = askOfLine(view, line.lineId);
+  const ask = card === null ? null : askText(card);
+  const settled = isLineVerified(view, line.lineId);
 
   const send = (command: SetQuantityDraft | null) => {
     const actionId = command === null ? null : actions.send(command);
@@ -71,9 +81,19 @@ function LineRow({ view, actions, line, fields }: LineRowProps) {
   };
 
   return (
-    <tr>
-      <th scope="row">{lineItemName(view.catalog, line)}</th>
-      <td data-label="Size">{line.size}</td>
+    <tr className={ask !== null ? 'line-asked' : settled ? 'line-settled' : undefined}>
+      <th scope="row">
+        {lineItemName(view.catalog, line)}
+        {ask !== null && (
+          <span className="line-ask" aria-hidden="true">
+            {ask}
+          </span>
+        )}
+      </th>
+      <td data-label="Size">
+        {line.size}
+        {ask !== null && <span className="visually-hidden"> ({ask})</span>}
+      </td>
       <td data-label="Unit price" className="amount">
         {formatRupees(line.unitPricePaise)}
       </td>
