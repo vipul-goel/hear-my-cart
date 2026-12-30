@@ -78,42 +78,42 @@ function LineRow({ view, actions, line, fields }: LineRowProps) {
         {formatRupees(line.unitPricePaise)}
       </td>
       <td data-label="Quantity">
-        <span className="line-quantity">{line.quantity}</span>
-        <form className="quantity-form" onSubmit={setQuantity}>
-          <label className="quantity-field">
-            <span>
-              New quantity<span className="visually-hidden"> of {label}</span>
-            </span>
-            <input
-              className="register-input"
-              type="number"
-              name={QUANTITY_FIELD}
-              min={MIN_QUANTITY}
-              max={MAX_QUANTITY}
-              step={1}
-              inputMode="numeric"
-              required
-              {...fieldText}
+        <div className="quantity-cell">
+          <span className="line-quantity">{line.quantity}</span>
+          <form className="quantity-form" onSubmit={setQuantity}>
+            <label className="quantity-field">
+              <span className="visually-hidden">New quantity of {label}</span>
+              <input
+                className="register-input"
+                type="number"
+                name={QUANTITY_FIELD}
+                min={MIN_QUANTITY}
+                max={MAX_QUANTITY}
+                step={1}
+                inputMode="numeric"
+                required
+                {...fieldText}
+                disabled={off}
+              />
+            </label>
+            <button type="submit" className="register-button register-link" disabled={off}>
+              Set quantity<span className="visually-hidden"> of {label}</span>
+            </button>
+            <button
+              type="button"
+              className="register-button register-link"
               disabled={off}
-            />
-          </label>
-          <button type="submit" className="register-button" disabled={off}>
-            Set quantity<span className="visually-hidden"> of {label}</span>
-          </button>
-          <button
-            type="button"
-            className="register-button"
-            disabled={off}
-            onClick={() => send(removal)}
-          >
-            Remove<span className="visually-hidden"> {label}</span>
-          </button>
-        </form>
+              onClick={() => send(removal)}
+            >
+              Remove<span className="visually-hidden"> {label}</span>
+            </button>
+          </form>
+        </div>
       </td>
       <td data-label="Discount" className="amount">
         {line.discountPaise > 0 ? formatRupees(line.discountPaise) : 'None'}
       </td>
-      <td data-label="Line amount" className="amount">
+      <td data-label="Line amount" className="amount line-amount">
         {formatRupees(line.extendedNetPaise)}
       </td>
     </tr>
@@ -129,11 +129,11 @@ function LineRow({ view, actions, line, fields }: LineRowProps) {
 export const BasketPanel = ({ view, actions, fields }: BasketPanelProps) => {
   const { basket } = view;
   if (basket === null) {
-    return <p>No basket yet. It arrives when the lane connects.</p>;
+    return <p className="register-note">No basket yet. It arrives when the lane connects.</p>;
   }
   const lines = shownLines(basket);
   if (lines.length === 0) {
-    return <p>The basket is empty.</p>;
+    return <p className="register-note">The basket is empty.</p>;
   }
   return (
     <table className="basket-table">

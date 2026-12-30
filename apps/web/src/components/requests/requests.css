@@ -1,99 +1,261 @@
-/* The request panel. Colour pairs (approximate contrast ratios):
-   text #1a1a1a on #ffffff                    17.4:1
-   marker and badge text #14213d on #eef2f7   14.5:1
-   borders #14213d and #4a4a4a on #ffffff     16.3:1 and 8.9:1
-   An open card has a thick solid border, a closed one a thin dashed border, and every card says its
-   status in words; a new card also says "New request". Colour is never the only signal. Blocks
-   wrap, and a long word breaks, so the page never scrolls sideways (WCAG 1.4.10). */
+/* The request panel: the unresolved marker in plain words, then one card per request.
 
-.request-unresolved {
-  margin: 0 0 0.75rem;
-  padding: 0.75rem;
-  border: 0.25rem solid #14213d;
-  border-radius: 0.25rem;
-  background: #eef2f7;
-  color: #14213d;
-  overflow-wrap: anywhere;
-}
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   marker and notices --ink on --counter                   13.60:1
+   empty slot: text and dashed line --muted on --counter   6.59:1
+   open card: text and button edges --ink on --signal      12.46:1
+   open card: the number asked to change, --signal-dim     4.44:1 on --signal (a figure 5.75rem
+                                                           high; the number asked for is in --ink)
+   open card: next step --on-ink on --ink                  17.84:1
+   open card: the next step's --ink body on --signal       12.46:1
+   open card: controls that are off, --muted on --signal   6.04:1
+   closed card: text --ink on --sheet                      17.84:1
+   closed card: controls that are off, --muted on --sheet  8.65:1
+   verified: --ok on --sheet                               8.09:1
+   chime label --ink on --counter                          13.60:1
+   chime note --muted on --counter                         6.59:1
 
-.request-unresolved p {
-  margin: 0 0 0.25rem;
-}
+   An open card is yellow; a closed one is a white sheet. Every card says its status in words, a
+   new one also says "New request", and a verified one says "Verified" in words as well as in
+   green, so colour is never the only signal. The edge of a card has the colour of its ground: with
+   forced colours, where the ground is not drawn, an open card shows a thick solid edge and a
+   closed one a thin dashed edge. The two large numbers of a quantity card repeat what its Request
+   line says, so they are hidden from screen readers. Blocks wrap, and a long word breaks, so the
+   page never scrolls sideways (WCAG 1.4.10). */
 
-.request-unresolved p:last-child {
-  margin-bottom: 0;
+.request-unresolved p + p {
+  margin-top: 0.125rem;
 }
 
 .request-closed {
-  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.request-empty {
+  padding: 1.25rem;
+  border: 0.125rem dashed var(--muted);
+  border-radius: 0.25rem;
+  color: var(--muted);
 }
 
 .request-list {
-  margin: 0 0 0.75rem;
-  padding: 0;
-  list-style: none;
+  display: grid;
+  gap: 0.625rem;
 }
 
 .request-card {
-  margin: 0 0 0.75rem;
-  padding: 0.75rem;
-  border: 0.125rem dashed #4a4a4a;
+  min-width: 0;
+  padding: 0.875rem 1rem 1rem;
+  border: 0.125rem dashed var(--sheet);
   border-radius: 0.25rem;
-  overflow-wrap: anywhere;
+  background: var(--sheet);
 }
 
 .request-card-open {
-  border: 0.25rem solid #14213d;
+  padding: 0.75rem 0.875rem 0.875rem;
+  border: 0.25rem solid var(--signal);
+  background: var(--signal);
 }
 
 .request-title {
-  margin: 0 0 0.5rem;
-  font-size: 1.125rem;
-  line-height: 1.25;
+  font-size: 1.25rem;
+  font-weight: 750;
+  line-height: 1.1;
+}
+
+.request-card-open .request-title {
+  font-size: 1.5rem;
 }
 
 .request-new {
-  display: inline-block;
-  margin: 0 0 0.5rem;
-  padding: 0.125rem 0.5rem;
-  border: 0.125rem solid #14213d;
-  border-radius: 0.25rem;
-  background: #eef2f7;
-  color: #14213d;
-  font-weight: 700;
+  font-weight: 650;
+}
+
+/* "2, arrow, 1": the quantity the request was made against, then the one asked for. */
+.request-change {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  margin-top: 0.375rem;
+  font-size: 5.75rem;
+  font-weight: 800;
+  font-stretch: 78%;
+  line-height: 0.95;
+}
+
+.request-change::before {
+  content: attr(data-from);
+  color: var(--signal-dim);
+}
+
+.request-change::after {
+  content: attr(data-to);
+}
+
+.request-change-arrow {
+  flex: none;
+  width: 3.25rem;
+  height: 2.25rem;
+  margin-top: -0.75rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 7;
 }
 
 .request-facts {
-  margin: 0 0 0.75rem;
+  margin: 0.25rem 0 0.875rem;
 }
 
+/* A name and its value side by side; in a card too narrow for that, the value goes below. */
 .request-facts > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 0.5rem;
+  gap: 0 0.75rem;
+  font-stretch: 85%;
 }
 
 .request-facts dt {
-  font-weight: 700;
+  flex: 0 0 auto;
+  min-width: 4rem;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .request-facts dd {
-  margin: 0;
+  flex: 1 1 8rem;
+  min-width: 0;
 }
 
-/* The checkbox is 1.75rem square and its label is a 2.75rem high target (WCAG 2.5.8). */
+/* How a request ended stands out on its closed card. */
+.request-card:not(.request-card-open) .request-status dd {
+  font-weight: 650;
+}
+
+.request-card-verified .request-status dd {
+  color: var(--ok);
+}
+
+/* A tick before the word Verified, drawn with two sides of a small box. */
+.request-card-verified .request-status dd::before {
+  content: '';
+  display: inline-block;
+  width: 0.4375rem;
+  height: 0.8125rem;
+  margin: 0 0.5rem 0.0625rem 0.1875rem;
+  border: solid currentColor;
+  border-width: 0 0.1875rem 0.1875rem 0;
+  transform: rotate(45deg);
+}
+
+/* An open card: the first control takes a row of its own; the others share the next, and wrap. */
+.request-card .register-actions {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.request-card .register-button {
+  flex: 1 1 auto;
+  padding-inline: 0.5rem;
+  font-stretch: 90%;
+}
+
+.request-card-open .register-button:first-child {
+  flex-basis: 100%;
+}
+
+/* A closed card is small and quiet. Its controls stay in their place, off: low, in one row where
+   they fit, 1.75rem high (WCAG 2.5.8 asks for 24 pixels). */
+.request-card:not(.request-card-open) {
+  padding: 0.625rem 0.875rem 0.75rem;
+}
+
+.request-card:not(.request-card-open) .request-title {
+  font-size: 1.125rem;
+}
+
+.request-card:not(.request-card-open) .request-facts {
+  margin-bottom: 0.5rem;
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+
+.request-card:not(.request-card-open) .register-actions {
+  gap: 0.375rem;
+}
+
+.request-card:not(.request-card-open) .register-button {
+  flex: 0 1 auto;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.4375rem 0;
+  border-width: 0.0625rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-stretch: 88%;
+}
+
+/* The next step of an open card is its large button; a little smaller where the page is narrower,
+   so that its words stay on one line. */
+.request-card-open .register-button-next {
+  min-height: 3.75rem;
+  font-size: clamp(1.25rem, 1.53cqi, 1.375rem);
+  font-weight: 700;
+}
+
+/* A low window: the cards stand closer, and an open card without the large figures is set
+   closer too, so that it stays in view under a closed one. Its buttons stay 2.5rem high. */
+@media (max-height: 47.5rem) {
+  .request-list {
+    gap: 0.5rem;
+  }
+
+  .request-card:not(.request-card-open) {
+    padding-block: 0.5rem 0.625rem;
+  }
+
+  .request-card:not(.request-card-open) .register-button {
+    min-height: 1.625rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) {
+    padding-block: 0.5rem 0.625rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) .request-title {
+    font-size: 1.375rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) .request-facts {
+    margin-bottom: 0.625rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) .register-actions {
+    gap: 0.375rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) .register-button {
+    min-height: 2.5rem;
+    padding-block: 0.3125rem 0.1875rem;
+  }
+
+  .request-card-open:not(:has(.request-change)) .register-button-next {
+    min-height: 3rem;
+  }
+}
+
+/* The checkbox is 1.5rem square and its label is a 2.75rem high target (WCAG 2.5.8). */
 .request-chime {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.625rem;
   min-height: 2.75rem;
-  margin: 0 0 0.5rem;
+  margin-top: 0.875rem;
   cursor: pointer;
 }
 
 .request-chime input {
   flex: none;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 1.5rem;
+  height: 1.5rem;
   margin: 0;
+  accent-color: var(--ink);
 }

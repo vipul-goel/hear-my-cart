@@ -1,7 +1,70 @@
-.total-line {
-  margin: 0 0 0.25rem;
+/* The total: a block of ink at the foot of the bill, the running total set very large.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   heading and amount --on-ink on --ink            17.84:1
+   the other lines --on-ink-quiet on --ink         12.72:1
+   The block's edge has the colour of its ground and shows only with forced colours, where the
+   ground is not drawn. */
+
+.section-total {
+  padding: 0.8125rem var(--sheet-pad) 0.5625rem;
+  border-block: 0.1875rem solid var(--ink);
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.section-total > * + * {
+  margin-top: 0.125rem;
+}
+
+.section-total p {
+  color: var(--on-ink-quiet);
 }
 
 .total-amount {
-  font-size: 1.5rem;
+  display: block;
+  color: var(--on-ink);
+  font-size: clamp(2.75rem, 14cqi, 3.5rem);
+  font-weight: 800;
+  font-stretch: 76%;
+  line-height: 0.95;
+}
+
+/* A wide sheet: the heading, the state and the feed on the left, the total on the right. Row by
+   row this is still the order they are read in. */
+@container bill (min-width: 34rem) {
+  .section-total {
+    display: grid;
+    grid-template-rows: 1fr;
+    grid-template-columns: minmax(min-content, 1fr) auto;
+    column-gap: 1.5rem;
+    align-items: end;
+  }
+
+  .section-total > * + * {
+    margin-top: 0;
+  }
+
+  .section-total > h2 {
+    align-self: start;
+  }
+
+  .total-line {
+    grid-column: 1;
+  }
+
+  .total-line:first-of-type {
+    grid-row: 1 / span 3;
+    grid-column: 2;
+    text-align: right;
+  }
+
+  .total-amount {
+    font-size: clamp(3.5rem, 11cqi, 5.25rem);
+  }
+
+  .section-total > .register-note {
+    grid-column: 1 / -1;
+    margin-top: 0.25rem;
+  }
 }

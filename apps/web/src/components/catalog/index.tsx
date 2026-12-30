@@ -11,7 +11,7 @@ import { scanCommand } from './scan.js';
  */
 export const CatalogPanel: Panel = ({ view, actions }) => {
   if (view.catalog.length === 0) {
-    return <p>No catalog yet. It arrives when the lane connects.</p>;
+    return <p className="register-note">No catalog yet. It arrives when the lane connects.</p>;
   }
   return (
     <ul className="scan-list">
@@ -27,8 +27,10 @@ export const CatalogPanel: Panel = ({ view, actions }) => {
                 if (command !== null) actions.send(command);
               }}
             >
-              Scan {itemLabel(item.name, item.size)}{' '}
-              <span className="scan-price">{formatRupees(item.unitPricePaise)} each</span>
+              <span className="scan-label">Scan {itemLabel(item.name, item.size)}</span>{' '}
+              <span className="scan-price">
+                <span className="scan-amount">{formatRupees(item.unitPricePaise)}</span> each
+              </span>
             </button>
           </li>
         );

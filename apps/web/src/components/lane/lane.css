@@ -1,0 +1,37 @@
+/* The lane: its label with the number set large, and the state of the connection in words.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   label and number --ink on --counter             13.60:1
+   "Connected." --muted on --counter               6.59:1
+   A lost connection and an ended session are said in ink, with the rule of a refusal at their
+   side; nothing here is told by colour. */
+
+.lane-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  line-height: 1.1;
+}
+
+.lane-label strong {
+  font-size: 2.75rem;
+  font-weight: 800;
+  font-stretch: 78%;
+  line-height: 1;
+}
+
+.section-lane [role='status'] > p + p {
+  margin-top: 0.5rem;
+}
+
+.lane-phase-live {
+  color: var(--muted);
+}
+
+.lane-phase-reconnecting,
+.lane-phase-ended {
+  padding-left: 0.625rem;
+  border-left: 0.1875rem solid var(--ink);
+  font-weight: 600;
+}

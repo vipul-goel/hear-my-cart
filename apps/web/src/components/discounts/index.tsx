@@ -1,6 +1,7 @@
 import type { Panel } from '../../state/view.js';
 import '../controls/register-controls.css';
 import { formatRupees } from '../total/money.js';
+import './discounts.css';
 import { applyOfferCommand, discountedLines, offerButtonText, offerableLines } from './offers.js';
 
 /**
@@ -11,7 +12,7 @@ import { applyOfferCommand, discountedLines, offerButtonText, offerableLines } f
 export const DiscountPanel: Panel = ({ view, actions }) => {
   const { basket } = view;
   if (basket === null) {
-    return <p>No basket yet. It arrives when the lane connects.</p>;
+    return <p className="register-note">No basket yet. It arrives when the lane connects.</p>;
   }
   const offers = offerableLines(basket, view.catalog);
   const applied = discountedLines(basket, view.catalog);
@@ -39,7 +40,7 @@ export const DiscountPanel: Panel = ({ view, actions }) => {
         </ul>
       )}
       {applied.length > 0 && (
-        <>
+        <div className="discounts-applied">
           <p>Discounts applied:</p>
           <ul>
             {applied.map((line) => (
@@ -48,10 +49,10 @@ export const DiscountPanel: Panel = ({ view, actions }) => {
               </li>
             ))}
           </ul>
-        </>
+        </div>
       )}
       {offers.length === 0 && applied.length === 0 && (
-        <p>No discount applies to the items in the basket.</p>
+        <p className="register-note">No discount applies to the items in the basket.</p>
       )}
     </>
   );

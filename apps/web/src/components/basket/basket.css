@@ -1,51 +1,253 @@
-/* The basket table. Below 48rem each line reflows into a block of labelled values, so the page
-   never scrolls sideways (WCAG 1.4.10). Borders #4a4a4a on #ffffff: 8.9:1. */
+/* The bill: a table of the basket's lines on the white sheet, each quantity set large beside its
+   field. Where the sheet is narrower than 42rem each line becomes a block of labelled values, so
+   the page never scrolls sideways (WCAG 1.4.10); the rows and their names stay for a screen reader.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   line text --ink on --sheet                          17.84:1
+   column headings --muted on --sheet                  8.65:1
+   rule under the headings --ink on --sheet            17.84:1
+   asked line: text --ink on --signal                  12.46:1
+   asked line: field edge --muted against --signal     6.04:1
+   asked line: a control that is off, --muted          6.04:1
+   The rules between the lines (--rule) only separate rows; no control and no meaning rests on
+   them. The line a request is about is yellow from edge to edge of the sheet and says what is asked
+   in words under the item's name. With forced colours, where the yellow is not drawn, it stands
+   between two heavy rules. A line whose request was just verified fades from yellow to the sheet
+   once, and not at all with reduced motion. */
+
+.section-basket {
+  padding: 1.25rem var(--sheet-pad) 0;
+}
 
 .basket-table {
+  --bill-edge: var(--sheet-pad);
+
   width: 100%;
-  margin: 0 0 0.75rem;
+  margin-top: 0.75rem;
   border-collapse: collapse;
+  font-stretch: 88%;
 }
 
+/* The caption names the table for a screen reader; the heading above it says the same to the eye.
+   It is taken out of the page's flow and not painted. */
 .basket-table caption {
-  margin-bottom: 0.5rem;
-  font-weight: 700;
-  text-align: left;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.basket-table th,
+.basket-table thead th {
+  padding: 0 0.75rem 0.375rem 0;
+  border-bottom: 0.125rem solid var(--ink);
+  color: var(--muted);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  text-align: left;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.basket-table tbody th,
 .basket-table td {
-  padding: 0.5rem;
-  border-bottom: 0.0625rem solid #4a4a4a;
+  padding: 0.875rem 0.75rem 0.75rem 0;
+  border-bottom: 0.0625rem solid var(--rule);
+  font-weight: 450;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
+/* The item's name has a column of a set width, wider on a wider sheet, and wraps in it. */
+.basket-table tbody th {
+  min-width: clamp(7.5rem, 18cqi, 16rem);
+  font-size: 1.3125rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+/* A size and a figure stay on one line. */
+.basket-table td:nth-child(2) {
+  white-space: nowrap;
+}
+
+/* The quantity's column takes the room that is left, so its controls stand on one line where
+   there is room for them and go under the field where there is not. */
+.basket-table td:nth-child(4) {
+  width: 100%;
+}
+
+/* Unit price, discount and line amount are figures: set to the right, heading and value. */
+.basket-table thead th:nth-child(3),
+.basket-table thead th:nth-child(5),
+.basket-table thead th:nth-child(6),
 .basket-table .amount {
   text-align: right;
   white-space: nowrap;
 }
 
-.line-quantity {
+.basket-table thead th:nth-child(4),
+.basket-table td:nth-child(4) {
+  padding-left: 1.5rem;
+}
+
+.basket-table thead th:last-child,
+.basket-table td:last-child {
+  padding-right: 0;
+}
+
+.basket-table .line-amount {
+  font-size: 1.375rem;
   font-weight: 700;
+  font-stretch: 85%;
+}
+
+.quantity-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.line-quantity {
+  min-width: 2.25rem;
+  font-size: 2.5rem;
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 1;
 }
 
 .quantity-form {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
+  align-items: center;
+  gap: 0 0.5rem;
 }
 
 .quantity-field {
   display: flex;
-  flex-direction: column;
 }
 
-@media (max-width: 47.99rem) {
+/* ---------- the line a request is about, and the line just verified ---------- */
+
+.basket-table .line-asked {
+  background: var(--signal);
+}
+
+.basket-table .line-asked > :first-child {
+  box-shadow: calc(-1 * var(--bill-edge)) 0 0 var(--signal);
+}
+
+.basket-table .line-asked > :last-child {
+  box-shadow: var(--bill-edge) 0 0 var(--signal);
+}
+
+.line-ask {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+@keyframes line-settle {
+  from {
+    background-color: var(--signal);
+  }
+}
+
+@keyframes line-settle-start {
+  from {
+    box-shadow: calc(-1 * var(--bill-edge)) 0 0 var(--signal);
+  }
+
+  to {
+    box-shadow: calc(-1 * var(--bill-edge)) 0 0 transparent;
+  }
+}
+
+@keyframes line-settle-end {
+  from {
+    box-shadow: var(--bill-edge) 0 0 var(--signal);
+  }
+
+  to {
+    box-shadow: var(--bill-edge) 0 0 transparent;
+  }
+}
+
+/* Declared for every width, so that a change of width does not start the fade again. */
+.basket-table .line-settled {
+  animation: line-settle 1.6s ease-out;
+}
+
+.basket-table .line-settled > :first-child {
+  animation: line-settle-start 1.6s ease-out;
+}
+
+.basket-table .line-settled > :last-child {
+  animation: line-settle-end 1.6s ease-out;
+}
+
+/* With forced colours the yellow is not drawn: the asked line stands between two heavy rules. */
+@container bill (width >= 42rem) {
+  @media (forced-colors: active) {
+    .basket-table .line-asked > * {
+      border-block: 0.1875rem solid CanvasText;
+    }
+  }
+}
+
+/* ---------- a sheet with little room to spare: the columns stand closer ---------- */
+
+@container bill (width < 46rem) {
+  .basket-table thead th,
+  .basket-table tbody th,
+  .basket-table td {
+    padding-right: 0.5rem;
+  }
+
+  .basket-table thead th:nth-child(4),
+  .basket-table td:nth-child(4) {
+    padding-left: 1rem;
+  }
+
+  .basket-table thead th:last-child,
+  .basket-table td:last-child {
+    padding-right: 0;
+  }
+}
+
+/* ---------- a narrow sheet: each line a block of labelled values ---------- */
+
+@container bill (width < 42rem) {
+  .basket-table {
+    --bill-edge: 0rem;
+  }
+
+  @media (forced-colors: active) {
+    .basket-table .line-asked {
+      border-block: 0.1875rem solid CanvasText;
+    }
+  }
+
+  .quantity-cell {
+    flex-wrap: wrap;
+  }
+
+  .basket-table tbody th {
+    min-width: 0;
+  }
+
+  .basket-table td:nth-child(2) {
+    white-space: normal;
+  }
+
+  .basket-table td:nth-child(4) {
+    width: auto;
+  }
+
   .basket-table,
-  .basket-table caption,
   .basket-table tbody,
   .basket-table tr,
   .basket-table th,
@@ -59,15 +261,15 @@
   }
 
   .basket-table tr {
-    margin-bottom: 0.75rem;
-    padding: 0.5rem;
-    border: 0.125rem solid #4a4a4a;
-    border-radius: 0.25rem;
+    margin-inline: calc(-1 * var(--sheet-pad));
+    padding: 0.75rem var(--sheet-pad) 0.625rem;
+    border-bottom: 0.0625rem solid var(--rule);
   }
 
-  .basket-table th,
-  .basket-table td {
-    padding: 0.25rem 0;
+  .basket-table tbody th,
+  .basket-table td,
+  .basket-table td:nth-child(4) {
+    padding: 0.125rem 0;
     border: 0;
   }
 
@@ -78,6 +280,8 @@
 
   .basket-table td::before {
     content: attr(data-label) ': ';
-    font-weight: 700;
+    font-size: 1.0625rem;
+    font-weight: 450;
+    font-stretch: 88%;
   }
 }

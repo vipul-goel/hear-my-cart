@@ -42,12 +42,46 @@ interface RequestCardItemProps {
   readonly actions: RegisterActions;
 }
 
+/** The classes of a card's list item: open or closed, and whether it closed as verified. */
+function cardClass(card: RequestCard): string {
+  if (isOpen(card)) return 'request-card request-card-open';
+  return card.status === 'VERIFIED' ? 'request-card request-card-verified' : 'request-card';
+}
+
+/**
+ * The quantity an open card asks to change, as a pair of numbers for the eye: from the quantity the
+ * request was made against to the one asked for, or to 0 for a removal. A review has none, and
+ * neither has a card that names no quantity. The request's own words say the same below.
+ */
+function changeOf(card: RequestCard): { readonly from: number; readonly to: number } | null {
+  if (!isOpen(card)) return null;
+  if (card.kind === 'remove') return { from: card.existingQuantity, to: 0 };
+  if (card.kind === 'setQuantity' && card.requestedQuantity !== null) {
+    return { from: card.existingQuantity, to: card.requestedQuantity };
+  }
+  return null;
+}
+
 /** One persistent card: item and size, unit price, the request, its status and its controls. */
 function RequestCardItem({ card, phase, actions }: RequestCardItemProps) {
+  const change = changeOf(card);
   return (
-    <li className={isOpen(card) ? 'request-card request-card-open' : 'request-card'}>
+    <li className={cardClass(card)}>
       <h3 className="request-title">{cardLabel(card)}</h3>
       {isNewRequest(card) && <p className="request-new">New request</p>}
+      {change !== null && (
+        // The two numbers are drawn by the stylesheet from these attributes, around the arrow.
+        <span
+          className="request-change"
+          aria-hidden="true"
+          data-from={change.from}
+          data-to={change.to}
+        >
+          <svg className="request-change-arrow" viewBox="0 0 52 36">
+            <path d="M0 18h44M29 3l15 15-15 15" />
+          </svg>
+        </span>
+      )}
       <dl className="request-facts">
         <div>
           <dt>Unit price</dt>
@@ -57,7 +91,7 @@ function RequestCardItem({ card, phase, actions }: RequestCardItemProps) {
           <dt>Request</dt>
           <dd>{requestText(card)}</dd>
         </div>
-        <div>
+        <div className="request-status">
           <dt>Status</dt>
           <dd>{statusText(card)}</dd>
         </div>
@@ -115,7 +149,7 @@ export function RequestPanelContent({
         </p>
       ))}
       {cards.length === 0 ? (
-        closedWhileDisconnected.length === 0 && <p>{NO_REQUESTS_TEXT}</p>
+        closedWhileDisconnected.length === 0 && <p className="request-empty">{NO_REQUESTS_TEXT}</p>
       ) : (
         <>
           {phase !== 'live' && <p className="register-note">{NOT_LIVE_NOTE}</p>}

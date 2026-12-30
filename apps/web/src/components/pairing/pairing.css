@@ -1,17 +1,32 @@
-/* The pairing code: large digits set apart, on their own line. The digits are separated by spaces,
-   so a narrow screen can wrap them and the page never scrolls sideways (WCAG 1.4.10).
-   Text #14213d on #ffffff: 16.3:1. */
+/* Pairing: the code in large digits on a line of their own, and the caller who waits to be
+   accepted, on yellow. The digits are separated by spaces, so a narrow column can wrap them and
+   the page never scrolls sideways (WCAG 1.4.10).
 
-.pairing-code-line {
-  margin: 0 0 0.25rem;
-}
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   code digits --ink on --counter                  13.60:1
+   pending caller: text --ink on --signal          12.46:1
+   pending caller: button edges --ink on --signal  12.46:1
+   The yellow block always holds the words "Pending caller:". Its edge has the colour of its
+   ground and shows only with forced colours, where the ground is not drawn. */
 
 .pairing-code {
   display: block;
-  color: #14213d;
-  font-size: 2rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.25;
-  letter-spacing: 0.05em;
+  margin-top: 0.125rem;
+  font-size: 3.5rem;
+  font-weight: 800;
+  font-stretch: 78%;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.pairing-waiting {
+  margin-inline: -0.75rem;
+  padding: 0.5625rem;
+  border: 0.1875rem solid var(--signal);
+  border-radius: 0.25rem;
+  background: var(--signal);
+}
+
+.pairing-waiting > * + * {
+  margin-top: 0.5rem;
 }

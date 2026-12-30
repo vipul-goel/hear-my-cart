@@ -41,27 +41,47 @@ export const REGISTER_SECTIONS: readonly RegisterSection[] = Object.freeze([
 ]);
 
 /**
+ * The three columns of the till, each holding sections that follow one another in
+ * `REGISTER_SECTIONS`: what opens and feeds the lane, then the bill, then what the shopper asks and
+ * the end of the checkout. Read column by column, the screen is in the order of the sections.
+ */
+const TILL_COLUMNS: readonly { readonly name: string; readonly ids: readonly string[] }[] = [
+  { name: 'left', ids: ['lane', 'pairing', 'catalog'] },
+  { name: 'bill', ids: ['basket', 'discounts', 'total'] },
+  { name: 'right', ids: ['requests', 'checkout'] },
+];
+
+/**
  * The register screen: each panel in its own section under a level-two heading, in the order of
- * `REGISTER_SECTIONS`, with the section's refused commands after it, then the live region. Every
- * panel receives the same view and actions.
+ * `REGISTER_SECTIONS`, with the section's refused commands after it, then the live region. The
+ * sections stand in three columns, which keep that order. Every panel receives the same view and
+ * actions.
  */
 export function RegisterScreen({ view, actions }: PanelProps) {
   return (
     <>
-      {REGISTER_SECTIONS.map(({ id, title, Panel, refusals = [] }) => (
-        <section
-          key={id}
-          id={`panel-${id}`}
-          className="register-section"
-          aria-labelledby={`panel-${id}-title`}
-        >
-          <h2 id={`panel-${id}-title`}>{title}</h2>
-          <Panel view={view} actions={actions} />
-          {refusals.map((kind) => (
-            <RefusalStatus key={kind} view={view} kind={kind} />
-          ))}
-        </section>
-      ))}
+      <div className="till">
+        {TILL_COLUMNS.map(({ name, ids }) => (
+          <div key={name} className={`till-column till-${name}`}>
+            {REGISTER_SECTIONS.filter(({ id }) => ids.includes(id)).map(
+              ({ id, title, Panel, refusals = [] }) => (
+                <section
+                  key={id}
+                  id={`panel-${id}`}
+                  className={`register-section section-${id}`}
+                  aria-labelledby={`panel-${id}-title`}
+                >
+                  <h2 id={`panel-${id}-title`}>{title}</h2>
+                  <Panel view={view} actions={actions} />
+                  {refusals.map((kind) => (
+                    <RefusalStatus key={kind} view={view} kind={kind} />
+                  ))}
+                </section>
+              ),
+            )}
+          </div>
+        ))}
+      </div>
       <Announcer view={view} actions={actions} />
     </>
   );

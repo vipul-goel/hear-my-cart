@@ -1,76 +1,138 @@
-/* Buttons, number fields and status lines shared by the register's panels.
-   Colour pairs (approximate contrast ratios):
-   control text and border #14213d on #ffffff   16.3:1
-   control text #14213d on hover #eef2f7        14.6:1
-   disabled text and border #4a4a4a on #ffffff   8.9:1
-   field text #1a1a1a on #ffffff                17.4:1
-   A disabled control also gets a dashed border, so colour is never the only sign of it.
-   Controls are at least 2.75rem square (WCAG 2.5.8). */
+/* Buttons, number fields, notes and status lines shared by the register's panels.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   button text and edge --ink on --counter             13.60:1
+   button text and edge --ink on --sheet               17.84:1
+   button text and edge --ink on --signal              12.46:1
+   --ink on a hovered button over --counter            11.41:1
+   --ink on a hovered button over --sheet              14.82:1
+   --ink on a hovered button over --signal             10.45:1
+   next step: --on-ink on --ink                        17.84:1
+   next step, hovered: --on-ink on --ink-hover         11.72:1
+   next step: its --ink body against --counter         13.60:1
+   field edge --muted against --sheet inside it        8.65:1
+   field edge --muted against --signal around it       6.04:1
+   field text --ink on --sheet                         17.84:1
+   a control that is off: --muted on --counter         6.59:1
+   a control that is off: --muted on --sheet           8.65:1
+   a control that is off: --muted on --signal          6.04:1
+   notes --muted on --counter and on --sheet           6.59:1 and 8.65:1
+   refusal text and its rule --ink on --counter        13.60:1
+
+   At most one button is solid (register-button-next): what the cashier most likely does next. It
+   is emphasis only. A control that is off is never solid; it has a dashed edge, or a dashed
+   underline where it has no edge, so colour is never the only sign of it. Buttons are at least
+   2.75rem square and the text buttons of a bill line 2.5rem high (WCAG 2.5.8 asks for 24 pixels). */
+
+/* What stands under a section's heading is set apart evenly. */
+.register-section > * + * {
+  margin-top: 0.5rem;
+}
 
 .register-button {
   min-width: 2.75rem;
-  min-height: 2.75rem;
-  padding: 0.5rem 1rem;
-  border: 0.125rem solid #14213d;
-  border-radius: 0.25rem;
-  background: #ffffff;
-  color: #14213d;
+  min-height: 2.875rem;
+  padding: 0.5rem 1rem 0.375rem;
+  border: 0.125rem solid var(--ink);
+  border-radius: 0.1875rem;
+  background: transparent;
+  color: var(--ink);
   font: inherit;
-  font-weight: 700;
-  line-height: 1.25;
+  font-weight: 650;
+  line-height: 1.2;
+  text-align: center;
+  text-wrap: balance;
   cursor: pointer;
 }
 
 .register-button:hover:enabled {
-  background: #eef2f7;
+  background: var(--ink-wash);
+}
+
+.register-button-next {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.register-button-next:hover:enabled {
+  background: var(--ink-hover);
 }
 
 .register-button:disabled {
   border-style: dashed;
-  border-color: #4a4a4a;
-  color: #4a4a4a;
+  border-color: var(--muted);
+  background: transparent;
+  color: var(--muted);
   cursor: not-allowed;
 }
 
+/* A button set as underlined text, for the two actions of each bill line. Its edge is there but
+   unseen, so that forced colours draw it as a button. */
+.register-link {
+  min-height: 2.5rem;
+  padding: 0.25rem;
+  border-color: transparent;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-thickness: 0.0625rem;
+  text-underline-offset: 0.2em;
+}
+
+.register-link:hover:enabled {
+  background: transparent;
+  text-decoration-thickness: 0.1875rem;
+}
+
+.register-link:disabled {
+  border-color: transparent;
+  text-decoration-style: dashed;
+}
+
 .register-input {
-  width: 5rem;
-  min-height: 2.75rem;
+  width: 3.5rem;
+  min-height: 2.5rem;
   padding: 0.25rem 0.5rem;
-  border: 0.125rem solid #4a4a4a;
-  border-radius: 0.25rem;
-  background: #ffffff;
-  color: #1a1a1a;
+  border: 0.0625rem solid var(--muted);
+  border-radius: 0.1875rem;
+  background: var(--sheet);
+  color: var(--ink);
   font: inherit;
 }
 
 .register-input:disabled {
   border-style: dashed;
+  background: transparent;
+  color: var(--muted);
   cursor: not-allowed;
 }
 
+/* Buttons that belong together stand one under the other, each as wide as its column. */
 .register-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 0.5rem;
-  margin: 0 0 0.75rem;
 }
 
 .register-list {
-  margin: 0 0 0.75rem;
-  padding: 0;
-  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
-.register-list > li + li {
-  margin-top: 0.5rem;
+.register-note {
+  color: var(--muted);
+}
+
+/* A refusal, a lost connection or a warning: plain words in ink, marked by a rule at their side. */
+.register-status:not(:empty),
+.register-alert {
+  padding-left: 0.625rem;
+  border-left: 0.1875rem solid var(--ink);
+  font-weight: 600;
 }
 
 .register-status:empty {
   margin: 0;
-}
-
-.register-note {
-  color: #4a4a4a;
 }
 
 /* Text for screen readers only, such as the item a row's buttons act on. */

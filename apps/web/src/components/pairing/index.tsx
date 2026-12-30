@@ -44,7 +44,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
           <p className="pairing-code-line">
             Code: <span className="pairing-code">{spacedDigits(code)}</span>
           </p>
-          <p>
+          <p className="register-note">
             {validUntil === null ? (
               'It stays valid for 90 seconds after it was issued.'
             ) : (
@@ -57,7 +57,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
         </>
       )}
       {offer !== null && (
-        <>
+        <div className="pairing-waiting">
           <p>
             <strong>Pending caller:</strong> accept or reject the caller
             {deadline === null ? (
@@ -87,7 +87,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
               Reject caller
             </button>
           </div>
-        </>
+        </div>
       )}
       {issue !== null && (
         <>
@@ -101,7 +101,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
               {issue.text}
             </button>
           </div>
-          {issue.linked && <p>{LINKED_NOTE}</p>}
+          {issue.linked && <p className="register-note">{LINKED_NOTE}</p>}
         </>
       )}
       <p role="status" className="register-status">

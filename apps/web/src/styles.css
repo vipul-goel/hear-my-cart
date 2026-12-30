@@ -1,9 +1,50 @@
-/* Colour pairs (approximate contrast ratios):
-   text #1a1a1a on #ffffff        17.4:1
-   muted #4a4a4a on #ffffff        8.9:1
-   header text #14213d on #eef2f7 14.5:1
-   focus ring #0b57d0 on #ffffff   6.4:1
-   focus ring #0b57d0 on #eef2f7   5.7:1 */
+/* The register's page: its colours, its type, the focus ring, and the frame around the till with
+   its three columns.
+
+   Every colour of the screen is a custom property below, and the other stylesheets use only these.
+   Yellow (--signal) means that a shopper is waiting for the cashier: a pending caller, an open
+   request card and the bill line a request is about. Green (--ok) is used for the word Verified
+   alone. Each of them is also said in words, so no meaning rests on a colour.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   text --ink on --counter                     13.60:1
+   text --ink on --sheet                       17.84:1
+   quiet text --muted on --counter             6.59:1
+   header rule --ink on --counter              13.60:1
+   focus ring --focus on --sheet               6.39:1
+   focus ring --focus on --counter             4.87:1
+   focus ring --focus on --signal              4.46:1
+   focus ring --focus on --ink                 2.79:1, under 3:1, so the ring has a companion:
+   inner ring --focus-light on --ink           17.84:1
+   inner ring --focus-light against --focus    6.39:1
+   The ring is two lines: --focus-light next to the control and --focus around it. On any ground,
+   one of the two stands out by 3:1 or more, and the two always differ from each other.
+   The footer rule (--rule) only separates text; it is not the edge of a control.
+
+   The layout answers to the width of the main region in rem, not to the window in pixels, so it
+   also folds when the text is made larger: three columns from 78rem, the lane column across the top
+   from 54rem, one column below that (WCAG 1.4.4, 1.4.10). No section changes its place in the
+   order of reading. */
+
+:root {
+  --ink: #15181a;
+  --counter: #dce2e1;
+  --sheet: #ffffff;
+  --signal: #ffd400;
+  --ok: #0a5c36;
+  --muted: #454d4f;
+  --rule: #aab4b3;
+  --focus: #0b57d0;
+  --focus-light: #ffffff;
+  --on-ink: #ffffff;
+  --on-ink-quiet: #d5dbda;
+  --ink-hover: #33393c;
+  --ink-wash: rgb(21 24 26 / 0.09);
+  --signal-dim: #6e5f10;
+
+  /* The space between the page's side and its text. */
+  --gutter: clamp(1rem, 5vw, 1.5rem);
+}
 
 *,
 *::before,
@@ -17,10 +58,11 @@ html {
 
 body {
   margin: 0;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--counter);
+  color: var(--ink);
   font-family:
     'Anek Latin Variable',
+    'Avenir Next',
     system-ui,
     -apple-system,
     'Segoe UI',
@@ -28,8 +70,10 @@ body {
     'Helvetica Neue',
     Arial,
     sans-serif;
-  font-size: 1.125rem;
-  line-height: 1.5;
+  font-size: 1.0625rem;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -40,31 +84,46 @@ body {
 }
 
 h1,
-h2 {
-  margin: 0 0 0.5rem;
-  line-height: 1.25;
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
 }
 
 h1 {
-  font-size: 1.75rem;
+  font-size: 1.625rem;
+  font-weight: 800;
+  font-stretch: 85%;
+  line-height: 1.1;
 }
 
 h2 {
-  font-size: 1.375rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
-p {
-  margin: 0 0 0.75rem;
-  max-width: 40rem;
-}
-
+/* The focus ring: a light line next to the control and a blue one around it. With forced colours
+   the browser drops the shadow and draws the outline in its own colour. */
 :focus-visible {
-  outline: 0.25rem solid #0b57d0;
-  outline-offset: 0.25rem;
+  outline: 0.1875rem solid var(--focus);
+  outline-offset: 0.125rem;
+  box-shadow: 0 0 0 0.125rem var(--focus-light);
 }
 
 main:focus {
   outline: none;
+  box-shadow: none;
 }
 
 .skip-link {
@@ -72,10 +131,11 @@ main:focus {
   top: 0.5rem;
   left: 0.5rem;
   z-index: 10;
-  padding: 0.75rem 1rem;
-  background: #ffffff;
-  color: #1a1a1a;
-  border: 0.1875rem solid #1a1a1a;
+  padding: 0.75rem 1rem 0.625rem;
+  border: 0.125rem solid var(--ink);
+  border-radius: 0.1875rem;
+  background: var(--sheet);
+  color: var(--ink);
   font-weight: 700;
   transform: translateY(-200%);
 }
@@ -85,36 +145,105 @@ main:focus {
   transform: translateY(0);
 }
 
+/* ---------- the frame ---------- */
+
 .site-header {
-  padding: 1rem;
-  background: #eef2f7;
-  color: #14213d;
-  border-bottom: 0.25rem solid #14213d;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 2rem;
+  padding: 0.875rem var(--gutter) 0.75rem;
+  border-bottom: 0.1875rem solid var(--ink);
 }
 
 .synthetic-label {
-  display: inline-block;
-  margin: 0;
-  padding: 0.25rem 0.75rem;
-  border: 0.125rem solid #14213d;
-  background: #ffffff;
-  color: #14213d;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 main {
+  display: flex;
   flex: 1 0 auto;
-  padding: 1rem;
+  flex-direction: column;
+  container: page / inline-size;
 }
 
 .site-footer {
-  padding: 1rem;
-  border-top: 0.125rem solid #4a4a4a;
-  color: #4a4a4a;
+  padding: 0.625rem var(--gutter);
+  border-top: 0.0625rem solid var(--rule);
+  color: var(--muted);
 }
 
-.site-footer p {
-  margin: 0;
+/* ---------- the till: lane and scanning, the bill, requests and checkout ---------- */
+
+.till {
+  flex: 1 0 auto;
+}
+
+.till-left,
+.till-right {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: 1.25rem var(--gutter);
+}
+
+/* The bill is a white sheet on the counter. Its width decides how the basket and the total are
+   set, so it is a container of its own. Where it reaches the side of the page, its text starts
+   where the text of the other sections does. */
+.till-bill {
+  --sheet-pad: var(--gutter);
+
+  background: var(--sheet);
+  container: bill / inline-size;
+}
+
+@container page (min-width: 54rem) {
+  .till {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 20rem;
+    align-items: start;
+  }
+
+  .till-left {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
+    gap: 1.5rem 2rem;
+  }
+}
+
+@container page (min-width: 78rem) {
+  .till {
+    grid-template-columns:
+      clamp(15.5rem, 20cqi, 18rem)
+      minmax(0, 1fr)
+      clamp(20.5rem, 25cqi + 0.5rem, 23rem);
+    align-items: stretch;
+  }
+
+  .till-left {
+    display: flex;
+    grid-column: auto;
+    gap: 1.5rem;
+  }
+
+  .till-bill {
+    --sheet-pad: 1.25rem;
+
+    align-self: start;
+  }
+
+  /* The requests take the height that is left, so the checkout stands at the foot of the column. */
+  .section-requests {
+    flex: 1 0 auto;
+  }
+}
+
+@container page (min-width: 84rem) {
+  .till-bill {
+    --sheet-pad: 1.75rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,6 @@
 import type { Panel } from '../../state/view.js';
 import '../controls/register-controls.css';
+import './lane.css';
 import {
   LANE_ERROR_WORDS,
   PHASE_WORDS,
@@ -26,16 +27,20 @@ export const LanePanel: Panel = ({ view, actions }) => {
   return (
     <>
       {view.lane !== null && (
-        <p>
+        <p className="lane-label">
           Lane label: <strong>{view.lane}</strong>
         </p>
       )}
       <div role="status">
-        <p>{PHASE_WORDS[view.phase]}</p>
-        {view.laneError !== null && <p>{LANE_ERROR_WORDS[view.laneError]}</p>}
-        {view.serverError !== null && <p>{SERVER_ERROR_WORDS[view.serverError]}</p>}
+        <p className={`lane-phase lane-phase-${view.phase}`}>{PHASE_WORDS[view.phase]}</p>
+        {view.laneError !== null && (
+          <p className="register-alert">{LANE_ERROR_WORDS[view.laneError]}</p>
+        )}
+        {view.serverError !== null && (
+          <p className="register-alert">{SERVER_ERROR_WORDS[view.serverError]}</p>
+        )}
         {warning !== null && (
-          <p>
+          <p className="register-alert">
             <strong>Idle warning:</strong>{' '}
             {warning.expiresAt === null ? (
               'this session ends soon'
@@ -67,7 +72,9 @@ export const LanePanel: Panel = ({ view, actions }) => {
       )}
       {showsLaneStart(view.phase) && (
         <>
-          <p>Open a lane with an empty basket, or with the sample lines loaded.</p>
+          <p className="register-note">
+            Open a lane with an empty basket, or with the sample lines loaded.
+          </p>
           <div className="register-actions">
             <button
               type="button"
@@ -94,7 +101,9 @@ export const LanePanel: Panel = ({ view, actions }) => {
       )}
       {showsLoadSample(view) && (
         <>
-          <p>This basket is new, so it can still start from the sample lines.</p>
+          <p className="register-note">
+            This basket is new, so it can still start from the sample lines.
+          </p>
           <div className="register-actions">
             <button
               type="button"

@@ -28,7 +28,9 @@ export const ControlsPanel: Panel = ({ view, actions }) => {
   return (
     <>
       {basket === null ? (
-        <p>Ready, End and Reset act on the basket once the lane connects.</p>
+        <p className="register-note">
+          Ready, End and Reset act on the basket once the lane connects.
+        </p>
       ) : (
         <>
           <div className="register-actions">
@@ -58,7 +60,9 @@ export const ControlsPanel: Panel = ({ view, actions }) => {
             </button>
           </div>
           {basket.state === 'CLOSED' && (
-            <p>The basket is closed. Reset starts a new basket on this lane.</p>
+            <p className="register-note">
+              The basket is closed. Reset starts a new basket on this lane.
+            </p>
           )}
         </>
       )}
