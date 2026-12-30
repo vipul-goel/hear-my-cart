@@ -95,11 +95,6 @@ dd {
   padding: 0;
 }
 
-ul,
-ol {
-  list-style: none;
-}
-
 h1 {
   font-size: 1.625rem;
   font-weight: 800;

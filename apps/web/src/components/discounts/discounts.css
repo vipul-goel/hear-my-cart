@@ -23,6 +23,12 @@
   gap: 0 0.5rem;
 }
 
+/* The discounts are a list, and stay one for a screen reader: its markers are empty, not taken
+   away, because a list without a list style loses its role in some browsers. */
+.discounts-applied ul {
+  list-style-type: '';
+}
+
 .discounts-applied li {
   font-weight: 600;
 }

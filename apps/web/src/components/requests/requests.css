@@ -5,7 +5,9 @@
    empty slot: text and dashed line --muted on --counter   6.59:1
    open card: text and button edges --ink on --signal      12.46:1
    open card: the number asked to change, --signal-dim     4.44:1 on --signal (a figure 5.75rem
-                                                           high; the number asked for is in --ink)
+                                                           high and never under 1.5rem: large
+                                                           text, for which 3:1 is asked; the
+                                                           number asked for is in --ink)
    open card: next step --on-ink on --ink                  17.84:1
    open card: the next step's --ink body on --signal       12.46:1
    open card: controls that are off, --muted on --signal   6.04:1
@@ -41,6 +43,7 @@
 .request-list {
   display: grid;
   gap: 0.625rem;
+  list-style: none;
 }
 
 .request-card {
@@ -71,16 +74,30 @@
   font-weight: 650;
 }
 
-/* "2, arrow, 1": the quantity the request was made against, then the one asked for. */
+/* "2, arrow, 1": the quantity the request was made against, then the one asked for.
+   The figures are 5.75rem high wherever a card has room for "2, arrow, 1" in a row. That row is
+   1.81 times as wide as the figures are high, so the figures are never higher than the card's
+   room divided by 1.84. A card is only that narrow where it fills the page, as on a phone with
+   text at twice its size: its room is then the page's width less the two gutters and the card's
+   own edges and padding (2.25rem). The arrow and the gap are set in em, so they shrink with the
+   figures, which stay large text (1.5rem at least). A number never breaks into its digits; where
+   two numbers of two digits have no room in a row, the second goes below the first. */
 .request-change {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.875rem;
+  gap: 0 calc(0.875em / 5.75);
   margin-top: 0.375rem;
-  font-size: 5.75rem;
+  font-size: clamp(1.5rem, (100cqi - 2 * var(--gutter) - 2.25rem) / 1.84, 5.75rem);
   font-weight: 800;
   font-stretch: 78%;
   line-height: 0.95;
+}
+
+.request-change::before,
+.request-change::after {
+  flex: none;
+  white-space: nowrap;
 }
 
 .request-change::before {
@@ -92,11 +109,15 @@
   content: attr(data-to);
 }
 
+/* 3.25rem by 2.25rem beside figures of 5.75rem; the last decimal is rounded up, so that the
+   division takes no part of a pixel off them. Between two numbers of two digits in a card that
+   is a little too narrow for them, the arrow gives up to a third of its width before the second
+   number goes below. */
 .request-change-arrow {
-  flex: none;
-  width: 3.25rem;
-  height: 2.25rem;
-  margin-top: -0.75rem;
+  flex: 1 1 0.375em;
+  max-width: 0.56522em;
+  height: 0.39131em;
+  margin-top: calc(-0.75em / 5.75);
   fill: none;
   stroke: currentColor;
   stroke-width: 7;
@@ -161,6 +182,13 @@
 
 .request-card-open .register-button:first-child {
   flex-basis: 100%;
+}
+
+/* With forced colours the next step has a heavier edge; its width comes off the padding here too. */
+@media (forced-colors: active) {
+  .request-card .register-button-next {
+    padding-inline: 0.375rem;
+  }
 }
 
 /* A closed card is small and quiet. Its controls stay in their place, off: low, in one row where
@@ -239,6 +267,12 @@
 
   .request-card-open:not(:has(.request-change)) .register-button-next {
     min-height: 3rem;
+  }
+
+  @media (forced-colors: active) {
+    .request-card-open:not(:has(.request-change)) .register-button-next {
+      padding-block: 0.1875rem 0.0625rem;
+    }
   }
 }
 

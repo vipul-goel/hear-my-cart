@@ -21,13 +21,22 @@
   color: var(--on-ink-quiet);
 }
 
+/* The figure is never broken. A total of nine digits, more than this catalog can add up to, is
+   5.08 times as wide as it is high. On a narrow sheet the figure is therefore never higher than
+   the sheet's room divided by 5.2, as on a phone with text at twice its size, and never under
+   1.5rem. */
 .total-amount {
   display: block;
   color: var(--on-ink);
-  font-size: clamp(2.75rem, 14cqi, 3.5rem);
+  font-size: clamp(
+    1.5rem,
+    (100cqi - 2 * var(--sheet-pad, 1rem)) / 5.2,
+    clamp(2.75rem, 14cqi, 3.5rem)
+  );
   font-weight: 800;
   font-stretch: 76%;
   line-height: 0.95;
+  white-space: nowrap;
 }
 
 /* A wide sheet: the heading, the state and the feed on the left, the total on the right. Row by
@@ -66,5 +75,26 @@
   .section-total > .register-note {
     grid-column: 1 / -1;
     margin-top: 0.25rem;
+  }
+}
+
+/* A sheet with room beside the figure: the words "Running total:" stand before it on its line, so
+   the block is as high as the figure, and the heading, the state and the feed stand together
+   beside it, at its foot. */
+@container bill (min-width: 43rem) {
+  .section-total {
+    grid-template-rows: none;
+  }
+
+  .section-total > h2 {
+    align-self: end;
+  }
+
+  .total-line:first-of-type {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    column-gap: 0.75rem;
+    white-space: nowrap;
   }
 }
