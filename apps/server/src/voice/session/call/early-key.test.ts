@@ -72,7 +72,10 @@ function createPlatform(options: {
   readonly scheduler: FakeScheduler;
   readonly deliver: (wire: Wire, givenAt: number) => void;
   readonly fault: Fault | null;
-  /** Whether a key cuts off lines whose audio has not begun. Live calls have not shown it. */
+  /**
+   * Whether a key pressed in silence cuts off lines whose audio has not begun. Live calls have not
+   * shown it. In one of them keys pressed over speech also cut off lines waiting behind it.
+   */
   readonly keyCutsWaiting: boolean;
 }): Platform {
   const { scheduler, fault } = options;

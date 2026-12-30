@@ -18,13 +18,13 @@ The browser tests in [`tests/e2e/register/a11y.spec.ts`](../tests/e2e/register/a
 - the axe rules tagged for WCAG levels A and AA, up to version 2.2, on the lane states and on each type of request card in the states it can reach;
 - that the register's actions work from the keyboard, and where focus is when a control is switched off or removed;
 - what the page puts in its status regions when a card arrives or changes, when a caller is waiting, when a command is refused, when a request closed during a disconnection, and when the lane's connection or session changes;
-- layout from 1440 to 320 CSS pixels wide, and with text at twice its size: nothing scrolls sideways, is cut off or overlaps; the page with wider text spacing, with forced colours and with reduced motion; target size; headings and named regions;
+- layout from 1440 to 320 CSS pixels wide, and with text at twice its size: nothing scrolls sideways, is cut off or overlaps; the page with wider text spacing, with forced colours and with reduced motion; the largest bill, 99 of each item, in windows just wide enough for its table; target size; headings and named regions; the list style of the page's four lists;
 - which button is filled in; which bill line is marked and where the page is yellow or green, each of these with the words that say the same;
 - a contrast of 3:1 for the focus ring, for the edges of fields, scan buttons and outlined buttons, and for the large numbers.
 
 They cannot show:
 
-- what a screen reader says, in which order, or whether it says anything at all. The tests read the text of the status regions and the accessibility tree that Chromium builds. They run no screen reader and no Safari, so they do not show what Safari and VoiceOver make of the basket table on a narrow bill or of the page's lists;
+- what a screen reader says, in which order, or whether it says anything at all. The tests read the text of the status regions, the tree of roles and names that the test tool (Playwright) works out from the page, and what axe finds. They read Chromium's own accessibility tree for the narrow bill only. They run no screen reader and no Safari, so they do not show what Safari and VoiceOver make of the basket table on a narrow bill or of the page's lists;
 - whether a person can do the checkout, how long it takes or what confuses them;
 - how forced colours, zoom or a chime look and sound on a real computer. The tests switch forced colours on inside Chromium;
 - anything about a phone call: the audio, the keys, the speech recognition or background noise.
@@ -43,7 +43,7 @@ This list describes how the page is built; the browser tests do not check all of
 - At most one button is filled in, as a hint at the next step. A screen reader is not told which one: the button's words, name and role do not change. The [technical document](TRD.md#12-cashier-register-web) gives the order.
 - The two large numbers on an open card, such as 2 and 1 with an arrow, are hidden from a screen reader. The card's Request line says the same in words.
 - On a narrow bill, as in a window as narrow as a phone and in some windows of middle width, each line of the basket table is a block of labelled values and the column headings are not shown. A published [article on tables and display styles](https://adrianroselli.com/2018/02/tables-css-display-properties-and-aria.html) says that Safari's faults with such tables were repaired in version 17. That is its author's statement, not a test of this page.
-- The scan buttons, the discount offers and the request cards are lists styled with no marker (`list-style: none`). [MDN's page on list markers](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/list-style-type) says that Safari does not present a list styled this way as a list. The list of applied discounts has an empty marker instead, about which that page says nothing. Neither has been tried in Safari with this page.
+- The scan buttons, the discount offers, the applied discounts and the request cards are lists with an empty marker (`list-style-type: ''`). The more usual `list-style: none` is not used, because Safari does not present a list styled that way as a list, as [MDN's page on list markers](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/list-style-type) says. The author of an [article on the empty marker](https://www.matuzo.at/blog/2023/removing-list-styles-without-affecting-semantics) published a test in which VoiceOver still presented such a list as a list, with Safari 16.5 on macOS and with Safari on iOS 15.7, and says himself that it needs more testing. It has not been tried in Safari with this page; steps S10 and S21 ask for it.
 
 ## 2. Setup for the register checks
 

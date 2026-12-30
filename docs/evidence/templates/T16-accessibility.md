@@ -35,7 +35,7 @@ The recorded test run is the evidence.
 | T16, human-observed part: card arrival and status announced, with Chrome (checklist section 4) | | |
 | T16, human-observed part: whether focus moved | | |
 | T16, clause split: whether any meaning was given by colour or by the chime alone | | |
-| T16, human-observed part: a call without looking at any screen, with talk nearby; any request sent without a keypress (checklist section 5) | | |
+| T16, human-observed part: a call without looking at any screen, with talk nearby; any request sent without the shopper's own yes or keypress and, if one was, whether the other person had said a clear yes after a question ended (checklist section 5) | | |
 
 Screen reader and version:
 
