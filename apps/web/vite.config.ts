@@ -11,6 +11,9 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
+    // Every font stays a file of its own. By default a small one is written into the stylesheet as
+    // a `data:` address, which the server's content security policy refuses.
+    assetsInlineLimit: 0,
   },
   server: {
     proxy: {

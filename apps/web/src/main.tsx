@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@fontsource-variable/anek-latin/wdth.css';
 import { App } from './App.js';
 import './styles.css';
 

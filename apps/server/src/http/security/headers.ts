@@ -22,9 +22,10 @@ const UNUSED_FEATURES = [
 
 /**
  * The content security policy, as narrow as the built web app allows. The page is one HTML file
- * with one module script and one stylesheet, both files of this server; it has no inline script or
- * style, no image, font, frame or media file (its chime is made with Web Audio), and it talks to
- * this server only: one request for a lane and one WebSocket. So everything is off but those three.
+ * with one module script, one stylesheet and the font files the stylesheet names, all files of this
+ * server; it has no inline script, style or font, no image, frame or media file (its chime is made
+ * with Web Audio), and it talks to this server only: one request for a lane and one WebSocket. So
+ * everything is off but those four.
  *
  * `'self'` in `connect-src` covers the WebSocket of the page's own host. Some older browsers read
  * it as covering http and https only, so the public origin's socket is also named when it is known.
@@ -35,6 +36,7 @@ function contentSecurityPolicy(publicBaseUrl: string | null): string {
     "default-src 'none'",
     "script-src 'self'",
     "style-src 'self'",
+    "font-src 'self'",
     `connect-src 'self'${sockets}`,
     "base-uri 'none'",
     "form-action 'none'",

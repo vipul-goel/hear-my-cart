@@ -46,6 +46,7 @@ The copyright lines are taken from the licence file of the installed package, or
 - `@fastify/send` 4.2.1, MIT, https://www.npmjs.com/package/@fastify/send - Copyright (c) 2012 TJ Holowaychuk; Copyright (c) 2014-2022 Douglas Christopher Wilson; Copyright (c) 2023-present The Fastify team \<https://github.com/fastify/fastify#team\>
 - `@fastify/static` 10.1.12, MIT, https://www.npmjs.com/package/@fastify/static - Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
 - `@fastify/websocket` 11.3.8, MIT, https://www.npmjs.com/package/@fastify/websocket - Copyright (c) 2017-present The Fastify team \<https://github.com/fastify/fastify#team\>
+- `@fontsource-variable/anek-latin` 6.0.2, OFL-1.1, https://www.npmjs.com/package/@fontsource-variable/anek-latin - Copyright 2021 The Anek Project Authors (https://github.com/EkType/Anek)
 - `@isaacs/nonrecursive-glob-match` 1.1.0, BlueOak-1.0.0, https://www.npmjs.com/package/@isaacs/nonrecursive-glob-match - No copyright line found in its licence file.
 - `@lukeed/ms` 2.0.2, MIT, https://www.npmjs.com/package/@lukeed/ms - Copyright (c) Luke Edwards (lukeed.com)
 - `@opentelemetry/api` 1.10.0, Apache-2.0, https://www.npmjs.com/package/@opentelemetry/api - No copyright line found in its licence file.

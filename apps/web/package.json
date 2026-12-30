@@ -11,6 +11,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@fontsource-variable/anek-latin": "6.0.2",
     "@hear-my-cart/contracts": "*",
     "react": "~19.3.0",
     "react-dom": "~19.3.0"
