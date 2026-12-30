@@ -536,7 +536,9 @@ async function scriptedCoffeeDraftArmed(prepare?: (h: ConversationHarness) => vo
   await h.settle();
   expect(h.callSession.gate.pending()?.subject.kind, 'the coffee draft is read back').toBe('draft');
   const readback = h.fresh().at(-1) ?? '';
-  expect(readback, 'the readback').toMatch(/^Instant coffee, .*\?$/);
+  expect(readback, 'the readback').toMatch(
+    /^Instant coffee, .*\? Please say yes to send it, or no to cancel it\.$/,
+  );
   await h.armReadback();
   expect(h.callSession.gate.pending()?.state, 'the readback was heard to the end').toBe('armed');
   h.fresh();

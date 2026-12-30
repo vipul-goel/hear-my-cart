@@ -850,8 +850,12 @@ export function expectReadback(
   for (const count of expected.counts ?? []) {
     expect(text, `the readback says "${count}"`).toMatch(wholeWords(count));
   }
-  expect(sentences(text).at(-1) ?? '', 'the readback ends with its question').toMatch(
+  const [question = '', howToAnswer = ''] = sentences(text).slice(-2);
+  expect(question, 'the readback asks its question').toMatch(
     /^Ask the cashier (?:to change [^?]+ to [^?]+|to remove this item from the bill|for a (?:price|discount) review of this item)\?$/,
+  );
+  expect(howToAnswer, 'the readback ends with how to answer it').toBe(
+    'Please say yes to send it, or no to cancel it.',
   );
 }
 

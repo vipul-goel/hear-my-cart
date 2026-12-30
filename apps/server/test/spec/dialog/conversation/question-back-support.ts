@@ -66,9 +66,18 @@ export function expectRecoveryThenReading(heard: readonly string[], reading: str
   expect(heard, 'the line for the words, and the question again').toEqual([SORRY, reading]);
 }
 
-/** The question with its keys, as it is from the second failed answer in a row on. */
-export const withKeys = (reading: string): string =>
-  `${reading} Say yes or no, or press 1 for yes, 2 for no.`;
+/** How a reading ends that has no keys: what to say to the question. */
+const HOW_TO_ANSWER =
+  /\? Please say yes to (?:send it, or no to cancel it|withdraw it, or no to keep it)\.$/;
+
+/**
+ * The question with its keys, as it is from the second failed answer in a row on: they stand in place
+ * of the sentence on how to answer it.
+ */
+export function withKeys(reading: string): string {
+  if (!HOW_TO_ANSWER.test(reading)) throw new Error(`No reading without keys: ${reading}`);
+  return reading.replace(HOW_TO_ANSWER, '? Say yes or no, or press 1 for yes, 2 for no.');
+}
 
 /**
  * Fails unless what was heard is the line after two questions back, which names no key and no

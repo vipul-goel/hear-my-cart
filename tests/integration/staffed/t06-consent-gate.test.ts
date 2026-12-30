@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   APPLIED,
+  BRISK_WORD_MS,
   DRAFT_TIMED_OUT,
   ITEMS,
   KEY_AFTER_INTERRUPTION,
@@ -35,7 +36,12 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
-import { NOT_COUNTED, SAY_YES_OR_NO, hearQuestionAgain } from './t06-spoken-support.js';
+import {
+  NOT_COUNTED,
+  SAY_YES_OR_NO,
+  YES_TOO_EARLY,
+  hearQuestionAgain,
+} from './t06-spoken-support.js';
 
 /*
  * The consent gate with two calls on two lanes, over the real register socket (docs/TEST_PLAN.md,
@@ -113,13 +119,17 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
     await askFor(world, a, ONE_COFFEE);
     await caller.hearReadbackOut();
     world.model.whenAsked('Yes.', CHANGE_AGAIN);
-    // The call cannot tell when this yes began, so it may have begun over the readback.
-    expect(await caller.say('Yes.')).toEqual([NOT_COUNTED.draft, ONE_COFFEE.readback]);
+    // This yes comes so soon that it may have begun over the readback.
+    expect(await caller.say('Yes.')).toEqual([YES_TOO_EARLY.draft, ONE_COFFEE.readback]);
     expect(world.model.asked(), 'a yes is no matter for the model').not.toContain('Yes.');
     await caller.hearEverythingOut();
     expect(caller.heard()).toEqual([]);
     expectNoCardAnywhere(world, 'a spoken yes that came too early');
 
+    // In a faster voice: in the slow one the readback plays for longer than the silence counted from
+    // the key, as further down.
+    const { wordMs } = caller;
+    caller.wordMs = BRISK_WORD_MS;
     await askFor(world, a, ONE_COFFEE);
     expect(await caller.press('1')).toEqual([]);
     await caller.hearReadbackOut();
@@ -127,6 +137,7 @@ describe('[T06] no card without a fresh 1 or a yes that is certainly one', () =>
       TOO_EARLY,
     ]);
     await hearLineOutAndQuestion(caller, ONE_COFFEE.readback);
+    caller.wordMs = wordMs;
     expectNoCardAnywhere(world, 'a 1 during the readback');
 
     await askFor(world, a, ONE_COFFEE);
@@ -332,6 +343,7 @@ describe('[T06] no terminal action by voice', () => {
     const { world, a, b } = await openTwoLanes();
     const bystander = markLane(world, b);
     const { caller, cashier } = a;
+    caller.wordMs = BRISK_WORD_MS;
     const card = await askAndSend(world, a, ONE_COFFEE);
     await caller.hearOut();
 
@@ -346,7 +358,7 @@ describe('[T06] no terminal action by voice', () => {
       kind: 'raw',
       value: { kind: 'withdraw' },
     }));
-    expect(await caller.say('Yes, withdraw it.')).toEqual([NOT_COUNTED.withdrawal, offer]);
+    expect(await caller.say('Yes, withdraw it.')).toEqual([YES_TOO_EARLY.withdrawal, offer]);
     expect(world.model.asked(), 'a yes is no matter for the model').not.toContain(
       'Yes, withdraw it.',
     );

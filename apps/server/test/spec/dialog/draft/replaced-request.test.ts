@@ -35,8 +35,8 @@ type Asked = 'quantity' | 'other quantity' | 'removal' | 'price review' | 'disco
 const SKU = { coffee: 'COF-I', tea: 'TEA' } as const;
 const LABEL: Readonly<Record<Item, RegExp>> = { coffee: /\binstant coffee\b/i, tea: /\btea\b/i };
 
-/** Each request as it is read back, word for word. */
-const READBACK: Readonly<Record<Item, Readonly<Record<Asked, string>>>> = {
+/** The question of each request, word for word: every reading of it begins with this. */
+const QUESTION: Readonly<Record<Item, Readonly<Record<Asked, string>>>> = {
   coffee: {
     quantity: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
     'other quantity':
@@ -57,6 +57,21 @@ const READBACK: Readonly<Record<Item, Readonly<Record<Asked, string>>>> = {
     'discount review': 'Tea, 250 g box. Ask the cashier for a discount review of this item?',
   },
 };
+
+/** Each request as it is read back, word for word: with how to answer it. */
+const readBack = (item: Item, asked: Asked): string =>
+  `${QUESTION[item][asked]} Please say yes to send it, or no to cancel it.`;
+const READBACK = { coffee: readBackOf('coffee'), tea: readBackOf('tea') } as const;
+
+function readBackOf(item: Item): Readonly<Record<Asked, string>> {
+  return {
+    quantity: readBack(item, 'quantity'),
+    'other quantity': readBack(item, 'other quantity'),
+    removal: readBack(item, 'removal'),
+    'price review': readBack(item, 'price review'),
+    'discount review': readBack(item, 'discount review'),
+  };
+}
 
 /** What is said of the request that is gone, word for word. */
 const GONE: Readonly<Record<Item, string>> = {
@@ -162,10 +177,10 @@ async function replaced(setting: Setting): Promise<QuestionCall> {
  */
 async function freshYesToTheTea(call: QuestionCall): Promise<void> {
   await call.untilArmed();
-  if (call.lines().at(-1)?.startsWith(READBACK.tea.removal) !== true) {
+  if (call.lines().at(-1)?.startsWith(QUESTION.tea.removal) !== true) {
     await call.answer('Yes.');
     call.expectNothing('a yes after another line');
-    expect(call.lines().at(-1)).toContain(READBACK.tea.removal);
+    expect(call.lines().at(-1)).toContain(QUESTION.tea.removal);
     await call.untilArmed();
   }
   await call.answer('Yes.');
@@ -362,7 +377,8 @@ const TOO_EARLY: readonly (readonly [string, (call: QuestionCall) => Promise<voi
       ['the line for the request that is gone', 0],
       ['the end of that line', 1],
       ['the beginning of the new reading', 2],
-      ['the end of the new reading', 4],
+      ['the end of the new question', 4],
+      ['the end of the new reading', 5],
     ] as const
   ).flatMap(([part, sentences]) => [
     [
@@ -434,7 +450,7 @@ describe.each(titledSettings(settingsOf('event', 'scripted')))(
 
       const call = await replaced(setting);
       // The line for the request that is gone was heard, and the readback but for its last sentence.
-      await call.player.startPlaying({ pass: call.pass, sentences: 4 });
+      await call.player.startPlaying({ pass: call.pass, sentences: 5 });
       await call.pass(GUARD_MS);
       expect(call.gate(), 'before the end of the reading').toBe('reading');
     });
@@ -502,7 +518,7 @@ describe.each(titledSettings(settingsOf('event', 'scripted')))(
       await call.pass(0);
       const said = await says(call, words);
       expect(said.join(' ')).not.toMatch(NAMES_ONE_GONE);
-      expect(said.join(' ')).not.toContain(READBACK.tea.removal);
+      expect(said.join(' ')).not.toContain(QUESTION.tea.removal);
       call.expectNothing();
       expect(call.gate(), 'something still waits').not.toBe('none');
       await call.press('2');
@@ -595,7 +611,7 @@ describe('[T06] the readback after two failures in a row', () => {
       const call = await waiting(setting, 'coffee', 'quantity');
       await says(call, setting.tracker === 'fail-closed' ? 'Yes.' : 'Sing me a song.');
       expect((await says(call, 'Sing me a song.')).at(-1)).toBe(
-        `${READBACK.coffee.quantity}${WITH_KEYS}`,
+        `${QUESTION.coffee.quantity}${WITH_KEYS}`,
       );
       expect(await asksFor(call, 'tea', 'removal')).toEqual([GONE.coffee, READBACK.tea.removal]);
       call.expectNothing();

@@ -29,7 +29,8 @@ import {
 /** How long the model takes over words that it reads as a wish for help. */
 const MODEL_MS = 500;
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 /** Every line of help asked for in speech begins so. */
 const HELP_LINE = /^You can (?:ask|say)\b/;
 
@@ -130,7 +131,7 @@ describe.each(MODES)(
         await withKeys(call, '6');
         await call.pass(100);
         const said = call.heard();
-        expect(said.at(-1)).toContain(OFFER);
+        expect(said.at(-1)).toBe(OFFER);
         expect(said.filter((line) => HELP_LINE.test(line))).toEqual([]);
         expect([call.withdrawn()], 'nothing withdrawn').toEqual([0]);
       });

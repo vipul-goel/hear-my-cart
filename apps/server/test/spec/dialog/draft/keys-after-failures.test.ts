@@ -4,8 +4,8 @@ import type { FakeIntentStep } from '../../../../src/ai/index.js';
 import {
   CANNOT_CONFIRM,
   HELP_WITH_YES,
-  NOT_COUNTED,
   SAY_YES_OR_NO,
+  TOO_EARLY,
   TOTAL_QUESTION,
   answerWith,
   asking,
@@ -140,7 +140,7 @@ describe.each(titledSettings(settingsOf('event', 'scripted', 'fail-closed')))(
       await call.player.startPlaying({ pass: call.pass });
       await call.player.cutByVoice('Yes.', { pass: call.pass });
       await call.pass(0);
-      expect(call.heard(), 'the first').toEqual([NOT_COUNTED[setting.kind], call.question]);
+      expect(call.heard(), 'the first').toEqual([TOO_EARLY[setting.kind], call.question]);
       expect(await fails(call, ONLY_LISTENS), 'the second').toEqual([SAY_YES_OR_NO, call.withKeys]);
       call.expectNothing();
     });
@@ -168,7 +168,7 @@ describe.each(titledSettings(settingsOf('fail-closed')))('[T06][T12] %s', (_titl
 
   it('[T06][T12] a silence that has the question read again is no failure: the next one is still the first', async () => {
     const call = await asking(setting);
-    await call.silence(16_000);
+    await call.silence(24_000);
     const own = call.heard();
     expect(own.length, 'the call read it again').toBeGreaterThan(0);
     expect(own.filter((line) => line !== CANNOT_CONFIRM[setting.kind])).toEqual(

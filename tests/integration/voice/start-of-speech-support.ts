@@ -30,9 +30,9 @@ import { wordsIn } from './spoken-support.js';
 /*
  * What the tests of the first words after a link share. The moment of the link is the cashier's
  * accept, or the start of a demo. Words that come after it are used only when a report of their
- * beginning, as the first sign, came the guard window or more after it and 2,500 ms or more after any
- * other words, and the words themselves came 2,500 ms and 600 ms for each of them after it; or when
- * earlier words came 2,500 ms or more after it. A digit counts as two words, and a final prompt with
+ * beginning, as the first sign, came the guard window or more after it and 2,520 ms or more after any
+ * other words, and the words themselves came 2,520 ms and 600 ms for each of them after it; or when
+ * earlier words came 2,520 ms or more after it. A digit counts as two words, and a final prompt with
  * no word in it as no words at all. The rule rests on an assumption: that from the beginning of an
  * utterance to its words the platform needs no longer than that. So every sign of speech and every
  * word here is sent at a time the test chooses, counted in milliseconds from that moment. Nothing but
@@ -55,7 +55,7 @@ export const KNOWN_START_MS = 50;
  * Words that come so long after the moment show that the next words began after it. A report that the
  * caller began shows nothing when other words came less than this before it.
  */
-export const HANDED_OVER_MS = 2_500;
+export const HANDED_OVER_MS = 2_520;
 
 /** Longer than anybody needs to say so many words, counted from the moment. It shows nothing. */
 export function longEnoughMs(words: number): number {
@@ -67,18 +67,18 @@ export function longEnoughMs(words: number): number {
  * the moment. Before it they came too soon for as many as they are, and the report shows nothing.
  */
 export function countsFromMs(words: number): number {
-  return 2_500 + 600 * words;
+  return 2_520 + 600 * words;
 }
 
 /** Seven words. The unusual ones are in no fixed line of the log. */
 export const SENTENCE = 'is the marmalade next to the trombone';
 export const SENTENCE_LONG_MS = longEnoughMs(7);
-export const SENTENCE_COUNTS_MS = 6_700;
+export const SENTENCE_COUNTS_MS = 6_720;
 /** What a caller says right after the sentence. */
 export const SECOND_SENTENCE = 'and the trombone costs more';
 /** Four words. */
 export const TOTAL_QUESTION = 'What is my total?';
-export const TOTAL_COUNTS_MS = 4_900;
+export const TOTAL_COUNTS_MS = 4_920;
 
 /** Longer than any line waits for the caller to be quiet. */
 const QUIET_MS = 5_000;
@@ -346,7 +346,7 @@ export class LinkedCall {
 
   /**
    * The next question, straight away and with no sign, is answered as any other. That holds once
-   * words have come 2,500 ms or more after the link.
+   * words have come 2,520 ms or more after the link.
    */
   async expectNextAnswered(): Promise<void> {
     await this.expectUsed({ text: TOTAL_QUESTION, wordsAt: this.now() });
@@ -354,7 +354,7 @@ export class LinkedCall {
 
   /**
    * The next question, straight away and with no sign, after unused words that came at this time:
-   * answered when they came 2,500 ms or more after the link. When they came sooner it is not used
+   * answered when they came 2,520 ms or more after the link. When they came sooner it is not used
    * either, and one that is certainly begun later is answered. Gives how often the caller was asked
    * to say something again meanwhile.
    */
@@ -629,7 +629,7 @@ export const STARTS: readonly {
   readonly sureSigns: readonly Sign[];
   /**
    * From when on a report shows a beginning: from the end of the guard window. Where words made the
-   * start, they came at that very moment, and a report shows nothing until 2,500 ms after them.
+   * start, they came at that very moment, and a report shows nothing until 2,520 ms after them.
    */
   readonly reportsFromMs: number;
 }[] = [

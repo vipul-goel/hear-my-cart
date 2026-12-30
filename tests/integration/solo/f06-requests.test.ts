@@ -5,6 +5,7 @@ import {
   ASK_ANOTHER,
   BREAD_PRICE,
   BREAD_PRICE_REVIEWED,
+  BRISK_WORD_MS,
   FIVE_COFFEES,
   FIVE_PACKETS,
   ITEMS,
@@ -225,6 +226,7 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     const { shop, caller } = call;
     const { world } = shop;
     const bill = billOf(call);
+    caller.wordMs = BRISK_WORD_MS;
     await askInDemo(world, caller, ONE_COFFEE);
     const early = await caller.press('9');
     await caller.hearReadbackOut();
@@ -252,6 +254,7 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     const { shop, caller } = call;
     const { world } = shop;
     const bill = billOf(call);
+    caller.wordMs = BRISK_WORD_MS;
     await askInDemo(world, caller, ONE_COFFEE);
     const said = await caller.press('19');
     await caller.hearReadbackOut();
@@ -314,15 +317,16 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
     const { shop, caller } = call;
     const { world } = shop;
     const bill = billOf(call);
+    caller.wordMs = 450;
     const sentAt = await sendInDemo(shop, caller, ONE_COFFEE);
     let offeredAt = world.scheduler.now();
     await hearWithdrawOffer(caller, 'instant coffee');
     // Each offer is refused and the next asked for in the same moment, before it could time out. The
-    // last one still waits for its key as the request expires. The wait is so long that this one ends
-    // less than 5 seconds before that.
+    // last one still waits for its key as the request expires. The wait and the voice are such that this
+    // one ends less than 5 seconds before that.
     for (let offers = 0; offeredAt + OFFER_LIFE_MS <= sentAt + 120_000; offers += 1) {
       expect(offers).toBeLessThan(20);
-      await world.pass(11_500);
+      await world.pass(6_500);
       expect(caller.heard(), 'asked for an answer, once for each offer').toEqual([SAY_YES_OR_NO]);
       offeredAt = world.scheduler.now();
       expect(await caller.press('26')).toEqual([
@@ -331,7 +335,8 @@ describe('[F06] 9 and 8 at the wrong moment', () => {
         withdrawOffer('instant coffee'),
       ]);
       await caller.hearReadbackOut();
-      expect(caller.heard()).toEqual([]);
+      const heardAfter = `${String(world.scheduler.now() - sentAt)} ms after the request was sent`;
+      expect(caller.heard(), heardAfter).toEqual([]);
     }
     // The last offer was heard to its end less than 5 seconds ago: nobody is asked for an answer yet.
     await world.passUntil(sentAt + 119_999);

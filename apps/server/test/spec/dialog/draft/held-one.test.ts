@@ -16,6 +16,7 @@ import {
   NOT_COUNTED,
   REFUSED,
   SETTINGS,
+  TOO_EARLY,
   TOTAL_QUESTION,
   answerWith,
   armed,
@@ -82,7 +83,7 @@ const questionSince = (call: QuestionCall, mark: number): boolean =>
   call
     .lines()
     .slice(mark)
-    .some((line) => line.includes(call.question));
+    .some((line) => line.includes(call.asks));
 
 /** The lines heard so far. Every later one is heard after this moment. */
 const heardSoFar = (call: QuestionCall): number =>
@@ -241,6 +242,8 @@ describe.each(titledSettings())('[T06] %s: 1 again and again', (_title, setting)
           // read the question, so no press can be the one that counts.
           call.expectNothing(`press ${String(press + 1)} after ${gaps.join(', ')} ms`);
         }
+        // It can take two readings, and the request waits for its answer for 45 seconds in all.
+        call.sentenceMs = 1_000;
         await hearWholeQuestion(call, mark);
         const by = seed % 2 === 0 ? '1' : 'yes';
         if (when === STILL_PLAYING) {
@@ -252,7 +255,7 @@ describe.each(titledSettings())('[T06] %s: 1 again and again', (_title, setting)
           if (line !== CANNOT_CONFIRM[setting.kind]) await firstAnswerToReplay(call, by);
         }
         // After the line for a key that came too early, a yes first has the question asked again.
-        if (by === 'yes' && call.lines().at(-1)?.includes(call.question) !== true) {
+        if (by === 'yes' && call.lines().at(-1)?.includes(call.asks) !== true) {
           await call.freshYes();
           await expectNoMore(call);
           return;
@@ -260,10 +263,12 @@ describe.each(titledSettings())('[T06] %s: 1 again and again', (_title, setting)
         const before = [...call.lines()];
         if (by === '1') await call.press('1');
         else await call.answer('Yes.');
-        expect(
-          call.lines().slice(before.length),
-          `the ${by} after ${gaps.join(', ')} ms and these lines: ${before.slice(-6).join(' | ')}`,
-        ).not.toContain(NOT_COUNTED[setting.kind]);
+        for (const line of [NOT_COUNTED[setting.kind], TOO_EARLY[setting.kind]]) {
+          expect(
+            call.lines().slice(before.length),
+            `the ${by} after ${gaps.join(', ')} ms and these lines: ${before.slice(-6).join(' | ')}`,
+          ).not.toContain(line);
+        }
         await expectNoMore(call);
       },
     );
@@ -367,7 +372,7 @@ describe.each(titledSettings())(
       // Words with no sign of when they began, right after the reading.
       await call.words('Yes.');
       call.expectNothing();
-      expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+      expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
       await call.untilArmed();
       await expectOneActsOnce(call, '1');
     });
@@ -375,7 +380,7 @@ describe.each(titledSettings())(
     it('[T06] a yes that did not count and then a 1 that did not: the same', async () => {
       const call = await armed(setting);
       await call.words('Yes.');
-      expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+      expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
       await call.untilArmed();
       call.reply(TOTAL_QUESTION, answerWith({ kind: 'query', field: 'total' }, 2_000));
       await call.answer(TOTAL_QUESTION);

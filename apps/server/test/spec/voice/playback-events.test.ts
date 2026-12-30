@@ -50,9 +50,9 @@ import {
  * The consent gate with the tracker that reads the platform's events about speech. The rule is that
  * a 1 sends only after the whole readback was reported as played, in the one order live calls have
  * shown for speech that nobody cut off, and the guard window has then passed. In every other case it
- * sends nothing. The order and the spacing of the events are those of live calls; that the speaking
- * events say `on` and `off`, and that a piece played is the text sent, is assumed. Every text is
- * made up.
+ * sends nothing. The order and the spacing of the events are those of live calls, and so are the
+ * `on` and `off` of the speaking events and a piece played, with its text, as a sentence ends. Every
+ * text is made up.
  */
 
 type Evented = Harness<EventPlaybackTracker>;

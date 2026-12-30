@@ -20,14 +20,14 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
-import { KEYS_ALONE } from './t06-spoken-support.js';
+import { KEYS_ALONE, withKeys } from './t06-spoken-support.js';
 
 /*
  * Whole requests by the keypad on the app the server runs, with the platform's messages in the order
  * live calls have shown, the `interrupt` that comes after a key included. With the event tracker one
  * fresh 1 after a readback that was heard to its end sends one card. With the tracker a server has
- * when nothing is set, no card is ever sent. That the platform's speaking events say `on` and `off`
- * is assumed.
+ * when nothing is set, no card is ever sent. The platform's speaking events say `on` and `off`, as
+ * on every live call whose log tells their values.
  */
 
 /** The question for the new quantity in the keypad menu. As built. */
@@ -198,7 +198,7 @@ describe('[T06] the event tracker on the real server', () => {
     const { caller } = party;
     expect(await caller.press('*')).toEqual([SPEECH_PAUSED]);
     await caller.relay.playOut({ pass });
-    await askOverTheMenu(call, `${ONE_COFFEE.readback}${KEYS_ALONE}`);
+    await askOverTheMenu(call, withKeys(ONE_COFFEE.readback, KEYS_ALONE));
     await caller.relay.startPlaying({ pass, sentences: 1 });
     await caller.relay.speak(SPOKEN, { pass });
     expect(caller.heard()).toEqual([]);

@@ -30,19 +30,19 @@ import { TRACKERS, atTheMoment, expectNothingDone } from './waiting-question-sup
  * come after it (docs/TEST_PLAN.md, T15; docs/FEATURES.md, F01 and section 8). The words of the
  * first come with the signs of both, so whatever is reported after them can still belong to the
  * second one. Neither may reach the language model, and the caller is asked for each. Only words that
- * came 2,500 ms or more after the link show that the next ones are new.
+ * came 2,520 ms or more after the link show that the next ones are new.
  *
  * The last part is about words that are not final. The platform sends them while the caller speaks,
  * so none of them may be acted on, answered or logged, whatever they say of the caller's turn.
  */
 
 /** When the words of the first sentence come, in milliseconds after the link: always too soon. */
-const FIRST_AT = [0, 300, 1_000, 2_000, 2_499] as const;
+const FIRST_AT = [0, 300, 1_000, 2_000, 2_519] as const;
 /** Five words, whose beginning was reported in time, are used from here on. */
-const SECOND_COUNTS_MS = 5_500;
+const SECOND_COUNTS_MS = 5_520;
 /** Fourteen words. */
 const LONG_QUESTION = 'is the marmalade next to the trombone cheaper than the one I had before';
-const LONG_QUESTION_COUNTS_MS = 10_900;
+const LONG_QUESTION_COUNTS_MS = 10_920;
 
 /**
  * Both sentences were begun before the link. Where a 1 or the cashier made it, the caller speaks at
@@ -63,7 +63,7 @@ describe.each(STARTS)('[T15] two sentences begun before $start', ({ start, open 
     },
   );
 
-  it('[T15][F01] the words of the first come 2,500 ms after it: those of the second, 50 ms later, are used', async () => {
+  it('[T15][F01] the words of the first come 2,520 ms after it: those of the second, 50 ms later, are used', async () => {
     const call = await begunBefore(open, start);
     await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS, openingMayWait: true });
     await call.expectUsed({
@@ -96,7 +96,7 @@ describe.each(STARTS)('[T15] two sentences begun before $start', ({ start, open 
   );
 
   it.each(REPORTS)(
-    '[T15][F01] a report by %s 2,500 ms after the words of the first shows that the next words are new',
+    '[T15][F01] a report by %s 2,520 ms after the words of the first shows that the next words are new',
     async (sign) => {
       const call = await begunBefore(open, start);
       await call.expectNotUsed({ text: SENTENCE, wordsAt: 2_000, openingMayWait: true });
@@ -118,7 +118,7 @@ describe.each(STARTS.flatMap((way) => REPORTS.map((sign) => ({ ...way, sign })))
         [400, 1_000],
         [400, SENTENCE_COUNTS_MS - 1],
         [900, 1_400],
-        [2_500, 3_000],
+        [2_520, 3_000],
         [3_000, 3_500],
       ] as const) {
         const call = await linked(open);
@@ -137,7 +137,7 @@ describe.each(STARTS.flatMap((way) => REPORTS.map((sign) => ({ ...way, sign })))
       { text: TOTAL_QUESTION, words: 4 },
       { text: LONG_QUESTION, words: 14 },
     ])(
-      '[T15][F01] "$text": not used 1 ms before 2,500 ms and 600 ms for each of its $words words, and used then',
+      '[T15][F01] "$text": not used 1 ms before 2,520 ms and 600 ms for each of its $words words, and used then',
       async ({ text, words }) => {
         const signs = [{ sign, at: Math.max(reportsFromMs, GUARD_MS) }];
         const wordsAt = countsFromMs(words);
@@ -165,7 +165,7 @@ describe('[T15] a caller who starts the demo by the words "the demo"', () => {
   const byWords = STARTS.filter(({ start }) => start.endsWith('from the words that start it'));
 
   it.each(REPORTS)(
-    '[T15][F06] and speaks over the first line within 2,500 ms, as %s reports, is asked once more, however late the words come; then the question is answered',
+    '[T15][F06] and speaks over the first line within 2,520 ms, as %s reports, is asked once more, however late the words come; then the question is answered',
     async (sign) => {
       expect(byWords).toHaveLength(1);
       for (const { open } of byWords) {

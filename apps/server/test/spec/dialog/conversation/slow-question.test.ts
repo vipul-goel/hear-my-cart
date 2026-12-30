@@ -108,18 +108,18 @@ const NOT_CONFIRMED = {
     'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
 } as const;
 const COFFEE_READBACK =
-  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.';
 const DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
 const ONE_PACKET_NOW = `Your bill now shows one packet. ${TOTAL_900}`;
 /** The alert of a change of the coffee the caller follows. */
 const ONE_PACKET_ALERT = 'One packet of instant coffee is on the register.';
 /**
- * A line that a yes or a 1 could answer: a readback or a withdraw offer, which ends with its
- * question, or a line that offers the key 1.
+ * A line that a yes or a 1 could answer: a readback or a withdraw offer, whatever follows its
+ * question, or a line that asks for a yes or offers the key 1.
  */
 const OFFERS_ONE =
-  /\bpress 1\b|\bAsk the cashier (?:to|for) [^?]*\?$|^Do you want to withdraw [^?]*\?$/i;
+  /\bpress 1\b|\bsay yes\b|\bAsk the cashier (?:to|for) [^?]*\?|^Do you want to withdraw [^?]*\?/i;
 
 /* What the caller says. */
 const HELLO = 'Hello, are you there?';
@@ -393,7 +393,9 @@ async function waitingFor(subject: Subject): Promise<Waiting> {
   mark = h.fakes.calls.length;
   const offered = await press(call, '6');
   const reading = offered.at(-1) ?? '';
-  expect(reading, 'the offer').toBe('Do you want to withdraw your request for instant coffee?');
+  expect(reading, 'the offer').toBe(
+    'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.',
+  );
   expect(pendingOf(h).subject.kind).toBe('withdrawal');
   return {
     ...call,
@@ -1213,7 +1215,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
     expect(h.fresh(), 'the caller was silent').toEqual(['Please say yes or no.']);
     const [reading] = await press(call, '7');
     expect(reading).toBe(
-      'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?',
+      'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
     );
     const said = await cutOff(call, HELLO);
     expect(h.callSession.gate.pending(), 'the request has timed out').toBeNull();

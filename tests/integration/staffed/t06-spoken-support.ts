@@ -15,23 +15,41 @@ import { ONE_COFFEE, plainAnswer, type Caller, type World } from './helpers/inde
 export type Kind = 'draft' | 'withdrawal';
 export const KINDS: readonly Kind[] = ['draft', 'withdrawal'];
 
-/** The two questions, word for word. Each is the end of its line, and no key follows it. */
-export const QUESTIONS: Readonly<Record<Kind, string>> = {
+/** The two questions alone, word for word: every reading has them, whatever sentence follows. */
+export const ASKS: Readonly<Record<Kind, string>> = {
   draft: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
   withdrawal: 'Do you want to withdraw your request for instant coffee?',
 };
-/** The keys, after the question, from the second failure in a row on. */
+/** The two as they are read, word for word: the question, and then how to answer it, with no key. */
+export const QUESTIONS: Readonly<Record<Kind, string>> = {
+  draft: `${ASKS.draft} Please say yes to send it, or no to cancel it.`,
+  withdrawal: `${ASKS.withdrawal} Please say yes to withdraw it, or no to keep it.`,
+};
+/** The keys in place of that sentence, from the second failure in a row on. */
 export const KEYS_OF_ANSWER = ' Say yes or no, or press 1 for yes, 2 for no.';
-/** The keys, after the question, while speech is paused: nothing said can be an answer then. */
+/** The keys in its place while speech is paused: nothing said can be an answer then. */
 export const KEYS_ALONE = ' Press 1 for yes, 2 for no.';
 
+/** A reading with the keys in place of the sentence on how to answer it. */
+export function withKeys(reading: string, keys: string): string {
+  const [asks = '', ...rest] = reading.split(/(?<=\?)(?= Please say yes to )/);
+  if (rest.length !== 1) throw new Error('This reading does not end with how to answer it.');
+  return `${asks}${keys}`;
+}
+
 /**
- * The line for an answer that did not count, before the question comes again: a yes that is not
- * certainly one, and a 1 while the caller's words are still open.
+ * The line for an answer that did not count, before the question comes again: a yes after something
+ * else that was said, and a yes or a 1 while the caller's words are still open.
  */
 export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
   draft: 'Nothing was sent yet. Let me ask again.',
   withdrawal: 'Your request was not withdrawn yet. Let me ask again.',
+};
+/** The line for a yes that may have come too early, before the question comes again. */
+export const YES_TOO_EARLY: Readonly<Record<Kind, string>> = {
+  draft: 'That may have come too early, so nothing was sent. Let me ask again.',
+  withdrawal:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
 };
 export const SAY_YES_OR_NO = 'Please say yes or no.';
 export const REFUSED: Readonly<Record<Kind, string>> = {
@@ -47,7 +65,7 @@ export async function askForOne(world: World, caller: Caller): Promise<string> {
   world.model.whenAsked(ONE_COFFEE.words, ONE_COFFEE.answer);
   const said = await caller.say(ONE_COFFEE.words);
   expect(said).toHaveLength(1);
-  expect(said[0]).toContain(QUESTIONS.draft);
+  expect(said[0]).toContain(ASKS.draft);
   return said[0] ?? '';
 }
 
@@ -55,7 +73,7 @@ export async function askForOne(world: World, caller: Caller): Promise<string> {
 export async function askToWithdraw(caller: Caller): Promise<string> {
   const said = await caller.press('6');
   expect(said).toHaveLength(2);
-  expect(said[1]).toContain(QUESTIONS.withdrawal);
+  expect(said[1]).toContain(ASKS.withdrawal);
   return said[1] ?? '';
 }
 
@@ -103,7 +121,7 @@ export function waitToAnswerMs(text: string): number {
 
 /**
  * The same, begun so that it counts soon after it can: the words come late enough for as many as they
- * are, 2,500 ms and 600 ms more for each. The guard window has just passed.
+ * are, 2,520 ms and 600 ms more for each. The guard window has just passed.
  */
 export async function answer(world: World, caller: Caller, text: string): Promise<string[]> {
   await world.pass(waitToAnswerMs(text));
@@ -112,7 +130,7 @@ export async function answer(world: World, caller: Caller, text: string): Promis
 
 /** True when the last line of these asks the question. Its exact words have tests of their own. */
 export function asksAgain(lines: readonly string[], kind: Kind): boolean {
-  return lines.at(-1)?.includes(QUESTIONS[kind]) === true;
+  return lines.at(-1)?.includes(ASKS[kind]) === true;
 }
 
 /** The question was sent just now, and is playing. One way to answer it wrongly. */
@@ -131,6 +149,23 @@ export interface WrongAnswer {
 async function heardOut(caller: Caller): Promise<void> {
   await caller.hearReadbackOut();
   expect(caller.heard()).toEqual([]);
+}
+
+/** So long after the guard window of the question the one word "yes" counts: 2,520 and 600 ms. */
+export const YES_COUNTS_MS = 3_120;
+
+/**
+ * The question is heard to its end, and the word comes so long after its guard window, with nothing
+ * that shows when it was begun. Gives what is said to it.
+ */
+export async function yesWithNoSign(
+  world: World,
+  caller: Caller,
+  afterMs: number,
+): Promise<string[]> {
+  await heardOut(caller);
+  await world.pass(afterMs);
+  return caller.say('Yes.');
 }
 
 export const WRONG_ANSWERS: readonly WrongAnswer[] = [
@@ -154,13 +189,9 @@ export const WRONG_ANSWERS: readonly WrongAnswer[] = [
     },
   },
   {
-    title: 'a yes with no sign of when it began',
-    give: async (world, caller) => {
-      await heardOut(caller);
-      // Longer than the word takes to say, and still nothing shows when it was begun.
-      await world.pass(5_000);
-      return caller.say('Yes.');
-    },
+    // At its time it counts, with no sign too: that has a test of its own.
+    title: 'a yes with no sign of when it began, 1 ms before its time',
+    give: (world, caller) => yesWithNoSign(world, caller, YES_COUNTS_MS - 1),
   },
   {
     title: 'a yes that is not finished',
@@ -239,7 +270,7 @@ export async function listen(world: World, caller: Caller, ms: number): Promise<
 /**
  * One fresh yes after a wrong answer: the question is heard again first, and the yes is begun late
  * enough. After a sound without words one yes more is needed: the first gets the line for a yes that
- * did not count and the question, and `nothingYet` is checked then.
+ * may have come too early and the question, and `nothingYet` is checked then.
  */
 export async function freshYesAfter(
   wrong: WrongAnswer,
@@ -252,7 +283,7 @@ export async function freshYesAfter(
   await hearQuestionAgain(world, caller, kind, lines);
   if (wrong.leavesASound === true) {
     const said = await answer(world, caller, 'Yes.');
-    expect(said, 'the first yes after the sound').toEqual([NOT_COUNTED[kind], QUESTIONS[kind]]);
+    expect(said, 'the first yes after the sound').toEqual([YES_TOO_EARLY[kind], QUESTIONS[kind]]);
     nothingYet();
     await hearQuestionAgain(world, caller, kind, said);
   }

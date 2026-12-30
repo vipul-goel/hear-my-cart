@@ -1,4 +1,4 @@
-import { probeConsentReadback } from '@hear-my-cart/server/voice/templates';
+import { probeConsentReadback, probeConsentResult } from '@hear-my-cart/server/voice/templates';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps } from '../../support/harness.js';
@@ -10,7 +10,7 @@ import {
   type Party,
   type World,
 } from '../staffed/helpers/index.js';
-import { NOT_COUNTED, QUESTIONS, askForOne, asksAgain } from '../staffed/t06-spoken-support.js';
+import { QUESTIONS, YES_TOO_EARLY, askForOne, asksAgain } from '../staffed/t06-spoken-support.js';
 import { giveSign, sendWords, type Sign } from './start-of-speech-support.js';
 import {
   LOCAL_VALUES,
@@ -27,16 +27,16 @@ import {
  * When a spoken yes was begun, over the relay socket (docs/TEST_PLAN.md, T06; docs/FEATURES.md,
  * section 6.5). Every sign of speech and every word is sent at a time the test chooses, counted from
  * the moment at which a 1 would first count: the question was heard to its end, and its guard window
- * has passed. A yes counts only when a report of its beginning came in time, and its word not sooner
- * than 3,100 ms after that moment. That rests on an assumption: that from the beginning of an
- * utterance to its words the platform needs no longer than 2,500 ms and 600 ms for each word. No time
- * makes up for a beginning that nobody reported. Then what the log says of the answers. The playback
+ * has passed. A yes counts only when its word comes 3,120 ms after that moment or later, and no sign of
+ * speech came before the moment or in the first 300 ms after it. That rests on an assumption: that from
+ * the beginning of an utterance to its words the platform needs no longer than 2,520 ms and 600 ms for
+ * each word. No report of the beginning is needed. Then what the log says of the answers. The playback
  * tracker is the scripted one.
  */
 
 /** A beginning counts from here on, so long after the moment. */
 const WINDOW_AT_LEAST_MS = 300;
-/** A report of a beginning tells nothing when it comes closer to the words than this. */
+/** A report closer to the words than this comes together with them, as on most live calls. */
 const KNOWN_START_LEAD_MS = 50;
 
 afterEach(async () => {
@@ -80,8 +80,8 @@ async function sayYes({ world, party: { caller } }: Asked, yes: Yes): Promise<st
   return sendWords(world, caller, 'Yes.');
 }
 
-/** The one word "yes" counts from here on, so long after the moment: 2,500 ms and 600 for the word. */
-const YES_COUNTS_MS = 3_100;
+/** The one word "yes" counts from here on, so long after the moment: 2,520 ms and 600 for the word. */
+const YES_COUNTS_MS = 3_120;
 /** How long one word takes to say here. */
 const SPOKEN_MS = 700;
 /** Longer than anybody needs to say one word. It shows nothing of when the word was begun. */
@@ -134,11 +134,6 @@ const DOES_NOT_COUNT: readonly Yes[] = [
     signs: [speaking(1_000)],
     wordsAt: YES_COUNTS_MS - 1,
   },
-  {
-    title: 'whose beginning was reported just too close to a late word',
-    signs: [speaking(YES_COUNTS_MS - KNOWN_START_LEAD_MS + 1)],
-    wordsAt: YES_COUNTS_MS,
-  },
   { title: 'begun at the moment itself', signs: [speaking(0)], wordsAt: SPOKEN_MS },
   {
     title: 'begun a millisecond before the end of the window',
@@ -162,16 +157,10 @@ const DOES_NOT_COUNT: readonly Yes[] = [
   },
   { title: 'with no sign, 2,599 ms after the moment', signs: [], wordsAt: LONG_MS - 1 },
   { title: 'with no sign, 2,600 ms after the moment', signs: [], wordsAt: LONG_MS },
-  { title: 'with no sign, 4.5 seconds after the moment', signs: [], wordsAt: LONGEST_MS },
   {
     title: 'whose beginning was reported together with the words, 2,600 ms after the moment',
     signs: [speaking(LONG_MS)],
     wordsAt: LONG_MS,
-  },
-  {
-    title: 'whose beginning was reported together with the words, 4.5 seconds after the moment',
-    signs: [speaking(LONGEST_MS)],
-    wordsAt: LONGEST_MS,
   },
   {
     title: 'with only the report that the caller stopped speaking',
@@ -190,6 +179,26 @@ const DOES_NOT_COUNT: readonly Yes[] = [
   },
 ];
 
+/** Yeses with nothing that tells when they were begun: their time alone decides. */
+const BEGINNING_UNKNOWN: readonly {
+  readonly title: string;
+  readonly signs: (wordsAt: number) => Yes['signs'];
+  readonly countsAt: number;
+}[] = [
+  {
+    title: 'whose beginning was reported just too close to the word',
+    signs: (wordsAt) => [speaking(wordsAt - KNOWN_START_LEAD_MS + 1)],
+    countsAt: YES_COUNTS_MS,
+  },
+  { title: 'with no sign, at its time', signs: () => [], countsAt: YES_COUNTS_MS },
+  { title: 'with no sign, 4.5 seconds after the moment', signs: () => [], countsAt: LONGEST_MS },
+  {
+    title: 'whose beginning was reported together with the words, 4.5 seconds after the moment',
+    signs: (wordsAt) => [speaking(wordsAt)],
+    countsAt: LONGEST_MS,
+  },
+];
+
 describe('[T06] when a spoken yes was begun, over the socket', () => {
   it.each(COUNTS.map((yes) => [yes.title, yes] as const))(
     '[T06] a yes %s sends one card',
@@ -204,10 +213,29 @@ describe('[T06] when a spoken yes was begun, over the socket', () => {
     '[T06] a yes %s sends none, and the question comes again',
     async (_title, yes) => {
       const asked = await atTheMoment();
-      expect(await sayYes(asked, yes)).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
+      expect(await sayYes(asked, yes)).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
       expect(asked.party.cashier.framesOf('Card')).toEqual([]);
       await asked.world.pass(1_000);
       expect(asked.party.cashier.framesOf('Card')).toEqual([]);
+    },
+  );
+
+  it.each(BEGINNING_UNKNOWN.map((yes) => [yes.title, yes] as const))(
+    '[T06] a yes %s sends one card; 3,119 ms after the moment the same yes sends none, and the question comes again',
+    async (title, { signs, countsAt }) => {
+      const asked = await atTheMoment();
+      const inTime: Yes = { title, signs: signs(countsAt), wordsAt: countsAt };
+      expect(await sayYes(asked, inTime)).toEqual([SENDING, ON_SCREEN]);
+      expect(asked.party.cashier.framesOf('Card')).toHaveLength(1);
+
+      const early = await atTheMoment();
+      const wordsAt = YES_COUNTS_MS - 1;
+      expect(await sayYes(early, { title, signs: signs(wordsAt), wordsAt })).toEqual([
+        YES_TOO_EARLY.draft,
+        QUESTIONS.draft,
+      ]);
+      await early.world.pass(1_000);
+      expect(early.party.cashier.framesOf('Card')).toEqual([]);
     },
   );
 
@@ -317,6 +345,62 @@ describe('[T06] the probe call', () => {
       call.press('1');
       await pass(0);
       expect(consents(), 'a key is what this test waits for').toBe(1);
+    },
+  );
+
+  it.each([
+    ['a millisecond before the guard window ends', -1, false],
+    ['in the middle of the guard window', -150, false],
+    ['as the message ends', -300, false],
+    ['as the guard window ends', 0, true],
+  ] as const)(
+    '[T06] unfinished words %s, and a 1 after the window: a 1 counts only when the window was over at the words; otherwise the message is read again, and a fresh 1 after that gives the one consent',
+    async (_when, fromTheMoment, counts) => {
+      const testApp = await voiceTestApp({
+        env: { ...localVoiceEnv(), PLAYBACK_TRACKER: 'event' },
+      });
+      const caller = callerFor(testApp.origin, LOCAL_VALUES);
+      await caller.dial();
+      const call = await caller.connect();
+      const pass = (ms: number): Promise<void> => flush(call, testApp.scheduler, ms);
+      const consents = (): number => linesWith(testApp.capture, 'consent was given');
+      const readings = (): number => call.heard(probeConsentReadback());
+      const guardMs = testApp.config.timing.consentGuardMs;
+      expect(guardMs).toBe(300);
+      await pass(0);
+      await call.playOut({ pass });
+      call.say('what is the total');
+      await pass(0);
+      await call.playOut({ pass });
+      expect(readings()).toBe(1);
+
+      await pass(guardMs + fromTheMoment);
+      call.sendFrame(turnPrompt('ye', { last: false, turnState: 'interim' }));
+      await pass(100 - fromTheMoment);
+      call.press('1');
+      await pass(0);
+      expect(consents(), 'the 1 after the window').toBe(counts ? 1 : 0);
+      if (counts) {
+        expect(readings()).toBe(1);
+        return;
+      }
+
+      await pass(testApp.config.timing.coalesceMs);
+      expect(call.utterances().at(-1)).toBe(probeConsentResult('interrupted'));
+      // That line is heard to its end before the message is read again, 5 s after the words.
+      await call.playOut({ pass });
+      expect(readings(), 'not yet').toBe(1);
+      await pass(1_500);
+      expect(readings(), 'read again').toBe(2);
+      await call.playOut({ pass });
+      await pass(guardMs - 1);
+      call.press('1');
+      await pass(0);
+      expect(consents(), 'a 1 too soon after the new reading').toBe(0);
+      await pass(1);
+      call.press('1');
+      await pass(0);
+      expect(consents(), 'a fresh 1').toBe(1);
     },
   );
 });

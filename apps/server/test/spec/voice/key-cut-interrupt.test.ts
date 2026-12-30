@@ -32,7 +32,8 @@ import {
  * few milliseconds after it, as live calls have shown. What the call says to the key has often been
  * sent by then. That `interrupt` is about the old speech: the new speech is neither lost nor said
  * twice for it. Any other `interrupt`, and any the messages leave in doubt, counts against the
- * speech that was sent, as it always has. That the speaking events say `on` and `off` is assumed.
+ * speech that was sent, as it always has. The speaking events say `on` and `off`, as on every live call
+ * whose log tells their values.
  */
 
 type Call = Harness<PlaybackTracker>;

@@ -23,10 +23,10 @@ import {
 
 /** Said as "It is one hundred and twenty one". Two words and three digits: eight words. */
 const NUMBER = 'It is 121';
-const NUMBER_COUNTS_MS = 7_300;
+const NUMBER_COUNTS_MS = 7_320;
 /** The code said once more, as two numbers, and heard as six digits: twelve words. */
 const CODE = '482156';
-const CODE_COUNTS_MS = 9_700;
+const CODE_COUNTS_MS = 9_720;
 /** When the platform reports the beginning of what was begun 300 ms before the link. */
 const REPORTED_AT = 800;
 
@@ -50,7 +50,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
     );
 
     it.each(reports)(
-      '[T15][F01] its start reported in time by %s: "It is 121" is not used 7,299 ms after the link, and is used 7,300 ms after it',
+      '[T15][F01] its start reported in time by %s: "It is 121" is not used 7,319 ms after the link, and is used 7,320 ms after it',
       async (_name, sign) => {
         const signs = [{ sign, at: Math.max(REPORTED_AT, reportsFromMs) }];
         const soon = await linked(open);
@@ -67,10 +67,10 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
 
 describe('[T15] the code said once more as two numbers just before the cashier accepts', () => {
   it.each(reports)(
-    '[T15][T01][F01] its start reported 800 ms after the accept by %s, and heard as "482156": before 9,700 ms it is not used, and the model is given nothing',
+    '[T15][T01][F01] its start reported 800 ms after the accept by %s, and heard as "482156": before 9,720 ms it is not used, and the model is given nothing',
     async (_name, sign) => {
-      // Six words would count from 6,100 ms on.
-      for (const wordsAt of [5_600, 6_100, 8_000, CODE_COUNTS_MS - 1]) {
+      // Six words would count from 6,120 ms on.
+      for (const wordsAt of [5_600, 6_120, 8_000, CODE_COUNTS_MS - 1]) {
         const call = await (await inWait()).link();
         const signs = [{ sign, at: REPORTED_AT }];
         await call.expectNotUsed({ text: CODE, wordsAt, signs });
@@ -82,7 +82,7 @@ describe('[T15] the code said once more as two numbers just before the cashier a
   );
 
   it.each(reports)(
-    '[T15][T01][F01] its start reported 800 ms after the accept by %s, and heard as "482156" 9,700 ms after it: it is taken as new, and the model is given none of the digits',
+    '[T15][T01][F01] its start reported 800 ms after the accept by %s, and heard as "482156" 9,720 ms after it: it is taken as new, and the model is given none of the digits',
     async (_name, sign) => {
       const call = await (await inWait()).link();
       const signs = [{ sign, at: REPORTED_AT }];

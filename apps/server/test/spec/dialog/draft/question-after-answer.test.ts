@@ -284,7 +284,7 @@ describe.each(titledSettings([...CANNOT_TELL, ...ON_EVENTS]))(
         expect(await saidTo(call, help)).toEqual([HELP_IN_VAIN[setting.kind]]);
         await call.hearOut();
         await again(call);
-        expect(call.heard().at(-1)).toContain(call.question);
+        expect(call.heard().at(-1)).toContain(call.asks);
         call.expectNothing('asking for the question');
       },
     );
@@ -308,15 +308,6 @@ describe.each(titledSettings(CANNOT_TELL))('[T06] %s', (_title, setting) => {
   );
 });
 
-/**
- * All that was read so far is heard to its end, in sentences of one second at most. It is a lot, and
- * the request waits for its answer for 45 seconds in all.
- */
-async function hearOutQuickly(call: QuestionCall): Promise<void> {
-  await call.player.playOut({ pass: (ms) => call.pass(Math.min(ms, 1_000)) });
-  await call.pass(0);
-}
-
 describe.each(titledSettings(ON_EVENTS))('[T06] %s', (_title, setting) => {
   describe.each(AGAIN)(
     '[T06] once it has said that it still cannot tell, and the question asked for with %s was heard to its end',
@@ -325,7 +316,9 @@ describe.each(titledSettings(ON_EVENTS))('[T06] %s', (_title, setting) => {
         '[T06][F08] %s: it offers yes and no again, the question follows, and one yes to it counts once',
         async (_which, help) => {
           const call = await askingInVain(setting);
-          await hearOutQuickly(call);
+          // All that was read so far is a lot, and the request waits for 45 seconds in all.
+          call.sentenceMs = 1_000;
+          await call.hearOut();
           await again(call);
           await call.untilArmed();
           call.expectNothing('hearing the question');
@@ -369,7 +362,7 @@ describe.each(titledSettings(CANNOT_TELL))('[T06] %s, and speech paused', (_titl
     await call.press('*');
     await call.hearOut();
     await call.press(setting.kind === 'draft' ? '#111#' : '6');
-    expect(call.heard().at(-1)).toContain(call.question);
+    expect(call.heard().at(-1)).toContain(call.asks);
     // Within the 45 seconds that a request waits for its answer.
     for (const key of ['0', '1', '0']) {
       await call.pass(1_000);
@@ -404,7 +397,7 @@ describe.each(titledSettings(CANNOT_TELL))('[T06] %s', (_title, setting) => {
       const line = HELPS.includes(understood) ? HELP_IN_VAIN[setting.kind] : understood.line;
       expect(said, `after ${understood.title}`).toHaveLength(1);
       if (typeof line === 'string') expect(said[0]).toBe(line);
-      expect(said[0]).not.toContain(call.question);
+      expect(said[0]).not.toContain(call.asks);
       await call.silence(1_000);
       expect(call.heard(), 'nothing follows').toEqual([]);
     }

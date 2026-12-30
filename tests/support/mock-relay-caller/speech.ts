@@ -2,9 +2,12 @@ import { relayFrame } from './frames.js';
 
 /*
  * What the platform reports about speech, played by the mock caller for whatever the server really
- * said. The events, their order and about how far apart they come are those of live calls, as in
- * `fixtures/relay/speech/`. Two things are assumed: that the values are `on` and `off`, and that what
- * is reported as played is the text that was sent.
+ * said. The events, their values, their order and about how far apart they come are those of live
+ * calls, as in `fixtures/relay/speech/`. On every call whose log tells the values they were `on` and
+ * `off`. `tokensPlayed` came mostly once for each sentence, as it ended, with the text just played; two
+ * short sentences could share one, which is not played here. Not seen yet is a `tokensPlayed` after a
+ * question mark that another sentence follows. So the player reports such a question by itself, or as
+ * one with the rest of its line when a test asks for that.
  */
 
 /** How far apart the messages come, in milliseconds: for each, a time that is ordinary on live calls. */
@@ -21,32 +24,36 @@ export const SPEECH_SPACING_MS = Object.freeze({
   callerSpeech: 800,
 });
 
+/** More sentences than any call says in one go: some 23 minutes of them. */
+const MOST_SENTENCES = 1_000;
+
 /** A run of letters: one word that a caller says. */
 const WRITTEN_WORD = /\p{L}[\p{L}\p{M}'’]*/gu;
 const DIGIT = /\p{N}/gu;
 
 /**
  * How long after a moment of the call the words of an answer have to come at the earliest, so that
- * the call can tell that they were begun after it: 2,500 ms, and 600 ms more for each spoken word. A
+ * the call can tell that they were begun after it: 2,520 ms, and 600 ms more for each spoken word. A
  * digit counts as two words, because a number is written shorter than it is said: "121" is "one
- * hundred and twenty one". The report that the caller began to speak has to come in time besides.
+ * hundred and twenty one". A yes needs no more than that. The first words after the link also need a
+ * report, in time, that the caller began to speak.
  */
 export function lateEnoughMs(text: string): number {
   const words = text.match(WRITTEN_WORD)?.length ?? 0;
   const digits = text.match(DIGIT)?.length ?? 0;
-  return 2_500 + 600 * (words + 2 * digits);
+  return 2_520 + 600 * (words + 2 * digits);
 }
 
 /**
  * How long a caller waits after the moment before speaking, so that the words come late enough and
- * the report does not come within 2,500 ms of the caller's words before it. `speakingMs` is how long
+ * the report does not come within 2,520 ms of the caller's words before it. `speakingMs` is how long
  * the caller then speaks: at least as long as `SpeechPlayer.speak` takes, when nothing is given.
  */
 export function waitToSpeakMs(
   text: string,
   speakingMs: number = SPEECH_SPACING_MS.callerSpeech,
 ): number {
-  return Math.max(2_500, lateEnoughMs(text) - speakingMs);
+  return Math.max(2_520, lateEnoughMs(text) - speakingMs);
 }
 
 export interface PlayOptions {
@@ -56,6 +63,14 @@ export interface PlayOptions {
    * another, and a server on a fake clock answers none of them meanwhile.
    */
   readonly pass?: (ms: number) => Promise<void> | void;
+}
+
+export interface PlayOutOptions extends PlayOptions {
+  /**
+   * True when the platform reports a question and the sentence after it in the same line as one piece,
+   * when that sentence ends. It holds for speech that begins now. Default: false, each by itself.
+   */
+  readonly questionsWithNext?: boolean;
 }
 
 export interface CutWithKeyOptions extends PlayOptions {
@@ -89,7 +104,7 @@ export interface SpeechPlayer {
    */
   startPlaying(options?: PlayOptions & { readonly sentences?: number }): Promise<void>;
   /** Plays every unheard line to its end, lines that come meanwhile included. */
-  playOut(options?: PlayOptions): Promise<void>;
+  playOut(options?: PlayOutOptions): Promise<void>;
   /** The caller presses one key while speech plays, which cuts it off. Begins to play it if need be. */
   cutWithKey(key: string, options?: CutWithKeyOptions): Promise<void>;
   /**
@@ -117,6 +132,9 @@ export function sentencesOf(line: string): string[] {
   return line.split(/(?<=[.?!])\s+/u);
 }
 
+/** The same, with a question and the sentence after it as one piece. */
+const withQuestionsJoined = (line: string): string[] => line.split(/(?<=[.!])\s+/u);
+
 const callSpeaking = (state: 'on' | 'off') => relayFrame('callSpeaking', { state });
 const callerSpeaking = (state: 'on' | 'off') => relayFrame('callerSpeaking', { state });
 const speechPlayed = (text: string) => relayFrame('speechPlayed', { text });
@@ -126,12 +144,14 @@ export function createSpeechPlayer({ lines, send, sync }: SpeechPlayerDeps): Spe
   let done = 0;
   /** The sentences reported as played since speech began; null in silence. */
   let played: string[] | null = null;
+  /** How the lines of the speech that plays are reported in pieces. */
+  let piecesOf = sentencesOf;
 
   const unheard = (): readonly string[] => lines().slice(done);
   /** The sentences still to be reported. */
   const waiting = (): string[] =>
     unheard()
-      .flatMap(sentencesOf)
+      .flatMap(piecesOf)
       .slice(played?.length ?? 0);
 
   const wait = async (ms: number, { pass }: PlayOptions): Promise<void> => {
@@ -142,10 +162,11 @@ export function createSpeechPlayer({ lines, send, sync }: SpeechPlayerDeps): Spe
   };
 
   /** Speech begins, unless it has. What the server has said so far has come by then. */
-  const begin = async (options: PlayOptions): Promise<void> => {
+  const begin = async (options: PlayOutOptions): Promise<void> => {
     await sync();
     if (played !== null) return;
     if (unheard().length === 0) throw new Error('There is no speech to play.');
+    piecesOf = options.questionsWithNext === true ? withQuestionsJoined : sentencesOf;
     await wait(SPEECH_SPACING_MS.opening, options);
     send(callSpeaking('on'));
     played = [];
@@ -198,7 +219,15 @@ export function createSpeechPlayer({ lines, send, sync }: SpeechPlayerDeps): Spe
     },
     async playOut(options = {}) {
       await begin(options);
-      while (waiting().length > 0) await report(options);
+      // A call that answers its own lines without end would otherwise hang the test on a fake clock.
+      for (let sentence = 0; waiting().length > 0; sentence += 1) {
+        if (sentence === MOST_SENTENCES) {
+          throw new Error(
+            `Still speaking after so many sentences. Said last: ${lines().at(-1) ?? ''}`,
+          );
+        }
+        await report(options);
+      }
       done = lines().length;
       played = null;
       send(callSpeaking('off'));

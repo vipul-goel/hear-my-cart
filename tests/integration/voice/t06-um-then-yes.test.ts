@@ -10,7 +10,7 @@ import {
   plainAnswer,
   type ModelAnswer,
 } from '../staffed/helpers/index.js';
-import { QUESTIONS, askForOne } from '../staffed/t06-spoken-support.js';
+import { QUESTIONS, YES_TOO_EARLY, askForOne } from '../staffed/t06-spoken-support.js';
 import { giveSign, sendWords } from './start-of-speech-support.js';
 import {
   LOCAL_VALUES,
@@ -40,17 +40,17 @@ import {
  * "Um" and then "yes", both begun before the question was over and its guard window had passed
  * (docs/TEST_PLAN.md, T06; docs/FEATURES.md, section 6.5). The words of "um" come first, and whatever
  * showed that the caller spoke goes with them. So a report that comes after them can be about a yes
- * that began long before, and it shows a beginning only when no other words came in the 2,500 ms
+ * that began long before, and it leaves that open unless no other words came in the 2,520 ms
  * before it. In each order played here the yes sends nothing, withdraws nothing and ends nothing:
  * whenever "um" comes, whatever the call makes of it, and whichever of the two reports of a beginning
  * the platform gives, before the words of "um", after them or both. That is so also when the word of
  * the yes comes so late that it would count without the "um", as long as its report comes less than
- * 2,500 ms after the words of "um". Every message comes over the signed relay socket.
+ * 2,520 ms after the words of "um". Every message comes over the signed relay socket.
  */
 
 /** How long one word takes to say here. */
 const SPOKEN_MS = 700;
-/** So long after its last report the word of a yes comes after 3,100 ms in every case here. */
+/** So long after its last report the word of a yes comes after 3,120 ms in every case here. */
 const LATE_WORD_MS = 3_200;
 const UM = 'Um.';
 const YES = 'Yes.';
@@ -191,7 +191,7 @@ describe('[T06] how long after other words a report shows the beginning of a yes
     const tracker = world.trackers()?.[0];
     const question = tracker?.sent().at(-1);
     if (tracker === undefined || question === undefined) throw new Error('expected a question');
-    expect(question.text).toContain(QUESTIONS.draft);
+    expect(question.text).toBe(QUESTIONS.draft);
     tracker.finish(question.id);
     await world.settle();
     await world.pass(afterWordsMs);
@@ -203,10 +203,10 @@ describe('[T06] how long after other words a report shows the beginning of a yes
   }
 
   it.each(REPORTS)(
-    '[T06] a yes reported by %s 2,499 ms after the caller’s words before it sends nothing, and the question comes again; 2,500 ms after them it sends one card',
+    '[T06] a yes reported by %s 2,519 ms after the caller’s words before it sends nothing, and the question comes again; 2,520 ms after them it sends one card',
     async (report) => {
       const soon = await yesReported(report, HANDED_OVER_MS - 1);
-      expect(soon.yes).toEqual(['Nothing was sent yet. Let me ask again.', QUESTIONS.draft]);
+      expect(soon.yes).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
       expect(answersOf(soon)).toEqual(['yes: start-unknown']);
       expectNothingDone(soon, 'a yes reported too soon after other words');
 

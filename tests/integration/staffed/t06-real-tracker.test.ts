@@ -19,15 +19,17 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
-import { KEYS_ALONE, KEYS_OF_ANSWER, NOT_COUNTED } from './t06-spoken-support.js';
+import { KEYS_ALONE, KEYS_OF_ANSWER, YES_TOO_EARLY, withKeys } from './t06-spoken-support.js';
 
 /*
  * The consent gate on the app the server runs, with each playback tracker it can be set to
  * (docs/TEST_PLAN.md, section 3 and T06; docs/FEATURES.md, section 6.5). The fail-closed tracker,
  * which is the default, never says that a readback has finished, so no request can be sent on it.
  * The event tracker says so only when the platform has reported the whole readback as played, in the
- * order live calls have shown. The mock caller plays those events here. Their values are assumed, so
- * a live call still has to confirm them.
+ * order live calls have shown. The mock caller plays those events here as live calls have
+ * shown them: the speaking events say `on` and `off`, and `tokensPlayed` comes as a sentence ends, with
+ * the text just played. Not seen yet is a `tokensPlayed` after a question mark that another sentence
+ * follows, as in a readback.
  */
 
 /** The question for the new quantity in the keypad menu. As built. */
@@ -89,9 +91,9 @@ interface Sequence {
    *
    * The call also reads it again by itself, at most twice in a row, when nobody has said or pressed
    * anything for about 5 seconds after a reading must be over. By the server's estimate the
-   * readback takes 7.3 seconds, and the line that comes before a further reading 9.1. So in silence
-   * the first reading of its own comes about 12.3 seconds after the request was read back, and the
-   * second about 21.4 seconds after the first. In pause there is none.
+   * readback takes 12.3 seconds, and the line that comes before a further reading 9.1. So in silence
+   * the first reading of its own comes about 17.3 seconds after the request was read back, and the
+   * second about 26.4 seconds after the first. In pause there is none.
    */
   readonly readbacks: number;
 }
@@ -108,11 +110,11 @@ const SEQUENCES: readonly Sequence[] = [
     readbacks: 4,
     steps: ['1111', 30_000, '1111', 20_000, '1111'],
   },
-  // The first, and one for each key. A 7 brings the line and the readback, 16.4 seconds together, so
-  // a reading of the call's own comes no sooner than about 21.4 seconds after it. Each 1 comes 17
+  // The first, and one for each key. A 7 brings the line and the readback, 21.4 seconds together, so
+  // a reading of the call's own comes no sooner than about 26.4 seconds after it. Each 1 comes 17
   // seconds after the 7 before it.
   { what: 'a 7 and then a 1, twice', readbacks: 5, steps: ['7', 17_000, '1', '7', 17_000, '1'] },
-  // The first, two by itself, after about 12.3 and 33.7 seconds, and one for the 1 that comes a
+  // The first, two by itself, after about 17.3 and 43.6 seconds, and one for the 1 that comes a
   // millisecond before the draft is over.
   {
     what: 'a 1 around the expiry of the draft',
@@ -141,12 +143,15 @@ const SEQUENCES: readonly Sequence[] = [
   {
     what: 'a 1 after a report of playback',
     readbacks: 4,
-    steps: [PLAYED, 16_000, PLAYED, 1_000, '1', '1'],
+    steps: [PLAYED, 20_000, PLAYED, 1_000, '1', '1'],
   },
 ];
 
 /** The two forms of the readback: with speech on, and in pause, where only a key can answer it. */
-const READBACKS: readonly string[] = [ONE_COFFEE.readback, `${ONE_COFFEE.readback}${KEYS_ALONE}`];
+const READBACKS: readonly string[] = [
+  ONE_COFFEE.readback,
+  withKeys(ONE_COFFEE.readback, KEYS_ALONE),
+];
 
 describe.each(PLAYBACK_TRACKERS)(
   '[T06] the real server with its %s playback tracker',
@@ -346,7 +351,7 @@ describe.each(PLAYBACK_TRACKERS)(
       await world.settle();
       // The same line with each tracker: the yes itself began while the readback was still playing,
       // which the call can tell without knowing whether a readback was ever heard to its end.
-      expect(caller.heard()).toEqual([NOT_COUNTED.draft, ONE_COFFEE.readback]);
+      expect(caller.heard()).toEqual([YES_TOO_EARLY.draft, ONE_COFFEE.readback]);
       expectNoCardAnywhere(world, 'a yes over the readback');
 
       const after = await pressAfterTheEnd(asked);
@@ -385,7 +390,7 @@ describe.each(PLAYBACK_TRACKERS)(
       // what was heard.
       for (const [words, question] of [
         ['Yes, approve it.', ONE_COFFEE.readback],
-        ['Yes, marmalade.', `${ONE_COFFEE.readback}${KEYS_OF_ANSWER}`],
+        ['Yes, marmalade.', withKeys(ONE_COFFEE.readback, KEYS_OF_ANSWER)],
       ] as const) {
         await caller.relay.playOut({ pass });
         await pass(world.config.timing.consentGuardMs + waitToSpeakMs(words));

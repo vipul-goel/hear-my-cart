@@ -115,7 +115,7 @@ describe('[T01] a sign of speech in the wait for the cashier', () => {
   });
 
   it.each([GUARD_MS, HANDED_OVER_MS - 1, HANDED_OVER_MS])(
-    '[T01][T15][F01] words that ended in the wait and words %i ms after the link: these are not used, and the next, at once, are only when these came 2,500 ms after it',
+    '[T01][T15][F01] words that ended in the wait and words %i ms after the link: these are not used, and the next, at once, are only when these came 2,520 ms after it',
     async (wordsAt) => {
       const at = await inWait();
       const { world, caller } = at;
@@ -146,7 +146,7 @@ describe('[T01] a sign of speech in the wait for the cashier', () => {
     await call.expectLaterAnswered();
   });
 
-  it('[T01][T15][F01] a sentence begun in the wait, with its words 2,500 ms after the link: it is not used, and the next words, 50 ms later, are', async () => {
+  it('[T01][T15][F01] a sentence begun in the wait, with its words 2,520 ms after the link: it is not used, and the next words, 50 ms later, are', async () => {
     const call = await linkedWhileSpeaking(await inWait());
     await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS, openingMayWait: true });
     await call.expectUsed({
@@ -196,7 +196,7 @@ describe('[T01] words that may have begun before the accept do nothing at the la
     expect(cashier.cards(), 'nothing is sent without a yes').toEqual([]);
   });
 
-  it('[T01][F05] the request said again after unused words 2,500 ms after the link is read back: the first time changed nothing for it', async () => {
+  it('[T01][F05] the request said again after unused words 2,520 ms after the link is read back: the first time changed nothing for it', async () => {
     const at = await inWait();
     const { world, caller, cashier } = at;
     const call = await at.link();
@@ -243,7 +243,7 @@ describe('[T01] two calls, each with its own link', () => {
     expect(a.caller.lines()).not.toContain(SAY_AGAIN);
   });
 
-  it('[T01][T15][F01] nor do words of the first call 2,500 ms after the second’s link: its own next words are not used, and those after them are', async () => {
+  it('[T01][T15][F01] nor do words of the first call 2,520 ms after the second’s link: its own next words are not used, and those after them are', async () => {
     const { a, second } = await oneLinkedOneWaiting();
     const b = await second.link();
     await b.at(HANDED_OVER_MS);

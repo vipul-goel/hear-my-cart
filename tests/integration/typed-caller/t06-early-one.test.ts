@@ -10,7 +10,7 @@ import {
   TOO_EARLY,
   totalLine,
 } from '../staffed/helpers/words.js';
-import { NOT_COUNTED, SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
+import { SAY_YES_OR_NO, YES_TOO_EARLY } from '../staffed/t06-spoken-support.js';
 import { HOW_MANY, MAKE_IT_ONE, agent, pressedEarly, said } from './helpers/screen-words.js';
 import {
   GUARD_MS,
@@ -164,7 +164,7 @@ describe('[T06] something said at a readback of a typed call', () => {
   it('[T06] "Yes." begun just as the guard window is over is too early to be certain: it sends nothing on any lane, then or later, the question is shown again, and no request was ever sent', async () => {
     const { shop, person } = await readbackShown();
     await person.types('Yes.');
-    await person.sees(said('Yes.'), ...agent(NOT_COUNTED.draft, COFFEE_READBACK));
+    await person.sees(said('Yes.'), ...agent(YES_TOO_EARLY.draft, COFFEE_READBACK));
     expectNothingSent(shop);
     await person.sees(...agent(SAY_YES_OR_NO));
     await person.seesNothingFor(LATER_MS);

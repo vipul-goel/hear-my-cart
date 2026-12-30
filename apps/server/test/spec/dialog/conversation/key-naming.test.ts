@@ -14,10 +14,13 @@ import {
  * calls are in `key-naming-walks.test.ts`.
  */
 
-const QUESTION = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
-const WITH_KEYS = `${QUESTION} Say yes or no, or press 1 for yes, 2 for no.`;
-const OFFER_WITH_KEYS = `${OFFER} Say yes or no, or press 1 for yes, 2 for no.`;
+/** The questions alone, and as they are read: with how to answer them, or with the keys instead. */
+const ASKS = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+const OFFERS = 'Do you want to withdraw your request for instant coffee?';
+const QUESTION = `${ASKS} Please say yes to send it, or no to cancel it.`;
+const OFFER = `${OFFERS} Please say yes to withdraw it, or no to keep it.`;
+const WITH_KEYS = `${ASKS} Say yes or no, or press 1 for yes, 2 for no.`;
+const OFFER_WITH_KEYS = `${OFFERS} Say yes or no, or press 1 for yes, 2 for no.`;
 const HASH_OR_HELP = 'Press the hash key for the keypad menu, or 0 for help.';
 const NO_KEY_HERE = 'That key does nothing here. Press 0 for help.';
 const HELP_KEYS =
@@ -42,6 +45,10 @@ const GIVES_UP =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
 const GIVES_UP_OFFER =
   'I still cannot tell whether you heard the whole question, so I cannot withdraw your request. You can still ask about your bill.';
+/** For a yes that may have come too early, of a request and of an offer. */
+const TOO_EARLY = 'That may have come too early, so nothing was sent. Let me ask again.';
+const TOO_EARLY_OFFER =
+  'That may have come too early, so your request was not withdrawn yet. Let me ask again.';
 const CANNOT_CONFIRM =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
 /** What the caller can do then with the question that waits. */
@@ -319,8 +326,8 @@ describe('[T12][F08] lines the check must find', () => {
     ],
     [
       'the question with its keys alone, in answer to a key',
-      `${QUESTION} Press 1 for yes, 2 for no.`,
-      ...keyed('7', `${QUESTION} Press 1 for yes, 2 for no.`),
+      `${ASKS} Press 1 for yes, 2 for no.`,
+      ...keyed('7', `${ASKS} Press 1 for yes, 2 for no.`),
     ],
     [
       'the keys alone after three interruptions, though a key was last',
@@ -567,7 +574,7 @@ describe('[T12][F08] lines the check must find', () => {
       QUESTION,
       ...answered('Make the coffee one.', QUESTION),
       ...answered('sing a song', "I can't help with that.", QUESTION),
-      ...answered('Yes.', 'Nothing was sent yet. Let me ask again.', QUESTION),
+      ...answered('Yes.', TOO_EARLY, QUESTION),
     ],
     [
       'the question without its keys after a question back, though the caller asked for the keys before',
@@ -700,6 +707,23 @@ describe('[T12][F08] the same lines where they belong', () => {
       ...answered('Make the coffee one.', QUESTION),
       ...answered('Which keys?', WITH_KEYS),
       ...keyed('7', WITH_KEYS),
+    ],
+    [
+      'the question with its keys after a second yes that came too early',
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('Yes.', TOO_EARLY, QUESTION),
+      ...answered('Yes.', TOO_EARLY, WITH_KEYS),
+      ...answered('Take back my request.', OFFER),
+      ...answered('Yes.', TOO_EARLY_OFFER, OFFER),
+      ...answered('Yes.', TOO_EARLY_OFFER, OFFER_WITH_KEYS),
+    ],
+    [
+      'the keypad offered for a second question back, with the end of the request between the two',
+      ...answered('Make the coffee one.', QUESTION),
+      ...answered('that one', 'Do you mean instant coffee?'),
+      ['line', 'That request timed out. Nothing was sent.', 'speech'],
+      ...answered('hello there', FIRST_FAILURE),
+      ...answered('that one', `You can use the keypad instead. ${HASH_OR_HELP}`),
     ],
     [
       'the second failure in a row, of another kind, with "One moment." and an alert between the two',

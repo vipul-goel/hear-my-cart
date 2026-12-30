@@ -12,6 +12,7 @@ import {
   REFUSED,
   SETTINGS,
   SPOKEN_MS,
+  TOO_EARLY as YES_TOO_EARLY,
   answerWith,
   armed,
   asking,
@@ -32,12 +33,16 @@ import {
  * is gone.
  */
 
-/** How long after the question back a yes with no sign of its beginning comes. No time is enough. */
-const UNSIGNED_MS = [2_599, 2_600, 4_900] as const;
+/**
+ * How long after the question back the word of a yes with no sign of its beginning comes: up to 1 ms
+ * before its time, which is 2,520 ms and 600 ms for its one word, and from that time on.
+ */
+const UNSIGNED_TOO_SOON_MS = [2_599, 2_600, 3_119] as const;
+const UNSIGNED_IN_TIME_MS = [3_120, 4_900] as const;
 
 const DO_YOU_MEAN_TEA = 'Do you mean tea?';
 const TEA_READBACK =
-  'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?';
+  'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 const TEA_PRICE = 'The line price of tea is one hundred sixty rupees, for one box.';
 const COFFEE_CANCELLED = 'Your request for instant coffee was cancelled. Nothing was sent.';
 const FEED_LOST = 'There is a connection problem. I cannot give current bill details right now.';
@@ -136,7 +141,7 @@ async function expectEnded(call: QuestionCall, line: string): Promise<void> {
   await call.press('1');
   await call.silence(20_000);
   call.expectNothing('a 1 and silence after it');
-  expect(call.heard()).not.toContain(call.question);
+  expect(call.heard().join(' ')).not.toContain(call.asks);
 }
 
 /** A yes that was certainly begun late enough. */
@@ -169,7 +174,7 @@ describe.each(titledSettings(KNOWS_NO_END))('[T06] %s: a yes to a question back'
       const [again, why = '', last, ...more] = call.heard();
       expect([again, last, ...more]).toEqual([call.question, call.question]);
       // The reading that came by itself waits for its end, or it was cut off by the yes.
-      expect([CANNOT_CONFIRM[setting.kind], NOT_COUNTED[setting.kind]]).toContain(why);
+      expect([CANNOT_CONFIRM[setting.kind], YES_TOO_EARLY[setting.kind]]).toContain(why);
       await call.silence(70_000);
       call.expectNothing('all the silence after it');
       expect(call.asked).not.toContain('Yes.');
@@ -233,7 +238,17 @@ describe.each(titledSettings())('[T06] %s: a question back heard to its end', (_
     await expectOnlyAnsweredBack(call);
   });
 
-  it.each(UNSIGNED_MS)(
+  it.each(UNSIGNED_IN_TIME_MS)(
+    '[T06] a yes with no sign of its beginning, %i ms after it, answers that question and never the one heard before it: nothing is sent or withdrawn, then or later',
+    async (ms) => {
+      const call = await askedBack(setting);
+      await call.pass(ms);
+      await call.words('Yes.');
+      await expectOnlyAnsweredBack(call);
+    },
+  );
+
+  it.each(UNSIGNED_TOO_SOON_MS)(
     '[T06] a yes with no sign of its beginning, %i ms after it, answers neither question: nothing is sent, the model does not see it, and the question about the coffee comes again',
     async (ms) => {
       const call = await askedBack(setting);
@@ -380,6 +395,8 @@ describe.each(titledSettings())(
 
         it('[T06] the first 1 after it does nothing, and neither does another before the question was heard again; one 1 after that does it once', async () => {
           const call = await askedBackLate();
+          // The question is read four times here, and the request waits for 45 seconds in all.
+          call.sentenceMs = 1_000;
           await call.untilArmed();
           await call.press('1');
           call.expectNothing('the first 1');
@@ -618,7 +635,8 @@ interface NoAnswer {
   /**
    * With the tracker that never knows an end, the question about the coffee was read again after the
    * question back and before the words of the yes. The end of that new reading is unknown, and the
-   * call says so. In the other cases no reading waits for its end, and the yes just did not count.
+   * call says so. In the other cases the caller's words about the tea cut the reading off, as far as
+   * that tracker can tell, and it still waits to be read again: the yes came too early for it.
    */
   readonly readAgainBefore?: true;
 }
@@ -727,11 +745,9 @@ describe.each(titledSettings(EVERY_TRACKER))(
         await act(call);
         call.expectNothing();
         expect(call.asked).not.toContain('Yes.');
-        const why =
-          readAgainBefore && call.knowsNoEnd
-            ? CANNOT_CONFIRM[setting.kind]
-            : NOT_COUNTED[setting.kind];
-        expect(call.heard().slice(-2)).toEqual([why, call.question]);
+        const unknownEnd = readAgainBefore ? CANNOT_CONFIRM : YES_TOO_EARLY;
+        const why = call.knowsNoEnd ? unknownEnd : NOT_COUNTED;
+        expect(call.heard().slice(-2)).toEqual([why[setting.kind], call.question]);
         await call.pass(4_000);
         expect(call.heard(), 'no late question back').not.toContain(DO_YOU_MEAN_TEA);
         call.expectNothing('a moment later');

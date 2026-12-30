@@ -172,26 +172,26 @@ const MENU = 'This is a made-up menu. It goes on for a while. It ends here.';
 
 describe('[T06] when a caller speaks so that the call can tell that the words are new', () => {
   it.each([
-    ['Yes.', 3_100],
-    ['Yes, please.', 3_700],
-    ["I'm finished.", 3_700],
-    ['What is my total?', 4_900],
-    ['482 156', 9_700],
-    ['482156', 9_700],
-    ['It is 121', 7_300],
-    ['It is one hundred and twenty one', 6_700],
-    ['7', 3_700],
-    ['four eight two', 4_300],
-    ['...', 2_500],
-    ['', 2_500],
+    ['Yes.', 3_120],
+    ['Yes, please.', 3_720],
+    ["I'm finished.", 3_720],
+    ['What is my total?', 4_920],
+    ['482 156', 9_720],
+    ['482156', 9_720],
+    ['It is 121', 7_320],
+    ['It is one hundred and twenty one', 6_720],
+    ['7', 3_720],
+    ['four eight two', 4_320],
+    ['...', 2_520],
+    ['', 2_520],
   ] as const)('[T06] the words of "%s" come %i ms after the moment', (text, ms) => {
     expect(lateEnoughMs(text)).toBe(ms);
   });
 
-  it('[T06] the caller waits that long without the time it takes to speak, and 2,500 ms at the least', () => {
-    expect(waitToSpeakMs('Yes.')).toBe(2_500);
-    expect(waitToSpeakMs('What is my total?')).toBe(4_900 - SPEECH_SPACING_MS.callerSpeech);
-    expect(waitToSpeakMs('Yes.', 100)).toBe(3_000);
+  it('[T06] the caller waits that long without the time it takes to speak, and 2,520 ms at the least', () => {
+    expect(waitToSpeakMs('Yes.')).toBe(2_520);
+    expect(waitToSpeakMs('What is my total?')).toBe(4_920 - SPEECH_SPACING_MS.callerSpeech);
+    expect(waitToSpeakMs('Yes.', 100)).toBe(3_020);
     for (const text of ['Yes.', 'Yes, please.', 'What is my total?']) {
       const wordsAt = waitToSpeakMs(text) + SPEECH_SPACING_MS.callerSpeech;
       expect(wordsAt, text).toBeGreaterThanOrEqual(lateEnoughMs(text));
@@ -282,6 +282,26 @@ describe('[F10] the mock caller plays speech as the platform reports it', () => 
     expect(h.answers().at(-1)).toBe('unknown');
     await h.call.playOut({ pass: h.pass });
     expect(h.answers().at(-1)).toBe('finished');
+  });
+
+  it('[F10] a question with a sentence after it is reported by itself, or as one with that sentence when a test asks for it, for that speech only', async () => {
+    const h = await standIn();
+    const played = (): unknown[] =>
+      h
+        .frames()
+        .filter(({ name }) => name === 'tokensPlayed')
+        .map(({ value }) => value);
+    const LINE = 'One item. Is it right? Say yes or no.';
+    await h.say(LINE);
+    await h.call.playOut({ pass: h.pass });
+    expect(played()).toEqual(['One item.', 'Is it right?', 'Say yes or no.']);
+    await h.say(LINE);
+    await h.call.playOut({ pass: h.pass, questionsWithNext: true });
+    expect(played().slice(3)).toEqual(['One item.', 'Is it right? Say yes or no.']);
+    await h.say(LINE);
+    await h.call.playOut({ pass: h.pass });
+    expect(played().slice(5)).toEqual(['One item.', 'Is it right?', 'Say yes or no.']);
+    expect(h.answers()).toEqual(['finished', 'finished', 'finished']);
   });
 
   it.each(['before-stop', 'after-stop', 'after-interrupt'] as const)(

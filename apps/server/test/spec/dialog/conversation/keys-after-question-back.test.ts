@@ -68,6 +68,12 @@ function script(call: QuestionCall): QuestionCall {
   return call;
 }
 
+/** For a call that reads the question many times: a request waits for its answer for 45 seconds. */
+function quickly(call: QuestionCall): QuestionCall {
+  call.sentenceMs = 1_000;
+  return call;
+}
+
 /**
  * Everything said so far was heard out. The caller says this, and the call answers with these lines.
  * Where it cannot tell that the question was over, "repeat" may have cut it off, and the reading waits
@@ -96,7 +102,7 @@ async function readByItself(call: QuestionCall): Promise<string | undefined> {
   await call.hearOut();
   call.heard();
   const readings = (): string[] =>
-    call.lines().filter((line, index) => index >= from && line.includes(call.question));
+    call.lines().filter((line, index) => index >= from && line.includes(call.asks));
   const from = call.lines().length;
   for (let waited = 0; readings().length === 0 && waited < 20_000; waited += 100) {
     await call.silence(100);
@@ -118,7 +124,7 @@ describe.each(titledSettings(settingsOf('event', 'scripted', 'fail-closed')))(
     });
 
     it('[T06][T12] after that offer the question keeps its keys for "repeat" and for the next failure, and loses them once the call has answered: the offer is no wish for the keys', async () => {
-      const call = await asked(setting);
+      const call = quickly(await asked(setting));
       await asksBack(call);
       await says(call, ABOUT_TEA[setting.kind]);
       expect((await says(call, 'Repeat.')).at(-1), '"repeat"').toBe(call.withKeys);
@@ -175,7 +181,10 @@ describe.each(titledSettings(settingsOf('event', 'scripted')))(
   (_title, setting) => {
     it.each([
       ['a 1', (call: QuestionCall) => call.press('1')],
-      ['a yes with no sign of its beginning', (call: QuestionCall) => call.words('Yes.')],
+      [
+        'a yes too soon after it, with no sign of its beginning',
+        (call: QuestionCall) => call.words('Yes.'),
+      ],
     ] as const)(
       '[T06][T12] a failure, a question back and then %s: a first failure again, so the question has no keys; one more, and it has them',
       async (_what, act) => {
@@ -198,7 +207,7 @@ describe.each(titledSettings(settingsOf('event', 'scripted')))(
 describe.each(titledSettings(settingsOf('event', 'fail-closed')))(
   '[T06][T12] %s, given up after three yeses',
   (_title, setting) => {
-    const givenUp = async (): Promise<QuestionCall> => script(await askingInVain(setting));
+    const givenUp = async (): Promise<QuestionCall> => quickly(script(await askingInVain(setting)));
     const firstFailure = `${DID_NOT_CATCH} Please say it again.`;
     const wayOn = WAYS_ON[setting.kind];
 
@@ -243,7 +252,7 @@ describe.each(titledSettings(settingsOf('event', 'fail-closed')))(
     it('[T06][T12] a question back and then a yes that nobody can count: one failure, not two, so "repeat" brings the question without its keys', async () => {
       const call = await givenUp();
       await asksBack(call);
-      // Nothing shows when it was begun, so it is no answer to the question back.
+      // Its word comes too soon after the question back, so it is no answer to that one.
       await call.hearOut();
       call.heard();
       await call.words('Yes.');

@@ -81,16 +81,30 @@ const QUESTIONS: Readonly<Record<Kind, string>> = {
   draft: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
   withdrawal: 'Do you want to withdraw your request for instant coffee?',
 };
+/** The sentence after the question: how to answer it. */
+const HOW_TO_ANSWER: Readonly<Record<Kind, string>> = {
+  draft: ' Please say yes to send it, or no to cancel it.',
+  withdrawal: ' Please say yes to withdraw it, or no to keep it.',
+};
+/** The sentence that stands in its place when the keys are due. */
 const ANSWER_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 
+/** The question alone: every reading of it begins with these words, whatever sentence follows. */
+export const askedBy = (kind: Kind): string => QUESTIONS[kind];
 /** The question as it is read back, and with the keys after it. */
-export const questionOf = (kind: Kind): string => QUESTIONS[kind];
+export const questionOf = (kind: Kind): string => `${QUESTIONS[kind]}${HOW_TO_ANSWER[kind]}`;
 export const questionWithKeys = (kind: Kind): string => `${QUESTIONS[kind]}${ANSWER_KEYS}`;
 
 /** The line before the question is asked again for a yes that did not count. */
 export const NOT_COUNTED: Readonly<Record<Kind, string>> = {
   draft: 'Nothing was sent yet. Let me ask again.',
   withdrawal: 'Your request was not withdrawn yet. Let me ask again.',
+};
+/** The same for a yes that may have come too early. */
+export const TOO_EARLY: Readonly<Record<Kind, string>> = {
+  draft: 'That may have come too early, so nothing was sent. Let me ask again.',
+  withdrawal:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
 };
 /** The same when it cannot be told whether the question was heard to its end. */
 export const CANNOT_CONFIRM: Readonly<Record<Kind, string>> = {
@@ -190,7 +204,7 @@ export const SPOKEN_MS = 750;
 /** From the arming of the gate on: a beginning counts from here. */
 export const FIRST_START_MS = 300;
 /** So long after other words a report of a beginning counts. Sooner it can belong to those words. */
-export const AFTER_WORDS_MS = 2_500;
+export const AFTER_WORDS_MS = 2_520;
 function configuration(modelTimeoutMs?: number): AppConfig {
   const env = modelTimeoutMs === undefined ? {} : { MODEL_TIMEOUT_MS: String(modelTimeoutMs) };
   // Built at run time: a well-formed session secret, never a real one.
@@ -216,6 +230,11 @@ export class WholeCall {
   readonly capture = createLineCapture();
   /** Everything that was put to the model, oldest first. */
   readonly asked: string[] = [];
+  /**
+   * A sentence that is heard out takes no longer than this. For a call that says a lot, where the
+   * request waits for its answer for 45 seconds in all.
+   */
+  sentenceMs = Number.POSITIVE_INFINITY;
   readonly #replies = new Map<string, (context: IntentContext) => FakeIntentStep>();
   readonly #lines: string[] = [];
   readonly #sentAt: number[] = [];
@@ -392,7 +411,7 @@ export class WholeCall {
   async hearOut(): Promise<void> {
     await this.pass(0);
     if (this.player.unheard().length === 0) return;
-    await this.player.playOut({ pass: this.pass });
+    await this.player.playOut({ pass: (ms) => this.pass(Math.min(ms, this.sentenceMs)) });
     this.#finish();
     await this.pass(0);
   }
@@ -427,9 +446,12 @@ export class WholeCall {
     return state === 'armed' ? 'armed' : 'reading';
   }
 
-  /** Everything is heard to its end until the gate has just armed on the last line said. */
+  /**
+   * Everything is heard to its end until the gate has just armed on the last line said. A reading
+   * whose end the call cannot tell is read again after some 20 seconds, so it can take two of them.
+   */
   async untilArmed(): Promise<void> {
-    const until = this.now() + 30_000;
+    const until = this.now() + 40_000;
     while (this.now() < until) {
       if (this.player.unheard().length > 0) await this.hearOut();
       else if (this.gate() === 'armed') return;
@@ -490,8 +512,14 @@ export class QuestionCall extends WholeCall {
     this.reply('Help.', answerWith({ kind: 'help' }));
   }
 
+  /** The whole reading, with the sentence on how to answer. */
   get question(): string {
     return questionOf(this.kind);
+  }
+
+  /** The question alone, to look for in a line: it is in every reading, with the keys or without. */
+  get asks(): string {
+    return askedBy(this.kind);
   }
 
   get withKeys(): string {
@@ -526,14 +554,14 @@ export class QuestionCall extends WholeCall {
     await this.press('6');
     await this.pass(0);
     // Whether the question ends there is a matter of its own test: this only says that it is asked.
-    expect(this.heard().at(-1), 'the offer to withdraw').toContain(this.question);
+    expect(this.heard().at(-1), 'the offer to withdraw').toContain(this.asks);
     this.#withdrawnBefore = this.withdrawn();
   }
 
   async draftRead(): Promise<void> {
     await this.speak(ASK_FOR_ONE);
     await this.pass(0);
-    expect(this.heard().at(-1), 'the request is read back').toContain(questionOf('draft'));
+    expect(this.heard().at(-1), 'the request is read back').toContain(askedBy('draft'));
     this.#sentBefore = this.sent();
     this.#withdrawnBefore = this.withdrawn();
   }
@@ -558,10 +586,10 @@ export class QuestionCall extends WholeCall {
    */
   async freshYes(): Promise<void> {
     await this.untilArmed();
-    if (this.lines().at(-1)?.includes(this.question) !== true) {
+    if (this.lines().at(-1)?.includes(this.asks) !== true) {
       await this.answer('Yes.');
       this.expectNothing('a yes after another line');
-      expect(this.lines().at(-1)).toContain(this.question);
+      expect(this.lines().at(-1)).toContain(this.asks);
       await this.untilArmed();
     }
     await this.answer('Yes.');

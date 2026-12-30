@@ -38,7 +38,7 @@ const SPEECH = ['on', 'paused'] as const;
 const REASONS = ['stale', 'gap'] as const;
 
 /** A yes said now has its beginning reported in time, and comes late enough to count. */
-const YES_BEGINS_AFTER_MS = 2_500;
+const YES_BEGINS_AFTER_MS = 2_520;
 const YES_SPOKEN_MS = 800;
 
 /** Fresh keys at a moment of its own each, so that each gets its own line. */

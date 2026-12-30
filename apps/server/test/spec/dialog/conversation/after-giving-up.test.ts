@@ -208,7 +208,7 @@ describe.each(titledSettings(CANNOT_TELL))(
       }
       expect(call.gate(), 'it still waits').toBe('reading');
       await call.silence(70_000);
-      expect(call.heard().filter((line) => line.includes(call.question))).toEqual([]);
+      expect(call.heard().filter((line) => line.includes(call.asks))).toEqual([]);
       call.expectNothing('a long silence');
     });
   },

@@ -97,7 +97,7 @@ describe('[T15] a sign of speech at the welcome, before the 1 that starts a demo
     await call.expectLaterAnswered();
   });
 
-  it('[T15][F01] a sentence begun at the welcome, with its words 2,500 ms after the start: it is not used, and the next words, 50 ms later, are', async () => {
+  it('[T15][F01] a sentence begun at the welcome, with its words 2,520 ms after the start: it is not used, and the next words, 50 ms later, are', async () => {
     const call = await linkedWhileSpeaking(await atWelcome('key'));
     await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS, openingMayWait: true });
     await call.expectUsed({
@@ -136,7 +136,7 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
   );
 
   it.each(['key', 'words'] as const)(
-    '[T15][F06] a demo started by %s: "I\'m finished" with an unknown start 2,500 ms after it marks nothing ready; said again, at once, it does',
+    '[T15][F06] a demo started by %s: "I\'m finished" with an unknown start 2,520 ms after it marks nothing ready; said again, at once, it does',
     async (by) => {
       const at = await atWelcome(by);
       const call = await at.link();
@@ -182,7 +182,7 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
     expectModelNeverAsked(at.world);
   });
 
-  it('[T15][F05] the request said again after unused words 2,500 ms after the start is read back: the first time changed nothing for it', async () => {
+  it('[T15][F05] the request said again after unused words 2,520 ms after the start is read back: the first time changed nothing for it', async () => {
     const at = await atWelcome('key');
     const { world, caller } = at;
     const call = await at.link();
@@ -209,10 +209,10 @@ describe('[T15] on the server’s own app', () => {
     const world = await openRealShop();
     const caller = await world.dial(NUMBER_A);
     expectDemoStarted(await caller.press('1'));
-    // Two words are used from 3,700 ms after the start on.
+    // Two words are used from 3,720 ms after the start on.
     await world.pass(3_000);
     await giveSign(world, caller, 'speaking');
-    await world.pass(700);
+    await world.pass(720);
     expect(await sendWords(world, caller, FINISHED)).toEqual([reviewTotal(SAMPLE)]);
   });
 });

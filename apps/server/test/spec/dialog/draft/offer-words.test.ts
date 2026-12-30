@@ -71,8 +71,9 @@ const CANNOT_CONFIRM: Lines = {
     'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
 };
 
-/** Said for a yes that did not count and once the call gives up. These were right before. */
-const NOT_YET = 'Your request was not withdrawn yet. Let me ask again.';
+/** Said for a yes that may have come too early. */
+const YES_TOO_EARLY =
+  'That may have come too early, so your request was not withdrawn yet. Let me ask again.';
 
 /** The request that the offer is about. */
 function openRequest(call: QuestionCall): Request {
@@ -126,7 +127,7 @@ const ofTheOffer = (call: QuestionCall): string[] =>
 /** No line of the call since the question of an offer says that nothing was sent. */
 function expectTrueOfAnOffer(call: QuestionCall): void {
   if (call.kind !== 'withdrawal') return;
-  const from = call.lines().findIndex((line) => line.includes(call.question));
+  const from = call.lines().findIndex((line) => line.includes(call.asks));
   expect(from, 'the offer').toBeGreaterThanOrEqual(0);
   expect(call.lines().slice(from).join(' ')).not.toMatch(SAYS_NOTHING_SENT);
 }
@@ -289,11 +290,11 @@ describe.each(titledSettings(WITHDRAWALS))(
       },
     );
 
-    it('[T06][F05] a yes that does not count, as nothing shows when it was begun, keeps its own line', async () => {
+    it('[T06][F05] a yes that does not count, as it may have come too early, has its own line', async () => {
       const call = await armed(setting);
       await call.words('Yes.');
       await call.pass(0);
-      expect(call.heard()).toEqual([NOT_YET, call.question]);
+      expect(call.heard()).toEqual([YES_TOO_EARLY, call.question]);
       call.expectNothing();
     });
   },
@@ -312,7 +313,7 @@ describe.each(titledSettings(WITHDRAWALS))(
       await call.hearOut();
       call.heard();
       await call.press('6');
-      expect(call.heard().at(-1)).toBe(`${call.question}${PAUSED_KEYS}`);
+      expect(call.heard().at(-1)).toBe(`${call.asks}${PAUSED_KEYS}`);
       return call;
     }
 
@@ -355,7 +356,7 @@ describe.each(titledSettings(SETTINGS.filter(({ kind }) => kind === 'draft')))(
       await call.press('1');
       await call.silence(3_000);
       call.expectNothing();
-      expect(call.heard().join(' ')).not.toContain(call.question);
+      expect(call.heard().join(' ')).not.toContain(call.asks);
     });
   },
 );

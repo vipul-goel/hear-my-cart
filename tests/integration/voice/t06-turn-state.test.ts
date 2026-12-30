@@ -10,28 +10,30 @@ import {
   type Party,
   type World,
 } from '../staffed/helpers/index.js';
-import { NOT_COUNTED, QUESTIONS, askForOne, asksAgain } from '../staffed/t06-spoken-support.js';
+import { QUESTIONS, YES_TOO_EARLY, askForOne, asksAgain } from '../staffed/t06-spoken-support.js';
 import { giveSign, sendWords, type Sign } from './start-of-speech-support.js';
 
 /*
- * When a spoken yes was begun, as the platform's own word for the caller's turn tells it
- * (docs/TEST_PLAN.md, T06; docs/FEATURES.md, section 6.5). A prompt that is not final and says that
- * the turn starts is a report that the caller began to speak, as good as the event of the caller's
- * speech. Any other word for the turn, or none, only shows that somebody speaks. Every message comes
- * over the signed relay socket at a time the test chooses, counted from the moment at which the
- * question was heard to its end and its guard window has passed. Each case runs on a call whose lines
- * the test finishes, and on one where the platform's own events say when a line has ended.
+ * What the platform's own word for the caller's turn says of a spoken yes (docs/TEST_PLAN.md, T06;
+ * docs/FEATURES.md, section 6.5). Whatever a prompt that is not final says of the turn, it is a sign
+ * that somebody speaks: when it comes before the moment or in the first 300 ms after it, the yes was
+ * begun too early. After that no word for the turn matters, and the yes counts by the time its word
+ * comes. Every message comes over the signed relay socket at a time the test chooses, counted from the
+ * moment at which the message was heard to its end and its guard window has passed. Each case runs on
+ * a call whose lines the test finishes, and on one where the platform's own events say when a line has
+ * ended: there the question and the sentence after it are reported as one, and at the end each by
+ * itself.
  */
 
 const GUARD_MS = 300;
 /** A beginning counts from here on, so long after the moment. */
 const WINDOW_AT_LEAST_MS = 300;
-/** A report of a beginning tells nothing when it comes closer to the words than this. */
+/** A report closer to the words than this comes together with them, as on most live calls. */
 const KNOWN_START_LEAD_MS = 50;
-/** Nor when other words came less than this before it. */
-const HANDED_OVER_MS = 2_500;
-/** The one word "yes" counts from here on, so long after the moment: 2,500 ms and 600 for the word. */
-const YES_COUNTS_MS = 3_100;
+/** A yes is open to doubt when other words came less than this before its first sign. */
+const HANDED_OVER_MS = 2_520;
+/** The one word "yes" counts from here on, so long after the moment: 2,520 ms and 600 for the word. */
+const YES_COUNTS_MS = 3_120;
 /** How long one word takes to say here. */
 const SPOKEN_MS = 700;
 /** Late enough for the word, so that only its beginning can keep the yes from counting. */
@@ -77,7 +79,7 @@ async function asked(tracker: TrackerKind): Promise<Call> {
  */
 async function playOut({ tracker, world, party: { caller } }: Call): Promise<string[]> {
   if (tracker === 'scripted') await caller.hearOut();
-  else await caller.relay.playOut({ pass: (ms) => world.pass(ms) });
+  else await caller.relay.playOut({ pass: (ms) => world.pass(ms), questionsWithNext: true });
   await world.settle();
   return caller.heard();
 }
@@ -170,7 +172,7 @@ const COUNTS: readonly Yes[] = [
   },
 ];
 
-/** The turn starts in time, and the word comes sooner than 3,100 ms after the moment. */
+/** The turn starts in time, and the word comes sooner than 3,120 ms after the moment. */
 const TOO_SOON: readonly Yes[] = [
   {
     title: 'whose turn starts just at the end of the window, with the word 0.7 s later',
@@ -206,31 +208,8 @@ const TOO_SOON: readonly Yes[] = [
   },
 ];
 
-/** First signs that show that somebody speaks, and not since when. */
-const NO_BEGINNING = [
-  ['the middle of the turn', 'turnInterim'],
-  ['the end of the turn', 'turnEnd'],
-  ['nothing of the turn', 'partial'],
-  ['a word for the turn that nobody knows', 'turnUnknown'],
-] as const satisfies readonly (readonly [string, Sign])[];
-
 const DOES_NOT_COUNT: readonly Yes[] = [
   ...TOO_SOON,
-  ...NO_BEGINNING.map(([what, sign]): Yes => ({
-    title: `whose first unfinished words name ${what}`,
-    signs: [{ sign, at: 1_000 }],
-    wordsAt: LATE_MS,
-  })),
-  ...NO_BEGINNING.flatMap(([what, first]) =>
-    (['turnStart', 'speaking'] as const).map((then): Yes => ({
-      title: `whose first unfinished words name ${what}, with ${then === 'speaking' ? 'the event of the caller’s speech' : 'the start of the turn'} after them`,
-      signs: [
-        { sign: first, at: 800 },
-        { sign: then, at: 1_000 },
-      ],
-      wordsAt: LATE_MS,
-    })),
-  ),
   {
     title: 'whose turn starts as the guard window ends',
     signs: [{ sign: 'turnStart', at: 0 }],
@@ -241,15 +220,43 @@ const DOES_NOT_COUNT: readonly Yes[] = [
     signs: [{ sign: 'turnStart', at: WINDOW_AT_LEAST_MS - 1 }],
     wordsAt: LATE_MS,
   },
+];
+
+/** First signs that show that somebody speaks, and not since when. */
+const NO_BEGINNING = [
+  ['the middle of the turn', 'turnInterim'],
+  ['the end of the turn', 'turnEnd'],
+  ['nothing of the turn', 'partial'],
+  ['a word for the turn that nobody knows', 'turnUnknown'],
+] as const satisfies readonly (readonly [string, Sign])[];
+
+/** Signs that do not tell when the yes was begun, with the word at a time from the moment. */
+interface BeginningUnknown {
+  readonly title: string;
+  readonly signs: (wordsAt: number) => Yes['signs'];
+}
+
+const BEGINNING_UNKNOWN: readonly BeginningUnknown[] = [
+  ...NO_BEGINNING.map(([what, sign]): BeginningUnknown => ({
+    title: `whose first unfinished words name ${what}`,
+    signs: () => [{ sign, at: 1_000 }],
+  })),
+  ...NO_BEGINNING.flatMap(([what, first]) =>
+    (['turnStart', 'speaking'] as const).map((then): BeginningUnknown => ({
+      title: `whose first unfinished words name ${what}, with ${then === 'speaking' ? 'the event of the caller’s speech' : 'the start of the turn'} after them`,
+      signs: () => [
+        { sign: first, at: 800 },
+        { sign: then, at: 1_000 },
+      ],
+    })),
+  ),
   {
     title: 'whose turn starts 49 ms before the words',
-    signs: [{ sign: 'turnStart', at: LATE_MS - KNOWN_START_LEAD_MS + 1 }],
-    wordsAt: LATE_MS,
+    signs: (wordsAt) => [{ sign: 'turnStart', at: wordsAt - KNOWN_START_LEAD_MS + 1 }],
   },
   {
     title: 'whose turn starts together with the words',
-    signs: [{ sign: 'turnStart', at: LATE_MS }],
-    wordsAt: LATE_MS,
+    signs: (wordsAt) => [{ sign: 'turnStart', at: wordsAt }],
   },
 ];
 
@@ -272,21 +279,47 @@ describe.each(TRACKERS)(
       '[T06] a yes %s sends nothing, and the question comes again',
       async (_title, yes) => {
         const call = await atTheMoment(tracker);
-        expect(await sayYes(call, yes)).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
+        expect(await sayYes(call, yes)).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
         await expectNothingSent(call);
       },
     );
 
-    it.each(['start', 'interim', 'end', 'started', undefined])(
-      '[T06] the turn state %s on the final prompt itself shows no beginning: the yes sends nothing, and the question comes again',
-      async (turnState) => {
+    it.each(BEGINNING_UNKNOWN.map((yes) => [yes.title, yes] as const))(
+      '[T06] a yes %s is judged by its time alone: 1 ms before it the yes sends nothing, and the question comes again; at its time it sends one card',
+      async (title, { signs }) => {
+        const wordsAt = YES_COUNTS_MS - 1;
+        const early = await atTheMoment(tracker);
+        expect(await sayYes(early, { title, signs: signs(wordsAt), wordsAt })).toEqual([
+          YES_TOO_EARLY.draft,
+          QUESTIONS.draft,
+        ]);
+        await expectNothingSent(early);
+
+        const inTime: Yes = { title, signs: signs(YES_COUNTS_MS), wordsAt: YES_COUNTS_MS };
         const call = await atTheMoment(tracker);
-        const { world, party } = call;
-        await world.pass(LATE_MS);
-        party.caller.relay.sendFrame(turnPrompt('Yes.', { last: true, turnState }));
-        await world.settle();
-        expect(party.caller.heard()).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
-        await expectNothingSent(call);
+        expect(await sayYes(call, inTime)).toEqual([SENDING, ON_SCREEN]);
+        expect(call.party.cashier.framesOf('Card')).toHaveLength(1);
+      },
+    );
+
+    it.each(['start', 'interim', 'end', 'started', undefined])(
+      '[T06] the turn state %s on the final prompt itself changes nothing: 1 ms before its time the yes sends nothing, and the question comes again; at its time it sends one card',
+      async (turnState) => {
+        async function yesAt(ms: number): Promise<{ call: Call; said: string[] }> {
+          const call = await atTheMoment(tracker);
+          const { world, party } = call;
+          await world.pass(ms);
+          party.caller.relay.sendFrame(turnPrompt('Yes.', { last: true, turnState }));
+          await world.settle();
+          return { call, said: party.caller.heard() };
+        }
+        const early = await yesAt(YES_COUNTS_MS - 1);
+        expect(early.said).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
+        await expectNothingSent(early.call);
+
+        const { call, said } = await yesAt(YES_COUNTS_MS);
+        expect(said).toEqual([SENDING, ON_SCREEN]);
+        expect(call.party.cashier.framesOf('Card')).toHaveLength(1);
       },
     );
 
@@ -325,8 +358,41 @@ describe.each(TRACKERS)(
         signs: [{ sign: 'turnInterim', at: 1_000 }],
         wordsAt: 1_000 + SPOKEN_MS,
       };
-      expect(await sayYes(call, interim)).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
+      expect(await sayYes(call, interim)).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
       await expectFreshYesSends(call);
     });
   },
 );
+
+describe('[T06] the platform’s word for the turn, with the end of the question itself reported', () => {
+  /** The question ended here, and then the sentence on how to answer it was heard to its end. */
+  async function heardWithItsEnd(): Promise<{ call: Call; questionEndedAt: number }> {
+    const call = await asked('event');
+    const { world, party } = call;
+    const pass = (ms: number): Promise<void> => world.pass(ms);
+    // The item and the question. The last sentence is reported as the speech ends.
+    await party.caller.relay.startPlaying({ pass, sentences: 2 });
+    const questionEndedAt = world.now();
+    await party.caller.relay.playOut({ pass });
+    await world.pass(GUARD_MS);
+    expect(party.caller.heard()).toEqual([]);
+    return { call, questionEndedAt };
+  }
+
+  it.each([...NO_BEGINNING, ['the start of the turn', 'turnStart']] as const)(
+    '[T06] unfinished words that name %s, just as the guard window after the message ends: the time of the yes counts from the question, 1 ms before it nothing is sent, and at its time one card is',
+    async (_what, sign) => {
+      for (const early of [true, false]) {
+        const { call, questionEndedAt } = await heardWithItsEnd();
+        const { world, party } = call;
+        await giveSign(world, party.caller, sign);
+        const at = questionEndedAt + GUARD_MS + YES_COUNTS_MS - (early ? 1 : 0);
+        await world.pass(at - world.now());
+        const said = await sendWords(world, party.caller, 'Yes.');
+        expect(said).toEqual(early ? [YES_TOO_EARLY.draft, QUESTIONS.draft] : [SENDING, ON_SCREEN]);
+        if (early) await expectNothingSent(call);
+        else expect(party.cashier.framesOf('Card')).toHaveLength(1);
+      }
+    },
+  );
+});

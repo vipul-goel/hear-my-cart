@@ -63,7 +63,7 @@ const NO_COFFEE: SpokenRequest = {
   words: 'Ask them to remove the instant coffee.',
   answer: aboutItem('instant coffee', (ref) => ({ kind: 'removeDraft', ref })),
   readback:
-    'Instant coffee, 200 g packet. The bill shows one packet. Ask the cashier to remove this item from the bill?',
+    'Instant coffee, 200 g packet. The bill shows one packet. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
 };
 
 /** What the caller hears is heard to its end, and nothing follows by itself. */

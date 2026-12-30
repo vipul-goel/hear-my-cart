@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { ON_SCREEN, SENDING, plainAnswer, withdrawn } from '../staffed/helpers/index.js';
 import {
+  ASKS,
   KEYS_OF_ANSWER,
   NOT_COUNTED,
   QUESTIONS,
+  YES_TOO_EARLY,
   asksAgain,
   type Kind,
 } from '../staffed/t06-spoken-support.js';
@@ -25,6 +27,7 @@ import {
 import {
   REPORTS,
   TRACKERS,
+  YES_COUNTS_MS,
   answersOf,
   atTheMoment,
   expectDoneOnce,
@@ -49,7 +52,7 @@ const reports = REPORTS.map((sign) => [SIGN_NAMES[sign], sign] as const);
 describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
   '[T15] a final prompt with no word in it, on %s',
   (_start, { open, reportsFromMs }) => {
-    it.each(WORDLESS.flatMap((text) => [2_500, 3_000, 20_000].map((at) => ({ text, at }))))(
+    it.each(WORDLESS.flatMap((text) => [2_520, 3_000, 20_000].map((at) => ({ text, at }))))(
       '[T15][F01] "$text" $at ms after the link, and then a question with no sign: the question is not taken as new, the model is given nothing, and one begun later is answered',
       async ({ text, at }) => {
         const call = await linked(open);
@@ -62,11 +65,11 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
     );
 
     it.each(WORDLESS)(
-      '[T15][F01] "%s" two times, 2,500 ms after the link and later: the second is not taken as new either, and the model is given nothing',
+      '[T15][F01] "%s" two times, 2,520 ms after the link and later: the second is not taken as new either, and the model is given nothing',
       async (text) => {
         const call = await linked(open);
-        await call.expectNotUsed({ text, wordsAt: 2_500 });
-        await call.expectNotUsed({ text, wordsAt: 5_000 });
+        await call.expectNotUsed({ text, wordsAt: 2_520 });
+        await call.expectNotUsed({ text, wordsAt: 5_040 });
         expectModelNeverAsked(call.world);
         await call.expectLaterAnswered();
       },
@@ -173,22 +176,44 @@ describe.each(QUESTION_CASES)(
   '[T06] "$text" as a final prompt while a $kind waits, on a call with the $tracker tracker',
   ({ kind, tracker, text }) => {
     /** The yes did nothing, was judged so, and the question came again, now with the keys or not. */
-    function expectDidNothing(call: WaitingCall, lines: readonly string[], result: string): void {
+    function expectDidNothing(
+      call: WaitingCall,
+      lines: readonly string[],
+      result: string,
+      why = YES_TOO_EARLY[kind],
+    ): void {
       expect(lines).toHaveLength(2);
-      expect(lines[0]).toBe(NOT_COUNTED[kind]);
-      expect([QUESTIONS[kind], QUESTIONS[kind] + KEYS_OF_ANSWER]).toContain(lines[1]);
+      expect(lines[0]).toBe(why);
+      expect([QUESTIONS[kind], ASKS[kind] + KEYS_OF_ANSWER]).toContain(lines[1]);
       expect(answersOf(call).at(-1)).toBe(result);
       expectNothingDone(call, 'the yes');
     }
 
-    it('[T06] it comes 2,500 ms or more after the moment, the call has its say, and a yes with no sign follows: the yes does nothing', async () => {
-      for (const wordsAt of [2_500, 3_000]) {
-        for (const yesAt of [400, 3_200]) {
+    it('[T06] it comes 2,520 ms or more after the moment, the call has its say, and a yes with no sign follows: until 1 ms before its time after the new reading the yes does nothing, and at its time it counts once', async () => {
+      for (const wordsAt of [2_520, 3_000]) {
+        for (const yesAt of [400, YES_COUNTS_MS - 1]) {
           const call = await atTheMoment(tracker, kind);
           await wordless(call, { text, wordsAt });
+          if (tracker === 'event') {
+            // The caller was asked to say it again, and the question was not read since: its time has
+            // long come, and another line stands between it and the yes.
+            const said = await sayAt(call, { signs: [], wordsAt: yesAt });
+            expectDidNothing(call, said, 'yes: not-last-said', NOT_COUNTED[kind]);
+            await toTheMoment(call);
+          }
           const said = await sayAt(call, { signs: [], wordsAt: yesAt });
           expectDidNothing(call, said, 'yes: start-unknown');
         }
+        const call = await atTheMoment(tracker, kind);
+        await wordless(call, { text, wordsAt });
+        if (tracker === 'event') {
+          // A silence brings the question again.
+          await call.world.pass(5_000);
+          expect(asksAgain(call.party.caller.heard(), kind)).toBe(true);
+          await toTheMoment(call);
+        }
+        expect(await sayAt(call, { signs: [], wordsAt: YES_COUNTS_MS })).toEqual(DONE[kind]);
+        expectDoneOnce(call);
       }
     });
 
@@ -217,7 +242,7 @@ describe.each(QUESTION_CASES)(
           expect(asksAgain(call.party.caller.heard(), kind)).toBe(true);
           await toTheMoment(call);
         }
-        const said = await sayAt(call, { signs: [{ sign, at: 300 }], wordsAt: 3_100 });
+        const said = await sayAt(call, { signs: [{ sign, at: 300 }], wordsAt: 3_120 });
         expect(said).toEqual(DONE[kind]);
         expectDoneOnce(call);
       },

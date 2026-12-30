@@ -42,8 +42,8 @@ import {
  * told so and hears the readback again, and only a fresh 1 after that reading counts. What a caller
  * does in silence, and later lines that are played or cut off in order, put nothing in doubt.
  *
- * The order of the events is that of live calls. That the speaking events say `on` and `off`, and
- * that a piece played is the text sent, is assumed. Every text is made up.
+ * The order of the events is that of live calls, and so are the `on` and `off` of the speaking events
+ * and a piece played, with its text, as a sentence ends. Every text is made up.
  */
 
 type Call = Harness<PlaybackTracker>;

@@ -26,6 +26,7 @@
  */
 export { ITEMS, type DemoItem } from '../../../e2e/register/demo-data.js';
 export {
+  BRISK_WORD_MS,
   callSidFor,
   playingMs,
   type Caller,

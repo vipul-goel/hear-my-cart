@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   APPLIED,
+  BRISK_WORD_MS,
   DRAFT_TIMED_OUT,
   ITEMS,
   OFFER_TOO_EARLY,
@@ -21,6 +22,7 @@ import {
   type World,
 } from './helpers/index.js';
 import {
+  ASKS,
   BARE_ANSWERS,
   CASHIER_WORDS,
   KEYS_OF_ANSWER,
@@ -30,6 +32,8 @@ import {
   REFUSED,
   SAY_YES_OR_NO,
   WRONG_ANSWERS,
+  YES_COUNTS_MS,
+  YES_TOO_EARLY,
   answer,
   askForOne,
   askToWithdraw,
@@ -40,6 +44,7 @@ import {
   scriptOtherWords,
   speakUp,
   waitToAnswerMs,
+  yesWithNoSign,
   type Kind,
 } from './t06-spoken-support.js';
 
@@ -95,6 +100,7 @@ async function sendOne(world: World, { cashier, caller }: Party): Promise<Reques
  */
 async function openAsked(kind: Kind, playingBefore = false): Promise<Asked> {
   const { world, a, b } = await openTwoLanes();
+  a.caller.wordMs = BRISK_WORD_MS;
   scriptOtherWords(world);
   const bystander = markLane(world, b);
   const open = kind === 'withdrawal' ? await sendOne(world, a) : null;
@@ -155,15 +161,23 @@ describe.each(KINDS)('[T06] a spoken answer to a %s on a staffed call', (kind) =
     },
   );
 
-  it('[T06] the line ends with its question, word for word, and a yes that did not count is told so; the keys come with the question only after the second in a row', async () => {
+  it('[T06] a yes with no sign of when it began does it once when its word comes at its time', async () => {
+    const asked = await openAsked(kind);
+    const { world, party, bystander } = asked;
+    await yesWithNoSign(world, party.caller, YES_COUNTS_MS);
+    await settleDown(asked);
+    expectDoneOnce(asked);
+    expectUntouched(bystander, party);
+  });
+
+  it('[T06] the line ends with its question and how to answer it, word for word, and a yes too soon after it is told so; the keys come in place of that sentence only after the second in a row', async () => {
     const asked = await openAsked(kind);
     const { world, party } = asked;
     expect(party.caller.lines().at(-1)).toBe(QUESTIONS[kind]);
-    for (const keys of ['', KEYS_OF_ANSWER]) {
+    for (const question of [QUESTIONS[kind], `${ASKS[kind]}${KEYS_OF_ANSWER}`]) {
       await party.caller.hearReadbackOut();
       await world.pass(500);
-      const question = `${QUESTIONS[kind]}${keys}`;
-      expect(await party.caller.say('Yes.')).toEqual([NOT_COUNTED[kind], question]);
+      expect(await party.caller.say('Yes.')).toEqual([YES_TOO_EARLY[kind], question]);
     }
     expectNothingDone(asked);
   });

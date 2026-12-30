@@ -24,12 +24,13 @@ import {
 /*
  * Withdrawal uses the same consent gate as a draft (docs/FEATURES.md, sections 6.2 and 6.5): 6
  * gives the status of an unapproved request and an explicit offer to withdraw it. A fresh 1 after
- * the offer has finished, or a clear yes whose beginning was reported after it and whose words came
- * late enough, withdraws it once. 2 and a clear no keep it.
+ * the offer has finished, or a clear yes whose words came late enough after it, with no sign that it
+ * was begun before, withdraws it once. 2 and a clear no keep it.
  */
 
-/** The line before the offer is made again for a yes that did not count. */
-const NOT_WITHDRAWN_YET = 'Your request was not withdrawn yet. Let me ask again.';
+/** The line before the offer is made again for a yes that may have come too early. */
+const YES_TOO_EARLY =
+  'That may have come too early, so your request was not withdrawn yet. Let me ask again.';
 
 interface Offered {
   readonly h: DialogHarness<ScriptedPlaybackTracker>;
@@ -127,7 +128,7 @@ describe('[T06] withdrawal through the consent gate', () => {
       { yes, when: 'as its guard window ends, start unknown', armFirst: true },
     ]),
   )(
-    '[T06] a spoken "$yes" $when withdraws nothing: the caller hears that nothing was withdrawn yet and the offer once more, and only a fresh 1 after that reading withdraws, once',
+    '[T06] a spoken "$yes" $when withdraws nothing: the caller hears that it came too early and the offer once more, and only a fresh 1 after that reading withdraws, once',
     async ({ yes, armFirst }) => {
       const { h, request } = withdrawOffered();
       const first = readbackInFlight(h);
@@ -142,7 +143,7 @@ describe('[T06] withdrawal through the consent gate', () => {
       const again = readbackInFlight(h);
       expect(again, 'a new reading').not.toBe(first);
       expect(textOf(h, again)).toBe(offer);
-      expect(h.port.texts(mark), 'what the caller hears').toEqual([NOT_WITHDRAWN_YET, offer]);
+      expect(h.port.texts(mark), 'what the caller hears').toEqual([YES_TOO_EARLY, offer]);
       arm(h);
       await settleWithdrawal(h);
       expect(withdrawCalls(h.fake), 'the yes does not count later').toEqual([]);

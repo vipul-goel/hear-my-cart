@@ -208,7 +208,7 @@ const WITHDRAWN_BY_VOICE: End = {
   status: 'WITHDRAWN',
   act: async (call) => {
     await call.answer(STATUS_QUESTION);
-    expect(call.lines().at(-1), 'a new offer').toContain(call.question);
+    expect(call.lines().at(-1), 'a new offer').toContain(call.asks);
     await call.freshYes();
   },
   standing: () => WITHDREW,

@@ -39,9 +39,9 @@ const TOTAL_QUESTION = 'What is my total?';
 /** Longer than anybody needs to say four words. It shows nothing of when they were begun. */
 const LONG_MS = 4_400;
 /** Words that came so long after the link show that the next words began after it. */
-const HANDED_OVER_MS = 2_500;
-/** Four words whose beginning was reported in time are used from here on: 2,500 and 4 times 600 ms. */
-const COUNTS_MS = 4_900;
+const HANDED_OVER_MS = 2_520;
+/** Four words whose beginning was reported in time are used from here on: 2,520 and 4 times 600 ms. */
+const COUNTS_MS = 4_920;
 /** The guard window as it is by default. */
 const GUARD_MS = 300;
 
@@ -141,7 +141,7 @@ describe('[T15] the first words after the link, on the server as it runs', () =>
     expect(linesWith(after.world.capture, NOT_USED)).toBe(0);
   });
 
-  it('[T15][F01] with a first sign at the end of the guard window, and four words 1.1 s after the link or a millisecond before 4.9 s: not used', async () => {
+  it('[T15][F01] with a first sign at the end of the guard window, and four words 1.1 s after the link or a millisecond before 4.92 s: not used', async () => {
     for (const ms of [1_100, COUNTS_MS - 1]) {
       const on = await justLinked();
       await on.beginsToSpeak(GUARD_MS);
@@ -149,7 +149,7 @@ describe('[T15] the first words after the link, on the server as it runs', () =>
     }
   });
 
-  it('[T15][F01] with the first sign together with the words: not used, and the same caller’s next question is answered at once only when these came 2,500 ms or more after the link', async () => {
+  it('[T15][F01] with the first sign together with the words: not used, and the same caller’s next question is answered at once only when these came 2,520 ms or more after the link', async () => {
     const soon = await justLinked();
     await soon.beginsToSpeak(1_098);
     expectNotUsed(soon, await soon.says(1_100, CHATTER));
@@ -166,7 +166,7 @@ describe('[T15] the first words after the link, on the server as it runs', () =>
     const on = await justLinked();
     expectNotUsed(on, await on.says(100, CHATTER));
     expectNotUsed(on, await on.says(GUARD_MS - 1, CHATTER), 2);
-    // The caller hears the line out, and begins 2,500 ms or more after the words before.
+    // The caller hears the line out, and begins 2,520 ms or more after the words before.
     await on.beginsToSpeak(3_000);
     expectAnswered(on, await on.says(COUNTS_MS, TOTAL_QUESTION));
     expect(linesWith(on.world.capture, NOT_USED)).toBe(2);

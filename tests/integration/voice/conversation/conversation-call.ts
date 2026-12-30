@@ -100,11 +100,11 @@ export const MONEY = /\b(?:rupees?|paise|paisa)\b|₹/i;
 export const CLARIFYING = /\?|\bwhich\b/i;
 
 /**
- * The end of a readback, and of an offer to withdraw: its question. From the second answer in a row
- * that the call did not understand on, one sentence with the keys follows it.
+ * The end of a readback, and of an offer to withdraw: its question and one sentence on how to answer
+ * it. From the second answer in a row that the call did not understand on, that sentence has the keys.
  */
 const QUESTION_AT_THE_END =
-  /(?:^|[.?!] )(?:Ask the cashier (?:to change [^.?!]+ to [^.?!]+|to remove this item from the bill|for a (?:price|discount) review of this item)|Do you want to withdraw your request(?: for [^.?!]+)?)\?(?: Say yes or no, or press 1 for yes, 2 for no\.)?$/;
+  /(?:^|[.?!] )(?:Ask the cashier (?:to change [^.?!]+ to [^.?!]+|to remove this item from the bill|for a (?:price|discount) review of this item)\? (?:Please say yes to send it, or no to cancel it\.|Say yes or no, or press 1 for yes, 2 for no\.)|Do you want to withdraw your request(?: for [^.?!]+)?\? (?:Please say yes to withdraw it, or no to keep it\.|Say yes or no, or press 1 for yes, 2 for no\.))$/;
 
 /* ------------------------------------------------------------------------------------------ *
  * Words

@@ -13,17 +13,17 @@ import {
   type Party,
   type World,
 } from './helpers/index.js';
-import { KEYS_ALONE, QUESTIONS } from './t06-spoken-support.js';
+import { ASKS, KEYS_ALONE, QUESTIONS, withKeys } from './t06-spoken-support.js';
 
 /*
  * The question of a request prepared by key while speech is paused (docs/TEST_PLAN.md, T06;
  * docs/FEATURES.md, sections 6.5, 6.6 and 6.8). Nothing the caller says is heard then, so the
  * question names the two keys that answer it and does not ask for a spoken answer, with each playback
- * tracker the server can be set to. The mock caller plays the platform's events, whose values are
- * assumed, so nothing here is evidence for a phone call.
+ * tracker the server can be set to. The mock caller plays the platform's events, with the values that
+ * live calls have shown. Nothing here is evidence for a phone call.
  */
 
-const DRAFT = `${QUESTIONS.draft}${KEYS_ALONE}`;
+const DRAFT = `${ASKS.draft}${KEYS_ALONE}`;
 
 describe.each(PLAYBACK_TRACKERS)(
   '[T06] a request prepared by key in pause, with the %s playback tracker',
@@ -100,7 +100,7 @@ describe.each(PLAYBACK_TRACKERS)(
   },
 );
 
-it('[T06] with speech on, the same request by key ends with its question alone', () => {
+it('[T06] with speech on, the same request by key ends with how to answer it by voice, where the keys stand in pause', () => {
   expect(ONE_COFFEE.readback).toBe(QUESTIONS.draft);
-  expect(DRAFT.startsWith(ONE_COFFEE.readback)).toBe(true);
+  expect(withKeys(ONE_COFFEE.readback, KEYS_ALONE)).toBe(DRAFT);
 });

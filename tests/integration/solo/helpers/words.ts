@@ -39,7 +39,7 @@ export const TEA_REVIEWED =
 
 /** The readback of "make the instant coffee five", with two packets on the bill. */
 export const FIVE_READBACK =
-  'Instant coffee, 200 g packet. Ask the cashier to change two packets to five?';
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to five? Please say yes to send it, or no to cancel it.';
 
 /** Every whole amount in some lines, in the order it is said. */
 export function amountsIn(lines: readonly string[]): string[] {

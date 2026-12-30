@@ -37,14 +37,17 @@ import { parseConnectTwiml, type ConnectTwiml } from './twiml.js';
  *   `cutWithKey` all of it;
  * - the platform reports when the call begins and stops to speak, what has been played, and when
  *   the caller begins and stops to speak. Only the calls of `SpeechPlayer` send these events, in the
- *   order and about as far apart as they came; the others send none of them, as before.
+ *   order and about as far apart as they came; the others send none of them, as before;
+ * - the speaking events say `on` and `off`, as on every live call whose log tells the values, and
+ *   `tokensPlayed` comes once for each sentence, as it ends, with the text just played, as mostly on
+ *   live calls.
  *
  * Still assumed:
- * - the values of those events: `on` and `off`, and the text that was sent, sentence by sentence;
  * - the platform closes the socket itself once the server has sent `end`, with close code 1000,
  *   after the speech sent before `end`.
  *
- * Not seen on a live call: a key pressed after a line was sent and before its audio begins. `press`
+ * Not seen on a live call: a `tokensPlayed` after a question mark that another sentence follows, which
+ * `playOut` can report either way; and a key pressed after a line was sent and before its audio begins. `press`
  * sends the key alone then too, and `cutWithKey` lets the audio begin first.
  */
 

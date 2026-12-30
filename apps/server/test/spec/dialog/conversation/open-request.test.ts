@@ -46,7 +46,8 @@ const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 const REQUEST_OPEN_WITH_KEY = 'A request is already open. Press 6 for its status.';
 
 /** The offer to withdraw the bread request, as it is read. */
-const BREAD_OFFER = 'Do you want to withdraw your request for bread?';
+const BREAD_OFFER =
+  'Do you want to withdraw your request for bread? Please say yes to withdraw it, or no to keep it.';
 
 /** The question when a count is missing, said exactly so (docs/TRD.md, section 10; EC-INT-07). */
 const HOW_MANY = 'How many should remain?';

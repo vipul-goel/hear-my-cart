@@ -12,12 +12,13 @@ import {
   SPOKEN_MS,
   STATUS_QUESTION,
   TIME_IS_UP,
+  TOO_EARLY,
   TOTAL_QUESTION,
   WITHDRAWALS,
   answerWith,
   armed,
+  askedBy,
   asking,
-  questionOf,
   titledSettings,
   type QuestionCall,
   type Setting,
@@ -84,7 +85,7 @@ const WRONG: readonly Wrong[] = [
     }),
   },
   {
-    title: 'a yes with no sign of when it began',
+    title: 'a yes with no sign of when it began, with its words too soon',
     act: heardThen(async (call) => {
       await call.pass(FIRST_START_MS + SPOKEN_MS);
       await call.words('Yes.');
@@ -178,7 +179,7 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
     await call.pass(FIRST_START_MS - 20);
     const asked = call.asked.length;
     await call.speak('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     expect(call.asked).toHaveLength(asked);
     await call.untilArmed();
     expect(call.heard(), 'once').toEqual([]);
@@ -187,27 +188,27 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
   it('[T06] the question names the keys only from the second failure in a row on', async () => {
     const call = await armed(setting);
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
     call.expectNothing();
   });
 
   it('[T06] an answered question about the bill between two failures sets their count back', async () => {
     const call = await armed(setting);
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     await call.untilArmed();
     await call.answer(TOTAL_QUESTION);
     await call.pass(1_000);
     expect(call.heard()).toEqual([expect.stringMatching(/^Your current total is/), call.question]);
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     call.expectNothing();
   });
 
@@ -222,7 +223,7 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
     expect(first[0], 'no key').not.toMatch(NAMES_A_KEY);
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
     call.expectNothing();
   });
 
@@ -237,7 +238,7 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
     await call.askAnew();
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     call.expectNothing();
   });
 
@@ -249,7 +250,7 @@ describe.each(titledSettings())('[T06] %s: a yes that did not count', (_title, s
     call.heard();
     await call.pass(SPOKEN_MS);
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
     call.expectNothing();
   });
 });
@@ -277,7 +278,7 @@ describe.each(titledSettings())('[T06] %s: a yes that counts', (_title, setting)
     call.expectOnce();
     expect(call.asked).toHaveLength(asked);
     expect(call.gate()).toBe('none');
-    expect(call.heard()).not.toContain(call.question);
+    expect(call.heard().join(' ')).not.toContain(call.asks);
   });
 
   it('[T06] "Ok, yes." and "Yes, ok." count as a yes, and "Ok." alone does not', async () => {
@@ -349,7 +350,7 @@ describe.each(titledSettings(DRAFTS))('[T06] %s: a request that was sent', (_tit
     call.heard();
     await call.speak(STATUS_QUESTION);
     await call.pass(1_500);
-    expect(call.heard().at(-1)).toContain(questionOf('withdrawal'));
+    expect(call.heard().at(-1)).toContain(askedBy('withdrawal'));
     call.expectOnce();
   });
 });
@@ -359,7 +360,7 @@ describe.each(titledSettings(WITHDRAWALS))('[T06] %s: asked for its status', (_t
     const call = await armed(setting);
     await call.answer(STATUS_QUESTION);
     await call.pass(1_500);
-    expect(call.heard().at(-1)).toContain(call.question);
+    expect(call.heard().at(-1)).toContain(call.asks);
     // Said before the new offer was heard: it answers nothing.
     await call.words('Yes.');
     call.expectNothing();
@@ -412,7 +413,9 @@ describe.each(titledSettings())('[T06] %s: a no', (_title, setting) => {
     expect(call.gate()).toBe('none');
     expect(call.heard().at(-1)).toBe(REFUSED[setting.kind]);
     expect(call.asked).not.toContain('No.');
-    // A yes, a no and a key after it bring nothing back.
+    // A yes, a no and a key after it bring nothing back. A second no within ten seconds gets no line,
+    // so all that is still to be heard is said quickly.
+    call.sentenceMs = 1_000;
     await call.hearOut();
     await call.speak('No.');
     await call.pass(1_000);
@@ -421,7 +424,7 @@ describe.each(titledSettings())('[T06] %s: a no', (_title, setting) => {
     await call.press('1');
     await call.silence(60_000);
     call.expectNothing();
-    expect(call.heard()).not.toContain(call.question);
+    expect(call.heard().join(' ')).not.toContain(call.asks);
   });
 });
 
@@ -545,11 +548,32 @@ describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, s
   it.each(BETWEEN.map((between) => [between.title, between] as const))(
     '[T06] after %s it sends nothing and gets the question again, and a yes to that counts',
     async (_what, between) => {
+      // A yes that comes late enough for the question gets the line for what was said since.
       const call = await afterLine(between);
-      await call.speak('Yes.');
+      await call.answer('Yes.');
       const said = call.heard();
       call.expectNothing();
       expect(said).toEqual([NOT_COUNTED[setting.kind], call.question]);
+      await call.untilArmed();
+      await call.answer('Yes.');
+      await call.silence(2_000);
+      call.expectOnce();
+    },
+  );
+
+  it.each(BETWEEN.map((between) => [between.title, between] as const))(
+    '[T06] after %s, begun as soon as that was heard, it sends nothing either, and a yes to the next reading counts',
+    async (_what, between) => {
+      const call = await afterLine(between);
+      await call.speak('Yes.');
+      call.expectNothing();
+      // The tracker that has to be told learns of the end of the question together with that of the
+      // correction after it. So there the yes was begun too early as well, and that is what is said.
+      const early = setting.tracker === 'scripted' && between.lines(call).length > 1;
+      expect(call.heard()).toEqual([
+        (early ? TOO_EARLY : NOT_COUNTED)[setting.kind],
+        call.question,
+      ]);
       await call.untilArmed();
       await call.answer('Yes.');
       await call.silence(2_000);
@@ -633,7 +657,7 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     await call.silence(7_000);
     expect(call.heard()).toEqual([SAY_YES_OR_NO]);
     await call.silence(50_000);
-    expect(call.heard()).not.toContain(call.question);
+    expect(call.heard().join(' ')).not.toContain(call.asks);
     call.expectNothing();
     expect(call.gate()).toBe('none');
   });
@@ -675,7 +699,7 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     expect(call.asked).toHaveLength(asked);
     call.expectNothing();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.withKeys]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.withKeys]);
     await call.untilArmed();
     await call.answer('Yes.');
     call.expectOnce();
@@ -691,7 +715,7 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
     expect(call.heard()).toEqual([expect.stringMatching(/^Your current total is/), call.question]);
     await call.untilArmed();
     await call.words('Yes.');
-    expect(call.heard()).toEqual([NOT_COUNTED[setting.kind], call.question]);
+    expect(call.heard()).toEqual([TOO_EARLY[setting.kind], call.question]);
     call.expectNothing();
   });
 
@@ -763,7 +787,7 @@ describe.each(titledSettings(DRAFTS))('[T06] %s: a change of what is asked', (_t
     call.expectNothing();
     await call.untilArmed();
     expect(call.lines().at(-1)).toBe(
-      'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill?',
+      'Tea, 250 g box. The bill shows one box. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
     );
     await call.answer('Yes.');
     call.expectOnce();
@@ -776,7 +800,7 @@ describe.each(titledSettings(DRAFTS))('[T06] %s: a change of what is asked', (_t
     call.fakes.register.setAvailability('stale');
     await call.words('Yes.');
     call.expectNothing();
-    expect(call.heard()).not.toContain(call.question);
+    expect(call.heard().join(' ')).not.toContain(call.asks);
     await call.silence(3_000);
     call.expectNothing();
   });
@@ -808,12 +832,16 @@ describe.each(titledSettings())('[T06] %s: what is logged', (_title, setting) =>
 });
 
 /** The keys are named nowhere in the question that is read first. */
-it('[T06] the first reading of each question ends with the question and names no key', async () => {
+it('[T06] the first reading of each question ends with how to answer it and names no key', async () => {
   for (const [, setting] of titledSettings()) {
     const settingCall = await asking(setting satisfies Setting);
     const question = settingCall.lines().at(-1);
     expect(question).toBe(settingCall.question);
-    expect(question).toMatch(/\?$/);
+    expect(question).toMatch(
+      setting.kind === 'draft'
+        ? /\? Please say yes to send it, or no to cancel it\.$/
+        : /\? Please say yes to withdraw it, or no to keep it\.$/,
+    );
     expect(question).not.toMatch(NAMES_A_KEY);
   }
 });

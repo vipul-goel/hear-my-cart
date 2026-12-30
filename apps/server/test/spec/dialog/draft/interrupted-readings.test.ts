@@ -113,7 +113,7 @@ async function untilReading(call: QuestionCall): Promise<void> {
     await call.pass(50);
   }
   const unheard = call.player.unheard();
-  expect(unheard.at(-1), 'the question is read').toContain(call.question);
+  expect(unheard.at(-1), 'the question is read').toContain(call.asks);
   const before = unheard.slice(0, -1).flatMap(sentencesOf).length;
   await call.player.startPlaying({ pass: call.pass, sentences: before });
 }
@@ -279,7 +279,7 @@ describe.each(titledSettings())('[T06] %s', (_title, setting) => {
       await call.silence(DRAFT_EXPIRY_MS);
       const said = call.heard();
       expect(said[0], 'the next line is that the time is up').toBe(TIME_IS_UP[setting.kind]);
-      expect(said.join(' ')).not.toContain(call.question);
+      expect(said.join(' ')).not.toContain(call.asks);
       expect(said.join(' ')).not.toMatch(STOPPED_AT_ALL);
       call.expectNothing();
     },
@@ -315,7 +315,7 @@ describe.each(titledSettings())('[T06] %s, words and sounds without end', (_titl
         const sentences = unheard.flatMap(sentencesOf).length;
         await call.player.startPlaying({ pass: call.pass, sentences: choices.below(sentences) });
         if (isOver()) break;
-        if (unheard.at(-1)?.includes(call.question) === true) readingsCut += 1;
+        if (unheard.at(-1)?.includes(call.asks) === true) readingsCut += 1;
         if (by === 'sound') await call.player.cutBySound({ pass: call.pass });
         else await call.player.cutByVoice(by.words, { pass: call.pass });
         await call.pass(0);
@@ -339,7 +339,7 @@ describe.each(titledSettings())('[T06] %s, words and sounds without end', (_titl
 
       call.expectNothing('the whole call');
       const lines = call.timedLines();
-      const readings = lines.filter(({ text }) => text.includes(call.question));
+      const readings = lines.filter(({ text }) => text.includes(call.asks));
       expect(
         readings.filter(({ at }) => at >= over),
         'readings begun after the 45 seconds',

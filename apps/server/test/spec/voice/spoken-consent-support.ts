@@ -14,6 +14,7 @@ import { lateEnoughMs } from '../../../../../tests/support/mock-relay-caller/spe
 import {
   GUARD_MS,
   NOT_COUNTED_LINES,
+  TOO_EARLY_LINES,
   arrive,
   buildWith,
   callerSpeaks,
@@ -111,7 +112,8 @@ export function armed(kind: Kind): Armed {
 }
 
 /**
- * The signs of a caller who speaks. Only `speaking` and `turnStart` can show when an utterance began.
+ * The signs of a caller who speaks. Each can show that an utterance was begun too early, and none is
+ * needed for a yes to count.
  */
 export const SIGN_FRAMES = {
   turnStart: turnPrompt('ye', { last: false, turnState: 'start' }),
@@ -158,14 +160,14 @@ export const SPOKEN_MS = 550;
 /** The first instant, after the gate armed, at which a report of a beginning counts. */
 export const FIRST_START_MS = 300;
 
-/** So long after the gate armed, an earlier final prompt shows that the next words began after it. */
-export const HANDED_OVER_MS = 2_500;
+/** Other words that came sooner than this before a yes leave it open when the yes was begun. */
+export const HANDED_OVER_MS = 2_520;
 
 /**
  * So long after the gate armed, a "yes" counts at the earliest: the time of `HANDED_OVER_MS`, and 600
- * milliseconds for the one word. A report of its beginning in time is needed besides.
+ * milliseconds for the one word. No report of its beginning is needed besides.
  */
-export const YES_COUNTS_MS = 3_100;
+export const YES_COUNTS_MS = 3_120;
 
 /** The first instant from now on at which these words can be begun so that they count. */
 function firstStart(call: Armed, text: string): number {
@@ -209,6 +211,9 @@ export function expectConfirmedOnce({ h, opened }: Asked<PlaybackTracker>): void
   expect(h.session.gate.pending()).toBeNull();
 }
 
+/** The results of a yes that may have come too early. Such a yes has a line of its own. */
+const MAY_BE_TOO_EARLY: readonly string[] = ['began-early', 'start-unknown', 'not-armed'];
+
 /**
  * The yes just said did not count: the flow was told why, the model's side of the call heard
  * nothing, and the caller hears why and the question again. Only that new reading can arm the gate.
@@ -217,7 +222,9 @@ export function expectAskedAgain(
   asked: Asked<PlaybackTracker>,
   result: string,
   from: number,
-  line: string = NOT_COUNTED_LINES[asked.kind],
+  line: string = (MAY_BE_TOO_EARLY.includes(result) ? TOO_EARLY_LINES : NOT_COUNTED_LINES)[
+    asked.kind
+  ],
 ): void {
   const { h, kind, opened } = asked;
   settle(h);

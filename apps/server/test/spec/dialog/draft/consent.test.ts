@@ -46,11 +46,13 @@ import {
  * The consent rules of docs/FEATURES.md (F05, section 6.5) and docs/TEST_PLAN.md (T06), through the
  * draft dialog's entry points and the real consent gate, with the scripted playback tracker: the
  * test says when a readback finished playing. Nothing is ever sent without a fresh 1, or a clear yes
- * whose beginning was reported after a finished readback and the guard window and whose words came
- * late enough. A clear no cancels. No other speech sends, cancels or ends anything.
+ * whose words came late enough after a finished readback and the guard window, with no sign that it
+ * was begun before. A clear no cancels. No other speech sends, cancels or ends anything.
  */
 
-/** The line before the question is asked again for a yes that did not count. */
+/** The line before the question is asked again for a yes that may have come too early. */
+const YES_TOO_EARLY = 'That may have come too early, so nothing was sent. Let me ask again.';
+/** The same for a 1 while the caller's words are still being worked out. */
 const NOT_SENT_YET = 'Nothing was sent yet. Let me ask again.';
 /**
  * After the third interrupted readback, in the words of the session itself, which the stand-in flow
@@ -108,7 +110,7 @@ function expectDraftEnded(h: Call, draftId: DraftId, reason: 'cancelled' | 'paus
 }
 
 describe('[T06] the readback and its confirmation', () => {
-  it('[T06] the readback names the item, says the current and proposed counts in words and ends with its question; the confirmation is bound to the call, the draft and the line version', () => {
+  it('[T06] the readback names the item, says the current and proposed counts in words, asks its question and ends with how to answer it; the confirmation is bound to the call, the draft and the line version', () => {
     const h = coffeeToOne();
     const confirmation = pendingOf(h);
     expect(confirmation.call).toBe(h.fake.callHandle);
@@ -173,7 +175,7 @@ describe('[T06] of all speech, only a clear yes to a question heard to its end c
   );
 
   it.each(YES_TOO_SOON.flatMap((moment) => TWO_FORMS.map((yes) => ({ ...moment, yes }))))(
-    '[T06] a spoken "$yes" $when sends nothing and ends nothing: the caller hears that nothing was sent yet and the question once more, and only a fresh 1 after that reading sends once (EC-CONS-03)',
+    '[T06] a spoken "$yes" $when sends nothing and ends nothing: the caller hears that it came too early and the question once more, and only a fresh 1 after that reading sends once (EC-CONS-03)',
     ({ yes, say: sayTooSoon }) => {
       const h = coffeeToOne();
       const draftId = currentDraftId(h.fake);
@@ -187,7 +189,7 @@ describe('[T06] of all speech, only a clear yes to a question heard to its end c
       expect(again, 'a new reading').not.toBe(first);
       const text = textOf(h, again);
       expectReadback(text, { item: coffeeName(h), counts: ['two', 'one'] });
-      expect(h.port.texts(mark), 'what the caller hears').toEqual([NOT_SENT_YET, text]);
+      expect(h.port.texts(mark), 'what the caller hears').toEqual([YES_TOO_EARLY, text]);
       expect(discardCalls(h.fake), 'the draft is not discarded').toEqual([]);
       expect(h.flow.endings, 'nothing ended').toEqual([]);
       expect(pendingOf(h).subject).toEqual({ kind: 'draft', draftId });

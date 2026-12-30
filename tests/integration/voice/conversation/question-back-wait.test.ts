@@ -154,7 +154,7 @@ describe('[T06] after a question back a 1 waits, and after the recovery prompt t
     );
     expect(told, 'what the caller hears for the first 1').toEqual([
       OFFER_NOT_COUNTED,
-      'Do you want to withdraw your request for bread?',
+      'Do you want to withdraw your request for bread? Please say yes to withdraw it, or no to keep it.',
     ]);
     await press(conversation, '1');
     expect(withdrawals(conversation), 'withdrawn by a 1 over the new reading').toEqual([]);

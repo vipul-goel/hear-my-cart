@@ -24,8 +24,8 @@ import {
  * When the caller began to speak, as the event tracker tells it from the platform's events. On live
  * calls one event came as the caller began and one just before the words, and sometimes both only
  * with the words. The time is told only when the events show it clearly. A start that is told too
- * late would make old words look fresh, so in every doubtful case there is none. That the events say
- * `on` and `off` is assumed.
+ * late would make old words look fresh, so in every doubtful case there is none. The events say `on`
+ * and `off`, as on every live call whose log tells their values.
  */
 
 type Evented = Harness<EventPlaybackTracker>;

@@ -13,6 +13,7 @@ import {
 import {
   GUARD_MS,
   HOLD_WAIT_MS,
+  NOT_COUNTED_LINES,
   QUESTION,
   QUIET_MS,
   UNCERTAIN_LINE,
@@ -68,11 +69,12 @@ import {
  * sends and withdraws nothing, is kept for nothing, and gets the question again. A no ends the
  * question in every state.
  *
- * A beginning is taken only from a report of it that is the first sign of the utterance and came long
- * enough after any other words, with words that came late enough for as many as they are, or from an
- * earlier final prompt that came long enough after the gate armed. Time alone shows nothing, nor does
- * a final prompt with no word in it. The rule rests on an assumption: that from the beginning of an
- * utterance to its words the platform needs no longer than 2,500 ms and 600 ms for each word.
+ * The time at which its words come decides: 2,520 ms and 600 ms for each word after that moment, or
+ * later. No report of a beginning is needed. Against a yes are a first sign of it that came too early,
+ * and other words that came less than 2,520 ms before it. A final prompt with no word in it shows
+ * nothing. The rule rests on an assumption: that from the beginning of an utterance to its words the
+ * platform needs no longer than that time. The readbacks here end with their question, so that the
+ * question and the whole message have one end.
  */
 
 interface Case extends Said {
@@ -81,12 +83,12 @@ interface Case extends Said {
 
 const speaking = (at: number) => ({ sign: 'speaking', at }) as const;
 const started = (at: number) => ({ sign: 'turnStart', at }) as const;
-/** Long after the question: a word that takes no time to say, and no sign of when it was begun. */
+/** Long after the question, and still too soon for a word with no sign of when it was begun. */
 const LATE_MS = 2_600;
 /** Nearly as late as an answer can come: a question waits for 45 seconds. */
 const LAST_MS = 44_000;
 /** So long after the gate armed, a yes of three words counts at the earliest. */
-const THREE_WORDS_COUNT_MS = 4_300;
+const THREE_WORDS_COUNT_MS = 4_320;
 
 const EARLY: readonly Case[] = [
   {
@@ -145,11 +147,17 @@ const NO_START: readonly SignName[] = [
   'turnUnknown',
 ];
 
+const NO_SIGN: readonly (readonly [title: string, wordsAt: number, counts: boolean])[] = [
+  ['no sign at all', FIRST_START_MS + SPOKEN_MS, false],
+  ['no sign, 2,599 ms after the gate armed', LATE_MS - 1, false],
+  ['no sign, 2,600 ms after the gate armed', LATE_MS, false],
+  ['no sign, 3,119 ms after the gate armed', YES_COUNTS_MS - 1, false],
+  ['no sign, 3,120 ms after the gate armed', YES_COUNTS_MS, true],
+  ['no sign, 44 seconds after the gate armed', LAST_MS, true],
+];
+
+/** Nothing here shows when the yes was begun, and nothing that it was begun too early. */
 const UNKNOWN: readonly Case[] = [
-  { title: 'no sign at all', wordsAt: FIRST_START_MS + SPOKEN_MS },
-  { title: 'no sign, 2,599 ms after the gate armed', wordsAt: LATE_MS - 1 },
-  { title: 'no sign, 2,600 ms after the gate armed', wordsAt: LATE_MS },
-  { title: 'no sign, 44 seconds after the gate armed', wordsAt: LAST_MS },
   { title: 'the report together with the words', signs: [speaking(1_000)], wordsAt: 1_000 },
   {
     title: 'the report together with the words, 44 seconds after the gate armed',
@@ -217,8 +225,21 @@ const UNKNOWN: readonly Case[] = [
 ];
 
 /**
+ * The same case with its words at another time. What came long before the words stays where it was,
+ * and what came together with them or just before them moves with them.
+ */
+function withWordsAt(c: Case, wordsAt: number): Case {
+  const moved = Math.max(0, wordsAt - c.wordsAt);
+  const signs = (c.signs ?? []).map(({ sign, at }) => ({
+    sign,
+    at: Math.min(at + moved, wordsAt),
+  }));
+  return { ...c, signs, wordsAt };
+}
+
+/**
  * The beginning was reported in time, and the words came sooner than a caller who began it then can
- * have said them and the platform handed them over: 2,500 ms and 600 ms for each word.
+ * have said them and the platform handed them over: 2,520 ms and 600 ms for each word.
  */
 const TOO_SOON: readonly Case[] = (
   [
@@ -232,7 +253,7 @@ const TOO_SOON: readonly Case[] = (
     wordsAt: FIRST_START_MS + KNOWN_LEAD_MS,
   },
   {
-    title: `${what} at the first instant that counts, and the words 3,099 ms after the gate armed`,
+    title: `${what} at the first instant that counts, and the words 3,119 ms after the gate armed`,
     signs: [sign(FIRST_START_MS)],
     wordsAt: YES_COUNTS_MS - 1,
   },
@@ -325,7 +346,7 @@ it('[T06] the edges below are those of the rule’s own window, counted from the
   expect(WINDOW_AT_LEAST_MS).toBe(300);
   expect(FIRST_START_MS).toBe(300);
   expect(KNOWN_START_LEAD_MS).toBe(50);
-  expect(WORDS_HANDED_OVER_MS).toBe(2_500);
+  expect(WORDS_HANDED_OVER_MS).toBe(2_520);
   expect(GUARD_MS).toBeLessThanOrEqual(300);
 });
 
@@ -340,17 +361,16 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
     },
   );
 
-  it.each(titled([...UNKNOWN, ...TOO_SOON]))(
-    '[T06] a beginning that is not known (%s): nothing happens and the question comes again',
-    (_t, c) => {
-      const call = armed(kind);
-      const from = call.h.port.messages.length;
-      say(call, c);
-      expectAskedAgain(call, 'start-unknown', from);
-    },
-  );
+  /** The case on a call of its own: nothing happens, and the question comes again. */
+  function expectTooSoon(c: Case): void {
+    const call = armed(kind);
+    const from = call.h.port.messages.length;
+    say(call, c);
+    expectAskedAgain(call, 'start-unknown', from);
+  }
 
-  it.each(titled(IN_TIME))('[T06] begun %s: confirmed exactly once', (_t, c) => {
+  /** The case on a call of its own: confirmed exactly once, and by nobody but the gate. */
+  function expectCounts(c: Case): void {
     const call = armed(kind);
     const from = call.h.port.messages.length;
     say(call, c);
@@ -359,6 +379,47 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
     expect(call.h.flow.gateAnswers[0]?.pending, 'nothing is pending then').toBeNull();
     expect(call.h.flow.speeches, 'the words are worked out by nobody').toEqual([]);
     expect(call.h.port.texts(from), 'the gate says nothing itself').toEqual([]);
+  }
+
+  it.each(NO_SIGN.filter(([, , counts]) => !counts))(
+    '[T06] a beginning that is not known (%s): nothing happens and the question comes again',
+    (title, wordsAt) => {
+      expectTooSoon({ title, wordsAt });
+    },
+  );
+
+  it.each(NO_SIGN.filter(([, , counts]) => counts))(
+    '[T06] a beginning that is not known (%s), and words that come when they count: confirmed exactly once',
+    (title, wordsAt) => {
+      expectCounts({ title, wordsAt });
+    },
+  );
+
+  it.each(titled(UNKNOWN))(
+    '[T06] a beginning that is not known (%s), and words sooner than 3,120 ms after the gate armed: nothing happens and the question comes again',
+    (_t, c) => {
+      if (c.wordsAt < YES_COUNTS_MS) expectTooSoon(c);
+      expectTooSoon(withWordsAt(c, YES_COUNTS_MS - 1));
+    },
+  );
+
+  it.each(titled(UNKNOWN))(
+    '[T06] a beginning that is not known (%s), and words from 3,120 ms after the gate armed on: confirmed exactly once',
+    (_t, c) => {
+      expectCounts(withWordsAt(c, YES_COUNTS_MS));
+      expectCounts(withWordsAt(c, LAST_MS));
+    },
+  );
+
+  it.each(titled(TOO_SOON))(
+    '[T06] a beginning that is reported in time (%s): nothing happens and the question comes again',
+    (_t, c) => {
+      expectTooSoon(c);
+    },
+  );
+
+  it.each(titled(IN_TIME))('[T06] begun %s: confirmed exactly once', (_t, c) => {
+    expectCounts(c);
   });
 
   it('[T06] a yes whose beginning is reported while the question still plays and whose words come 4.6 s after the gate armed: it does not count, and the question comes again', () => {
@@ -389,18 +450,24 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
     },
   );
 
-  it('[T06] a start on the final prompt itself shows nothing, and neither does its end', () => {
+  it('[T06] a start on the final prompt itself shows nothing, and neither does its end: the time of the words decides', () => {
     for (const turnState of ['start', 'interim', 'end', 'started']) {
-      const call = armed(kind);
-      call.h.scheduler.advanceBy(LATE_MS);
-      const from = call.h.port.messages.length;
-      receive(call.h, turnPrompt('Yes.', { last: true, turnState }));
-      expectAskedAgain(call, 'start-unknown', from);
+      for (const at of [LATE_MS, YES_COUNTS_MS - 1]) {
+        const call = armed(kind);
+        call.h.scheduler.advanceBy(at);
+        const from = call.h.port.messages.length;
+        receive(call.h, turnPrompt('Yes.', { last: true, turnState }));
+        expectAskedAgain(call, 'start-unknown', from);
+      }
+      const inTime = armed(kind);
+      inTime.h.scheduler.advanceBy(YES_COUNTS_MS);
+      receive(inTime.h, turnPrompt('Yes.', { last: true, turnState }));
+      expectConfirmedOnce(inTime);
     }
   });
 
   it.each(['speaking', 'turnStart'] as const)(
-    '[T06] a beginning reported by %s 2,499 ms after other words shows nothing, since it can be theirs, and one 2,500 ms after them does',
+    '[T06] a beginning reported by %s 2,519 ms after other words can be theirs, so the yes does nothing, and one 2,520 ms after them is no reason against it',
     (sign) => {
       for (const [afterMs, result] of [
         [HANDED_OVER_MS - 1, 'start-unknown'],
@@ -408,7 +475,7 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
       ] as const) {
         const call = withEarlierWords(700);
         const at = 700 + afterMs;
-        // The words come late enough either way: after 3,100 ms.
+        // The words come late enough either way: after 3,120 ms.
         say(call, { signs: [{ sign, at }], wordsAt: at + SPOKEN_MS });
         expect(resultsOf(call)).toEqual([result]);
         if (result === 'consented') expectConfirmedOnce(call);
@@ -450,23 +517,33 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
     return call;
   }
 
-  it('[T06] an earlier final prompt shows a later beginning only from 2,500 ms after the gate armed on: 1 ms before that, a yes with no sign right after it does not count', () => {
-    const soon = withEarlierWords(HANDED_OVER_MS - 1);
-    receive(soon.h, wordsFrame('Yes.'));
-    expect(resultsOf(soon)).toEqual(['start-unknown']);
-    expectStillAsked(soon);
-
-    const late = withEarlierWords(HANDED_OVER_MS);
-    receive(late.h, wordsFrame('Yes.'));
-    expect(resultsOf(late)).toEqual(['consented']);
-    expectConfirmedOnce(late);
+  it('[T06] an earlier final prompt shows no later beginning, however late it comes: a yes with no sign right after it does nothing, and 2,520 ms after it counts', () => {
+    for (const at of [HANDED_OVER_MS - 1, HANDED_OVER_MS, 10_000]) {
+      for (const after of [0, HANDED_OVER_MS - 1]) {
+        const soon = withEarlierWords(at);
+        say(soon, { wordsAt: at + after });
+        expect(resultsOf(soon), `${String(at)} and ${String(after)}`).toEqual(['start-unknown']);
+        expectStillAsked(soon);
+      }
+      const late = withEarlierWords(at);
+      say(late, { wordsAt: at + HANDED_OVER_MS });
+      expect(resultsOf(late), String(at)).toEqual(['consented']);
+      expectConfirmedOnce(late);
+    }
   });
 
-  it('[T06] an earlier final prompt from before the 2,500 ms shows nothing later either, however late the yes', () => {
-    const call = withEarlierWords(1_000);
-    say(call, { wordsAt: LAST_MS });
-    expect(resultsOf(call)).toEqual(['start-unknown']);
-    expectStillAsked(call);
+  it('[T06] an earlier final prompt soon after the gate armed: a yes with no sign does nothing until 2,520 ms after it, and counts from then on', () => {
+    for (const [after, result] of [
+      [HANDED_OVER_MS - 1, 'start-unknown'],
+      [HANDED_OVER_MS, 'consented'],
+      [LAST_MS - 1_000, 'consented'],
+    ] as const) {
+      const call = withEarlierWords(1_000);
+      say(call, { wordsAt: 1_000 + after });
+      expect(resultsOf(call), String(after)).toEqual([result]);
+      if (result === 'consented') expectConfirmedOnce(call);
+      else expectStillAsked(call);
+    }
   });
 
   describe.each(['', '...'])('[T06] with "%s" as an earlier final prompt', (empty) => {
@@ -483,15 +560,19 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: when the caller began it', (ki
       return call;
     }
 
-    it('[T06] it shows no later beginning, 2,500 ms after the gate armed or later: a yes with no sign after it does not count', () => {
+    it('[T06] it changes nothing for a yes with no sign after it: 3,119 ms after the gate armed the yes does nothing, and from 3,120 ms on it counts', () => {
+      for (const at of [1_000, HANDED_OVER_MS, YES_COUNTS_MS - 1]) {
+        const call = wordless(at);
+        say(call, { wordsAt: YES_COUNTS_MS - 1 });
+        expect(resultsOf(call).at(-1), String(at)).toBe('start-unknown');
+        expectStillAsked(call);
+      }
       for (const at of [HANDED_OVER_MS, 5_000]) {
         for (const later of [0, 50, 10_000]) {
           const call = wordless(at);
-          say(call, { wordsAt: at + later });
-          expect(resultsOf(call).at(-1), `${String(at)} and ${String(later)}`).toBe(
-            'start-unknown',
-          );
-          expectStillAsked(call);
+          say(call, { wordsAt: Math.max(YES_COUNTS_MS, at + later) });
+          expect(resultsOf(call).at(-1), `${String(at)} and ${String(later)}`).toBe('consented');
+          expectConfirmedOnce(call);
         }
       }
     });
@@ -592,9 +673,10 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: before the gate is armed', (ki
     expect(pendingOf(h).utteranceId, 'the replays have stopped').toBeNull();
     const from = h.port.messages.length;
     receive(h, wordsFrame('Yes.'));
+    // The caller was told that the call reads it no more by itself, so the time is not the reason.
     expect(resultsOf(asked)).toEqual(['not-armed']);
     expectStillAsked(asked);
-    expect(h.port.texts(from).at(-1)).toBe(READBACKS[kind]);
+    expect(h.port.texts(from)).toEqual([NOT_COUNTED_LINES[kind], READBACKS[kind]]);
     // That reading can be answered like any other.
     const again = armNow(asked);
     // The yes before is long over, so that the report of this one cannot be its own.

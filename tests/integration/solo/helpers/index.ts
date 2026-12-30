@@ -16,7 +16,7 @@
  *   asked of the register, and every status of its requests.
  */
 export { ITEMS } from '../../../e2e/register/demo-data.js';
-export { playingMs, type Caller } from '../../staffed/helpers/caller.js';
+export { BRISK_WORD_MS, playingMs, type Caller } from '../../staffed/helpers/caller.js';
 export { aboutItem, plainAnswer, unreachableAnswer } from '../../staffed/helpers/model.js';
 export {
   BREAD_PRICE,

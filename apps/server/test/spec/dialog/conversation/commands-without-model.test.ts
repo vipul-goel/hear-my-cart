@@ -35,7 +35,8 @@ const HELP = {
     'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.',
 } as const;
 const NO_REQUEST = 'You have not sent a request on this call.';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
 const SAID_FOR_HELP = ['Help.', 'help', 'What can I say?'] as const;
 const SAID_FOR_KEYS = ['Which keys?', 'which keys'] as const;
@@ -75,7 +76,7 @@ const ANSWER_MS = 3_000;
 async function answerAtQuestion(call: QuestionCall, words: string): Promise<string[]> {
   const said = await answerTo(call, words);
   for (let passed = 0; passed < ANSWER_MS; passed += 250) {
-    if (said.at(-1)?.includes(call.question) === true) break;
+    if (said.at(-1)?.includes(call.asks) === true) break;
     await call.pass(250);
     said.push(...call.heard());
   }

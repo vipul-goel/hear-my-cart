@@ -88,7 +88,7 @@ const COFFEE_GONE_760 = `${COFFEE_GONE} Your current total is seven hundred sixt
 const COFFEE_AGAIN_900 = `Instant coffee was removed and added again. One packet is on the register. ${TOTAL_900}`;
 const DECLINED =
   'The cashier declined your request for instant coffee. Two packets are on the register.';
-const REMOVAL_READBACK =
+const REMOVAL_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
 
 const becauseStale = (what: string): string =>
@@ -1172,7 +1172,12 @@ describe('[T13] a correction and what the caller does', () => {
         [0, TOTAL_1140],
         ...menu,
         // In pause nothing said can be an answer, so the question names its two keys.
-        [1_200, `${REMOVAL_READBACK}${paused ? ' Press 1 for yes, 2 for no.' : ''}`],
+        [
+          1_200,
+          paused
+            ? `${REMOVAL_QUESTION} Press 1 for yes, 2 for no.`
+            : `${REMOVAL_QUESTION} Please say yes to send it, or no to cancel it.`,
+        ],
         [1_900 + SETTLED_MS, TOTAL_1300],
         [sendsAt, SENDING],
         // The caller cut this outcome, so it is kept and said again.

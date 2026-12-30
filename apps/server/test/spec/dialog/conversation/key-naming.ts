@@ -132,6 +132,8 @@ const WAYS_ON = {
 const FAILED_ANSWERS: ReadonlySet<string> = new Set([
   'Nothing was sent yet. Let me ask again.',
   'Your request was not withdrawn yet. Let me ask again.',
+  'That may have come too early, so nothing was sent. Let me ask again.',
+  'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
   ...CANNOT_CONFIRM,
   "Sorry, I didn't catch that.",
   "I can't help with that.",
@@ -143,6 +145,9 @@ const SAY_YES_OR_NO = 'Please say yes or no.';
 /** Keys with no action, and keys that came too early, change no count. */
 const NO_ACTION =
   /^That key (?:does nothing here|came too early)|^The message was interrupted, so that key did not count\./;
+
+/** Comes by itself when the 45 seconds are up, also right after some words, and answers nothing. */
+const TIME_IS_UP = /^(?:That request timed out\.|The offer to withdraw timed out\.)/;
 
 /** The lines of the keypad menu, each in answer to a key. */
 const MENU = /^Keypad menu\.|^You chose |\bEnter the new quantity for\b|\bPress 1 to choose it\b/;
@@ -418,7 +423,8 @@ function after(text: string, before: Before, state: State): void {
   if (before !== 'nothing') state.lastAnswer = text;
   const asksBack = before === 'speech' && /\?$/.test(text) && !QUESTION.test(text);
   const givenUp = KEYS_OF_GIVEN_UP.exec(text);
-  const answers = before === 'speech' || (before === 'key' && !NO_ACTION.test(text));
+  const answers =
+    !TIME_IS_UP.test(text) && (before === 'speech' || (before === 'key' && !NO_ACTION.test(text)));
   if (asksBack) {
     // The call understood that there was something to ask: for the question that waits too.
     state.askedBack = true;

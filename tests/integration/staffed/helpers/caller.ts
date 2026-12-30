@@ -59,9 +59,17 @@ export interface RelayAttempt {
   readonly lines: readonly string[];
 }
 
+/** How long a word is taken to play: slowly, unless a test says otherwise. */
+const SLOW_WORD_MS = 500;
+/**
+ * A faster voice, for a call in which a question is heard two or three times: a question lives for
+ * 45 seconds from when it was asked, whatever plays in them, and in the slow voice they would be over.
+ */
+export const BRISK_WORD_MS = 300;
+
 /** How long a line is taken to play: a second to start, and half a second for every word. */
-export function playingMs(line: string): number {
-  return 1_000 + line.trim().split(/\s+/u).length * 500;
+export function playingMs(line: string, wordMs = SLOW_WORD_MS): number {
+  return 1_000 + line.trim().split(/\s+/u).length * wordMs;
 }
 
 const ENDED_STATUS = { SessionStatus: 'ended', CallStatus: 'completed' } as const;
@@ -91,6 +99,8 @@ export class Caller {
    * before its clock runs. Every send on it throws once it is closed.
    */
   readonly relay: RelayCall;
+  /** How long each word of the call's voice plays. A test may set it, for every line heard from then on. */
+  wordMs = SLOW_WORD_MS;
 
   readonly #host: PhoneHost;
   readonly #platform: MockRelayCaller;
@@ -308,7 +318,7 @@ export class Caller {
     const lines = this.#playing();
     const playing = this.playing();
     this.#played = this.relay.utterances().length;
-    await this.#host.pass(playing.reduce((sum, line) => sum + playingMs(line), 0));
+    await this.#host.pass(playing.reduce((sum, line) => sum + playingMs(line, this.wordMs), 0));
     for (const { id } of lines) {
       if (!this.#cutOff.has(id)) this.#tracker?.finish(id);
     }

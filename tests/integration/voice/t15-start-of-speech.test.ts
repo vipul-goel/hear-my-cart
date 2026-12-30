@@ -32,17 +32,17 @@ import {
  * The first words after a call is linked to its bill (docs/TEST_PLAN.md, T15; docs/FEATURES.md,
  * section 8, "Before pairing"). Speech from before the link is never sent to the language model. The
  * platform does not say when an utterance began, so words after the link are used only when the call
- * can take it that they began after it: as long as the platform needs no longer than 2,500 ms and 600
+ * can take it that they began after it: as long as the platform needs no longer than 2,520 ms and 600
  * ms for each word from the beginning of an utterance to its words. Two signs show a beginning: the
  * platform's event that the caller began to speak, and a prompt that is not final and starts the
  * caller's turn, when it is the first sign of
  * the utterance and comes early enough before the words. A first sign of any kind that comes less
  * than the guard window after the link means that the words are not used. With any other first sign
  * from then on, or with none, they are not used either, however late they come: time shows nothing.
- * Nor does a report that comes less than 2,500 ms after other words, those that start a demo too: it
- * can belong to them. And a report shows nothing when the words come sooner after the link than 2,500
+ * Nor does a report that comes less than 2,520 ms after other words, those that start a demo too: it
+ * can belong to them. And a report shows nothing when the words come sooner after the link than 2,520
  * ms and 600 ms for each word: a late report of words begun before it looks just like that. The caller
- * is asked to say the words again. Once words have come 2,500 ms or more after the link, used or not,
+ * is asked to say the words again. Once words have come 2,520 ms or more after the link, used or not,
  * the next are used, however quick. Before that the caller can be asked more than once.
  *
  * Every time below is counted from the link and has the default values of production, but for the
@@ -105,8 +105,8 @@ const NOT_USED: readonly Case[] = [
 ];
 
 /**
- * With times for a start that no words made. After words, all of them are 2,200 ms later. The
- * beginning is reported in time, and the seven words come before 6,700 ms.
+ * With times for a start that no words made. After words, all of them are 2,220 ms later. The
+ * beginning is reported in time, and the seven words come before 6,720 ms.
  */
 const TOO_SOON: readonly Case[] = [
   words('a turn that starts as the guard window ends, words 50 ms later', 350, [started(GUARD_MS)]),
@@ -203,7 +203,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
     );
 
     it.each(titled(NOT_USED))(
-      '[T15][F01] not used: %s; the model is given nothing, the log holds nothing of them, the caller is asked to say it again with no key named, and the next question, at once, is answered only if these words came 2,500 ms or more after the link',
+      '[T15][F01] not used: %s; the model is given nothing, the log holds nothing of them, the caller is asked to say it again with no key named, and the next question, at once, is answered only if these words came 2,520 ms or more after the link',
       async (_title, utterance) => {
         const call = await linked(open);
         await call.expectNotUsed(utterance);
@@ -257,7 +257,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       '[T15] with %s in time',
       (_name, sign) => {
         it.each([...COUNTED, ...COUNTED_WITH_CODE])(
-          '[T15][F01] "$text" has $count words: not used 1 ms before 2,500 ms and 600 ms for each have passed since the link',
+          '[T15][F01] "$text" has $count words: not used 1 ms before 2,520 ms and 600 ms for each have passed since the link',
           async ({ text, count }) => {
             const call = await linked(open);
             const wordsAt = countsFromMs(count) - 1;
@@ -270,7 +270,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
         );
 
         it.each([...COUNTED, { text: TOTAL_QUESTION, count: 4 }])(
-          '[T15][F01] "$text" has $count words: used as 2,500 ms and 600 ms for each have passed since the link',
+          '[T15][F01] "$text" has $count words: used as 2,520 ms and 600 ms for each have passed since the link',
           async ({ text, count }) => {
             const call = await linked(open);
             const wordsAt = countsFromMs(count);
@@ -414,14 +414,14 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
           signs: [speaking(from), { sign: 'stopped', at: from + spokenMs }],
         });
 
-        it('[T15][F01] begun 300 ms after the link, or 2,500 ms after the words that made it: the words come too soon for seven, and are not used', async () => {
+        it('[T15][F01] begun 300 ms after the link, or 2,520 ms after the words that made it: the words come too soon for seven, and are not used', async () => {
           const call = await linked(open);
           const soon = begunAt(reportsFromMs);
           await call.expectNotUsed(soon);
           await call.expectNextJudged(soon.wordsAt);
         });
 
-        it('[T15][F01] begun so that the words come 6,700 ms after the link: used', async () => {
+        it('[T15][F01] begun so that the words come 6,720 ms after the link: used', async () => {
           const call = await linked(open);
           await call.expectUsed(begunAt(SENTENCE_COUNTS_MS - spokenMs - gapMs));
         });
@@ -529,7 +529,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
     );
 
     it.each([0, 1, 50, 400])(
-      '[T15][F01] the second words, with no sign and %i ms after unused ones that came 2,500 ms after the link, are used: the caller is asked once',
+      '[T15][F01] the second words, with no sign and %i ms after unused ones that came 2,520 ms after the link, are used: the caller is asked once',
       async (laterMs) => {
         const call = await linked(open);
         await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS });
@@ -538,7 +538,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       },
     );
 
-    it('[T15][F01] the second words, with no sign and long after unused ones that came 2,499 ms after the link, are not used: what counts is when the first came', async () => {
+    it('[T15][F01] the second words, with no sign and long after unused ones that came 2,519 ms after the link, are not used: what counts is when the first came', async () => {
       const call = await linked(open);
       await call.expectNotUsed({ text: SENTENCE, wordsAt: HANDED_OVER_MS - 1 });
       await call.expectNotUsed({ text: TOTAL_QUESTION, wordsAt: 20_000 });
@@ -578,7 +578,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
           await late.expectUsed({ text: SENTENCE, wordsAt, signs: [speaking(from)] });
         });
 
-        it('[T15][F01] the time that the words need counts from the link all the same: 1 ms before 6,700 ms they are not used, though they began in time', async () => {
+        it('[T15][F01] the time that the words need counts from the link all the same: 1 ms before 6,720 ms they are not used, though they began in time', async () => {
           const from = Math.max(windowMs, reportsFromMs);
           const call = await linked(open, { guardMs });
           const wordsAt = SENTENCE_COUNTS_MS - 1;
@@ -600,7 +600,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       },
     );
 
-    it('[T15][F01] the second words, with no sign, right after used ones that came 2,500 ms or more after the link are used too', async () => {
+    it('[T15][F01] the second words, with no sign, right after used ones that came 2,520 ms or more after the link are used too', async () => {
       const call = await linked(open);
       const wordsAt = SENTENCE_COUNTS_MS;
       await call.expectUsed({ text: SENTENCE, wordsAt, signs: [speaking(reportsFromMs)] });
@@ -631,7 +631,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       },
     );
 
-    it('[T15][F01] words dropped 2,500 ms after the link, while speech is paused, bring no line, and count: the question right after the pause is used', async () => {
+    it('[T15][F01] words dropped 2,520 ms after the link, while speech is paused, bring no line, and count: the question right after the pause is used', async () => {
       const call = await linked(open);
       await droppedInPause(call, HANDED_OVER_MS);
       await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: call.now() + 50 });
@@ -672,7 +672,7 @@ describe.each(STARTS.map(({ start, ...rest }) => [start, rest] as const))(
       },
     );
 
-    it('[T15][F01] a pause after unused words that came 2,500 ms after the link changes nothing for the next: they are used', async () => {
+    it('[T15][F01] a pause after unused words that came 2,520 ms after the link changes nothing for the next: they are used', async () => {
       const call = await linked(open);
       await unusedThenPause(call, HANDED_OVER_MS);
       await call.expectUsed({ text: TOTAL_QUESTION, wordsAt: HANDED_OVER_MS + 100 });

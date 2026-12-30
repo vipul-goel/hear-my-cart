@@ -114,13 +114,13 @@ export const WELCOME_CHOICES =
 
 /** The readback of "make the filter coffee one", with two packets on the bill. */
 export const FILTER_COFFEE_READBACK =
-  'Filter coffee, 200 g packet. Ask the cashier to change two packets to one?';
+  'Filter coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.';
 /** The readback of a price review of the bread. */
 export const BREAD_PRICE_READBACK =
-  'Bread, 400 g loaf. Ask the cashier for a price review of this item?';
+  'Bread, 400 g loaf. Ask the cashier for a price review of this item? Please say yes to send it, or no to cancel it.';
 /** A discount review of an item the store has no offer for. */
 export const TEA_DISCOUNT_READBACK =
-  'Tea, 250 g box. Ask the cashier for a discount review of this item?';
+  'Tea, 250 g box. Ask the cashier for a discount review of this item? Please say yes to send it, or no to cancel it.';
 
 /** Part of every line that says a key or a request came to nothing. */
 export const NOTHING_SENT = 'Nothing was sent.';
@@ -152,9 +152,9 @@ export const READBACK_WITHHELD =
 export const READBACK_WITHHELD_WITH_KEYS =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
-/** The offer to withdraw the open request, as built: "Do you want to withdraw your request ...". */
+/** The offer to withdraw the open request, with how to answer it. */
 export function withdrawOffer(item: string): string {
-  return `Do you want to withdraw your request for ${item}?`;
+  return `Do you want to withdraw your request for ${item}? Please say yes to withdraw it, or no to keep it.`;
 }
 
 /** "Instant coffee changed on the bill. Nothing was sent. ...": the draft's line changed. As built. */

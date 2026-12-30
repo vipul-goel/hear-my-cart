@@ -16,10 +16,12 @@ import {
   type World,
 } from './helpers/index.js';
 import {
+  ASKS,
   KEYS_OF_ANSWER,
-  NOT_COUNTED,
   QUESTIONS,
   REFUSED,
+  SAY_YES_OR_NO,
+  YES_TOO_EARLY,
   askToWithdraw,
   asksAgain,
 } from './t06-spoken-support.js';
@@ -37,6 +39,12 @@ const NEW_QUANTITY = 'Enter the new quantity for instant coffee, then press the 
 const STILL_CANNOT_TELL =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
 const NAMES_A_KEY = /\b(?:press|key|keypad|hash|star)\b/iu;
+
+/**
+ * So long after the end of the question itself a "yes" counts: the guard window of 300 ms, 2,520 ms
+ * and 600 ms for the word. The platform's events tell that end when it is reported by itself.
+ */
+const YES_COUNTS_FROM_THE_QUESTION_MS = 3_420;
 
 interface Call {
   readonly world: World;
@@ -126,29 +134,42 @@ describe('[T06] spoken answers in the order of live calls, with the event tracke
     expectUntouched(bystander, party);
   });
 
-  it('[T06] a yes whose beginning is reported together with its words does not count, soon after the question or 8 seconds after it; one whose beginning is reported in time does', async () => {
-    const call = await openCall('event');
-    const { party, bystander, pass } = call;
-    await ask(call);
-    await playToTheEnd(call);
-    expect(await answerLate(call, 'Yes.', true)).toEqual([NOT_COUNTED.draft, QUESTIONS.draft]);
-    expectNoCard(call, 'a beginning that is not known');
-    // The request waits for its answer for 45 seconds in all.
-    for (const waitedMs of [2_600, 8_000]) {
+  it('[T06] a yes whose beginning is reported together with its words does not count 1 ms before its time, and counts from then on, also 8 seconds after the question', async () => {
+    /** The word comes so long after the end of the question itself, and its report with it. */
+    async function yesAt(afterMs: number): Promise<{ call: Call; said: string[] }> {
+      const call = await openCall('event');
+      const { world, party, pass } = call;
+      await ask(call);
+      // The item and the question are heard. The sentence on how to answer it follows.
+      await party.caller.relay.startPlaying({ pass, sentences: 2 });
+      const endedAt = world.now();
       await playToTheEnd(call);
-      await pass(waitedMs);
-      await party.caller.relay.speak('Yes.', { pass, reportedLate: true });
-      await call.world.settle();
-      const said = party.caller.heard();
-      expect(asksAgain(said, 'draft'), `after ${String(waitedMs)} ms: ${String(said.at(-1))}`).toBe(
-        true,
-      );
-      expectNoCard(call, `a beginning that is not known, after ${String(waitedMs)} ms`);
+      expectNoCard(call, 'the end of the question');
+      await pass(endedAt + afterMs - world.now());
+      await party.caller.relay.speak('Yes.', { reportedLate: true });
+      await world.settle();
+      return { call, said: party.caller.heard() };
     }
-    await playToTheEnd(call);
-    expect(await answerLate(call, 'Yes.')).toEqual([SENDING, ON_SCREEN]);
-    expectOneCard(call);
-    expectUntouched(bystander, party);
+
+    const early = await yesAt(YES_COUNTS_FROM_THE_QUESTION_MS - 1);
+    expect(early.said).toEqual([YES_TOO_EARLY.draft, QUESTIONS.draft]);
+    expectNoCard(early.call, 'a yes 1 ms before its time');
+    // The next one, begun and reported in good time, counts once.
+    await playToTheEnd(early.call);
+    expect(await answerLate(early.call, 'Yes.')).toEqual([SENDING, ON_SCREEN]);
+    expectOneCard(early.call);
+    expectUntouched(early.call.bystander, early.call.party);
+
+    // After some 5 seconds of silence the caller was asked for the answer.
+    for (const [afterMs, asked] of [
+      [YES_COUNTS_FROM_THE_QUESTION_MS, []],
+      [8_000, [SAY_YES_OR_NO]],
+    ] as const) {
+      const { call, said } = await yesAt(afterMs);
+      expect(said, `after ${String(afterMs)} ms`).toEqual([...asked, SENDING, ON_SCREEN]);
+      expectOneCard(call);
+      expectUntouched(call.bystander, call.party);
+    }
   });
 
   it('[T06] an offer to withdraw: a yes over it withdraws nothing, and one after its end withdraws the request once', async () => {
@@ -228,7 +249,7 @@ describe('[T06] spoken answers with no tracker set', () => {
     // The second failed answer in a row brings the question with its keys, on this call too.
     for (const [time, question] of [
       ['first', QUESTIONS.draft],
-      ['second', `${QUESTIONS.draft}${KEYS_OF_ANSWER}`],
+      ['second', `${ASKS.draft}${KEYS_OF_ANSWER}`],
     ] as const) {
       await playToTheEnd(call);
       const said = await answerLate(call, 'Yes.');

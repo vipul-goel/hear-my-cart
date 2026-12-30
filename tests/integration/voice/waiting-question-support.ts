@@ -23,10 +23,13 @@ import { giveSign, sendWords, type Sign } from './start-of-speech-support.js';
 export const GUARD_MS = 300;
 /** A beginning counts from here on, so long after the guard window. */
 export const WINDOW_AT_LEAST_MS = 300;
-/** A report that comes sooner after other words shows no beginning. */
-export const HANDED_OVER_MS = 2_500;
-/** The one word "yes" counts from here on, so long after the guard window: 2,500 and 600 ms. */
-export const YES_COUNTS_MS = 3_100;
+/** Other words that came sooner than this before a yes leave it open when the yes was begun. */
+export const HANDED_OVER_MS = 2_520;
+/**
+ * The one word "yes" counts from here on, so long after the guard window: 2,520 and 600 ms. No report
+ * that the caller began to speak is needed.
+ */
+export const YES_COUNTS_MS = 3_120;
 
 /** The two reports that a caller began to speak. */
 export const REPORTS = ['speaking', 'turnStart'] as const satisfies readonly Sign[];
@@ -41,13 +44,17 @@ export interface WaitingCall {
   readonly party: Party;
 }
 
-/** What is said now is heard to its end. No guard window has passed. Gives what is said meanwhile. */
-export async function playOut(call: WaitingCall): Promise<string[]> {
+/**
+ * What is said now is heard to its end. No guard window has passed. Gives what is said meanwhile. The
+ * platform's events report every sentence by itself, or with `questionsWithNext` a question and the
+ * sentence after it as one.
+ */
+export async function playOut(call: WaitingCall, questionsWithNext = false): Promise<string[]> {
   const { tracker, world, party } = call;
   const { caller } = party;
   if (tracker === 'scripted') await caller.hearOut();
   else if (caller.relay.unheard().length > 0) {
-    await caller.relay.playOut({ pass: (ms) => world.pass(ms) });
+    await caller.relay.playOut({ pass: (ms) => world.pass(ms), questionsWithNext });
   }
   await world.settle();
   return caller.heard();
@@ -86,9 +93,13 @@ export async function questionAsked(
   return call;
 }
 
-/** The question is heard to its end, and its guard window passes: the moment is now. */
+/**
+ * The question is heard to its end, and its guard window passes: the moment is now. The question's own
+ * end is not reported by itself, so that its time counts from the end of the whole message with either
+ * tracker. What counts when it is reported has its tests in tests/integration/staffed.
+ */
 export async function toTheMoment(call: WaitingCall): Promise<void> {
-  expect(await playOut(call), 'nothing is said as the question ends').toEqual([]);
+  expect(await playOut(call, true), 'nothing is said as the question ends').toEqual([]);
   await call.world.pass(GUARD_MS);
   expect(call.party.caller.heard()).toEqual([]);
 }

@@ -41,7 +41,8 @@ const REQUEST_KEPT = 'Your request was not withdrawn and is still open.';
 /** The same request once three packets are on the bill: the readback names what is there now. */
 const ONE_COFFEE_OF_THREE: SpokenRequest = {
   ...ONE_COFFEE,
-  readback: 'Instant coffee, 200 g packet. Ask the cashier to change three packets to one?',
+  readback:
+    'Instant coffee, 200 g packet. Ask the cashier to change three packets to one? Please say yes to send it, or no to cancel it.',
 };
 
 interface OpenCard {

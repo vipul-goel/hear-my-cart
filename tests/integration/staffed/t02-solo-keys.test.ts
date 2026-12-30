@@ -58,7 +58,7 @@ const PROMPT_ONCE_MS = 10_000;
 const NOTHING_AT_WELCOME = 'That key does nothing here. Press 0 to hear the choices again.';
 /** The readback of a removal of the instant coffee, asked for in the keypad menu. */
 const NO_COFFEE_READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 
 /** All that the keys could change: what each side was sent, and what the register holds. */
 function stateOf({ services }: World, cashier: Cashier, caller: Party['caller']): unknown {

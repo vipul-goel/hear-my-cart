@@ -122,11 +122,18 @@ export const NOT_COUNTED_LINES = {
   withdrawal: 'Test line: that answer was not used, so the request was not withdrawn.',
 } as const;
 
+/** The same for a yes that may have come too early. */
+export const TOO_EARLY_LINES = {
+  draft: 'Test line: that answer may have come too early, so the request was not sent.',
+  withdrawal: 'Test line: that answer may have come too early, so the request was not withdrawn.',
+} as const;
+
 export const PROMPTS: SessionPrompts = {
   consentUncertain: () => UNCERTAIN_LINE,
   readbackStopped: () => STOPPED_LINE,
   feedLoss: () => FEED_LOSS_LINE,
   answerNotCounted: (subject) => NOT_COUNTED_LINES[subject],
+  answerTooEarly: (subject) => TOO_EARLY_LINES[subject],
 };
 
 /** Distinct readbacks, one per kind of request in these tests. */

@@ -51,7 +51,8 @@ const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 
 /** The offer to withdraw the removal of instant coffee, as it is read. */
-const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
+const COFFEE_OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
 /** The two ways the view of the bill changes while the model answers. */
 const VIEW_CHANGES = ['stale, then live', 'live, then stale'] as const;

@@ -84,6 +84,16 @@ describe.each(titledSettings())('[T06][F05] %s: words that only show listening',
   });
 });
 
+/** Time passes until the call says something. After a sound that comes within some seconds. */
+async function untilSomethingIsSaid(call: QuestionCall): Promise<void> {
+  for (let waited = 0; call.player.unheard().length === 0; waited += 100) {
+    if (waited > 10_000) {
+      throw new Error(`Nothing was said for 10 s after: ${String(call.lines().at(-1))}`);
+    }
+    await call.pass(100);
+  }
+}
+
 /** What a whole sentence brought about: what was said, and whether the model got it. */
 interface Outcome {
   readonly heard: readonly string[];
@@ -307,11 +317,11 @@ describe.each(titledSettings())(
         for (const said of A_FEW) {
           const call = await asking(setting);
           for (let cut = 0; cut < 3; cut += 1) {
-            while (call.player.unheard().length === 0) await call.pass(100);
+            await untilSomethingIsSaid(call);
             await call.player.startPlaying({ pass: call.pass });
             await call.player.cutBySound({ pass: call.pass });
           }
-          while (call.player.unheard().length === 0) await call.pass(100);
+          await untilSomethingIsSaid(call);
           expect(call.heard().at(-1)).toMatch(/^The message was interrupted three times/);
           await call.hearOut();
           const asked = call.asked.length;

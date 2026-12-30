@@ -6,6 +6,7 @@ import { NOT_COUNTED, SAY_YES_OR_NO } from '../t06-spoken-support.js';
 import {
   APPLIED,
   BREAD_PRICE,
+  BRISK_WORD_MS,
   CHECKOUT_COMPLETED,
   CODE_ATTEMPTS_USED,
   CODE_NOT_ACCEPTED,
@@ -199,6 +200,7 @@ describe('[T06] the sentences of a readback', () => {
   it('[T06] a 1 for a request that could not be read, because the bill cannot be checked', async () => {
     const { world, a } = await openTwoLanes();
     const { caller, cashier } = a;
+    caller.wordMs = BRISK_WORD_MS;
     // The bill is lost early in the readback, so that the request still waits when the 1 comes.
     cashier.stopHeartbeats();
     await world.pass(world.config.timing.staleAfterMs - 5_000);

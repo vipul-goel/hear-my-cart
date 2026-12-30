@@ -7,10 +7,11 @@ import {
   expectOutcomeOnce,
   openTwoLanes,
 } from '../staffed/helpers/index.js';
-import { KEYS_ALONE, SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
+import { KEYS_ALONE, SAY_YES_OR_NO, withKeys } from '../staffed/t06-spoken-support.js';
 import {
   ASK_ANOTHER,
   ASK_ANOTHER_PAUSED,
+  BRISK_WORD_MS,
   ITEMS,
   KEPT_OPEN,
   NOTHING_WAITING,
@@ -226,7 +227,7 @@ const WAYS: readonly Way[] = [
       await caller.hearReadbackOut();
       return [...said, ...(await caller.press('2'))];
     },
-    before: [SPEECH_PAUSED, RECEIVED, `${OFFER}${KEYS_ALONE}`],
+    before: [SPEECH_PAUSED, RECEIVED, withKeys(OFFER, KEYS_ALONE)],
     next: ASK_ANOTHER_PAUSED,
   },
 ];
@@ -268,6 +269,7 @@ describe('[F06] a solo request kept with 2 is reviewed', () => {
     const call = await withRequestWaiting();
     const { shop, caller } = call;
     const { world } = shop;
+    caller.wordMs = BRISK_WORD_MS;
     expect(await caller.press('6')).toEqual([RECEIVED, OFFER]);
     expect(await caller.press('9'), '9 while the offer is said').toEqual([]);
     await caller.hearReadbackOut();

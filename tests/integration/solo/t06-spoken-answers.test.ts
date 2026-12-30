@@ -4,10 +4,11 @@ import {
   BARE_ANSWERS,
   CASHIER_WORDS,
   KINDS,
-  NOT_COUNTED,
   QUESTIONS,
   REFUSED,
   WRONG_ANSWERS,
+  YES_COUNTS_MS,
+  YES_TOO_EARLY,
   answer,
   askForOne,
   askToWithdraw,
@@ -16,9 +17,11 @@ import {
   listen,
   scriptOtherWords,
   speakUp,
+  yesWithNoSign,
   type Kind,
 } from '../staffed/t06-spoken-support.js';
 import {
+  BRISK_WORD_MS,
   ITEMS,
   NUMBER_A,
   RECEIVED,
@@ -67,6 +70,7 @@ async function openAsked(kind: Kind): Promise<Asked> {
   const { world } = shop;
   scriptOtherWords(world);
   const caller = await startDemo(shop, NUMBER_A);
+  caller.wordMs = BRISK_WORD_MS;
   if (kind === 'withdrawal') await sendOne(world, caller);
   const demo = shop.demoOf(caller);
   const asked = { world, caller, demo, kind };
@@ -129,12 +133,19 @@ describe.each(KINDS)('[T06] a spoken answer to a %s in a solo demo', (kind) => {
     },
   );
 
-  it('[T06] a yes that did not count is told so and gets the question again, word for word', async () => {
+  it('[T06] a yes with no sign of when it began does it once when its word comes at its time', async () => {
+    const asked = await openAsked(kind);
+    await yesWithNoSign(asked.world, asked.caller, YES_COUNTS_MS);
+    await hearAll(asked);
+    expectDoneOnce(asked);
+  });
+
+  it('[T06] a yes that came too soon is told so and gets the question again, word for word', async () => {
     const asked = await openAsked(kind);
     const { world, caller } = asked;
     await caller.hearReadbackOut();
     await world.pass(500);
-    expect(await caller.say('Yes.')).toEqual([NOT_COUNTED[kind], QUESTIONS[kind]]);
+    expect(await caller.say('Yes.')).toEqual([YES_TOO_EARLY[kind], QUESTIONS[kind]]);
     expectNothingDone(asked);
   });
 

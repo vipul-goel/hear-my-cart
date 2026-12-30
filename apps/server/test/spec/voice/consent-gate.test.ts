@@ -345,6 +345,28 @@ const INTERRUPTIONS: readonly (readonly [string, Signal, number])[] = [
 ];
 
 describe('[T06] consent gate: interruption of the readback', () => {
+  it('[T06] a partial prompt inside the guard window and a real interrupt after it, still inside: the readback is read again, and only a fresh 1 after that consents', () => {
+    const h = scriptedHarness();
+    const opened = openDraftA(h);
+    h.scheduler.advanceBy(2000);
+    finishReadback(h);
+    h.scheduler.advanceBy(GUARD_MS / 2);
+    speak(h, 'wait', false);
+    h.scheduler.advanceBy(GUARD_MS / 2 - 1);
+    interruptCall(h);
+    expect(pendingOf(h).interruptions).toBe(1);
+    expect(pendingOf(h).utteranceId).toBeNull();
+    h.scheduler.advanceBy(GUARD_MS);
+    press(h, '1');
+    expect(h.flow.consents).toEqual([]);
+    h.scheduler.advanceBy(HOLD_WAIT_MS - GUARD_MS);
+    expect(h.port.count(READBACK_A)).toBe(2);
+    finishReadback(h);
+    h.scheduler.advanceBy(GUARD_MS);
+    press(h, '1');
+    expect(h.flow.consents.map((confirmation) => confirmation.id)).toEqual([opened.id]);
+  });
+
   for (const phase of ['while it plays', 'inside the guard window'] as const) {
     for (const [name, signal, wait] of INTERRUPTIONS) {
       it(`[T06] ${name} ${phase}: the draft stays, the readback is replayed, and only a fresh 1 after the replay consents`, () => {

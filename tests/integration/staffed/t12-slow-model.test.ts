@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   APPLIED,
+  BRISK_WORD_MS,
   CANNOT_HELP,
   CANNOT_HELP_WITH_KEY,
   ITEMS,
@@ -238,6 +239,7 @@ describe('[T06] [T12] a slow model and a request', () => {
   it('[T06] [T12] a request that takes long to understand: "One moment.", then its readback; ones pressed over both send nothing, and one fresh 1 after the readback puts exactly one card on the lane', async () => {
     const { world, a, other } = await openCheckout();
     const { cashier, caller } = a;
+    caller.wordMs = BRISK_WORD_MS;
     world.model.whenAsked(ONE_COFFEE.words, slowRequest);
 
     // A 1 over "One moment." is a key: it sends nothing and gives the question up.

@@ -59,7 +59,7 @@ const pressing =
 
 /**
  * The platform's event about the caller's speech. Its form is not documented. Live calls have shown
- * its name and that it has a value; what the value says is assumed.
+ * its name, and wherever the log tells its value, `on` or `off`.
  */
 const clientSpeaking =
   (value: string): Sign['act'] =>

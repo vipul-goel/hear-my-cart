@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   CANNOT_CONFIRM,
   NAMES_A_KEY,
-  NOT_COUNTED,
   QuestionCall,
   REFUSED,
   SAY_AGAIN,
   STILL_CANNOT_TELL,
   TIME_IS_UP,
+  TOO_EARLY,
   TOTAL_QUESTION,
   answerWith,
   asking,
@@ -54,14 +54,16 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
     expect(STILL_CANNOT_TELL[kind]).not.toMatch(NAMES_A_KEY);
   });
 
-  it('[T06] in silence it reads the question twice more by itself and no oftener, says that the time is up, and stops', async () => {
+  it('[T06] in silence it reads the question again by itself, twice at most within the 45 seconds, says that the time is up, and stops', async () => {
     const call = await unknown(kind);
     await call.silence(50_000);
     const own = [CANNOT_CONFIRM[kind], call.question];
     // By the call's estimate of how long its lines take, the 45 seconds are up here before the second
-    // reading was followed by its silence. Never more than two readings, and never silence without an
-    // end.
-    expect(call.heard()).toEqual([...own, ...own, TIME_IS_UP[kind]]);
+    // reading of a request was followed by its silence. An offer to withdraw comes after the line on
+    // how the request stands, so there they are up before a second reading. Never more than two
+    // readings, and never silence without an end.
+    const readings = kind === 'draft' ? [...own, ...own] : own;
+    expect(call.heard()).toEqual([...readings, TIME_IS_UP[kind]]);
     expect(call.gate(), 'nothing waits any more').toBe('none');
     call.expectNothing();
     await call.silence(60_000);
@@ -107,14 +109,13 @@ describe.each(KINDS)('[T06] a call that cannot tell what was heard: a %s', (kind
       return call.heard();
     };
     for (const question of [call.question, call.withKeys]) {
-      expect(await sayOver()).toEqual([NOT_COUNTED[kind], question]);
+      expect(await sayOver()).toEqual([TOO_EARLY[kind], question]);
     }
     expect(await sayOver(), 'no third reading').toEqual([STILL_CANNOT_TELL[kind]]);
     call.expectNothing();
     await call.silence(60_000);
-    const after = call.heard();
-    expect(after).not.toContain(call.question);
-    expect(after).not.toContain(call.withKeys);
+    // Neither with how to answer it nor with its keys.
+    expect(call.heard().join(' ')).not.toContain(call.asks);
     call.expectNothing('all the silence after it');
   });
 
@@ -168,7 +169,7 @@ describe.each(KINDS)('[T06] a call that can tell what was heard: a %s', (kind) =
       await call.player.cutByVoice('Yes.', { pass: call.pass });
       await call.pass(0);
       const question = reading === 0 ? call.question : call.withKeys;
-      expect(call.heard()).toEqual([NOT_COUNTED[kind], question]);
+      expect(call.heard()).toEqual([TOO_EARLY[kind], question]);
     }
     call.expectNothing();
     await call.untilArmed();
