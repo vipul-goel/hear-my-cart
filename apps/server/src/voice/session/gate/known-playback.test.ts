@@ -162,13 +162,13 @@ describe('[T06] what a request is told as its question is read', () => {
 
 describe('[T06] a yes said over the question, on a call that can tell nothing of its readings', () => {
   it.each(SUBJECTS)(
-    '[T06] %s: the question is asked again twice in a row, with the line that nothing came of it; then the caller hears that nothing can, at every further yes, and nothing is read by itself',
+    '[T06] %s: the question is asked again twice in a row, with the line that the yes may have come too early; then the caller hears that nothing can come of it, at every further yes, and nothing is read by itself',
     (subject) => {
       const h = said(subject);
-      const notCounted = sessionPrompts.answerNotCounted(subject);
+      const tooEarly = sessionPrompts.answerTooEarly(subject);
       for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
         expect(yesOverIt(h)).toBe('not-armed');
-        askedAgain(h, notCounted);
+        askedAgain(h, tooEarly);
       }
       h.gate.interrupted('speaking');
       for (let more = 0; more < 4; more += 1) {
@@ -216,7 +216,7 @@ describe('[T06] a yes said over the question, on a call that can tell nothing of
     const kinds: readonly Kind[] = [
       (h) => {
         expect(yesOverIt(h)).toBe('not-armed');
-        return sessionPrompts.answerNotCounted('draft');
+        return sessionPrompts.answerTooEarly('draft');
       },
       (h) => {
         expect(h.reply('yes')).toBe('uncertain');
@@ -250,9 +250,16 @@ describe('[T06] a yes said over the question, on a call that can tell nothing of
       if (cut < MAX_INTERRUPTED_READBACKS) h.know('unknown');
       else expect(line).toBe(sessionPrompts.readbackStopped());
     }
-    for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
+    // The first comes after the caller was told that the replays have stopped. Each later one comes
+    // over a reading, and before that is said once more.
+    const lines = [
+      sessionPrompts.answerNotCounted('draft'),
+      sessionPrompts.answerTooEarly('draft'),
+    ];
+    expect(lines).toHaveLength(MAX_UNCERTAIN_READINGS);
+    for (const line of lines) {
       expect(h.reply('yes')).toBe('not-armed');
-      askedAgain(h, sessionPrompts.answerNotCounted('draft'));
+      askedAgain(h, line);
       h.gate.interrupted('speaking');
     }
     expect(h.reply('yes')).toBe('not-armed');
@@ -263,7 +270,7 @@ describe('[T06] a yes said over the question, on a call that can tell nothing of
     const h = said();
     for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
       yesOverIt(h);
-      askedAgain(h, sessionPrompts.answerNotCounted('draft'));
+      askedAgain(h, sessionPrompts.answerTooEarly('draft'));
     }
     h.heardToTheEnd();
     expect(h.reply('yes')).toBe('consented');
@@ -276,7 +283,7 @@ describe('[T06] a yes said over the question, on a call that has told something 
   function neverGivesUp(h: GateHarness): void {
     for (let yes = 0; yes < 8; yes += 1) {
       expect(yesOverIt(h)).toBe('not-armed');
-      askedAgain(h, sessionPrompts.answerNotCounted(h.subject));
+      askedAgain(h, sessionPrompts.answerTooEarly(h.subject));
     }
     h.heardToTheEnd();
     expect(h.reply('yes'), 'once it was heard to its end').toBe('consented');
@@ -296,7 +303,7 @@ describe('[T06] a yes said over the question, on a call that has told something 
     const first = h.reading();
     for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
       yesOverIt(h);
-      askedAgain(h, sessionPrompts.answerNotCounted('draft'));
+      askedAgain(h, sessionPrompts.answerTooEarly('draft'));
     }
     // The next such yes would be told that nothing can come of it.
     h.know('interrupted', first);
@@ -314,7 +321,7 @@ describe('[T06] a yes said over the question, on a call that has told something 
     const h = said();
     h.know('interrupted');
     expect(yesOverIt(h)).toBe('not-armed');
-    askedAgain(h, sessionPrompts.answerNotCounted('draft'));
+    askedAgain(h, sessionPrompts.answerTooEarly('draft'));
     for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
       expect(h.reply('yes')).toBe('uncertain');
       askedAgain(h, UNCERTAIN);

@@ -51,6 +51,7 @@ const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.
 const READBACK = shownAs(
   'Instant coffee, 200 g packet.',
   'Ask the cashier to change two packets to one?',
+  'Please say yes to send it, or no to cancel it.',
 );
 const TOO_EARLY = shownAs('That key came too early, so it did not count.', 'Nothing was sent.');
 const CANCELLED = shownAs('Request cancelled.', 'Nothing was sent.');
@@ -212,7 +213,7 @@ describe('[F10] a solo demo in a typed call', () => {
     await type(ASK_ONE_COFFEE);
     await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 1));
 
-    // The last sentence of the readback, its question, is not on the screen yet.
+    // The question of the readback, and how to answer it, are not on the screen yet.
     const [at, read] = [server.scheduler.now(), keysRead()];
     await type('/1');
     expect(keysRead()).toBe(read + 1);

@@ -55,7 +55,7 @@ const REVIEWED = 'The cashier reviewed your request and made no change.';
 const DEMO_HELP =
   'Press 0 to hear these keys again, 3 for the total, 4 for the latest changes, 5 for discounts, 6 for your request status, 7 to repeat the last answer, 8 for a review total, 9 to have the simulated cashier review your request, star to pause speech, or the hash key for the keypad menu.';
 const RICE_READBACK =
-  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
+  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 
 /** A solo call with the removal of instant coffee sent, every line so far heard. */
@@ -371,7 +371,10 @@ describe('[F06][T12] the line after a resolved request while speech is paused', 
     h.press('#12');
     expect(h.callSession.gate.pending()?.subject.kind).toBe('draft');
     await h.settle(5_000);
-    expect(h.fresh()).toEqual([COFFEE_GONE, `${RICE_READBACK} Press 1 for yes, 2 for no.`]);
+    expect(h.fresh()).toEqual([
+      COFFEE_GONE,
+      'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Press 1 for yes, 2 for no.',
+    ]);
     h.press('2');
     await h.settle(5_000);
     expect(h.fresh(), 'the draft is cancelled').toEqual([CANCELLED]);

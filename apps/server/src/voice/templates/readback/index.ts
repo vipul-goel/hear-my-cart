@@ -13,11 +13,15 @@ import type { DraftFacts, LineFacts, SpokenItem } from '../../../services/facade
  *   absolute quantity in the given form "Ask the cashier to change two packets to one?"; for a
  *   removal, that the item is to be removed, with the quantity the bill shows; for a review, the
  *   exact review type. A proposed quantity of zero is read as a removal.
- * - It ends with its question, which a yes or a no answers, and names no key. Asked for with the
- *   keys, for a caller the call has failed to understand or who asked which keys there are, it says
- *   the same and then that yes and no can be said or pressed. While speech is paused nothing that is
- *   said can be an answer, so then it says the same and names the keys alone. What the question asks
+ * - Its question, which a yes or a no answers, is followed by exactly one short sentence on how to
+ *   answer: what to say, and what the yes and the no do. That names no key. Asked for with the keys,
+ *   for a caller the call has failed to understand or who asked which keys there are, it says in
+ *   place of that sentence that yes and no can be said or pressed. While speech is paused nothing
+ *   that is said can be an answer, so then the sentence names the keys alone. What the question asks
  *   is the same in every form.
+ * - The sentence after the question holds no question mark, so the last one of a readback is the end
+ *   of its question. A spoken yes is judged by when the question itself had been played, where that
+ *   is known (`ConfirmationRequest.readback` in `../../session/types.ts`).
  * - Counts are said in words. A fact that cannot be said exactly (a count outside 0 to 99, a line
  *   that is not the draft's, an item with no name) gives no readback at all: the empty text is
  *   never sent, so nothing invites a yes or a key 1.
@@ -61,15 +65,23 @@ const TENS = [
 ] as const;
 
 /**
- * What follows the question of a readback or of an offer to withdraw when it is read with the keys,
- * the space before it included.
+ * What follows the question of a readback as a rule: how to answer it in words. As every ending
+ * here, it has the space before it.
  */
+export const ANSWER_TO_SEND = ' Please say yes to send it, or no to cancel it.';
+/** The same for the question of an offer to withdraw. */
+export const ANSWER_TO_WITHDRAW = ' Please say yes to withdraw it, or no to keep it.';
+/** What follows either question in place of that when it is read with the keys. */
 export const ANSWER_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 /** What follows it while speech is paused, when only a key can be an answer. */
 export const ANSWER_KEYS_ALONE = ' Press 1 for yes, 2 for no.';
 
-/** What a question can be followed by: nothing, or one of the two sentences about the keys. */
-export type QuestionEnding = '' | typeof ANSWER_KEYS | typeof ANSWER_KEYS_ALONE;
+/** The endings that name the keys, which are the same for both questions. */
+export type KeysEnding = typeof ANSWER_KEYS | typeof ANSWER_KEYS_ALONE;
+/** What the question of a readback can be followed by: always one of these. */
+export type ReadbackEnding = typeof ANSWER_TO_SEND | KeysEnding;
+/** What the question of an offer to withdraw can be followed by: always one of these. */
+export type OfferEnding = typeof ANSWER_TO_WITHDRAW | KeysEnding;
 
 /** A count from 0 to 99 in words, or null for anything else. */
 function countInWords(count: number): string | null {
@@ -132,15 +144,16 @@ function readbackOf({ draft, line }: DraftFacts): string {
 }
 
 /** A question with what follows it. No question gives no words, whatever would follow. */
-function asked(question: string, ending: QuestionEnding): string {
+function asked(question: string, ending: ReadbackEnding | OfferEnding): string {
   return question === '' ? '' : `${question}${ending}`;
 }
 
 /**
  * A draft's readback, for example "Instant coffee, 200 g packet. Ask the cashier to change two
- * packets to one?", with `ending` after it. Empty when a fact cannot be said exactly.
+ * packets to one? Please say yes to send it, or no to cancel it.", with `ending` after the question.
+ * Empty when a fact cannot be said exactly.
  */
-export function draftReadback(facts: DraftFacts, ending: QuestionEnding = ''): string {
+export function draftReadback(facts: DraftFacts, ending: ReadbackEnding = ANSWER_TO_SEND): string {
   try {
     return asked(readbackOf(facts), ending);
   } catch {
@@ -150,9 +163,13 @@ export function draftReadback(facts: DraftFacts, ending: QuestionEnding = ''): s
 
 /**
  * The offer to withdraw an open request, for example "Do you want to withdraw your request for
- * instant coffee?", with `ending` after it. Without an item it speaks of "your request".
+ * instant coffee? Please say yes to withdraw it, or no to keep it.", with `ending` after the
+ * question. Without an item it speaks of "your request".
  */
-export function withdrawOffer(item: SpokenItem | null, ending: QuestionEnding = ''): string {
+export function withdrawOffer(
+  item: SpokenItem | null,
+  ending: OfferEnding = ANSWER_TO_WITHDRAW,
+): string {
   let name = '';
   try {
     name = item?.spokenName.trim() ?? '';

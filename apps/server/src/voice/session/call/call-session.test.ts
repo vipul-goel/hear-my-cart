@@ -66,6 +66,7 @@ const WELCOME = 'Welcome. Press 2 for a staffed checkout.';
 const READBACK = 'Ask the cashier to change two packets to one? Press 1 after the prompt.';
 const UNCERTAIN = 'I could not confirm that the message finished playing, so nothing was sent.';
 const NOT_COUNTED = 'Nothing was sent yet.';
+const TOO_EARLY = 'That came too early.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 const FEED_LOSS = 'There is a connection problem.';
 
@@ -250,6 +251,7 @@ function harness(options: HarnessOptions = {}): Harness {
     prompts: {
       consentUncertain: () => UNCERTAIN,
       answerNotCounted: () => NOT_COUNTED,
+      answerTooEarly: () => TOO_EARLY,
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },
@@ -2866,6 +2868,7 @@ function clearHarness(options: ClearHarnessOptions = {}): ClearHarness {
     prompts: {
       consentUncertain: () => UNCERTAIN,
       answerNotCounted: () => NOT_COUNTED,
+      answerTooEarly: () => TOO_EARLY,
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },

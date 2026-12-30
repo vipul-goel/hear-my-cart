@@ -55,7 +55,8 @@ export const WORDS = Object.freeze({
   waiting: 'Waiting for the cashier to accept.',
   connected: 'Connected. Ask about your bill, for example, what is my total.',
   sayAgain: 'I did not catch that. Please say it again.',
-  coffeeReadback: 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?',
+  coffeeReadback:
+    'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.',
   tooEarly: 'That key came too early, so it did not count. Nothing was sent.',
   sending: 'Sending your request.',
   onScreen: 'Your request is on the cashier’s screen.',

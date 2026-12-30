@@ -20,17 +20,17 @@ import {
 /*
  * A yes or a no typed at the terminal, over the real app and a real socket (docs/TEST_PLAN.md, T06). A
  * sentence that is typed is heard as one that is said, so it meets the consent gate by the same rule as
- * a spoken one: the question was shown to its end, the guard window has passed, the typing began after
- * that, the yes was entered so late that it cannot be from before that either, and the call has said
- * nothing since. What a 1 does is in `gate.test.ts`.
+ * a spoken one: the question was shown to its end and the guard window has passed, no typing was told
+ * to begin before that, the yes was entered so late that it cannot be from before that either, and the
+ * call has said nothing since. What a 1 does is in `gate.test.ts`.
  */
 
 afterEach(closeAll);
 
 /** How long after the guard window a "yes" is entered at the earliest that counts. */
-const YES_COUNTS_MS = 3_100;
+const YES_COUNTS_MS = 3_120;
 
-const NOT_YET = 'Nothing was sent yet. Let me ask again.';
+const NOT_YET = 'That may have come too early, so nothing was sent. Let me ask again.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 
 interface Asked {
@@ -113,16 +113,26 @@ describe('[T06] a typed yes sends nothing, and the question comes again', () => 
     await itStillCan(asked);
   });
 
-  it('[T06] when nothing told that typing had begun, however late it comes', async () => {
-    for (const lateMs of [0, YES_COUNTS_MS, 4_500]) {
+  it('[T06] when nothing told that typing had begun, until it comes so late that it cannot be from before the end of the question: then it sends', async () => {
+    for (const [lateMs, sent] of [
+      [0, false],
+      [YES_COUNTS_MS - 1, false],
+      [YES_COUNTS_MS, true],
+      [4_500, true],
+    ] as const) {
       const asked = await askedForOne();
-      const { world, terminal } = asked;
+      const { world, terminal, lane } = asked;
       await shown(asked);
       await pass(world, lateMs, terminal);
       terminal.say('yes');
       await settle(world, terminal);
-      expect(terminal.fresh(), String(lateMs)).toEqual([NOT_YET, WORDS.coffeeReadback]);
-      await itStillCan(asked);
+      if (sent) {
+        expect(terminal.fresh(), String(lateMs)).toEqual([WORDS.sending]);
+        newRequestOn(lane);
+      } else {
+        expect(terminal.fresh(), String(lateMs)).toEqual([NOT_YET, WORDS.coffeeReadback]);
+        await itStillCan(asked);
+      }
     }
   });
 

@@ -27,6 +27,7 @@ function call(track: Track, sendThrows: () => boolean = () => false) {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
       answerNotCounted: () => 'Nothing was sent yet.',
+      answerTooEarly: () => 'That came too early.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => NOTICE,
     },

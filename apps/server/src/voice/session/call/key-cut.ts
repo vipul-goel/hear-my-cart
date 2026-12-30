@@ -20,8 +20,8 @@ import type { UtteranceId } from '../types.js';
  *   `interrupt` may be for that;
  * - it is the first `interrupt` since the key, and comes within KEY_CUT_MS of it.
  * In every other case it can be about anything that was sent. So it is, too, when `agentSpeaking`
- * does not have exactly the expected form: that it says `on` and `off` has not been seen on a live
- * call yet.
+ * does not have exactly the expected form: on live calls it has always said `on` or `off`, but the
+ * platform's message reference does not describe it.
  *
  * It does not ask the playback tracker, so it is the same with every tracker. Of `clientSpeaking`,
  * the event about the caller's own speech, it reads the name and nothing else.

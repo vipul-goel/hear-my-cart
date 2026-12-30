@@ -48,6 +48,7 @@ const READBACK = 'Ask the cashier to change two packets to one? Press 1 after th
 const WITHHELD = 'I cannot read your request back now. Nothing was sent. Press 7 to try again.';
 const UNCERTAIN = 'Nothing was sent. I will read it again.';
 const NOT_COUNTED = 'Nothing was sent yet.';
+const TOO_EARLY = 'That came too early.';
 const STOPPED = 'The message was interrupted three times, so nothing was sent.';
 
 const DRAFT: ConfirmationSubject = { kind: 'draft', draftId: DraftIdSchema.parse('draft-a') };
@@ -168,6 +169,7 @@ function fixture(playing: Playing = 'not-finished'): Fixture {
       prompts: {
         consentUncertain: () => UNCERTAIN,
         answerNotCounted: () => NOT_COUNTED,
+        answerTooEarly: () => TOO_EARLY,
         readbackStopped: () => STOPPED,
       },
       effects: {

@@ -20,7 +20,7 @@ import {
 const MOMENT = 1_767_225_600_000;
 const GUARD_MS = 300;
 /** Times at which words can come without that alone showing anything, the last an hour on. */
-const LATE = [2_000, 2_500, 2_600, 3_100, 5_600, 60_000, 3_600_000];
+const LATE = [2_000, 2_520, 2_600, 3_120, 5_600, 60_000, 3_600_000];
 
 /** An utterance whose times are given from the moment on. */
 interface Said {
@@ -29,7 +29,7 @@ interface Said {
   /** Whether that sign was a report that the caller began to speak. Default: it was. */
   readonly start?: boolean;
   readonly words: number;
-  /** One word unless it is given: such words can be used from 3,100 ms after the moment on. */
+  /** One word unless it is given: such words can be used from 3,120 ms after the moment on. */
   readonly text?: string;
   /** When another final prompt last came. Left out: none ever did. */
   readonly earlierFinal?: number;
@@ -54,13 +54,13 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
   it('[T15] the four values, all provisional, are these', () => {
     expect(WINDOW_AT_LEAST_MS).toBe(300);
     expect(KNOWN_START_LEAD_MS).toBe(50);
-    expect(WORDS_HANDED_OVER_MS).toBe(2_500);
+    expect(WORDS_HANDED_OVER_MS).toBe(2_520);
     expect(SPEECH_PER_WORD_MS).toBe(600);
   });
 
   describe('[T15] with another final prompt since the moment', () => {
-    it('[T15] one that came 2,500 ms after it or later: yes, whatever the signs and the words', () => {
-      for (const earlierFinal of [2_500, 2_501, 60_000]) {
+    it('[T15] one that came 2,520 ms after it or later: yes, whatever the signs and the words', () => {
+      for (const earlierFinal of [2_520, 2_521, 60_000]) {
         for (const said of [
           { words: earlierFinal },
           { words: earlierFinal + 1, text: 'one two three four five six' },
@@ -78,7 +78,7 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
     });
 
     it('[T15] one that came sooner makes nothing new: the next words are judged by their own signs', () => {
-      for (const earlierFinal of [0, 1, 299, 300, 301, 1_999, 2_000, 2_499]) {
+      for (const earlierFinal of [0, 1, 299, 300, 301, 1_999, 2_000, 2_519]) {
         for (const said of [
           { words: earlierFinal },
           { words: earlierFinal + 1, text: 'one two three four five six' },
@@ -92,7 +92,7 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
           );
           expect(after(said), JSON.stringify(said)).toBe(false);
         }
-        const known = { sign: earlierFinal + 2_500, words: earlierFinal + 3_100 };
+        const known = { sign: earlierFinal + 2_520, words: earlierFinal + 3_120 };
         expect(after({ ...known, earlierFinal }), String(earlierFinal)).toBe(true);
         expect(after(known), String(earlierFinal)).toBe(true);
       }
@@ -100,17 +100,17 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
   });
 
   describe('[T15] a report of a start that comes soon after another final prompt', () => {
-    it('[T15] shows nothing 2,499 ms after it, and shows the start 2,500 ms after it, wherever the moment lies', () => {
-      for (const earlierFinal of [-2_200, -2_000, -1_000, -200, -1, 0, 1, 299, 300, 1_500, 2_499]) {
+    it('[T15] shows nothing 2,519 ms after it, and shows the start 2,520 ms after it, wherever the moment lies', () => {
+      for (const earlierFinal of [-2_220, -2_000, -1_000, -200, -1, 0, 1, 299, 300, 1_500, 2_519]) {
         const at = (gap: number): Said => ({
           earlierFinal,
           sign: earlierFinal + gap,
           words: 60_000,
         });
-        expect(startOfSpeech(utterance(at(2_499))), String(earlierFinal)).toBe(
-          earlierFinal === -2_200 ? 'early' : 'unknown',
+        expect(startOfSpeech(utterance(at(2_519))), String(earlierFinal)).toBe(
+          earlierFinal === -2_220 ? 'early' : 'unknown',
         );
-        expect(startOfSpeech(utterance(at(2_500))), String(earlierFinal)).toBe('after');
+        expect(startOfSpeech(utterance(at(2_520))), String(earlierFinal)).toBe('after');
       }
     });
 
@@ -121,17 +121,17 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
     });
 
     it('[T15] one so long before the moment that the report cannot be soon after it changes nothing', () => {
-      for (const earlierFinal of [-3_600_000, -60_000, -2_201, -2_200]) {
-        expect(after({ earlierFinal, sign: 300, words: 3_100 }), String(earlierFinal)).toBe(true);
+      for (const earlierFinal of [-3_600_000, -60_000, -2_221, -2_220]) {
+        expect(after({ earlierFinal, sign: 300, words: 3_120 }), String(earlierFinal)).toBe(true);
       }
-      expect(after({ earlierFinal: -2_199, sign: 300, words: 3_100 })).toBe(false);
+      expect(after({ earlierFinal: -2_219, sign: 300, words: 3_120 })).toBe(false);
     });
   });
 
   it('[T15] with a sign before the moment, or with it: no, whatever sign it was and however late the words come', () => {
     for (const start of [true, false]) {
       for (const sign of [-60_000, -1, 0]) {
-        for (const words of [Math.max(sign, 0), 3_100, 3_600_000]) {
+        for (const words of [Math.max(sign, 0), 3_120, 3_600_000]) {
           expect(after({ sign, start, words }), `${String(sign)} and ${String(words)}`).toBe(false);
         }
       }
@@ -140,7 +140,7 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
 
   describe('[T15] a first sign that shows the start: a report of it, 50 ms before the words or more, with words that come late enough', () => {
     it('[T15] yes from the guard window after the moment on, and no 1 ms before that', () => {
-      for (const words of [3_100, 3_600_000]) {
+      for (const words of [3_120, 3_600_000]) {
         expect(after({ sign: 1, words }), String(words)).toBe(false);
         expect(after({ sign: 299, words }), String(words)).toBe(false);
         expect(after({ sign: 300, words }), String(words)).toBe(true);
@@ -153,19 +153,19 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
     });
 
     it.each([
-      ['no words', '', 2_500],
-      ['marks alone', ' ... ', 2_500],
-      ['one word', 'yes', 3_100],
-      ['one word with its marks', 'Yes.', 3_100],
-      ['two words', 'My total?', 3_700],
-      ['three words', 'yes, send it', 4_300],
-      ['six words', 'how many coffees do I have', 6_100],
-      ['six digits in one run', '482156', 9_700],
-      ['six digits apart', '4 8 2 1 5 6', 9_700],
-      ['digits among words', 'make it 12 packets', 6_700],
-      ['a number that takes five words', 'It is 121', 7_300],
+      ['no words', '', 2_520],
+      ['marks alone', ' ... ', 2_520],
+      ['one word', 'yes', 3_120],
+      ['one word with its marks', 'Yes.', 3_120],
+      ['two words', 'My total?', 3_720],
+      ['three words', 'yes, send it', 4_320],
+      ['six words', 'how many coffees do I have', 6_120],
+      ['six digits in one run', '482156', 9_720],
+      ['six digits apart', '4 8 2 1 5 6', 9_720],
+      ['digits among words', 'make it 12 packets', 6_720],
+      ['a number that takes five words', 'It is 121', 7_320],
     ])(
-      '[T15] %s: yes when they come 2,500 ms after the moment and 600 ms for each word, a digit counted as two, and not known 1 ms before that',
+      '[T15] %s: yes when they come 2,520 ms after the moment and 600 ms for each word, a digit counted as two, and not known 1 ms before that',
       (_name, text, limit) => {
         for (const sign of [300, 1_000, limit - 51]) {
           expect(startOfSpeech(utterance({ sign, words: limit - 1, text })), '1 ms before').toBe(
@@ -180,44 +180,44 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
     );
 
     it('[T15] the limit is counted from the moment, and not from the start that was reported', () => {
-      expect(after({ sign: 3_050, words: 3_100 })).toBe(true);
-      expect(after({ sign: 300, words: 3_099 })).toBe(false);
+      expect(after({ sign: 3_070, words: 3_120 })).toBe(true);
+      expect(after({ sign: 300, words: 3_119 })).toBe(false);
     });
 
     it('[T15] the guard window is the one that is handed in, when it is longer than 300 ms', () => {
       expect(after({ sign: 999, words: 5_000, guardMs: 1_000 })).toBe(false);
       expect(after({ sign: 1_000, words: 5_000, guardMs: 1_000 })).toBe(true);
       expect(after({ sign: 300, words: 5_000, guardMs: 301 })).toBe(false);
-      // Another final prompt needs 2,500 ms, or the guard window when that is longer.
-      expect(after({ words: 2_500, earlierFinal: 1_000, guardMs: 1_000 })).toBe(false);
-      expect(after({ words: 2_500, earlierFinal: 2_500, guardMs: 1_000 })).toBe(true);
+      // Another final prompt needs 2,520 ms, or the guard window when that is longer.
+      expect(after({ words: 2_520, earlierFinal: 1_000, guardMs: 1_000 })).toBe(false);
+      expect(after({ words: 2_520, earlierFinal: 2_520, guardMs: 1_000 })).toBe(true);
       expect(after({ words: 3_000, earlierFinal: 2_999, guardMs: 3_000 })).toBe(false);
       expect(after({ words: 3_000, earlierFinal: 3_000, guardMs: 3_000 })).toBe(true);
     });
 
     it('[T15] a shorter one that is handed in is not used: the window is 300 ms then', () => {
       for (const guardMs of [299, 1, 0, -1_000]) {
-        expect(after({ sign: 1, words: 3_100, guardMs }), String(guardMs)).toBe(false);
+        expect(after({ sign: 1, words: 3_120, guardMs }), String(guardMs)).toBe(false);
         expect(after({ sign: 299, words: 5_000, guardMs }), String(guardMs)).toBe(false);
-        expect(after({ sign: 300, words: 3_100, guardMs }), String(guardMs)).toBe(true);
-        expect(after({ words: 2_500, earlierFinal: 2_499, guardMs }), String(guardMs)).toBe(false);
-        expect(after({ words: 2_500, earlierFinal: 2_500, guardMs }), String(guardMs)).toBe(true);
+        expect(after({ sign: 300, words: 3_120, guardMs }), String(guardMs)).toBe(true);
+        expect(after({ words: 2_520, earlierFinal: 2_519, guardMs }), String(guardMs)).toBe(false);
+        expect(after({ words: 2_520, earlierFinal: 2_520, guardMs }), String(guardMs)).toBe(true);
       }
     });
   });
 
   it('[T15] with a first sign of any kind inside a long guard window: no; together with the words after it: no either, since it shows no start', () => {
     for (const start of [true, false]) {
-      const said = { start, words: 3_110, guardMs: 3_100 };
-      expect(startOfSpeech(utterance({ ...said, sign: 3_099 })), String(start)).toBe('early');
-      expect(startOfSpeech(utterance({ ...said, sign: 3_100 })), String(start)).toBe('unknown');
+      const said = { start, words: 3_130, guardMs: 3_120 };
+      expect(startOfSpeech(utterance({ ...said, sign: 3_119 })), String(start)).toBe('early');
+      expect(startOfSpeech(utterance({ ...said, sign: 3_120 })), String(start)).toBe('unknown');
     }
   });
 
   describe('[T15] a first sign that is no report of a start', () => {
     it('[T15] shows none, however long after the window and before the words it came', () => {
       for (const sign of [300, 301, 1_000, 2_549]) {
-        for (const words of [2_599, 2_600, 3_100, 60_000, 3_600_000]) {
+        for (const words of [2_599, 2_600, 3_120, 60_000, 3_600_000]) {
           expect(
             startOfSpeech(utterance({ sign, start: false, words })),
             `${String(sign)} and ${String(words)}`,
@@ -238,7 +238,7 @@ describe('[T15] did an utterance certainly begin after a moment', () => {
   });
 
   it('[T15] a first sign 49 ms before the words shows no start, however late both come, where one 50 ms before is judged by its own time', () => {
-    for (const words of [3_100, 5_600, 60_000, 3_600_000]) {
+    for (const words of [3_120, 5_600, 60_000, 3_600_000]) {
       expect(after({ sign: words - 50, words }), `50 ms before ${String(words)}`).toBe(true);
       expect(after({ sign: words - 49, words }), `49 ms before ${String(words)}`).toBe(false);
       expect(after({ sign: words, words }), `together at ${String(words)}`).toBe(false);

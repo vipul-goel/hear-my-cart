@@ -44,7 +44,6 @@ import {
  */
 
 const YES_OR_NO = 'Please say yes or no.';
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 const HOW_MANY = 'How many should remain?';
 const CANNOT_HELP = "I can't help with that.";
 const COFFEE_CHANGED =
@@ -67,7 +66,10 @@ interface Waits {
   readonly what: string;
   readonly open: (h: ConversationHarness) => Promise<void>;
   readonly question: string;
-  readonly notCounted: string;
+  /** The question once its keys are due. */
+  readonly withKeys: string;
+  /** For a yes that came before the question was heard to its end. */
+  readonly tooEarly: string;
   readonly step: 'facade request.submit' | 'facade request.withdraw';
 }
 
@@ -77,8 +79,10 @@ const DRAFT: Waits = {
     await draftRemoval(h);
   },
   question:
-    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
-  notCounted: 'Nothing was sent yet. Let me ask again.',
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
+  withKeys:
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.',
+  tooEarly: 'That may have come too early, so nothing was sent. Let me ask again.',
   step: 'facade request.submit',
 };
 
@@ -88,8 +92,12 @@ const WITHDRAWAL: Waits = {
     await sendRemoval(h);
     await offerWithdrawal(h);
   },
-  question: 'Do you want to withdraw your request for instant coffee?',
-  notCounted: 'Your request was not withdrawn yet. Let me ask again.',
+  question:
+    'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.',
+  withKeys:
+    'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.',
+  tooEarly:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
   step: 'facade request.withdraw',
 };
 
@@ -156,13 +164,13 @@ describe('[T06] "okay" and its like to a question that waits for a yes or a no',
       expect(await answer(h, 'Okay.')).toEqual([YES_OR_NO, waits.question]);
       for (const words of ['Sure.', 'Okay.', 'Right.']) {
         await hearToTheEnd(h);
-        expect(await answer(h, words), words).toEqual([YES_OR_NO, waits.question + WITH_KEYS]);
+        expect(await answer(h, words), words).toEqual([YES_OR_NO, waits.withKeys]);
       }
       expect(acts(h, waits)).toBe(0);
 
       const mixed = await opened(waits);
-      expect(await answer(mixed, 'Yes.')).toEqual([waits.notCounted, waits.question]);
-      expect(await answer(mixed, 'Okay.')).toEqual([YES_OR_NO, waits.question + WITH_KEYS]);
+      expect(await answer(mixed, 'Yes.')).toEqual([waits.tooEarly, waits.question]);
+      expect(await answer(mixed, 'Okay.')).toEqual([YES_OR_NO, waits.withKeys]);
       expect(acts(mixed, waits)).toBe(0);
     },
   );
@@ -173,7 +181,7 @@ describe('[T06] "okay" and its like to a question that waits for a yes or a no',
       const over = await opened(waits);
       over.interrupt();
       expect(await answer(over, 'Okay.')).toEqual([YES_OR_NO, waits.question]);
-      expect((await answer(over, 'Yes.'))[0]).toBe(waits.notCounted);
+      expect((await answer(over, 'Yes.'))[0]).toBe(waits.tooEarly);
       expect(acts(over, waits)).toBe(0);
 
       const stopped = await opened(waits);

@@ -32,7 +32,8 @@ import { createGate, type CallConsentGate, type SilentCall } from './consent-gat
  * (docs/FEATURES.md, section 6.5). Its lines are the real ones. The stand-in speech queue holds every
  * line until the test has it sent, and knows as the real one does which line was sent last. The
  * stand-in tracker answers for each line what the test has it answer, with or without telling the
- * gate, and can fail to answer.
+ * gate, and can fail to answer. It does not know when a part of a line had been played, unless the
+ * test gives it a way to answer that.
  */
 
 export const GUARD_MS = 300;
@@ -86,6 +87,8 @@ export interface GateHarness {
   begin(): Confirmation;
   /** Sends every line that waits, and gives their words. */
   fresh(): string[];
+  /** The queue renders this line once more, and gives its words. */
+  renderAgain(id: UtteranceId): string;
   /** The call says something else, after sending what waits. */
   sayOther(): void;
   /** The pending confirmation; fails the test when none is pending. */
@@ -117,6 +120,10 @@ export interface GateHarness {
 export interface GateHarnessOptions {
   /** A tracker to use in place of the stand-in. The test tells it itself what it needs to know. */
   readonly tracker?: PlaybackTracker;
+  /** How the stand-in tracker says when a beginning of a line had been played. */
+  readonly playedUpTo?: PlaybackTracker['playedUpTo'];
+  /** The words of a reading, in place of the question alone. */
+  readonly words?: () => string;
   /** False for a queue that cannot say the one line after which the question stays the last. */
   readonly saysFor?: boolean;
   /** Runs as the gate asks for the words of a reading, with what it tells of the readings before. */
@@ -134,7 +141,7 @@ interface Line {
 
 export function gateHarness(
   subject: Subject = 'draft',
-  { tracker, saysFor = true, onReading, onOver }: GateHarnessOptions = {},
+  { tracker, playedUpTo, words, saysFor = true, onReading, onOver }: GateHarnessOptions = {},
 ): GateHarness {
   const scheduler = createFakeScheduler(1_000_000);
   const answers = new Map<UtteranceId, Answering>();
@@ -153,6 +160,7 @@ export function gateHarness(
       return () => listeners.delete(listener);
     },
     observedShapes: () => [],
+    ...(playedUpTo === undefined ? {} : { playedUpTo }),
   };
   const used = tracker ?? standIn;
 
@@ -229,7 +237,7 @@ export function gateHarness(
         },
         readback: (reading) => {
           onReading?.(reading);
-          return h.readable ? QUESTION[subject] : '';
+          return h.readable ? (words?.() ?? QUESTION[subject]) : '';
         },
         readbackWithheld: () => WITHHELD,
         expiresAt: scheduler.now() + LIFE_MS,
@@ -247,6 +255,11 @@ export function gateHarness(
         used.utteranceSent({ id: line.id, priority: 'answer', text, sentAt: scheduler.now() });
       }
       return said.slice(before).map((line) => line.text);
+    },
+    renderAgain(id) {
+      const line = lines.find((item) => item.id === id);
+      if (line === undefined) throw new Error('no such line');
+      return line.utterance.render();
     },
     sayOther() {
       queue({ priority: 'answer', render: () => OTHER });

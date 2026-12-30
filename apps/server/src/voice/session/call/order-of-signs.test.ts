@@ -18,25 +18,27 @@ import { SILENCE_MS } from './silence.js';
 import {
   GUARD_MS,
   LAST_PIECE,
-  NOT_COUNTED,
+  PLAYED,
   READBACK,
+  TOO_EARLY,
   WELL_AFTER_MS,
   eventTracker,
   harness,
   later,
   pending,
+  questionEnds,
   spokenForMs,
   type CallHarness,
 } from './test-support.js';
 
 /*
  * In which order the platform reports what the caller says, and what becomes of words that were begun
- * too early: a yes before the end of the guard window (docs/FEATURES.md, section 6.5;
- * docs/TEST_PLAN.md, T06), or a sentence before the link (section 8 "Before pairing"; T15). In every
- * order played here they do not count, as long as the platform keeps to the times that the rule relies
- * on. One of the tests at random shows what happens when it does not. The flow here says nothing to
- * other words and reports them as worked out at once, as the keypad test flow does, so that nothing
- * but the start of the yes stands against it.
+ * too early: a yes before the end of the question and the guard window after it (docs/FEATURES.md,
+ * section 6.5; docs/TEST_PLAN.md, T06), or a sentence before the link (section 8 "Before pairing";
+ * T15). In every order played here they do not count, as long as the platform keeps to the times that
+ * the rules rely on. One of the tests at random shows what happens when it does not. The flow here
+ * says nothing to other words and reports them as worked out at once, as the keypad test flow does, so
+ * that nothing but the start of the yes stands against it.
  */
 
 const unfinished = (turnState: string): Wire => ({
@@ -74,23 +76,26 @@ describe('[T06] "um" and "yes", both begun before the guard window was over, who
   it.each(CASES)(
     '[T06] the start of the yes is $before, after the words of the first comes $sign, and "yes" comes 1.2 seconds after the window: nothing is sent',
     ({ reported, wires }) => {
-      const h = harness(eventTracker);
-      h.onSpeech = ({ turn }, session) => {
-        session.gate.understood(turn);
-      };
-      h.reading();
-      h.hear(CALLER_ON);
-      later(h, [200, CALLER_OFF]);
-      h.hear(piece(LAST_PIECE), SPEECH_OFF);
-      h.scheduler.advanceBy(GUARD_MS / 2);
-      if (reported) h.hear(CALLER_ON);
-      h.scheduler.advanceBy(GUARD_MS / 2);
-      expect(pending(h)?.state).toBe('armed');
-      later(h, [500, prompt('um')]);
-      h.scheduler.advanceBy(10);
-      h.hear(...wires);
-      later(h, [690, CALLER_OFF], [0, prompt('yes')]);
-      expect(told(h)).not.toContain('consented');
+      for (const played of PLAYED) {
+        const h = harness(eventTracker);
+        h.onSpeech = ({ turn }, session) => {
+          session.gate.understood(turn);
+        };
+        h.asking();
+        h.hear(CALLER_ON);
+        later(h, [200, CALLER_OFF]);
+        questionEnds(h, played);
+        h.scheduler.advanceBy(GUARD_MS / 2);
+        if (reported) h.hear(CALLER_ON);
+        h.scheduler.advanceBy(GUARD_MS / 2);
+        expect(pending(h)?.state).toBe(played === 'as one piece' ? 'armed' : 'reading');
+        later(h, [500, prompt('um')]);
+        expect(pending(h)?.state).toBe('armed');
+        h.scheduler.advanceBy(10);
+        h.hear(...wires);
+        later(h, [690, CALLER_OFF], [0, prompt('yes')]);
+        expect(told(h), played).not.toContain('consented');
+      }
     },
   );
 });
@@ -105,14 +110,16 @@ describe('[T06] a yes begun before the guard window was over, of which the platf
   it.each(SECOND_SOUND)(
     '[T06] the second sound is reported by %s, and the yes comes 0.6 seconds after the window: it sends nothing',
     (_name, wire) => {
-      const h = harness(eventTracker);
-      h.reading();
-      h.hear(piece(LAST_PIECE), SPEECH_OFF);
-      // The caller says the yes now, inside the guard window. Nothing reports that.
-      h.scheduler.advanceBy(GUARD_MS);
-      expect(pending(h)?.state).toBe('armed');
-      later(h, [400, wire], [200, prompt('yes')]);
-      expect(told(h)).not.toContain('consented');
+      for (const played of PLAYED) {
+        const h = harness(eventTracker);
+        h.asking();
+        questionEnds(h, played);
+        // The caller says the yes now, inside the guard window. Nothing reports that.
+        h.scheduler.advanceBy(GUARD_MS);
+        expect(pending(h)?.state).toBe(played === 'as one piece' ? 'armed' : 'reading');
+        later(h, [400, wire], [200, prompt('yes')]);
+        expect(told(h), played).not.toContain('consented');
+      }
     },
   );
 });
@@ -137,16 +144,18 @@ describe('[T06] a yes begun before the guard window was over, whose own start is
   it.each(SECOND_SOUND)(
     '[T06] by %s, 400 ms after the window, with its words 1.9 seconds after it: nothing is sent',
     (_name, wire) => {
-      const h = harness(eventTracker);
-      h.reading();
-      h.hear(piece(LAST_PIECE), SPEECH_OFF);
-      // The caller says the yes now, inside the guard window.
-      h.scheduler.advanceBy(GUARD_MS);
-      expect(pending(h)?.state).toBe('armed');
-      later(h, [400, wire], [1_500, prompt('yes')]);
-      expect(told(h)).toEqual(['answer start-unknown']);
-      h.send();
-      expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+      for (const played of PLAYED) {
+        const h = harness(eventTracker);
+        h.asking();
+        questionEnds(h, played);
+        // The caller says the yes now, inside the guard window.
+        h.scheduler.advanceBy(GUARD_MS);
+        expect(pending(h)?.state).toBe(played === 'as one piece' ? 'armed' : 'reading');
+        later(h, [400, wire], [1_500, prompt('yes')]);
+        expect(told(h), played).toEqual(['answer start-unknown']);
+        h.send();
+        expect(h.fresh()).toEqual([TOO_EARLY, READBACK]);
+      }
     },
   );
 });
@@ -227,18 +236,20 @@ describe('[T06] [T15] words begun before the moment, and a final prompt without 
   it.each(REPORTS)(
     '[T06] a yes begun in the guard window, its start %s, and its word 2.9 seconds after the moment: nothing is sent, and the question comes again',
     (_name, reports) => {
-      for (const wordless of WORDLESS) {
-        const h = harness(eventTracker);
-        h.onSpeech = ({ turn }, session) => {
-          session.gate.understood(turn);
-        };
-        h.reading();
-        h.hear(piece(LAST_PIECE), SPEECH_OFF);
-        // The caller says the yes now. The moment is the end of the guard window.
-        play(h, { reports, wordless, words: 'yes' });
-        expect(told(h), JSON.stringify(wordless)).not.toContain('consented');
-        h.send();
-        expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+      for (const played of PLAYED) {
+        for (const wordless of WORDLESS) {
+          const h = harness(eventTracker);
+          h.onSpeech = ({ turn }, session) => {
+            session.gate.understood(turn);
+          };
+          h.asking();
+          questionEnds(h, played);
+          // The caller says the yes now. The moment is the end of the guard window after the question.
+          play(h, { reports, wordless, words: 'yes' });
+          expect(told(h), `${played}, ${JSON.stringify(wordless)}`).not.toContain('consented');
+          h.send();
+          expect(h.fresh()).toEqual([TOO_EARLY, READBACK]);
+        }
       }
     },
   );
@@ -267,8 +278,8 @@ describe('[T06] a sound that brought no words, and then a yes', () => {
     h.onSpeech = ({ turn }, session) => {
       session.gate.understood(turn);
     };
-    h.reading();
-    h.hear(piece(LAST_PIECE), SPEECH_OFF);
+    h.asking();
+    questionEnds(h, 'as one piece');
     later(h, [100, CALLER_ON], [100, CALLER_OFF], [GUARD_MS - 200, prompt('')]);
     expect(pending(h)?.state).toBe('armed');
     return h;
@@ -279,10 +290,10 @@ describe('[T06] a sound that brought no words, and then a yes', () => {
     later(h, [WELL_AFTER_MS, CALLER_ON], [spokenForMs('yes'), prompt('yes')]);
     expect(told(h)).toEqual(['speech', 'answer began-early']);
     h.send();
-    expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+    expect(h.fresh()).toEqual([TOO_EARLY, READBACK]);
 
     h.scheduler.advanceBy(300);
-    h.hear(...playedOut(NOT_COUNTED, READBACK));
+    h.hear(...playedOut(TOO_EARLY, READBACK));
     h.scheduler.advanceBy(GUARD_MS);
     later(h, [WELL_AFTER_MS, CALLER_ON], [spokenForMs('yes'), prompt('yes')]);
     expect(told(h).at(-1)).toBe('answer consented');
@@ -324,7 +335,7 @@ describe('[T06] a sound that brought no words, and then a yes', () => {
 });
 
 /** When the words of the first of the two come, from the moment on: before it, at it and after it. */
-const FIRST_WORDS_AT = [-1_000, -200, 0, 300, 500, 1_500, 2_499];
+const FIRST_WORDS_AT = [-1_000, -200, 0, 300, 500, 1_500, 2_519];
 /** The latest that words begun before the moment can come after it, by what the rule relies on. */
 const latestWordsAt = (words: string): number =>
   WORDS_HANDED_OVER_MS + SPEECH_PER_WORD_MS * words.split(' ').length - 1;
@@ -378,7 +389,7 @@ describe('[T06] [T15] two sentences begun before the moment, by when the words o
   it.each(FIRST_WORDS_AT)(
     '[T06] [T15] %i ms after it: the second is not taken as begun after it, whatever is reported in between, with its words at any time that the rule allows for them',
     (firstWordsAt) => {
-      const signs = [10, 300, 1_000, 2_499].flatMap((gap) =>
+      const signs = [10, 300, 1_000, 2_519].flatMap((gap) =>
         [true, false].map((reportsStart) => ({ at: firstWordsAt + gap, reportsStart })),
       );
       for (const reported of [true, false]) {
@@ -402,9 +413,9 @@ describe('[T06] [T15] two sentences begun before the moment, by when the words o
     },
   );
 
-  it('[T15] at every millisecond from 0 to 2,499 for the words of the first, both are marked, with signs and without', () => {
+  it('[T15] at every millisecond from 0 to 2,519 for the words of the first, both are marked, with signs and without', () => {
     const words = 'is anybody there';
-    for (let firstWordsAt = 0; firstWordsAt < 2_500; firstWordsAt += 1) {
+    for (let firstWordsAt = 0; firstWordsAt < 2_520; firstWordsAt += 1) {
       for (const reported of [true, false]) {
         for (const sign of [
           undefined,
@@ -427,10 +438,12 @@ describe('[T06] [T15] two sentences begun before the moment, by when the words o
     }
   });
 
-  it.each([0, 300, 500, 1_500, 2_499])(
-    '[T06] on a whole call, with the words of the first %i ms after the guard window, and "yes" within the time that the rule takes for it: nothing is sent',
+  it.each([0, 300, 500, 1_500, 2_519])(
+    '[T06] on a whole call, with the words of the first %i ms after the question and the guard window, and "yes" within the time that the rule takes for it: nothing is sent',
     (firstWordsAt) => {
-      for (const { wires } of AFTER_THE_FIRST) {
+      for (const [played, { wires }] of PLAYED.flatMap((how) =>
+        AFTER_THE_FIRST.map((after) => [how, after] as const),
+      )) {
         for (const gap of [10, 400]) {
           const wordsAt = Math.min(firstWordsAt + gap + 100, latestWordsAt('yes'));
           for (const secondWordsAt of [wordsAt, latestWordsAt('yes')]) {
@@ -438,8 +451,8 @@ describe('[T06] [T15] two sentences begun before the moment, by when the words o
             h.onSpeech = ({ turn }, session) => {
               session.gate.understood(turn);
             };
-            h.reading();
-            h.hear(piece(LAST_PIECE), SPEECH_OFF);
+            h.asking();
+            questionEnds(h, played);
             h.scheduler.advanceBy(GUARD_MS / 2);
             h.hear(CALLER_ON);
             h.scheduler.advanceBy(GUARD_MS / 2);
@@ -447,20 +460,19 @@ describe('[T06] [T15] two sentences begun before the moment, by when the words o
             h.scheduler.advanceBy(gap);
             h.hear(...wires);
             later(h, [secondWordsAt - firstWordsAt - gap, prompt('yes')]);
-            expect(h.told.join(), `${String(gap)}, ${String(secondWordsAt)}`).not.toContain(
-              'consented',
-            );
+            const name = `${played}, ${String(gap)}, ${String(secondWordsAt)}`;
+            expect(h.told.join(), name).not.toContain('consented');
           }
         }
       }
     },
   );
 
-  it('[T06] a report 2,499 ms after the words of the first shows nothing, and one 2,500 ms after them shows the start of the next, wherever the moment lies', () => {
+  it('[T06] a sign 2,519 ms after the words of the first shows nothing, and with one 2,520 ms after them the next is known to be new, wherever the moment lies', () => {
     for (const firstWordsAt of FIRST_WORDS_AT) {
       for (const [gap, start] of [
-        [2_499, 'unknown'],
-        [2_500, 'after'],
+        [2_519, 'unknown'],
+        [2_520, 'after'],
       ] as const) {
         const second = secondOfTwo({
           reported: false,
@@ -493,10 +505,10 @@ describe('[T06] a report that comes late, after the words that it belongs to', (
       later(h, [3_000, CALLER_ON], [600, prompt('yes')]);
       expect(told(h)).toEqual(['speech', 'answer start-unknown']);
       h.send();
-      expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
+      expect(h.fresh()).toEqual([TOO_EARLY, READBACK]);
 
       h.scheduler.advanceBy(300);
-      h.hear(...playedOut(NOT_COUNTED, READBACK));
+      h.hear(...playedOut(TOO_EARLY, READBACK));
       h.scheduler.advanceBy(GUARD_MS);
       later(h, [WELL_AFTER_MS, CALLER_ON], [spokenForMs('yes'), prompt('yes')]);
       expect(told(h).at(-1)).toBe('answer consented');
@@ -531,11 +543,8 @@ describe('[T06] an interruption by the caller’s voice, and then the unfinished
     expect(h.fresh().at(-1)).toBe(READBACK);
   });
 
-  it('[T06] [T15] the interruption is the first sign, and shows no start; the prompt after it makes none known', () => {
-    for (const [first, began] of [
-      [false, 'unknown'],
-      [true, 'after'],
-    ] as const) {
+  it('[T06] [T15] the interruption is the first sign, and shows no start; the prompt after it makes none known for the first words after the link, and a yes that comes late enough needs none', () => {
+    for (const first of [false, true]) {
       const clock = createFakeScheduler(1_000_000);
       const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
       open.startsAfresh();
@@ -546,8 +555,10 @@ describe('[T06] an interruption by the caller’s voice, and then the unfinished
       open.sign(true);
       clock.advanceBy(60_000);
       const ended = open.ended('yes');
-      expect(ended.began(moment)).toBe(began);
-      expect(ended.begunBefore).toBe(began !== 'after');
+      expect(ended.begunBefore).toBe(!first);
+      expect(ended.began(moment)).toBe('after');
+      // The interruption is a sign of the yes all the same: one too early is against it.
+      expect(ended.began(moment + 3_000)).toBe('early');
     }
   });
 });
@@ -570,10 +581,10 @@ describe('[F08] an unfinished prompt with a question that waits for a yes', () =
 });
 
 /*
- * A platform that keeps to what the rule relies on, and to nothing else. From the beginning of a
- * sentence to its words it takes less than 2,500 ms and 600 ms for each word that was transcribed,
+ * A platform that keeps to what the rules rely on, and to nothing else. From the beginning of a
+ * sentence to its words it takes less than 2,520 ms and 600 ms for each word that was transcribed,
  * and slow speech, a pause and a sound that is left out of the words are part of that. The words come
- * less than 2,500 ms after the end of the sentence, and before those of the next. When the caller
+ * less than 2,520 ms after the end of the sentence, and before those of the next. When the caller
  * begins is reported at once, late, more than once, or never. A final prompt without a word can come
  * at any time.
  *

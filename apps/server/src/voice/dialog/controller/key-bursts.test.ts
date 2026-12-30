@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import type { SpokenItem } from '../../../services/facade.js';
 import { codePrompt } from '../../templates/pairing/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
-import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import { ANSWER_KEYS, draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type { DtmfKey } from '../../twilio/types.js';
 import {
@@ -386,15 +386,24 @@ function opened(h: ConversationHarness): string {
 }
 
 /** The readback of the draft the call holds now. */
-function readbackNow(h: ConversationHarness): string {
+function readbackNow(h: ConversationHarness, ending?: typeof ANSWER_KEYS): string {
   const facts = h.fakes.draft.current();
   if (facts === null) throw new Error('expected a draft');
-  return draftReadback(facts);
+  return draftReadback(facts, ending);
 }
 
-/** What the gate reads for what waits for its key: the readback of the draft, or the offer. */
-function readingOf(h: ConversationHarness, subject: WaitingSubject): string {
-  return subject === 'draft' ? readbackNow(h) : withdrawOffer(lineOf(h, COFFEE).item);
+/**
+ * What the gate reads for what waits for its key: the readback of the draft, or the offer, with its
+ * keys when that ending is given.
+ */
+function readingOf(
+  h: ConversationHarness,
+  subject: WaitingSubject,
+  ending?: typeof ANSWER_KEYS,
+): string {
+  return subject === 'draft'
+    ? readbackNow(h, ending)
+    : withdrawOffer(lineOf(h, COFFEE).item, ending);
 }
 
 /** The answer to 3: the total of the bill now. */
@@ -1510,8 +1519,8 @@ interface ResolverLine {
   readonly resolution: Resolution;
   /** The line as it is worded when a confirmation waits for its answer as it is sent: alone. */
   readonly words: (h: ConversationHarness) => string;
-  /** What the question read again after it ends with: its keys, from the second failure in a row. */
-  readonly ending: string;
+  /** Whether the question read again after it has its keys: from the second failure in a row. */
+  readonly withKeys: boolean;
 }
 
 const RESOLVER_LINES: readonly ResolverLine[] = [
@@ -1520,7 +1529,7 @@ const RESOLVER_LINES: readonly ResolverLine[] = [
     ids: '[T12][F04]',
     resolution: TIMED_OUT,
     words: () => recoveryText('timeout', 'waiting'),
-    ending: '',
+    withKeys: false,
   },
   {
     what: 'the line after two questions back',
@@ -1528,18 +1537,18 @@ const RESOLVER_LINES: readonly ResolverLine[] = [
     resolution: TWO_QUESTIONS_BACK,
     words: () => recoveryText('clarificationLimit', 'waiting'),
     // It counts as the second in a row, whatever came before it.
-    ending: ' Say yes or no, or press 1 for yes, 2 for no.',
+    withKeys: true,
   },
   {
     what: 'the refusal of an unsupported request',
     ids: '[F04]',
     resolution: UNSUPPORTED,
     words: (h) => refusalText(h.fakes.query.view(), 'unsupported', null, 'waiting'),
-    ending: '',
+    withKeys: false,
   },
 ];
 
-for (const { what, ids, resolution, words, ending } of RESOLVER_LINES) {
+for (const { what, ids, resolution, words, withKeys } of RESOLVER_LINES) {
   it(`${ids} staffed call: ${what}, then the hash key before it is sent: only the item line`, async () => {
     const c = await linkedCall('staffed');
     await says(c, resolution);
@@ -1563,12 +1572,13 @@ for (const { what, ids, resolution, words, ending } of RESOLVER_LINES) {
 
   for (const subject of ['draft', 'withdrawal'] as const) {
     const waiting = subject === 'draft' ? 'draft' : 'offer';
-    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the line, then the question read again${ending === '' ? '' : ' with its keys'}, for which the key came too early; once the caller cuts that reading off too, the hash key ends the confirmation, then the item line`, async () => {
+    it(`${ids} ${waiting}, stopped: ${what}, then the hash key before it is sent: the line, then the question read again${withKeys ? ' with its keys' : ''}, for which the key came too early; once the caller cuts that reading off too, the hash key ends the confirmation, then the item line`, async () => {
       const c = await stoppedCall(subject);
       const item = lineOf(c.h, COFFEE).item;
       await says(c, resolution);
       c.h.press('#');
-      expect(await heard(c.h)).toEqual([words(c.h), readingOf(c.h, subject) + ending]);
+      const question = readingOf(c.h, subject, withKeys ? ANSWER_KEYS : undefined);
+      expect(await heard(c.h)).toEqual([words(c.h), question]);
       expect(await saidWithin(c.h, coalesceMs(c.h))).toEqual([keyResultText('early', subject)]);
       expect(await cutIn(c.h)).toEqual([stoppedLine(c.h)]);
       c.h.press('#');

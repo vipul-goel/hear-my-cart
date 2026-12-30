@@ -57,8 +57,13 @@ const KEYPAD_NOTHING_WAITING =
 const CANNOT_HELP = "I can't help with that.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
 const HOW_MANY = 'How many should remain?';
-const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
-/** What a question ends with once the caller was not understood twice in a row. */
+const OFFER_QUESTION =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
+/** The same once the caller was not understood twice in a row. */
+const OFFER_QUESTION_WITH_KEYS =
+  'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.';
+/** What the question of a request is followed by, and in its place once its keys are due. */
+const HOW_TO_ANSWER = ' Please say yes to send it, or no to cancel it.';
 const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const OFFER_TOO_EARLY =
@@ -164,6 +169,12 @@ async function removalRead(h: ConversationHarness): Promise<string> {
   const words = readingInFlight(h);
   h.fresh();
   return words;
+}
+
+/** This readback as it is read once its keys are due: they take the place of its last sentence. */
+function withItsKeys(readback: string): string {
+  expect(readback.endsWith(HOW_TO_ANSWER), 'it ends with how to answer it in words').toBe(true);
+  return `${readback.slice(0, -HOW_TO_ANSWER.length)}${WITH_KEYS}`;
 }
 
 /** The removal of instant coffee, read back and heard to the end. Returns the readback's words. */
@@ -325,23 +336,26 @@ describe('[T06] words answered with a question back, the recovery prompt or the 
       resolution: KEYPAD,
       line: USE_KEYPAD,
       again: 'the question again with its keys, as that line counts as the second in a row',
-      ending: WITH_KEYS,
+      keys: true,
     },
     {
       what: 'the line that the call cannot help',
       resolution: UNSUPPORTED,
       line: CANNOT_HELP,
       again: 'the question again',
-      ending: '',
+      keys: false,
     },
   ])(
     '[T06] $what while the removal waits armed: the line alone, then $again; a 1 before it has been heard sends nothing, and one 1 after it sends once',
-    async ({ resolution, line, ending }) => {
+    async ({ resolution, line, keys }) => {
       const { h, resolver } = await call();
       const readback = await removalArmed(h);
       resolver.next = resolution;
       const answered = await turn(h, 'The coffee.');
-      expect(answered.said, 'what the caller hears').toEqual([line, readback + ending]);
+      expect(answered.said, 'what the caller hears').toEqual([
+        line,
+        keys ? withItsKeys(readback) : readback,
+      ]);
       await expectReadAgain(h);
       await expectSentByOne(h);
     },
@@ -360,7 +374,7 @@ describe('[T06] words answered with a question back, the recovery prompt or the 
     const keypad = await turn(h, 'The coffee.');
     expect(keypad.said, 'what the caller hears for the next words').toEqual([
       USE_KEYPAD,
-      `${OFFER_QUESTION}${WITH_KEYS}`,
+      OFFER_QUESTION_WITH_KEYS,
     ]);
 
     await expectReadAgain(h);
@@ -453,7 +467,7 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     const keypad = await turn(h, 'The coffee.');
     expect(keypad.said, 'what the caller hears for the next words').toEqual([
       USE_KEYPAD,
-      `${readback}${WITH_KEYS}`,
+      withItsKeys(readback),
     ]);
     await expectReadAgain(h);
     await expectSentByOne(h);
@@ -472,7 +486,7 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     const keypad = await turn(h, 'The coffee.', 0);
     expect(keypad.said, 'what the caller hears for the next words').toEqual([
       USE_KEYPAD,
-      `${readback}${WITH_KEYS}`,
+      withItsKeys(readback),
     ]);
     await h.settle(HOLD_WAIT_MS);
     expect(h.fresh(), 'what the caller hears by itself after that').toEqual([]);
@@ -514,7 +528,7 @@ describe('[T06] while a confirmation waits, the recovery prompt is worded when i
     await h.settle(TURN_MS);
     expect(h.fresh(), 'what the caller hears').toEqual([
       RECOVERY,
-      `${readback}${WITH_KEYS}`,
+      withItsKeys(readback),
       TOO_EARLY,
     ]);
     expect(sends(h), 'requests sent').toBe(0);
@@ -612,7 +626,7 @@ describe('[T06] while the reading a 7 asked for is withheld, as the bill cannot 
 
     await billBackWithReplaysStopped(h);
     expect(await pressed(h, '7'), 'what 7 says once the bill can be checked').toEqual([
-      `${readback}${WITH_KEYS}`,
+      withItsKeys(readback),
     ]);
     expect(sends(h), 'requests sent').toBe(0);
   });

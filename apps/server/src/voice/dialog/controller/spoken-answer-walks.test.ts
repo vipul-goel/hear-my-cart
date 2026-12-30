@@ -56,9 +56,12 @@ const ONE_HELD: readonly string[] = [
 ];
 /** How the line begins that is said in place of a reading while the bill cannot be checked. */
 const NO_READING = 'I cannot check the bill right now, so I cannot read your request back.';
-/** A question that waits for its answer, as it is read: by itself, with the keys, or for them alone. */
+/**
+ * A question that waits for its answer, as it is read, and the one sentence after it on how to answer:
+ * in words, with the keys, or for them alone.
+ */
 const QUESTION =
-  /(?:Ask the cashier [^?]*\?|^Do you want to withdraw [^?]*\?)(?: Say yes or no, or press 1 for yes, 2 for no\.| Press 1 for yes, 2 for no\.)?$/u;
+  /(?:Ask the cashier [^?]*\?(?: Please say yes to send it, or no to cancel it\.| Say yes or no, or press 1 for yes, 2 for no\.| Press 1 for yes, 2 for no\.)|^Do you want to withdraw [^?]*\?(?: Please say yes to withdraw it, or no to keep it\.| Say yes or no, or press 1 for yes, 2 for no\.| Press 1 for yes, 2 for no\.))$/u;
 /** Read for the keys alone, as while speech is paused, it is a question that no yes can settle. */
 const FOR_KEYS_ALONE = /\? Press 1 for yes, 2 for no\.$/u;
 /** What the caller hears of a question that a no or a 2 cancelled. */
@@ -103,9 +106,9 @@ const BEFORE_MS = [0, 1, GUARD_MS, 1_000, 2_000, 3_000, 3_000, 3_500, 3_500, 6_0
 const SPEAKING_MS = [60, 500, 900, 1_500] as const;
 /**
  * A yes comes at least so long after the question and its guard window, and so much longer for each
- * of its words; or other words of the caller came at least the first of these after it.
+ * of its words. Other words of the caller before it make up for nothing.
  */
-const WORDS_LATE_MS = 2_500;
+const WORDS_LATE_MS = 2_520;
 const FOR_EACH_WORD_MS = 600;
 /** Within so long of the caller's words, with nobody saying more, the call has said something. */
 const ANSWERED_WITHIN_MS = 3_000;
@@ -192,8 +195,8 @@ class Talk {
   private linesAtSign = 0;
   /** The caller made a sound that no words have followed yet: it counts as the next words' own. */
   private sound = false;
-  /** When the words of the caller came, the last ones at the end. */
-  private readonly wordsAt: number[] = [];
+  /** When the last words of the caller came. */
+  private wordsAt = -Infinity;
   /** How many lines had been said at the platform's last report of the call's own speech. */
   private linesReported: number | null = null;
   /** When each question, by its place among the lines said, was heard to its end. */
@@ -249,7 +252,7 @@ class Talk {
     if (message === INTERRUPT) this.sound = true;
     else if (message.type === 'prompt') {
       this.sound = false;
-      this.wordsAt.push(this.h.scheduler.now());
+      this.wordsAt = this.h.scheduler.now();
     }
     // Words and keys end the wait that a late question back began, or take it over.
     if (message !== CALLER_ON && message !== CALLER_OFF && message !== INTERRUPT) {
@@ -594,7 +597,7 @@ class Talk {
     const isYes = YES.some((yes) => yes === words);
     // An outcome that the caller's voice cut off can be said again before the words are over.
     const nothingSince = lines.at(-1) === YES_OR_NO;
-    if (asked && nothingSince && reported && heard && pending && isYes) {
+    if (asked && nothingSince && heard && pending && isYes) {
       this.askedOutright += 1;
       const came = this.lastResult();
       expect(came, `what "${words}" came to after "${lines.slice(-5).join('" "')}"`).toMatch(
@@ -636,9 +639,8 @@ class Talk {
     if (heardAt === undefined) return 'the question was not heard to its end';
     const from = heardAt + GUARD_MS;
     if (!(beganAt > from)) return 'they began too early';
-    const [before = -Infinity, came = -Infinity] = this.wordsAt.slice(-2);
     const inTime = WORDS_LATE_MS + FOR_EACH_WORD_MS * words.split(' ').length;
-    if (came - from < inTime && before - from < WORDS_LATE_MS) return 'they came too soon';
+    if (this.wordsAt - from < inTime) return 'they came too soon';
     return null;
   }
 

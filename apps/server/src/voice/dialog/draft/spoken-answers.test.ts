@@ -31,9 +31,13 @@ import { KEYS_AFTER_FAILED_ANSWERS, createDraftDialog } from './index.js';
  */
 
 const REMOVAL =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const REMOVAL_WITH_KEYS =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
+const OFFER_WITH_KEYS =
+  'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.';
 /** The dialog by itself says how to hear the status in words: the key form is the conversation's. */
 const STATUS_CHANGED =
   'The status of your request changed, so it was not withdrawn. You can ask for its status.';
@@ -175,7 +179,10 @@ interface Waits {
   readonly what: string;
   readonly open: (r: Rig) => Promise<void>;
   readonly question: string;
+  /** The question as it is read once its keys are due. */
+  readonly withKeys: string;
   readonly notCounted: string;
+  readonly tooEarly: string;
   /** How many sends and withdrawals it took to bring the call here. */
   readonly before: number;
 }
@@ -184,14 +191,18 @@ const DRAFT: Waits = {
   what: 'a draft',
   open: drafted,
   question: REMOVAL,
+  withKeys: REMOVAL_WITH_KEYS,
   notCounted: sessionPrompts.answerNotCounted('draft'),
+  tooEarly: sessionPrompts.answerTooEarly('draft'),
   before: 0,
 };
 const WITHDRAWAL: Waits = {
   what: 'an offer to withdraw',
   open: offered,
   question: OFFER,
+  withKeys: OFFER_WITH_KEYS,
   notCounted: sessionPrompts.answerNotCounted('withdrawal'),
+  tooEarly: sessionPrompts.answerTooEarly('withdrawal'),
   before: 1,
 };
 const BOTH = [DRAFT, WITHDRAWAL];
@@ -268,9 +279,9 @@ describe('[T06] the question names its keys once two answers in a row have come 
 
   it.each(BOTH)('[T06] $what: answers that the gate did not count', async (waits) => {
     const r = await opened(waits);
-    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
-    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
-    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+    expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.question]);
+    expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.withKeys]);
+    expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.withKeys]);
     expect(r.answers).toEqual(['not-armed', 'not-armed', 'not-armed']);
   });
 
@@ -278,14 +289,14 @@ describe('[T06] the question names its keys once two answers in a row have come 
     const r = await opened(waits);
     r.onSpeech = comesTo('unclear')(r);
     expect(await r.says('Tell me a story.')).toEqual([waits.question]);
-    expect(await r.says('Tell me a story.')).toEqual([waits.question + WITH_KEYS]);
+    expect(await r.says('Tell me a story.')).toEqual([waits.withKeys]);
   });
 
   it.each(BOTH)('[T06] $what: one of each', async (waits) => {
     const r = await opened(waits);
     r.onSpeech = comesTo('unclear')(r);
     expect(await r.says('Tell me a story.')).toEqual([waits.question]);
-    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+    expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.withKeys]);
   });
 
   /** The ways in which an answer comes to nothing, and what the call says for each before the question. */
@@ -295,9 +306,9 @@ describe('[T06] the question names its keys once two answers in a row have come 
     readonly before: (waits: Waits) => readonly string[];
   }[] = [
     {
-      kind: 'a yes that did not count',
+      kind: 'a yes that came too early',
       happens: (r) => r.says('Yes.'),
-      before: ({ notCounted }) => [notCounted],
+      before: ({ tooEarly }) => [tooEarly],
     },
     {
       kind: 'a 1 that was held',
@@ -331,10 +342,7 @@ describe('[T06] the question names its keys once two answers in a row have come 
     async ({ waits, first, second }) => {
       const r = await opened(waits);
       expect(await first.happens(r)).toEqual([...first.before(waits), waits.question]);
-      expect(await second.happens(r)).toEqual([
-        ...second.before(waits),
-        waits.question + WITH_KEYS,
-      ]);
+      expect(await second.happens(r)).toEqual([...second.before(waits), waits.withKeys]);
       expect(r.acted()).toBe(waits.before);
     },
   );
@@ -347,7 +355,7 @@ describe('[T06] the question names its keys once two answers in a row have come 
       r.onSpeech = comesTo('answered')(r);
       expect(await r.says('What is my total?')).toEqual([waits.question]);
       expect(await second.happens(r)).toEqual([...second.before(waits), waits.question]);
-      expect(await first.happens(r)).toEqual([...first.before(waits), waits.question + WITH_KEYS]);
+      expect(await first.happens(r)).toEqual([...first.before(waits), waits.withKeys]);
       expect(r.acted()).toBe(waits.before);
     },
   );
@@ -357,9 +365,9 @@ describe('[T06] the question names its keys once two answers in a row have come 
     async (waits) => {
       const r = await opened(waits);
       r.onSpeech = comesTo('asked')(r);
-      expect(await r.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      expect(await r.says('Which keys?')).toEqual([waits.withKeys]);
       r.onSpeech = comesTo('answered')(r);
-      expect(await r.says('What is the status?')).toEqual([waits.question + WITH_KEYS]);
+      expect(await r.says('What is the status?')).toEqual([waits.withKeys]);
       r.onSpeech = (turn, session) => {
         r.dialog.asking?.answered();
         comesTo('answered')(r)(turn, session);
@@ -373,15 +381,15 @@ describe('[T06] the question names its keys once two answers in a row have come 
     async (waits) => {
       const r = await opened(waits);
       r.onSpeech = comesTo('asked')(r);
-      expect(await r.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      expect(await r.says('Which keys?')).toEqual([waits.withKeys]);
       await r.hear();
       r.onSpeech = comesTo('repeat')(r);
-      expect(await r.says('Say it again.')).toEqual([waits.question + WITH_KEYS]);
+      expect(await r.says('Say it again.')).toEqual([waits.withKeys]);
       await r.hear();
       r.dialog.asking?.answered();
       expect(await r.says('Say it again.')).toEqual([waits.question]);
       // The count began again too: this is the first that came to nothing.
-      expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.question]);
     },
   );
 
@@ -392,7 +400,7 @@ describe('[T06] the question names its keys once two answers in a row have come 
       await r.hear();
       expect(await r.says('Say it again.')).toEqual([waits.question]);
     }
-    expect(await r.says('Yes.')).toEqual([waits.notCounted, waits.question]);
+    expect(await r.says('Yes.')).toEqual([waits.tooEarly, waits.question]);
   });
 
   it('[T06] the next request starts with none, and what is told of one is not kept for another', async () => {
@@ -401,7 +409,7 @@ describe('[T06] the question names its keys once two answers in a row have come 
     await r.says('Yes.');
     await drafted(r);
     expect(r.h.fresh(), 'the new request').toEqual([REMOVAL]);
-    expect(await r.says('Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
+    expect(await r.says('Yes.')).toEqual([DRAFT.tooEarly, REMOVAL]);
   });
 
   it.each(PAIRS)(
@@ -464,10 +472,10 @@ describe('[T06] the question names its keys once two answers in a row have come 
         for (let failed = 0; failed < before; failed += 1) await r.says('Yes.');
         expect(count(), 'before it').toBe(before);
         r.onSpeech = offersTheKeypad(r);
-        expect(await r.says('The coffee.')).toEqual([waits.question + WITH_KEYS]);
+        expect(await r.says('The coffee.')).toEqual([waits.withKeys]);
         expect(count(), `after it, from ${String(before)}`).toBe(after);
         r.onSpeech = comesTo('unclear')(r);
-        expect(await r.says('Tell me a story.')).toEqual([waits.question + WITH_KEYS]);
+        expect(await r.says('Tell me a story.')).toEqual([waits.withKeys]);
         expect(count(), 'the next one counts as one more').toBe(after + 1);
         expect(r.acted()).toBe(waits.before);
       }
@@ -498,7 +506,7 @@ describe('[T06] the question names its keys once two answers in a row have come 
       expect(r.h.fresh(), 'it has nothing read').toEqual([]);
       expect(await second.happens(r)).toEqual([...second.before(waits), waits.question]);
       expect(count()).toBe(1);
-      expect(await first.happens(r)).toEqual([...first.before(waits), waits.question + WITH_KEYS]);
+      expect(await first.happens(r)).toEqual([...first.before(waits), waits.withKeys]);
       expect(r.acted()).toBe(waits.before);
     },
   );
@@ -508,15 +516,15 @@ describe('[T06] the question names its keys once two answers in a row have come 
     async (waits) => {
       const asked = await opened(waits);
       asked.onSpeech = comesTo('asked')(asked);
-      expect(await asked.says('Which keys?')).toEqual([waits.question + WITH_KEYS]);
+      expect(await asked.says('Which keys?')).toEqual([waits.withKeys]);
       asked.dialog.asking?.askedBack?.();
       asked.onSpeech = comesTo('repeat')(asked);
       await asked.hear();
-      expect(await asked.says('Say it again.')).toEqual([waits.question + WITH_KEYS]);
+      expect(await asked.says('Say it again.')).toEqual([waits.withKeys]);
 
       const offeredKeypad = await opened(waits);
       offeredKeypad.onSpeech = offersTheKeypad(offeredKeypad);
-      expect(await offeredKeypad.says('The coffee.')).toEqual([waits.question + WITH_KEYS]);
+      expect(await offeredKeypad.says('The coffee.')).toEqual([waits.withKeys]);
       offeredKeypad.dialog.asking?.askedBack?.();
       offeredKeypad.onSpeech = comesTo('repeat')(offeredKeypad);
       await offeredKeypad.hear();

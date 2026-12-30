@@ -1,7 +1,13 @@
 import type { IntentFailure } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { ANSWER_KEYS, draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import {
+  ANSWER_KEYS,
+  ANSWER_TO_SEND,
+  ANSWER_TO_WITHDRAW,
+  draftReadback,
+  withdrawOffer,
+} from '../../templates/readback/index.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
 import {
   COFFEE,
@@ -291,7 +297,7 @@ describe('[T02][F06] while a confirmation waits for its answer, "I\'m finished."
           const lines = await says(h, { ...said, asked: 1 });
           expect(lines).toEqual([
             CANNOT_HELP,
-            draftReadback(facts, index === 1 ? ANSWER_KEYS : ''),
+            draftReadback(facts, index === 1 ? ANSWER_KEYS : ANSWER_TO_SEND),
           ]);
         }
         expect(h.callSession.gate.pending()?.subject).toEqual(pending?.subject);
@@ -320,7 +326,10 @@ describe('[T02][F06] while a confirmation waits for its answer, "I\'m finished."
         const { item } = lineOf(h, COFFEE);
         for (const [index, said] of [BY_LIST, BY_MODEL].entries()) {
           const lines = await says(h, { ...said, asked: 1 });
-          expect(lines).toEqual([CANNOT_HELP, withdrawOffer(item, index === 1 ? ANSWER_KEYS : '')]);
+          expect(lines).toEqual([
+            CANNOT_HELP,
+            withdrawOffer(item, index === 1 ? ANSWER_KEYS : ANSWER_TO_WITHDRAW),
+          ]);
         }
         expect(h.callSession.gate.pending()?.subject).toEqual(pending?.subject);
         expect(h.fakes.calls.slice(made)).toEqual([]);

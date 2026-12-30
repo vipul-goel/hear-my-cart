@@ -27,8 +27,10 @@ import {
   GUARD_MS,
   LAST_PIECE,
   NOT_COUNTED,
+  PLAYED,
   QUIET_MS,
   READBACK,
+  TOO_EARLY,
   TRACKERS,
   UNCERTAIN,
   WELL_AFTER_MS,
@@ -36,8 +38,10 @@ import {
   eventTracker,
   harness,
   pending,
+  questionEnds,
   spokenForMs,
   type CallHarness,
+  type Played,
   type Track,
 } from './test-support.js';
 
@@ -70,11 +74,15 @@ function playedOut(h: CallHarness, text: string): void {
   scripted?.finish();
 }
 
-/** The question is said and heard to its end, and the guard window has passed. */
-function heard(h: CallHarness): void {
-  h.reading();
-  h.hear(piece(LAST_PIECE), SPEECH_OFF);
-  scripted?.finish();
+/**
+ * The question is said and heard to its end, and the guard window has passed: the time is the moment
+ * that a yes must have begun after. Unless the test says otherwise the readback is played as one piece,
+ * so that this is also when a 1 begins to count.
+ */
+function heard(h: CallHarness, played: Played = 'as one piece'): void {
+  h.asking();
+  questionEnds(h, played);
+  if (played === 'as one piece') scripted?.finish();
   h.scheduler.advanceBy(GUARD_MS);
 }
 
@@ -165,7 +173,7 @@ describe.each(KINDS)('[T06] a spoken answer on a call with $name', ({ track, tel
     h.scheduler.advanceBy(700);
     h.hear(CALLER_OFF, prompt('yes'));
     expect(told(h)).toEqual(['answer not-armed']);
-    askedAgain(h, NOT_COUNTED);
+    askedAgain(h, TOO_EARLY);
     h.scheduler.advanceBy(QUIET_MS);
     expect(h.fresh(), 'and not a second time').toEqual([]);
   });
@@ -266,8 +274,8 @@ describe.each(KINDS)('[T06] a spoken answer on a call with $name', ({ track, tel
       expect(unknown.told).not.toContain('consented');
     });
 
-    it('[T06] a yes of which nothing shows when it began is the gate’s however late it comes, and sends nothing: the caller hears that, and the question', () => {
-      for (const afterMs of [500, 2_600, 3_100, 4_900]) {
+    it('[T06] a yes of which nothing shows when it began goes by the time of its word alone: until 3.12 seconds after it was sent it is the gate’s, and the caller hears that it sent nothing, and the question; from then on it is the flow’s, and sends nothing either', () => {
+      for (const afterMs of [500, 2_600, 3_019, 3_020, 3_100, 4_900]) {
         for (const signs of [
           [],
           [prompt('ye', false)],
@@ -280,7 +288,14 @@ describe.each(KINDS)('[T06] a spoken answer on a call with $name', ({ track, tel
           h.scheduler.advanceBy(afterMs);
           h.hear(...signs);
           h.scheduler.advanceBy(100);
+          const before = h.session.gate.pending()?.id;
           h.hear(prompt('yes'));
+          if (afterMs + 100 >= 3_120) {
+            expect(told(h), String(afterMs)).toEqual(['speech']);
+            expect(judged(h), 'the gate was not offered it').toEqual([]);
+            expect(h.session.gate.pending()?.id).toBe(before);
+            continue;
+          }
           expect(told(h), String(afterMs)).toHaveLength(1);
           expect(told(h)[0], String(afterMs)).toMatch(
             tells ? /^answer start-unknown$/ : /^answer (uncertain|not-armed)$/,
@@ -288,17 +303,17 @@ describe.each(KINDS)('[T06] a spoken answer on a call with $name', ({ track, tel
           h.send();
           const heardNext = h.fresh();
           expect(heardNext).toHaveLength(2);
-          expect(tells ? [NOT_COUNTED] : [NOT_COUNTED, UNCERTAIN]).toContain(heardNext[0]);
+          expect(heardNext[0]).toBe(told(h)[0] === 'answer uncertain' ? UNCERTAIN : TOO_EARLY);
           expect(heardNext[1]).toBe(READBACK);
         }
       }
     });
 
-    it('[T06] a yes to it whose words come sooner than 3.1 seconds after it was sent is the gate’s too, however well its start was reported', () => {
+    it('[T06] a yes to it whose words come sooner than 3.12 seconds after it was sent is the gate’s too, however well its start was reported', () => {
       for (const start of STARTS) {
         for (const [wordsAfterMs, answers] of [
-          [3_099, false],
-          [3_100, true],
+          [3_119, false],
+          [3_120, true],
         ] as const) {
           const h = harness(track);
           heard(h);
@@ -339,47 +354,59 @@ describe.each(KINDS)('[T06] a spoken answer on a call with $name', ({ track, tel
 });
 
 describe('[T06] what a clear yes needs on a call', () => {
-  const call = (): CallHarness => {
+  const call = (played: Played = 'as one piece'): CallHarness => {
     const h = harness(eventTracker);
-    heard(h);
-    expect(pending(h)?.state).toBe('armed');
+    heard(h, played);
+    expect(pending(h)?.state).toBe(played === 'as one piece' ? 'armed' : 'reading');
     return h;
   };
 
-  it('[T06] it must have begun once the guard window was over and the rule’s own window after it, judged from the platform’s report that the caller began to speak', () => {
-    for (const start of STARTS) {
-      const inTime = call();
-      says(inTime, 'yes', WINDOW_AT_LEAST_MS, 2_800, start);
-      expect(told(inTime)).toEqual(['consented', 'answer consented']);
+  it('[T06] no sign of it may have come before the end of the question, the guard window and the rule’s own window after them', () => {
+    for (const played of PLAYED) {
+      for (const start of STARTS) {
+        const inTime = call(played);
+        says(inTime, 'yes', WINDOW_AT_LEAST_MS, 2_820, start);
+        expect(told(inTime), played).toEqual(['consented', 'answer consented']);
 
-      const early = call();
-      says(early, 'yes', WINDOW_AT_LEAST_MS - 1, 2_801, start);
-      expect(told(early)).toEqual(['answer began-early']);
-      askedAgain(early, NOT_COUNTED);
+        const early = call(played);
+        says(early, 'yes', WINDOW_AT_LEAST_MS - 1, 2_821, start);
+        expect(told(early), played).toEqual(['answer began-early']);
+        askedAgain(early, TOO_EARLY);
 
-      // However late the words come.
-      const long = call();
-      says(long, 'yes', 0, 10_000, start);
-      expect(told(long)).toEqual(['answer began-early']);
+        // However late the words come.
+        const long = call(played);
+        says(long, 'yes', 0, 4_900, start);
+        expect(told(long), played).toEqual(['answer began-early']);
+        const longer = call(played);
+        says(longer, 'yes', 0, 10_000, start);
+        // An unfinished prompt in the guard window has the question read again after five seconds, and
+        // the words come over that reading.
+        const readAgain = played !== 'as one piece' && start !== CALLER_ON;
+        expect(told(longer), played).toEqual([
+          readAgain ? 'answer uncertain' : 'answer began-early',
+        ]);
+      }
     }
   });
 
-  it('[T06] its words must have come 2.5 seconds and 600 ms for each word after the guard window: a quicker yes sends nothing, and the caller hears that and the question again', () => {
-    for (const start of STARTS) {
-      for (const [words, limit] of [
-        ['yes', 3_100],
-        ['yes please', 3_700],
-        ['yes send it', 4_300],
-      ] as const) {
-        for (const beginsAfterMs of [WINDOW_AT_LEAST_MS, 1_000, 2_000]) {
-          const quick = call();
-          says(quick, words, beginsAfterMs, limit - 1 - beginsAfterMs, start);
-          expect(told(quick), words).toEqual(['answer start-unknown']);
-          askedAgain(quick, NOT_COUNTED);
+  it('[T06] its words must have come 2.52 seconds and 600 ms for each word after the end of the question and the guard window: a quicker yes sends nothing, and the caller hears that and the question again', () => {
+    for (const played of PLAYED) {
+      for (const start of STARTS) {
+        for (const [words, limit] of [
+          ['yes', 3_120],
+          ['yes please', 3_720],
+          ['yes send it', 4_320],
+        ] as const) {
+          for (const beginsAfterMs of [WINDOW_AT_LEAST_MS, 1_000, 2_000]) {
+            const quick = call(played);
+            says(quick, words, beginsAfterMs, limit - 1 - beginsAfterMs, start);
+            expect(told(quick), `${words}, ${played}`).toEqual(['answer start-unknown']);
+            askedAgain(quick, TOO_EARLY);
 
-          const inTime = call();
-          says(inTime, words, beginsAfterMs, limit - beginsAfterMs, start);
-          expect(told(inTime), words).toEqual(['consented', 'answer consented']);
+            const inTime = call(played);
+            says(inTime, words, beginsAfterMs, limit - beginsAfterMs, start);
+            expect(told(inTime), `${words}, ${played}`).toEqual(['consented', 'answer consented']);
+          }
         }
       }
     }
@@ -389,14 +416,14 @@ describe('[T06] what a clear yes needs on a call', () => {
     const h = call();
     says(h, 'yes', 500, 400);
     expect(told(h)).toEqual(['answer start-unknown']);
-    askedAgain(h, NOT_COUNTED);
-    playedOut(h, `${NOT_COUNTED} ${READBACK}`);
+    askedAgain(h, TOO_EARLY);
+    playedOut(h, `${TOO_EARLY} ${READBACK}`);
     h.scheduler.advanceBy(GUARD_MS);
     says(h, 'yes');
     expect(told(h).slice(1)).toEqual(['consented', 'answer consented']);
   });
 
-  it('[T06] when nothing shows when it began, it never counts, however late the words come: the caller hears that and the question again', () => {
+  it('[T06] when nothing shows when it began, the time of its word decides: 3.12 seconds after the question and the guard window it counts, and sooner the caller hears that it did not, and the question again', () => {
     for (const [signs, name] of [
       [[], 'no sign'],
       [[prompt('ye', false)], 'a partial prompt'],
@@ -404,19 +431,28 @@ describe('[T06] what a clear yes needs on a call', () => {
       [[prompt('ye', false), CALLER_ON], 'a report of the start after another sign'],
       [[CALLER_OFF, STARTS[1]], 'the unfinished prompt with the start after another sign'],
     ] as const) {
-      for (const wordsAfterMs of [100, 2_599, 2_600, 3_100, 9_900]) {
-        const h = call();
-        h.scheduler.advanceBy(wordsAfterMs - 100);
-        h.hear(...signs);
-        h.scheduler.advanceBy(100);
-        // In a long silence the call has asked for a yes or a no by itself.
-        expect(h.fresh()).toEqual(wordsAfterMs > 5_000 ? [YES_OR_NO] : []);
-        h.hear(prompt('yes'));
-        expect(told(h), `${name}, ${String(wordsAfterMs)}`).toHaveLength(1);
-        expect(told(h)[0], `${name}, ${String(wordsAfterMs)}`).toBe(
-          wordsAfterMs === 100 && signs.length > 0 ? 'answer began-early' : 'answer start-unknown',
-        );
-        askedAgain(h, NOT_COUNTED);
+      for (const played of PLAYED) {
+        for (const wordsAfterMs of [100, 2_599, 2_600, 3_100, 3_119, 3_120, 9_900]) {
+          const h = call(played);
+          h.scheduler.advanceBy(wordsAfterMs - 100);
+          h.hear(...signs);
+          h.scheduler.advanceBy(100);
+          // In a long silence the call has asked for a yes or a no by itself.
+          expect(h.fresh()).toEqual(wordsAfterMs > 5_000 ? [YES_OR_NO] : []);
+          h.hear(prompt('yes'));
+          const which = `${name}, ${played}, ${String(wordsAfterMs)}`;
+          if (wordsAfterMs >= 3_120) {
+            expect(told(h), which).toEqual(['consented', 'answer consented']);
+            continue;
+          }
+          expect(told(h), which).toHaveLength(1);
+          expect(told(h)[0], which).toBe(
+            wordsAfterMs === 100 && signs.length > 0
+              ? 'answer began-early'
+              : 'answer start-unknown',
+          );
+          askedAgain(h, TOO_EARLY);
+        }
       }
       // Far past that, once the call has asked for a yes or a no of its own accord.
       const late = call();
@@ -427,32 +463,30 @@ describe('[T06] what a clear yes needs on a call', () => {
       late.hear(...signs);
       late.scheduler.advanceBy(1_000);
       late.hear(prompt('yes'));
-      expect(told(late), name).toEqual(['answer start-unknown']);
-      askedAgain(late, NOT_COUNTED);
+      expect(told(late), name).toEqual(['consented', 'answer consented']);
     }
   });
 
-  it('[T06] a sign less than 50 ms before the words, or with them, shows no start, whatever it says; a final prompt is no sign at all', () => {
-    for (const start of STARTS) {
-      for (const [signMsBefore, counts] of [
-        [50, true],
-        [49, false],
-        [3, false],
-        [0, false],
-      ] as const) {
-        const h = call();
-        says(h, 'yes', 4_500 - signMsBefore, signMsBefore, start);
-        expect(told(h), String(signMsBefore)).toEqual(
-          counts ? ['consented', 'answer consented'] : ['answer start-unknown'],
-        );
+  it('[T06] a sign shortly before the words, or with them, makes no difference, whatever it says, and a final prompt is no sign at all: the time of the words decides', () => {
+    for (const [wordsAfterMs, became] of [
+      [3_119, ['answer start-unknown']],
+      [3_120, ['consented', 'answer consented']],
+      [4_500, ['consented', 'answer consented']],
+    ] as const) {
+      for (const start of STARTS) {
+        for (const signMsBefore of [50, 49, 3, 0]) {
+          const h = call();
+          says(h, 'yes', wordsAfterMs - signMsBefore, signMsBefore, start);
+          expect(told(h), `${String(wordsAfterMs)}, ${String(signMsBefore)}`).toEqual(became);
+        }
       }
-    }
-    for (const turnState of ['start', 'interim', 'end']) {
-      const h = call();
-      h.scheduler.advanceBy(4_500);
-      h.hear({ ...prompt('yes'), turnState });
-      expect(told(h), turnState).toEqual(['answer start-unknown']);
-      askedAgain(h, NOT_COUNTED);
+      for (const turnState of ['start', 'interim', 'end']) {
+        const h = call();
+        h.scheduler.advanceBy(wordsAfterMs);
+        h.hear({ ...prompt('yes'), turnState });
+        expect(told(h), `${String(wordsAfterMs)}, ${turnState}`).toEqual(became);
+        if (became.length === 1) askedAgain(h, TOO_EARLY);
+      }
     }
   });
 
@@ -464,7 +498,7 @@ describe('[T06] what a clear yes needs on a call', () => {
     askedAgain(h, NOT_COUNTED);
   });
 
-  it('[T06] once that utterance was worked out, with nothing said for it, a yes counts, unless it begins within 2.5 seconds of it when it may be as old', () => {
+  it('[T06] once that utterance was worked out, with nothing said for it, a yes counts, unless it begins within 2.52 seconds of it when it may be as old', () => {
     for (const [beginsAfterMs, counts] of [
       [1_000, false],
       [WELL_AFTER_MS - 1, false],
@@ -479,7 +513,7 @@ describe('[T06] what a clear yes needs on a call', () => {
       expect(told(h), String(beginsAfterMs)).toEqual(
         counts ? ['speech', 'consented', 'answer consented'] : ['speech', 'answer start-unknown'],
       );
-      if (!counts) askedAgain(h, NOT_COUNTED);
+      if (!counts) askedAgain(h, TOO_EARLY);
     }
   });
 

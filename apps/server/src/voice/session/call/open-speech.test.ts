@@ -39,7 +39,7 @@ const GUARD_MS = 300;
  * How long the call goes on after the flow says that speech starts afresh, before anything comes: a
  * start that is reported then is known, also when other words came right before that.
  */
-const PAUSE_MS = 2_500;
+const PAUSE_MS = 2_520;
 /** How long the words of an utterance take to come, after whatever came before them. */
 const SPEAKING_MS = 5_000;
 
@@ -128,11 +128,11 @@ describe('[T15] the signs of an utterance that is open', () => {
     expect(ended(), 'with no sign of it, however late it comes').toBe(true);
     open.startsAfresh();
     expect(ended(), 'the one before the mark makes nothing new').toBe(true);
-    clock.advanceBy(2_499);
+    clock.advanceBy(2_519);
     expect(ended(), 'nor does the one in the moment of the mark').toBe(true);
     clock.advanceBy(1);
-    expect(ended(), 'nor the one 2,499 ms after it').toBe(true);
-    expect(ended(), 'the one 2,500 ms after it does').toBe(false);
+    expect(ended(), 'nor the one 2,519 ms after it').toBe(true);
+    expect(ended(), 'the one 2,520 ms after it does').toBe(false);
   });
 
   describe('[T15] a final prompt without a single word', () => {
@@ -144,17 +144,25 @@ describe('[T15] the signs of an utterance that is open', () => {
       return { clock, open, moment: clock.now() };
     };
 
-    it('[T15] proves nothing: however long after the mark it came, words with no sign of their own are not new, for either question', () => {
-      for (const wordless of WORDLESS) {
-        for (const wordlessAt of [0, 2_499, 2_500, 60_000]) {
+    it('[T15] proves nothing: however long after the mark it came, words with no sign of their own are not new, and as a yes they count by their own time alone, as without it', () => {
+      for (const wordless of [null, ...WORDLESS]) {
+        // The four words come 100 ms later: late enough for a yes from 4,920 ms on.
+        for (const [wordlessAt, began] of [
+          [0, 'unknown'],
+          [2_519, 'unknown'],
+          [2_520, 'unknown'],
+          [4_819, 'unknown'],
+          [4_820, 'after'],
+          [60_000, 'after'],
+        ] as const) {
           const { clock, open, moment } = atMark();
           open.startsAfresh();
           clock.advanceBy(wordlessAt);
-          open.ended(wordless);
+          if (wordless !== null) open.ended(wordless);
           clock.advanceBy(100);
           const ended = open.ended(WORDS);
           expect(ended.begunBefore, String(wordlessAt)).toBe(true);
-          expect(ended.began(moment), String(wordlessAt)).toBe('unknown');
+          expect(ended.began(moment), String(wordlessAt)).toBe(began);
         }
       }
     });
@@ -191,7 +199,7 @@ describe('[T15] the signs of an utterance that is open', () => {
           const { clock, open } = atMark();
           open.startsAfresh();
           if (wordsBefore) open.ended(WORDS);
-          clock.advanceBy(2_400);
+          clock.advanceBy(2_420);
           open.ended(wordless);
           clock.advanceBy(99);
           open.sign(true);
@@ -205,7 +213,10 @@ describe('[T15] the signs of an utterance that is open', () => {
       const { clock, open, moment } = atMark();
       open.startsAfresh();
       clock.advanceBy(PAUSE_MS);
-      expect(open.ended('').began(moment), 'no sign').toBe('unknown');
+      const unsigned = open.ended('');
+      expect(unsigned.begunBefore, 'no sign').toBe(true);
+      expect(unsigned.began(moment), 'no sign, 2,520 ms after the moment').toBe('after');
+      expect(unsigned.began(moment + 1), 'and 1 ms sooner after it').toBe('unknown');
       open.sign(true);
       clock.advanceBy(PAUSE_MS);
       expect(open.ended('').began(moment), 'a start that was reported in time').toBe('after');
@@ -213,7 +224,7 @@ describe('[T15] the signs of an utterance that is open', () => {
     });
   });
 
-  it('[T15] a start that is reported less than 2,500 ms after a final prompt makes nothing new, with the mark before that prompt, at it or after it', () => {
+  it('[T15] a start that is reported less than 2,520 ms after a final prompt makes nothing new, with the mark before that prompt, at it or after it', () => {
     const marked = (markAfterFinalMs: number, reportAfterFinalMs: number): boolean => {
       const clock = createFakeScheduler(1_000_000);
       const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
@@ -227,13 +238,13 @@ describe('[T15] the signs of an utterance that is open', () => {
       clock.advanceBy(SPEAKING_MS);
       return open.ended(WORDS).begunBefore;
     };
-    for (const markAfterFinalMs of [-2_499, -300, 0, 200, 1_000]) {
-      expect(marked(markAfterFinalMs, 2_499), `2,499 ms, ${String(markAfterFinalMs)}`).toBe(true);
-      expect(marked(markAfterFinalMs, 2_500), `2,500 ms, ${String(markAfterFinalMs)}`).toBe(false);
+    for (const markAfterFinalMs of [-2_519, -300, 0, 200, 1_000]) {
+      expect(marked(markAfterFinalMs, 2_519), `2,519 ms, ${String(markAfterFinalMs)}`).toBe(true);
+      expect(marked(markAfterFinalMs, 2_520), `2,520 ms, ${String(markAfterFinalMs)}`).toBe(false);
     }
   });
 
-  it('[T15] a start that is reported makes nothing new when the words come sooner after the mark than 2,500 ms and 600 ms for each word: the number of the words handed in decides', () => {
+  it('[T15] a start that is reported makes nothing new when the words come sooner after the mark than 2,520 ms and 600 ms for each word: the number of the words handed in decides', () => {
     const marked = (words: string, wordsAt: number): boolean => {
       const clock = createFakeScheduler(1_000_000);
       const open = createOpenSpeech({ clock, guardMs: GUARD_MS });
@@ -244,10 +255,10 @@ describe('[T15] the signs of an utterance that is open', () => {
       return open.ended(words).begunBefore;
     };
     for (const [words, limit] of [
-      ['yes', 3_100],
-      [WORDS, 4_900],
-      ['482156', 9_700],
-      ['It is 121', 7_300],
+      ['yes', 3_120],
+      [WORDS, 4_920],
+      ['482156', 9_720],
+      ['It is 121', 7_320],
     ] as const) {
       expect(marked(words, limit - 1), words).toBe(true);
       expect(marked(words, limit), words).toBe(false);
@@ -281,6 +292,7 @@ function call(track: Track): Call {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
       answerNotCounted: () => 'Nothing was sent yet.',
+      answerTooEarly: () => 'That came too early.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => 'There is a connection problem.',
     },

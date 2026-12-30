@@ -36,25 +36,36 @@ import {
  * A confirmation is `reading` until the tracker answers `finished` for the readback in flight and
  * the guard window has then passed; only then is it `armed`, and only an armed confirmation
  * consents, to a key 1 or a clear spoken yes, before it expires and while its target still has the
- * version that was read back. Time alone never arms it: the guard window starts at the moment the
- * tracker reported the finish, and arming checks that answer again. A tracker that refuses the
+ * version that was read back. In one case a readback that is in flight no more arms it as well, for a
+ * single yes (`standsForYes`, below). Time alone never arms it: the guard window starts at the moment
+ * the tracker reported the finish, and arming checks that answer again. A tracker that refuses the
  * gate's listener leaves it closed for good.
  *
  * A spoken answer comes from the call session alone (`answered`). A closed list has judged it by
  * then, and the gate never has its words. A no ends the confirmation as a 2 does, in every state. A
  * yes and a 1 reach the consent on one path, `consent`, and nothing else reports one. A yes has more
  * to meet before that, since it is less certain what it answers than for a key. No earlier words of
- * the caller may still wait to be worked out. The caller must certainly have begun after the guard
- * window ended, at `armAt`, which a rule outside the gate judges (`SpokenReply.began`). And the call
- * must have said nothing else since the readback (`SpokenReply.questionLast`): a yes after the answer
- * to a question, or after an alert, may be about that. A yes that falls short of any of this is not
- * kept. The caller hears that nothing was sent, or withdrawn, and then the question again, in every
- * state, so that the next answer is one to a question just heard. What is neither a yes nor a no
- * changes nothing here. The call flow, which works out the words, can then report them as ones that
- * have the question read again (`understood`): once at most for what the caller said, and that only
- * ever takes the gate further from a consent. So the question comes back too after words that the
- * call has understood and answered while the confirmation waits: the caller hears the answer, and
- * then the question itself.
+ * the caller may still wait to be worked out. The caller must certainly have begun after the end of
+ * the question and the guard window after it (below), which a rule outside the gate judges
+ * (`SpokenReply.began`). And the call must have said nothing else since the readback
+ * (`SpokenReply.questionLast`): a yes after the answer to a question, or after an alert, may be about
+ * that. A yes that falls short of any of this is not kept. The caller hears that nothing was sent, or
+ * withdrawn, and, when it may have come too early, that too (`cameOverReading`, `heardYes`), and then
+ * the question again, in every state, so that the next answer is one to a question just heard. Which
+ * of these lines is said changes nothing else. What is neither a yes nor a no changes nothing here.
+ * The call flow, which works out the words, can then report them as ones that have the question read
+ * again (`understood`): once at most for what the caller said, and that only ever takes the gate
+ * further from a consent. So the question comes back too after words that the call has understood and
+ * answered while the confirmation waits: the caller hears the answer, and then the question again.
+ *
+ * The moment that a yes must have begun after is worked out as the yes is judged, for the reading that
+ * armed the confirmation alone (`momentOf`). The question of a reading is followed by one sentence on
+ * how to answer it, with no question mark in it. So its question goes up to the last question mark of
+ * the words that the reading was sent with. When the tracker knows when they had been played up to
+ * there (`PlaybackTracker.playedUpTo`), the moment is that time and the guard window. In every other
+ * case it is `armAt`, the end of the whole reading and the guard window, and it is never later.
+ * It is no reason to arm sooner, and a 1 has nothing to do with it: whoever answers over the words
+ * after the question finds a gate that is not armed.
  *
  * The tracker can take a finish back when something that comes later puts it in doubt. An armed
  * confirmation does not act on that news: it stays `armed`, and nothing is said, until a key or a yes
@@ -103,8 +114,9 @@ import {
  * over and over.
  *
  * Caller input that cuts into a reading confirmation loses the readback in flight at once, sent or
- * not, and that reading can never arm the gate. It counts as one interrupted readback, unless the
- * confirmation is marked (below). The replay then waits for the end of the caller's utterance.
+ * not, and that reading can never arm the gate, but for a single yes in the one case below. It counts
+ * as one interrupted readback, unless the confirmation is marked (below). The replay then waits for
+ * the end of the caller's utterance.
  * Each signal starts that wait again, and the latest alone sets its length: after `speaking` (an
  * `interrupt` message, a partial prompt, the tracker reporting the readback cut off, or no signal
  * given) it is REPLAY_HOLD_LIMIT_MS, or the quiet window when that is longer; after
@@ -119,6 +131,23 @@ import {
  * follows is the one that signal sets. The wait only ever reads the readback again or says the
  * stopped line; it never arms anything. An armed confirmation ignores every signal. Whether the
  * finish that armed it still stands, a key or a yes asks the tracker alone (above).
+ *
+ * An unfinished prompt that comes in the guard window costs the readback too, although that has been
+ * played to its end by then: it counts as interrupted, and is read again once the wait is over. But
+ * such a prompt is mostly the beginning of the answer. So the gate remembers that reading, for a yes
+ * alone (`unfinishedPrompt`). A yes that comes after the guard window, and before the question is read
+ * again, is judged as if the reading had not been lost (`standsForYes`). It has to meet all that any
+ * yes has to meet, and the unfinished prompt is a sign of when it was begun: so it can count only when
+ * the question itself was over some time before the rest of the reading. When it counts, the reading
+ * that was to come is never said. When it does not, the question is asked again as after any such yes.
+ *
+ * Nothing else looks at what is remembered. Every key and a no get what they get after any other
+ * interruption, and so do the count, the wait, the stopped line and `pending`. What is remembered goes
+ * as soon as something comes between the question and a yes to it: a new reading or a line of the
+ * gate, once it is queued; a 1 or a 7; the tracker taking the finish back; an `interrupt`, or a call of
+ * `interrupted` by the flow with `speaking`, at any time; and, while the guard window still runs, a
+ * final prompt or a platform error as well. Of a reading whose loss is the last before the readbacks
+ * stop nothing is remembered.
  *
  * A reading that renders to no words is no reading: the speech queue never sends such a render.
  * When the reading the pending confirmation waits on renders to no words, the first time the queue
@@ -282,6 +311,17 @@ export interface CallConsentGate extends ConsentGate {
    */
   askedBack(turn: Turn): void;
   /**
+   * An unfinished prompt came: the caller is speaking, and the end of the utterance is not known. The
+   * gate does what it does for `interrupted` with the signal `speaking`, in every state. It arms, ends
+   * and consents nothing.
+   *
+   * One thing is added. When the readback that it costs the confirmation was reported `finished`, the
+   * tracker still answers that, and the gate had not armed yet, a yes can still be about that reading
+   * until the gate says something more. Such a yes is judged as if the reading had stayed and had armed
+   * the gate as its guard window ended (`answered`). No key, no other words and no silence ever is.
+   */
+  unfinishedPrompt(): void;
+  /**
    * The call is ending (`ending`) or over (`over`). The pending confirmation ends as `callEnded`,
    * and from then on `begin` opens nothing, schedules nothing and says nothing: it returns a
    * confirmation in state `cancelled`. While the call is ending, that refused confirmation is
@@ -335,7 +375,8 @@ interface Pending {
   state: 'reading' | 'armed';
   /**
    * The readback in flight, or that armed the confirmation; null between replays. While armed, the
-   * tracker is asked about it again at a key, a yes or a silence (`finishTakenBack`).
+   * tracker is asked about it again at a key, a yes or a silence (`finishTakenBack`). One that was lost
+   * comes back for a single yes alone (`standsForYes`).
    */
   utteranceId: UtteranceId | null;
   /** The latest reading queued, whatever has become of it since; null before the first one. */
@@ -377,9 +418,20 @@ interface Pending {
   saidAt: number;
   /**
    * When the guard window after the readback's reported finish ends; null until the finish is
-   * reported. It stays while the confirmation is armed: a yes must have begun after it.
+   * reported. It stays while the confirmation is armed: a yes must have begun after it, unless it is
+   * known when the question itself had been played (`momentOf`).
    */
   armAt: number | null;
+  /**
+   * The reading that an unfinished prompt cost the confirmation last, when that reading had been heard
+   * to its end and only its guard window was still to pass (`unfinishedPrompt`). It is there while no
+   * readback is in flight, and only a yes ever looks at it (`standsForYes`). Null in every other case,
+   * and from then on as soon as something has come between that reading and a yes to it: a reading or
+   * a line of the gate, a 1 or a 7, the tracker taking the finish back, caller input that the gate was
+   * told of as `speaking` but for unfinished prompts, and until the guard window is over the end of an
+   * utterance and a platform error too.
+   */
+  heardForYes: HeardReading | null;
   guardTimer: TimerHandle | null;
   waitTimer: TimerHandle | null;
   expiryTimer: TimerHandle | null;
@@ -436,6 +488,12 @@ interface Reading {
    */
   rendered: boolean;
   /**
+   * Its words up to the end of its question, and when it was rendered with them, which the queue does
+   * as it sends it. Null until then and when its words hold no question. Null as well once it has been
+   * rendered again, since it is not known then which of its words were sent.
+   */
+  asked: { readonly question: string; readonly at: number } | null;
+  /**
    * Whether it is read for a platform error: then neither it nor anything said in its place is said
    * again for one.
    */
@@ -445,6 +503,13 @@ interface Reading {
    * `*` and 2 has its answer in this reading, and does nothing (`press`).
    */
   forHeldOne: boolean;
+}
+
+/** A reading that was heard to its end, as it is remembered for a yes (`Pending.heardForYes`). */
+interface HeardReading {
+  readonly id: UtteranceId;
+  /** When the guard window after it ends. */
+  readonly armAt: number;
 }
 
 type Ending =
@@ -465,6 +530,13 @@ function isWholeNumber(value: unknown): value is number {
 /** Whether a rendering has words the speech queue sends: a string that is not empty. */
 function hasWords(text: unknown): text is string {
   return typeof text === 'string' && text.length > 0;
+}
+
+/** The words of a reading up to its last question mark, that one included; null when it has none. */
+function questionOf(words: unknown): string | null {
+  if (!hasWords(words)) return null;
+  const end = words.lastIndexOf('?') + 1;
+  return end === 0 ? null : words.slice(0, end);
 }
 
 /**
@@ -636,6 +708,7 @@ export function createGate(
     const id = deps.speech.say({ priority: 'answer', render });
     p.spoken.push(id);
     p.saidAt = now();
+    p.heardForYes = null;
     return id;
   };
 
@@ -669,8 +742,9 @@ export function createGate(
    *   starts, the confirmation is marked, and the words for that case are given in its place. A
    *   platform error can have those said again, unless this reading was itself read for one.
    * Any other rendering, a second one or one inside `say`, gives the readback's words as they are
-   * and changes nothing; so does a first rendering with no words of a reading the confirmation no
-   * longer waits on.
+   * and changes nothing of this; so does a first rendering with no words of a reading the confirmation
+   * no longer waits on. That first rendering is also the one whose question a yes is held against
+   * (`Reading.asked`).
    */
   const renderReading = (p: Pending, reading: Reading): string => {
     const { id } = reading;
@@ -678,6 +752,8 @@ export function createGate(
     if (id !== null) reading.rendered = true;
     const context: ReadingContext = { playbackKnown: () => playbackKnown(p) };
     const words = p.request.readback(context);
+    const question = first ? questionOf(words) : null;
+    reading.asked = question === null ? null : { question, at: now() };
     // Rendering may have called back into the gate: only a confirmation still pending changes.
     if (!first || pending !== p) return words;
     if (hasWords(words)) {
@@ -698,7 +774,13 @@ export function createGate(
    * said before it is not said again for a platform error from then on.
    */
   const sayReading = (p: Pending, forError: boolean): UtteranceId => {
-    const reading: Reading = { id: null, rendered: false, forError, forHeldOne: false };
+    const reading: Reading = {
+      id: null,
+      rendered: false,
+      asked: null,
+      forError,
+      forHeldOne: false,
+    };
     p.latest = reading;
     p.yesOrNoAsked = false;
     p.line = null;
@@ -807,12 +889,13 @@ export function createGate(
   };
 
   /**
-   * The readback in flight was cut off, or lost before it was sent: it can arm nothing now. That is
-   * one interrupted readback, unless the confirmation is marked: then no reading of it has been
-   * said since one rendered to no words, so the reading lost was never said, and the count stays,
-   * as does the mark. Either way the reading is dropped if it has not been sent, and the replay
-   * waits as the signal says. Whether the speech queue still held the reading is not asked: a
-   * render that failed has left the queue without saying anything.
+   * The readback in flight is lost: it was cut off, or not sent yet, or its guard window was still
+   * running. It can arm nothing now, but for a single yes in one case (`standsForYes`). That is one
+   * interrupted readback, unless the confirmation is marked: then no reading of it has been said since
+   * one rendered to no words, so the reading lost was never said, and the count stays, as does the
+   * mark. Either way the reading is dropped if it has not been sent, and the replay waits as the
+   * signal says. Whether the speech queue still held the reading is not asked: a render that failed
+   * has left the queue without saying anything.
    */
   const loseReadback = (p: Pending, signal: InterruptionSignal): void => {
     const lost = p.utteranceId;
@@ -830,12 +913,49 @@ export function createGate(
    * confirmation is marked), and every signal starts the wait again. A signal while no readback is
    * in flight is not another interruption and changes no count.
    */
-  const interrupted = (given?: InterruptionSignal): void => {
-    const signal = signalOf(given);
+  const cutIn = (signal: InterruptionSignal): void => {
     const p = pending;
     if (p === null || p.state !== 'reading') return;
     if (p.utteranceId !== null) loseReadback(p, signal);
     else restartWait(p, signal);
+  };
+
+  /**
+   * As the session reports an `interrupt` or a final prompt, and as a flow reports either. What is
+   * remembered for a yes (`Pending.heardForYes`) goes with it, but not with the end of an utterance
+   * after the guard window, which an armed confirmation leaves as it is too.
+   */
+  const interrupted = (given?: InterruptionSignal): void => {
+    const signal = signalOf(given);
+    const heard = pending?.heardForYes ?? null;
+    if (pending !== null && heard !== null && (signal === 'speaking' || now() < heard.armAt)) {
+      pending.heardForYes = null;
+    }
+    cutIn(signal);
+  };
+
+  /**
+   * The readback in flight as a yes may still be about it once an unfinished prompt has cost the
+   * confirmation that reading: it was reported finished, the tracker still answers that, and the gate
+   * has not armed yet. Null for any other, and for one that was never said.
+   */
+  const heardToItsEnd = (p: Pending): HeardReading | null => {
+    const { utteranceId: id, armAt } = p;
+    if (p.state !== 'reading' || id === null || armAt === null || p.withheld) return null;
+    return answerOf(id) === 'finished' ? { id, armAt } : null;
+  };
+
+  /**
+   * An unfinished prompt, as the session reports it (`CallConsentGate.unfinishedPrompt`). It cuts in
+   * like every other signal, and then the reading that it cost is remembered for a yes, unless that was
+   * the last one that may be lost: from then on the readbacks have stopped.
+   */
+  const unfinishedPrompt = (): void => {
+    const p = pending;
+    const heard = p === null ? null : heardToItsEnd(p);
+    cutIn('speaking');
+    if (p === null || heard === null || p.utteranceId !== null) return;
+    if (p.interruptions < MAX_INTERRUPTED_READBACKS) p.heardForYes = heard;
   };
 
   /**
@@ -940,6 +1060,7 @@ export function createGate(
   const refused = (id: UtteranceId): void => {
     const p = pending;
     if (p === null || p.state !== 'reading' || now() >= p.expiresAt) return;
+    if (p.heardForYes?.id === id && now() < p.heardForYes.armAt) p.heardForYes = null;
     if (p.utteranceId === id) {
       if (p.latest?.forError !== true && !isSettled(id)) sayReadback(p, true);
       return;
@@ -1011,10 +1132,15 @@ export function createGate(
 
   /**
    * The line before the question that is asked again because an answer did not count, and not because
-   * of a doubt about the readback: that nothing came of the answer.
+   * of a doubt about the readback: that nothing came of the answer, and for a yes that may have come
+   * too early that this is why.
    */
-  const notCountedLine = (p: Pending) => (): string =>
-    deps.prompts.answerNotCounted(p.subject.kind);
+  const notCountedLine =
+    (p: Pending, tooEarly = false) =>
+    (): string =>
+      tooEarly
+        ? deps.prompts.answerTooEarly(p.subject.kind)
+        : deps.prompts.answerNotCounted(p.subject.kind);
 
   /**
    * Whether the question is about to be read again for a 1 that found the confirmation held: the
@@ -1032,6 +1158,9 @@ export function createGate(
     if (key === '*') return 'released';
     // 2 cancels in every state, before arming too, and with any answer from the tracker.
     if (key === '2') return cancel(p) ? 'cancelled' : 'discarded';
+    // A 1 or a 7 that finds the readback lost gets the answer below, and the caller waits for the
+    // question to be read again: no yes after it is about the reading that was lost.
+    if (key === '1' || key === '7') p.heardForYes = null;
     // A key after a held 1 whose answer is still on its way: the question comes anyway, which is also
     // what a 7 asks for. The tracker is not asked: it cannot tell anything of a reading that was not
     // sent, and may answer `unknown`.
@@ -1089,33 +1218,92 @@ export function createGate(
     return 'reprompted';
   };
 
-  /** When the caller began this reply, against the end of the guard window; unknown in any doubt. */
+  /**
+   * The moment that a yes to the reading in flight must have begun after, once that reading has been
+   * found `finished` and the guard window after it ends at `armAt`: the end of its question and the
+   * guard window, when the tracker knows when the question had been played. In any doubt it is
+   * `armAt`: when the reading has no question of its own or was rendered again, when the tracker does
+   * not know or fails, and when it gives anything but a time from the sending of the reading to its
+   * reported finish. So it is never later than `armAt`.
+   */
+  const momentOf = ({ latest, utteranceId }: Pending, armAt: number): number => {
+    const asked = latest?.id === utteranceId ? (latest?.asked ?? null) : null;
+    if (utteranceId === null || asked === null) return armAt;
+    const finishedAt = armAt - deps.guardMs;
+    try {
+      const playedAt: unknown = deps.tracker.playedUpTo?.(utteranceId, asked.question);
+      const known = isWholeNumber(playedAt) && playedAt >= asked.at && playedAt <= finishedAt;
+      return known ? playedAt + deps.guardMs : armAt;
+    } catch {
+      return armAt;
+    }
+  };
+
+  /** When the caller began this reply, against that moment; unknown in any doubt. */
   const startOf = (p: Pending, reply: SpokenReply): SpeechStart => {
     if (p.armAt === null) return 'unknown';
     try {
-      return reply.began(p.armAt);
+      return reply.began(momentOf(p, p.armAt));
     } catch {
       return 'unknown';
     }
   };
 
   /**
+   * Whether a yes came over the readback of a confirmation that is not armed, by the tracker's answer
+   * for the reading in flight (null when there is none), so that it may have come too early:
+   * - the reading is still to be heard, was cut off, or has finished with its guard window running;
+   * - none is in flight, since one was cut off, and the caller has not been told that the replays have
+   *   stopped.
+   * It is not so while the confirmation is marked, since no reading of it has been said then. It says
+   * only which line the caller hears, and changes nothing about what the yes comes to.
+   */
+  const cameOverReading = (p: Pending, answer: PlaybackAnswer | null): boolean => {
+    if (p.withheld) return false;
+    if (answer === null) return p.stoppedLine === 'unsaid';
+    if (answer === 'finished') return p.armAt !== null;
+    return answer === 'not-finished' || answer === 'interrupted';
+  };
+
+  /**
    * A yes that did not count, and not because of a doubt about the readback: the caller is told that
-   * nothing came of it, and hears the question again. Once the gate has given up, the line that says
-   * why nothing can come of it is said again instead.
+   * nothing came of it, or that it may have come too early (`tooEarly`), and hears the question again.
+   * Once the gate has given up, the line that says why nothing can come of it is said again instead.
    *
    * One yes of these is within the limit for such a doubt all the same: the one that found a reading
    * cut off, while the tracker has told nothing of any reading (`playbackKnown`). On a call whose
    * tracker never tells anything the caller would otherwise hear the question again and again, and
    * never why. While the confirmation is marked no reading was cut off, since none has been said.
    */
-  const notCounted = (p: Pending, reason: GateAnswerResult): GateAnswerResult => {
-    const line = notCountedLine(p);
+  const notCounted = (p: Pending, reason: GateAnswerResult, tooEarly = false): GateAnswerResult => {
+    const line = notCountedLine(p, tooEarly);
     const cutOff = p.state === 'reading' && p.utteranceId === null && !p.withheld;
     if (p.gaveUp) giveUp(p);
     else if (cutOff && !playbackKnown(p)) readWithinLimit(p, line);
     else askAgain(p, line);
     return reason;
+  };
+
+  /**
+   * A yes has come, and the confirmation is not armed. Whether the reading that an unfinished prompt
+   * cost it is still remembered (`Pending.heardForYes`), with its guard window over and the tracker
+   * still answering `finished` for it. Then the confirmation is armed by that reading again, as it
+   * would have been on time without the prompt, and the wait for the replay stops. That is for this one
+   * yes alone, which is judged at once: whatever comes of it, the confirmation is over then or has its
+   * question read again, so nothing after it finds the confirmation armed by that reading. The count of
+   * interrupted readbacks stays.
+   */
+  const standsForYes = (p: Pending): boolean => {
+    const heard = p.heardForYes;
+    if (heard === null || now() < heard.armAt || answerOf(heard.id) !== 'finished') return false;
+    // Asking the tracker may have called back into the gate: only what is still remembered counts.
+    if (pending !== p || p.heardForYes !== heard) return false;
+    p.heardForYes = null;
+    stopWait(p);
+    p.utteranceId = heard.id;
+    p.armAt = heard.armAt;
+    p.state = 'armed';
+    return true;
   };
 
   /**
@@ -1125,17 +1313,16 @@ export function createGate(
    */
   const heardYes = (p: Pending, reply: SpokenReply): GateAnswerResult => {
     if (finishTakenBack(p, readForDoubt)) return 'uncertain';
-    if (p.state !== 'armed') {
-      if (p.utteranceId === null || answerOf(p.utteranceId) !== 'unknown') {
-        return notCounted(p, 'not-armed');
-      }
+    if (p.state !== 'armed' && !standsForYes(p)) {
+      const answer = p.utteranceId === null ? null : answerOf(p.utteranceId);
+      if (answer !== 'unknown') return notCounted(p, 'not-armed', cameOverReading(p, answer));
       readForDoubt(p);
       return 'uncertain';
     }
     if (p.hold !== null && p.hold.turn !== reply.turn) return notCounted(p, 'held');
     const start = startOf(p, reply);
-    if (start === 'early') return notCounted(p, 'began-early');
-    if (start !== 'after') return notCounted(p, 'start-unknown');
+    if (start === 'early') return notCounted(p, 'began-early', true);
+    if (start !== 'after') return notCounted(p, 'start-unknown', true);
     if (!questionLast(p, reply)) return notCounted(p, 'not-last-said');
 
     const outcome = consent(p, reply);
@@ -1229,6 +1416,8 @@ export function createGate(
     deps.tracker.onChange((id) => {
       guarded(() => {
         const p = pending;
+        // A yes can be about a reading that was lost only while that is known to have finished.
+        if (p?.heardForYes?.id === id && answerOf(id) !== 'finished') p.heardForYes = null;
         // An armed confirmation does not act on the news: it asks again when an answer comes.
         if (p === null || p.state !== 'reading' || p.utteranceId !== id) return;
         const answer = answerOf(id);
@@ -1278,6 +1467,7 @@ export function createGate(
         readInSilenceAt: null,
         saidAt: now(),
         armAt: null,
+        heardForYes: null,
         guardTimer: null,
         waitTimer: null,
         expiryTimer: null,
@@ -1375,6 +1565,7 @@ export function createGate(
     },
 
     interrupted,
+    unfinishedPrompt,
 
     end(reason: ExternalEndReason): void {
       if (!EXTERNAL_END_REASONS.includes(reason)) {

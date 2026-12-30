@@ -13,17 +13,20 @@ import {
 import { createOpenSpeech } from './open-speech.js';
 
 /*
- * What is said of when a spoken answer began, for the consent gate (docs/FEATURES.md, sections 6.5 and
- * 6.8; docs/TEST_PLAN.md, T06): after the moment, too early, or not known. Only the first lets a yes
- * count. The times of the rule are taken from the rule, since they are provisional; its boundaries as
- * numbers have their own tests in certainly-after.test.ts.
+ * What is said of when an utterance began, held against a moment: after it, too early, or not known.
+ * First by the rule for the first words after the link (docs/FEATURES.md, section 8 "Before pairing";
+ * docs/TEST_PLAN.md, T15), which asks for a reported start. Then by the signs that the call keeps, for
+ * the consent gate (section 6.5; T06): only a yes begun after the moment counts, and that goes by a
+ * rule of its own, whose boundaries are tested in start-of-yes.test.ts. The times are taken from the
+ * rules, since they are provisional; the boundaries of the first rule as numbers have their own tests
+ * in certainly-after.test.ts.
  */
 
 const MOMENT = 1_000_000;
 const WORDS = 'yes please';
-/** How long after a moment these words must come, besides a start that was reported in time. */
+/** How long after a moment these words must come, by both rules. */
 const ENOUGH_MS = WORDS_HANDED_OVER_MS + 2 * SPEECH_PER_WORD_MS;
-/** Times long after a moment. Words that come then are no newer for that alone. */
+/** Times long after a moment. By the first rule words that come then are no newer for that alone. */
 const LATE = [WORDS_HANDED_OVER_MS, 3_200, ENOUGH_MS, 60_000, 3_600_000];
 
 /** An utterance whose times are given from the moment on. */
@@ -45,7 +48,7 @@ const said = (given: {
   words: WORDS,
 });
 
-describe('[T06] when a spoken answer began, against a moment', () => {
+describe('[T06] [T15] when an utterance began, against a moment, by the rule for the first words after the link', () => {
   it('[T06] after it: a start that was reported once the window was over, and long enough before the words, which came late enough', () => {
     expect(startOfSpeech(said({ sign: WINDOW_AT_LEAST_MS, words: ENOUGH_MS }))).toBe('after');
     expect(startOfSpeech(said({ sign: WINDOW_AT_LEAST_MS, words: 60_000 }))).toBe('after');
@@ -187,21 +190,25 @@ describe('[T06] the signs of one answer, held against a moment that is named onc
     open.sign(true);
     clock.advanceBy(501);
     expect(open.ended(WORDS).began(MOMENT + 1), 'an earlier sign of it').toBe('early');
-    clock.advanceBy(100);
-    // No sign of the next one: the words before it came long enough after the moment.
+    // No sign of the next one: it goes by the time of its words, and by the words before it.
+    clock.advanceBy(ENOUGH_MS);
     const next = open.ended(WORDS);
+    const early = clock.now() - ENOUGH_MS;
     expect(next.began(MOMENT + 1)).toBe('after');
-    expect(next.began(MOMENT + 2), 'and 1 ms too soon after this one').toBe('unknown');
+    expect(next.began(early)).toBe('after');
+    expect(next.began(early + 1), 'and 1 ms too soon after this one').toBe('unknown');
+    clock.advanceBy(100);
+    expect(open.ended(WORDS).began(MOMENT + 1), 'too soon after other words').toBe('unknown');
     expect(open.ended(WORDS).began(clock.now()), 'nothing is known of it').toBe('unknown');
   });
 
-  it('[T06] with no sign at all it is not known, however late the words come', () => {
+  it('[T06] with no sign at all the time of the words decides', () => {
     for (const words of LATE) {
       const { clock, open } = signs();
       clock.advanceBy(words);
       const ended = open.ended(WORDS);
-      expect(ended.began(MOMENT), String(words)).toBe('unknown');
-      expect(ended.began(MOMENT + 1), String(words)).toBe('unknown');
+      expect(ended.began(MOMENT), String(words)).toBe(words >= ENOUGH_MS ? 'after' : 'unknown');
+      expect(ended.began(MOMENT + 1), String(words)).toBe(words > ENOUGH_MS ? 'after' : 'unknown');
       expect(ended.begunBefore, 'nothing was marked').toBe(false);
     }
   });

@@ -23,9 +23,9 @@ import {
   GUARD_MS,
   LAST_PIECE,
   LOST,
-  NOT_COUNTED,
   QUIET_MS,
   READBACK,
+  TOO_EARLY,
   TRACKERS,
   UNCERTAIN,
   UNDISTURBED,
@@ -601,8 +601,9 @@ describe.each(TRACKERS)('[T06] call session with $name: a key that cuts the spee
 
   it('[T06] a reading that ends by itself, and a caller who speaks later, are as before', () => {
     const h = harness(track);
-    h.reading();
-    h.hear(piece('Press 1 after the prompt.'), SPEECH_OFF);
+    // The readback is reported as one piece, so a yes counts from the guard window after all of it.
+    h.asking();
+    h.hear(piece(READBACK), SPEECH_OFF);
     h.scheduler.advanceBy(GUARD_MS);
     // A yes that begins just as the guard window ends sends nothing, on either tracker, and has the
     // question read again, so the 1 after it meets a new reading.
@@ -611,7 +612,7 @@ describe.each(TRACKERS)('[T06] call session with $name: a key that cuts the spee
     expect(h.told).toEqual(['caller active', 'caller active', result]);
     expect(pending(h)).toEqual(UNDISTURBED);
     h.send();
-    expect(h.fresh()).toEqual([followsEvents ? NOT_COUNTED : UNCERTAIN, READBACK]);
+    expect(h.fresh()).toEqual([followsEvents ? TOO_EARLY : UNCERTAIN, READBACK]);
     h.hear(keyPress('1'));
     expect(h.told).not.toContain('consented');
   });

@@ -23,9 +23,11 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  *   `tokensPlayed` and an `interrupt`.
  * - Lines that the caller's voice cuts off before any of them was heard never open: only the
  *   `interrupt` comes, while the caller is speaking.
- * Live calls have also shown that the speaking events say `on` and `off`, and that `tokensPlayed`
- * holds the text just played. The platform's message reference describes none of it. An answer that
- * would rest on any other value is `unknown`, as with the fail-closed tracker.
+ * There were six live calls. On the three whose logs tell the values, the speaking events always said
+ * `on` or `off`. `tokensPlayed` held the text just played, and came mostly once for each sentence, as
+ * that sentence ended; two short sentences could share one. It has not been seen yet after a question
+ * mark that another sentence follows. The platform's message reference describes none of it. An answer
+ * that would rest on any other value is `unknown`, as with the fail-closed tracker.
  *
  * The answers, the same for every line of a stretch:
  * - `finished`: the stretch opened, reported pieces, and closed by itself, with no key, `interrupt`,
@@ -59,6 +61,16 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  * sent since takes nothing back, and nor does anything the caller does: a key, a prompt or
  * `clientSpeaking`. The answer `interrupted` is never taken back.
  *
+ * Of a line that is `finished` it can also be asked when a beginning of its text had been played
+ * (`playedUpTo`), such as the question that a message begins with. That is known only when some of the
+ * first pieces of the stretch, put together, are exactly the lines before it in that stretch and this
+ * beginning: then it is the time at which the last of these pieces was reported. That the platform
+ * reports a piece no sooner than its sound is over is assumed. The time is never worked out from how
+ * long speech takes. It is not known when pieces end elsewhere, when one piece holds the beginning and
+ * more, and when an earlier line may have been played in the stretch, since then the pieces can be put
+ * to the lines in more than one way. It goes with the answer: once `finished` is taken back, nothing
+ * is known of any part of the line.
+ *
  * Every event message with a new shape gives one log line with names only, and every group of lines
  * that is judged together gives one with the answer and a fixed word for the reason
  * (`PLAYBACK_REASONS`). An answer taken back gives one more, with the reason for that. No line holds a
@@ -88,6 +100,13 @@ export const PLAYBACK_REASONS = [
  */
 export type PlaybackReason = (typeof PLAYBACK_REASONS)[number];
 
+/** A text reported as played while a stretch was open. */
+interface Piece {
+  readonly text: string;
+  /** When that was reported, by the server's clock. */
+  readonly at: number;
+}
+
 /** What is played in one go, from the event that opens it to the one that closes it. */
 interface Stretch {
   /** The lines that waited when it opened, oldest first. */
@@ -96,8 +115,8 @@ interface Stretch {
   readonly joined: SentUtterance[];
   /** Texts of earlier lines, already `unknown`, that may be played in it first. */
   readonly earlier: readonly string[];
-  /** The texts reported as played in it, in order. */
-  readonly played: string[];
+  /** What was reported as played in it, in order. */
+  readonly played: Piece[];
   /** Whether a key came while the lines it opened with waited for their first audio. */
   readonly keyBefore: boolean;
   /** Whether a key came while it played. */
@@ -116,7 +135,8 @@ interface Stretch {
 /** What the texts of a stretch that was cut off can show: that a part of it was played, or all. */
 const CUT_SHORT: readonly PlayedTexts[] = ['textShorter', 'sameWords', 'played'];
 
-const textsOf = (lines: readonly SentUtterance[]): string[] => lines.map(({ text }) => text);
+const textsOf = (parts: readonly { readonly text: string }[]): string[] =>
+  parts.map(({ text }) => text);
 
 const linesOf = (stretch: Stretch): readonly SentUtterance[] => [
   ...stretch.opened,
@@ -126,7 +146,7 @@ const linesOf = (stretch: Stretch): readonly SentUtterance[] => [
 /** What the texts reported in a stretch so far show about the lines sent for it. */
 const heardIn = (stretch: Stretch): PlayedTexts =>
   comparePlayed(
-    [...stretch.played, ...(stretch.playedSinceClose ?? [])],
+    [...textsOf(stretch.played), ...(stretch.playedSinceClose ?? [])],
     textsOf(linesOf(stretch)),
     stretch.earlier,
   );
@@ -144,10 +164,27 @@ const toComeAfter = (stretch: Stretch): readonly string[] =>
  * being seen to close: all of them, or all but the first when what was heard fits its beginning.
  */
 const toComeWithin = (stretch: Stretch, texts: readonly string[]): readonly string[] => {
-  const heard = putTogether(stretch.played);
+  const heard = putTogether(textsOf(stretch.played));
   const first = putTogether(texts.slice(0, 1));
   const begun = heard !== '' && (first.startsWith(heard) || heard.startsWith(first));
   return begun ? texts.slice(1) : texts;
+};
+
+/**
+ * When this beginning of a line had been played in a stretch that was played to its end, or null when
+ * that is not known. When several numbers of first pieces give the same text, as with an empty piece,
+ * the last of them counts.
+ */
+const playedIn = (stretch: Stretch, id: UtteranceId, beginning: string): number | null => {
+  if (stretch.earlier.length > 0 || putTogether([beginning]) === '') return null;
+  const lines = linesOf(stretch);
+  const place = lines.findIndex((line) => line.id === id);
+  if (lines[place]?.text.startsWith(beginning) !== true) return null;
+  const upToIt = putTogether([...textsOf(lines.slice(0, place)), beginning]);
+  const count = stretch.played.findLastIndex(
+    (_, last) => putTogether(textsOf(stretch.played.slice(0, last + 1))) === upToIt,
+  );
+  return stretch.played[count]?.at ?? null;
 };
 
 export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
@@ -158,6 +195,8 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
   const callerSpeech = createCallerSpeech(deps.clock);
   const reported = new Set<UtteranceId>();
   const settled = new Map<UtteranceId, Exclude<PlaybackAnswer, 'unknown' | 'not-finished'>>();
+  /** For each line whose answer is `finished` now, the stretch it was played in. */
+  const playedToEnd = new Map<UtteranceId, Stretch>();
 
   /** Lines sent that no stretch has opened with yet, oldest first. */
   let waiting: SentUtterance[] = [];
@@ -218,7 +257,10 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     const last = lines.at(-1);
     if (last === undefined) return;
     ended = [];
-    for (const { id } of lines) settled.delete(id);
+    for (const { id } of lines) {
+      settled.delete(id);
+      playedToEnd.delete(id);
+    }
     log(
       'info',
       { event: 'playbackTakenBack', sentId: last.id, answer: 'unknown', reason },
@@ -315,7 +357,10 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     const lines = linesOf(last);
     const reason = last.doubt ?? heardIn(last);
     leave(toComeAfter(last));
-    if (reason === 'played') ended = lines;
+    if (reason === 'played') {
+      ended = lines;
+      for (const { id } of lines) playedToEnd.set(id, last);
+    }
     judge(lines, reason === 'played' ? 'finished' : 'unknown', reason);
   };
 
@@ -352,7 +397,7 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       if (current.playedSinceClose.length > 1) current.doubt ??= 'order';
       return;
     }
-    if ('text' in piece) current.played.push(piece.text);
+    if ('text' in piece) current.played.push({ text: piece.text, at: deps.clock.now() });
     current.justPlayed = true;
   };
 
@@ -474,6 +519,10 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       }
     },
     answer: (id: UtteranceId): PlaybackAnswer => settled.get(id) ?? 'unknown',
+    playedUpTo(id: UtteranceId, beginning: string): number | null {
+      const last = playedToEnd.get(id);
+      return last === undefined ? null : playedIn(last, id, beginning);
+    },
     onChange: (listener: (id: UtteranceId) => void): (() => void) => listeners.add(listener),
     observedShapes: (): readonly ObservedShape[] => shapes.list(),
     callerSpeechStartedAt: (): number | null => callerSpeech.startedAt(),

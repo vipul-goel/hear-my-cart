@@ -3,7 +3,12 @@ import { expect, it } from 'vitest';
 import type { SpokenItem } from '../../../services/facade.js';
 import { codePrompt } from '../../templates/pairing/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
-import { draftReadback, withdrawOffer } from '../../templates/readback/index.js';
+import {
+  ANSWER_KEYS,
+  ANSWER_TO_WITHDRAW,
+  draftReadback,
+  withdrawOffer,
+} from '../../templates/readback/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import type { DtmfKey } from '../../twilio/types.js';
@@ -425,11 +430,12 @@ async function receiveRequest(c: Call): Promise<string[]> {
 }
 
 /**
- * The status of the latest request as 6 says it, then the offer to withdraw it, with the keys alone
- * after its question while speech is paused.
+ * The status of the latest request as 6 says it, then the offer to withdraw it, with how to answer in
+ * words after its question, or the keys alone while speech is paused.
  */
 function statusThenOffer(c: Call): string[] {
-  return [statusForSix(c.h), withdrawOffer(lineOf(c.h, COFFEE).item, endingNow(c.h))];
+  const ending = endingNow(c.h, ANSWER_TO_WITHDRAW);
+  return [statusForSix(c.h), withdrawOffer(lineOf(c.h, COFFEE).item, ending)];
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -918,6 +924,8 @@ interface Waiting {
   readonly item: SpokenItem;
   /** What the gate reads for it: the readback, or the offer. */
   readonly reading: () => string;
+  /** The same with its keys. */
+  readonly withKeys: () => string;
   /** The pending confirmation once the state was reached. */
   readonly id: string;
 }
@@ -927,18 +935,21 @@ async function waitingCall(subject: WaitingSubject, stage: WaitingStage): Promis
   const { h } = c;
   const item = lineOf(h, COFFEE).item;
   let reading: () => string;
+  let withKeys: () => string;
   if (subject === 'draft') {
     const facts = await draftRemoval(h);
     reading = () => draftReadback(facts);
+    withKeys = () => draftReadback(facts, ANSWER_KEYS);
   } else {
     await sendRemoval(h);
     await offerWithdrawal(h);
     reading = () => withdrawOffer(item);
+    withKeys = () => withdrawOffer(item, ANSWER_KEYS);
   }
   if (stage === 'armed') await hearToTheEnd(h);
   if (stage === 'stopped') await stopReplays(h, reading);
   expect(stageOf(h), 'the state reached').toBe(stage);
-  return { c, subject, stage, item, reading, id: pendingOf(h).id };
+  return { c, subject, stage, item, reading, withKeys, id: pendingOf(h).id };
 }
 
 /** Still pending, the same confirmation, in the state given. */
@@ -972,8 +983,8 @@ interface Asked {
   ask(w: Waiting): Promise<string[]>;
   /** The line said before the question is read again; null when the reading is all there is. */
   words(w: Waiting): string | null;
-  /** What the question ends with in the reading after that line, when it comes with its keys. */
-  readonly ending?: string;
+  /** Whether the question comes with its keys in the reading after that line. */
+  readonly withKeys?: boolean;
 }
 
 /**
@@ -1020,7 +1031,7 @@ const ASKED: readonly Asked[] = [
     ask: (w) => speak(w.c, TWO_QUESTIONS_BACK),
     words: () => recoveryText('clarificationLimit', 'waiting'),
     // It counts as the second failure in a row, whatever came before it.
-    ending: ' Say yes or no, or press 1 for yes, 2 for no.',
+    withKeys: true,
   },
   ...REFUSALS.map(({ reason, what, forItem }): Asked => ({
     kind: `the refusal of ${what} names no key, and the question is read again`,
@@ -1081,7 +1092,8 @@ for (const subject of SUBJECTS) {
           stillPending(w, 'reading');
           return;
         }
-        expect(await asked.ask(w)).toEqual([expected, w.reading() + (asked.ending ?? '')]);
+        const question = asked.withKeys === true ? w.withKeys() : w.reading();
+        expect(await asked.ask(w)).toEqual([expected, question]);
         expect(await saidWithin(w.c.h, AFTER_MS)).toEqual([]);
         stillPending(w, 'reading');
       });

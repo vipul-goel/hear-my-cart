@@ -50,6 +50,12 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
 const COFFEE_GONE = 'Your request for instant coffee was cancelled. Nothing was sent.';
 const TEA_GONE = 'Your request for tea was cancelled. Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
+/** Said by itself as the bill is lost. */
+const CONNECTION_PROBLEM =
+  'There is a connection problem. I cannot give current bill details right now.';
+/** Said in place of a reading while the bill cannot be checked. */
+const NOT_READ =
+  'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
 const NAMES_ONE_GONE = /^Your request for .+ was cancelled\./u;
 
 type Proposal = ProposedChange['proposal'];
@@ -222,6 +228,56 @@ describe('[T06][F05] the line for a replaced request is said once', () => {
   });
 });
 
+describe('[T06][F05] the bill cannot be checked as the new request is to be read', () => {
+  /** The rice was asked for in place of the coffee, and the bill was lost before a line was sent. */
+  async function replacedUnread(): Promise<Talk> {
+    const talk = await waiting(COFFEE, TO_ONE);
+    const { h, resolver } = talk;
+    await hearToTheEnd(h);
+    resolver.next = change(h, RICE, REMOVE);
+    h.speak('Please change my bill.');
+    await answerArrives();
+    h.fakes.register.setAvailability('stale');
+    await h.settle(1_000);
+    expect(h.fresh()).toEqual([CONNECTION_PROBLEM, COFFEE_GONE, NOT_READ]);
+    return talk;
+  }
+
+  it('[T06][F05][T13] the line about the replaced request is said all the same, and then the words in place of the reading, with nothing of the new request', async () => {
+    const { h } = await replacedUnread();
+    expect(h.said().join(' ')).not.toContain('Rice');
+    expect(pendingOf(h).subject.kind, 'the new request waits').toBe('draft');
+    expect(sends(h)).toBe(0);
+  });
+
+  it.each([
+    [
+      'a spoken repeat',
+      (h: ConversationHarness) => sayWords(h, 'Repeat.'),
+      'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
+    ],
+    [
+      'a 7',
+      (h: ConversationHarness) => pressKey(h, '7'),
+      'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
+    ],
+  ])(
+    '[T06][F05][T13] with the bill back, %s gets the new reading alone, and a yes after it sends the new request',
+    async (_what, again, reading) => {
+      const { h } = await replacedUnread();
+      h.fakes.register.setAvailability(null);
+      await h.settle(1_000);
+      h.fresh();
+      expect(await again(h)).toEqual([reading]);
+      expect(goneLines(h)).toEqual([COFFEE_GONE]);
+      await hearToTheEnd(h);
+      await h.utter('Yes.');
+      await h.settle();
+      onlyTheRiceWasSent(h);
+    },
+  );
+});
+
 describe('[T06][F05] when nothing is said of the request that waited', () => {
   it('[T06][F05] a new request that is refused: the first one still waits, and a yes sends it', async () => {
     const talk = await waiting(COFFEE, TO_ONE);
@@ -264,20 +320,6 @@ describe('[T06][F05] when nothing is said of the request that waited', () => {
     expect(goneLines(talk.h)).toEqual([]);
     expect(talk.h.callSession.gate.pending()).toBeNull();
     expect(sends(talk.h)).toBe(0);
-  });
-
-  it('[T06][F05][T13] the bill cannot be read as the lines are sent, so the new request is not read back either', async () => {
-    const talk = await waiting(COFFEE, TO_ONE);
-    const { h, resolver } = talk;
-    await hearToTheEnd(h);
-    resolver.next = change(h, RICE, REMOVE);
-    h.speak('Please change my bill.');
-    await answerArrives();
-    h.fakes.register.setAvailability('stale');
-    await h.settle(1_000);
-    expect(goneLines(h)).toEqual([]);
-    expect(h.fresh().join(' ')).not.toContain('Rice');
-    expect(sends(h)).toBe(0);
   });
 
   it.each<readonly [string, (talk: Talk) => Promise<void>]>([

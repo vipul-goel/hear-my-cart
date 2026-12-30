@@ -12,6 +12,16 @@ const NOT_COUNTED: Readonly<Record<Subject, string>> = {
 };
 
 /**
+ * Said in its place for a yes that may have been begun before the question was over: it says besides
+ * why the yes did not count, so that the caller knows to wait before the next one.
+ */
+const TOO_EARLY: Readonly<Record<Subject, string>> = {
+  draft: 'That may have come too early, so nothing was sent. Let me ask again.',
+  withdrawal:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
+};
+
+/**
  * Said once the call has read the question again as often as it does of its own accord, and still
  * cannot tell whether the caller heard it to its end. It names no key, since a 1 could not count
  * either.
@@ -60,6 +70,7 @@ const STOPPED_KEYS: Readonly<Record<Subject, string>> = {
 export const sessionPrompts = {
   consentUncertain: (subject: Subject = 'draft') => UNCERTAIN[subject],
   answerNotCounted: (subject: Subject) => NOT_COUNTED[subject],
+  answerTooEarly: (subject: Subject) => TOO_EARLY[subject],
   yesOrNo: () => 'Please say yes or no.',
   stillUncertain: (subject: Subject) => STILL_UNCERTAIN[subject],
   readbackStopped: (subject: Subject = 'draft') =>

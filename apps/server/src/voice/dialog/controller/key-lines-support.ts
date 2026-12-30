@@ -10,9 +10,10 @@ import {
 import { requestStatusAnswer } from '../../templates/query/index.js';
 import {
   ANSWER_KEYS_ALONE,
+  ANSWER_TO_SEND,
+  ANSWER_TO_WITHDRAW,
   draftReadback,
   withdrawOffer,
-  type QuestionEnding,
 } from '../../templates/readback/index.js';
 import { readbackStoppedTryAgain, sessionPrompts } from '../../templates/session-prompts.js';
 import type { DtmfKey } from '../../twilio/types.js';
@@ -195,11 +196,14 @@ export function stageOf(h: KeyLinesCall): WaitingStage {
 }
 
 /**
- * What follows the question of a confirmation that is read now for the first time: nothing, or the
- * keys alone while speech is paused, when nothing said can be an answer.
+ * What follows the question of a confirmation that is read now for the first time: how to answer it in
+ * words (`inWords`), or the keys alone while speech is paused, when nothing said can be an answer.
  */
-export function endingNow(h: Pick<KeyLinesCall, 'callSession'>): QuestionEnding {
-  return h.callSession.paused() ? ANSWER_KEYS_ALONE : '';
+export function endingNow<InWords extends string>(
+  h: Pick<KeyLinesCall, 'callSession'>,
+  inWords: InWords,
+): InWords | typeof ANSWER_KEYS_ALONE {
+  return h.callSession.paused() ? ANSWER_KEYS_ALONE : inWords;
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -232,7 +236,9 @@ export async function draftRemoval(h: KeyLinesCall): Promise<DraftFacts> {
   const said = await pressKey(h, '2');
   const facts = h.fakes.draft.current();
   if (facts === null) throw new Error('expected a draft');
-  expect(said, 'the readback of the removal').toEqual([draftReadback(facts, endingNow(h))]);
+  expect(said, 'the readback of the removal').toEqual([
+    draftReadback(facts, endingNow(h, ANSWER_TO_SEND)),
+  ]);
   expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
   expect(stageOf(h), 'the readback is being read').toBe('reading');
   return facts;
@@ -343,7 +349,10 @@ export async function offerWithdrawal(h: KeyLinesCall): Promise<void> {
   const status = statusForSix(h);
   const item = lineOf(h, COFFEE).item;
   const said = await pressKey(h, '6');
-  expect(said, 'the status, then the offer').toEqual([status, withdrawOffer(item, endingNow(h))]);
+  expect(said, 'the status, then the offer').toEqual([
+    status,
+    withdrawOffer(item, endingNow(h, ANSWER_TO_WITHDRAW)),
+  ]);
   expect(pendingOf(h).subject.kind, 'the offer waits for its key').toBe('withdrawal');
   expect(stageOf(h), 'the offer is being read').toBe('reading');
 }

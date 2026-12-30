@@ -314,6 +314,8 @@ interface Waiting {
   readonly h: ConversationHarness;
   /** The question, as the gate reads it. */
   readonly question: string;
+  /** The same with its keys. */
+  readonly withKeys: string;
   readonly stage: WaitingStage;
   /** The question is an offer to withdraw a request. */
   readonly offer: boolean;
@@ -328,56 +330,61 @@ interface Situation {
   /** As the test names say it. */
   readonly name: string;
   readonly trackers: typeof TRACKERS;
-  readonly reach: (h: ConversationHarness) => Promise<{ question: string; stage: WaitingStage }>;
+  readonly reach: (h: ConversationHarness) => Promise<Read & { stage: WaitingStage }>;
 }
 
-async function draftRead(h: ConversationHarness): Promise<string> {
-  return draftReadback(await draftRemoval(h));
+/** What is read, and the same with its keys. */
+type Read = Pick<Waiting, 'question' | 'withKeys'>;
+
+async function draftRead(h: ConversationHarness): Promise<Read> {
+  const facts = await draftRemoval(h);
+  return { question: draftReadback(facts), withKeys: draftReadback(facts, ANSWER_KEYS) };
 }
 
-async function offerRead(h: ConversationHarness): Promise<string> {
+async function offerRead(h: ConversationHarness): Promise<Read> {
   await sendRemoval(h);
   await offerWithdrawal(h);
-  return withdrawOffer(lineOf(h, COFFEE).item);
+  const { item } = lineOf(h, COFFEE);
+  return { question: withdrawOffer(item), withKeys: withdrawOffer(item, ANSWER_KEYS) };
 }
 
 const SITUATIONS: readonly Situation[] = [
   {
     name: 'a request being read',
     trackers: TRACKERS,
-    reach: async (h) => ({ question: await draftRead(h), stage: 'reading' }),
+    reach: async (h) => ({ ...(await draftRead(h)), stage: 'reading' }),
   },
   {
     name: 'a request heard to its end',
     trackers: SCRIPTED,
     reach: async (h) => {
-      const question = await draftRead(h);
+      const read = await draftRead(h);
       await hearToTheEnd(h);
-      return { question, stage: 'armed' };
+      return { ...read, stage: 'armed' };
     },
   },
   {
     name: 'an offer to withdraw being read',
     trackers: SCRIPTED,
-    reach: async (h) => ({ question: await offerRead(h), stage: 'reading' }),
+    reach: async (h) => ({ ...(await offerRead(h)), stage: 'reading' }),
   },
   {
     name: 'an offer to withdraw heard to its end',
     trackers: SCRIPTED,
     reach: async (h) => {
-      const question = await offerRead(h);
+      const read = await offerRead(h);
       await hearToTheEnd(h);
-      return { question, stage: 'armed' };
+      return { ...read, stage: 'armed' };
     },
   },
 ];
 
 async function reached(situation: Situation, h: ConversationHarness): Promise<Waiting> {
-  const { question, stage } = await situation.reach(h);
+  const { question, withKeys, stage } = await situation.reach(h);
   expect(stageOf(h), 'the state reached').toBe(stage);
   const pending = pendingOf(h);
   const offer = pending.subject.kind === 'withdrawal';
-  return { h, question, stage, offer, id: pending.id, steps: requestSteps(h) };
+  return { h, question, withKeys, stage, offer, id: pending.id, steps: requestSteps(h) };
 }
 
 /**
@@ -424,7 +431,7 @@ const WAITING_COMMANDS: readonly WaitingCommand[] = [
     wish: null,
     reason: () => 'asked',
     gets: 'the question again, with its keys',
-    lines: (w) => [`${w.question}${ANSWER_KEYS}`],
+    lines: (w) => [w.withKeys],
   },
   {
     command: 'help',

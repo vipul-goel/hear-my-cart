@@ -351,22 +351,29 @@ describe('[T06][T12][F04] a confirmation opening and ending between two failures
   it('[T06][T12][F04] a failure of the call before a request is read back is no failure of that confirmation: the first answer there that comes to nothing gets the question without its keys, and the second with them', async () => {
     const c = await linkedCall('staffed');
     expect(await fails(c, UNSUPPORTED)).toBe(CANNOT_HELP_FIRST);
-    const question = draftReadback(await draftRemoval(c.h));
+    const facts = await draftRemoval(c.h);
     await hearToTheEnd(c.h);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, question]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, draftReadback(facts)]);
     await hearToTheEnd(c.h);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, `${question}${ANSWER_KEYS}`]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([
+      SORRY_ALONE,
+      draftReadback(facts, ANSWER_KEYS),
+    ]);
     expect(c.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
   });
 
   it('[T06][T12][F04] a second 6 while an offer to withdraw waits is no answer that came to nothing: the first one after it gets the question without its keys, and the second with them', async () => {
     const c = await linkedCall('staffed');
     await sendRemoval(c.h);
-    const offer = withdrawOffer(lineOf(c.h, COFFEE).item);
+    const { item } = lineOf(c.h, COFFEE);
+    const offer = withdrawOffer(item);
     expect(await pressKey(c.h, '6')).toEqual([statusForSix(c.h), offer]);
     expect(await pressKey(c.h, '6'), 'a key the offer does not take').toEqual([]);
     expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, offer]);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, `${offer}${ANSWER_KEYS}`]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([
+      SORRY_ALONE,
+      withdrawOffer(item, ANSWER_KEYS),
+    ]);
   });
 
   it('[T06][T12][F04] a model that takes too long while an offer to withdraw waits, heard to its end: the first such answer gets the question without its keys, and the second with them', async () => {
@@ -382,7 +389,8 @@ describe('[T06][T12][F04] a confirmation opening and ending between two failures
       delayMs: 60_000,
     });
     await sendRemoval(h);
-    const offer = withdrawOffer(lineOf(h, COFFEE).item);
+    const { item } = lineOf(h, COFFEE);
+    const offer = withdrawOffer(item);
     expect(await pressKey(h, '6')).toEqual([statusForSix(h), offer]);
     await h.armReadback();
     expect(await pressKey(h, '6'), 'a second 6').toEqual([]);
@@ -392,26 +400,36 @@ describe('[T06][T12][F04] a confirmation opening and ending between two failures
     await h.armReadback();
     h.speak('It takes too long.');
     await h.settle(20_000);
-    expect(h.fresh(), 'the second in a row').toEqual([SORRY_ALONE, `${offer}${ANSWER_KEYS}`]);
+    expect(h.fresh(), 'the second in a row').toEqual([
+      SORRY_ALONE,
+      withdrawOffer(item, ANSWER_KEYS),
+    ]);
     expect(h.fakes.requests.sent(), 'still one request, not withdrawn').toHaveLength(1);
     expect(h.fakes.request.open(), 'the request is still open').not.toBeNull();
   });
 
   it('[T06][T12][F04] each confirmation has its own count: answers that came to nothing while a request waited do not count for the offer to withdraw it', async () => {
     const c = await linkedCall('staffed');
-    const question = draftReadback(await draftRemoval(c.h));
+    const facts = await draftRemoval(c.h);
     await hearToTheEnd(c.h);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, question]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, draftReadback(facts)]);
     await hearToTheEnd(c.h);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, `${question}${ANSWER_KEYS}`]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([
+      SORRY_ALONE,
+      draftReadback(facts, ANSWER_KEYS),
+    ]);
     await hearToTheEnd(c.h);
     expect(await pressKey(c.h, '1'), 'the request is sent').toHaveLength(1);
     expect(c.h.fakes.requests.sent()).toHaveLength(1);
     c.h.tracker.finish();
-    const offer = withdrawOffer(lineOf(c.h, COFFEE).item);
+    const { item } = lineOf(c.h, COFFEE);
+    const offer = withdrawOffer(item);
     expect(await pressKey(c.h, '6')).toEqual([statusForSix(c.h), offer]);
     expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, offer]);
-    expect(await says(c, TIMEOUT.resolution)).toEqual([SORRY_ALONE, `${offer}${ANSWER_KEYS}`]);
+    expect(await says(c, TIMEOUT.resolution)).toEqual([
+      SORRY_ALONE,
+      withdrawOffer(item, ANSWER_KEYS),
+    ]);
   });
 });
 

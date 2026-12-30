@@ -100,6 +100,7 @@ function harness(
     prompts: {
       consentUncertain: () => UNCERTAIN,
       answerNotCounted: () => NOT_COUNTED,
+      answerTooEarly: () => 'That came too early.',
       readbackStopped: () => STOPPED,
       feedLoss: () => FEED_LOSS,
     },

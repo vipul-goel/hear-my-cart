@@ -1,5 +1,5 @@
 {
-  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text is made up.",
+  "note": "Event names, fields, values, order and spacing as seen on live calls. Every text is made up.",
   "shows": "The caller speaks in silence. One event comes as the speech begins, and one just before its words.",
   "steps": [
     { "at": 0, "sent": { "line": "question", "text": "What would you like next?" } },

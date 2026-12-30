@@ -11,8 +11,8 @@ import {
 
 /*
  * The event tracker over three live calls, message by message at the times they came, with made-up
- * texts and the assumed values. What it must answer was worked out by hand from the order of the
- * messages.
+ * texts. The logs of these three held no values: `on` and `off` are what later live calls have always
+ * shown. What it must answer was worked out by hand from the order of the messages.
  */
 
 interface Expected {

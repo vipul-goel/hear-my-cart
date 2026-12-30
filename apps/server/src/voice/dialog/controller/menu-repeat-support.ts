@@ -16,7 +16,7 @@ import type {
 import { alertsChanged, onRegister, repeatsPresent } from '../../templates/alerts/index.js';
 import { closeBlockedWords } from '../../templates/outcomes/index.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
-import { draftReadback } from '../../templates/readback/index.js';
+import { ANSWER_TO_SEND, draftReadback } from '../../templates/readback/index.js';
 import type { DtmfKey } from '../../twilio/types.js';
 import { quantityRangePrompt } from '../guided/index.js';
 import { keypad } from '../keypad/index.js';
@@ -230,7 +230,7 @@ export function isReadback(h: MenuCall, said: readonly string[]): void {
   const facts = h.fakes.draft.current();
   if (facts === null) throw new Error('expected a draft');
   expect(said, 'the readback of the request prepared in the menu').toEqual([
-    draftReadback(facts, endingNow(h)),
+    draftReadback(facts, endingNow(h, ANSWER_TO_SEND)),
   ]);
   expect(pendingOf(h).subject.kind, 'a draft waits for its key').toBe('draft');
 }

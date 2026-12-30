@@ -118,7 +118,10 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
 
 /** The readback of the removal of instant coffee. */
 const READBACK =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+/** The same once two answers in a row came to nothing. */
+const READBACK_WITH_KEYS =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.';
 
 /** Said in place of that readback while the bill cannot be checked. */
 const WITHHELD =
@@ -134,9 +137,11 @@ const FEED_LOSS = 'There is a connection problem. I cannot give current bill det
 const SENDING = 'Sending your request.';
 
 /** The offer to withdraw that request. */
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 /** The same once two answers in a row came to nothing. */
-const OFFER_WITH_KEYS = `${OFFER} Say yes or no, or press 1 for yes, 2 for no.`;
+const OFFER_WITH_KEYS =
+  'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.';
 
 /** A line for a draft waiting for its key, as it is sent while the bill can and cannot be checked. */
 interface Worded {
@@ -179,7 +184,7 @@ const QUESTION_AGAIN: Worded = { canCheck: READBACK, cannotCheck: WITHHELD };
 
 /** The same once two answers in a row came to nothing: with its keys. */
 const QUESTION_WITH_KEYS: Worded = {
-  canCheck: `${READBACK} Say yes or no, or press 1 for yes, 2 for no.`,
+  canCheck: READBACK_WITH_KEYS,
   cannotCheck: WITHHELD_WITH_KEYS,
 };
 

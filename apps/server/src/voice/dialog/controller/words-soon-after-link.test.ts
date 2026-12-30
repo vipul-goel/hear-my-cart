@@ -27,11 +27,11 @@ const TOTAL_QUESTION = 'What is my total?';
  * How long after the link four words come at the earliest that are used for their reported start.
  * Words from before the link can come until then.
  */
-const CERTAIN_MS = 4_900;
+const CERTAIN_MS = 4_920;
 /** Times at which words may come of which nothing shows when they began, up to an hour. */
 const WHENEVER = [4_399, 4_400, CERTAIN_MS, 60_000, 3_600_000];
 /** From the words of one sentence to the first report of a start that is certainly of the next. */
-const HANDED_OVER_MS = 2_500;
+const HANDED_OVER_MS = 2_520;
 /** An unfinished prompt that reports the start of what the caller says. */
 const STARTED: Wire = { ...prompt('marmalade', false), turnState: 'start' };
 /** Lines among which the caller is asked to say the words again, in either form of that line. */
@@ -184,7 +184,7 @@ describe.each(WAYS)('[T15] the first words after $basket', (way) => {
     },
   );
 
-  it('[T15][F01] the caller is asked once when those words came 2,500 ms after it or later: the next words are used however soon they come, with a sign or with none', async () => {
+  it('[T15][F01] the caller is asked once when those words came 2,520 ms after it or later: the next words are used however soon they come, with a sign or with none', async () => {
     for (const signs of [[], [CALLER_ON]]) {
       const on = await justReached(way);
       expectNotUsed(on.h, await on.says(HANDED_OVER_MS, CHATTER));

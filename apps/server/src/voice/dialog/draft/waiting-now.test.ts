@@ -78,8 +78,10 @@ const WITHHELD =
 /** The same for a key the gate did not act on, with the keys. */
 const WITHHELD_FOR_KEY =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
-const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
-const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
+const COFFEE_TO_ONE =
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.';
+const COFFEE_OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 const STOPPED_LINE =
   'The message was interrupted three times, so nothing was sent. Press 7 to hear the request again, 2 to cancel it, or the hash key for the keypad menu.';
 const OFFER_STOPPED_LINE =

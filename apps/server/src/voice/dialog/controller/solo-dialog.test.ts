@@ -1225,7 +1225,7 @@ describe('[F06] a solo dialog that throws', () => {
     await h.settle();
     expect(h.fresh()).toEqual([
       TOTAL_1140,
-      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
+      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
     ]);
     expect(h.understood).toEqual(h.turns.map(({ turn }) => turn));
     expect(h.turns).toHaveLength(1);
@@ -1720,7 +1720,7 @@ describe('[F06] a solo dialog that says nothing changes nothing', () => {
       welcome(),
       SOLO_STARTED,
       TOTAL_1140,
-      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
+      'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
       SENDING,
       RECEIVED,
       COFFEE_GONE,

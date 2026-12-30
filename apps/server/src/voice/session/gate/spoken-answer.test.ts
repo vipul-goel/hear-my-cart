@@ -52,17 +52,29 @@ function armed(subject: Subject): GateHarness {
   return h;
 }
 
-/** The line for a yes that did not count, by its result. */
-const notCountedLine = (result: GateAnswerResult, subject: Subject): string =>
-  result === 'uncertain'
-    ? sessionPrompts.consentUncertain(subject)
+/**
+ * The line for a yes that did not count, by its result. A yes that found the gate not armed came too
+ * early, but for the two states in which it came over no reading (`overNone`).
+ */
+const notCountedLine = (result: GateAnswerResult, subject: Subject, overNone: boolean): string => {
+  if (result === 'uncertain') return sessionPrompts.consentUncertain(subject);
+  const tooEarly =
+    result === 'began-early' || result === 'start-unknown' || (result === 'not-armed' && !overNone);
+  return tooEarly
+    ? sessionPrompts.answerTooEarly(subject)
     : sessionPrompts.answerNotCounted(subject);
+};
 
 /**
  * A yes has just sent and withdrawn nothing: the caller hears why, then the question again. Nothing
  * else of the confirmation has changed, and only an answer after the new reading counts.
  */
-function expectAskedAgain(h: GateHarness, result: GateAnswerResult, before: Confirmation): void {
+function expectAskedAgain(
+  h: GateHarness,
+  result: GateAnswerResult,
+  before: Confirmation,
+  overNone = false,
+): void {
   expect(h.over, 'nothing is over').toEqual([]);
   const now = h.current();
   expect(now, 'the same confirmation').toEqual({
@@ -71,7 +83,7 @@ function expectAskedAgain(h: GateHarness, result: GateAnswerResult, before: Conf
     utteranceId: now.utteranceId,
   });
   expect(now.utteranceId, 'a new reading').not.toBe(before.utteranceId);
-  expect(h.fresh()).toEqual([notCountedLine(result, h.subject), QUESTION[h.subject]]);
+  expect(h.fresh()).toEqual([notCountedLine(result, h.subject, overNone), QUESTION[h.subject]]);
 }
 
 /** The yes that did not count is not kept: nothing comes of it, and the next one after the question does. */
@@ -91,6 +103,8 @@ const STATES: readonly {
   readonly name: string;
   readonly bring: (h: GateHarness) => void;
   readonly yes: GateAnswerResult;
+  /** No reading is said or about to be said again by itself, so a yes came over none. */
+  readonly overNone?: true;
 }[] = [
   { name: 'its question not sent yet', bring: () => undefined, yes: 'not-armed' },
   { name: 'its question being said', bring: (h) => h.fresh(), yes: 'not-armed' },
@@ -110,6 +124,26 @@ const STATES: readonly {
       h.scheduler.advanceBy(GUARD_MS - 1);
     },
     yes: 'not-armed',
+  },
+  {
+    name: 'its question heard, and inside the guard window an unfinished prompt',
+    bring: (h) => {
+      h.fresh();
+      h.report('finished');
+      h.gate.unfinishedPrompt();
+      h.scheduler.advanceBy(GUARD_MS - 1);
+    },
+    yes: 'not-armed',
+  },
+  {
+    name: 'its question heard, and an unfinished prompt inside the guard window, which is over',
+    bring: (h) => {
+      h.fresh();
+      h.report('finished');
+      h.gate.unfinishedPrompt();
+      h.scheduler.advanceBy(GUARD_MS);
+    },
+    yes: 'consented',
   },
   {
     name: 'its question heard',
@@ -161,6 +195,7 @@ const STATES: readonly {
       expect(h.fresh()).toEqual([sessionPrompts.readbackStopped(h.subject)]);
     },
     yes: 'not-armed',
+    overNone: true,
   },
   {
     name: 'its question with no words',
@@ -170,6 +205,7 @@ const STATES: readonly {
       h.readable = true;
     },
     yes: 'not-armed',
+    overNone: true,
   },
 ];
 
@@ -210,7 +246,7 @@ describe('[T06] a clear spoken yes', () => {
     expect(kept[1]).toMatchObject({ state: 'consumed', utteranceId: 'u1', targetVersion: 5 });
   });
 
-  it('[T06] the moment it is asked about is the end of the guard window, and the question the one that armed the gate', () => {
+  it('[T06] the moment it is asked about is the end of the guard window after the whole reading, when the tracker cannot say more, and the question the one that armed the gate', () => {
     const h = opened('draft');
     const reading = h.reading();
     h.fresh();
@@ -257,7 +293,7 @@ describe('[T06] a clear spoken yes', () => {
 
   it.each(SUBJECTS.flatMap((subject) => STATES.map((state) => ({ subject, ...state }))))(
     '[T06] $subject, $name: $yes',
-    ({ subject, bring, yes }) => {
+    ({ subject, bring, yes, overNone }) => {
       const h = opened(subject);
       bring(h);
       const before = h.current();
@@ -266,7 +302,7 @@ describe('[T06] a clear spoken yes', () => {
         expect(h.over).toEqual(['consented']);
         return;
       }
-      expectAskedAgain(h, yes, before);
+      expectAskedAgain(h, yes, before, overNone);
       // The question was read again at once: no wait after the caller's speech reads it once more.
       h.scheduler.advanceBy(QUIET_MS * 2);
       expect(h.fresh()).toEqual([]);
@@ -275,8 +311,8 @@ describe('[T06] a clear spoken yes', () => {
   );
 
   it.each(SUBJECTS.flatMap((subject) => STATES.map((state) => ({ subject, ...state }))))(
-    '[T06] $subject, $name: a yes of which nothing shows when it began sends nothing, however late it comes, and the caller hears that and the question again',
-    ({ subject, bring, yes }) => {
+    '[T06] $subject, $name: a yes that is not known to have begun in time sends nothing, however late it comes, and the caller hears that and the question again',
+    ({ subject, bring, yes, overNone }) => {
       for (const lateMs of [0, 2_600, 3_100, 30_000]) {
         const h = opened(subject);
         bring(h);
@@ -290,7 +326,7 @@ describe('[T06] a clear spoken yes', () => {
           expect(result).toBe(later ? 'start-unknown' : yes);
         }
         expect(result, String(lateMs)).not.toBe('consented');
-        expectAskedAgain(h, result, before);
+        expectAskedAgain(h, result, before, overNone);
       }
     },
   );
@@ -495,7 +531,7 @@ describe('[T06] a clear spoken yes', () => {
     h.begin();
     expect(h.over).toEqual(['replaced']);
     expect(h.reply('yes'), 'before the new question is said').toBe('not-armed');
-    expect(h.fresh()).toEqual([sessionPrompts.answerNotCounted('draft'), QUESTION.draft]);
+    expect(h.fresh()).toEqual([sessionPrompts.answerTooEarly('draft'), QUESTION.draft]);
     expect(h.over).toEqual(['replaced']);
     h.heardToTheEnd();
     expect(
@@ -640,7 +676,7 @@ describe('[T06] a yes when it cannot be told whether the question was heard', ()
     expect(h.reply('yes', { began: began('early') }), 'the finish stands: it is no doubt').toBe(
       'began-early',
     );
-    expect(h.fresh()).toEqual([sessionPrompts.answerNotCounted('draft'), QUESTION.draft]);
+    expect(h.fresh()).toEqual([sessionPrompts.answerTooEarly('draft'), QUESTION.draft]);
     h.report('unknown');
     for (let again = 0; again < MAX_UNCERTAIN_READINGS; again += 1) {
       expect(h.reply('yes')).toBe('uncertain');

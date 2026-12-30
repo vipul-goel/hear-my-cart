@@ -149,6 +149,7 @@ function fixture(): Fixture {
       prompts: {
         consentUncertain: () => UNCERTAIN,
         answerNotCounted: () => 'Nothing was sent yet.',
+        answerTooEarly: () => 'That came too early.',
         readbackStopped: () => 'It has stopped.',
       },
       effects: {

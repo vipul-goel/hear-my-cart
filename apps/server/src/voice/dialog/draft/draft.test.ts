@@ -76,15 +76,19 @@ afterEach(() => {
  */
 
 /** How every readback of a draft ends. */
-const READBACK_END = /\bAsk the cashier [^.?]*\?$/u;
-const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+const READBACK_END = /\bAsk the cashier [^.?]*\? Please say yes to send it, or no to cancel it\.$/u;
+const COFFEE_TO_ONE =
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.';
 const RICE_REMOVAL =
-  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
+  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 const BREAD_REMOVAL =
-  'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill?';
-const TEA_PRICE_REVIEW = 'Tea, 250 g box. Ask the cashier for a price review of this item?';
-const RICE_DISCOUNT_REVIEW = 'Rice, 5 kg bag. Ask the cashier for a discount review of this item?';
-const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
+  'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const TEA_PRICE_REVIEW =
+  'Tea, 250 g box. Ask the cashier for a price review of this item? Please say yes to send it, or no to cancel it.';
+const RICE_DISCOUNT_REVIEW =
+  'Rice, 5 kg bag. Ask the cashier for a discount review of this item? Please say yes to send it, or no to cancel it.';
+const COFFEE_OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
 const NOTHING_SENT = 'Nothing was sent.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
@@ -1088,7 +1092,7 @@ describe('[F05] drafts the dialog refuses', () => {
 });
 
 describe('[F05] the readback the gate reads', () => {
-  it('[F05] states the exact item and variant, the quantities, the removal or the review type, and ends with its question', async () => {
+  it('[F05] states the exact item and variant, the quantities, the removal or the review type, and ends with its question and how to answer it', async () => {
     const r = rig();
     await r.settle();
     const cases: [Sku, Proposal, string][] = [

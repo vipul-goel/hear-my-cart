@@ -35,9 +35,10 @@ import type {
  * - nothing is sent or withdrawn without a fresh answer to a readback that has finished playing: the
  *   key 1, or a clear spoken yes;
  * - a spoken yes counts only as a final transcript that a closed list in application code takes for
- *   a yes as a whole, only when the caller certainly began to say it after that readback had finished
- *   and the guard window had passed, and only while the call has said nothing since that readback but
- *   "Please say yes or no."; the language model never decides it;
+ *   a yes as a whole, only once that readback has finished and the guard window has passed, only when
+ *   the caller certainly began to say it after the end of the question in that readback and the guard
+ *   window after it, and only while the call has said nothing since that readback but "Please say yes
+ *   or no."; the language model never decides it;
  * - no partial transcript, no other spoken words, no early key and no buffered key ever count as
  *   consent;
  * - a key 1 pressed after the caller spoke, before the call has worked out what was said, sends
@@ -269,6 +270,15 @@ export interface PlaybackTracker {
   /** The shapes of the event messages seen so far, with every value removed. */
   observedShapes(): readonly ObservedShape[];
   /**
+   * Optional: only a tracker that is told of the parts of a line can have it. When this beginning of an
+   * utterance's text had been played to its end, by the server's clock: the time at which that was
+   * reported. Null whenever that is not known for certain: for an utterance whose answer is not
+   * `finished`, or no longer; when nothing was reported at exactly that place of the text, as when one
+   * part holds the beginning and more; when it is not certain which lines the parts belong to; and for
+   * an empty beginning or one that the text does not begin with. It is never estimated.
+   */
+  playedUpTo?(id: UtteranceId, beginning: string): number | null;
+  /**
    * Optional. When the caller began the utterance whose final prompt came last, by the server's
    * clock, or null when that is not known for certain. A tracker without it never knows. Nothing in
    * the session asks it yet.
@@ -353,13 +363,17 @@ export type YesNoAnswer = (typeof YES_NO_ANSWERS)[number];
 
 export const SPEECH_STARTS = ['after', 'early', 'unknown'] as const;
 /**
- * When the caller began an utterance, held against a moment of the call. One rule judges it, from the
- * signs of speech that the platform gave (`call/certainly-after.ts`).
+ * When the caller began an utterance, held against a moment of the call. It is judged from the signs
+ * of speech that the platform gave and from when the words came, by one of two rules
+ * (`call/certainly-after.ts`): one for the first words after speech starts afresh
+ * (`InputModes.speechStartsAfresh`), and one for a yes to a question.
  * - `after`: certainly after the moment, as long as the platform keeps to the times that the rule
  *   relies on. It promises none of them.
  * - `early`: the first sign of it came before the moment, or so soon after it that the speech may be
  *   from before.
- * - `unknown`: neither can be told. However late the words come, that alone never makes it `after`.
+ * - `unknown`: neither can be told. A yes is `after` once its words come so late that those of one
+ *   begun before the moment would have arrived. For the first words after speech starts afresh that
+ *   alone is never enough, however late they come.
  */
 export type SpeechStart = (typeof SPEECH_STARTS)[number];
 
@@ -375,8 +389,10 @@ export interface SpokenReply {
   readonly turn: Turn;
   readonly answer: YesNoAnswer;
   /**
-   * When the caller began the utterance, against this moment, a time of the call's clock. Only
-   * `after` lets a yes count.
+   * When the caller began the utterance, by the rule for a yes, against this moment, a time of the
+   * call's clock. The gate names the moment: the end of the question of the reading that armed the
+   * confirmation, or of the whole reading, and the guard window after it. Only `after` lets a yes
+   * count.
    */
   readonly began: (moment: number) => SpeechStart;
   /**
@@ -413,8 +429,11 @@ export interface ConfirmationRequest {
    */
   readonly currentTargetVersion: () => Version | null;
   /**
-   * Renders the readback. It ends with its question, which a yes, a no, 1 and 2 answer, and at most
-   * the words that say so follow it. Rendered again for every replay, when the speech queue sends it,
+   * Renders the readback. It ends with its question, which a yes, a no, 1 and 2 answer, and one
+   * sentence on how to answer it. What follows the question holds no question mark: the gate takes
+   * the last one of the reading for the end of the question, which a yes must have begun after
+   * (`ConsentGate.answered`). A reading without one has no question of its own there, and a yes must
+   * have begun after the whole of it. Rendered again for every replay, when the speech queue sends it,
    * with what the gate can tell then. A reading that renders to no words (anything but a string that
    * is not empty) is never sent, and the gate treats it as no reading (`ConsentGate`).
    */
@@ -610,12 +629,15 @@ export const GATE_ANSWER_RESULTS = [
  * `stale` the confirmation stays pending and is `reading`, and the caller is told so and hears the
  * question again at once, or, at the limit of such readings, why nothing can come of an answer
  * (`ConsentGate.answered`):
- * - `not-armed`: the gate had not armed.
+ * - `not-armed`: the gate had not armed. When the yes came over the readback, or in the guard window
+ *   after it, the caller hears that it may have come too early (`SessionPrompts.answerTooEarly`), as
+ *   for `began-early` and `start-unknown`.
  * - `uncertain`: the tracker cannot tell whether the readback finished. Either the gate had not armed,
  *   or it had and the tracker has taken the finish back since.
- * - `began-early`: the gate is armed, but the caller began to speak before it armed, or so soon after
- *   it that the speech may be from before.
- * - `start-unknown`: the gate is armed, but it is not known when the caller began to speak.
+ * - `began-early`: the gate is armed, but the first sign of the yes came before the moment that it must
+ *   have begun after (`ConsentGate.answered`), or so soon after it that the speech may be from before.
+ * - `start-unknown`: the gate is armed, but the yes came so soon after that moment, or so soon after
+ *   other words, that it may have been begun before.
  * - `held`: the gate is armed, but an earlier utterance is not worked out yet, so the yes must not
  *   confirm the older draft.
  * - `not-last-said`: the gate is armed, but the call has said something else since the readback, so
@@ -624,7 +646,8 @@ export const GATE_ANSWER_RESULTS = [
  *   well when the confirmation ended for any other reason while its target was being read.
  *
  * For an armed gate the first of these that holds is given, in this order: `uncertain`, `held`,
- * `began-early` or `start-unknown`, `not-last-said`, `stale`.
+ * `began-early` or `start-unknown`, `not-last-said`, `stale`. It is armed here as well for a yes that
+ * is still about a reading lost to an unfinished prompt (`ConsentGate.answered`).
  */
 export type GateAnswerResult = (typeof GATE_ANSWER_RESULTS)[number];
 
@@ -651,11 +674,19 @@ export interface SessionPrompts {
    */
   consentUncertain(subject: ConfirmationSubject['kind']): string;
   /**
-   * A clear yes did not count, for any reason but that one, or a 1 did not because words of the
-   * caller or a question back were open (`held`): nothing was sent yet, or nothing was withdrawn
-   * yet, as the subject has it. Said before the readback is read again.
+   * A clear yes did not count, for any reason but that one and the next, or a 1 did not because words
+   * of the caller or a question back were open (`held`): nothing was sent yet, or nothing was
+   * withdrawn yet, as the subject has it. Said before the readback is read again.
    */
   answerNotCounted(subject: ConfirmationSubject['kind']): string;
+  /**
+   * A clear yes did not count since it may have come too early: it began too early or it is not known
+   * when it began (`began-early`, `start-unknown`), or it cut the readback off, or came while that
+   * was still being said or in the guard window after it (`not-armed`). It says so, and that nothing
+   * was sent or withdrawn, as the subject has it. Said in place of `answerNotCounted`, and as that
+   * line in everything but its words.
+   */
+  answerTooEarly(subject: ConfirmationSubject['kind']): string;
   /**
    * Optional: without it nothing is said there. Asks for a yes or a no, once the caller has been
    * silent for a while after the question. It is about the question just heard, so it says nothing
@@ -784,11 +815,25 @@ export interface ConsentGate {
    *
    * A clear yes consents only if all of these hold: the confirmation is armed; the tracker still
    * answers `finished` for its readback; no turn but the reply's own holds it; the caller certainly
-   * began after the guard window had ended (`SpokenReply.began`); and the readback is the last thing
-   * the call has said (`SpokenReply.questionLast`). Then it takes the path of a 1: the target's
-   * version is still the one that was read back, the time is not up, and the tracker's answer is
-   * still `finished` as the last thing the gate asks before the consent. That the readback is the
-   * last thing said is asked again there too.
+   * began after the moment below (`SpokenReply.began`); and the readback is the last thing the call
+   * has said (`SpokenReply.questionLast`). Then it takes the path of a 1: the target's version is
+   * still the one that was read back, the time is not up, and the tracker's answer is still
+   * `finished` as the last thing the gate asks before the consent. That the readback is the last
+   * thing said is asked again there too.
+   *
+   * That moment is the end of the readback's question and the guard window after it, when the tracker
+   * knows when the question had been played (`PlaybackTracker.playedUpTo`). In any doubt it is the end
+   * of the whole readback and the guard window, which is when the confirmation arms, and it is never
+   * later. Each reading has its own. Only a yes is judged by it: a 1 counts from the arming on.
+   *
+   * In one case a yes finds the confirmation armed that nothing else would. An unfinished prompt can
+   * come in the guard window of a readback that has finished. It costs the confirmation that reading,
+   * as every interruption does (`interrupted`), but it is mostly the beginning of the answer. So a yes
+   * that comes once that window is over, and before anything more was said or queued for the
+   * confirmation, is held against that reading by all of the above, as if the prompt had not come. When
+   * it consents, the question is not read again. This is not so when the caller has pressed 1 or 7 since
+   * the prompt, when the platform has reported a real interruption since, or when the readbacks have
+   * stopped with that prompt (`MAX_INTERRUPTED_READBACKS`).
    *
    * Any other yes sends nothing, then or later (`GateAnswerResult`). `stale` ends the confirmation.
    * For every other, the caller hears at once why nothing happened and then the question again, as a
@@ -919,6 +964,12 @@ export interface ConsentGate {
    * confirmation or makes the gate arm: arming needs the tracker's `finished` for the readback in
    * flight and the guard window after it. Once the gate has given up reading of its own accord
    * (`MAX_UNCERTAIN_READINGS`), nothing is read when the wait ends.
+   *
+   * The session tells the gate of an unfinished prompt in a way of its own, which a flow does not
+   * have. It does all that is said above for `speaking`. When it comes in the guard window of a
+   * readback that has finished, the gate also remembers that reading for a yes (`answered`). A call of
+   * this method never has it remember one, and ends what it remembers: with `speaking` always, and with
+   * `utteranceEnded` until that guard window is over.
    */
   interrupted(signal?: InterruptionSignal): void;
   /**
@@ -1249,21 +1300,22 @@ export interface CallFlow {
  *   counts as consumed, and the caller is reported active.
  * - `prompt`: while speech interpretation is paused every prompt is dropped: its words go nowhere,
  *   the gate, the turns and the speech queue hear nothing of it, and the caller is reported active.
- *   Otherwise a partial prompt is reported to the gate as an interruption with the signal
- *   `speaking`, which matters only while a confirmation is `reading`; it is never an answer, holds
- *   nothing and starts no turn, and the caller is reported active. A final prompt starts a new turn,
- *   which invalidates the earlier one. While a confirmation is pending, `CallSessionDeps.readAnswer`
- *   judges it, and the gate is offered the answer first (`ConsentGate.answered`). When it is a clear
- *   yes or no, whatever the gate made of it, the words go nowhere else: the gate is told of no
- *   interruption and holds nothing for it, no language model ever has them, and a flow that has a
- *   `gateAnswer` is told what the gate did. The one exception is a clear yes to a question that the
- *   call itself has asked back (`Utterance.asksBack`): when that question is the last line sent and
- *   the caller certainly began after it was sent, the gate is never offered the yes, on any tracker
- *   and in any state. That yes, like every other final prompt, is no consent: it is reported to the
- *   gate as an interruption with the signal `utteranceEnded`; the gate is told that the caller spoke
- *   in that turn (`heard`), which holds a pending confirmation; and only then does the turn go to the
- *   flow's `speech`. An answer on which the gate fails counts as consumed, and the caller is reported
- *   active.
+ *   Otherwise a partial prompt is reported to the gate as one, which takes it as an interruption with
+ *   the signal `speaking`. That matters only while a confirmation is `reading`. In the guard window of
+ *   a readback that has finished it loses that readback too, and the gate remembers it for a yes alone
+ *   (`ConsentGate.answered`). It is never an answer, holds nothing and starts no turn, and the caller
+ *   is reported active. A final prompt starts a new turn, which invalidates the earlier one. While a
+ *   confirmation is pending, `CallSessionDeps.readAnswer` judges it, and the gate is offered the
+ *   answer first (`ConsentGate.answered`). When it is a clear yes or no, whatever the gate made of it,
+ *   the words go nowhere else: the gate is told of no interruption and holds nothing for it, no
+ *   language model ever has them, and a flow that has a `gateAnswer` is told what the gate did. The one
+ *   exception is a clear yes to a question that the call itself has asked back (`Utterance.asksBack`):
+ *   when that question is the last line sent and the caller certainly began after it was sent, the
+ *   gate is never offered the yes, on any tracker and in any state. That yes, like every other final
+ *   prompt, is no consent: it is reported to the gate as an interruption with the signal
+ *   `utteranceEnded`; the gate is told that the caller spoke in that turn (`heard`), which holds a
+ *   pending confirmation; and only then does the turn go to the flow's `speech`. An answer on which
+ *   the gate fails counts as consumed, and the caller is reported active.
  * - `interrupt`: reported to the gate as an interruption with the signal `speaking`, paused or
  *   not, and invalidates the live turn. It holds nothing. The caller is reported active. One that
  *   reports what a key cut off (call/key-cut.ts) is about what was sent before that key alone. So the
@@ -1281,8 +1333,10 @@ export interface CallFlow {
  *   with the turn state `start`. A final prompt is no sign, whatever its turn state. When the last one
  *   with a word in it came is kept too; one without a word changes none of this. From these it is
  *   judged whether an utterance began after the flow said that speech starts afresh
- *   (`InputModes.speechStartsAfresh`), and whether a yes began after the pending confirmation armed
- *   (`SpokenReply.began`).
+ *   (`InputModes.speechStartsAfresh`), and whether a yes began after the question that it answers:
+ *   after the moment that the gate names (`SpokenReply.began`), or after a question that the call has
+ *   asked back was sent. A yes is judged above all by when its words came, and needs no report that the
+ *   caller began to speak.
  * - `error`: recorded without values; unsent speech is queued again, and the consent gate reads its
  *   readback again itself when that was the text sent last; three in a row give the feed-loss
  *   notice.

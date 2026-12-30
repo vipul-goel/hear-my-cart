@@ -56,9 +56,13 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
  */
 
 const REMOVAL =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const REMOVAL_WITH_KEYS =
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
+const OFFER_WITH_KEYS =
+  'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.';
 const TOO_EARLY: Readonly<Record<WaitingSubject, string>> = {
   draft: 'That key came too early, so it did not count. Nothing was sent.',
   withdrawal: 'That key came too early, so it did not count. Your request was not withdrawn.',
@@ -91,8 +95,12 @@ interface Waits {
   /** Brings a call to it: its question has been sent, and is being read. */
   readonly open: (h: ConversationHarness) => Promise<void>;
   readonly question: string;
+  /** The question once its keys are due. */
+  readonly withKeys: string;
   /** Said before the question for a yes, or a 1, that did not count. */
   readonly notCounted: string;
+  /** Said in its place for a yes that may have come too early. */
+  readonly tooEarly: string;
   /** The step that a consent takes, once. */
   readonly step: 'facade request.submit' | 'facade request.withdraw';
 }
@@ -104,7 +112,9 @@ const DRAFT: Waits = {
     await draftRemoval(h);
   },
   question: REMOVAL,
+  withKeys: REMOVAL_WITH_KEYS,
   notCounted: 'Nothing was sent yet. Let me ask again.',
+  tooEarly: 'That may have come too early, so nothing was sent. Let me ask again.',
   step: 'facade request.submit',
 };
 
@@ -116,7 +126,10 @@ const WITHDRAWAL: Waits = {
     await offerWithdrawal(h);
   },
   question: OFFER,
+  withKeys: OFFER_WITH_KEYS,
   notCounted: 'Your request was not withdrawn yet. Let me ask again.',
+  tooEarly:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
   step: 'facade request.withdraw',
 };
 
@@ -365,7 +378,7 @@ describe('[T06] the answer, and then the question again, once', () => {
       await h.settle(holdWaitMs(h) - 1_000);
       expect(h.fresh(), 'a second reading').toEqual([]);
       // The first answer in a row that came to nothing, so the question comes without its keys.
-      expect(await answer(h, 'Yes.', 100)).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.', 100)).toEqual([waits.tooEarly, waits.question]);
       actedOn(h, waits, 0);
 
       await hearToTheEnd(h);
@@ -574,7 +587,7 @@ describe('[T06] no reading for these', () => {
     const c = { h, resolver };
     await DRAFT.open(h);
     expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
-    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL + WITH_KEYS]);
+    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL_WITH_KEYS]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     expect(await answered(c, TOTAL)).toEqual([
       queryAnswer(h.fakes.query.view(), { field: 'total' }),
@@ -688,6 +701,8 @@ describe('[T06] a change that finds no open checkout while something waits: the 
      * ends, as after any words that cut into a reading.
      */
     readonly replayed: boolean;
+    /** What a yes right after the refusal gets before the question. */
+    readonly yes: (waits: Waits) => string;
   }
 
   const THEN: Readonly<Record<StateName, Then>> = {
@@ -695,21 +710,26 @@ describe('[T06] a change that finds no open checkout while something waits: the 
       armed: false,
       one: (_reason, subject) => INTERRUPTED[subject],
       replayed: true,
+      yes: ({ tooEarly }) => tooEarly,
     },
     'heard to its end': {
       armed: true,
       one: (reason, subject) => CONSENT_REFUSED[reason][subject],
       replayed: false,
+      // It is begun so soon after the words before it that it is not known when it began.
+      yes: ({ tooEarly }) => tooEarly,
     },
     'interrupted, and about to be read again': {
       armed: false,
       one: (_reason, subject) => INTERRUPTED[subject],
       replayed: true,
+      yes: ({ tooEarly }) => tooEarly,
     },
     'interrupted so often that it is not read again by itself': {
       armed: false,
       one: (_reason, subject) => STOPPED[subject],
       replayed: false,
+      yes: ({ notCounted }) => notCounted,
     },
   };
 
@@ -771,13 +791,13 @@ describe('[T06] a change that finds no open checkout while something waits: the 
   it.each(CASES)(
     '[T06][F05] $reason, $what, $state: a yes right after the refusal sends and withdraws nothing: the question comes again, and a yes to that is refused as well',
     async (row) => {
-      const { reason, waits, asks } = row;
+      const { reason, waits, asks, yes } = row;
       const c = await openedWithCheckout(waits);
       const { h } = c;
       const requests = requestsOf(h);
       expect(await changeRefused(c, row)).toEqual([REFUSED[reason]]);
       // The refusal is the last thing said, not the question.
-      expect(await answer(h, 'Yes.', 100)).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.', 100)).toEqual([yes(waits), waits.question]);
       expect(c.refused).toEqual([]);
 
       await hearToTheEnd(h);
@@ -822,7 +842,7 @@ const FAILURES: readonly Failure[] = [
   {
     failure: 'a yes that came too early',
     fails: ({ h }) => answer(h, 'Yes.'),
-    line: ({ notCounted }) => notCounted,
+    line: ({ tooEarly }) => tooEarly,
   },
   {
     failure: 'a 1 while words are open',
@@ -859,10 +879,7 @@ describe('[T06] two answers in a row that came to nothing, of any kinds', () => 
     async ({ waits, first, second }) => {
       const inARow = await openedWith(waits);
       expect(await first.fails(inARow, waits)).toEqual([first.line(waits), waits.question]);
-      expect(await second.fails(inARow, waits)).toEqual([
-        second.line(waits),
-        waits.question + WITH_KEYS,
-      ]);
+      expect(await second.fails(inARow, waits)).toEqual([second.line(waits), waits.withKeys]);
       actedOn(inARow.h, waits, 0);
       await hearToTheEnd(inARow.h);
       await press1(inARow.h);
@@ -872,10 +889,7 @@ describe('[T06] two answers in a row that came to nothing, of any kinds', () => 
       expect(await first.fails(apart, waits)).toEqual([first.line(waits), waits.question]);
       expect((await answered(apart, TOTAL)).at(-1)).toBe(waits.question);
       expect(await second.fails(apart, waits)).toEqual([second.line(waits), waits.question]);
-      expect(await first.fails(apart, waits)).toEqual([
-        first.line(waits),
-        waits.question + WITH_KEYS,
-      ]);
+      expect(await first.fails(apart, waits)).toEqual([first.line(waits), waits.withKeys]);
       actedOn(apart.h, waits, 0);
     },
   );

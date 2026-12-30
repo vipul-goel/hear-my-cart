@@ -56,6 +56,7 @@ function harness(record: (() => void) | null = () => undefined): Harness {
     prompts: {
       consentUncertain: () => 'I could not confirm that the message finished playing.',
       answerNotCounted: () => 'Nothing was sent yet.',
+      answerTooEarly: () => 'That came too early.',
       readbackStopped: () => 'The message was interrupted three times, so nothing was sent.',
       feedLoss: () => 'There is a connection problem.',
     },

@@ -42,10 +42,10 @@ const RECOVERY_WAITING = "Sorry, I didn't catch that.";
 const KEYPAD_WAITING = 'You can use the keypad instead.';
 /** The question of the removal, and of the offer to withdraw it, as the gate reads them. */
 const REMOVAL_QUESTION =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
-/** The same after two questions back, whose line counts as the second failure in a row. */
-const OFFER_QUESTION_WITH_KEYS = `${OFFER_QUESTION} Say yes or no, or press 1 for yes, 2 for no.`;
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+/** The offer after two questions back, whose line counts as the second failure in a row. */
+const OFFER_QUESTION_WITH_KEYS =
+  'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.';
 /** With nothing waiting, the first time in a row: what to do or say, and no key. */
 const RECOVERY_NOTHING_WAITING = "Sorry, I didn't catch that. Please say it again.";
 const KEYPAD_NOTHING_WAITING =

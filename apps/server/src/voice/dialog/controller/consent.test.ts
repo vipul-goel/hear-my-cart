@@ -210,8 +210,9 @@ describe('[T06][F03] help while a confirmation is pending says what the caller c
   const DRAFT_HELP = HELP;
   const OFFER_HELP = HELP;
   const DRAFT_QUESTION =
-    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-  const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+  const OFFER_QUESTION =
+    'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
   /** A staffed call whose resolver answers every utterance with help, with no model. */
   async function helpCall(): Promise<ConversationHarness> {

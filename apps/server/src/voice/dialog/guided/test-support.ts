@@ -340,6 +340,7 @@ export const WITHDRAW_OFFER = 'Test offer: withdraw the open request? Press 1 af
 const PROMPTS: SessionPrompts = {
   consentUncertain: () => 'Test line: it is not certain the readback was heard.',
   answerNotCounted: () => 'Test line: the yes did not count.',
+  answerTooEarly: () => 'Test line: the yes may have come too early.',
   readbackStopped: () => STOPPED_LINE,
   feedLoss: () => 'Test line: the register feed was lost.',
 };

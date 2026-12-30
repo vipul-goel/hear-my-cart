@@ -66,7 +66,7 @@ export const PIPED_SENTENCE_MS = 100;
  * the server cannot tell that a sentence began after a question or a link, and so it takes no "yes"
  * and no first question from it. It judges a piped sentence as it does any other.
  */
-export const PIPED_AFTER_MS = 2_500;
+export const PIPED_AFTER_MS = 2_520;
 export const PIPED_AFTER_PER_WORD_MS = 600;
 /** What is added to that, in milliseconds, for the way of the messages between the two. */
 export const PIPED_MARGIN_MS = 200;
@@ -116,8 +116,10 @@ export interface TypedCallerOptions {
    * How it is learnt that a person at a keyboard has begun to type a sentence. Called once connected,
    * with what to call each time; what it returns is called once the socket is closed. The server is
    * told, as the platform tells it on a phone call that the caller began to speak. Without this it
-   * learns of a sentence only as the sentence is entered. It then cannot tell when that began, so it
-   * takes no "yes" to a question that was read back, and does not use the first words after a link.
+   * learns of a sentence only as the sentence is entered, and cannot tell when that began. It then
+   * does not use the first words after a link, however late they are entered. A "yes" to a question
+   * that was read back needs no such report: it counts when it is entered late enough after the
+   * message with the question, which for this one word is 3.12 seconds after the guard window.
    */
   readonly onTyping?: (begun: () => void) => () => void;
   /**

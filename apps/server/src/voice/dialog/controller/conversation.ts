@@ -777,8 +777,8 @@ import {
  * counts whole until a later one has finished. After each other report the solo dialog is told that
  * the time may have changed (`lineFinished`), and the conversation does nothing else with it.
  * On a phone call only the event tracker can report a line as finished, from the platform's events
- * about speech, whose values are still assumed; with the fail-closed tracker, the default, the
- * estimate stands. A call typed at a terminal has reports.
+ * about speech; with the fail-closed tracker, the default, the estimate stands. A call typed at a
+ * terminal has reports.
  *
  * The wait for an answer (`waiting-line.ts`). When the resolver has not answered a turn within
  * WAITING_LINE_AFTER_MS, the caller hears "One moment." once, while that turn is still current and

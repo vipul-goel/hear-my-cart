@@ -86,9 +86,9 @@ const BEFORE_ANSWER_MS = 1_000;
 
 /**
  * How long after a moment these words come at the earliest, when the call must take them as begun
- * after it (session/call/certainly-after.ts).
+ * after it: a yes, and the first words on a basket (session/call/certainly-after.ts).
  */
-const inGoodTimeMs = (text: string): number => 2_500 + 600 * countSpokenWords(text);
+const inGoodTimeMs = (text: string): number => 2_520 + 600 * countSpokenWords(text);
 /** The silence before the welcome choices are said again, as the default configuration gives it. */
 export const WELCOME_SILENCE_MS = 8_000;
 
@@ -204,7 +204,7 @@ export interface ConversationHarness {
    * began to speak and, half a second or `forMs` later, that the caller stopped, and hands over the
    * words.
    * Whatever is due meanwhile happens, and what is said for the words at once is sent. This is how a
-   * yes to a question is said: with `speak` nothing shows when the words began.
+   * yes to a question is said: with `speak` the words come at once, mostly too soon for a yes to count.
    */
   utter(text: string, afterMs?: number, forMs?: number): Promise<void>;
   /** The platform reports that the caller cut into the speech. */

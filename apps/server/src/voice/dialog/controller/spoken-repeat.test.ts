@@ -52,8 +52,9 @@ const TOTAL: Resolution = Object.freeze({
 /* What the call says, word for word. */
 
 const DRAFT_QUESTION =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const OFFER_QUESTION =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 /** For a key, or a yes, that came before the question was heard to its end. */
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const OFFER_TOO_EARLY =

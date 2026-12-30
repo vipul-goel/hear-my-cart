@@ -43,20 +43,18 @@ import { GUARD_MS, staffedCall, type ConversationHarness } from './test-support.
 
 /*
  * Which keys the question of a request is read with (docs/FEATURES.md, F05 and section 6.5;
- * docs/TEST_PLAN.md, T06): none, as long as the caller can simply say yes or no; the keys beside yes
- * and no once the caller has asked which keys there are, or once two answers in a row came to nothing,
- * whatever the call is told of its own readings; and the keys alone while speech is paused. A question
- * that the call asks back begins that count again, and the offer of the keypad after two of them
- * counts as the second at least, as in the call's own count with nothing waiting. The same
- * holds for what the caller hears where the question is not read: the line in its place while the bill
- * cannot be checked, and the line for words the call cannot take up once it has said that it still
- * cannot tell whether the question was heard. All of it on whole calls, since it takes four parts of
- * one: the tracker, which may never tell anything of a reading, the consent gate, which reads the
- * question, the draft dialog, which words it and counts the answers, and the conversation.
+ * docs/TEST_PLAN.md, T06): none, as long as the caller can simply say yes or no, but how to say it;
+ * the keys beside yes and no once the caller has asked which keys there are, or once two answers in a
+ * row came to nothing, whatever the call is told of its own readings; and the keys alone while speech
+ * is paused. A question that the call asks back begins that count again, and the offer of the keypad
+ * after two of them counts as the second at least, as in the call's own count with nothing waiting.
+ * The same holds for what the caller hears where the question is not read: the line in its place while
+ * the bill cannot be checked, and the line for words the call cannot take up once it has said that it
+ * still cannot tell whether the question was heard. All of it on whole calls, since it takes four
+ * parts of one: the tracker, which may never tell anything of a reading, the consent gate, which
+ * reads the question, the draft dialog, which words it and counts the answers, and the conversation.
  */
 
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
-const KEYS_ALONE = ' Press 1 for yes, 2 for no.';
 const CANNOT_HELP = "I can't help with that.";
 const SORRY = "Sorry, I didn't catch that.";
 
@@ -71,9 +69,18 @@ interface Waits {
   /** Brings a call, with speech paused first if so, to where that key opens it. */
   readonly before: (h: ConversationHarness, pause: () => Promise<void>) => Promise<void>;
   readonly key: '2' | '6';
+  /** The question by itself, with which every reading begins. */
+  readonly asks: string;
+  /** The reading as a rule: the question, and how to answer it in words. */
   readonly question: string;
+  /** The reading once its keys are due. */
+  readonly withKeys: string;
+  /** The reading while speech is paused. */
+  readonly keysAlone: string;
   /** Said before the question for a yes that did not count. */
   readonly notCounted: string;
+  /** Said in its place for a yes that may have come too early. */
+  readonly tooEarly: string;
   /** Said before the question when it cannot be told whether it was heard. */
   readonly uncertain: string;
   /** Said once nothing can come of any answer. */
@@ -91,9 +98,15 @@ const DRAFT: Waits = {
     await chooseCoffee(h);
   },
   key: '2',
+  asks: 'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
   question:
-    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?',
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
+  withKeys:
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.',
+  keysAlone:
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Press 1 for yes, 2 for no.',
   notCounted: 'Nothing was sent yet. Let me ask again.',
+  tooEarly: 'That may have come too early, so nothing was sent. Let me ask again.',
   uncertain:
     'I could not confirm that the message finished playing, so nothing was sent. I will read it again.',
   cannotTell:
@@ -111,8 +124,15 @@ const WITHDRAWAL: Waits = {
     await pause();
   },
   key: '6',
-  question: 'Do you want to withdraw your request for instant coffee?',
+  asks: 'Do you want to withdraw your request for instant coffee?',
+  question:
+    'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.',
+  withKeys:
+    'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.',
+  keysAlone: 'Do you want to withdraw your request for instant coffee? Press 1 for yes, 2 for no.',
   notCounted: 'Your request was not withdrawn yet. Let me ask again.',
+  tooEarly:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
   uncertain:
     'I could not confirm that the message finished playing, so your request was not withdrawn. I will read it again.',
   cannotTell:
@@ -246,13 +266,13 @@ const EACH_TOLD = EACH.filter(({ kind }) => kind.tells);
 /** The session as the conversation is handed it, where a test changes what it sees of it. */
 type Seen = (session: FlowSession) => FlowSession;
 
-/** How the question is opened: with speech paused or not, how it then ends, and what is `Seen`. */
+/** How the question is opened: with speech paused or not, how it is then read, and what is `Seen`. */
 interface OpenedAs {
   readonly paused: boolean;
-  readonly ending: string;
+  readonly reads: 'question' | 'keysAlone';
   readonly seen?: Seen;
 }
-const AS_EVER: OpenedAs = { paused: false, ending: '' };
+const AS_EVER: OpenedAs = { paused: false, reads: 'question' };
 
 /** A call flow that is handed the session as `seen` gives it. */
 function handed(flow: CallFlow, seen: Seen): CallFlow {
@@ -290,11 +310,11 @@ function handed(flow: CallFlow, seen: Seen): CallFlow {
   };
 }
 
-/** A call of that kind on which the question has just been sent, read as `ending` says. */
+/** A call of that kind on which the question has just been sent, read as `reads` says. */
 async function opened(
   { track, parts }: Kind,
   waits: Waits,
-  { paused, ending, seen }: OpenedAs = AS_EVER,
+  { paused, reads, seen }: OpenedAs = AS_EVER,
 ): Promise<Talk> {
   let there = false;
   const resolver = wordsResolver();
@@ -312,15 +332,15 @@ async function opened(
   });
   there = true;
   const talk: Talk = { h, resolver, ...parts(h) };
-  expect((await pressKey(h, waits.key)).at(-1)).toBe(waits.question + ending);
+  expect((await pressKey(h, waits.key)).at(-1)).toBe(waits[reads]);
   return talk;
 }
 
 /**
  * From a question heard to its end to the beginning of a "Yes." that counts: the word comes half a
- * second later, and one that comes sooner than 3.1 seconds after the question does not count.
+ * second later, and one that comes sooner than 3.12 seconds after the question does not count.
  */
-const QUESTION_HEARD_MS = 2_600;
+const QUESTION_HEARD_MS = 2_620;
 
 /** The caller says this, and the call answers: every line sent for it. */
 async function answer(
@@ -361,7 +381,7 @@ const YES_OVER_IT: Failure = {
     talk.cutsIn();
     return answer(talk, 'Yes.');
   },
-  line: (waits) => waits.notCounted,
+  line: (waits) => waits.tooEarly,
 };
 /** Words that the resolver takes to be something that the call cannot take up now. */
 interface ForNothing extends Failure {
@@ -394,7 +414,7 @@ describe('[T06] answers in a row that came to nothing', () => {
       const talk = await opened(kind, waits);
       expect(await happens(talk)).toEqual([line(waits), waits.question]);
       for (let more = 0; more < 5; more += 1) {
-        expect(await happens(talk)).toEqual([line(waits), waits.question + WITH_KEYS]);
+        expect(await happens(talk)).toEqual([line(waits), waits.withKeys]);
       }
       await talk.heard();
       expect(await answer(talk, 'Yes.', QUESTION_HEARD_MS)).toEqual([statusOf(talk)]);
@@ -408,7 +428,7 @@ describe('[T06] answers in a row that came to nothing', () => {
       const talk = await opened(UNTOLD, waits);
       expect(await happens(talk)).toEqual([line(waits), waits.question]);
       for (let more = 0; more < 4; more += 1) {
-        expect(await happens(talk)).toEqual([line(waits), waits.question + WITH_KEYS]);
+        expect(await happens(talk)).toEqual([line(waits), waits.withKeys]);
       }
       expect(acts(talk, waits)).toBe(0);
     },
@@ -427,10 +447,7 @@ describe('[T06] answers in a row that came to nothing', () => {
           for (const third of [YES_OVER_IT, uncertain]) {
             const talk = await opened(UNTOLD, waits);
             expect(await first.happens(talk)).toEqual([first.line(waits), waits.question]);
-            expect(await second.happens(talk)).toEqual([
-              second.line(waits),
-              waits.question + WITH_KEYS,
-            ]);
+            expect(await second.happens(talk)).toEqual([second.line(waits), waits.withKeys]);
             expect(await third.happens(talk)).toEqual([waits.cannotTell]);
             expect(acts(talk, waits)).toBe(0);
           }
@@ -488,10 +505,10 @@ describe('[T06] the caller asks which keys there are', () => {
     async ({ kind, waits }) => {
       for (const { again, by } of EVERY_WAY) {
         const talk = await opened(kind, waits);
-        expect(await answer(talk, 'Which keys can I press?')).toEqual([waits.question + WITH_KEYS]);
-        expect((await by(talk)).at(-1), again).toBe(waits.question + WITH_KEYS);
+        expect(await answer(talk, 'Which keys can I press?')).toEqual([waits.withKeys]);
+        expect((await by(talk)).at(-1), again).toBe(waits.withKeys);
         // And in the one after that.
-        expect((await REPEAT.by(talk)).at(-1), again).toBe(waits.question + WITH_KEYS);
+        expect((await REPEAT.by(talk)).at(-1), again).toBe(waits.withKeys);
         expect(acts(talk, waits)).toBe(0);
       }
     },
@@ -508,9 +525,7 @@ describe('[T06] the caller asks which keys there are', () => {
       expect(answered.at(-1), 'without the keys').toBe(waits.question);
       expect((await REPEAT.by(talk)).at(-1)).toBe(waits.question);
       // Asked for again, they are back.
-      expect((await answer(talk, 'Which keys can I press?')).at(-1)).toBe(
-        waits.question + WITH_KEYS,
-      );
+      expect((await answer(talk, 'Which keys can I press?')).at(-1)).toBe(waits.withKeys);
     },
   );
 
@@ -532,7 +547,7 @@ describe('[T06] the caller asks which keys there are', () => {
  * ------------------------------------------------------------------------------------------ */
 
 describe('[T06] a question opened by key while speech is paused', () => {
-  const PAUSED = { paused: true, ending: KEYS_ALONE };
+  const PAUSED: OpenedAs = { paused: true, reads: 'keysAlone' };
 
   it.each(EACH)(
     '[T06][F05] $call, $what: every reading has the keys alone, since nothing said can be an answer',
@@ -540,7 +555,7 @@ describe('[T06] a question opened by key while speech is paused', () => {
       for (const { again, by } of [REPLAY, SEVEN]) {
         const talk = await opened(kind, waits, PAUSED);
         for (let time = 0; time < 2; time += 1) {
-          expect((await by(talk)).at(-1), again).toBe(waits.question + KEYS_ALONE);
+          expect((await by(talk)).at(-1), again).toBe(waits.keysAlone);
         }
         // Words are dropped, and have nothing read.
         for (const words of ['Yes.', 'No.', 'Which keys can I press?']) {
@@ -559,7 +574,7 @@ describe('[T06] a question opened by key while speech is paused', () => {
       for (let cut = 1; cut < MAX_INTERRUPTED_READBACKS; cut += 1) await REPLAY.by(talk);
       // Speech is paused, so the line that stops the replays has the keys alone, for what waits.
       expect(await REPLAY.by(talk)).toEqual([stoppedLine(talk.h)]);
-      expect(await pressKey(talk.h, '7')).toEqual([waits.question + KEYS_ALONE]);
+      expect(await pressKey(talk.h, '7')).toEqual([waits.keysAlone]);
       expect(acts(talk, waits)).toBe(0);
     },
   );
@@ -586,7 +601,7 @@ describe('[T06] a question opened by key while speech is paused', () => {
   );
 
   it.each(EACH)(
-    '[T06][F05] $call, $what: once a star has turned speech on, the next reading is the question by itself',
+    '[T06][F05] $call, $what: once a star has turned speech on, the next reading names no key and says how to answer in words',
     async ({ kind, waits }) => {
       for (const { again, by } of EVERY_WAY) {
         const talk = await opened(kind, waits, PAUSED);
@@ -600,9 +615,9 @@ describe('[T06] a question opened by key while speech is paused', () => {
   it.each(EACH)(
     '[T06][F05] $call, $what: it is decided as the reading is sent, not as it is asked for',
     async ({ kind, waits }) => {
-      const { question } = waits;
+      const { asks, question } = waits;
       const questionsIn = (lines: readonly string[]): readonly string[] =>
-        lines.filter((line) => line.startsWith(question));
+        lines.filter((line) => line.startsWith(asks));
 
       // A 7 and a star at once: speech is on by the time the reading is sent.
       const bySeven = await opened(kind, waits, PAUSED);
@@ -661,14 +676,13 @@ describe('[T06] the question comes again after a line that nothing came of the w
 
 describe('[T06] a caller who says nothing, on a call that is told nothing of what it has played', () => {
   it.each(BOTH)(
-    '[T06][F05] $what: hears the question again at most twice, and then how it ended; nothing is sent, and nothing more is said',
+    '[T06][F05] $what: hears the question again as often as its time allows, a request once and an offer twice, and then how it ended; nothing is sent, and nothing more is said',
     async (waits) => {
       const talk = await opened(UNTOLD, waits);
       await talk.h.settle(60_000);
       const lines = talk.h.fresh();
       const readings = lines.filter((line) => line === waits.question).length;
-      expect(readings).toBeGreaterThan(0);
-      expect(readings).toBeLessThanOrEqual(2);
+      expect(readings).toBe(waits === DRAFT ? 1 : 2);
       expect(lines).toEqual([
         ...Array.from({ length: readings }, () => [waits.uncertain, waits.question]).flat(),
         waits.timedOut,
@@ -697,7 +711,7 @@ const helpOnceGivenUp = (waits: Waits): string =>
 /** A call on which yes after yes came to nothing, until it said that nothing can come of one. */
 async function givenUp(kind: Kind, waits: Waits, seen?: Seen): Promise<Talk> {
   const talk = await opened(kind, waits, seen === undefined ? AS_EVER : { ...AS_EVER, seen });
-  for (const due of [waits.question, waits.question + WITH_KEYS, waits.cannotTell]) {
+  for (const due of [waits.question, waits.withKeys, waits.cannotTell]) {
     expect((await answer(talk, 'Yes.')).at(-1), 'what a yes gets').toBe(due);
   }
   expect(talk.h.callSession.gate.pending()?.gaveUp, 'and the gate says so').toBe(true);
@@ -1054,7 +1068,7 @@ describe('[T06] the line in place of the question while the bill cannot be check
   it.each(KINDS)(
     '[T06][F05] $call: with speech paused the line has the keys alone, for a 7 and for a key that does nothing; a star before it is sent gives it with no key',
     async (kind) => {
-      const talk = await opened(kind, DRAFT, { paused: true, ending: KEYS_ALONE });
+      const talk = await opened(kind, DRAFT, { paused: true, reads: 'keysAlone' });
       await talk.heard();
       await billCheckable(talk, false);
       expect((await pressKey(talk.h, '7')).at(-1)).toBe(WITHHELD_KEYS_ALONE);
@@ -1173,19 +1187,35 @@ describe('[T06][T12] words the call cannot take up once it has said that it stil
   );
 
   it.each(BOTH)(
-    '[T06][T12] a call that is told nothing of what it has played, $what: one yes that failed before is enough: after two silences and that yes, the first words that come to nothing are the second in a row',
+    '[T06][T12] a call that is told nothing of what it has played, $what: one yes that failed before is enough: after a silence, a yes, an answer about the bill, which begins the count again, and one more yes, the first words that come to nothing are the second in a row',
     async (waits) => {
       const talk = await opened(UNTOLD, waits);
       const lines: string[] = [];
-      while (lines.length < 4) {
+      for (let second = 0; second < 30 && lines.length < 2; second += 1) {
         await talk.h.settle(1_000);
         lines.push(...talk.h.fresh());
       }
-      expect(lines).toEqual([waits.uncertain, waits.question, waits.uncertain, waits.question]);
+      expect(lines).toEqual([waits.uncertain, waits.question]);
+      expect(await answer(talk, 'Yes.')).toEqual([waits.uncertain, waits.question]);
+      expect((await answerAs(talk, TOTAL)).at(-1)).toBe(waits.question);
       expect(await answer(talk, 'Yes.')).toEqual([waits.cannotTell]);
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
     },
   );
+
+  it('[T06][T12] the same for an offer to withdraw, which has the time for two silences: after both and one yes, the first words that come to nothing are the second in a row', async () => {
+    const talk = await opened(UNTOLD, WITHDRAWAL);
+    const { uncertain, question, cannotTell } = WITHDRAWAL;
+    const lines: string[] = [];
+    // In short steps: little of the offer's time is left after the second silence.
+    for (let waited = 0; waited < 44_000 && lines.length < 4; waited += 100) {
+      await talk.h.settle(100);
+      lines.push(...talk.h.fresh());
+    }
+    expect(lines).toEqual([uncertain, question, uncertain, question]);
+    expect(await answer(talk, 'Yes.')).toEqual([cannotTell]);
+    expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(WITHDRAWAL)]);
+  });
 
   it.each(EACH_UNSURE)(
     '[T06][T12] $call, $what: the line after two questions back says what acts at once, and so does every failure after it',
@@ -1224,7 +1254,7 @@ describe('[T06][T12] words the call cannot take up once it has said that it stil
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);
       expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question);
       expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP + whatActs(waits)]);
-      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.withKeys);
     },
   );
 
@@ -1267,7 +1297,7 @@ describe('[T06][T12] words the call cannot take up once it has said that it stil
           const asked = askedModel(talk);
           await answerAs(talk, TIMEOUT);
           const reading = again === '7' ? pressKey(talk.h, '7') : answer(talk, again);
-          expect((await reading).at(-1), again).toBe(waits.question + WITH_KEYS);
+          expect((await reading).at(-1), again).toBe(waits.withKeys);
           const ending = no === '2' ? pressKey(talk.h, '2') : answer(talk, no);
           expect(await ending, no).toEqual([waits.cancelled]);
           expect(talk.h.callSession.gate.pending()).toBeNull();
@@ -1321,11 +1351,8 @@ describe('[T06][T12] questions back while a question waits count as they do for 
     '[T06][T12] $call, $what: the offer of the keypad after two questions back counts as two failures, so the question after it has its keys at once, until a turn that was understood',
     async ({ kind, waits }) => {
       const talk = await opened(kind, waits);
-      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([
-        USE_THE_KEYPAD,
-        waits.question + WITH_KEYS,
-      ]);
-      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD, waits.withKeys]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.withKeys]);
       expect((await answerAs(talk, TOTAL)).at(-1)).toBe(waits.question);
       expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question]);
       expect(acts(talk, waits)).toBe(0);
@@ -1339,7 +1366,7 @@ describe('[T06][T12] questions back while a question waits count as they do for 
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
       await asksBack(talk);
       expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question]);
-      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.withKeys]);
       await asksBack(talk);
       expect(await answerAs(talk, TIMEOUT), 'after two of them too').toEqual([
         SORRY,
@@ -1355,10 +1382,7 @@ describe('[T06][T12] questions back while a question waits count as they do for 
       const talk = await opened(kind, waits);
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
       await asksBack(talk);
-      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([
-        USE_THE_KEYPAD,
-        waits.question + WITH_KEYS,
-      ]);
+      expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD, waits.withKeys]);
       expect(acts(talk, waits)).toBe(0);
     },
   );
@@ -1367,9 +1391,9 @@ describe('[T06][T12] questions back while a question waits count as they do for 
     '[T06][F05] $call, $what: a caller who asked for the keys goes on hearing them after a question back, until a question about the bill is answered; the offer of the keypad is no such wish',
     async ({ kind, waits }) => {
       const asked = await opened(kind, waits);
-      expect(await answer(asked, 'Which keys can I press?')).toEqual([waits.question + WITH_KEYS]);
+      expect(await answer(asked, 'Which keys can I press?')).toEqual([waits.withKeys]);
       await asksBack(asked);
-      expect(await answerAs(asked, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect(await answerAs(asked, TIMEOUT)).toEqual([SORRY, waits.withKeys]);
       expect((await answerAs(asked, TOTAL)).at(-1)).toBe(waits.question);
 
       const offered = await opened(kind, waits);
@@ -1398,7 +1422,7 @@ describe('[T06][T12] questions back while a question waits count as they do for 
       await asksBack(talk);
       expect(await answerAs(talk, TWO_QUESTIONS_BACK)).toEqual([USE_THE_KEYPAD + whatActs(waits)]);
       await nothingMore(talk, waits);
-      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+      expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.withKeys);
       expect(acts(talk, waits)).toBe(0);
     },
   );
@@ -1502,14 +1526,14 @@ describe('[T06] an answer once the call has said that it still cannot tell', () 
         expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
         await nothingMore(talk, waits);
       }
-      expect(await pressKey(talk.h, '1')).toEqual([waits.uncertain, waits.question + WITH_KEYS]);
+      expect(await pressKey(talk.h, '1')).toEqual([waits.uncertain, waits.withKeys]);
       expect(acts(talk, waits)).toBe(0);
       await answerAs(talk, TIMEOUT);
       await nothingMore(talk, waits);
       await talk.h.settle(60_000);
       const rest = talk.h.fresh();
       expect(rest.at(-1)).toBe(waits.timedOut);
-      expect(rest.filter((line) => line.startsWith(waits.question))).toEqual([]);
+      expect(rest.filter((line) => line.startsWith(waits.asks))).toEqual([]);
       expect(acts(talk, waits)).toBe(0);
     },
   );
@@ -1520,7 +1544,7 @@ describe('[T06] an answer once the call has said that it still cannot tell', () 
       for (const by of ['yes', '1'] as const) {
         const talk = await givenUp(REPORTED, waits);
         expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
-        expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.question + WITH_KEYS);
+        expect((await answer(talk, 'Repeat.')).at(-1)).toBe(waits.withKeys);
         expect(acts(talk, waits), 'before it was heard').toBe(0);
         await talk.heard();
         const said =
@@ -1594,12 +1618,12 @@ describe('[T06][T12] the line for such words goes by the state it is sent in, an
       const talk = await givenUp(REPORTED, waits);
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY + whatActs(waits)]);
       const line = talk.h.queued.at(-1);
-      expect((await pressKey(talk.h, '7')).at(-1)).toBe(waits.question + WITH_KEYS);
+      expect((await pressKey(talk.h, '7')).at(-1)).toBe(waits.withKeys);
       expect(line?.render(), 'while the reading is not heard yet').toBe(SORRY + whatActs(waits));
       await talk.heard();
       expect(talk.h.callSession.gate.pending()).not.toHaveProperty('gaveUp');
       expect(line?.render(), 'once it was heard').toBe(SORRY);
-      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question + WITH_KEYS]);
+      expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.withKeys]);
     },
   );
 
@@ -1609,14 +1633,10 @@ describe('[T06][T12] the line for such words goes by the state it is sent in, an
       const talk = await opened(UNTOLD, waits);
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY, waits.question]);
       const first = talk.h.queued.at(-1);
-      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.question + WITH_KEYS]);
+      expect(await answerAs(talk, UNSUPPORTED)).toEqual([CANNOT_HELP, waits.withKeys]);
       const second = talk.h.queued.at(-1);
       expect(first?.render(), 'before the call gave up').toBe(SORRY);
-      for (const due of [
-        waits.question + WITH_KEYS,
-        waits.question + WITH_KEYS,
-        waits.cannotTell,
-      ]) {
+      for (const due of [waits.withKeys, waits.withKeys, waits.cannotTell]) {
         expect((await answer(talk, 'Yes.')).at(-1)).toBe(due);
       }
       expect(first?.render()).toBe(SORRY_FIRST);
@@ -1686,7 +1706,7 @@ describe('[T06][T12] the line for such words goes by the state it is sent in, an
       const talk: Talk = { h, resolver, ...UNTOLD.parts(h) };
       await chooseCoffee(h);
       expect((await pressKey(h, '2')).at(-1)).toBe(DRAFT.question);
-      for (const due of [DRAFT.question, DRAFT.question + WITH_KEYS, DRAFT.cannotTell]) {
+      for (const due of [DRAFT.question, DRAFT.withKeys, DRAFT.cannotTell]) {
         expect((await answer(talk, 'Yes.')).at(-1)).toBe(due);
       }
       expect(await answerAs(talk, TIMEOUT)).toEqual([SORRY_FIRST]);

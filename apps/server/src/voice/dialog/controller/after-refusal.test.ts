@@ -62,9 +62,10 @@ const OFFER_TOO_EARLY =
 const ONE_AT_A_TIME = 'Please ask for one thing at a time.';
 /** The question of the removal, as the gate reads it. */
 const REMOVAL_QUESTION =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 /** The question of the offer to withdraw that removal. */
-const OFFER_QUESTION = 'Do you want to withdraw your request for instant coffee?';
+const OFFER_QUESTION =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
 const UNSUPPORTED: Resolution = { kind: 'refuse', reason: 'unsupported', item: null };
 const OUT_OF_RANGE_REFUSAL: Resolution = {

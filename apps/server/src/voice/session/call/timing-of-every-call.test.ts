@@ -5,16 +5,18 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /*
- * No product code can switch off the rule for words soon after the link, or shorten it by a time of
- * its own (docs/FEATURES.md, section 8 "Before pairing"; docs/TEST_PLAN.md, T15), read from
- * the source files:
+ * No product code can switch off the rule for words soon after the link or the one for a spoken yes,
+ * or shorten either by a time of its own (docs/FEATURES.md, section 8 "Before pairing" and section
+ * 6.5; docs/TEST_PLAN.md, T15 and T06), read from the source files:
  *
- * - the four times of the rule and the rule itself are in certainly-after.ts, and nothing but
- *   open-speech.ts asks the rule, in either of its two forms: the consent gate and the call session,
- *   which act on what it says of a spoken yes, are handed its answer and ask nothing;
- * - the shortest window of the rule is 300 ms, and the window handed in is used for one thing there:
+ * - the four times of the rules and the rules themselves are in certainly-after.ts, and nothing but
+ *   open-speech.ts asks one of them, by any of their three names: the consent gate and the call
+ *   session, which act on what is said of a spoken yes, are handed the answer and ask nothing;
+ * - the shortest window of the rules is 300 ms, and the window handed in is used for one thing there:
  *   the longer of the two is taken. The other three times are used as they stand here, and nothing
  *   there makes one of them shorter;
+ * - the rule for a yes is, statement for statement, the one that stands here. open-speech.ts asks it
+ *   about the utterance as it came, against the moment that it is itself asked for;
  * - the call session alone keeps the signs of speech, with the clock and the guard window it is
  *   handed;
  * - whoever builds a call session hands it the configured timing and the clock as they are, and
@@ -42,6 +44,7 @@ const MAY_NAME: Readonly<Record<string, readonly string[]>> = {
   SPEECH_PER_WORD_MS: [RULE],
   certainlyBeganAfter: [RULE, SIGNS],
   startOfSpeech: [RULE, SIGNS],
+  startOfYes: [RULE, SIGNS],
   createOpenSpeech: [SIGNS, SESSION],
   createCallSession: [
     SESSION,
@@ -113,11 +116,11 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/[^\n]*/g, '$1');
 }
 
-/** All that the rule's own code may do with its window and its times, without white space, in order. */
+/** All that the rules' own code may do with their window and times, without white space, in order. */
 const WINDOW_IN_RULE = [
   'constWINDOW_AT_LEAST_MS=300;',
   'constKNOWN_START_LEAD_MS=50;',
-  'constWORDS_HANDED_OVER_MS=2_500;',
+  'constWORDS_HANDED_OVER_MS=2_520;',
   'constSPEECH_PER_WORD_MS=600;',
   'readonlyguardMs:number;',
   'const{moment,guardMs,earlierFinalAt,firstSign,wordsAt,words}=utterance;',
@@ -129,24 +132,52 @@ const WINDOW_IN_RULE = [
   'conststartIsKnown=firstSign.reportsStart&&wordsAt-firstSign.at>=KNOWN_START_LEAD_MS&&' +
     '(earlierFinalAt===null||firstSign.at-earlierFinalAt>=WORDS_HANDED_OVER_MS)&&' +
     'wordsAt-moment>=olderWordsWithinMs;',
+  "if(firstSign!==null&&!(firstSign.at>=moment+WINDOW_AT_LEAST_MS))return'early';",
+  'constolderWordsWithinMs=WORDS_HANDED_OVER_MS+SPEECH_PER_WORD_MS*countSpokenWords(words);',
+  'constwordsAreNew=wordsAt-moment>=olderWordsWithinMs&&(earlierFinalAt===null||' +
+    '(firstSign?.at??wordsAt)-earlierFinalAt>=WORDS_HANDED_OVER_MS);',
 ];
 
-/** The statements that name the window handed in, or one of the rule's times, without white space. */
+/** The rule for a yes, all of it, without white space. */
+const RULE_FOR_YES =
+  'exportfunctionstartOfYes(utterance:EndedUtterance,moment:number):SpeechStart{' +
+  'const{earlierFinalAt,firstSign,wordsAt,words}=utterance;' +
+  "if(firstSign!==null&&!(firstSign.at>=moment+WINDOW_AT_LEAST_MS))return'early';" +
+  'constolderWordsWithinMs=WORDS_HANDED_OVER_MS+SPEECH_PER_WORD_MS*countSpokenWords(words);' +
+  'constwordsAreNew=wordsAt-moment>=olderWordsWithinMs&&' +
+  '(earlierFinalAt===null||(firstSign?.at??wordsAt)-earlierFinalAt>=WORDS_HANDED_OVER_MS);' +
+  "returnwordsAreNew?'after':'unknown';}";
+
+/** The function that stands under this name in a file, without comments and white space. */
+function functionOf(name: string, source: string): string {
+  const found = new RegExp(String.raw`export function ${name}\b[\s\S]*?\n\}`).exec(source);
+  return withoutComments(found?.[0] ?? '').replace(/\s/g, '');
+}
+
+/** The statements that name the window handed in, or one of the rules' times, without white space. */
 function windowLinesOf(source: string): string[] {
   const named =
-    /\b(?:guardMs|windowMs|endedAfterFrom|olderWordsWithinMs|startIsKnown\s*=|(?:WINDOW_AT_LEAST|KNOWN_START_LEAD|WORDS_HANDED_OVER|SPEECH_PER_WORD)_MS)/;
+    /\b(?:guardMs|windowMs|endedAfterFrom|olderWordsWithinMs|(?:startIsKnown|wordsAreNew)\s*=|(?:WINDOW_AT_LEAST|KNOWN_START_LEAD|WORDS_HANDED_OVER|SPEECH_PER_WORD)_MS)/;
   return withoutComments(source)
     .split(/(?<=;)/)
     .filter((statement) => named.test(statement))
     .map((statement) => statement.replace(/\s/g, '').replace(/^.*?(?=const|readonlyguardMs)/, ''));
 }
 
-/** Everything in these files by which the rule could be asked or timed in another way. */
+/** Everything in these files by which one of the rules could be asked or timed in another way. */
 function otherTimings(files: readonly File[]): string[] {
   return files.flatMap(([file, source]) => {
     const found: string[] = [];
     if (file === RULE && windowLinesOf(source).join() !== WINDOW_IN_RULE.join()) {
       found.push(`${file} takes its times in another way: ${windowLinesOf(source).join(' ')}`);
+    }
+    if (file === RULE && functionOf('startOfYes', source) !== RULE_FOR_YES) {
+      found.push(`${file} judges a yes in another way: ${functionOf('startOfYes', source)}`);
+    }
+    for (const members of handedTo('startOfYes', source)) {
+      if (members.join() !== 'utterance,moment') {
+        found.push(`${file} asks when a yes began with ${members.join()}`);
+      }
     }
     for (const [name, allowed] of Object.entries(MAY_NAME)) {
       if (new RegExp(String.raw`\b${name}\b`).test(source) && !allowed.includes(file)) {
@@ -191,8 +222,8 @@ function withChange(file: string, change: (source: string) => string): readonly 
   return productFiles.map((entry) => (entry[0] === file ? [file, after] : entry));
 }
 
-describe('[T15] the rule for words soon after the link has one timing', () => {
-  it('[T15] no product file asks the rule or times it in another way', () => {
+describe('[T15] [T06] the rule for words soon after the link and the one for a spoken yes have one timing', () => {
+  it('[T15] [T06] no product file asks one of the rules or times it in another way', () => {
     expect(otherTimings(productFiles)).toEqual([]);
   });
 
@@ -207,10 +238,16 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
     expect(handedTo('createOpenSpeech', signs ?? '')).toHaveLength(1);
   });
 
-  it('[T06] the consent gate, which acts on when a yes began, is a file the search reads, and names neither form of the rule', () => {
+  it('[T06] the rule for a yes is asked in one place, about the utterance as it came and against the moment that is asked for', () => {
+    const asking = productFiles.filter(([, source]) => handedTo('startOfYes', source).length > 0);
+    expect(asking.map(([name]) => name)).toEqual([SIGNS]);
+    expect(handedTo('startOfYes', asking[0]?.[1] ?? '')).toEqual([['utterance,moment']]);
+  });
+
+  it('[T06] the consent gate, which acts on when a yes began, is a file the search reads, and names none of the three forms of the rules', () => {
     const gate = productFiles.find(([name]) => name === GATE)?.[1] ?? '';
     expect(gate, 'the gate asks for the start of a reply').toMatch(/\breply\.began\(/);
-    for (const form of ['certainlyBeganAfter', 'startOfSpeech']) {
+    for (const form of ['certainlyBeganAfter', 'startOfSpeech', 'startOfYes']) {
       expect(MAY_NAME[form], form).not.toContain(GATE);
       expect(gate, form).not.toContain(form);
     }
@@ -310,7 +347,7 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
     [
       'the time in which words are handed over made shorter',
       RULE,
-      (source) => source.replace('WORDS_HANDED_OVER_MS = 2_500;', 'WORDS_HANDED_OVER_MS = 250;'),
+      (source) => source.replace('WORDS_HANDED_OVER_MS = 2_520;', 'WORDS_HANDED_OVER_MS = 252;'),
     ],
     [
       'the time of a spoken word made shorter',
@@ -326,6 +363,63 @@ describe('[T15] the rule for words soon after the link has one timing', () => {
       'a reported start that counts however soon it follows other words',
       RULE,
       (source) => source.replace(/ &&\s*\(earlierFinalAt === null \|\|[^)]*\)/, ''),
+    ],
+    [
+      'the rule for a yes asked by the gate itself',
+      GATE,
+      (source) => `${source}\nstartOfYes(utterance, moment);\n`,
+    ],
+    [
+      'the rule for a yes asked by the call session',
+      SESSION,
+      (source) => `${source}\nstartOfYes(utterance, moment);\n`,
+    ],
+    [
+      'the rule for a yes asked against an earlier moment',
+      SIGNS,
+      (source) => source.replace('startOfYes(utterance, moment)', 'startOfYes(utterance, 0)'),
+    ],
+    [
+      'the rule for a yes with a moment that it moves itself',
+      RULE,
+      (source) => source.replace(/(export function startOfYes\([^{]*\{)/, '$1\n  moment -= 1_000;'),
+    ],
+    [
+      'a yes that counts however early its first sign came',
+      RULE,
+      (source) => source.replace(/ {2}if \(firstSign !== null[^\n]*\n/, ''),
+    ],
+    [
+      'a yes that counts however soon its words come',
+      RULE,
+      (source) => source.replace(/ {4}wordsAt - moment >= olderWordsWithinMs &&\n/, ''),
+    ],
+    [
+      'a yes whose words are given no time of their own',
+      RULE,
+      (source) =>
+        source.replace(
+          /(export function startOfYes[\s\S]*?) \+ SPEECH_PER_WORD_MS \* countSpokenWords\(words\)/,
+          '$1',
+        ),
+    ],
+    [
+      'a yes that counts however soon it follows other words',
+      RULE,
+      (source) =>
+        source.replace(
+          /(export function startOfYes[\s\S]*?) &&\s*\(earlierFinalAt === null \|\|[\s\S]*?\);/,
+          '$1;',
+        ),
+    ],
+    [
+      'a yes that a report of its start makes up for',
+      RULE,
+      (source) =>
+        source.replace(
+          "return wordsAreNew ? 'after' : 'unknown';",
+          "return wordsAreNew || firstSign?.reportsStart ? 'after' : 'unknown';",
+        ),
     ],
     [
       'the shortest window named elsewhere',

@@ -18,7 +18,14 @@ import { yesNo } from '../../dialog/spoken/index.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { DtmfKey, OutboundRelayMessage } from '../../twilio/types.js';
 import { createEventPlaybackTracker, createFailClosedPlaybackTracker } from '../playback/index.js';
-import { SPEECH_ON, inbound, piece, sentencesOf, type Wire } from '../playback/test-support.js';
+import {
+  SPEECH_OFF,
+  SPEECH_ON,
+  inbound,
+  piece,
+  sentencesOf,
+  type Wire,
+} from '../playback/test-support.js';
 import type {
   CallFlow,
   CallSession,
@@ -43,12 +50,13 @@ export const READBACK = 'Ask the cashier to change two packets to one? Press 1 a
 export const [FIRST_PIECE = '', LAST_PIECE = ''] = sentencesOf(READBACK);
 export const UNCERTAIN = 'I could not tell that you heard all of it. Nothing was sent.';
 export const NOT_COUNTED = 'That answer sent nothing yet. Here is the question again.';
+export const TOO_EARLY = 'That answer may have come too soon. Here is the question again.';
 export const YES_OR_NO = 'Is that a yes or a no?';
 export const GIVEN_UP = 'I cannot tell that you hear me. Nothing was sent.';
 
 /**
  * How long after whatever came before them a caller begins words, for it to be known when they began:
- * a start that is reported sooner after other words shows nothing.
+ * words that are begun sooner after other words show nothing.
  */
 export const WELL_AFTER_MS = WORDS_HANDED_OVER_MS;
 /**
@@ -92,7 +100,14 @@ export interface CallHarness {
   say(priority: 'answer' | 'outcome', words: string): void;
   /** Opens a confirmation, whose readback then waits to be sent. */
   ask(request?: Partial<ConfirmationRequest>): void;
-  /** Opens a confirmation, says its readback and has the first piece of it played. */
+  /**
+   * Opens a confirmation and says its readback, of which a second is played and nothing reported yet.
+   */
+  asking(): void;
+  /**
+   * The same, with the first piece reported, the question by itself, and 400 ms more: the time of a
+   * yes then counts from the end of that piece and the guard window.
+   */
   reading(): void;
 }
 
@@ -117,6 +132,7 @@ export function harness(
     prompts: {
       consentUncertain: () => UNCERTAIN,
       answerNotCounted: () => NOT_COUNTED,
+      answerTooEarly: () => TOO_EARLY,
       yesOrNo: () => YES_OR_NO,
       stillUncertain: () => GIVEN_UP,
       readbackStopped: () => 'The message was interrupted three times.',
@@ -182,19 +198,45 @@ export function harness(
         ...request,
       });
     },
-    reading() {
+    asking() {
       h.ask();
       h.send();
       expect(h.fresh()).toEqual([READBACK]);
       scheduler.advanceBy(300);
       h.hear(SPEECH_ON);
       scheduler.advanceBy(1_000);
+    },
+    reading() {
+      h.asking();
       h.hear(piece(FIRST_PIECE));
       scheduler.advanceBy(400);
     },
   };
   session.start();
   return h;
+}
+
+/** The ways in which the platform can report that the readback was played. */
+export const PLAYED = ['as one piece', 'with its question as a piece by itself'] as const;
+export type Played = (typeof PLAYED)[number];
+
+/** How long after its question a readback is over, when it is played like this by `questionEnds`. */
+export const restMs = (played: Played): number => (played === 'as one piece' ? 0 : 100);
+
+/**
+ * The question of a readback that is being said comes to its end now, as far as the call can know: the
+ * moment that a yes must have begun after is `GUARD_MS` from here. Played as one piece the readback is
+ * over then too, and otherwise `restMs` later.
+ */
+export function questionEnds(h: CallHarness, played: Played): void {
+  if (played === 'as one piece') {
+    h.hear(piece(READBACK), SPEECH_OFF);
+    return;
+  }
+  h.hear(piece(FIRST_PIECE));
+  h.scheduler.schedule(restMs(played), () => {
+    h.hear(piece(LAST_PIECE), SPEECH_OFF);
+  });
 }
 
 /** The pending confirmation, as far as an interruption can change it. */

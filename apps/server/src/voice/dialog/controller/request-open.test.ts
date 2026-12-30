@@ -42,7 +42,8 @@ const TURN_MS = QUIET_MS * 2;
 const WORDS = 'Take some of the coffee off.';
 
 /** Said after the line while the offer to withdraw waits: its question, as the gate reads it. */
-const OFFER_QUESTION = 'Do you want to withdraw your request for bread?';
+const OFFER_QUESTION =
+  'Do you want to withdraw your request for bread? Please say yes to withdraw it, or no to keep it.';
 
 /** A resolver that answers with what the test sets, and marks what the test says to mark. */
 interface MarkingResolver extends Resolver {

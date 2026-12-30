@@ -5,7 +5,6 @@ import {
   CALLER_OFF,
   CALLER_ON,
   INTERRUPT,
-  SPEECH_OFF,
   SPEECH_ON,
   cutOff,
   keyPress,
@@ -17,17 +16,21 @@ import {
 import { MAX_UNCERTAIN_READINGS, REPLAY_HOLD_LIMIT_MS } from '../types.js';
 import { WINDOW_AT_LEAST_MS } from './certainly-after.js';
 import {
+  FIRST_PIECE,
   GIVEN_UP,
   GUARD_MS,
-  LAST_PIECE,
-  NOT_COUNTED,
+  PLAYED,
   READBACK,
+  TOO_EARLY,
   WELL_AFTER_MS,
   eventTracker,
   harness,
   pending,
+  questionEnds,
+  restMs,
   spokenForMs,
   type CallHarness,
+  type Played,
 } from './test-support.js';
 
 /*
@@ -110,7 +113,7 @@ describe('[T06] a caller who says yes over the question each time', () => {
         if (pending(h) === null) break;
         yeses += 1;
         lines = h.fresh();
-        expect(lines, `for yes ${String(yeses)}`).toEqual([NOT_COUNTED, READBACK]);
+        expect(lines, `for yes ${String(yeses)}`).toEqual([TOO_EARLY, READBACK]);
       }
       expect(yeses, 'far more than the limit').toBeGreaterThan(4 * MAX_UNCERTAIN_READINGS);
       expect(told(h).slice(0, yeses)).toEqual(
@@ -130,7 +133,7 @@ describe('[T06] a caller who says yes over the question each time', () => {
       CUTS[yes % CUTS.length]?.cut(h, lines);
       saysYes(h);
       lines = h.fresh();
-      expect(lines).toEqual([NOT_COUNTED, READBACK]);
+      expect(lines).toEqual([TOO_EARLY, READBACK]);
     }
     h.scheduler.advanceBy(300);
     h.hear(...playedOut(...lines));
@@ -153,7 +156,7 @@ describe('[T06] a caller who says yes over the question each time', () => {
         heard.push(lines);
       }
       expect(heard).toEqual([
-        ...Array.from({ length: MAX_UNCERTAIN_READINGS }, () => [NOT_COUNTED, READBACK]),
+        ...Array.from({ length: MAX_UNCERTAIN_READINGS }, () => [TOO_EARLY, READBACK]),
         ...Array.from({ length: 3 }, () => [GIVEN_UP]),
       ]);
       expect(new Set(told(h))).toEqual(new Set(['answer not-armed']));
@@ -168,14 +171,11 @@ describe('[T06] a caller who says yes over the question each time', () => {
 });
 
 describe('[T06] a sound of the caller that no words follow belongs to the next words', () => {
-  /** The question is said to its end. What the caller does comes before a yes to it could count. */
+  /** The question is being said. What the caller does comes before a yes to it could count. */
   const said = (): CallHarness => {
     const h = harness(eventTracker);
-    h.reading();
+    h.asking();
     return h;
-  };
-  const ends = (h: CallHarness): void => {
-    h.hear(piece(LAST_PIECE), SPEECH_OFF);
   };
   /** Long after anything before it, the caller says yes, and the platform tells when it began. */
   const yes = (h: CallHarness): void => {
@@ -193,51 +193,62 @@ describe('[T06] a sound of the caller that no words follow belongs to the next w
   };
   /** Some time after the guard window, when a 1 counts already, and a yes begun then does not yet. */
   const SOON_AFTER_GUARD_MS = GUARD_MS + WINDOW_AT_LEAST_MS / 2;
-  const SOUNDS: readonly { readonly sound: string; readonly make: (h: CallHarness) => void }[] = [
+  const SOUNDS: readonly {
+    readonly sound: string;
+    readonly make: (h: CallHarness, played: Played) => void;
+  }[] = [
     {
       sound: 'a cough in the last words of the question',
-      make: (h) => {
+      make: (h, played) => {
         h.hear(CALLER_ON, CALLER_OFF);
-        ends(h);
+        questionEnds(h, played);
       },
     },
     {
       sound: 'a cough right after the question',
-      make: (h) => {
-        ends(h);
+      make: (h, played) => {
+        questionEnds(h, played);
         h.scheduler.advanceBy(GUARD_MS - 100);
         h.hear(CALLER_ON, CALLER_OFF);
       },
     },
     {
       sound: 'a cough just before a yes could count',
-      make: (h) => {
-        ends(h);
+      make: (h, played) => {
+        questionEnds(h, played);
         h.scheduler.advanceBy(SOON_AFTER_GUARD_MS);
         h.hear(CALLER_ON, CALLER_OFF);
       },
     },
     {
       sound: 'a "Yes" that never came to its end, begun just before a yes could count',
-      make: (h) => {
-        ends(h);
+      make: (h, played) => {
+        questionEnds(h, played);
         h.scheduler.advanceBy(SOON_AFTER_GUARD_MS);
         h.hear(CALLER_ON, prompt('Yes', false));
       },
     },
     {
       sound: 'a "Yes" that never came to its end, begun in the guard window, which cut it off',
-      make: (h) => {
-        ends(h);
+      make: (h, played) => {
+        questionEnds(h, played);
         h.scheduler.advanceBy(GUARD_MS - 100);
         h.hear(CALLER_ON, prompt('Yes', false));
         readAgain(h);
       },
     },
     {
+      sound: 'a "Yes" that never came to its end, begun in the last words, which cut them off',
+      make: (h, played) => {
+        h.hear(CALLER_ON, prompt('Yes', false));
+        questionEnds(h, played);
+        readAgain(h);
+      },
+    },
+    {
       sound: 'an interruption with no words, after which the question was read again',
       make: (h) => {
-        h.hear(CALLER_ON, ...cutOff('Press'), CALLER_OFF);
+        h.hear(piece(FIRST_PIECE), CALLER_ON, ...cutOff('Press'), CALLER_OFF);
         readAgain(h);
       },
     },
@@ -246,38 +257,44 @@ describe('[T06] a sound of the caller that no words follow belongs to the next w
   it.each(SOUNDS)(
     '[T06] $sound: the next yes counts as begun early and gets the question again; the yes after that counts',
     ({ make }) => {
-      const h = said();
-      make(h);
-      h.scheduler.advanceBy(GUARD_MS);
-      expect(pending(h)?.state).toBe('armed');
-      yes(h);
-      expect(told(h)).toEqual(['answer began-early']);
-      const lines = h.fresh();
-      expect(lines).toEqual([NOT_COUNTED, READBACK]);
-      h.scheduler.advanceBy(300);
-      h.hear(...playedOut(...lines));
-      h.scheduler.advanceBy(GUARD_MS);
-      yes(h);
-      expect(told(h).slice(1)).toEqual(['consented', 'answer consented']);
+      for (const played of PLAYED) {
+        const h = said();
+        make(h, played);
+        h.scheduler.advanceBy(restMs(played) + GUARD_MS);
+        expect(pending(h)?.state, played).toBe('armed');
+        yes(h);
+        expect(told(h), played).toEqual(['answer began-early']);
+        const lines = h.fresh();
+        expect(lines).toEqual([TOO_EARLY, READBACK]);
+        h.scheduler.advanceBy(300);
+        h.hear(...playedOut(...lines));
+        h.scheduler.advanceBy(GUARD_MS);
+        yes(h);
+        expect(told(h).slice(1)).toEqual(['consented', 'answer consented']);
+      }
     },
   );
 
   it('[T06] a sound made once a yes could count takes nothing from the next yes', () => {
-    const h = said();
-    ends(h);
-    h.scheduler.advanceBy(GUARD_MS + WINDOW_AT_LEAST_MS);
-    h.hear(CALLER_ON, CALLER_OFF);
-    yes(h);
-    expect(told(h)).toEqual(['consented', 'answer consented']);
+    for (const played of PLAYED) {
+      const h = said();
+      questionEnds(h, played);
+      h.scheduler.advanceBy(GUARD_MS + WINDOW_AT_LEAST_MS);
+      h.hear(CALLER_ON, CALLER_OFF);
+      yes(h);
+      expect(told(h), played).toEqual(['consented', 'answer consented']);
+    }
   });
 
   it('[T06] a 1 is not asked when anything began', () => {
-    for (const { sound, make } of SOUNDS) {
-      const h = said();
-      make(h);
-      h.scheduler.advanceBy(GUARD_MS);
-      h.hear(keyPress('1'));
-      expect(told(h), sound).toEqual(['consented', 'key consented']);
+    for (const played of PLAYED) {
+      for (const { sound, make } of SOUNDS) {
+        const h = said();
+        make(h, played);
+        h.scheduler.advanceBy(restMs(played) + GUARD_MS);
+        h.hear(keyPress('1'));
+        expect(told(h), `${sound}, ${played}`).toEqual(['consented', 'key consented']);
+      }
     }
   });
 });

@@ -33,8 +33,9 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  *
  * Which never do, as they do not pass through that view:
  * - the consent gate's lines: the readback of a draft, which states the quantity the draft was made
- *   from, the offer to withdraw, the words said in place of a reading, and the gate's two prompts
- *   (`SessionPrompts.consentUncertain` and `readbackStopped`);
+ *   from, the offer to withdraw, the words said in place of a reading, and the gate's own prompts
+ *   (`consentUncertain`, `answerNotCounted`, `answerTooEarly`, `yesOrNo`, `stillUncertain` and
+ *   `readbackStopped` of `SessionPrompts`);
  * - the lines said beside the conversation (`FlowSpeechQueue.sayAside`): "One moment.", and the line
  *   that an earlier request was cancelled, said before the readback of a new one. Neither states a
  *   fact about the bill;

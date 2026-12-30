@@ -1,5 +1,5 @@
 {
-  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text is made up.",
+  "note": "Event names, fields, values, order and spacing as seen on live calls. Every text is made up.",
   "shows": "Two lines sent one right after the other are played as one, to their end. Two short sentences are reported together.",
   "steps": [
     { "at": 0, "sent": { "line": "answer", "text": "This answers a made-up question." } },

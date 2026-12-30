@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { reviewTotalWords } from '../../templates/outcomes/index.js';
-import { ANSWER_KEYS, ANSWER_KEYS_ALONE } from '../../templates/readback/index.js';
+import {
+  ANSWER_KEYS,
+  ANSWER_KEYS_ALONE,
+  ANSWER_TO_SEND,
+  ANSWER_TO_WITHDRAW,
+} from '../../templates/readback/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import {
   READBACK_WITHHELD,
@@ -303,6 +308,10 @@ describe('[T12][F08] the check itself', () => {
       'You can use the keypad instead.',
       'To hear the keys, say, which keys.',
       READBACK_WITHHELD_WORDS,
+      ANSWER_TO_SEND,
+      ANSWER_TO_WITHDRAW,
+      sessionPrompts.answerTooEarly('draft'),
+      sessionPrompts.answerTooEarly('withdrawal'),
     ];
     for (const line of wordForms) expect(line, line).not.toMatch(NAMES_A_KEY);
   });
@@ -491,13 +500,16 @@ describe('[T12][F08] the exceptions, each by its rule', () => {
 
     it(`[T12][F08] ${mode} call: the question of a request names its keys from the second answer in a row that came to nothing, and to a caller who asks for the keys`, async () => {
       const w = await start(mode);
-      const [question] = await says(w, coffeeRemoval(w.h));
+      const [read = ''] = await says(w, coffeeRemoval(w.h));
+      // The keys come in place of the sentence that tells how to answer in words.
+      expect(read.endsWith(ANSWER_TO_SEND), read).toBe(true);
+      const withKeys = `${read.slice(0, -ANSWER_TO_SEND.length)}${ANSWER_KEYS}`;
       const [, timeout] = FIRST_FAILURES[0] ?? ['', TOTAL];
       keyless(w, 'the first answer that came to nothing', await says(w, timeout));
       const again = await says(w, timeout);
-      expect(again.at(-1)).toBe(`${question ?? ''}${ANSWER_KEYS}`);
+      expect(again.at(-1)).toBe(withKeys);
       keyless(w, 'a question', await says(w, TOTAL));
-      expect(await commands(w, 'Which keys?')).toEqual([`${question ?? ''}${ANSWER_KEYS}`]);
+      expect(await commands(w, 'Which keys?')).toEqual([withKeys]);
     });
   }
 });

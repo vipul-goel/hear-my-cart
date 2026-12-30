@@ -86,12 +86,16 @@ const WITHHELD =
 const WITHHELD_FOR_KEY =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat or press 7 to try again, or say no or press 2 to cancel it.';
 
-const COFFEE_TO_ONE = 'Instant coffee, 200 g packet. Ask the cashier to change two packets to one?';
+const COFFEE_TO_ONE =
+  'Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it.';
 const RICE_REMOVAL =
-  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
-const TEA_PRICE_REVIEW = 'Tea, 250 g box. Ask the cashier for a price review of this item?';
-const RICE_DISCOUNT_REVIEW = 'Rice, 5 kg bag. Ask the cashier for a discount review of this item?';
-const COFFEE_OFFER = 'Do you want to withdraw your request for instant coffee?';
+  'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const TEA_PRICE_REVIEW =
+  'Tea, 250 g box. Ask the cashier for a price review of this item? Please say yes to send it, or no to cancel it.';
+const RICE_DISCOUNT_REVIEW =
+  'Rice, 5 kg bag. Ask the cashier for a discount review of this item? Please say yes to send it, or no to cancel it.';
+const COFFEE_OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 
 const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';

@@ -416,8 +416,8 @@ export interface DraftDialog {
   ): void;
   /**
    * How the question of the pending confirmation is worded when it is read next (`QuestionAsking`). A
-   * value, not a method: telling it is no step of the dialog. A dialog without it always reads the
-   * question alone.
+   * value, not a method: telling it is no step of the dialog. A dialog without it never reads
+   * the question with its keys for that.
    */
   readonly asking?: QuestionAsking;
   /**

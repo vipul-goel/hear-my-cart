@@ -343,7 +343,7 @@ export function playedSteps(call: ObservedCall): readonly PlayedStep[] {
 export interface FixtureSequence {
   /** The file's name without its ending. */
   readonly name: string;
-  /** What in it was seen on live calls, and what is assumed or made up. */
+  /** What in it was seen on live calls, and what is made up. */
   readonly note: string;
   readonly steps: readonly PlayedStep[];
   /** The playback answer about each line, once the sequence is over. */

@@ -27,7 +27,7 @@ const GUARD_MS = 300;
 /** Four words, which no log line may hold. */
 const WORDS = 'how many marmalade jars';
 /** How long after the moment four words must come, besides a start that was reported in time. */
-const ENOUGH_MS = 4_900;
+const ENOUGH_MS = 4_920;
 /** Times long after the moment. Words that come then are no newer for that alone. */
 const LATE = [2_000, 4_399, 4_400, ENOUGH_MS, 60_000, 3_600_000];
 const PARTIAL = prompt('how many', false);
@@ -56,6 +56,7 @@ function call(track: Track, guardMs = GUARD_MS): Call {
     prompts: {
       consentUncertain: () => 'Nothing was sent.',
       answerNotCounted: () => 'Nothing was sent yet.',
+      answerTooEarly: () => 'That came too early.',
       readbackStopped: () => 'The message was interrupted.',
       feedLoss: () => 'There is a connection problem.',
     },
@@ -156,13 +157,13 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
   );
 
   it.each(STARTS)(
-    '[T15] a known start, by %s: marked all the same when the words come sooner than 2,500 ms after the moment and 600 ms for each word, a digit counted as two words',
+    '[T15] a known start, by %s: marked all the same when the words come sooner than 2,520 ms after the moment and 600 ms for each word, a digit counted as two words',
     (_name, start) => {
       for (const [words, limit] of [
-        ['yes', 3_100],
-        [WORDS, 4_900],
-        ['482156', 9_700],
-        ['It is 121', 7_300],
+        ['yes', 3_120],
+        [WORDS, 4_920],
+        ['482156', 9_720],
+        ['It is 121', 7_320],
       ] as const) {
         for (const signAt of [300, 1_000, limit - 51]) {
           expect(marked(track, [[signAt, start]], limit - 1, words), words).toBe(true);
@@ -293,8 +294,8 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
     expect(marks(c)).toEqual([true, true, true]);
   });
 
-  it('[T15] once words have come 2,500 ms after the moment or later, none after them is marked, however soon they come and whatever their signs', () => {
-    for (const firstAt of [2_500, 5_000]) {
+  it('[T15] once words have come 2,520 ms after the moment or later, none after them is marked, however soon they come and whatever their signs', () => {
+    for (const firstAt of [2_520, 5_000]) {
       const c = call(track);
       c.startsAfresh();
       c.says(firstAt);
@@ -303,22 +304,22 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
       c.says(firstAt + 2);
       expect(marks(c), String(firstAt)).toEqual([true, false, false]);
     }
-    for (const firstAt of [299, 300, 1_000, 2_499]) {
+    for (const firstAt of [299, 300, 1_000, 2_519]) {
       const oneSooner = call(track);
       oneSooner.startsAfresh();
       oneSooner.says(firstAt);
-      oneSooner.says(2_500);
-      oneSooner.says(2_500);
+      oneSooner.says(2_520);
+      oneSooner.says(2_520);
       expect(marks(oneSooner), String(firstAt)).toEqual([true, true, false]);
     }
   });
 
-  it('[T15] two sentences begun before the moment, whose words both come inside the guard window: both are marked, and so is the next unless its start is reported 2,500 ms after them or later', () => {
+  it('[T15] two sentences begun before the moment, whose words both come inside the guard window: both are marked, and so is the next unless its start is reported 2,520 ms after them or later', () => {
     for (const signsBefore of [[], [CALLER_ON]]) {
       for (const [startAt, mark] of [
         [700, true],
-        [2_798, true],
-        [2_799, false],
+        [2_818, true],
+        [2_819, false],
       ] as const) {
         const c = call(track);
         for (const sign of signsBefore) c.at(0, sign);
@@ -356,8 +357,8 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
 
     for (const [droppedAt, mark] of [
       [300, true],
-      [2_499, true],
-      [2_500, false],
+      [2_519, true],
+      [2_520, false],
     ] as const) {
       const droppedLater = call(track);
       droppedLater.startsAfresh();
@@ -410,7 +411,7 @@ describe.each(TRACKERS)('[T15] the first words after the moment, with $name', ({
     c.says(60_000);
 
     c.startsAfresh();
-    c.at(2_500, CALLER_ON);
+    c.at(2_520, CALLER_ON);
     c.says(ENOUGH_MS);
     expect(marks(c)).toEqual([false, false, true, true, true, false]);
   });
@@ -480,10 +481,10 @@ describe('[T15] the guard window of the call', () => {
     expect(markedFrom(1_000, 1_000)).toBe(false);
   });
 
-  it('[T15] words after others are new once those came 2,500 ms after the moment, or the window the session was given when that is longer', () => {
+  it('[T15] words after others are new once those came 2,520 ms after the moment, or the window the session was given when that is longer', () => {
     expect(markedAfterWordsAt(1_000, 1_000)).toBe(true);
-    expect(markedAfterWordsAt(1_000, 2_499)).toBe(true);
-    expect(markedAfterWordsAt(1_000, 2_500)).toBe(false);
+    expect(markedAfterWordsAt(1_000, 2_519)).toBe(true);
+    expect(markedAfterWordsAt(1_000, 2_520)).toBe(false);
     expect(markedAfterWordsAt(3_000, 2_999)).toBe(true);
     expect(markedAfterWordsAt(3_000, 3_000)).toBe(false);
   });
@@ -495,8 +496,8 @@ describe('[T15] the guard window of the call', () => {
       expect(markedFrom(guardMs, 300), String(guardMs)).toBe(false);
       expect(markedAfterWordsAt(guardMs, 1), String(guardMs)).toBe(true);
       expect(markedAfterWordsAt(guardMs, 300), String(guardMs)).toBe(true);
-      expect(markedAfterWordsAt(guardMs, 2_499), String(guardMs)).toBe(true);
-      expect(markedAfterWordsAt(guardMs, 2_500), String(guardMs)).toBe(false);
+      expect(markedAfterWordsAt(guardMs, 2_519), String(guardMs)).toBe(true);
+      expect(markedAfterWordsAt(guardMs, 2_520), String(guardMs)).toBe(false);
     }
   });
 });

@@ -13,8 +13,8 @@ import {
 
 /*
  * The sequences in `fixtures/relay/speech/`, played to the trackers a phone call can have
- * (docs/TEST_PLAN.md, T06 and T15). Their order and spacing are those of live calls; their values
- * are assumed and their texts made up.
+ * (docs/TEST_PLAN.md, T06 and T15). Their order, their spacing and the values `on` and `off` are
+ * those of live calls; their texts and keys are made up.
  */
 
 const SEQUENCES = fixtureSequences();
@@ -39,8 +39,8 @@ describe('[T06] the event tracker on the recorded kinds of sequence', () => {
     ({ note, steps }) => {
       const keys = steps.some((step) => 'hear' in step && step.hear.type === 'dtmf');
       expect(note).toBe(
-        'Event names, fields, order and spacing as seen on live calls. The values on and off are ' +
-          `assumed, and every text ${keys ? 'and key ' : ''}is made up.`,
+        'Event names, fields, values, order and spacing as seen on live calls. ' +
+          `Every text ${keys ? 'and key ' : ''}is made up.`,
       );
     },
   );

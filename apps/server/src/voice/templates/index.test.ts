@@ -15,6 +15,7 @@ const noFreeText: [
   TakesNoFreeText<typeof templates.welcomeChoices>,
   TakesNoFreeText<typeof templates.sessionPrompts.consentUncertain>,
   TakesNoFreeText<typeof templates.sessionPrompts.answerNotCounted>,
+  TakesNoFreeText<typeof templates.sessionPrompts.answerTooEarly>,
   TakesNoFreeText<typeof templates.sessionPrompts.yesOrNo>,
   TakesNoFreeText<typeof templates.sessionPrompts.stillUncertain>,
   TakesNoFreeText<typeof templates.sessionPrompts.readbackStopped>,
@@ -31,6 +32,7 @@ const noFreeText: [
   TakesNoFreeText<typeof templates.probeGoodbye>,
   TakesNoFreeText<typeof templates.fullFlowUnavailable>,
 ] = [
+  true,
   true,
   true,
   true,

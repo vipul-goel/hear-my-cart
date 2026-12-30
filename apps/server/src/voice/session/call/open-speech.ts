@@ -4,37 +4,40 @@ import type { SpeechStart } from '../types.js';
 import {
   certainlyBeganAfter,
   countSpokenWords,
-  startOfSpeech,
+  startOfYes,
+  type EndedUtterance,
   type FirstSign,
 } from './certainly-after.js';
 
 /*
- * When the caller began each utterance, as far as the call can know it, for the two moments of a
- * call that ask for it:
+ * When the caller began each utterance, as far as the call can know it, for the moments of a call that
+ * ask for it:
  *
  * - the point at which the call flow said that speech starts afresh
  *   (`InputModes.speechStartsAfresh`), as it does when the call reaches its basket. An utterance that
  *   may have begun before it may have been meant for the part of the call before: the flow is handed
  *   it marked (`SpeechTurn.begunBefore`), and decides what becomes of it;
- * - the moment at which a confirmation armed. A spoken yes that may have begun before it does not
- *   count (`SpokenReply.began`). The consent gate names that moment, when it is offered the yes.
+ * - the moment that a yes to a question must have begun after. A yes that may have begun before it does
+ *   not count (`SpokenReply.began`). For the question of a readback the consent gate names that moment,
+ *   when it is offered the yes; for one that the flow has asked back the call session does.
  *
  * The platform gives no time at which an utterance began. So the signs that the caller is speaking
- * are kept here, once for the whole call, and certainly-after.ts judges both moments from them. A
- * sign is a prompt that is not final, an interruption by the caller's voice, or the platform's event
- * about the caller's speech, whatever it says. A final prompt is no sign, and neither is a key. Two
- * signs report that the caller began to speak: that event with the value `on`, and an unfinished
- * prompt with the turn state `start`. Only such a report can show when an utterance began, and only
- * as its first sign, whichever of the two it is. Speech interpretation being paused changes none of
- * it.
+ * are kept here, once for the whole call, and certainly-after.ts judges from them, with a rule for each
+ * of the two. A sign is a prompt that is not final, an interruption by the caller's voice, or the
+ * platform's event about the caller's speech, whatever it says. A final prompt is no sign, and neither
+ * is a key. Two signs report that the caller began to speak: that event with the value `on`, and an
+ * unfinished prompt with the turn state `start`. For words after speech has started afresh only such a
+ * report can show when they began, and only as the first sign, whichever of the two it is. For a yes no
+ * report is asked for: it counts by the time at which its words come, unless a sign of it, whichever,
+ * came too early. Speech interpretation being paused changes none of it.
  *
  * Each sign is kept for the utterance that the next final prompt with a word in it ends, and that
  * prompt lets them all go. It can come late, when the caller has begun the next utterance already, and
- * then it takes the first sign of that one with it. So a report of a start that comes soon after such
- * a prompt shows nothing. And the first sign kept can be of a second sound, when the platform reported
- * nothing of the utterance whose words come next. So a report of a start shows nothing either when the
- * words came so soon after the moment that they can be from before it. The times for both are in
- * certainly-after.ts, with what they rely on.
+ * then it takes the first sign of that one with it. So what comes soon after such a prompt shows
+ * nothing, for the words after speech has started afresh and for a yes alike. And the first sign kept
+ * can be of a second sound, when the platform reported nothing of the utterance whose words come next.
+ * So a sign in good time shows nothing either when the words came so soon after the moment that they
+ * can be from before it. The times for both are in certainly-after.ts, with what they rely on.
  *
  * A final prompt without a single word is not the end of an utterance: the words of one that is open
  * can still be on their way. It proves nothing of the words after it, and it lets no sign go. So a
@@ -50,10 +53,11 @@ import {
  * The answer errs to one side, as long as the platform keeps to the times that certainly-after.ts
  * relies on. Speech counts as begun before the moment unless it certainly began after it, so words
  * that did begin after it can be taken for earlier ones, and the caller is then asked for them once
- * more. At the point the flow names that can happen more than once in a row, for utterances whose
- * start is not known, and for those that come soon after that point or soon after one another. Once
- * the words of one have come so long after that point that they were certainly spoken after it, none
- * after it is marked, until the flow says again that speech starts afresh.
+ * more. For a yes that is so when it comes soon after the question or soon after other words. At the
+ * point the flow names it can happen more than once in a row, for utterances whose start is not known,
+ * and for those that come soon after that point or soon after one another. Once the words of one have
+ * come so long after that point that they were certainly spoken after it, none after it is marked,
+ * until the flow says again that speech starts afresh.
  */
 
 /** An utterance that is over: what the signs of it say of when it began. */
@@ -64,9 +68,9 @@ export interface EndedSpeech {
    */
   readonly begunBefore: boolean;
   /**
-   * When it began, against this moment, a time of the call's clock. The moment is taken as it is:
-   * whatever has to have passed before it, such as a guard window, is in it already, so that only
-   * the rule's own shortest window follows it.
+   * When it began, taken as a yes to a question, against this moment, a time of the call's clock. The
+   * moment is taken as it is: whatever has to have passed before it, such as a guard window, is in it
+   * already, so that only the rule's own shortest window follows it.
    */
   readonly began: (moment: number) => SpeechStart;
 }
@@ -93,7 +97,8 @@ export interface OpenSpeechParts {
   /**
    * How long after the point the flow named a first sign must come to count as after it. The rule has
    * a shortest window of its own, and a longer time for an earlier final prompt, and for each of the
-   * two it uses this one instead when this is longer.
+   * two it uses this one instead when this is longer. The rule for a yes does not use it: whatever has
+   * to pass before the moment of a yes is in that moment.
    */
   readonly guardMs: number;
 }
@@ -114,16 +119,17 @@ export function createOpenSpeech({ clock, guardMs }: OpenSpeechParts): OpenSpeec
       afreshAt = clock.now();
     },
     ended(words: string): EndedSpeech {
-      const utterance = { earlierFinalAt: lastFinalAt, firstSign, wordsAt: clock.now(), words };
+      const wordsAt = clock.now();
+      const utterance: EndedUtterance = { earlierFinalAt: lastFinalAt, firstSign, wordsAt, words };
       if (countSpokenWords(words) > 0) {
         firstSign = null;
-        lastFinalAt = utterance.wordsAt;
+        lastFinalAt = wordsAt;
       }
       const begunBefore =
         afreshAt !== null && !certainlyBeganAfter({ ...utterance, moment: afreshAt, guardMs });
       return Object.freeze({
         begunBefore,
-        began: (moment: number): SpeechStart => startOfSpeech({ ...utterance, moment, guardMs: 0 }),
+        began: (moment: number): SpeechStart => startOfYes(utterance, moment),
       });
     },
   });

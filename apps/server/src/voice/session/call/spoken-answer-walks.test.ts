@@ -21,9 +21,11 @@ import {
   NOT_COUNTED,
   READBACK,
   TRACKERS,
+  WELL_AFTER_MS,
   YES_OR_NO,
   eventTracker,
   harness,
+  spokenForMs,
   type CallHarness,
   type Track,
 } from './test-support.js';
@@ -32,7 +34,9 @@ import {
  * Whole calls at random (docs/TEST_PLAN.md, T06): a platform that plays what it is sent and is cut off
  * by the caller's voice, a caller who speaks at any time, and a flow that answers, asks back, says
  * alerts or says nothing. What was heard, and when the caller began to speak, is known here from the
- * play itself. The call has only the platform's messages, and some of those are lost.
+ * play itself. The call has only the platform's messages, and some of those are lost. The one thing it
+ * can rely on is that words come within the time that the rule for a yes allows for them, from the
+ * beginning of the utterance on: here the platform gives none that would come later.
  *
  * On some of these calls the caller also presses 1, and the flow at times takes so long over words of
  * the caller that the question is read again in the silence, and asks something back only then. A 1
@@ -70,7 +74,15 @@ interface Line {
   readonly text: string;
   /** Which question it is, when it is one: how many had been opened. */
   readonly opened: number;
+  /** For a readback, when the piece was played that its question ends in. */
+  askedAt: number | null;
   heardAt: number | null;
+}
+
+/** What the platform plays and reports as one, and the line that it is of. */
+interface Piece {
+  readonly line: Line;
+  readonly text: string;
 }
 
 class Play {
@@ -80,7 +92,7 @@ class Play {
   /** Sent and not begun yet. */
   private queued: Line[] = [];
   /** What is being said, with the pieces of it that are still to come. */
-  private playing: { readonly lines: Line[]; pieces: string[] } | null = null;
+  private playing: { readonly lines: Line[]; pieces: Piece[] } | null = null;
   /** When the caller began the words being spoken now. */
   private beganAt: number | null = null;
   private opened = 0;
@@ -190,7 +202,7 @@ class Play {
         this.invited += 1;
         expect(this.wordsOpen(), 'a yes is asked for only where one would count').toBe(false);
       }
-      const line: Line = { text, opened: this.opened, heardAt: null };
+      const line: Line = { text, opened: this.opened, askedAt: null, heardAt: null };
       this.lines.push(line);
       this.queued.push(line);
     }
@@ -204,13 +216,23 @@ class Play {
       h.scheduler.advanceBy(this.between(100, 400));
       this.collect();
       const lines = this.queued.splice(0);
-      this.playing = { lines, pieces: lines.flatMap(({ text }) => sentencesOf(text)) };
+      // Mostly sentence by sentence, and at times a line as one piece.
+      const pieces = lines.flatMap((line) =>
+        (this.random() < 0.15 ? [line.text] : sentencesOf(line.text)).map((text) => ({
+          line,
+          text,
+        })),
+      );
+      this.playing = { lines, pieces };
       h.hear(SPEECH_ON);
       return;
     }
     h.scheduler.advanceBy(this.between(300, 1_500));
     const next = this.playing.pieces.shift();
-    if (next !== undefined) h.hear(piece(next));
+    if (next !== undefined) {
+      if (next.text.includes('?')) next.line.askedAt = h.scheduler.now();
+      h.hear(piece(next.text));
+    }
     if (this.playing.pieces.length > 0) return;
     for (const line of this.playing.lines) line.heardAt = h.scheduler.now();
     this.playing = null;
@@ -232,7 +254,7 @@ class Play {
     h.scheduler.advanceBy(this.between(0, 40));
     this.collect();
     // The caller's voice cuts off what is said, and all that was still to come.
-    const [next = ''] = this.playing?.pieces ?? [];
+    const next = this.playing?.pieces[0]?.text ?? '';
     if (this.playing !== null) h.hear(SPEECH_OFF, piece(next.split(' ')[0] ?? ''));
     h.hear(INTERRUPT);
     this.playing = null;
@@ -248,6 +270,8 @@ class Play {
     const roll = this.random();
     if (roll < 0.1) return;
     const words = roll < 0.6 ? this.pick(YES) : roll < 0.65 ? 'no' : this.pick(OTHER_WORDS);
+    // Words that would come later than the rule for a yes relies on do not come at all.
+    if (h.scheduler.now() - beganAt > WELL_AFTER_MS + spokenForMs(words)) return;
     this.collect();
     const before = h.told.length;
     const wrong = this.whyNot(beganAt, words);
@@ -271,8 +295,8 @@ class Play {
     const last = this.lines[index];
     if (last?.text !== READBACK) return 'the question was not the last thing said';
     if (last.opened !== this.opened) return 'an older question';
-    if (last.heardAt === null) return 'the question was not heard to its end';
-    if (beganAt < last.heardAt + GUARD_MS) return 'begun too early';
+    if (last.heardAt === null || last.askedAt === null) return 'it was not heard to its end';
+    if (beganAt < last.askedAt + GUARD_MS) return 'begun too early';
     if (this.version !== 5) return 'the target has changed';
     if (this.h.scheduler.now() >= this.expiresAt) return 'out of time';
     if (this.turn !== null && this.openSince > index) return 'earlier words are open';
@@ -524,7 +548,7 @@ class Play {
 }
 
 describe('[T06] whole calls at random', () => {
-  it('[T06] a request goes out only for a clear yes that the caller began after hearing the whole question and the guard window, with nothing said since; every other yes is answered', () => {
+  it('[T06] a request goes out only for a clear yes that the caller began once the question was over and the guard window after it, with the whole message heard and nothing said since; every other yes is answered', () => {
     let consents = 0;
     let invited = 0;
     const answers = new Set<string>();

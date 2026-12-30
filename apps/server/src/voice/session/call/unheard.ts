@@ -10,7 +10,8 @@ import type { SpeechPriority, UtteranceId } from '../types.js';
  * no stretch at all: only the `interrupt` comes. So an utterance counts as never heard when an
  * `interrupt` for the caller's voice comes and nothing about the call's own speech came since the
  * utterance was sent: no `agentSpeaking` of any kind, and no `tokensPlayed`. Only the names of the
- * two events are read, since their values have not been seen on a live call.
+ * two events are read: the platform's message reference does not describe their values, and nothing
+ * here needs them.
  *
  * Whatever leaves doubt counts as heard, and then nothing changes for the caller:
  * - an event about the call's speech since the utterance was sent, whatever it says: it may be about

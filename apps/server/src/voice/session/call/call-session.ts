@@ -67,10 +67,11 @@ import { createUnheardSpeech } from './unheard.js';
  * While a confirmation is pending, a final prompt is first of all a possible answer to it. The
  * judge the session was built with (`CallSessionDeps.readAnswer`, a closed list) says whether it is
  * a clear yes or no. The gate decides what comes of that, from the answer, from when the caller
- * began to say it (open-speech.ts) and from whether the question is still the last thing the call
- * has said, which the speech queue knows from what the socket took. A clear yes or no goes nowhere
- * else, whatever the gate made of it: not to the flow as speech, and so not to a language model. The
- * flow hears only what became of it. Everything else goes the way it goes with nothing pending.
+ * began to say it, against a moment that the gate names (open-speech.ts), and from whether the
+ * question is still the last thing the call has said, which the speech queue knows from what the
+ * socket took. A clear yes or no goes nowhere else, whatever the gate made of it: not to the flow as
+ * speech, and so not to a language model. The flow hears only what became of it. Everything else goes
+ * the way it goes with nothing pending.
  *
  * One clear yes is not the gate's: when the flow has itself asked something back since the readback
  * ("Do you mean instant coffee?"), that question is the last line sent, and the caller certainly
@@ -114,12 +115,15 @@ import { createUnheardSpeech } from './unheard.js';
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
  * reaches its basket. A caller utterance that ends after that is handed to the flow marked
  * (`SpeechTurn.begunBefore`), unless it certainly began after it. That can be more than one in a row,
- * when nothing shows when they began (open-speech.ts, and certainly-after.ts for the rule).
+ * when nothing shows when they began (open-speech.ts, and certainly-after.ts for the rule, which is
+ * not the one for a yes).
  *
  * A prompt that is not final only shows that the caller is speaking. It is never an answer and never
  * a turn: its words go nowhere, and of its turn state only `start` is read, as a report that the
- * caller began to speak. A final prompt without a word is a turn like any other, but it says nothing
- * of when the words after it began.
+ * caller began to speak. It cuts into a readback as an `interrupt` does. The gate is told of it as of a
+ * prompt that is not final, since a yes after it can still be about a readback that had just finished
+ * (`CallConsentGate.unfinishedPrompt`). A final prompt without a word is a turn like any other, but it
+ * says nothing of when the words after it began.
  *
  * The platform's `interrupt` for speech that a key cut off comes a moment after the key, when the
  * answer to the key may have been sent already. It is not taken as being about that answer
@@ -292,7 +296,8 @@ export const createCallSession: CreateCallSession = (deps) => {
   const unheard = createUnheardSpeech();
   /**
    * The signs of the caller's speech: whether an utterance may have begun before the flow said that
-   * speech starts afresh, and when it began against a moment that the gate names.
+   * speech starts afresh, and when a yes began, against a moment that the gate names or against the
+   * sending of a question that the flow has asked back.
    */
   const openSpeech = createOpenSpeech({ clock, guardMs: deps.timing.consentGuardMs });
 
@@ -535,7 +540,7 @@ export const createCallSession: CreateCallSession = (deps) => {
    * `onMessage`: a key reaches the gate only from the socket, through `handleKey` below. Nor are
    * `answered` and `heard` on it: only `handlePrompt` below hands the gate a spoken answer, or tells it
    * that the caller spoke. Nor are the session's own controls of the gate, for the end of the call, a
-   * platform error, a silence and a question back that the flow queues.
+   * platform error, a silence, a question back that the flow queues and a prompt that is not final.
    */
   const gateView: FlowConsentGate = Object.freeze({
     begin: (request: ConfirmationRequest): Confirmation => gate.begin(request),
@@ -681,7 +686,7 @@ export const createCallSession: CreateCallSession = (deps) => {
   /**
    * Whether a clear yes is one to a question that the flow has asked back, and not to the pending
    * confirmation: that question is the last line sent, and the caller certainly began after it was
-   * sent, as the one rule judges it from the signs of this utterance. Nothing is asked of whether the
+   * sent, by the same rule by which a yes to a readback is judged. Nothing is asked of whether the
    * question was heard to its end, since the caller may well speak over it.
    */
   const answersQuestionBack = (speech: EndedSpeech): boolean => {
@@ -756,7 +761,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     // window after this. Until the utterance is complete the call does not have the words, so it is
     // no answer, and nothing is held.
     if (speech === null) {
-      gate.interrupted('speaking');
+      gate.unfinishedPrompt();
       queue.callerSpoke(false);
       silence?.caller('sound');
       reportCallerActive();

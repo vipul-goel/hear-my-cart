@@ -11,6 +11,8 @@ describe('sessionPrompts', () => {
       prompts.consentUncertain('withdrawal'),
       prompts.answerNotCounted('draft'),
       prompts.answerNotCounted('withdrawal'),
+      prompts.answerTooEarly('draft'),
+      prompts.answerTooEarly('withdrawal'),
       prompts.yesOrNo?.() ?? '',
       prompts.stillUncertain?.('draft') ?? '',
       prompts.stillUncertain?.('withdrawal') ?? '',
@@ -29,6 +31,20 @@ describe('sessionPrompts', () => {
     expect(sessionPrompts.answerNotCounted('withdrawal')).toBe(
       'Your request was not withdrawn yet. Let me ask again.',
     );
+  });
+
+  it('[T06] the lines for a yes that may have come too early say why it did not count, that nothing was sent or withdrawn, and that the question comes again, word for word, and name no key', () => {
+    expect(sessionPrompts.answerTooEarly('draft')).toBe(
+      'That may have come too early, so nothing was sent. Let me ask again.',
+    );
+    expect(sessionPrompts.answerTooEarly('withdrawal')).toBe(
+      'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
+    );
+    for (const subject of ['draft', 'withdrawal'] as const) {
+      expect(sessionPrompts.answerTooEarly(subject)).not.toMatch(/press|key|\d/iu);
+      // The end of the question is found by its mark, so the line before it holds none.
+      expect(sessionPrompts.answerTooEarly(subject)).not.toContain('?');
+    }
   });
 
   it('[F05] the line after a silence asks for a yes or a no and nothing else, word for word', () => {

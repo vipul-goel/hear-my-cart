@@ -37,9 +37,11 @@ import {
 import {
   ANSWER_KEYS,
   ANSWER_KEYS_ALONE,
+  ANSWER_TO_SEND,
+  ANSWER_TO_WITHDRAW,
   draftReadback,
   withdrawOffer,
-  type QuestionEnding,
+  type KeysEnding,
 } from '../../templates/readback/index.js';
 import { statedByRefusal } from '../resolve/index.js';
 import type { CreateDraftDialog, DialogDeps, DraftDialog, ProposedChange } from '../types.js';
@@ -80,13 +82,13 @@ import {
  *   its own expiry, by a new draft (`replaced`), when its target line changes, and when the call ends
  *   or the lane is reset. No other words end one, but for a change they ask for: the gate replays an
  *   interrupted readback by itself.
- * - The question of a confirmation is read as it is, and names no key, but for these cases, looked at
- *   as each reading is sent (`endingOf`). While speech is paused only a key can be an answer, so it
- *   is read with the keys alone. Once the caller has asked which keys there are, or once
- *   `KEYS_AFTER_FAILED_ANSWERS` answers in a row have come to nothing, it is read with the keys that
- *   answer it as well. The first lasts until a question about the bill is answered; so does the
- *   second, or until the call has answered other words of the caller or asked something back
- *   (`asking`).
+ * - The question of a confirmation is followed by one sentence on how to answer it. That says what to
+ *   say and names no key, but for these cases, looked at as each reading is sent (`endingOf`). While
+ *   speech is paused only a key can be an answer, so the sentence names the keys alone. Once the
+ *   caller has asked which keys there are, or once `KEYS_AFTER_FAILED_ANSWERS` answers in a row have
+ *   come to nothing, it names the keys beside yes and no. The first lasts until a question about the
+ *   bill is answered; so does the second, or until the call has answered other words of the caller or
+ *   asked something back (`asking`).
  *   An answer that came to nothing is a clear yes that the gate did not count (`gateAnswer`), a 1
  *   that it held (`gateKey`), or words that asked for nothing the call can take up (`asking`). Two of
  *   them in a row bring the keys on every call, whatever its playback tracker tells of the readings,
@@ -607,9 +609,11 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
    * nothing says it again, neither a repeat, a platform error nor the caller's voice cutting it off.
    *
    * It has words only once the gate has reported that the old one ended by being replaced, which it
-   * does before the line is sent, and only while the new request waits and can be read back, looked
-   * at as it is sent. A request that the new one corrects is not named (`corrects`). Gives what takes
-   * the line back, for a new request that did not open.
+   * does before the line is sent, and only while the new request waits, looked at as it is sent. It is
+   * said also while the call cannot check the bill, and so cannot read the new request back: it states
+   * no fact of the bill, and the words said in place of that reading do not tell that the old request
+   * is gone. A request that the new one corrects is not named (`corrects`). Gives what takes the line
+   * back, for a new request that did not open.
    */
   const sayGone = (session: FlowSession, next: Opened): (() => void) => {
     const gone = pendingRecord();
@@ -619,7 +623,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     let id: UtteranceId | undefined;
     try {
       id = session.speech.sayAside?.(() =>
-        line.replaced && billCheckable() && keeps(next) ? namedCancelText(gone.item) : '',
+        line.replaced && keeps(next) ? namedCancelText(gone.item) : '',
       );
     } catch {
       failed('say');
@@ -772,14 +776,18 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     asking.keysAsked || asking.failed >= KEYS_AFTER_FAILED_ANSWERS;
 
   /**
-   * How the question of this confirmation ends in the reading that is sent now:
-   * - with the keys alone while speech is paused, since nothing said can be an answer then;
-   * - with the keys beside yes and no, once they are due (`keysDue`);
-   * - otherwise with the question itself.
+   * What follows the question of this confirmation in the reading that is sent now, always one of:
+   * - the keys alone while speech is paused, since nothing said can be an answer then;
+   * - the keys beside yes and no, once they are due (`keysDue`);
+   * - otherwise what to say, which is worded for a request or for an offer (`inWords`).
    */
-  const endingOf = (session: FlowSession, record: Opened): QuestionEnding => {
+  const endingOf = <InWords extends string>(
+    session: FlowSession,
+    record: Opened,
+    inWords: InWords,
+  ): InWords | KeysEnding => {
     if (speechPaused(session)) return ANSWER_KEYS_ALONE;
-    return keysDue(record) ? ANSWER_KEYS : '';
+    return keysDue(record) ? ANSWER_KEYS : inWords;
   };
 
   /**
@@ -992,7 +1000,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     readbackSent(record);
     const view = viewNow();
     if (view === null || !view.available || !keeps(record)) return '';
-    const words = draftReadback(facts, endingOf(session, record));
+    const words = draftReadback(facts, endingOf(session, record, ANSWER_TO_SEND));
     if (words !== '') {
       record.readings.withheldAt = null;
       record.readings.withheldUncounted = false;
@@ -1156,7 +1164,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
       // (`endIfOfferGone`).
       readback: () => {
         readbackSent(record);
-        return standsAsOffered(record) ? withdrawOffer(record.item, endingOf(session, record)) : '';
+        if (!standsAsOffered(record)) return '';
+        return withdrawOffer(record.item, endingOf(session, record, ANSWER_TO_WITHDRAW));
       },
       expiresAt: clock.now() + WITHDRAW_OFFER_MS,
     });

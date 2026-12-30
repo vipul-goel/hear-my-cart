@@ -919,7 +919,9 @@ describe('[F08] a request for the quantity the bill already shows: "The bill sho
       const coffee = about('quantity', lineOf(h, COFFEE).lineId);
       expect(record.fresh()).toEqual([line(h, 'answer', words, [coffee], 1)]);
       // The question of the tea comes again after it. It is the gate's line, and no answer.
-      expect(question).toBe('Tea, 250 g box. Ask the cashier to change one box to three?');
+      expect(question).toBe(
+        'Tea, 250 g box. Ask the cashier to change one box to three? Please say yes to send it, or no to cancel it.',
+      );
       expect(h.fresh()).toEqual([words, question]);
     });
   }
@@ -1828,7 +1830,9 @@ describe('[F08] a record that fails costs the call nothing', () => {
         expect(workedOut(h), 'the turn reported').toBe(true);
         await press(h, '1');
         expect(h.fakes.requests.sent(), 'sent before the question was heard again').toEqual([]);
-        expect(h.fresh().at(-1), 'the last line said').toMatch(/^Instant coffee, .*\?$/u);
+        expect(h.fresh().at(-1), 'the last line said').toMatch(
+          /^Instant coffee, .*\? Please say yes to send it, or no to cancel it\.$/u,
+        );
         await hearToTheEnd(h);
         await press(h, '1');
         expect(failedSteps(h)).toEqual([]);

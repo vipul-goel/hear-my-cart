@@ -45,9 +45,11 @@ const READBACK = 'Ask the cashier to change two packets to one? Press 1 after th
 const UNCERTAIN = 'Nothing was sent. I will read it again.';
 const STOPPED = 'Nothing was sent. Press 7, 2 or the hash key.';
 const NOT_COUNTED = 'Nothing was sent yet.';
+const TOO_EARLY = 'That came too early.';
 const PROMPTS = {
   consentUncertain: () => UNCERTAIN,
   answerNotCounted: () => NOT_COUNTED,
+  answerTooEarly: () => TOO_EARLY,
   readbackStopped: () => STOPPED,
 };
 

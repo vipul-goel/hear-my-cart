@@ -13,7 +13,7 @@ import type {
 } from '../../session/index.js';
 import { alertsChanged, repeatsPresent } from '../../templates/alerts/index.js';
 import { requestStatusAnswer } from '../../templates/query/index.js';
-import { draftReadback } from '../../templates/readback/index.js';
+import { ANSWER_KEYS, draftReadback } from '../../templates/readback/index.js';
 import { draftRefusalText, statusSentence } from '../draft/spoken.js';
 import { refusalText } from '../resolve/spoken.js';
 import type { Resolution, Resolver } from '../types.js';
@@ -595,15 +595,15 @@ async function repeatAskedFor(c: GateCall): Promise<{ heard: string[]; failed: u
   return { heard, failed: failedSteps(c.h).slice(before) };
 }
 
-/** The question about the removal of rice, as it is read again. */
-function riceQuestion(h: ConversationHarness): string {
+/**
+ * The question about the removal of rice, as it is read again. Its ending names the keys when the 1
+ * before it was the second in a row that did not count.
+ */
+function riceQuestion(h: ConversationHarness, ending?: typeof ANSWER_KEYS): string {
   const draft = h.fakes.draft.current();
   if (draft === null) throw new Error('expected the removal of rice drafted');
-  return draftReadback(draft);
+  return draftReadback(draft, ending);
 }
-
-/** How the question about rice ends when the 1 before it was the second in a row that did not count. */
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
 
 /** A 1 while the removal is held sends nothing: the caller is told so and hears `question`. */
 async function heldOne(c: GateCall, question: string): Promise<void> {
@@ -726,6 +726,6 @@ describe('[T06][F03] the line for a 1 that did not count is no answer, so no rep
     expect(failed, 'the steps that failed for the words of step 4').toContain('gate');
     expect(workedOut(c.h), 'the turn of step 4 was reported as worked out').toBe(false);
     // The second 1 in a row that did not count: the question names its keys.
-    await heldOneThenFreshOne(c, rice, `${riceQuestion(c.h)}${WITH_KEYS}`);
+    await heldOneThenFreshOne(c, rice, riceQuestion(c.h, ANSWER_KEYS));
   });
 });

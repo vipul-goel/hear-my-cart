@@ -69,9 +69,9 @@ import {
  */
 
 const REMOVAL =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
-const OFFER = 'Do you want to withdraw your request for instant coffee?';
-const WITH_KEYS = ' Say yes or no, or press 1 for yes, 2 for no.';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
+const OFFER =
+  'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
 const YES_OR_NO = 'Please say yes or no.';
 const UNCERTAIN =
   'I could not confirm that the message finished playing, so nothing was sent. I will read it again.';
@@ -106,8 +106,12 @@ interface Waits {
   /** Brings a call to it: its question has been sent, and is being read. */
   readonly open: (h: ConversationHarness) => Promise<void>;
   readonly question: string;
+  /** The same, once the keys are due. */
+  readonly withKeys: string;
   /** Said before the question for a yes that did not count. */
   readonly notCounted: string;
+  /** Said in its place for a yes that may have come too early. */
+  readonly maybeEarly: string;
   /** Said for a key while the question is read. */
   readonly tooEarly: string;
   /** Said for a no. */
@@ -124,7 +128,10 @@ const DRAFT: Waits = {
     await draftRemoval(h);
   },
   question: REMOVAL,
+  withKeys:
+    'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Say yes or no, or press 1 for yes, 2 for no.',
   notCounted: 'Nothing was sent yet. Let me ask again.',
+  maybeEarly: 'That may have come too early, so nothing was sent. Let me ask again.',
   tooEarly: 'That key came too early, so it did not count. Nothing was sent.',
   cancelled: 'Request cancelled. Nothing was sent.',
   step: 'facade request.submit',
@@ -138,7 +145,11 @@ const WITHDRAWAL: Waits = {
     await offerWithdrawal(h);
   },
   question: OFFER,
+  withKeys:
+    'Do you want to withdraw your request for instant coffee? Say yes or no, or press 1 for yes, 2 for no.',
   notCounted: 'Your request was not withdrawn yet. Let me ask again.',
+  maybeEarly:
+    'That may have come too early, so your request was not withdrawn yet. Let me ask again.',
   tooEarly: 'That key came too early, so it did not count. Your request was not withdrawn.',
   cancelled: 'Your request was not withdrawn and is still open.',
   step: 'facade request.withdraw',
@@ -257,7 +268,7 @@ describe('[T06] a clear yes to a question heard to its end', () => {
     async ({ call, afterwards }) => {
       const h = await call();
       expect(await answer(h, 'Remove the bread.')).toEqual([
-        'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill?',
+        'Bread, 400 g loaf. The bill shows one loaf. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.',
       ]);
       await hearToTheEnd(h);
       expect(await answer(h, 'Yes, please.')).toEqual([statusOf(h)]);
@@ -271,7 +282,7 @@ describe('[T06] a clear yes to a question heard to its end', () => {
       });
       expect(await answer(h, 'How is my request doing?')).toEqual([
         statusOf(h),
-        'Do you want to withdraw your request for bread?',
+        'Do you want to withdraw your request for bread? Please say yes to withdraw it, or no to keep it.',
       ]);
       await hearToTheEnd(h);
       expect(await answer(h, 'Yeah.')).toEqual([statusOf(h), ...afterwards]);
@@ -354,14 +365,21 @@ describe('[T06] a clear no', () => {
 });
 
 describe('[T06] a clear yes that does not count sends nothing, and the question is asked again', () => {
-  const NOT_YET = EVERY_STATE.filter(({ state }) => state !== 'heard to its end');
+  const NOT_YET = EVERY_STATE.filter(({ state }) => state !== 'heard to its end').map((row) => ({
+    ...row,
+    // Once the caller was told that it is not read again by itself, a yes did not come too early.
+    line:
+      row.state === 'interrupted so often that it is not read again by itself'
+        ? row.waits.notCounted
+        : row.waits.maybeEarly,
+  }));
 
   it.each(NOT_YET)(
     '[T06][F05] $what, $state: nothing is done, and after it was heard to its end a yes counts',
-    async ({ waits, reach }) => {
+    async ({ waits, reach, line }) => {
       const h = await opened(waits);
       await reach(h, waits);
-      expect(await answer(h, 'Yes.', 100)).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.', 100)).toEqual([line, waits.question]);
       expect(stageOf(h)).toBe('reading');
       expect(answersLogged(h)).toEqual([{ answer: 'yes', result: 'not-armed' }]);
       actedOn(h, waits, 0);
@@ -378,22 +396,32 @@ describe('[T06] a clear yes that does not count sends nothing, and the question 
       const h = await opened(waits);
       await hearToTheEnd(h);
       // The voice is heard as the wait after the question ends, not after it.
-      expect(await answer(h, 'Yes.', 0)).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.', 0)).toEqual([waits.maybeEarly, waits.question]);
       expect(answersLogged(h)).toEqual([{ answer: 'yes', result: 'began-early' }]);
       actedOn(h, waits, 0);
     },
   );
 
   it.each(BOTH)(
-    '[T06][F05] $what: words with no sign of when they began are no yes that counts',
+    '[T06][F05] $what: words with no sign of when they began are no yes that counts, until they come so late that they cannot be from before the end of the question',
     async (waits) => {
-      const h = await opened(waits);
-      await hearToTheEnd(h);
-      h.speak('Yes.');
-      await h.settle();
-      expect(h.fresh()).toEqual([waits.notCounted, waits.question]);
-      expect(answersLogged(h)).toEqual([{ answer: 'yes', result: 'start-unknown' }]);
-      actedOn(h, waits, 0);
+      for (const lateMs of [0, 3_119]) {
+        const h = await opened(waits);
+        await hearToTheEnd(h);
+        await h.settle(lateMs);
+        h.speak('Yes.');
+        await h.settle();
+        expect(h.fresh(), String(lateMs)).toEqual([waits.maybeEarly, waits.question]);
+        expect(answersLogged(h)).toEqual([{ answer: 'yes', result: 'start-unknown' }]);
+        actedOn(h, waits, 0);
+      }
+      const late = await opened(waits);
+      await hearToTheEnd(late);
+      await late.settle(3_120);
+      late.speak('Yes.');
+      await late.settle();
+      expect(answersLogged(late)).toEqual([{ answer: 'yes', result: 'consented' }]);
+      actedOn(late, waits, 1);
     },
   );
 
@@ -550,7 +578,7 @@ describe('[T06] after an answer the question comes again, and only what follows 
       h.press('1');
       await h.settle(coalesceMs(h));
       expect(h.fresh()).toEqual([DRAFT.tooEarly]);
-      expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
+      expect(await answer(h, 'Yes.')).toEqual([DRAFT.maybeEarly, REMOVAL]);
       expect(answersLogged(h).at(-1)).toEqual({ answer: 'yes', result: 'not-armed' });
       actedOn(h, DRAFT, 0);
       await hearToTheEnd(h);
@@ -616,7 +644,7 @@ describe('[T06] a yes counts only while the question is the last thing the call 
       queryAnswer(h.fakes.query.view(), { field: 'total' }),
       OFFER,
     ]);
-    expect(await answer(h, 'Yes.')).toEqual([WITHDRAWAL.notCounted, OFFER]);
+    expect(await answer(h, 'Yes.')).toEqual([WITHDRAWAL.maybeEarly, OFFER]);
     actedOn(h, WITHDRAWAL, 0);
     await hearToTheEnd(h);
     await answer(h, 'Yes.');
@@ -681,7 +709,7 @@ describe('[T06] words that ask for nothing the call can take up: the line that s
     await h.settle(3_000);
     h.fresh();
     // The third answer in a row that comes to nothing: the question comes with its keys.
-    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL + WITH_KEYS]);
+    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, DRAFT.withKeys]);
     await hearToTheEnd(h);
     await answer(h, 'Yes.');
     actedOn(h, DRAFT, 1);
@@ -693,9 +721,9 @@ describe('[T06] the keys are named once two answers in a row came to nothing', (
     '[T06][F05] $what: with the second such yes, and in every reading from then on',
     async (waits) => {
       const h = await opened(waits);
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
       for (let more = 0; more < 3; more += 1) {
-        expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+        expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.withKeys]);
       }
       await hearToTheEnd(h);
       await answer(h, 'Yes.');
@@ -707,11 +735,11 @@ describe('[T06] the keys are named once two answers in a row came to nothing', (
     '[T06][F05] $what: a yes that did not count and then words that asked for nothing are two in a row',
     async (waits) => {
       const { h, resolver } = await openedWith(waits);
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
       resolver.next = UNSUPPORTED;
       expect(await answer(h, 'Tell me a story about a fox.')).toEqual([
         CANNOT_HELP,
-        waits.question + WITH_KEYS,
+        waits.withKeys,
       ]);
     },
   );
@@ -720,15 +748,15 @@ describe('[T06] the keys are named once two answers in a row came to nothing', (
     '[T06][F05] $what: a question about the bill that was answered in between starts the count again',
     async (waits) => {
       const { h, resolver } = await openedWith(waits);
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
       await hearToTheEnd(h);
       resolver.next = TOTAL;
       expect(await answer(h, 'What is the total?')).toEqual([
         queryAnswer(h.fakes.query.view(), { field: 'total' }),
         waits.question,
       ]);
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.withKeys]);
     },
   );
 
@@ -739,7 +767,7 @@ describe('[T06] the keys are named once two answers in a row came to nothing', (
     expect(await answer(h, 'No.')).toEqual([DRAFT.cancelled]);
     await h.settle(100);
     await DRAFT.open(h);
-    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
+    expect(await answer(h, 'Yes.')).toEqual([DRAFT.maybeEarly, REMOVAL]);
   });
 });
 
@@ -749,7 +777,7 @@ describe('[T06] the caller asks for the keys, or for the question again', () => 
     async ({ waits, reach }) => {
       const h = await opened(waits);
       await reach(h, waits);
-      expect(await answer(h, 'Which keys can I press?', 100)).toEqual([waits.question + WITH_KEYS]);
+      expect(await answer(h, 'Which keys can I press?', 100)).toEqual([waits.withKeys]);
       expect(stageOf(h)).toBe('reading');
       expect(h.intents.calls).toBe(0);
       await hearToTheEnd(h);
@@ -773,17 +801,17 @@ describe('[T06] the caller asks for the keys, or for the question again', () => 
       expect(stageOf(h)).toBe('reading');
       expect(h.intents.calls).toBe(0);
       // It counted as no failure: this is the first answer that comes to nothing.
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
       actedOn(h, waits, 0);
     },
   );
 
   it('[T06][F05] once the keys were asked for they stay, until a question about the bill was answered', async () => {
     const { h, resolver } = await openedWith(DRAFT);
-    expect(await answer(h, 'What are the keys?')).toEqual([REMOVAL + WITH_KEYS]);
-    expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL + WITH_KEYS]);
+    expect(await answer(h, 'What are the keys?')).toEqual([DRAFT.withKeys]);
+    expect(await answer(h, 'Yes.')).toEqual([DRAFT.maybeEarly, DRAFT.withKeys]);
     await hearToTheEnd(h);
-    expect(await answer(h, 'Say that again.')).toEqual([REMOVAL + WITH_KEYS]);
+    expect(await answer(h, 'Say that again.')).toEqual([DRAFT.withKeys]);
     await hearToTheEnd(h);
     resolver.next = TOTAL;
     expect((await answer(h, 'What is the total?')).at(-1)).toBe(REMOVAL);
@@ -839,7 +867,7 @@ describe('[T06] the caller answers a question that the call asked back', () => {
       expect(pendingOf(h)).toMatchObject({ id: before.id, state: 'reading' });
       actedOn(h, waits, 0);
       // It was no failed answer either: the next one is the first.
-      expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+      expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
       actedOn(h, waits, 0);
     },
   );
@@ -851,7 +879,7 @@ describe('[T06] the caller answers a question that the call asked back', () => {
       change: { lineId: lineOf(h, RICE).lineId, proposal: { kind: 'remove' } },
     };
     const rice =
-      'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill?';
+      'Rice, 5 kg bag. The bill shows one bag. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
     expect(await answer(h, 'Yes.')).toEqual([
       'Your request for instant coffee was cancelled. Nothing was sent.',
       rice,
@@ -990,7 +1018,7 @@ describe('[T06] a caller who says nothing after the question', () => {
     await DRAFT.open(h);
     // Two failures in a row: the question comes with its keys, as on every call.
     expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL]);
-    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, REMOVAL + WITH_KEYS]);
+    expect(await answer(h, 'Yes.')).toEqual([UNCERTAIN, DRAFT.withKeys]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     expect(await answer(h, 'Yes.')).toEqual([CANNOT_TELL]);
     await h.settle(60_000);
@@ -1045,7 +1073,7 @@ describe('[T06] a caller who falls silent after words that nobody worked out', (
       expect(h.fresh()).toEqual([waits.question]);
       for (let yes = 0; yes < early; yes += 1) {
         await hearToTheEnd(h);
-        expect(await answer(h, 'Yes.')).toEqual([waits.notCounted, waits.question]);
+        expect(await answer(h, 'Yes.')).toEqual([waits.maybeEarly, waits.question]);
         expect(answersLogged(h).at(-1)).toEqual({ answer: 'yes', result: 'began-early' });
       }
       actedOn(h, waits, 0);
@@ -1247,7 +1275,8 @@ describe('[T06] a question back that comes only once the question was read again
       expect(answersLogged(clear.h)).toEqual([{ answer: 'unclear', result: 'unclear' }]);
       actedOn(clear.h, waits, 0);
 
-      // Nothing shows when this one began: it is the gate's, as an answer to what waits.
+      // This one comes so soon that it may have begun before the question back: it is the gate's, as
+      // an answer to what waits.
       const unsure = await askedBackLate(waits, when);
       unsure.h.speak('Yes.');
       await unsure.h.settle();
@@ -1405,7 +1434,7 @@ describe('[T06] a question back that is said again after a platform error', () =
       }
       expect(lines[1]).toEqual(lines[0]);
       // The 1 and the yes both came to nothing, so now the question comes with its keys.
-      expect(lines[1]).toEqual([waits.notCounted, waits.question + WITH_KEYS]);
+      expect(lines[1]).toEqual([waits.maybeEarly, waits.withKeys]);
     },
   );
 
@@ -1413,7 +1442,8 @@ describe('[T06] a question back that is said again after a platform error', () =
     '[T06][F05] $what, after a yes that did not count: the question back again, then the line about the yes and the question; a yes after that reading counts',
     async (waits) => {
       const { h } = await askedBack(waits);
-      // Nothing shows when this yes began: it is the gate's, and the words before it are still open.
+      // This yes comes so soon that it may have begun before the question back: it is the gate's, and
+      // the words before it are still open.
       h.speak('Yes.');
       errorComes(h);
       await h.settle();

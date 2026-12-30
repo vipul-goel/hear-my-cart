@@ -182,8 +182,8 @@ describe('[T15] the terminal tells the server that a sentence was begun', () => 
         expect(wait).toBeGreaterThanOrEqual(quietMs);
         expect(wait).toBeLessThanOrEqual(quietMs + QUIET_POLL_MS);
       }
-      // Four words: 2.5 seconds, 600 ms for each of them, the guard window and the margin.
-      expect(after(2, 0)).toBe(guardMs + 2_500 + 4 * 600 + 200);
+      // Four words: 2.52 seconds, 600 ms for each of them, the guard window and the margin.
+      expect(after(2, 0)).toBe(guardMs + 2_520 + 4 * 600 + 200);
     },
   );
 
@@ -315,7 +315,7 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
       await call.pass(begunAfterMs ?? 1_000);
       call.begin();
       // Late enough that the sentence after this one is new, however soon it comes.
-      await call.pass(2_500);
+      await call.pass(2_520);
       expect(await call.enter(SAY_AGAIN), String(begunAfterMs)).toEqual({ again: 1, used: 0 });
       expect(linesWith(call.server, 'intent proposal')).toBe(0);
       expect(linesWith(call.server, 'words begun before the basket were not used')).toBe(1);
@@ -324,9 +324,9 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
   });
 
   /** Four words are used when they are entered this long after the demo started, or later. */
-  const CERTAIN_MS = 4_900;
+  const CERTAIN_MS = 4_920;
 
-  it('[T15] begun 300 ms into the demo or later, at least 50 ms before it is entered, and entered once 2.5 seconds and 600 ms for each word have passed: answered at once', async () => {
+  it('[T15] begun 300 ms into the demo or later, at least 50 ms before it is entered, and entered once 2.52 seconds and 600 ms for each word have passed: answered at once', async () => {
     for (const begunAfterMs of [300, CERTAIN_MS - 50]) {
       const call = await started();
       await call.pass(begunAfterMs);

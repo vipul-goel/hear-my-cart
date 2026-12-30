@@ -1,5 +1,5 @@
 {
-  "note": "Event names, fields, order and spacing as seen on live calls. The values on and off are assumed, and every text and key is made up.",
+  "note": "Event names, fields, values, order and spacing as seen on live calls. Every text and key is made up.",
   "shows": "A key cuts the speech off. Its answer is sent before the speech is reported as stopped, and the interrupt for the old speech comes after that answer.",
   "steps": [
     {

@@ -40,7 +40,7 @@ const WORDS = 'Actually, wait.';
 const NOT_COUNTED = 'Nothing was sent yet. Let me ask again.';
 /** The question of the removal of the first item, instant coffee, as the gate reads it. */
 const QUESTION =
-  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill?';
+  'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
 
 const TOTAL: Resolution = Object.freeze({
   kind: 'query',
