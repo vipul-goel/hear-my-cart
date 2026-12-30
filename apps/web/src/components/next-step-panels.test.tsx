@@ -139,7 +139,16 @@ describe('the solid button on the screen', () => {
     expect(solidButtons(liveView({ phase: 'reconnecting', pairing: linked }))).toEqual([]);
   });
 
-  it('[F09] over varied views at most one button is solid, it is on, and it is the next step', () => {
+  it('[F09] no button is solid on a CLOSED basket, even while a caller or a request has not ended yet', () => {
+    const basket = sampleBasketIn('CLOSED');
+    const offered = { pairing: pairingOf('confirmed'), pairingOffer: offerOf() };
+    expect(solidButtons(liveView({ basket, ...offered }))).toEqual([]);
+    expect(solidButtons(liveView({ basket, pairing: linked, cards: [requestCardOf()] }))).toEqual(
+      [],
+    );
+  });
+
+  it('[F09] over varied views at most one button is solid, it is on, and it is the next step; none on a CLOSED basket', () => {
     const phases: readonly SessionPhase[] = ['live', ...PHASES_NOT_LIVE];
     const baskets = [
       null,
@@ -170,7 +179,9 @@ describe('the solid button on the screen', () => {
             const view = liveView({ phase, basket, pairing, pairingOffer, cards });
             const step = nextStep(view);
             seen.add(step?.control ?? 'none');
-            expect(solidButtons(view)).toEqual(step === null ? [] : [buttonOf(view, step)]);
+            const solid = solidButtons(view);
+            expect(solid).toEqual(step === null ? [] : [buttonOf(view, step)]);
+            if (phase === 'live' && basket?.state === 'CLOSED') expect(solid).toEqual([]);
           }
     expect(seen.size, 'every kind of step, and none').toBe(7);
   });

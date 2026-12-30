@@ -1,6 +1,7 @@
 import type { CardAction, RequestCard, RequestId } from '@hear-my-cart/contracts';
 
 import type { RegisterView } from '../state/view.js';
+import { liveBasket } from './basket/access.js';
 import { endCommand, readyCommand } from './controls/checkout.js';
 import { canOpenLane, showsLaneStart } from './lane/session.js';
 import { acceptPairCommand, issueCodeCommand } from './pairing/pairing.js';
@@ -53,12 +54,16 @@ function cardStep(view: RegisterView, open: readonly RequestCard[]): NextStep | 
 /**
  * The next step, or null when no button stands out. The first that applies: accept the pending
  * caller; the first control of the oldest open request card; open a lane with the sample lines;
- * issue a code; end a READY basket; mark a SCANNING basket ready while a call is linked. Three of
- * these buttons can be on while the register would refuse them, and are then not the next step:
- * issuing a code while an approved request of the basket is still being settled, and the last two
- * while any request of the basket is open. Only the cards of the basket shown count.
+ * issue a code; end a READY basket; mark a SCANNING basket ready while a call is linked.
+ *
+ * A button can be on while the register would refuse it, and is then not the next step. On a CLOSED
+ * basket of a live lane there is none at all: the basket closes a moment before its pending caller
+ * and its open requests end, so their buttons can still be on. Issuing a code is not the next step
+ * while an approved request of the basket is still being settled, nor are the last two while any
+ * request of the basket is open. Only the cards of the basket shown count.
  */
 export function nextStep(view: RegisterView): NextStep | null {
+  if (liveBasket(view)?.state === 'CLOSED') return null;
   if (acceptPairCommand(view) !== null) return { control: 'acceptCaller' };
 
   const open = openCardsOfBasket(view);

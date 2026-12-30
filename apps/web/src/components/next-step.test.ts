@@ -97,10 +97,26 @@ describe('nextStep: each control', () => {
     expect(nextStep(liveView({ pairing: pairingOf('linked') }))).toEqual(MARK_READY);
   });
 
-  it('[F09] nothing on a CLOSED basket, while a caller uses the code, or before the pairing state', () => {
+  it('[F09] nothing on a CLOSED basket, even while a caller or a request has not ended yet', () => {
     for (const status of LANE_PAIRING_STATUSES) {
       expect(nextStep(liveView({ basket: CLOSED, pairing: pairingOf(status) })), status).toBeNull();
     }
+    const offered = liveView({ ...PENDING_CALLER, basket: CLOSED });
+    expect(acceptPairCommand(offered), 'Accept caller is on').not.toBeNull();
+    expect(nextStep(offered)).toBeNull();
+    for (const kind of REQUEST_KINDS) {
+      const card = requestCardOf({ kind });
+      const view = liveView({ basket: CLOSED, pairing: pairingOf('linked'), cards: [card] });
+      expect(cardControls(card, view.phase)[0]?.command, `${kind} is on`).not.toBeNull();
+      expect(nextStep(view), kind).toBeNull();
+    }
+  });
+
+  it('[F09] Load sample after the session ended, though the basket still shown is CLOSED', () => {
+    expect(nextStep(liveView({ phase: 'ended', basket: CLOSED }))).toEqual(LOAD_SAMPLE);
+  });
+
+  it('[F09] nothing while a caller uses the code, or before the pairing state', () => {
     expect(nextStep(liveView({ pairing: pairingOf('issued') }))).toBeNull();
     expect(nextStep(liveView({ pairing: pairingOf('reserved') }))).toBeNull();
     expect(nextStep(liveView())).toBeNull();
@@ -324,6 +340,19 @@ describe('nextStep: over varied views', () => {
     expect([...seen].sort()).toEqual(
       ['acceptCaller', 'card', 'end', 'issueCode', 'loadSample', 'none', 'ready'].sort(),
     );
+  });
+
+  it('[F09] on a CLOSED basket of a live lane there is never a next step', () => {
+    const wrong: string[] = [];
+    let views = 0;
+    for (const view of variedViews()) {
+      if (view.phase !== 'live' || view.basket?.state !== 'CLOSED') continue;
+      views += 1;
+      const step = nextStep(view);
+      if (step !== null) wrong.push(`${step.control}, pairing ${view.pairing?.status ?? 'none'}`);
+    }
+    expect(wrong).toEqual([]);
+    expect(views).toBeGreaterThan(0);
   });
 
   it('[F09] a button the register would refuse for an open request of the basket is never the next step', () => {
