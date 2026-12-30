@@ -1,6 +1,6 @@
 # Hear My Cart feature specification
 
-> Status: this document describes the system as it is built. Six live phone calls were made from 28 to 30 December 2026, all with the keypad test flow (`VOICE_FLOW=probe`) and not with the conversation. What this document says about the conversation on a phone call has been tested with scripted and typed callers only. The acceptance criteria are conditions to meet, not test results.
+> Status: this document describes the system as it is built. Seven live phone calls were made from 28 to 30 December 2026, all with the keypad test flow (`VOICE_FLOW=probe`) and not with the conversation. What this document says about the conversation on a phone call has been tested with scripted and typed callers only. The acceptance criteria are conditions to meet, not test results.
 
 This document states what Hear My Cart does for the people who use it. Related documents:
 
@@ -59,7 +59,7 @@ Every feature in this document is P0 unless it is listed in [section 9](#9-optio
 | Cashier | A real person in staffed mode. A backend simulated cashier in solo mode. |
 | Checkout | Simulated. The call ends before payment. Nothing is paid. |
 
-This table says what each part is on a phone call. The six live phone calls made so far ran only the keypad test flow, and with the default settings no phone call can send a request to a cashier ([section 6.5](#65-confirmation-discipline)). So far requests have been sent only in tests and, in local mode, by the typed caller of [section 3.3](#33-local-development) and by a development route that puts a request card on a lane ([DEMO_PLAN.md](DEMO_PLAN.md#other-ways-to-run-it)).
+This table says what each part is on a phone call. The seven live phone calls made so far ran only the keypad test flow, and with the default settings no phone call can send a request to a cashier ([section 6.5](#65-confirmation-discipline)). So far requests have been sent only in tests and, in local mode, by the typed caller of [section 3.3](#33-local-development) and by a development route that puts a request card on a lane ([DEMO_PLAN.md](DEMO_PLAN.md#other-ways-to-run-it)).
 
 The price rules apply to this demo only. They are not a general model of real retail pricing.
 
@@ -567,7 +567,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - No meaning depends on colour or the chime alone.
 - Cards persist until resolved; they are never disappearing toasts.
 - The shopper needs no screen at any point.
-- The solo path must run on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path. This has not been shown: the six live calls so far ran only the keypad test flow, and with the default settings no phone call can send a request ([section 6.5](#65-confirmation-discipline)).
+- The solo path must run on a hosted number with the live language model, a real register event and the ₹1,140 → ₹900 → ₹860 path. This has not been shown: the seven live calls so far ran only the keypad test flow, and with the default settings no phone call can send a request ([section 6.5](#65-confirmation-discipline)).
 
 **Acceptance criteria**
 
@@ -589,10 +589,10 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - A clean clone installs, builds and runs local mock mode with no secrets.
 - The example settings file holds no secret and no real account value. It lists every setting, with a default where there is one. The file is `.env.example`.
 - Production refuses mock providers or missing secrets and exposes no debug routes.
-- Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: with the default settings no phone call can send a request, no number is published, and the one hosted copy was deployed on 22 December 2026 with only the probe flow of the first live-call checks.
+- Another person must be able to run the documented mock mode and test the hosted live mode without a private login or help from the developer. The second is not possible yet: with the default settings no phone call can send a request, no number is published, and the hosted copies so far ran only the probe flow of the first live-call checks.
 - The documentation describes actual built behaviour, the keypad map and recovery paths.
 - Latency is reported separately from features, with sample size, median and slowest call. Targets are engineering targets, not claims. Measurement is in [TEST_PLAN.md](TEST_PLAN.md). No call has been measured yet.
-- Test evidence is published with sensitive data removed. The one record in the repository, [first-live-call.md](evidence/first-live-call.md), is not filled in yet.
+- Test evidence is published with sensitive data removed. The one record in the repository so far, [first-live-call.md](evidence/first-live-call.md), holds the first live-call checks.
 
 **Acceptance criteria**
 
@@ -704,7 +704,7 @@ Quantity entry rules:
 
 A request is sent, and an open one is withdrawn, only by a clear spoken yes or a fresh press of 1 after the call has asked for it. The application decides whether an answer counts. The language model never decides it, and it is not given a clear yes or no to the question that waits. A yes to a question of the call's own, such as “Do you mean instant coffee?”, is the one exception below.
 
-**On a phone call today.** No spoken yes has sent or withdrawn a request on a phone call yet, and no 1 has either. The six live calls so far ran the keypad test flow, which sends nothing. They have not shown whether the platform reports the end of a question by itself when another sentence follows it, nor whether a plain “yes” is then taken ([TRD.md](TRD.md), section 20). With the default setting no phone call can send or withdraw anything, by voice or by key, and the call says so.
+**On a phone call today.** No spoken yes has sent or withdrawn a request on a phone call yet, and no 1 has either. The seven live calls so far ran the keypad test flow, which sends nothing. They have not shown whether the platform reports the end of a question by itself when another sentence follows it, nor whether a plain “yes” is then taken ([TRD.md](TRD.md), section 20). With the default setting no phone call can send or withdraw anything, by voice or by key, and the call says so.
 
 **The readback and the gate**
 
@@ -718,7 +718,7 @@ A request is sent, and an open one is withdrawn, only by a clear spoken yes or a
 - Words that the call answers with a question back count as not worked out, so the wait goes on after them. The wait ends when the readback is read again for any reason but an interruption, or when the call works out the words that the caller says next. A 1 that came too early, as in the point above on the gate, ends it too, but not once the call has asked a question back. If a silence has had the question read again and the call only then answers the earlier words with a question back, the wait starts again.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed. Words that the platform reports as begun, but not finished, in the guard window after the message count as one too, and a 1 then counts only after the new readback. A yes that comes before the new readback is still judged against the question that was heard, by the conditions below ([TRD.md](TRD.md), section 9.4).
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
-- If completion is uncertain, the gate stays closed and the question is read again, at most twice in a row unless a key asks for it. With the default setting, `PLAYBACK_TRACKER=fail-closed`, completion is always treated as uncertain on a phone call, so no request can be sent or withdrawn on it, by voice or by key. Pairing, questions and alerts still work. The other value, `event`, judges completion from the platform's playback events and would let a request through. Live calls have shown what those events say, but the observations are not recorded yet, and `event` is not to be set before they are ([TRD.md](TRD.md), sections 17 and 20). The one exception is the keypad test flow (`VOICE_FLOW=probe`), which sends no request whatever happens.
+- If completion is uncertain, the gate stays closed and the question is read again, at most twice in a row unless a key asks for it. With the default setting, `PLAYBACK_TRACKER=fail-closed`, completion is always treated as uncertain on a phone call, so no request can be sent or withdrawn on it, by voice or by key. Pairing, questions and alerts still work. The other value, `event`, judges completion from the platform's playback events and would let a request through. Live calls have shown what those events say, and the observations are recorded in [first-live-call.md](evidence/first-live-call.md), so `event` may be set ([TRD.md](TRD.md), sections 17 and 20). It is not the default, and no phone call has sent or withdrawn a request with it. The keypad test flow (`VOICE_FLOW=probe`) sends no request with either value.
 - In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there, by a typed yes or a 1. That proves nothing about a phone call.
 - Speech that interrupts a readback, other than a clear no, cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back, as said below under “An unclear answer”.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent (for an offer to withdraw, that the request was not withdrawn), and offers “repeat” or 7 to hear the request again, “no” or 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for “repeat” and 7 is to try again. Words that the call answers, refuses, cannot help with or did not catch have the question read again all the same, as said below under “An unclear answer”, within the same 45 seconds. A sound without words, such as a cough, does not.
@@ -1117,7 +1117,7 @@ Not part of Hear My Cart:
 
 ## 11. Open points
 
-1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Six live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. The three later ones have shown what the events say ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). These observations are not recorded yet. The default setting lets no live call send or withdraw a request, by voice or by key, and it stays set until they are. Still to be shown on a call: whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain “yes” is then taken. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
+1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Seven live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. The four later ones have shown what the events say ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). These observations are recorded in [first-live-call.md](evidence/first-live-call.md), so `PLAYBACK_TRACKER=event` may be set. The default stays `fail-closed`, which lets no live call send or withdraw a request, by voice or by key. How long after the platform's report a caller hears the end of a message was not measured. Still to be shown on a call: whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain “yes” is then taken. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 2. Pause mode on live calls. The platform kept speech from interrupting messages while speech was paused on the live calls made with the keypad test flow. Pause has not been tried on a live call with the conversation.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
 4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.

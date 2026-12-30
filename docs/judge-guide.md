@@ -4,7 +4,7 @@ One caller hears a sample grocery bill, asks for two corrections and hears the b
 
 ## What works on a phone call today
 
-There is no public number to call yet. The six live calls made so far ran a short keypad test, not this demo. Everything here has been run only with simulated calls.
+There is no public number to call yet. The seven live calls made so far ran a short keypad test, not this demo. Everything here has been run only with simulated calls.
 
 - **On a phone call**, the software lets a caller start the demo, ask about the bill, hear a change read back, and hear the review total.
 - **With the default settings a phone call cannot send a request**, by voice or by key, because the server then never takes its own speech as finished. A "yes" or a 1 after a readback sends nothing. The call says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." and reads it again. If your "yes" cut the readback off, it says "That may have come too early, so nothing was sent. Let me ask again." instead. After two such readings in a row a "yes" gets this: "I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill." Another setting, `PLAYBACK_TRACKER=event`, lets a phone call send one. It has run on phone calls only with the keypad test, which sends nothing: neither a spoken "yes" nor a 1 has sent a request on a phone call yet.

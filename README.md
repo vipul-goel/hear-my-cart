@@ -7,7 +7,7 @@ It is an entry for the Twilio Voice AI Hackathon. It uses synthetic data and a s
 ## Status
 
 - **It runs on your own computer today**, without a phone, a key or an account. A typed caller stands in for the phone, and the whole path works: pair with a lane, ask, request a change, have the cashier apply it, hear the new total.
-- **The conversation has not been heard on a phone yet.** Six live calls were made from 28 to 30 December 2026, all with the short keypad test call (`VOICE_FLOW=probe`), which sends no request. On the first three the one question asked got no answer in time. On the three later ones the language model answered in 1.0 to 1.3 seconds, and the 1 at the end of the keypad test was accepted. The other phone parts have been run only with scripted callers in automated tests.
+- **The conversation has not been heard on a phone yet.** Seven live calls were made from 28 to 30 December 2026, all with the short keypad test call (`VOICE_FLOW=probe`), which sends no request. On the first three the one question asked got no answer in time. On the four later ones the language model answered in 1.0 to 1.3 seconds, and the 1 at the end of the keypad test was accepted. The other phone parts have been run only with scripted callers in automated tests.
 - **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a spoken yes or a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one, by voice or by key. It has run on phone calls only with the keypad test call. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 - **No check with a screen reader has been made yet.** Automated accessibility checks run in a browser.
 
@@ -98,7 +98,7 @@ Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge
 | Register page | Real software for a simulated register. It is connected to no till, payment terminal or store system. |
 | Store, items, prices, discounts | Simulated: one fictional store, in [`fixtures/basket.json`](fixtures/basket.json). |
 | Cashier | A person at the register page in a staffed checkout. Simulated in a solo demo. |
-| Phone and speech | Built for Twilio ConversationRelay. Used on six live calls, with the short keypad test call only. In local mode a typed caller stands in. |
+| Phone and speech | Built for Twilio ConversationRelay. Used on seven live calls, with the short keypad test call only. In local mode a typed caller stands in. |
 | Language model | A live model when one is configured. A mock with keyword rules in local mode and in tests. Production refuses the mock. |
 | Payment | None. The demo ends at a review total. |
 
@@ -127,17 +127,17 @@ You need a Twilio account with a voice number, a key for the language model, and
 4. Point the number's two webhooks at `/voice/incoming` and `/voice/status`.
 5. For the first call, set `VOICE_FLOW=probe`: a short test call that sends nothing to a cashier.
 
-[Twilio setup and first live call](docs/twilio-setup.md) has every step, setting and log line, and what to check when a call fails. The six live calls so far were all this short test call.
+[Twilio setup and first live call](docs/twilio-setup.md) has every step, setting and log line, and what to check when a call fails. The seven live calls so far were all this short test call.
 
 ## The hosted copy
 
 On a hosted copy, a cashier opens the page at the host's public address and gets a lane, and a shopper calls the number that is connected to it. Neither signs in. A solo demo needs only the phone.
 
-State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE_FLOW=probe`, and answered `/healthz` then. With that setting a call gets the short test call, not the conversation. The six live calls of 28 to 30 December 2026 were made to hosted copies with that setting. There is no public number or address to try yet, so use local mode.
+State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE_FLOW=probe`, and answered `/healthz` then. With that setting a call gets the short test call, not the conversation. The seven live calls of 28 to 30 December 2026 were made to hosted copies with that setting. There is no public number or address to try yet, so use local mode.
 
 ## Limitations
 
-- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request, by voice or by key. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request, but none has yet. Leave the setting alone until the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. The logs of three calls have shown those values; the observations are not recorded yet. A call also still has to show whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain "yes" is then taken. The one exception is the keypad test flow (`VOICE_FLOW=probe`): it sends no request whatever happens, so it may run with `event`. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
+- **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request, by voice or by key. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request, but none has yet. It may be set for such calls only after the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. Both are done: [the record](docs/evidence/first-live-call.md) is filled in, and the logs of four calls have shown those values. Nothing sets `event` by itself, and the default stays `fail-closed`. How long after the platform's report a caller hears the end of a message was not measured. A call also still has to show whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain "yes" is then taken. The keypad test flow (`VOICE_FLOW=probe`) sends no request with either value. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
 - **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said, to time the simulated cashier's review, to notice that nobody has answered a readback whose end it cannot tell, and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
 - **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A yes or a 1 after the first reading then sends nothing.
 - **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
@@ -205,9 +205,9 @@ A scan prints the file, the line and the kind of what it finds, never the value.
 - [Test plan](docs/TEST_PLAN.md) and [edge cases](docs/EDGE_CASES.md)
 - [Demo plan](docs/DEMO_PLAN.md): how to show it
 - [Judge guide](docs/judge-guide.md) and [keypad guide](docs/keypad.md)
-- [Twilio setup and first live call](docs/twilio-setup.md), with [the record of that call](docs/evidence/first-live-call.md), which is still empty
+- [Twilio setup and first live call](docs/twilio-setup.md), with [the record of the first seven calls](docs/evidence/first-live-call.md)
 - [Deploying a release](docs/deploy.md): the steps for any host, how to check each, and how to roll back
-- [Evidence](docs/evidence/README.md): empty templates and sheets for the records of checks, and how to make a record
+- [Evidence](docs/evidence/README.md): the record of the first live calls, empty templates and sheets for the other checks, and how to make a record
 - [Accessibility checklist](docs/accessibility-checklist.md): the manual checks, none performed yet
 
 ## Licence

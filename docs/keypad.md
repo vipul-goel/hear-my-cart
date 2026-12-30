@@ -6,7 +6,7 @@ A call is one of two kinds. In a solo demo the bill is a sample and the cashier 
 
 ## What works on a phone call today
 
-The six live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
+The seven live phone calls made so far ran a short keypad test (`VOICE_FLOW=probe`), not the call that this page describes. Everything on this page has been run only with simulated calls.
 
 With the default settings a phone call cannot send or withdraw a request, by voice or by key. The server then never takes its own speech as finished, so it never takes a yes or a 1 as an answer to a message it read. With the setting `PLAYBACK_TRACKER=event` a phone call can do both, but no phone call has yet: that setting has run on calls only with the keypad test, which sends nothing. At the end of that test a 1 was accepted. What follows a sent request, such as the simulated cashier's review, has therefore happened only in automated tests and in calls typed at a terminal for local development. Those tests use a stand-in that reports when speech has finished, and the terminal reports when it has shown a line to its end. The sections below say where this matters.
 
