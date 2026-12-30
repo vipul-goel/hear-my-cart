@@ -43,7 +43,8 @@
 .request-list {
   display: grid;
   gap: 0.625rem;
-  list-style: none;
+  /* Empty markers, for the reason given at the list in discounts.css. */
+  list-style-type: '';
 }
 
 .request-card {

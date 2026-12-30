@@ -148,6 +148,28 @@ describe('the solid button on the screen', () => {
     );
   });
 
+  it('[F09] until everything sent on connecting has arrived no button is solid, and nothing else on the screen differs', () => {
+    const pairings: readonly Partial<RegisterView>[] = [
+      { pairing: null },
+      { pairing: pairingOf('confirmed'), pairingOffer: offerOf() },
+      ...LANE_PAIRING_STATUSES.map((status) => ({ pairing: pairingOf(status) })),
+    ];
+    let solid = 0;
+    for (const state of ['SCANNING', 'READY', 'CLOSED'] as const)
+      for (const pairing of pairings)
+        for (const cards of [[], [requestCardOf()]]) {
+          const complete = liveView({ ...pairing, basket: sampleBasketIn(state), cards });
+          const waiting: RegisterView = { ...complete, connectStateReceived: false };
+          solid += solidButtons(complete).length;
+          expect(solidButtons(waiting)).toEqual([]);
+          // Every word and every control, on or off, is the same: only the solid class is gone.
+          expect(markup(RegisterScreen, waiting)).toBe(
+            markup(RegisterScreen, complete).replaceAll(' register-button-next', ''),
+          );
+        }
+    expect(solid).toBeGreaterThan(0);
+  });
+
   it('[F09] over varied views at most one button is solid, it is on, and it is the next step; none on a CLOSED basket', () => {
     const phases: readonly SessionPhase[] = ['live', ...PHASES_NOT_LIVE];
     const baskets = [

@@ -282,6 +282,49 @@ describe('[F09] pairing, acknowledgements, warnings and errors', () => {
     expect(reduceRegister(acked, receive(ackOf('act-unknown')))).toBe(acked);
   });
 
+  it('[F09] everything sent on connecting counts as received from the first Ack, accepted or refused', () => {
+    const refused = ackOf('act-unknown', { outcome: 'rejected', reason: 'staleVersion' });
+    for (const ack of [ackOf('act-unknown'), refused]) {
+      let state = liveOn();
+      expect(state.view.connectStateReceived, 'Snapshot').toBe(false);
+      for (const event of [
+        pairingStateOf(0, 'confirmed'),
+        pairingOfferOf(0),
+        cardEvent(cardOf('req-a', 1)),
+      ]) {
+        state = run(state, receive(event));
+        expect(state.view.connectStateReceived, event.type).toBe(false);
+      }
+      const acked = run(state, receive(ack));
+      expect(acked.view).toEqual({ ...state.view, connectStateReceived: true });
+      expect(reduceRegister(acked, receive(ack))).toBe(acked);
+      // The same when no caller, card or command waits for anything.
+      expect(run(liveOn(), receive(ack)).view.connectStateReceived).toBe(true);
+    }
+  });
+
+  it('[F09] after a reconnect nothing counts as received until its own first Ack', () => {
+    const before = run(liveOn(), receive(ackOf('act-1')));
+    expect(before.view.connectStateReceived).toBe(true);
+    const back = run(before, LOST, CONNECTING, receive(snapshotOf(SAMPLE)));
+    expect(back.view.connectStateReceived).toBe(false);
+    expect(run(back, receive(ackOf('act-2'))).view.connectStateReceived).toBe(true);
+  });
+
+  it('[F09] the Snapshot of a Reset or of a change of the source leaves what counts as received', () => {
+    const waiting = liveOn();
+    const complete = run(waiting, receive(ackOf('act-1')));
+    for (const basket of [
+      basketOf({ id: 'basket-b', generation: 1 }),
+      basketOf({ revision: 3, lines: [coffee2, rice1], sourceHealth: 'stale' }),
+    ]) {
+      const snapshot = receive(snapshotOf(basket));
+      expect(run(complete, snapshot).view.basket).toEqual(basket);
+      expect(run(complete, snapshot).view.connectStateReceived).toBe(true);
+      expect(run(waiting, snapshot).view.connectStateReceived).toBe(false);
+    }
+  });
+
   it('[F09] recent lists the latest commands oldest first, never CardRendered or Heartbeat', () => {
     let state = liveOn();
     for (let index = 1; index <= MAX_RECENT_COMMANDS + 5; index += 1) {

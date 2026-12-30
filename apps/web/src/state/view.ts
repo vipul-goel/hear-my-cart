@@ -116,6 +116,14 @@ export interface RegisterView {
    * closed is not known. A new basket generation or the end of the session clears them.
    */
   readonly closedWhileDisconnected: readonly RequestCard[];
+  /**
+   * Whether everything the server sends on connecting has arrived: after the snapshot the pairing
+   * state, a pending caller and every open card. Until then one of them may be missing here only
+   * because it has not come yet. The first snapshot after a connect sets it to false, and the first
+   * `Ack` after that to true. Whether the connection still stands is not said here but by `phase`.
+   * Only the choice of the next step reads it: no control goes on or off with it.
+   */
+  readonly connectStateReceived: boolean;
   /** When the idle session expires unless the cashier stays signed in; null with no warning. */
   readonly sessionExpiresAt: EpochMs | null;
   /**
@@ -175,6 +183,7 @@ export const INITIAL_VIEW: RegisterView = Object.freeze({
   pairingOffer: null,
   cards: Object.freeze([]),
   closedWhileDisconnected: Object.freeze([]),
+  connectStateReceived: false,
   sessionExpiresAt: null,
   serverClockOffsetMs: 0,
   recent: Object.freeze([]),

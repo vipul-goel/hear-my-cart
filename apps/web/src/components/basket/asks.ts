@@ -40,7 +40,9 @@ export function askOfLine(view: RegisterView, lineId: LineId): RequestCard | nul
 /**
  * Whether the line's latest request is VERIFIED and none on it is open. It turns true when a request
  * is verified and stays true until the line's next request or a reconnect, so what it starts must
- * run once by itself. False for a line the table does not show, such as one just removed.
+ * run once by itself. The fade does, unless the computer's reduced-motion setting is switched while
+ * the page is open: then it can run again for lines verified since the last connect. False for a
+ * line the table does not show, such as one just removed.
  */
 export function isLineVerified(view: RegisterView, lineId: LineId): boolean {
   if (view.basket === null) return false;

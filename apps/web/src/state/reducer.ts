@@ -43,6 +43,8 @@ import {
  * again. The server sends them all, right after the Snapshot, before it reads any command of that
  * socket, and it answers a command on the socket that sent it. So the first Ack of a connection
  * shows it: the one of the heartbeat the client sends as soon as the Snapshot arrives, if no other.
+ * The pairing state and a pending caller are sent before that Ack too, so it also tells the view that
+ * everything has arrived (`connectStateReceived`), and only then is a next step chosen.
  */
 
 /** Where the current socket stands. */
@@ -273,6 +275,7 @@ function firstSnapshot(
       pairing: null,
       pairingOffer: null,
       cards: NO_CARDS,
+      connectStateReceived: false,
       sessionExpiresAt: null,
       serverClockOffsetMs: serverTime - receivedAt,
     },
@@ -441,7 +444,8 @@ function pairingOffer(state: RegisterState, event: EventOf<'PairingOffer'>): Reg
 
 /**
  * Sets the result of the matching command in `recent`, and its refusal or the end of an earlier
- * one. A repeated Ack changes nothing.
+ * one. Any Ack, a refusal too, shows that everything sent on connecting has arrived. A repeated Ack
+ * changes nothing.
  */
 function ack(state: RegisterState, actionId: ActionId, result: CommandResult): RegisterState {
   const { recent, refusals } = state.view;
@@ -451,6 +455,7 @@ function ack(state: RegisterState, actionId: ActionId, result: CommandResult): R
     state,
     answered === undefined ? {} : { awaited: state.awaited.filter((entry) => entry !== answered) },
     {
+      connectStateReceived: true,
       recent: listed
         ? recent.map((entry) => (entry.actionId === actionId ? { ...entry, result } : entry))
         : recent,

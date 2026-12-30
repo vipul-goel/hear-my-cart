@@ -18,7 +18,8 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
   gap: 0.375rem;
-  list-style: none;
+  /* Empty markers, for the reason given at the list in discounts.css. */
+  list-style-type: '';
 }
 
 .scan-button {

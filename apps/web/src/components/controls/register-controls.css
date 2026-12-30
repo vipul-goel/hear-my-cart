@@ -133,7 +133,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  list-style: none;
+  /* Empty markers, for the reason given at the list in discounts.css. */
+  list-style-type: '';
 }
 
 .register-note {

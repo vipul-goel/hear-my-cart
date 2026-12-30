@@ -144,7 +144,10 @@ export function sampleBasketIn(state: BasketState): Basket {
   return basketOf({ lines: SAMPLE_BASKET.lines, state });
 }
 
-/** A live lane holding the sample basket, with any fields replaced. */
+/**
+ * A live lane holding the sample basket, once everything sent on connecting has arrived, with any
+ * fields replaced.
+ */
 export function liveView(fields: Partial<RegisterView> = {}): RegisterView {
   return {
     ...INITIAL_VIEW,
@@ -152,6 +155,7 @@ export function liveView(fields: Partial<RegisterView> = {}): RegisterView {
     lane: LANE,
     basket: SAMPLE_BASKET,
     catalog: CATALOG,
+    connectStateReceived: true,
     ...fields,
   };
 }

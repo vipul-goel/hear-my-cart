@@ -51,18 +51,40 @@ function cardStep(view: RegisterView, open: readonly RequestCard[]): NextStep | 
   return { control: 'card', requestId: oldest.requestId, action: first.action };
 }
 
+/** Whether the basket is READY and its pairing leaves End as the step, as `nextStep` says. */
+function endsReadyBasket({ basket, pairing }: RegisterView): boolean {
+  return basket?.state === 'READY' && (pairing?.status === 'linked' || pairing?.status === 'idle');
+}
+
 /**
  * The next step, or null when no button stands out. The first that applies: accept the pending
- * caller; the first control of the oldest open request card; open a lane with the sample lines;
- * issue a code; end a READY basket; mark a SCANNING basket ready while a call is linked.
+ * caller; the first control of the oldest open request card; open a lane with the sample lines; end
+ * a READY basket while a call is linked or the pairing is idle; issue a code; mark a SCANNING basket
+ * ready while a call is linked.
  *
- * A button can be on while the register would refuse it, and is then not the next step. On a CLOSED
- * basket of a live lane there is none at all: the basket closes a moment before its pending caller
- * and its open requests end, so their buttons can still be on. Issuing a code is not the next step
- * while an approved request of the basket is still being settled, nor are the last two while any
- * request of the basket is open. Only the cards of the basket shown count.
+ * On a live lane there is none until everything the server sends on connecting has arrived: before
+ * that, a pending caller or an open request may be missing only because it has not come yet.
+ *
+ * On a READY basket with no pending caller and no open request the pairing decides:
+ * - linked: End, which completes the checkout.
+ * - idle: End. The caller may have hung up after the total, and a new code would then link the next
+ *   caller to this bill. The page cannot tell this from a basket marked ready before any call.
+ * - void: Issue new code. The caller was just told to ask for a new code.
+ * - issued, reserved or confirmed: none. The code is out or being used, and End would close the
+ *   basket under that caller.
+ * - no pairing state yet: none.
+ *
+ * A button can be on while the register would refuse it. It is held back in these cases:
+ * - Any button on a CLOSED basket of a live lane. The basket closes a moment before its pending
+ *   caller and its open requests end, so their buttons can still be on.
+ * - Issue code while an approved request of the basket is still being settled.
+ * - End and Ready for review while any request of the basket is open.
+ *
+ * Only the cards of the basket shown count. In other cases the register can still refuse a press of
+ * the next step: while the source is stale, or when a message is on its way.
  */
 export function nextStep(view: RegisterView): NextStep | null {
+  if (view.phase === 'live' && !view.connectStateReceived) return null;
   if (liveBasket(view)?.state === 'CLOSED') return null;
   if (acceptPairCommand(view) !== null) return { control: 'acceptCaller' };
 
@@ -71,11 +93,12 @@ export function nextStep(view: RegisterView): NextStep | null {
   if (card !== null) return card;
 
   if (showsLaneStart(view.phase) && canOpenLane(view.phase)) return { control: 'loadSample' };
+  if (open.length === 0 && endsReadyBasket(view) && endCommand(view) !== null) {
+    return { control: 'end' };
+  }
   if (issueCodeCommand(view) !== null && !open.some(isSettling)) return { control: 'issueCode' };
-
-  if (open.length > 0) return null;
-  if (view.basket?.state === 'READY' && endCommand(view) !== null) return { control: 'end' };
   if (
+    open.length === 0 &&
     view.basket?.state === 'SCANNING' &&
     view.pairing?.status === 'linked' &&
     readyCommand(view) !== null

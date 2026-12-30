@@ -13,7 +13,8 @@
    them. The line a request is about is yellow from edge to edge of the sheet and says what is asked
    in words under the item's name. With forced colours, where the yellow is not drawn, it stands
    between two heavy rules. A line whose request was just verified fades from yellow to the sheet
-   once, and not at all with reduced motion. */
+   once, and not at all with reduced motion. If the computer's reduced-motion setting is switched
+   while the page is open, the fade can run again for lines verified since the last connect. */
 
 .section-basket {
   padding: 1.25rem var(--sheet-pad) 0;
@@ -68,7 +69,7 @@
   text-wrap: balance;
 }
 
-/* A size and a figure stay on one line. */
+/* A size stays on one line. */
 .basket-table td:nth-child(2) {
   white-space: nowrap;
 }
@@ -110,8 +111,12 @@
   gap: 0.5rem;
 }
 
+/* The quantity is never broken, though the page lets a long word break anywhere: its cell counts the
+   whole figure in its smallest width, and where room is short the form beside it gives way. */
 .line-quantity {
+  flex: none;
   min-width: 2.25rem;
+  white-space: nowrap;
   font-size: 2.5rem;
   font-weight: 800;
   font-stretch: 80%;

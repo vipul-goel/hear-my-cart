@@ -82,15 +82,19 @@ describe('nextStep: each control', () => {
     },
   );
 
-  it.each(['issued', 'reserved', 'confirmed', 'linked'] as const)(
-    '[F09] End while the basket is READY, pairing %s',
-    (status) => {
-      expect(nextStep(liveView({ basket: READY, pairing: pairingOf(status) }))).toEqual(END);
-    },
-  );
-
-  it('[F09] End while the basket is READY and no pairing state has come', () => {
-    expect(nextStep(liveView({ basket: READY }))).toEqual(END);
+  it.each<readonly [string, Partial<RegisterView>, NextStep | null]>([
+    ['no pairing state yet', { pairing: null }, null],
+    ['idle', { pairing: pairingOf('idle') }, END],
+    ['void', { pairing: pairingOf('void') }, ISSUE],
+    ['issued', { pairing: pairingOf('issued') }, null],
+    ['reserved', { pairing: pairingOf('reserved') }, null],
+    ['confirmed without an offer', { pairing: pairingOf('confirmed') }, null],
+    ['confirmed with an offer', PENDING_CALLER, ACCEPT],
+    ['linked', { pairing: pairingOf('linked') }, END],
+  ])('[F09] on a READY basket with no open request: %s', (_name, fields, step) => {
+    const view = liveView({ ...fields, basket: READY });
+    expect(endCommand(view), 'End is on').not.toBeNull();
+    expect(nextStep(view)).toEqual(step);
   });
 
   it('[F09] Ready for review while a call is linked and the basket is SCANNING', () => {
@@ -160,12 +164,13 @@ describe('nextStep: which comes first', () => {
     }
   });
 
-  it('[F09] Issue code before End', () => {
-    for (const status of ['idle', 'void'] as const) {
-      const view = liveView({ basket: READY, pairing: pairingOf(status) });
-      expect(endCommand(view)).not.toBeNull();
-      expect(nextStep(view)).toEqual(ISSUE);
-    }
+  it('[F09] on a READY basket Issue new code before End after a void, and End before Issue code while idle', () => {
+    const voided = liveView({ basket: READY, pairing: pairingOf('void') });
+    expect(endCommand(voided)).not.toBeNull();
+    expect(nextStep(voided)).toEqual(ISSUE);
+    const idle = liveView({ basket: READY, pairing: pairingOf('idle') });
+    expect(issueCodeCommand(idle)).not.toBeNull();
+    expect(nextStep(idle)).toEqual(END);
   });
 
   it('[F09] End and not Ready for review on a READY basket, though both are on', () => {
@@ -326,6 +331,27 @@ function isOn(view: RegisterView, step: NextStep): boolean {
 }
 
 describe('nextStep: over varied views', () => {
+  it('[F09] on a live lane there is none until everything sent on connecting has arrived; in other phases that changes nothing', () => {
+    const wrong: string[] = [];
+    let heldBack = 0;
+    for (const view of variedViews()) {
+      const complete = nextStep(view);
+      const waiting = nextStep({ ...view, connectStateReceived: false });
+      if (view.phase === 'live') {
+        if (complete !== null) heldBack += 1;
+        if (waiting !== null) wrong.push(`${waiting.control} on a live lane`);
+      } else if (waiting?.control !== complete?.control) {
+        wrong.push(`${waiting?.control ?? 'none'} in ${view.phase}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(heldBack).toBeGreaterThan(0);
+    for (const phase of ['noLane', 'ended'] as const) {
+      const view = liveView({ phase, connectStateReceived: false });
+      expect(nextStep(view), phase).toEqual(LOAD_SAMPLE);
+    }
+  });
+
   it('[F09] a button that is off is never the next step, and every kind of step occurs', () => {
     const seen = new Set<string>();
     const wrong: string[] = [];
