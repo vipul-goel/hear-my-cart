@@ -38,7 +38,9 @@ import {
   legibilityOf,
   linkCall,
   measured,
+  movedButtons,
   openLook,
+  placedButtons,
   resize,
   ringOf,
   shapeOf,
@@ -46,6 +48,8 @@ import {
   wordsOf,
   yellowPlaces,
   type ButtonShape,
+  type HeldConnection,
+  type PlacedButton,
   type Size,
 } from './look-support.js';
 import { advanceLive, expectAccessible, newCard, widenSpacing, withdraw } from './support.js';
@@ -454,6 +458,207 @@ test('[F09] the idle warning leaves the solid button where it was, and an ended 
   await server.advance(IDLE_END_MS - IDLE_WARNING_MS);
   await expect(reg.section('Lane')).toContainText(PHASE_TEXT.ended);
   await expectSolid(reg, laneButton(reg, 'Load sample'), 'an ended session');
+});
+
+/*
+ * The solid button moves nothing: a press meant for one button never lands on another because the
+ * emphasis came or went under the cashier's hand
+ */
+
+/** What `measure` finds without a solid button and with one, and nothing else changed between. */
+interface AroundFill<T> {
+  readonly without: T;
+  readonly with: T;
+}
+
+/**
+ * Loses the page's connection and gives it back, and measures twice: when all is told but the
+ * register's first answer, so that `next` is on and not solid, and after that answer, when it is.
+ */
+async function aroundFirstAnswer<T>(
+  reg: RegisterPage,
+  connection: HeldConnection,
+  next: Locator,
+  measure: () => Promise<T>,
+  expectNextSolid: (solid: boolean, state: string) => Promise<void> = (solid, state) =>
+    expectSolid(reg, solid ? next : null, state),
+): Promise<AroundFill<T>> {
+  await connection.lose();
+  await expect(reg.section('Lane')).toContainText(PHASE_TEXT.reconnecting);
+  await expect(reg.page.locator('main button:enabled')).toHaveCount(0);
+  // The page asks for its first answer once it has the bill, which is sent before the pairing.
+  await connection.passBefore('PairingState');
+  await reg.expectLive();
+  await connection.passBefore('Ack');
+  await expect(next).toBeEnabled();
+  await framesDrawn(reg.page);
+  await expectStill(reg.page);
+  await expectNextSolid(false, 'all told and no answer yet');
+  const without = await measure();
+  connection.passAll();
+  await expectNextSolid(true, 'the first answer');
+  await expectStill(reg.page);
+  return { without, with: await measure() };
+}
+
+/** The buttons of a card by their place in the card, and all buttons by their place on the page. */
+const cardAndPage = async (reg: RegisterPage, card: Locator) => ({
+  card: await placedButtons(card),
+  page: await placedButtons(reg.page.locator('body')),
+});
+
+/** The first answer after a reconnect moved no button, in the card or on the page. */
+function expectNoneMoved(around: AroundFill<Awaited<ReturnType<typeof cardAndPage>>>): void {
+  for (const place of ['card', 'page'] as const) {
+    expect
+      .soft(
+        movedButtons(around.with[place], around.without[place]),
+        `moved in the ${place}: with its first control solid, then before the first answer`,
+      )
+      .toEqual([]);
+  }
+}
+
+for (const size of [DESK, { width: 1280, height: 720 }]) {
+  for (const { kind, item, proposal, buttons } of [
+    { kind: 'a quantity', item: coffee, proposal: ONE_COFFEE, buttons: 3 },
+    { kind: 'a review', item: rice, proposal: { kind: 'discountReview' }, buttons: 4 },
+  ] as const) {
+    test(`[F09] on a ${String(size.width)} x ${String(size.height)} screen no button of an open card for ${kind} moves or changes its size when a pending caller takes the emphasis from its first control and gives it back, or when it comes after a reconnect`, async ({
+      openRegister,
+      server,
+    }) => {
+      const reg = await openLook(openRegister, { viewport: size });
+      const connection = await connectionToHold(reg);
+      const lane = await reg.startLane('sample');
+      const code = await reg.issueCode();
+      const { card } = await newCard(reg, server, lane, item, proposal);
+      const measure = async (solid: Locator, state: string) => {
+        await expectSolid(reg, solid, state);
+        await expectStill(reg.page);
+        return placedButtons(card);
+      };
+      const before = await measure(firstOf(card), 'an open request');
+      expect(before).toHaveLength(buttons);
+
+      // The Pairing section grows with a caller, and may move the card: only places in it count.
+      server.pendingCaller(code);
+      const accept = pairingButton(reg, 'Accept caller');
+      const during = await measure(accept, 'a pending caller and an open request');
+      expect
+        .soft(movedButtons(before, during), 'moved: before a caller, then while one waits')
+        .toEqual([]);
+      await pairingButton(reg, 'Reject caller').click();
+      await expect(accept).toHaveCount(0);
+      const after = await measure(firstOf(card), 'an open request and the caller gone');
+      expect
+        .soft(movedButtons(before, after), 'moved: before a caller, then after one')
+        .toEqual([]);
+
+      expectNoneMoved(
+        await aroundFirstAnswer(reg, connection, firstOf(card), () => cardAndPage(reg, card)),
+      );
+    });
+  }
+}
+
+test('[F09] with forced colours no button of an open card moves or changes its size when its first control gets its heavier edge after a reconnect', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openLook(openRegister, { forcedColors: 'active' });
+  const connection = await connectionToHold(reg);
+  const lane = await reg.startLane('sample');
+  const { card } = await newCard(reg, server, lane, coffee, ONE_COFFEE);
+  // The ground of a solid button is not drawn here. Its edge says which one it is.
+  const extraEdge = async () => {
+    const first = await shapeOf(firstOf(card));
+    const beside = await shapeOf(reg.cardButton(card, 'Decline'));
+    return Math.min(...first.edge) - Math.max(...beside.edge);
+  };
+  const around = await aroundFirstAnswer(
+    reg,
+    connection,
+    firstOf(card),
+    () => cardAndPage(reg, card),
+    async (solid, state) => {
+      const edge = expect.poll(extraEdge, { message: `the heavier edge with ${state}` });
+      if (solid) await edge.toBeGreaterThanOrEqual(1);
+      else await edge.toBe(0);
+    },
+  );
+  expectNoneMoved(around);
+});
+
+test('[F09] no button of the page moves or changes its size when Load sample, Issue code, Accept caller, Ready for review or End becomes the solid button', async ({
+  openRegister,
+  server,
+}) => {
+  const expectSteady = (name: string, around: AroundFill<PlacedButton[]>) => {
+    expect
+      .soft(movedButtons(around.with, around.without), `moved: with ${name} solid, then without`)
+      .toEqual([]);
+  };
+
+  // Load sample is solid whenever it can open a lane. While a lane is being opened it is not solid,
+  // but off as well. So the test itself takes the emphasis off: every class that not all buttons of
+  // the section have.
+  const start = await openLook(openRegister);
+  await start.goto();
+  await expectSolid(start, laneButton(start, 'Load sample'), 'no lane');
+  await expectStill(start.page);
+  const solid = await placedButtons(start.page.locator('body'));
+  await start
+    .section('Lane')
+    .getByRole('button')
+    .evaluateAll((all) => {
+      const shared = (name: string) => all.every((button) => button.classList.contains(name));
+      const extra = all.flatMap((button) => Array.from(button.classList)).filter((n) => !shared(n));
+      for (const button of all) button.classList.remove(...extra);
+    });
+  await framesDrawn(start.page);
+  await expectSolid(start, null, 'the emphasis taken off by the test');
+  const outlined = await placedButtons(start.page.locator('body'));
+  expectSteady('Load sample', { with: solid, without: outlined });
+
+  // For the others a reconnect gives a moment where nothing but the emphasis changes.
+  for (const { name, prepare, button } of [
+    {
+      name: 'Issue code',
+      prepare: () => Promise.resolve(),
+      button: (reg: RegisterPage) => pairingButton(reg, 'Issue code'),
+    },
+    {
+      name: 'Accept caller',
+      prepare: async (reg: RegisterPage) => {
+        server.pendingCaller(await reg.issueCode());
+      },
+      button: (reg: RegisterPage) => pairingButton(reg, 'Accept caller'),
+    },
+    {
+      name: 'Ready for review',
+      prepare: async (reg: RegisterPage) => {
+        await linkCall(reg, server);
+      },
+      button: (reg: RegisterPage) => reg.checkoutButton('Ready for review'),
+    },
+    {
+      name: 'End',
+      prepare: async (reg: RegisterPage) => {
+        await reg.checkoutButton('Ready for review').click();
+        await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
+      },
+      button: (reg: RegisterPage) => reg.checkoutButton('End'),
+    },
+  ]) {
+    const reg = await openLook(openRegister);
+    const connection = await connectionToHold(reg);
+    await reg.startLane('sample');
+    await prepare(reg);
+    await expectSolid(reg, button(reg), name);
+    const measure = () => placedButtons(reg.page.locator('body'));
+    expectSteady(name, await aroundFirstAnswer(reg, connection, button(reg), measure));
+  }
 });
 
 /*

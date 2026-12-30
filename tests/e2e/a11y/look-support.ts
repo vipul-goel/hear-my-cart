@@ -830,6 +830,71 @@ export async function shapeOf(button: Locator): Promise<ButtonShape> {
   });
 }
 
+/** A button where it stands in the element that holds it, and its letters, in CSS pixels. */
+export interface PlacedButton {
+  readonly name: string;
+  /** From the top left corner of the holder to that of the button. */
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly letterSize: number;
+  readonly letterWeight: number;
+}
+
+/** Every button that is drawn in `holder`, on or off, in reading order, all measured at once. */
+export async function placedButtons(holder: Locator): Promise<PlacedButton[]> {
+  return holder.evaluate((element) => {
+    const from = element.getBoundingClientRect();
+    return Array.from(element.querySelectorAll('button'))
+      .filter((button) => button.checkVisibility({ visibilityProperty: true }))
+      .map((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        const { fontSize, fontWeight } = getComputedStyle(button);
+        return {
+          name: button.textContent.replace(/\s+/g, ' ').trim(),
+          x: x - from.x,
+          y: y - from.y,
+          width,
+          height,
+          letterSize: Number.parseFloat(fontSize),
+          letterWeight: Number.parseFloat(fontWeight),
+        };
+      });
+  });
+}
+
+/** What of a button is compared, and the difference that is only the browser's rounding. */
+const PLACED_PARTS = [
+  ['x', 0.5],
+  ['y', 0.5],
+  ['width', 0.5],
+  ['height', 0.5],
+  ['letterSize', 0],
+  ['letterWeight', 0],
+] as const;
+
+/** Each button that is not where it was, or not as large, with both measures. */
+export function movedButtons(
+  before: readonly PlacedButton[],
+  after: readonly PlacedButton[],
+): string[] {
+  expect(before.length, 'buttons measured').toBeGreaterThan(0);
+  expect(
+    after.map(({ name }) => name),
+    'the same buttons are measured',
+  ).toEqual(before.map(({ name }) => name));
+  const rounded = (value: number) => String(Math.round(value * 100) / 100);
+  return before.flatMap((one, index) => {
+    const two = after[index];
+    if (two === undefined) return [];
+    const changes = PLACED_PARTS.filter(
+      ([part, rounding]) => Math.abs(one[part] - two[part]) > rounding,
+    ).map(([part]) => `${part} ${rounded(one[part])}, then ${rounded(two[part])}`);
+    return changes.length === 0 ? [] : [`${one.name}: ${changes.join('; ')}`];
+  });
+}
+
 /** How much room the numbers and the arrow of a card take, in CSS pixels. */
 export interface DrawnRow {
   /** How high they are drawn, all together. */
