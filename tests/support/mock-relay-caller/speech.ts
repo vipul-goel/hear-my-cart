@@ -102,7 +102,7 @@ export interface SpeechPlayer {
    * Begins to play the unheard lines, and reports so many of their sentences as played. The speech
    * then goes on: end it with one of the calls below. The last sentence is only reported by `playOut`.
    */
-  startPlaying(options?: PlayOptions & { readonly sentences?: number }): Promise<void>;
+  startPlaying(options?: PlayOutOptions & { readonly sentences?: number }): Promise<void>;
   /** Plays every unheard line to its end, lines that come meanwhile included. */
   playOut(options?: PlayOutOptions): Promise<void>;
   /** The caller presses one key while speech plays, which cuts it off. Begins to play it if need be. */

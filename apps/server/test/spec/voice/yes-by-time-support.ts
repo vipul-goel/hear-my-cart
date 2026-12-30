@@ -8,6 +8,7 @@ import {
   type Confirmation,
   type ConfirmationRequest,
   type PlaybackTracker,
+  type SessionPrompts,
   type SpeechPriority,
 } from '../../../src/voice/session/index.js';
 import type { DtmfKey } from '../../../src/voice/twilio/types.js';
@@ -209,6 +210,8 @@ export interface AskOptions {
   readonly withoutPiece?: string;
   /** The tracker that the phone call has when nothing is set. */
   readonly defaultTracker?: boolean;
+  /** The lines that the session speaks on its own. Default: those of the harness. */
+  readonly prompts?: SessionPrompts;
 }
 
 export class AskedCall {
@@ -223,13 +226,13 @@ export class AskedCall {
 
   constructor(kind: Kind, options: AskOptions = {}) {
     const { readback = readbackOf(kind), before, unheard, withoutPiece } = options;
-    const { defaultTracker = false } = options;
+    const { defaultTracker = false, prompts } = options;
     this.kind = kind;
     this.readback = readback;
     this.h = buildWith<PlaybackTracker>(
       (deps) =>
         defaultTracker ? createFailClosedPlaybackTracker() : createEventPlaybackTracker(deps),
-      { readsAnswers: true },
+      { readsAnswers: true, ...(prompts === undefined ? {} : { prompts }) },
     );
     const { flow } = this.h;
     // Words that are neither a yes nor a no are worked out at once, with nothing said to them.

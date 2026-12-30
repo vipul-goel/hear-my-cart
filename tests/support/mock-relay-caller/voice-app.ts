@@ -23,7 +23,9 @@ import type { RegisterServices } from '@hear-my-cart/server/services';
 import { createCallFlow, type VoiceFacades } from '@hear-my-cart/server/voice/dialog';
 import {
   createCallSession,
+  createPlaybackTracker,
   createScriptedPlaybackTracker,
+  type PlaybackTracker,
   type ScriptedPlaybackTracker,
 } from '@hear-my-cart/server/voice/session';
 import {
@@ -48,7 +50,8 @@ import { yesNo } from '../../../apps/server/src/voice/dialog/spoken/index.js';
  * shown. The event tracker does report that a readback finished, but only from the platform's
  * events, which a test has to play in full (`SpeechPlayer`). This app is the voice part of the real
  * app, and a call of it differs from a call of the real app in three ways:
- * - it gets a scripted playback tracker that the test can reach and finish;
+ * - it gets a scripted playback tracker that the test can reach and finish, unless the `tracker`
+ *   option asks for the one of the real app;
  * - its intents come from the scriptable fake provider, which the test can reach too;
  * - the test chooses where its facades come from, and by default it has none, while a call of the
  *   real app gets its facades from the composition root's wiring when the app has the register's
@@ -111,6 +114,12 @@ export interface ScriptedVoiceAppOptions {
   /** Start of the fake clock in epoch milliseconds. Default: a fixed value. */
   readonly startMs?: number;
   /**
+   * The playback tracker of each call. `scripted`: one that the test finishes. `configured`: the one
+   * that `PLAYBACK_TRACKER` names, made as in the real app; `trackers` then gives none. Default:
+   * `scripted`, whatever the configuration says.
+   */
+  readonly tracker?: 'scripted' | 'configured';
+  /**
    * Builds the facades of each connected call, given the call's handle and the app's scheduler,
    * which is also its clock. With them, and the voice flow `full`, the call runs the conversation;
    * the probe flow ignores them. Default: none; then a call has no facades unless the `wiring`
@@ -161,7 +170,7 @@ export interface ScriptedVoiceApp {
   readonly scheduler: FakeScheduler;
   /** The app's one intent provider. */
   readonly intents: FakeIntentProvider;
-  /** The scripted tracker of every connected call, oldest first. */
+  /** The scripted tracker of every connected call, oldest first. None with a configured tracker. */
   trackers(): readonly ScriptedPlaybackTracker[];
   /** Closes the app. Safe to call more than once. */
   close(): Promise<void>;
@@ -276,10 +285,18 @@ export async function createScriptedVoiceApp(
     }
   };
 
-  const connect: ConnectRelayCall = (call, port) => {
-    const callLogger = logger.child({ call: call.handle });
+  const trackerFor = (callLogger: AppLogger): PlaybackTracker => {
+    if (options.tracker === 'configured') {
+      return createPlaybackTracker(config.playbackTracker, { clock, logger: callLogger });
+    }
     const tracker = createScriptedPlaybackTracker();
     trackers.push(tracker);
+    return tracker;
+  };
+
+  const connect: ConnectRelayCall = (call, port) => {
+    const callLogger = logger.child({ call: call.handle });
+    const tracker = trackerFor(callLogger);
     const facades =
       options.facades === undefined
         ? wiredFacadesOf(call, callLogger)

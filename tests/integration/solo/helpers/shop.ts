@@ -18,10 +18,10 @@ import { createSoloApp, type SoloApp, type WatchedDemo } from './app.js';
  * The shop of the solo tests: the world of the staffed tests (one clock, callers on the signed relay
  * socket, cashiers on the register socket), over an app in which 1 at the welcome starts a demo.
  *
- * The calls of `openShop` have the scripted playback tracker, which the test finishes. That is the
- * only way a request can be sent in a test, and it says nothing about a live call. The calls of
- * `openRealShop` are those of the app the server runs, whose tracker never learns that a readback
- * finished.
+ * The calls of `openShop` have the scripted playback tracker, which the test finishes, unless the test
+ * asks for the event tracker: that one judges by the platform's reports, which the test then has to
+ * send (`caller.relay.playOut`). Neither says anything about a live call. The calls of `openRealShop`
+ * are those of the app the server runs, whose tracker never learns that a readback finished.
  */
 
 export interface Shop {
@@ -35,15 +35,21 @@ export interface Shop {
 }
 
 /** A shop for this test. When the test is over, it is closed and checked. */
-export async function openShop(env: Readonly<Record<string, string>> = {}): Promise<Shop> {
+export async function openShop(
+  env: Readonly<Record<string, string>> = {},
+  { tracker = 'scripted' }: { readonly tracker?: 'scripted' | 'event' } = {},
+): Promise<Shop> {
+  const byEvents = tracker === 'event';
   const app = await createSoloApp({
-    env: { ...localVoiceEnv('full'), ...env },
+    env: { ...localVoiceEnv('full'), ...(byEvents ? { PLAYBACK_TRACKER: 'event' } : {}), ...env },
     seed: DEFAULT_SEED,
     startMs: DEFAULT_START_MS,
+    tracker: byEvents ? 'configured' : 'scripted',
   });
   const { voice, services, registerOrigin } = app;
+  const trackers = () => (byEvents ? null : voice.trackers());
   const world = new World(
-    { ...voice, services, registerOrigin, tap: null, close: () => app.close() },
+    { ...voice, trackers, services, registerOrigin, tap: null, close: () => app.close() },
     {},
     0,
   );

@@ -281,7 +281,7 @@ export interface Handed {
  * confirmation, or pause.
  */
 export class RecordingFlow implements CallFlow {
-  readonly prompts = PROMPTS;
+  readonly prompts: SessionPrompts;
   readonly keys: DtmfKey[] = [];
   readonly speeches: string[] = [];
   /** Every speech turn handed to the flow, in order, kept as a flow keeps one while it works. */
@@ -311,6 +311,10 @@ export class RecordingFlow implements CallFlow {
     pending: Confirmation | null,
     session: FlowSessionLike,
   ) => void = () => undefined;
+
+  constructor(prompts: SessionPrompts = PROMPTS) {
+    this.prompts = prompts;
+  }
 
   #record(method: FlowMethod, session: FlowSessionLike): void {
     this.handed.push({ method, session });
@@ -397,16 +401,18 @@ export interface BuildOptions {
    * Default: false, and then speech is never an answer.
    */
   readonly readsAnswers?: boolean;
+  /** The lines that the session speaks on its own. Default: `PROMPTS`. */
+  readonly prompts?: SessionPrompts;
 }
 
 /** A session with a tracker that is made from the clock and the logger of the call. */
 export function buildWith<Tracker extends PlaybackTracker>(
   makeTracker: (deps: EventPlaybackTrackerDeps) => Tracker,
-  { readsAnswers = false }: BuildOptions = {},
+  { readsAnswers = false, prompts }: BuildOptions = {},
 ): Harness<Tracker> {
   const scheduler = createFakeScheduler(START_MS);
   const port = new RecordingPort();
-  const flow = new RecordingFlow();
+  const flow = new RecordingFlow(prompts);
   const log = createLineCapture();
   capturesToCheck.push(log);
   const logger = createLogger({ level: 'debug', destination: log.destination });

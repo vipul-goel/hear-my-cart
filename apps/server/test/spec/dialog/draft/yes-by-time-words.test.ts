@@ -251,11 +251,9 @@ describe.each(settings)('[T06][F05] %s: a yes that may have come too early', (_t
     },
   );
 
-  // Nothing is reported as cut off here, but the yes came before the message had been played. By the
-  // platform's events it cannot be told then whether the message will be heard to its end, and the
-  // caller hears that.
-  const line = setting.tracker === 'event' ? CANNOT_CONFIRM[kind] : TOO_EARLY[kind];
-  const why = setting.tracker === 'event' ? 'its end could not be confirmed' : 'it came too early';
+  // Nothing is reported as cut off here, but the yes came before the message had been played. The call
+  // knows that the message is still to be heard, also by the platform's events, so there is no doubt
+  // about the playback: the yes came too early, and the caller hears that.
   const STILL_PLAYED: readonly (readonly [string, (call: QuestionCall) => Promise<void>])[] = [
     ['before the message begins to play', () => Promise.resolve()],
     [
@@ -268,13 +266,13 @@ describe.each(settings)('[T06][F05] %s: a yes that may have come too early', (_t
   ];
 
   it.each(STILL_PLAYED)(
-    `[T06][F05] %s, with nothing cut off: the caller hears that ${why}, then the whole question, and a yes to that counts once`,
+    '[T06][F05] %s, with nothing cut off: the caller hears that it came too early, then the whole question, and a yes to that counts once',
     async (_when, reach) => {
       const call = await asked(setting);
       await reach(call);
       await call.words('Yes.');
       call.expectNothing();
-      expect(call.heard()).toEqual([line, reading(kind)]);
+      expect(call.heard()).toEqual([TOO_EARLY[kind], reading(kind)]);
       await yesAfter(call, yesCountsMs(setting));
       call.expectOnce();
     },
