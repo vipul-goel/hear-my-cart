@@ -20,14 +20,15 @@
    refusal text and its rule --ink on --counter        13.60:1
 
    At most one button is solid (register-button-next): what the cashier most likely does next. It
-   is emphasis only. With forced colours, where its ink is not drawn, its edge is twice as heavy.
+   is emphasis only, in colour: no button changes its size or place with it. With forced colours,
+   where its ink is not drawn, its edge is twice as heavy, inside the same outer size.
    A control that is off is never solid; it has a dashed edge, or a dashed underline where it has
    no edge, so colour is never the only sign of it.
 
    Buttons are at least 2.75rem wide and 2.875rem high, and the text buttons of a bill line 2.5rem
    high. The request cards set two kinds lower: the buttons of a closed card, which are off, are
    1.75rem high, 1.625rem in a low window; and in a low window those of an open card without the
-   large figures are 2.5rem high, its next step 3rem. None is under the 24 pixels that WCAG 2.5.8
+   large figures are 2.5rem high, its first one 3rem. None is under the 24 pixels that WCAG 2.5.8
    asks for. */
 
 /* What stands under a section's heading is set apart evenly. */

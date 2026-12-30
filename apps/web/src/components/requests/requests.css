@@ -169,7 +169,10 @@
   transform: rotate(45deg);
 }
 
-/* An open card: the first control takes a row of its own; the others share the next, and wrap. */
+/* An open card: the first control takes a row of its own; the others share the next, and wrap. The
+   first is the card's large button, a little smaller where the page is narrower, so that its words
+   stay on one line. It is as large outlined or off as it is filled in: the fill changes its
+   colours only, so it moves no button under the cashier's hand. */
 .request-card .register-actions {
   display: flex;
   flex-wrap: wrap;
@@ -183,6 +186,9 @@
 
 .request-card-open .register-button:first-child {
   flex-basis: 100%;
+  min-height: 3.75rem;
+  font-size: clamp(1.25rem, 1.53cqi, 1.375rem);
+  font-weight: 700;
 }
 
 /* With forced colours the next step has a heavier edge; its width comes off the padding here too. */
@@ -222,16 +228,9 @@
   font-stretch: 88%;
 }
 
-/* The next step of an open card is its large button; a little smaller where the page is narrower,
-   so that its words stay on one line. */
-.request-card-open .register-button-next {
-  min-height: 3.75rem;
-  font-size: clamp(1.25rem, 1.53cqi, 1.375rem);
-  font-weight: 700;
-}
-
 /* A low window: the cards stand closer, and an open card without the large figures is set
-   closer too, so that it stays in view under a closed one. Its buttons stay 2.5rem high. */
+   closer too, so that it stays in view under a closed one. Its buttons stay 2.5rem high, the first
+   one 3rem, filled in or not. */
 @media (max-height: 47.5rem) {
   .request-list {
     gap: 0.5rem;
@@ -266,7 +265,7 @@
     padding-block: 0.3125rem 0.1875rem;
   }
 
-  .request-card-open:not(:has(.request-change)) .register-button-next {
+  .request-card-open:not(:has(.request-change)) .register-button:first-child {
     min-height: 3rem;
   }
 
