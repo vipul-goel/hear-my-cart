@@ -18,13 +18,15 @@ The browser tests in [`tests/e2e/register/a11y.spec.ts`](../tests/e2e/register/a
 - the axe rules tagged for WCAG levels A and AA, up to version 2.2, on the lane states and on each type of request card in the states it can reach;
 - that the register's actions work from the keyboard, and where focus is when a control is switched off or removed;
 - what the page puts in its status regions when a card arrives or changes, when a caller is waiting, when a command is refused, when a request closed during a disconnection, and when the lane's connection or session changes;
-- layout at 320 CSS pixels wide, with text at twice its size, with wider text spacing, with forced colours and with reduced motion; target size; headings and named regions.
+- layout from 1440 to 320 CSS pixels wide, and with text at twice its size: nothing scrolls sideways, is cut off or overlaps; the page with wider text spacing, with forced colours and with reduced motion; target size; headings and named regions;
+- which button is filled in; which bill line is marked and where the page is yellow or green, each of these with the words that say the same;
+- a contrast of 3:1 for the focus ring, for the edges of fields, scan buttons and outlined buttons, and for the large numbers.
 
 They cannot show:
 
-- what a screen reader says, in which order, or whether it says anything at all. The tests read the text of the status regions and the accessibility tree that Chromium builds. They run no screen reader and no Safari;
+- what a screen reader says, in which order, or whether it says anything at all. The tests read the text of the status regions and the accessibility tree that Chromium builds. They run no screen reader and no Safari, so they do not show what Safari and VoiceOver make of the basket table on a narrow bill or of the page's lists;
 - whether a person can do the checkout, how long it takes or what confuses them;
-- how forced colours, zoom or a chime look and sound on a real computer;
+- how forced colours, zoom or a chime look and sound on a real computer. The tests switch forced colours on inside Chromium;
 - anything about a phone call: the audio, the keys, the speech recognition or background noise.
 
 Passing them is not a statement of conformance.
@@ -37,6 +39,11 @@ This list describes how the page is built; the browser tests do not check all of
 - Changes in the Pairing section's own status line, such as "A call is linked to this lane." or a code becoming void, are not in a status region. A waiting caller is announced.
 - A button that disappears when pressed (**Issue code**, **Issue new code**, **Accept caller**, **Reject caller**, **Start empty**, **Load sample**, **Stay signed in**) leaves focus on the page, not on a control. In the automated browser the next Tab goes on from the same place.
 - The page announces a caller who waits to be accepted, but not that a caller has entered the code. Listen for whether the pairing steps can be followed, and note any that you missed.
+- The bill line that an open request is about is yellow and says what is asked, for example "Shopper asks for 1". The words stand under the item's name for the eye. A screen reader finds the same words in the next cell, in brackets after the size. The page does not announce the mark; it announces the request card.
+- At most one button is filled in, as a hint at the next step. A screen reader is not told which one: the button's words, name and role do not change. The [technical document](TRD.md#12-cashier-register-web) gives the order.
+- The two large numbers on an open card, such as 2 and 1 with an arrow, are hidden from a screen reader. The card's Request line says the same in words.
+- On a narrow bill, as in a window as narrow as a phone and in some windows of middle width, each line of the basket table is a block of labelled values and the column headings are not shown. A published [article on tables and display styles](https://adrianroselli.com/2018/02/tables-css-display-properties-and-aria.html) says that Safari's faults with such tables were repaired in version 17. That is its author's statement, not a test of this page.
+- The scan buttons, the discount offers and the request cards are lists styled with no marker (`list-style: none`). [MDN's page on list markers](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/list-style-type) says that Safari does not present a list styled this way as a list. The list of applied discounts has an empty marker instead, about which that page says nothing. Neither has been tried in Safari with this page.
 
 ## 2. Setup for the register checks
 
@@ -84,14 +91,15 @@ Do not touch the mouse or trackpad from step K1 on. **Tab** moves forward, **Shi
 | K7 | Press **Remove** on the bread line. | The bread line is gone. Note where focus is and whether you can go on from there. | Not performed yet | |
 | K8 | Press **Issue code**, read the six digits, and have the caller use them. | A code and the time it is valid until. Then a waiting caller with **Accept caller** and **Reject caller**. | Not performed yet | |
 | K9 | Press **Reject caller**. Press **Issue new code**, pair again and press **Accept caller**. | The Pairing section says "A call is linked to this lane." | Not performed yet | |
-| K10 | Have the caller send a request to make the instant coffee one. | A card appears without moving focus, marked "New request". A marker says "Unresolved request". | Not performed yet | |
-| K11 | On the card press **Check with shopper**, then **Change to 1**. | "Checking with the shopper. The request stays open.", then "Verified: the register shows the approved change." Coffee is 1. | Not performed yet | |
+| K10 | Have the caller send a request to make the instant coffee one. | A card appears without moving focus, marked "New request". A marker says "Unresolved request". The card shows 2, an arrow and 1, and its **Change to 1** is the one filled-in button. The instant coffee line is yellow and says "Shopper asks for 1". | Not performed yet | |
+| K11 | On the card press **Check with shopper**, then **Change to 1**. | "Checking with the shopper. The request stays open.", then "Verified: the register shows the approved change." Coffee is 1. The coffee line stays yellow until then; the yellow then fades, and the words under the name are gone. | Not performed yet | |
 | K12 | Have the caller ask for the rice discount three times, one after another. Press **Decline** on the first card, **Reviewed, no change** on the second and **Apply ₹40.00 Rice discount** on the third. | Each card ends as declined, reviewed and verified, with its buttons off. | Not performed yet | |
 | K13 | Press the chime box with Space to switch it off, and have a request arrive. Switch it on, and have another arrive. | No chime, then one chime. | Not performed yet | |
 | K14 | With no open request, press **Ready for review**, then **End: complete the simulated checkout**. | "Basket state: Ready for review", then "Basket state: Closed". | Not performed yet | |
 | K15 | Press **Reset: start a new basket**. | An empty basket, "Basket state: Scanning". | Not performed yet | |
 | K16 | Press **Load sample**, then **Apply ₹40.00 discount to Rice, 5 kg**. | The rice line shows the discount. | Not performed yet | |
 | K17 | Leave the page alone until the idle warning comes, then press **Stay signed in**. | The warning names a time, and goes away after the press. | Not performed yet | |
+| K18 | On a computer where forced colours are on (on Windows, a contrast theme turns them on), do K8 to K11 again. The setup in section 2 is written for a Mac, so note how you opened the page. | The page is in the computer's own colours. The marked line stands between two heavy rules. The filled-in button has a heavier edge than the buttons beside it. The open card has a thick solid edge, and a closed one a thin dashed edge. The focused control has a visible outline. | Not performed yet | |
 
 ## 4. The register with a screen reader
 
@@ -103,14 +111,14 @@ For every step that expects an announcement, record the words heard, whether Voi
 |---|---|---|---|---|---|
 | S1 | Load the page and list the headings. | "Hear My Cart register", then one heading for each of the eight sections. | Not performed yet | | |
 | S2 | Press **Load sample**. | That the lane is connected. Note what is said of the lane label and the total. | Not performed yet | | |
-| S3 | Read the basket table cell by cell, in a wide window and in a narrow one. | Each value with the item and what it is, such as the unit price or quantity. | Not performed yet | | |
+| S3 | Read the basket table cell by cell, in a wide window and in one so narrow that each line is a block of labelled values. | Each value with the item and what it is, such as the unit price or quantity. Note whether the narrow one is still presented as a table with rows. | Not performed yet | | |
 | S4 | Listen to the names of the scan buttons, a line's buttons and the discount button. | Each name says which item it acts on. Note how amounts in rupees are read. | Not performed yet | | |
 | S5 | Press **Scan Tea, 250 g**. | The new running total, without focus moving. | Not performed yet | | |
 | S6 | Press **Issue code**, then find the code. | Nothing by itself. In the Pairing section, six single digits and the time it is valid until. | Not performed yet | | |
 | S7 | Start the caller with pauses (setup step 4) and keep focus on a scan button. | "A caller is waiting to pair with this lane. Accept or reject the caller in the Pairing section by" a time. Focus stays. | Not performed yet | | |
 | S8 | Accept the caller within 20 seconds of hearing that one is waiting. | Note what is said, if anything, and where the next Tab goes. | Not performed yet | | |
 | S9 | With focus on a scan button, wait for the caller's request. | "New request: Instant coffee, 200 g. Change the quantity from 2 to 1." and its status, then perhaps "Request updated" with "Waiting for your decision." Focus stays. One chime if it is on. | Not performed yet | | |
-| S10 | Move to the card and read it, and the marker above the cards. | The item and size, unit price, request, status and the names of its buttons; the marker says "Unresolved request". | Not performed yet | | |
+| S10 | Move to the card and read it, and the marker above the cards. Then read the instant coffee line in the basket table. | The item and size, unit price, request, status and the names of its buttons; the marker says "Unresolved request". In the coffee line, "Shopper asks for 1" after the size, once. Note whether the line can be found without being told of it, and whether the cards are presented as a list. | Not performed yet | | |
 | S11 | Scan tea while the request is open. | The new total. Note whether the open request is mentioned. The marker is still there. | Not performed yet | | |
 | S12 | Put focus on one of the card's buttons and wait for the caller to withdraw the request. | "Withdrawn by the shopper." and that its controls are now disabled. Focus does not jump to another control. | Not performed yet | | |
 | S13 | Switch the chime off and have another card arrive (setup step 5). | The arrival is announced as before, with no chime. | Not performed yet | | |
@@ -121,6 +129,7 @@ For every step that expects an announcement, record the words heard, whether Voi
 | S18 | Wait for the idle warning, then press **Stay signed in**. | "Idle warning:" with the time, without focus moving. | Not performed yet | | |
 | S19 | Stop the server with Ctrl+C. | "Connection lost. Reconnecting; what is shown may be out of date." The controls are off. | Not performed yet | | |
 | S20 | Start the server again. | "The session ended. Open a new lane to continue." A restart ends every lane, so the return of the same lane is not checked here. | Not performed yet | | |
+| S21 | Press **Load sample**, then **Apply ₹40.00 discount to Rice, 5 kg**. Read the Discounts section, then the scan buttons. | "Discounts applied:" and "Rice, 5 kg: ₹40.00 off". Note whether the discount is presented as a list with one item, and whether the scan buttons are presented as a list. | Not performed yet | | |
 
 ## 5. The shopper's call without a screen
 
