@@ -1,4 +1,9 @@
-import { REGISTER_EVENTS_PATH, type CallHandle } from '@hear-my-cart/contracts';
+import {
+  REGISTER_EVENTS_PATH,
+  ServerEventSchema,
+  type CallHandle,
+  type ServerEvent,
+} from '@hear-my-cart/contracts';
 import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 
 import {
@@ -957,4 +962,178 @@ export async function connectionToLose(reg: RegisterPage): Promise<() => Promise
     if (socket === undefined) throw new Error('The page has made no register socket.');
     await socket.close({ code: 1001 });
   };
+}
+
+/** A connection the test can lose, and give back to the page message by message. */
+export interface HeldConnection {
+  /** Closes the page's socket. The page connects again, and what the register then sends is held. */
+  readonly lose: () => Promise<void>;
+  /** Waits until a message of this type is held, and lets through every message before it. */
+  readonly passBefore: (type: ServerEvent['type']) => Promise<void>;
+  /** Lets through what is held and everything after it. */
+  readonly passAll: () => void;
+}
+
+/** Puts the page's connection in the test's hands. Call it before the page loads. */
+export async function connectionToHold(reg: RegisterPage): Promise<HeldConnection> {
+  const sockets: WebSocketRoute[] = [];
+  let holding = false;
+  let held: { readonly type: ServerEvent['type']; readonly pass: () => void }[] = [];
+  await reg.page.routeWebSocket(
+    (url) => url.pathname === REGISTER_EVENTS_PATH,
+    (socket) => {
+      sockets.push(socket);
+      socket.connectToServer().onMessage((message) => {
+        const pass = () => {
+          socket.send(message);
+        };
+        if (!holding) pass();
+        else held.push({ type: ServerEventSchema.parse(JSON.parse(String(message))).type, pass });
+      });
+    },
+  );
+  return {
+    lose: async () => {
+      const socket = sockets.at(-1);
+      if (socket === undefined) throw new Error('The page has made no register socket.');
+      holding = true;
+      await socket.close({ code: 1001 });
+    },
+    passBefore: async (type) => {
+      const first = () => held.findIndex((message) => message.type === type);
+      await expect.poll(first, { message: `a ${type} is held` }).toBeGreaterThanOrEqual(0);
+      const passed = held.slice(0, first());
+      held = held.slice(passed.length);
+      for (const { pass } of passed) pass();
+    },
+    passAll: () => {
+      holding = false;
+      for (const { pass } of held) pass();
+      held = [];
+    },
+  };
+}
+
+/** A part of the page as the browser hands it to a screen reader. */
+export interface ExposedNode {
+  readonly role: string;
+  readonly name: string;
+  readonly children: readonly ExposedNode[];
+}
+
+/**
+ * The accessibility tree that Chromium itself builds from the drawn page, without the nodes it
+ * keeps from screen readers. `getByRole` and `ariaSnapshot` work roles out from the document, so
+ * they do not see a role that the browser drops because of how an element is drawn.
+ */
+export async function exposedTree(page: Page): Promise<ExposedNode> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Accessibility.enable');
+    const { nodes } = await session.send('Accessibility.getFullAXTree');
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    const exposed = (id: string): ExposedNode[] => {
+      const node = byId.get(id);
+      if (node === undefined) return [];
+      const children = (node.childIds ?? []).flatMap(exposed);
+      if (node.ignored) return children;
+      return [{ role: String(node.role?.value), name: String(node.name?.value ?? ''), children }];
+    };
+    const [root] = nodes;
+    const [tree] = root === undefined ? [] : exposed(root.nodeId);
+    if (tree === undefined) throw new Error('The browser gave no accessibility tree.');
+    return tree;
+  } finally {
+    await session.detach();
+  }
+}
+
+/** Every node of one role below `node`, in reading order. */
+export function exposedAs(node: ExposedNode, role: string): ExposedNode[] {
+  return node.children.flatMap((child) => [
+    ...(child.role === role ? [child] : []),
+    ...exposedAs(child, role),
+  ]);
+}
+
+/** The words a screen reader finds below `node`. */
+export const exposedText = (node: ExposedNode): string =>
+  exposedAs(node, 'StaticText')
+    .map(({ name }) => name)
+    .join('');
+
+/** How a list and its items are drawn, in CSS pixels. */
+export interface ListShape {
+  /** The computed list style, with the quotes of a marker that is a text. */
+  readonly marker: string;
+  readonly roleAttribute: string | null;
+  /** How far the first item starts to the right of the list's edge. */
+  readonly itemIndent: number;
+  /** How far what an item holds starts from where the item's room starts: of all, the furthest. */
+  readonly contentIndent: number;
+  /** How much higher the room of an item is than what it holds: of all, the most. */
+  readonly spareHeight: number;
+}
+
+export async function shapeOfList(list: Locator): Promise<ListShape> {
+  return list.evaluate((element) => {
+    const pixels = (value: string): number => Number.parseFloat(value) || 0;
+    const items = Array.from(element.children);
+    const rooms = items.map((item) => {
+      const style = getComputedStyle(item);
+      const box = item.getBoundingClientRect();
+      const left = box.left + pixels(style.borderLeftWidth) + pixels(style.paddingLeft);
+      const height =
+        box.height -
+        pixels(style.borderTopWidth) -
+        pixels(style.paddingTop) -
+        pixels(style.paddingBottom) -
+        pixels(style.borderBottomWidth);
+      const range = document.createRange();
+      range.selectNodeContents(item);
+      const contentIndent = range.getBoundingClientRect().left - left;
+      const parts = Array.from(item.children).filter((part) => {
+        const { position } = getComputedStyle(part);
+        return part.checkVisibility() && position !== 'absolute';
+      });
+      // An item of words alone is as high as its line.
+      if (parts.length === 0) return { contentIndent, spare: height - pixels(style.lineHeight) };
+      const tops = parts.map(
+        (part) => part.getBoundingClientRect().top - pixels(getComputedStyle(part).marginTop),
+      );
+      const bottoms = parts.map(
+        (part) => part.getBoundingClientRect().bottom + pixels(getComputedStyle(part).marginBottom),
+      );
+      return { contentIndent, spare: height - (Math.max(...bottoms) - Math.min(...tops)) };
+    });
+    const [first] = items;
+    if (first === undefined) throw new Error('The list has no item.');
+    return {
+      marker: getComputedStyle(element).listStyleType,
+      roleAttribute: element.getAttribute('role'),
+      itemIndent: first.getBoundingClientRect().left - element.getBoundingClientRect().left,
+      contentIndent: Math.max(...rooms.map((room) => room.contentIndent)),
+      spareHeight: Math.max(...rooms.map(({ spare }) => spare)),
+    };
+  });
+}
+
+/** How each part of the bill is drawn: as a table with columns, or as a block for each line. */
+export async function drawnBill(reg: RegisterPage): Promise<Readonly<Record<string, string>>> {
+  return reg
+    .section('Basket')
+    .getByRole('table')
+    .evaluate((table) => {
+      const display = (selector: string): string => {
+        const part = table.querySelector(selector);
+        return part === null ? 'missing' : getComputedStyle(part).display;
+      };
+      return {
+        table: getComputedStyle(table).display,
+        headings: display('thead'),
+        row: display('tbody tr'),
+        name: display('tbody th'),
+        cell: display('tbody td'),
+      };
+    });
 }

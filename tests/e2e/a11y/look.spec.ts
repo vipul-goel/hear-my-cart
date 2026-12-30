@@ -10,6 +10,7 @@ import {
   expect,
   rupees,
   test,
+  type DemoItem,
   type RegisterPage,
   type SectionName,
   type ServerSide,
@@ -23,13 +24,16 @@ import {
   MIN_CONTRAST,
   WHITE,
   YELLOW,
+  connectionToHold,
   connectionToLose,
   doubleText,
+  drawnBill,
   drawnChange,
   drawnRow,
   edgesOf,
   expectSolid,
   expectStill,
+  framesDrawn,
   greenPlaces,
   legibilityOf,
   linkCall,
@@ -38,12 +42,13 @@ import {
   resize,
   ringOf,
   shapeOf,
+  shapeOfList,
   wordsOf,
   yellowPlaces,
   type ButtonShape,
   type Size,
 } from './look-support.js';
-import { advanceLive, expectAccessible, newCard, withdraw } from './support.js';
+import { advanceLive, expectAccessible, newCard, widenSpacing, withdraw } from './support.js';
 
 /*
  * The look of the register, as the browser draws it (docs/TEST_PLAN.md T16, docs/FEATURES.md F09 and
@@ -171,7 +176,7 @@ test('[F09] the solid button leads from opening a lane to ending the checkout: L
   await expectSolid(reg, null, 'a closed basket');
 });
 
-test('[F09] the solid button on an empty basket is Issue code and never its Load sample; a ready basket without a call has Issue code before End', async ({
+test('[F09] the solid button on an empty basket is Issue code and never its Load sample; on a ready basket without a call it is End, and none while a code waits to be read out', async ({
   openRegister,
 }) => {
   const reg = await openLook(openRegister);
@@ -183,15 +188,49 @@ test('[F09] the solid button on an empty basket is Issue code and never its Load
 
   await reg.checkoutButton('Ready for review').click();
   await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
-  await expectSolid(reg, pairingButton(reg, 'Issue code'), 'a ready basket and no code');
+  await expectSolid(reg, reg.checkoutButton('End'), 'a ready basket and no code');
   await reg.issueCode();
-  await expectSolid(reg, reg.checkoutButton('End'), 'a ready basket and a code to read out');
+  await expectSolid(reg, null, 'a ready basket and a code to read out');
 
   // Reset revokes the pairing (docs/TRD.md section 6.6), so a code can be issued again.
   await reg.checkoutButton('Reset').click();
   await expect(reg.section('Basket').getByText('The basket is empty.')).toBeVisible();
   await expect(laneButton(reg, 'Load sample')).toBeEnabled();
   await expectSolid(reg, issueButton(reg), 'the empty basket that Reset started');
+});
+
+test('[F09] on a ready basket the solid button is none while a caller hears the lane read back, Accept caller for a pending caller, Issue new code after a void code, and End while a call is linked and after it hangs up', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openLook(openRegister);
+  await reg.startLane('sample');
+  await reg.checkoutButton('Ready for review').click();
+  await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
+
+  const caller = server.callerEntersCode(await reg.issueCode());
+  await expect(reg.section('Pairing')).toContainText(
+    'A caller entered the code and is hearing the store and lane read back.',
+  );
+  // End is on, and would close the basket under this caller.
+  await expect(reg.checkoutButton('End')).toBeEnabled();
+  await framesDrawn(reg.page);
+  await expectSolid(reg, null, 'a ready basket and a caller who hears the lane read back');
+  server.callerConfirms(caller);
+  await expect(reg.section('Pairing')).toContainText(PAIRING_TEXT.confirmed);
+  await expectSolid(reg, pairingButton(reg, 'Accept caller'), 'a ready basket, a pending caller');
+
+  await pairingButton(reg, 'Reject caller').click();
+  await expectSolid(reg, pairingButton(reg, 'Issue new code'), 'a ready basket and a void code');
+
+  const linked = await linkCall(reg, server);
+  await expectSolid(reg, reg.checkoutButton('End'), 'a ready basket and a linked call');
+  server.services.pairing.callEnded(linked);
+  await expect(pairingButton(reg, 'Issue code')).toBeEnabled();
+  await expect(reg.section('Pairing')).not.toContainText(PAIRING_TEXT.linked);
+  await framesDrawn(reg.page);
+  await expectSolid(reg, reg.checkoutButton('End'), 'a ready basket whose caller hung up');
+  await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
 });
 
 test('[F09] while a request is open its first control is the solid button, also on a ready basket, and from the approval until the register answers there is none', async ({
@@ -357,6 +396,51 @@ test('[F09] with the connection lost every button is off and none is solid', asy
   await expect(reg.page.locator('main button:enabled')).toHaveCount(0);
   await expectSolid(reg, null, 'a lost connection');
 });
+
+for (const waiting of ['an open request', 'a pending caller'] as const) {
+  test(`[F09] when a lost connection is back on a ready basket with ${waiting}, no button is solid until the register has answered the page, though the buttons are on`, async ({
+    openRegister,
+    server,
+  }) => {
+    const reg = await openLook(openRegister);
+    const connection = await connectionToHold(reg);
+    const lane = await reg.startLane('sample');
+    const request = waiting === 'an open request';
+    if (request) await linkCall(reg, server);
+    await reg.checkoutButton('Ready for review').click();
+    await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
+    if (request) await newCard(reg, server, lane, coffee, ONE_COFFEE);
+    else server.pendingCaller(await reg.issueCode());
+    const next = request ? firstOf(reg.card(coffee)) : pairingButton(reg, 'Accept caller');
+    await expectSolid(reg, next, waiting);
+    const buttonsOn = reg.page.locator('main button:enabled');
+    const before = await buttonsOn.allTextContents();
+
+    await connection.lose();
+    await expect(reg.section('Lane')).toContainText(PHASE_TEXT.reconnecting);
+    await expect(buttonsOn).toHaveCount(0);
+
+    // The bill is back. What waits for the cashier is not told yet.
+    await connection.passBefore(request ? 'Card' : 'PairingOffer');
+    await reg.expectLive();
+    await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
+    await expect(next).toHaveCount(0);
+    await expect(reg.checkoutButton('End')).toBeEnabled();
+    await framesDrawn(reg.page);
+    await expectSolid(reg, null, `the bill back and ${waiting} not told yet`);
+
+    // All is told but the register's first answer to the page, which shows that nothing is missing.
+    await connection.passBefore('Ack');
+    await expect(next).toBeEnabled();
+    await framesDrawn(reg.page);
+    expect(await buttonsOn.allTextContents(), 'the buttons that are on').toEqual(before);
+    await expectSolid(reg, null, `${waiting} told and no answer yet`);
+
+    connection.passAll();
+    await expectSolid(reg, next, `${waiting} and the first answer`);
+    expect(await buttonsOn.allTextContents(), 'the buttons that are on').toEqual(before);
+  });
+}
 
 test('[F09] the idle warning leaves the solid button where it was, and an ended session offers Load sample again', async ({
   openRegister,
@@ -750,6 +834,102 @@ for (const size of [
     await expectSound(reg, 'the largest bill');
   });
 }
+
+/**
+ * The bill is a table with columns, inside its sheet, and each word and amount of its lines and of
+ * the total is on one line. Like `expectSound`, it goes on after a failure.
+ */
+async function expectWholeTable(
+  reg: RegisterPage,
+  items: readonly DemoItem[],
+  state: string,
+): Promise<void> {
+  expect.soft(await drawnBill(reg), `the bill with ${state}`).toEqual({
+    table: 'table',
+    headings: 'table-header-group',
+    row: 'table-row',
+    name: 'table-cell',
+    cell: 'table-cell',
+  });
+  const sheet = await boxOf(reg.section('Basket'));
+  const table = await boxOf(reg.section('Basket').getByRole('table'));
+  expect.soft(table.x, `the left side of the bill with ${state}`).toBeGreaterThanOrEqual(sheet.x);
+  expect
+    .soft(table.x + table.width, `the right side of the bill with ${state}`)
+    .toBeLessThanOrEqual(sheet.x + sheet.width);
+  for (const item of items) {
+    const { all, broken } = await wordsOf(reg.basketRow(item));
+    expect(all, `the line of ${item.label}`).toContain(rupees(item.unitPricePaise));
+    expect.soft(broken, `broken on the line of ${item.label} with ${state}`).toEqual([]);
+  }
+  const { broken } = await wordsOf(reg.section('Total'));
+  expect.soft(broken, `broken in the total with ${state}`).toEqual([]);
+}
+
+for (const size of [DESK, { width: 1280, height: 720 }]) {
+  test(`[T16] with wider text spacing at ${String(size.width)} pixels wide and an open request, the bill stays a table and nothing scrolls sideways, is cut off or overlaps`, async ({
+    openRegister,
+    server,
+  }) => {
+    const reg = await openLook(openRegister, { viewport: size });
+    await openRequest(reg, server);
+    await widenSpacing(reg.page);
+    await expectStill(reg.page);
+    await framesDrawn(reg.page);
+    await expectWholeTable(reg, SAMPLE_ITEMS, 'wider text spacing');
+    await expectSound(reg, 'wider text spacing');
+  });
+}
+
+test('[T16] the largest bill at 992, 1000, 1252 and 1270 pixels wide, where the sheet has the least room for columns, is a table with whole amounts, and nothing scrolls sideways, is cut off or overlaps', async ({
+  openRegister,
+}) => {
+  const reg = await openLook(openRegister);
+  await reg.startLane('sample');
+  await reg.scanButton(filterCoffee).click();
+  await expect(reg.lineQuantity(filterCoffee)).toHaveText('1');
+  for (const item of CATALOG) await reg.setLineQuantity(item, MOST);
+  await expect(reg.runningTotal()).toHaveText(`Running total: ${rupees(LARGEST_TOTAL_PAISE)}`);
+  await expectStill(reg.page);
+  for (const width of [992, 1000, 1252, 1270]) {
+    const size = { width, height: DESK.height };
+    await resize(reg, size);
+    for (const item of CATALOG) {
+      await expect(reg.basketRow(item)).toContainText(rupees(MOST * item.unitPricePaise));
+    }
+    await expectWholeTable(reg, CATALOG, named(size, 'the largest bill'));
+    await expectSound(reg, named(size, 'the largest bill'));
+  }
+});
+
+test('[F09] the lists of scan buttons, offers, requests and applied discounts have an empty marker that takes no room, and no role written out', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openLook(openRegister);
+  await openRequest(reg, server);
+  const expectList = async (section: SectionName, items: number, holds: string) => {
+    const list = reg.section(section).getByRole('list');
+    await expect(list, `the list in ${section}`).toHaveCount(1);
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('listitem')).toHaveCount(items);
+    await expect(list).toContainText(holds);
+    await expectStill(reg.page);
+    const { marker, roleAttribute, ...room } = await shapeOfList(list);
+    // An empty text, not `none`: some browsers take the role from a list without a list style.
+    expect.soft(marker, `the marker of the list in ${section}`).toBe('""');
+    expect.soft(roleAttribute, `the role attribute of the list in ${section}`).toBeNull();
+    for (const [name, pixels] of Object.entries(room)) {
+      expect.soft(Math.abs(pixels), `${name} of the list in ${section}`).toBeLessThan(1);
+    }
+  };
+  await expectList('Catalog', CATALOG.length, 'Scan');
+  await expectList('Discounts', 1, 'Apply');
+  await expectList('Requests', 1, coffee.label);
+  await discountButton(reg).click();
+  await expect(discountButton(reg)).toHaveCount(0);
+  await expectList('Discounts', 1, `${rice.label}: ${rupees(rice.offerDiscountPaise ?? 0)} off`);
+});
 
 test('[F09] a discount on the bill stands in the Discounts section as a list with one item', async ({
   openRegister,

@@ -16,8 +16,12 @@ import {
   LARGE_TEXT_PX,
   WHITE,
   YELLOW,
+  drawnBill,
   drawnChange,
   expectStill,
+  exposedAs,
+  exposedText,
+  exposedTree,
   framesDrawn,
   groundOf,
   liveTexts,
@@ -202,6 +206,44 @@ for (const { kind, item, proposal, words } of ASKS) {
       .toEqual([arrival, `Request updated: ${what} ${CARD_STATUS.delivered}`]);
   });
 }
+
+test('[T16] at 390 pixels wide, where each bill line is a block, the browser still gives a screen reader a table with rows, row headers and cells, and the words of the mark once, in the row of their item', async ({
+  openRegister,
+  server,
+}) => {
+  const reg = await openLook(openRegister, { viewport: { width: 390, height: 844 } });
+  const lane = await reg.startLane('sample');
+  await newCard(reg, server, lane, coffee, { kind: 'setQuantity', quantity: 1 });
+  await expect(marks(reg)).toHaveCount(2);
+  await expectStill(reg.page);
+  expect((await drawnBill(reg)).row, 'the bill is not drawn as a table').toBe('block');
+
+  const tree = await exposedTree(reg.page);
+  const tables = exposedAs(tree, 'table');
+  expect(tables.map(({ name }) => name)).toEqual(['Items in the basket']);
+  const rows = tables.flatMap((table) => exposedAs(table, 'row'));
+  expect(
+    rows.map((row) => exposedAs(row, 'rowheader').map(({ name }) => name)),
+    'each row with its one row header',
+  ).toEqual(SAMPLE_ITEMS.map(({ name }) => [name]));
+  for (const [index, item] of SAMPLE_ITEMS.entries()) {
+    const row = rows[index];
+    if (row === undefined) throw new Error(`The browser gives no row of ${item.name}.`);
+    const cells = await reg.basketRow(item).locator('td').count();
+    expect(
+      row.children.map(({ role }) => role),
+      `the ${item.name} row`,
+    ).toEqual(['rowheader', ...Array.from({ length: cells }, () => 'cell')]);
+    const asked = item.sku === coffee.sku;
+    expect(row.children[1]?.name, `the size of ${item.name}`).toContain(
+      asked ? `${item.size} (Shopper asks for 1)` : item.size,
+    );
+    expect(exposedText(row).match(/Shopper asks/g) ?? [], `the ${item.name} row`).toHaveLength(
+      asked ? 1 : 0,
+    );
+  }
+  expect(exposedText(tree).match(/Shopper asks/g), 'on the whole page').toHaveLength(1);
+});
 
 test('[F09] the mark stays while a request is discussed, approved and unconfirmed, and goes when the change is verified', async ({
   openRegister,

@@ -1,5 +1,5 @@
 import type { LaneLabel } from '@hear-my-cart/contracts';
-import type { Locator } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { axeViolations } from '../register/axe.js';
 import {
@@ -22,6 +22,28 @@ const CLOCK_STEP_MS = 10_000;
 /** Runs axe with the WCAG 2.2 AA rule set over the page as it is, and expects no violation. */
 export async function expectAccessible(reg: RegisterPage, state: string): Promise<void> {
   expect(await axeViolations(reg.page), `axe violations with ${state}`).toEqual([]);
+}
+
+/** Adds a style sheet of the reader's own to the page, as a browser setting or an add-on would. */
+export async function addReaderStyle(page: Page, css: string): Promise<void> {
+  await page.evaluate((text) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }, css);
+}
+
+/** Spaces all text as widely as WCAG 2.2 success criterion 1.4.12 says a page has to bear. */
+export async function widenSpacing(page: Page): Promise<void> {
+  await addReaderStyle(
+    page,
+    '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; ' +
+      'word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }',
+  );
+  expect(
+    await page.evaluate(() => getComputedStyle(document.body).letterSpacing),
+    'the wider spacing is in force',
+  ).not.toBe('normal');
 }
 
 /** A request on an item's line, and its card once the page shows it waiting for a decision. */

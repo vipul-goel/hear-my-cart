@@ -9,7 +9,14 @@ import {
   type RegisterPage,
   type ServerSide,
 } from '../register/fixtures.js';
-import { expectAccessible, newCard, pressWithKeyboard, withdraw } from './support.js';
+import {
+  addReaderStyle,
+  expectAccessible,
+  newCard,
+  pressWithKeyboard,
+  widenSpacing,
+  withdraw,
+} from './support.js';
 
 /*
  * What axe does not check, on a register with a closed card, an open card and a pending caller
@@ -139,15 +146,6 @@ async function tabThrough(reg: RegisterPage): Promise<{ reached: number; on: num
   return { reached: reached.size, on };
 }
 
-/** Adds a style sheet of the reader's own to the page, as a browser setting or an add-on would. */
-async function addReaderStyle(page: Page, css: string): Promise<void> {
-  await page.evaluate((text) => {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(text);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  }, css);
-}
-
 const bodyFontSize = (page: Page): Promise<number> =>
   page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).fontSize));
 
@@ -195,16 +193,7 @@ test('[T16] with text at twice its size, and again with wider text spacing, a bu
   expect(tabbed.on).toBeGreaterThan(20);
   expect(tabbed.reached, 'controls that had focus in view').toBe(tabbed.on);
 
-  // The spacing values of WCAG 2.2 success criterion 1.4.12.
-  await addReaderStyle(
-    reg.page,
-    '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; ' +
-      'word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }',
-  );
-  expect(
-    await reg.page.evaluate(() => getComputedStyle(document.body).letterSpacing),
-    'the wider spacing is in force',
-  ).not.toBe('normal');
+  await widenSpacing(reg.page);
   expect(await layoutOf(reg.page)).toMatchObject({ clipped: [], overlapping: [], outside: [] });
   tabbed = await tabThrough(reg);
   expect(tabbed.reached, 'controls that had focus in view').toBe(tabbed.on);
