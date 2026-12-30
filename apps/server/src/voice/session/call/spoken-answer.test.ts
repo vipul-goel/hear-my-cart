@@ -380,10 +380,10 @@ describe('[T06] what a clear yes needs on a call', () => {
         const longer = call(played);
         says(longer, 'yes', 0, 10_000, start);
         // An unfinished prompt in the guard window has the question read again after five seconds, and
-        // the words come over that reading.
+        // the words come over that reading, which is still to be heard.
         const readAgain = played !== 'as one piece' && start !== CALLER_ON;
         expect(told(longer), played).toEqual([
-          readAgain ? 'answer uncertain' : 'answer began-early',
+          readAgain ? 'answer not-armed' : 'answer began-early',
         ]);
       }
     }

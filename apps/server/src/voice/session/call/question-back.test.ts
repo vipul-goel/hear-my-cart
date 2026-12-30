@@ -544,7 +544,7 @@ describe.each(KINDS)(
       expect(told(h), 'no answer to the question back').toEqual([
         'speech',
         'key repeating',
-        doubts ? 'answer uncertain' : 'answer not-armed',
+        'answer not-armed',
       ]);
       expect(h.told).not.toContain('consented');
     });

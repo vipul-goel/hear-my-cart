@@ -494,8 +494,8 @@ describe('[T06] a yes after an unfinished prompt in the guard window', () => {
         h.scheduler.advanceBy(REPLAY_HOLD_LIMIT_MS);
         expect(h.fresh()).toEqual([READBACK]);
         h.hear(...played);
-        expect(saysYes(h), 'nobody can tell that it was heard').toBe('answer uncertain');
-        expect(h.fresh()).toEqual([UNCERTAIN, READBACK]);
+        expect(saysYes(h), 'it is still to be heard').toBe('answer not-armed');
+        expect(h.fresh()).toEqual([TOO_EARLY, READBACK]);
       }
 
       // Heard to its end, the new reading has a time of its own.
@@ -787,10 +787,8 @@ describe('[T06] a yes over the words that follow the question', () => {
         expect(again, name).toEqual(wordsMs >= REPLAY_HOLD_LIMIT_MS ? [READBACK] : []);
         h.hear(prompt('Yes'));
         h.send();
-        expect(told(h), name).toEqual([
-          again.length === 0 ? 'answer not-armed' : 'answer uncertain',
-        ]);
-        expect(h.fresh().at(-1), name).toBe(READBACK);
+        expect(told(h), name).toEqual(['answer not-armed']);
+        expect(h.fresh(), name).toEqual([TOO_EARLY, READBACK]);
       }
     }
   });
@@ -806,9 +804,8 @@ describe('[T06] a yes over the words that follow the question', () => {
         h.hear(prompt('Yes'));
         h.send();
         const armed = wordsMs >= restIsOverMs + GUARD_MS;
-        const heard = wordsMs >= restIsOverMs;
         const name = `over after ${String(restIsOverMs)}, words at ${String(wordsMs)}`;
-        const short = !heard ? 'uncertain' : !armed ? 'not-armed' : 'start-unknown';
+        const short = !armed ? 'not-armed' : 'start-unknown';
         const counts = armed && wordsMs === YES_COUNTS_MS;
         expect(told(h).at(-1), name).toBe(`answer ${counts ? 'consented' : short}`);
         expect(told(h).includes('consented'), name).toBe(counts);

@@ -279,6 +279,25 @@ export interface PlaybackTracker {
    */
   playedUpTo?(id: UtteranceId, beginning: string): number | null;
   /**
+   * Optional: only a tracker that is told how the speech goes on can have it. Whether this utterance is
+   * certainly still to be heard, or being heard now. True only while the tracker has given no answer for
+   * it, nor taken one back, and one of these holds:
+   * - it waits for its sound with nothing in doubt: since it was sent nothing has come that leaves it
+   *   open whether it was played or cut off, and no key came while it and the lines it waits with did;
+   * - it belongs to the stretch of speech that is open now. Since that opened, no key has come, nothing
+   *   that leaves a doubt, and no `agentSpeaking` off; what was reported as played in it fits the lines
+   *   sent for it; and no key came while its lines waited for it to open.
+   *
+   * In any doubt it is false, and so it is for an utterance that the tracker was not told of. An
+   * utterance whose words have all been reported is still being heard by this until its stretch closes.
+   *
+   * It is no answer: `answer` gives `unknown` for such an utterance all the same, and nothing that
+   * arms the consent gate, or that a key or a silence does, goes by it. The gate asks it for a yes that
+   * did not count, and only for which line the caller then hears and whether that is one more reading
+   * for a doubt.
+   */
+  stillToBeHeard?(id: UtteranceId): boolean;
+  /**
    * Optional. When the caller began the utterance whose final prompt came last, by the server's
    * clock, or null when that is not known for certain. A tracker without it never knows. Nothing in
    * the session asks it yet.
@@ -501,7 +520,10 @@ export const MAX_INTERRUPTED_READBACKS = 3;
  * of its own accord. A key that has the readback read again for that reason is not counted. A yes that
  * found the question cut off is counted as well, but only while the tracker has answered nothing but
  * `unknown` for every reading of the confirmation: for all that is known then, no reading can count on
- * this call, and the caller has to hear so at some time.
+ * this call, and the caller has to hear so at some time. Until the gate has given up, neither kind of
+ * yes is counted while the tracker is certain that the question is still to be heard or being heard
+ * (`PlaybackTracker.stillToBeHeard`): the reading in flight or, when none is, any reading of the
+ * confirmation. Then it came too early, and the caller only has to let the question finish.
  */
 export const MAX_UNCERTAIN_READINGS = 2;
 
@@ -631,9 +653,12 @@ export const GATE_ANSWER_RESULTS = [
  * (`ConsentGate.answered`):
  * - `not-armed`: the gate had not armed. When the yes came over the readback, or in the guard window
  *   after it, the caller hears that it may have come too early (`SessionPrompts.answerTooEarly`), as
- *   for `began-early` and `start-unknown`.
- * - `uncertain`: the tracker cannot tell whether the readback finished. Either the gate had not armed,
- *   or it had and the tracker has taken the finish back since.
+ *   for `began-early` and `start-unknown`. So it is too where the tracker answers `unknown` for the
+ *   readback and is certain that it is still to be heard or being heard
+ *   (`PlaybackTracker.stillToBeHeard`), unless the gate has given up.
+ * - `uncertain`: the tracker cannot tell whether the readback finished, nor that it still plays. Either
+ *   the gate had not armed, or it had and the tracker has taken the finish back since. Once the gate
+ *   has given up it is the answer also while the readback certainly still plays.
  * - `began-early`: the gate is armed, but the first sign of the yes came before the moment that it must
  *   have begun after (`ConsentGate.answered`), or so soon after it that the speech may be from before.
  * - `start-unknown`: the gate is armed, but the yes came so soon after that moment, or so soon after
@@ -643,7 +668,8 @@ export const GATE_ANSWER_RESULTS = [
  * - `not-last-said`: the gate is armed, but the call has said something else since the readback, so
  *   the yes may be about that.
  * - `stale`: the target's version changed. The confirmation ended `targetChanged`. It is the answer as
- *   well when the confirmation ended for any other reason while its target was being read.
+ *   well when the confirmation ended for any other reason while its target was being read, or while the
+ *   tracker was asked about a readback that had not finished.
  *
  * For an armed gate the first of these that holds is given, in this order: `uncertain`, `held`,
  * `began-early` or `start-unknown`, `not-last-said`, `stale`. It is armed here as well for a yes that
@@ -843,7 +869,9 @@ export interface ConsentGate {
    * `MAX_UNCERTAIN_READINGS` times in a row, silences of the call included, and so are the yeses that
    * found the question cut off on a call whose tracker has told nothing of any reading; a yes after
    * that gets the line that says so (`SessionPrompts.stillUncertain`) and no reading, until a reading
-   * is known to have finished or the confirmation ends.
+   * is known to have finished or the confirmation ends. Before that, a yes that came while the
+   * tracker was certain that the reading in flight still plays, or any reading when none is in flight
+   * (`PlaybackTracker.stillToBeHeard`), is none of these, however many there are.
    */
   answered(reply: SpokenReply): GateAnswerResult;
   /**

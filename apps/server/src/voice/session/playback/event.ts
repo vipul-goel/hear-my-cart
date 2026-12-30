@@ -71,6 +71,21 @@ import { createChangeListeners, createShapeRecorder } from './shapes.js';
  * to the lines in more than one way. It goes with the answer: once `finished` is taken back, nothing
  * is known of any part of the line.
  *
+ * Of a line that has no answer it can be asked whether it is certainly still to be heard, or being
+ * heard now (`stillToBeHeard`). That is so in two cases:
+ * - it belongs to the stretch that plays, which opened in its order and in which nothing has been out
+ *   of place: no key, also none while its lines waited, no closing event, and only pieces that fit the
+ *   lines sent for it;
+ * - it waits while nothing plays, and nothing that came while it waited leaves it open whether it was
+ *   played or cut off (`lostSight`). A closing event, an event that cannot be read or is not known,
+ *   and a key leave that open. So does the end of the stretch before it, when that was not seen in its
+ *   order, or when a key came in it and the lines sent after the key may have been played in it.
+ * What was left open for a line while it waited stays so once its stretch has opened, but not for the
+ * lines that are sent into that stretch later. Texts of earlier lines that may still be played leave
+ * nothing open: they are played before the line, and it is still to come. A line that is given its
+ * answer, `unknown` for good among them, is no longer one of these. No answer and no log line goes by
+ * any of this.
+ *
  * Every event message with a new shape gives one log line with names only, and every group of lines
  * that is judged together gives one with the answer and a fixed word for the reason
  * (`PLAYBACK_REASONS`). An answer taken back gives one more, with the reason for that. No line holds a
@@ -130,6 +145,11 @@ interface Stretch {
    * played since.
    */
   playedSinceClose: string[] | null;
+  /**
+   * Whether a piece came in it that does not fit the lines sent by then (`fitsSoFar`). It is kept for
+   * `stillToBeHeard` alone: the answer goes by all the pieces, once the stretch is over.
+   */
+  misfit: boolean;
 }
 
 /** What the texts of a stretch that was cut off can show: that a part of it was played, or all. */
@@ -171,6 +191,33 @@ const toComeWithin = (stretch: Stretch, texts: readonly string[]): readonly stri
 };
 
 /**
+ * Whether what was reported as played in a stretch so far can be the beginning of what is to be played
+ * in it: of the lines sent for it, after any of the texts of earlier lines that may come first.
+ */
+const fitsSoFar = (stretch: Stretch): boolean => {
+  const heard = putTogether(textsOf(stretch.played));
+  /** What earlier lines that were played to their end can account for. */
+  const beginnings = new Set(['']);
+  for (const line of stretch.earlier) {
+    for (const beginning of [...beginnings]) {
+      const longer = putTogether([beginning, line]);
+      if (longer.startsWith(heard)) return true;
+      if (heard.startsWith(longer)) beginnings.add(longer);
+    }
+  }
+  const lines = textsOf(linesOf(stretch));
+  return [...beginnings].some((beginning) => putTogether([beginning, ...lines]).startsWith(heard));
+};
+
+/** Whether a stretch plays, with nothing in it that leaves a doubt about any of its lines so far. */
+const playsUndisturbed = (stretch: Stretch): boolean =>
+  stretch.playedSinceClose === null &&
+  stretch.doubt === null &&
+  !stretch.key &&
+  !stretch.keyBefore &&
+  !stretch.misfit;
+
+/**
  * When this beginning of a line had been played in a stretch that was played to its end, or null when
  * that is not known. When several numbers of first pieces give the same text, as with an empty piece,
  * the last of them counts.
@@ -207,6 +254,14 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
   let ended: readonly SentUtterance[] = [];
   /** Texts of lines that became `unknown` and may still be played, oldest first. */
   let earlier: readonly string[] = [];
+  /**
+   * Lines of which something that came while they waited has left it open whether they were played or
+   * cut off. It is kept for `stillToBeHeard` alone: nothing that gives an answer or a log line reads it.
+   */
+  const lostSight = new Set<UtteranceId>();
+  const loseSightOfWaiting = (): void => {
+    for (const { id } of waiting) lostSight.add(id);
+  };
 
   const log = (level: 'info' | 'warn', fields: object, message: string): void => {
     try {
@@ -271,8 +326,13 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
 
   /** Something is out of place: in the stretch that plays or, when none does, after the last one. */
   const doubt = (reason: PlaybackReason): void => {
-    if (stretch === null) takeBack(reason);
-    else stretch.doubt ??= reason;
+    if (stretch !== null) {
+      stretch.doubt ??= reason;
+      return;
+    }
+    // First, since a listener that is told of the lines taken back may ask about those that wait.
+    loseSightOfWaiting();
+    takeBack(reason);
   };
 
   const takeWaiting = (): readonly SentUtterance[] => {
@@ -300,6 +360,7 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       doubt: reason ?? (nothing ? 'order' : null),
       justPlayed: false,
       playedSinceClose: null,
+      misfit: false,
     };
     earlier = [];
     stretch = opening;
@@ -325,7 +386,9 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       return;
     }
     if (last.playedSinceClose !== null) {
-      // It closed, neither by itself nor with everything that follows a cut-off.
+      // It closed, neither by itself nor with everything that follows a cut-off. With no key in it, the
+      // lines that wait were sent after its closing event, so they were not played in it.
+      if (last.key || last.doubt !== null) loseSightOfWaiting();
       leave(toComeAfter(last));
       open(null);
       judge(linesOf(last), 'unknown', last.doubt ?? (last.key ? 'key' : 'order'));
@@ -337,6 +400,8 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     const staying = last.key ? linesOf(last) : last.opened;
     leave(toComeWithin(last, [...last.earlier, ...textsOf(staying)]));
     waiting = [...moving, ...waiting];
+    // Or they were played before, in the stretch whose closing was not seen.
+    loseSightOfWaiting();
     open(null);
     judge(staying, 'unknown', last.doubt ?? 'order');
   };
@@ -374,6 +439,7 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       judge(lines, 'unknown', reason);
       return;
     }
+    loseSightOfWaiting();
     leave(
       last.playedSinceClose === null
         ? [
@@ -398,6 +464,7 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
       return;
     }
     if ('text' in piece) current.played.push({ text: piece.text, at: deps.clock.now() });
+    current.misfit ||= !fitsSoFar(current);
     current.justPlayed = true;
   };
 
@@ -422,6 +489,11 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     const amiss: PlaybackReason | null =
       last.doubt ??
       (last.playedSinceClose.length === 0 ? 'order' : CUT_SHORT.includes(heard) ? null : heard);
+    // Lines sent since the key or the closing event wait. They are certainly untouched only when a key
+    // cut the stretch off before it came to the end of its own lines: otherwise they may have begun in
+    // it, or it may be the caller's voice that cut it off, and them as well.
+    const byKey = last.key && !callerSpeech.speaking();
+    if (amiss !== null || !byKey || heard !== 'textShorter') loseSightOfWaiting();
     if (amiss !== null) {
       leave(toComeAfter(last));
       judge(lines, 'unknown', amiss);
@@ -430,6 +502,7 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     if (last.keyBefore && last.played.length === 0) {
       // Cut off as it opened, with a key among its lines while they waited: if the key did it, the
       // lines sent after the key are still to come.
+      loseSightOfWaiting();
       leave(textsOf(lines));
       judge(lines, 'unknown', 'key');
       return;
@@ -456,8 +529,12 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     if (event === null) {
       doubt('otherEvent');
     } else if (event.name === 'clientSpeaking') {
-      // The caller's speech may be what cuts a stretch off. One that has ended it does not touch.
-      if (event.kind === 'unreadable' && stretch !== null) doubt(event.why);
+      // The caller's speech may be what cuts a stretch off. One that has ended it does not touch, but
+      // the lines that wait may be what it cuts off.
+      if (event.kind === 'unreadable') {
+        if (stretch === null) loseSightOfWaiting();
+        else doubt(event.why);
+      }
     } else if (event.name === 'tokensPlayed') {
       piecePlayed(event);
     } else if (event.kind === 'unreadable') {
@@ -522,6 +599,14 @@ export const createEventPlaybackTracker: CreateEventPlaybackTracker = (
     playedUpTo(id: UtteranceId, beginning: string): number | null {
       const last = playedToEnd.get(id);
       return last === undefined ? null : playedIn(last, id, beginning);
+    },
+    stillToBeHeard(id: UtteranceId): boolean {
+      // A line that was given its answer neither waits nor belongs to the stretch that plays.
+      const among = (lines: readonly SentUtterance[]): boolean =>
+        lines.some((line) => line.id === id);
+      if (lostSight.has(id)) return false;
+      if (stretch === null) return !keyWhileWaiting && among(waiting);
+      return playsUndisturbed(stretch) && among(linesOf(stretch));
     },
     onChange: (listener: (id: UtteranceId) => void): (() => void) => listeners.add(listener),
     observedShapes: (): readonly ObservedShape[] => shapes.list(),

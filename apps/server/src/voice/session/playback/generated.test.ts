@@ -1,7 +1,7 @@
 import { createFakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
-import { createLogger } from '../../../logging/index.js';
+import { createLogger, type AppLogger } from '../../../logging/index.js';
 import type { RelayCallMessage } from '../../twilio/types.js';
 import type { UtteranceId } from '../types.js';
 import { createEventPlaybackTracker } from './index.js';
@@ -30,6 +30,10 @@ import {
  * - the messages that led to the answer show a stretch that ended by itself with it;
  * and it stays so exactly as long as nothing out of place follows, until the next stretch opens.
  * The lines have few and short words, so that many of them share their words or a part of them.
+ *
+ * The tracker is also asked after every step which lines are certainly still to be heard. In an
+ * unchanged call that has to be so for exactly as long as it is true and nothing is in doubt; in a
+ * changed one, only where the messages show it, and never for a line that has had its answer.
  */
 
 /** A small deterministic generator, so that a failing run can be repeated from its seed. */
@@ -49,6 +53,12 @@ interface Story {
   readonly heardBy: ReadonlyMap<string, number>;
   /** What the unchanged call shows about each line. */
   readonly answers: Readonly<Record<string, string>>;
+  /**
+   * For each line, the steps of the unchanged call after which it is certain that it is still to be
+   * heard or being heard: from the first of these up to the last, without that one. `from` is Infinity
+   * for a line of which that is never certain.
+   */
+  readonly toBeHeard: ReadonlyMap<string, { readonly from: number; readonly until: number }>;
 }
 
 const SCENES = ['end', 'end', 'spokenOver', 'joined', 'key', 'voice', 'beforeAudio'] as const;
@@ -62,6 +72,8 @@ function story(seed: number): Story {
   const steps: Step[] = [];
   const heardBy = new Map<string, number>();
   const answers: Record<string, string> = {};
+  const toBeHeard = new Map<string, { from: number; until: number }>();
+  const certainFrom = new Map<string, number>();
   const texts: string[] = [];
   let count = 0;
 
@@ -76,7 +88,12 @@ function story(seed: number): Story {
     const line = [`u${'abcdefghijklmnopqrstuvwxyz'[count % 26] ?? ''}${count}`, newText()] as const;
     texts.push(line[1]);
     steps.push({ send: line });
+    certainFrom.set(line[0], steps.length - 1);
     return line;
+  };
+  /** From this step on it is not certain any more that these lines are still to be heard. */
+  const over = (lines: readonly (readonly [string, string])[], until: number): void => {
+    for (const [id] of lines) toBeHeard.set(id, { from: certainFrom.get(id) ?? Infinity, until });
   };
   const hear = (...wires: readonly Wire[]): void => {
     for (const wire of wires) steps.push({ hear: wire });
@@ -94,7 +111,9 @@ function story(seed: number): Story {
     // The last scene plays whatever is left to its end.
     const kind = scene === 4 ? 'end' : pick(SCENES);
     if (kind === 'beforeAudio') {
-      hear(CALLER_ON, INTERRUPT, CALLER_OFF, prompt('made up'));
+      hear(CALLER_ON, INTERRUPT);
+      over(lines, steps.length - 1);
+      hear(CALLER_OFF, prompt('made up'));
       for (const [id] of lines) answers[id] = 'interrupted';
       lines = [];
       continue;
@@ -108,11 +127,11 @@ function story(seed: number): Story {
     });
     const whole = kind !== 'key' && kind !== 'voice';
     const until = whole ? pieces.length : below(pieces.length + 1);
-    const over = below(pieces.length);
+    const spokenAt = below(pieces.length);
     const join = below(pieces.length);
     hear(SPEECH_ON);
     for (let index = 0; index < (whole ? pieces.length : until); index += 1) {
-      if (kind === 'spokenOver' && index === over) speaks();
+      if (kind === 'spokenOver' && index === spokenAt) speaks();
       if (kind === 'joined' && index === join) {
         const line = send();
         lines.push(line);
@@ -130,6 +149,8 @@ function story(seed: number): Story {
       if (played.ends !== null) heardBy.set(played.ends, steps.length - 1);
     }
     for (const [id] of lines) answers[id] = whole ? 'finished' : 'interrupted';
+    // The closing event, the key or the caller's voice comes next.
+    over(lines, steps.length + (kind === 'voice' ? 1 : 0));
     lines = [];
     if (whole) {
       hear(SPEECH_OFF);
@@ -147,8 +168,13 @@ function story(seed: number): Story {
     hear(...after.slice(0, sentBefore));
     lines = Array.from({ length: 1 + below(2) }, send);
     hear(...after.slice(sentBefore));
+    if (sentBefore < after.length) {
+      // What the key cut off had been played to its end or not: only then have these not begun in it.
+      const cutShort = until < pieces.length;
+      for (const [id] of lines) certainFrom.set(id, cutShort ? steps.length - 1 : Infinity);
+    }
   }
-  return { steps, heardBy, answers };
+  return { steps, heardBy, answers, toBeHeard };
 }
 
 /** The other forms a message is given. */
@@ -316,6 +342,106 @@ function stands(steps: readonly PlacedStep[], taken: number): boolean {
   return true;
 }
 
+interface Recorded {
+  readonly answers: Readonly<Record<string, string>>;
+  /** Every change a listener was told of, and every line of the log, in order. */
+  readonly changes: readonly string[];
+  readonly logged: readonly string[];
+  /** After each step, the lines that were certainly still to be heard; empty when it is not asked. */
+  readonly still: readonly (readonly string[])[];
+}
+
+/**
+ * As `run`, with everything the tracker says and logs. When it `asks`, the tracker is asked after every
+ * step, and by a listener as it is told of a change, which of the lines are certainly still to be
+ * heard. That may never be one whose answer is given, or was given before, and never again one of which
+ * it was so before and then was not.
+ */
+function recorded(steps: readonly PlacedStep[], asks: boolean, where: string): Recorded {
+  const changes: string[] = [];
+  const logged: string[] = [];
+  const note = (fields: object): void => {
+    logged.push(JSON.stringify(fields));
+  };
+  const logger = { info: note, warn: note } as unknown as AppLogger;
+  const tracker = createEventPlaybackTracker({ clock: createFakeScheduler(0), logger });
+  const ids: UtteranceId[] = [];
+  const given = new Set<UtteranceId>();
+  const nowSo = new Set<UtteranceId>();
+  const over = new Set<UtteranceId>();
+  const ask = (): string[] => {
+    if (!asks) return [];
+    const so = ids.filter((id) => tracker.stillToBeHeard?.(id) === true);
+    for (const id of so) {
+      if (given.has(id)) throw new Error(`${where}, line ${id}: it has had its answer`);
+      if (tracker.answer(id) !== 'unknown') throw new Error(`${where}, line ${id}: it has one`);
+      if (over.has(id)) throw new Error(`${where}, line ${id}: certain once more`);
+    }
+    for (const id of nowSo) if (!so.includes(id)) over.add(id);
+    for (const id of so) nowSo.add(id);
+    return so;
+  };
+  tracker.onChange((id) => {
+    given.add(id);
+    changes.push(`${id} ${tracker.answer(id)}`);
+    ask();
+  });
+  const still = steps.map(({ step }) => {
+    if ('send' in step) {
+      ids.push(step.send[0] as UtteranceId);
+      tracker.utteranceSent(sentLine(...step.send));
+    } else {
+      tracker.observe(messageOf(step.hear));
+    }
+    return ask();
+  });
+  return {
+    answers: Object.fromEntries(ids.map((id) => [id, tracker.answer(id)])),
+    changes,
+    logged,
+    still,
+  };
+}
+
+/** One letter for each message that can matter to a line that was sent, and none for the caller's. */
+function letterOf(wire: Wire): string {
+  if (same(wire, SPEECH_ON)) return 'N';
+  if (same(wire, SPEECH_OFF)) return 'F';
+  if (isPiece(wire)) return 'P';
+  if (same(wire, INTERRUPT)) return 'I';
+  const fields = Object.keys(wire).join();
+  if (fields === 'type,digit') return 'K';
+  const callers = same(wire, CALLER_ON) || same(wire, CALLER_OFF);
+  return callers || fields === 'type,voicePrompt,last' ? '' : 'X';
+}
+
+/** The letters of the messages before a line was sent, and of those since, up to a step. */
+function lettersAround(
+  steps: readonly PlacedStep[],
+  id: string,
+  taken: number,
+): readonly [before: string, since: string] {
+  const lettersOf = (part: readonly PlacedStep[]): string =>
+    part.map(({ step }) => ('hear' in step ? letterOf(step.hear) : '')).join('');
+  const sentAt = steps.findIndex(({ step }) => 'send' in step && step.send[0] === id);
+  return [lettersOf(steps.slice(0, sentAt)), lettersOf(steps.slice(sentAt + 1, taken + 1))];
+}
+
+/**
+ * Whether the messages up to a step can show that a line is still to be heard, read from the letters
+ * before it was sent and since. Since then there may only have been, beside what the caller said:
+ * - pieces, when it was sent while a stretch played that had nothing in it but pieces;
+ * - what ends a stretch that a key before it has cut off, and one opening with pieces after it;
+ * - that opening with its pieces alone, unless a stretch with a key in it was still open.
+ */
+function canShowItIsToCome([before, since]: readonly [before: string, since: string]): boolean {
+  if (/NP*$/u.test(before) && /^P*$/u.test(since)) return true;
+  if (/K[PK]*$/u.test(before) && /^FPI(NP*)?$/u.test(since)) return true;
+  if (/K[PK]*FK*$/u.test(before) && /^PI(NP*)?$/u.test(since)) return true;
+  if (/K[PK]*FK*PK*$/u.test(before) && /^I(NP*)?$/u.test(since)) return true;
+  return /^(NP*)?$/u.test(since) && !/NP*K[PK]*(FP?)?$/u.test(before);
+}
+
 const SEEDS = Array.from({ length: 12 }, (_, index) => index + 1);
 /** A line with words of its own, played to its end, after whatever happened before. */
 const LATER: readonly Step[] = [
@@ -400,4 +526,77 @@ describe('[T06] event tracker: generated calls', () => {
       }
     }
   });
+});
+
+describe('[T06] event tracker: whether a line is still to be heard, over generated calls', () => {
+  it('[T06] in the orders live calls have shown it is certain of a line from its sending until its stretch closes, a key comes or it is cut off, and of one sent after a key only once the cut-off is complete', () => {
+    let certain = 0;
+    let never = 0;
+    let afterTheCutOff = 0;
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const { steps, answers, toBeHeard } = story(seed);
+      const placed = steps.map((step, place) => ({ step, place }));
+      const { still, answers: given } = recorded(placed, true, `seed ${seed}`);
+      expect(given, `seed ${seed}`).toEqual(answers);
+      expect([...toBeHeard.keys()].sort()).toEqual(Object.keys(answers).sort());
+      for (const [index, lines] of still.entries()) {
+        const expected = [...toBeHeard].filter(
+          ([, { from, until }]) => index >= from && index < until,
+        );
+        expect([...lines].sort(), `seed ${seed}, after step ${index}`).toEqual(
+          expected.map(([id]) => id).sort(),
+        );
+        certain += lines.length;
+      }
+      for (const { from } of toBeHeard.values()) {
+        const step = steps[from];
+        if (step === undefined) never += 1;
+        else if ('hear' in step) afterTheCutOff += 1;
+      }
+    }
+    expect(certain, 'lines and steps at which it was certain').toBeGreaterThan(5_000);
+    expect(never, 'lines sent before a cut-off that came after the last words').toBeGreaterThan(10);
+    expect(afterTheCutOff, 'and before one that came sooner').toBeGreaterThan(50);
+  }, 20_000);
+
+  it('[T06] with any one message missing, repeated, late or altered, or a key anywhere, it is certain only where the messages show it, never of a line that has or had an answer, and asking changes no answer, no news and no log line', () => {
+    let calls = 0;
+    let certain = 0;
+    let lost = 0;
+    for (const seed of SEEDS) {
+      const { steps } = story(seed);
+      const placed = steps.map((step, place) => ({ step, place }));
+      const before = recorded(placed, true, `seed ${seed}`).still.flat().length;
+      const withKeys = steps.map((_, index) => ({
+        how: `a key before step ${index}`,
+        steps: [
+          ...placed.slice(0, index),
+          { step: { hear: keyPress('1') }, place: index },
+          ...placed.slice(index),
+        ],
+      }));
+      for (const change of [...changed(steps), ...withKeys]) {
+        const where = `seed ${seed}, ${change.how}`;
+        const asked = recorded(change.steps, true, where);
+        const { still, ...rest } = asked;
+        const { still: none, ...unasked } = recorded(change.steps, false, where);
+        expect(none.flat()).toEqual([]);
+        expect(rest, where).toEqual(unasked);
+        for (const [taken, lines] of still.entries()) {
+          for (const id of lines) {
+            const letters = lettersAround(change.steps, id, taken);
+            if (canShowItIsToCome(letters)) continue;
+            throw new Error(`${where}, line ${id}: nothing shows it in ${letters.join(', then ')}`);
+          }
+        }
+        calls += 1;
+        certain += still.flat().length;
+        if (still.flat().length < before) lost += 1;
+      }
+    }
+    // The changes did reach the tracker, and most of what it was certain of was left.
+    expect(calls).toBeGreaterThan(3_000);
+    expect(lost, 'calls in which it was certain of less').toBeGreaterThan(1_500);
+    expect(certain, 'lines and steps at which it was certain').toBeGreaterThan(30_000);
+  }, 60_000);
 });

@@ -104,6 +104,15 @@ import {
  * can ask for the same as a reading of it is rendered (`ReadingContext`). That is a report: which
  * keys the question names is the request's to say, and nothing here goes by it.
  *
+ * A yes can also come while the message goes on: the platform has not cut it off, and the tracker
+ * answers `unknown` as long as it plays. When the tracker is certain that the reading is still to be
+ * heard or being heard (`PlaybackTracker.stillToBeHeard`), nothing is in doubt but the yes: it came
+ * too early. The caller hears that, and the question again, and it is not counted, however many there
+ * are. The same holds when an unfinished prompt has just cost the confirmation that reading. The
+ * tracker is asked for this at those two yeses alone (`heardYes`, `notCounted`), and not once the gate
+ * has given up. It decides which line is said and whether the yes is counted, and nothing else: such a
+ * yes never counts as consent, and what a key or a silence does goes by `answer` as ever.
+ *
  * When the call has been silent for a while, nobody speaking, the session tells the gate (`silent`).
  * An armed confirmation whose question is the last thing said asks for a yes or a no, once for each
  * reading. That line changes nothing here, and is the one line after which the question still counts
@@ -677,6 +686,19 @@ export function createGate(
     return p.playbackKnown;
   };
 
+  /**
+   * Whether the tracker is certain that an utterance is still to be heard or being heard. A tracker
+   * that cannot be asked, one that fails and one that gives anything but true is not. It may call back
+   * into the gate, so whoever asks looks afterwards whether the confirmation is still the pending one.
+   */
+  const isStillToBeHeard = (id: UtteranceId): boolean => {
+    try {
+      return deps.tracker.stillToBeHeard?.(id) === true;
+    } catch {
+      return false;
+    }
+  };
+
   /** Whether the tracker knows that an utterance finished playing or was cut off. */
   const isSettled = (id: UtteranceId): boolean => {
     const answer = answerOf(id);
@@ -1006,8 +1028,9 @@ export function createGate(
 
   /**
    * Has the question read again when no key asked for it, with this line before it: a yes came, or
-   * nobody spoke, and it cannot be told whether the reading before finished. At most
-   * `MAX_UNCERTAIN_READINGS` times in a row; after that the gate gives up and says so.
+   * nobody spoke, and it cannot be told whether the reading before finished, nor, for a yes, that it
+   * certainly still plays. At most `MAX_UNCERTAIN_READINGS` times in a row; after that the gate gives
+   * up and says so.
    */
   const readWithinLimit = (p: Pending, line: () => string): void => {
     if (p.gaveUp || p.doubts >= MAX_UNCERTAIN_READINGS) {
@@ -1251,7 +1274,9 @@ export function createGate(
 
   /**
    * Whether a yes came over the readback of a confirmation that is not armed, by the tracker's answer
-   * for the reading in flight (null when there is none), so that it may have come too early:
+   * for the reading in flight (null when there is none), so that it may have come too early. For the
+   * answer `unknown` this is not asked: then it is so when the tracker is certain that the reading still
+   * plays (`heardYes`). For any other:
    * - the reading is still to be heard, was cut off, or has finished with its guard window running;
    * - none is in flight, since one was cut off, and the caller has not been told that the replays have
    *   stopped.
@@ -1273,13 +1298,21 @@ export function createGate(
    * One yes of these is within the limit for such a doubt all the same: the one that found a reading
    * cut off, while the tracker has told nothing of any reading (`playbackKnown`). On a call whose
    * tracker never tells anything the caller would otherwise hear the question again and again, and
-   * never why. While the confirmation is marked no reading was cut off, since none has been said.
+   * never why. While the confirmation is marked no reading was cut off, since none has been said. Nor
+   * is it within the limit while the tracker is certain that a reading of the confirmation still
+   * plays, as when an unfinished prompt came just before the yes: the gate has lost that reading, but
+   * the platform has not cut it off, and the caller only has to let the question finish.
+   *
+   * `stale` when asking the tracker has ended the confirmation: then nothing is said for it.
    */
   const notCounted = (p: Pending, reason: GateAnswerResult, tooEarly = false): GateAnswerResult => {
     const line = notCountedLine(p, tooEarly);
     const cutOff = p.state === 'reading' && p.utteranceId === null && !p.withheld;
+    const inDoubt =
+      !p.gaveUp && cutOff && !playbackKnown(p) && !p.readings.some((id) => isStillToBeHeard(id));
+    if (pending !== p) return 'stale';
     if (p.gaveUp) giveUp(p);
-    else if (cutOff && !playbackKnown(p)) readWithinLimit(p, line);
+    else if (inDoubt) readWithinLimit(p, line);
     else askAgain(p, line);
     return reason;
   };
@@ -1314,8 +1347,14 @@ export function createGate(
   const heardYes = (p: Pending, reply: SpokenReply): GateAnswerResult => {
     if (finishTakenBack(p, readForDoubt)) return 'uncertain';
     if (p.state !== 'armed' && !standsForYes(p)) {
-      const answer = p.utteranceId === null ? null : answerOf(p.utteranceId);
+      const reading = p.utteranceId;
+      const answer = reading === null ? null : answerOf(reading);
       if (answer !== 'unknown') return notCounted(p, 'not-armed', cameOverReading(p, answer));
+      // `unknown` is also the answer while the reading plays. When that is certain the yes came too
+      // early, and there is no doubt to count. Once the gate has given up it is not asked.
+      const stillPlays = !p.gaveUp && reading !== null && isStillToBeHeard(reading);
+      if (pending !== p) return 'stale';
+      if (stillPlays && p.utteranceId === reading) return notCounted(p, 'not-armed', true);
       readForDoubt(p);
       return 'uncertain';
     }

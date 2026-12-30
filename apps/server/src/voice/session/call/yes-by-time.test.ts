@@ -478,6 +478,7 @@ describe('[T06] a no, a 1 and a 2 beside a call that takes every unfinished prom
         tracker.observe(message);
       },
       answer: (id) => tracker.answer(id),
+      stillToBeHeard: (id) => tracker.stillToBeHeard?.(id) === true,
       onChange: (listener) => tracker.onChange(listener),
       observedShapes: () => tracker.observedShapes(),
     };

@@ -108,11 +108,15 @@ function hearToTheEnd(c: Call): void {
   expect(c.h.current().state, 'the question was heard').toBe('armed');
 }
 
-/** The call gives up telling whether the question was heard. */
-function giveUp({ h, tracker }: Call): void {
+/**
+ * The call gives up telling whether the question was heard. For the tracker that follows the events, an
+ * end of speech that nothing opened leaves in doubt what has become of each reading.
+ */
+function giveUp({ h, tracker, hear }: Call): void {
   for (let said = 0; said <= MAX_UNCERTAIN_READINGS; said += 1) {
     h.fresh();
     if (tracker === 'scripted') h.report('unknown');
+    hear(SPEECH_OFF);
     expect(h.reply('yes')).toBe('uncertain');
   }
 }

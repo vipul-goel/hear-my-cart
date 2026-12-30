@@ -32,8 +32,8 @@ import { createGate, type CallConsentGate, type SilentCall } from './consent-gat
  * (docs/FEATURES.md, section 6.5). Its lines are the real ones. The stand-in speech queue holds every
  * line until the test has it sent, and knows as the real one does which line was sent last. The
  * stand-in tracker answers for each line what the test has it answer, with or without telling the
- * gate, and can fail to answer. It does not know when a part of a line had been played, unless the
- * test gives it a way to answer that.
+ * gate, and can fail to answer. It does not know when a part of a line had been played, nor whether a
+ * line is certainly still to be heard, unless the test gives it a way to answer that.
  */
 
 export const GUARD_MS = 300;
@@ -122,6 +122,8 @@ export interface GateHarnessOptions {
   readonly tracker?: PlaybackTracker;
   /** How the stand-in tracker says when a beginning of a line had been played. */
   readonly playedUpTo?: PlaybackTracker['playedUpTo'];
+  /** How the stand-in tracker says whether a line is certainly still to be heard. */
+  readonly stillToBeHeard?: PlaybackTracker['stillToBeHeard'];
   /** The words of a reading, in place of the question alone. */
   readonly words?: () => string;
   /** False for a queue that cannot say the one line after which the question stays the last. */
@@ -141,8 +143,9 @@ interface Line {
 
 export function gateHarness(
   subject: Subject = 'draft',
-  { tracker, playedUpTo, words, saysFor = true, onReading, onOver }: GateHarnessOptions = {},
+  options: GateHarnessOptions = {},
 ): GateHarness {
+  const { tracker, playedUpTo, stillToBeHeard, words, saysFor = true, onReading, onOver } = options;
   const scheduler = createFakeScheduler(1_000_000);
   const answers = new Map<UtteranceId, Answering>();
   const listeners = new Set<(id: UtteranceId) => void>();
@@ -161,6 +164,7 @@ export function gateHarness(
     },
     observedShapes: () => [],
     ...(playedUpTo === undefined ? {} : { playedUpTo }),
+    ...(stillToBeHeard === undefined ? {} : { stillToBeHeard }),
   };
   const used = tracker ?? standIn;
 
