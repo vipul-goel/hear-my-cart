@@ -208,9 +208,11 @@ export function lineChangeKey(lineId: LineId, version: Version): string {
 
 /**
  * The words for one question about the bill, from the view as it is when the words are rendered.
- * When the view cannot give the fact, the words say it is unavailable, never zero.
+ * When the view cannot give the fact, the words say it is unavailable, never zero. `mayAsk` says
+ * whether the call would take up a request now: false while one of the caller is open, and when that
+ * cannot be told. The words then do not say what the cashier can be asked for. Left out, it is true.
  */
-export type QueryAnswerText = (view: BasketView, question: Question) => string;
+export type QueryAnswerText = (view: BasketView, question: Question, mayAsk?: boolean) => string;
 
 /** The words for the status of the caller's latest request, or that it has none. */
 export type RequestStatusText = (request: Request | null, view: BasketView) => string;
@@ -304,8 +306,17 @@ export type Resolution =
     }
   /** The status of the caller's request. */
   | { readonly kind: 'status' }
-  /** A change to read back. */
-  | { readonly kind: 'change'; readonly change: ProposedChange; readonly beside?: Beside }
+  /**
+   * A change to read back. `conditional` when the caller tied it to a condition ("if it is over a
+   * hundred rupees", "unless there is an offer"): the call cannot pass that on, and says so before the
+   * readback.
+   */
+  | {
+      readonly kind: 'change';
+      readonly change: ProposedChange;
+      readonly conditional?: true;
+      readonly beside?: Beside;
+    }
   | { readonly kind: 'watch'; readonly lineId: LineId }
   | { readonly kind: 'stopWatch' }
   /** Alerts on or off. When a request names neither kind, the alerts dialog decides. */

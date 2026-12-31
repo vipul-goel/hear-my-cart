@@ -1,16 +1,25 @@
-import { QUESTION_SCOPES } from '@hear-my-cart/contracts';
+import { QUESTION_SCOPES, REQUEST_STATUSES, isOpenRequestStatus } from '@hear-my-cart/contracts';
 import { toPaise } from '@hear-my-cart/domain/money';
 import { describe, expect, it } from 'vitest';
 
-import type {
-  BasketFacts,
-  BasketView,
-  ItemKey,
-  LineFacts,
-  OpenQuestion,
+import {
+  MAX_LATEST_CHANGES,
+  type BasketFacts,
+  type BasketView,
+  type ItemKey,
+  type LineChangeFacts,
+  type LineFacts,
+  type OpenQuestion,
 } from '../../../services/facade.js';
 import { amountInWords } from '../amount.js';
-import { billWords, lineWords, openAnswer, queryAnswer, requestStatusAnswer } from './index.js';
+import {
+  billWords,
+  lineWords,
+  openAnswer,
+  openAnswersInOneLine,
+  queryAnswer,
+  requestStatusAnswer,
+} from './index.js';
 import {
   AMOUNT_SAID,
   NOBODY_KNOWS,
@@ -18,6 +27,8 @@ import {
   SKU,
   UNAVAILABLE,
   breadReducedView,
+  change,
+  coffeeLoweredView,
   everyOpenQuestion,
   keyOf,
   line,
@@ -475,7 +486,9 @@ describe('[F02] the exact words of the main answers', () => {
   });
 
   it('[F02] an empty scope and an empty bill have true sentences of their own', () => {
-    expect(said(sample, 'line', 'removed')).toBe('No item was taken off your bill.');
+    expect(said(sample, 'line', 'removed')).toBe(
+      'No item was taken off your bill since you connected.',
+    );
     expect(said(view({ lines: [line(SKU.tea)] }), 'line', 'several')).toBe(
       'Every item on the bill has a quantity of one.',
     );
@@ -556,9 +569,305 @@ describe('[F02] the exact words of the main answers', () => {
       `Before discounts, your bill comes to one thousand one hundred forty rupees. Discounts take off forty rupees in all. ${now}`,
     );
     expect(said(bill, 'discountsTotal')).toBe('Discounts take forty rupees off your bill in all.');
+    // With no discount on the bill, an offer that waits is told, or that the offers are not known.
     expect(said(sample, 'totalBeforeDiscounts')).toBe(
-      `Every item on your bill is at its full price now. ${total}`,
+      `Every item on your bill is at its full price now. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it. ${total}`,
     );
+    expect(said(sampleView({ store: null }), 'totalBeforeDiscounts')).toBe(
+      `Every item on your bill is at its full price now. The store's offers cannot be checked right now. ${total}`,
+    );
+    expect(said(view({ lines: [line(SKU.tea)] }), 'totalBeforeDiscounts')).toBe(
+      'No item discount is listed on your bill. Your current total is one hundred sixty rupees.',
+    );
+  });
+
+  it('[F02] with no discount on the bill, the total before the discounts is what there is of discounts and offers, part by part, and then the total', () => {
+    for (const [name, bill] of BILLS) {
+      if (!bill.available || !bill.pricesComplete || !bill.discountsComplete) continue;
+      const onBill = bill.lines.filter(({ quantity }) => quantity !== 0);
+      if (onBill.length === 0 || onBill.some(({ discountPaise }) => discountPaise !== 0)) continue;
+      const offers = openAnswer(bill, asking('discountsTotal'), null);
+      const before = openAnswer(bill, asking('totalBeforeDiscounts'), null);
+      const now = queryAnswer(bill, { field: 'total' });
+      expect(before.next, name).toBe(offers.next);
+      expect(before.text, name).toBe(offers.next === null ? `${offers.text} ${now}` : offers.text);
+    }
+    const lines = nineLineView().lines.map((each) => ({ ...each, hasOffer: true }));
+    const store = nineLineView().lines.map(({ item: of, unitPricePaise }) => ({
+      item: of,
+      unitPricePaise,
+      offerPaise: 1_000,
+    }));
+    const many = nineLineView({ lines, store });
+    const first = openAnswer(many, asking('totalBeforeDiscounts'), null);
+    expect(first.text).toMatch(
+      /^Every item on your bill is at its full price now\. Instant coffee /,
+    );
+    expect(first.text).not.toContain('total');
+    expect(first.next).toBe(6);
+    const rest = openAnswer(many, asking('totalBeforeDiscounts'), null, 6);
+    expect(rest.text).toMatch(/^Honey has an offer .+ Your current total is [a-z ]+\.$/);
+    expect(rest.next).toBeNull();
+  });
+
+  it('[F02] what was taken off: a quantity that went down is told as the latest changes tell it, whatever is asked of it, and beside the items that are gone', () => {
+    const lowered = 'Instant coffee changed from two packets to one packet.';
+    const coffee = OPEN_BILLS['one coffee of two taken off'];
+    for (const ask of ['onBill', 'line', 'quantity', 'itemCount', 'unitCount', 'sum'] as const) {
+      expect(said(coffee, ask, 'removed'), ask).toBe(lowered);
+    }
+    expect(said(coffee, 'changes')).toBe(`Here is the latest change. ${lowered}`);
+    const both = OPEN_BILLS['one coffee of two and the bread taken off'];
+    expect(said(both, 'line', 'removed')).toBe(`Bread was taken off your bill. ${lowered}`);
+    expect(said(both, 'itemCount', 'removed')).toBe(
+      `One item was taken off your bill, bread. ${lowered}`,
+    );
+    expect(said(both, 'totalIfQuantity', 'removed', [], 1)).toBe(
+      `${lowered} With one loaf of bread added, your total would be nine hundred rupees. The bill has not changed. Your current total is eight hundred rupees.`,
+    );
+    for (const [name, bill] of BILLS) {
+      if (!bill.available) continue;
+      const lowers = ({ before, after }: LineChangeFacts): boolean =>
+        before !== null && after.quantity < before.quantity;
+      if (!bill.changes.some(lowers)) continue;
+      for (const question of everyOpenQuestion().filter(({ of }) => of === 'removed')) {
+        const { text } = openAnswer(bill, question, null);
+        expect(text, `${name}, ${question.ask}`).not.toMatch(
+          /No item was taken off your bill(?! completely\.)/,
+        );
+      }
+    }
+  });
+
+  it('[F02] what was taken off: that it is back is told when all of it is, several writes to one line are told as what is left of them, and an addition is none', () => {
+    const coffees = (quantity: number, version = 1): LineFacts =>
+      line(SKU.coffee, { quantity, version });
+    const after = (now: number, ...counts: readonly number[]): BasketFacts =>
+      coffeeLoweredView({
+        lines: [coffees(now)],
+        changes: counts
+          .slice(1)
+          .map((to, at) => change(coffees(counts[at] ?? 0, at + 1), coffees(to, at + 2), at + 2)),
+      });
+    const told = (bill: BasketFacts): string => said(bill, 'line', 'removed');
+    const none = 'No item was taken off your bill since you connected.';
+    const back = 'What was taken off your bill is back on it.';
+    expect(told(after(2, 2, 1, 2))).toBe(back);
+    expect(told(after(3, 2, 1, 3))).toBe(back);
+    expect(told(after(2, 2, 0, 2))).toBe(back);
+    expect(told(after(3, 2, 3))).toBe(none);
+    // One line is back, and another is not: what is still off is what the caller asked for.
+    const tea = (quantity: number, version: number): LineFacts =>
+      line(SKU.tea, { quantity, version });
+    const oneBack = coffeeLoweredView({
+      lines: [coffees(2, 3), tea(1, 2)],
+      changes: [
+        change(coffees(2), coffees(1, 2), 2),
+        change(coffees(1, 2), coffees(2, 3), 3),
+        change(tea(2, 1), tea(1, 2), 4),
+      ],
+    });
+    expect(told(oneBack)).toBe('Tea changed from two boxes to one box.');
+    expect(told(after(2, 3, 1, 2))).toBe(
+      'Instant coffee changed from three packets to two packets.',
+    );
+    expect(told(after(1, 3, 2, 1))).toBe(
+      'Instant coffee changed from three packets to one packet.',
+    );
+    // A discount that goes takes nothing off the bill.
+    const cheaper = line(SKU.rice, { discountPaise: 4_000 });
+    expect(told(sampleView({ changes: [change(cheaper, line(SKU.rice), 2)] }))).toBe(none);
+  });
+
+  describe('[F02] what was taken off, when the bill may not hold every change since the link', () => {
+    const lowered = 'Instant coffee changed from two packets to one packet.';
+    const gone = 'Bread was taken off your bill.';
+    const none = 'No item was taken off your bill since you connected.';
+    const noneGone = 'No item was taken off your bill completely.';
+    const latestOnly = 'I can tell only the latest three changes.';
+    const reduction = change(line(SKU.coffee, { quantity: 2 }), line(SKU.coffee, { version: 2 }));
+    /** The sample bill with one coffee, after these changes, with the bread gone from it or not. */
+    const after = (changes: BasketFacts['changes'], breadGone: boolean): BasketFacts => {
+      const lines = coffeeLoweredView().lines.filter(
+        ({ item: of }) => !breadGone || of.sku !== SKU.bread,
+      );
+      const removed = breadGone ? [line(SKU.bread, { quantity: 0, version: 2 })] : [];
+      // As the bill keeps them: the latest three.
+      return view({ lines, removed, changes: changes.slice(-MAX_LATEST_CHANGES) });
+    };
+    /**
+     * So many writes in a row that put the discount on the rice or take it away, and leave it without
+     * one, as the sample bill has it. No quantity goes down by them. The first is to the rice at this
+     * version: at one, nothing was written to it before.
+     */
+    const discountWrites = (count: number, first = 1): BasketFacts['changes'] => {
+      const rice = (writes: number): LineFacts =>
+        line(SKU.rice, {
+          version: writes + first,
+          discountPaise: (count - writes) % 2 === 0 ? 0 : 4_000,
+        });
+      return Array.from({ length: count }, (_, at) =>
+        change(rice(at), rice(at + 1), at + 10, 'riceOffer'),
+      );
+    };
+    const told = (bill: BasketFacts): string => said(bill, 'line', 'removed');
+
+    it.each([
+      { later: 1, whenNoneGone: lowered, whenGone: `${gone} ${lowered}` },
+      { later: 2, whenNoneGone: lowered, whenGone: `${gone} ${lowered}` },
+      {
+        later: 3,
+        whenNoneGone: `${noneGone} ${latestOnly}`,
+        whenGone: `${gone} ${latestOnly}`,
+      },
+    ])(
+      '[F02] $later later changes after a reduction, with no item gone and with one gone',
+      ({ later, whenNoneGone, whenGone }) => {
+        const changes = [reduction, ...discountWrites(later)];
+        expect(told(after(changes, false))).toBe(whenNoneGone);
+        expect(told(after(changes, true))).toBe(whenGone);
+      },
+    );
+
+    it('[F02] three changes that show all that was written to every line hide nothing: three items scanned after the link, or a line from its first version on', () => {
+      const scans = [SKU.rice, SKU.bread, SKU.tea].map((sku, at) =>
+        change(null, line(sku), at + 2),
+      );
+      const lines = coffeeLoweredView().lines.map((each) => ({ ...each, version: 1 }));
+      expect(told(view({ lines, changes: scans }))).toBe(none);
+      expect(told(view({ lines, changes: discountWrites(3) }))).toBe(none);
+      // The coffee was written to before them, and the rice in the second bill too.
+      expect(told(after(scans, false))).toBe(`${noneGone} ${latestOnly}`);
+      expect(told(view({ lines, changes: discountWrites(3, 2) }))).toBe(
+        `${noneGone} ${latestOnly}`,
+      );
+      expect(told(after([reduction, ...discountWrites(2, 2)], false))).toBe(
+        `${lowered} ${latestOnly}`,
+      );
+    });
+
+    it('[F02] what was taken off and is back is told as that only while no older change can be missing: another quantity may still be lower', () => {
+      const back = 'What was taken off your bill is back on it.';
+      const two = line(SKU.coffee, { quantity: 2, version: 3 });
+      const lines = coffeeLoweredView().lines.map((each) =>
+        each.item.sku === SKU.coffee ? two : each,
+      );
+      const again = change(line(SKU.coffee, { version: 2 }), two, 3);
+      const changes = [reduction, again];
+      expect(told(view({ lines, changes }))).toBe(back);
+      const more = [...changes, ...discountWrites(1, 4)];
+      expect(told(view({ lines, changes: more }))).toBe(`${noneGone} ${latestOnly}`);
+      // The coffee went down before these three changes to the tea, and is still one packet lower.
+      const tea = (quantity: number, version: number): LineFacts =>
+        line(SKU.tea, { quantity, version });
+      const teas = [
+        change(tea(1, 1), tea(2, 2), 3),
+        change(tea(2, 2), tea(1, 3), 4),
+        change(tea(1, 3), tea(2, 4), 5),
+      ];
+      const lower = coffeeLoweredView().lines.map((each) =>
+        each.item.sku === SKU.tea ? tea(2, 4) : each,
+      );
+      expect(told(view({ lines: lower, changes: teas }))).toBe(`${noneGone} ${latestOnly}`);
+    });
+
+    it('[F02] with no reduction among them: none was taken off while every change is known, and with three only that no item is gone completely', () => {
+      for (const known of [0, 1, 2]) {
+        expect(told(after(discountWrites(known), false)), String(known)).toBe(none);
+        expect(told(after(discountWrites(known), true)), String(known)).toBe(gone);
+      }
+      expect(told(after(discountWrites(3), false))).toBe(`${noneGone} ${latestOnly}`);
+      expect(told(after(discountWrites(3), true))).toBe(`${gone} ${latestOnly}`);
+    });
+
+    it('[F02] one change that stands for several writes the call missed, as the versions of its line show, may hide a reduction too', () => {
+      const tea = (quantity: number, version: number): LineFacts =>
+        line(SKU.tea, { quantity, version });
+      const unsure = `${noneGone} ${latestOnly}`;
+      // Four boxes, and then three; or a new line that was changed before the call heard of it.
+      expect(told(after([change(tea(1, 1), tea(3, 3))], false))).toBe(unsure);
+      expect(told(after([change(null, tea(1, 2))], false))).toBe(unsure);
+      expect(told(after([change(tea(1, 1), tea(3, 3))], true))).toBe(`${gone} ${latestOnly}`);
+      // One write each: nothing is hidden.
+      expect(told(after([change(tea(1, 4), tea(3, 5))], false))).toBe(none);
+      expect(told(after([change(null, tea(1, 1))], false))).toBe(none);
+    });
+
+    it('[F02] it is said once, whatever is asked, after all that was taken off and before a total that would be', () => {
+      const bill = after([reduction, ...discountWrites(2, 2)], true);
+      for (const question of everyOpenQuestion().filter(({ of }) => of === 'removed')) {
+        const { text } = openAnswer(bill, question, null);
+        const times = text.split(latestOnly).length - 1;
+        // What has changed is asked of the bill as a whole: its answer says itself what it tells.
+        const tells = question.ask !== 'changes' && text.includes(lowered);
+        expect(times, question.ask).toBe(tells ? 1 : 0);
+        if (times > 0) expect(text, question.ask).toContain(`${lowered} ${latestOnly}`);
+      }
+      expect(said(bill, 'totalIfQuantity', 'removed', [], 1)).toBe(
+        `${lowered} ${latestOnly} With one loaf of bread added, your total would be nine hundred rupees. The bill has not changed. Your current total is eight hundred rupees.`,
+      );
+    });
+
+    it('[F02] with a list that has more to give, it comes after the last part', () => {
+      const all = nineLineView().lines;
+      const removed = all.slice(0, -1).map((each) => ({ ...each, quantity: 0, version: 2 }));
+      // The one that is left was written to before the three changes.
+      const lines = all.slice(-1).map((each) => ({ ...each, version: 2 }));
+      const bill = nineLineView({ lines, removed, changes: discountWrites(3) });
+      const first = openAnswer(bill, asking('line', 'removed'), null);
+      expect(first.next).toBe(6);
+      expect(first.text).not.toContain(latestOnly);
+      const rest = openAnswer(bill, asking('line', 'removed'), null, 6);
+      expect(rest.next).toBeNull();
+      expect(rest.text.endsWith(` ${latestOnly}`)).toBe(true);
+    });
+
+    it('[F02] no other answer says it', () => {
+      const bill = after([reduction, ...discountWrites(3)], true);
+      for (const question of everyOpenQuestion().filter(({ of }) => of !== 'removed')) {
+        const { text } = openAnswer(bill, question, null);
+        expect(text, `${question.ask} ${question.of}`).not.toContain(latestOnly);
+      }
+    });
+  });
+
+  it('[F02] an item the words leave open is asked for by name, and is never said to be missing', () => {
+    const which = "I'm not sure which item you mean. Please ask about it by name.";
+    for (const ask of ['onBill', 'quantity', 'unitPrice', 'discount', 'totalIfRemoved'] as const) {
+      const question: OpenQuestion = { ...asking(ask, 'named'), unclear: true };
+      for (const bill of [sample, view(), sampleView({ discountsComplete: false })]) {
+        expect(openAnswer(bill, question, null)).toEqual({ text: which, next: null });
+      }
+    }
+  });
+
+  it('[F02] what the caller can ask the cashier for is left out while a request of theirs is open, by the open questions, the plain question and key 5; one that is closed does not count', () => {
+    const invites = /You can ask the cashier for (?:it|them)\. ?/;
+    const offer = 'Rice has an offer of forty rupees off, which is not on your bill yet.';
+    for (const status of REQUEST_STATUSES) {
+      const open = isOpenRequestStatus(status);
+      const latest = request(status, { kind: 'discountReview' });
+      const { text } = openAnswer(sample, asking('discount'), latest);
+      expect(text, status).toBe(open ? offer : `${offer} You can ask the cashier for it.`);
+    }
+    let left = 0;
+    for (const [name, bill] of BILLS) {
+      for (const question of everyOpenQuestion()) {
+        const free = openAnswer(bill, question, null, 0, true).text;
+        const held = openAnswer(bill, question, null, 0, false).text;
+        expect(held, name).toBe(free.replace(invites, '').trim());
+        expect(held, name).not.toMatch(/ask the cashier/);
+        if (held !== free) left += 1;
+      }
+      const lineIds = bill.available ? bill.lines.map(({ lineId }) => lineId) : [];
+      for (const lineId of [undefined, ...lineIds]) {
+        const key5 = { field: 'discount', ...(lineId === undefined ? {} : { lineId }) } as const;
+        const free = queryAnswer(bill, key5);
+        expect(queryAnswer(bill, key5, true)).toBe(free);
+        expect(queryAnswer(bill, key5, false), name).toBe(free.replace(invites, '').trim());
+      }
+    }
+    expect(left).toBeGreaterThan(20);
   });
 
   it('[F02] the total, the latest changes and the status are the answers there were, word for word', () => {
@@ -573,6 +882,78 @@ describe('[F02] the exact words of the main answers', () => {
         }
       }
     }
+  });
+});
+
+describe('[F02] the answers to several questions of one sentence, in one line', () => {
+  const sample = sampleView();
+  const total = 'Your current total is one thousand one hundred forty rupees.';
+  const inOneLine = (bill: BasketView, ...questions: readonly OpenQuestion[]): string =>
+    openAnswersInOneLine(bill, questions, null)
+      .map(({ text }) => text)
+      .filter((text) => text !== '')
+      .join(' ');
+  const noBread = asking('totalIfRemoved', 'named', [SKU.bread]);
+  const oneCoffee = asking('totalIfQuantity', 'named', [SKU.coffee], 1);
+  const withoutBread = 'Without bread, your total would be one thousand forty rupees.';
+  const withOneCoffee =
+    'With one packet of instant coffee, your total would be nine hundred rupees.';
+
+  it('[F02] two totals that would be: each its own, then once that each is worked out on its own, that the bill has not changed, and the current total', () => {
+    const close = `Each of these is worked out on its own. The bill has not changed. ${total}`;
+    expect(inOneLine(sample, noBread, oneCoffee)).toBe(`${withoutBread} ${withOneCoffee} ${close}`);
+    expect(inOneLine(sample, noBread, asking('quantity', 'named', [SKU.tea]), oneCoffee)).toBe(
+      `${withoutBread} Tea, one box. ${withOneCoffee} ${close}`,
+    );
+    // What is asked after the last of them comes after what closes them.
+    expect(inOneLine(sample, noBread, oneCoffee, asking('size', 'named', [SKU.tea]))).toBe(
+      `${withoutBread} ${withOneCoffee} ${close} Tea comes in a 250 g box.`,
+    );
+  });
+
+  it('[F02] one total that would be keeps its words, alone and beside other questions; beside one that would change nothing the current total is said once', () => {
+    const alone = openAnswer(sample, noBread, null).text;
+    expect(alone).toBe(`${withoutBread} The bill has not changed. ${total}`);
+    expect(inOneLine(sample, noBread)).toBe(alone);
+    expect(inOneLine(sample, asking('quantity', 'named', [SKU.tea]), noBread)).toBe(
+      `Tea, one box. ${alone}`,
+    );
+    const same = asking('totalIfQuantity', 'named', [SKU.coffee], 2);
+    expect(inOneLine(sample, same, noBread)).toBe(
+      `The register already shows two packets of instant coffee. ${withoutBread} The bill has not changed. ${total}`,
+    );
+    const noOffer = asking('totalIfOffer', 'named', [SKU.bread]);
+    expect(inOneLine(sample, same, noOffer)).toBe(
+      `The register already shows two packets of instant coffee. The store has no offer for bread. ${total}`,
+    );
+  });
+
+  it('[F02] an answer in the same words as one before it is said once', () => {
+    const which: OpenQuestion = { ...asking('unitPrice', 'named'), unclear: true };
+    const words = "I'm not sure which item you mean. Please ask about it by name.";
+    expect(openAnswersInOneLine(sample, [which, { ...which, ask: 'size' }], null)).toEqual([
+      { text: words, next: null },
+      { text: '', next: null },
+    ]);
+    const incomplete = sampleView({ pricesComplete: false });
+    expect(inOneLine(incomplete, noBread, oneCoffee)).toBe(
+      "I can't work that out, because the price information is incomplete.",
+    );
+  });
+
+  it('[F02] every other answer is as it is alone, with where its list goes on, on every bill; and what the caller can ask for follows the request', () => {
+    const others = everyOpenQuestion().filter(({ ask }) => !ask.startsWith('totalIf'));
+    for (const [name, bill] of BILLS) {
+      for (const question of others) {
+        for (const each of [null, request('DELIVERED')]) {
+          const answers = openAnswersInOneLine(bill, [question, noBread], each);
+          expect(answers[0], name).toEqual(openAnswer(bill, question, each));
+        }
+      }
+    }
+    expect(inOneLine(sample, asking('discount'))).toContain('You can ask the cashier for it.');
+    const held = openAnswersInOneLine(sample, [asking('discount'), noBread], null, false);
+    expect(held.map(({ text }) => text).join(' ')).not.toContain('You can ask');
   });
 });
 

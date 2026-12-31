@@ -63,9 +63,9 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  * - in an answer, that the item is not on the bill when the view does not hold it
  *   (`statedFrom` in `stated.ts`);
  * - in the answer to an open question (`statedByOpen` in `stated.ts`): what the store's list has of an
- *   item, its price, size and offer, that an item is not on the bill, and that no item was taken off;
- *   what the total would be, which is said of a bill that has not changed; and that another item was
- *   scanned since a count or a comparison was said;
+ *   item, its price, size and offer, that an item is not on the bill, that no item was taken off, and
+ *   that what was taken off is back; what the total would be, which is said of a bill that has not
+ *   changed; and that another item was scanned since a count or a comparison was said;
  * - that an item was removed and added again, in an answer, an alert or the status of a request. It
  *   stays true whatever the bill shows later. The quantity, size, price or discount said after it
  *   is told under the line the words are about; when none can be said, nothing is told of the item.
@@ -107,7 +107,8 @@ export interface SaidLine {
    * quantity (`statedFrom` in `stated.ts`). Empty when the view the words came from was not
    * available, when they state no such fact, as while the prices it needs are incomplete, and for a
    * line that states one and does not say which: an empty list alone does not show which of these
-   * it is.
+   * it is. A fact marked `unnamed` is one that the words rest on and do not say: they become false
+   * with it, and they are no answer to a caller who was told it before.
    */
   readonly states: readonly Question[];
   /** The call's clock as the line was rendered: no later than its send, so before its playback. */
@@ -177,8 +178,10 @@ export interface SpokenFactsWords {
   /**
    * The answer to a question from a view, as the call gives it when the caller asks; from a view
    * that is not available, why no fact can be given. It never throws. The same facts give the same
-   * words. So when a line stated a question, and its answer now states something too (`statedFrom`
-   * in `stated.ts`) in other words, the earlier answer is no longer the one the bill gives. What was
+   * words, but for whether the cashier can be asked for an offer, which is left out while a request of
+   * the caller is open, as read each time it is called. So when a line stated a question, and its
+   * answer now states something too (`statedFrom` in `stated.ts`) in words with another fact, the
+   * earlier answer is no longer the one the bill gives. What was
    * said can still be true then: the size or the unit price of an item that has since left the bill
    * or been scanned again, and the latest changes once there is a newer one. An answer that states
    * nothing shows nothing about an earlier one. So the record compares what each answer told, not

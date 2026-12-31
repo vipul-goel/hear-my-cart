@@ -73,6 +73,7 @@ import {
   itemLineOf,
   lineOf,
   repromptLine,
+  sendRemoval,
   stopReplays,
   wordsResolver,
 } from './key-lines-support.js';
@@ -2208,11 +2209,69 @@ describe('[F08] the record a call is built with', () => {
     expect(given.lineChangeKey).toBe(lineChangeKey);
     expect(given.speakingMs).toBe(estimatedSpeakingMs);
     expect(Object.keys(given.words).sort()).toEqual(['answer', 'feedLoss']);
-    expect(given.words.answer).toBe(queryAnswer);
     expect(given.words.feedLoss()).toBe(FEED_LOSS);
     expect(given.view()).toEqual({ available: false, reason: 'notLinked' });
     broken = true;
     expect(given.view()).toEqual({ available: false, reason: 'gap' });
+  });
+
+  it('[F02] its words for an answer are the call’s own; that the cashier can be asked for an offer is left out of them while a request of the caller is open, and when that cannot be read', async () => {
+    factory.deps.length = 0;
+    const h = await staffedCall();
+    const words = factory.deps.at(-1)?.words;
+    if (words === undefined) throw new Error('expected a record built');
+    const view = h.fakes.query.view();
+    const lineIds = view.available ? view.lines.map(({ lineId }) => lineId) : [];
+    const questions: readonly Question[] = [
+      ...(['total', 'repeats', 'changes', 'discount'] as const).map((field) => ({ field })),
+      ...lineIds.flatMap((lineId) =>
+        (['quantity', 'size', 'unitPrice', 'linePrice', 'discount'] as const).map((field) => ({
+          field,
+          lineId,
+        })),
+      ),
+    ];
+    const same = (mayAsk: boolean): void => {
+      for (const question of questions) {
+        const said = words.answer(view, question);
+        expect(said, JSON.stringify(question)).toBe(queryAnswer(view, question, mayAsk));
+      }
+    };
+    same(true);
+    expect(words.answer(view, DISCOUNTS)).toContain('You can ask the cashier for it.');
+    await sendRemoval(h);
+    same(false);
+    expect(words.answer(view, DISCOUNTS)).not.toContain('ask the cashier');
+    h.fakes.requests.update(openRequest(h).requestId, { status: 'DECLINED', decision: 'declined' });
+    same(true);
+
+    const { deps } = conversationHarness();
+    factory.deps.length = 0;
+    const request = { ...deps.facades.request, open: () => throwing('open') };
+    conversationParts({ ...deps, facades: { ...deps.facades, request } });
+    const unread = factory.deps.at(-1)?.words;
+    expect(unread?.answer(view, DISCOUNTS)).toBe(queryAnswer(view, DISCOUNTS, false));
+  });
+
+  it('[T13][F02] a discount that goes off the bill as it is being told is corrected with the offer that waits now; that the cashier can be asked for it is said with no request open, and not with one open', async () => {
+    const offered = 'Rice has an offer of forty rupees off, which is not on your bill yet.';
+    for (const open of [false, true]) {
+      const h = await staffedCall();
+      h.fakes.register.setDiscount(RICE, 4_000);
+      await h.settle(5_000);
+      if (open) await sendRemoval(h);
+      await h.settle(20_000);
+      h.fresh();
+      await press(h, '5');
+      expect(h.fresh()).toEqual(['Rice has a discount of forty rupees.']);
+      h.fakes.register.setDiscount(RICE, 0);
+      await h.settle(3_000);
+      const said = h.fresh();
+      expect(said, String(open)).toContain(
+        open ? offered : `${offered} You can ask the cashier for it.`,
+      );
+      expect(said.join(' ').includes('You can ask the cashier'), String(open)).toBe(!open);
+    }
   });
 
   it('[T06] the session it is handed with a notice has speech, whether speech is paused and whether the call is over, and no more: no consent gate, no input, no turns and no end of the call; each is frozen', async () => {

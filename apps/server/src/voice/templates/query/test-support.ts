@@ -271,9 +271,63 @@ const withoutBread = (): LineFacts[] =>
   sampleLines().filter(({ item: { sku } }) => sku !== SKU.bread);
 const noBread = line(SKU.bread, { quantity: 0 });
 
+/** The sample bill after the cashier took one of the two packets of coffee off. */
+export function coffeeLoweredView(parts: Parameters<typeof view>[0] = {}): BasketFacts {
+  const two = line(SKU.coffee, { quantity: 2 });
+  const one = line(SKU.coffee, { version: 2 });
+  const lines = sampleLines().map((each) => (each.item.sku === SKU.coffee ? one : each));
+  return view({ lines, changes: [change(two, one)], ...parts });
+}
+
 /** Bills of every kind, by what each is. */
 export const OPEN_BILLS = {
   'the sample bill': sampleView(),
+  'one coffee of two taken off': coffeeLoweredView(),
+  'one coffee of two and the bread taken off': coffeeLoweredView({
+    lines: [line(SKU.coffee, { version: 2 }), line(SKU.rice), line(SKU.tea)],
+    removed: [noBread],
+    changes: [
+      change(line(SKU.coffee, { quantity: 2 }), line(SKU.coffee, { version: 2 })),
+      change(line(SKU.bread), noBread, 3),
+    ],
+  }),
+  'three changes, and nothing taken off by them': sampleView({
+    changes: [SKU.rice, SKU.bread, SKU.tea].map((sku, at) => change(null, line(sku), at + 2)),
+  }),
+  'three changes, one coffee of two and the bread taken off by them': coffeeLoweredView({
+    lines: [line(SKU.coffee, { version: 2 }), line(SKU.rice), line(SKU.tea)],
+    removed: [noBread],
+    changes: [
+      change(line(SKU.coffee, { quantity: 2 }), line(SKU.coffee, { version: 2 })),
+      change(line(SKU.bread), noBread, 3),
+      change(null, line(SKU.tea), 4),
+    ],
+  }),
+  'one coffee of two taken off and put back': sampleView({
+    lines: sampleLines().map((each) =>
+      each.item.sku === SKU.coffee ? line(SKU.coffee, { quantity: 2, version: 3 }) : each,
+    ),
+    changes: [
+      change(line(SKU.coffee, { quantity: 2 }), line(SKU.coffee, { version: 2 })),
+      change(line(SKU.coffee, { version: 2 }), line(SKU.coffee, { quantity: 2, version: 3 }), 3),
+    ],
+  }),
+  'one coffee of two taken off and put back, and the rice written to before that': sampleView({
+    lines: sampleLines().map((each) => {
+      if (each.item.sku === SKU.rice) return line(SKU.rice, { version: 5 });
+      return each.item.sku === SKU.coffee ? line(SKU.coffee, { quantity: 2, version: 3 }) : each;
+    }),
+    changes: [
+      change(line(SKU.coffee, { quantity: 2 }), line(SKU.coffee, { version: 2 })),
+      change(line(SKU.coffee, { version: 2 }), line(SKU.coffee, { quantity: 2, version: 3 }), 3),
+      change(
+        line(SKU.rice, { version: 4, discountPaise: 4_000 }),
+        line(SKU.rice, { version: 5 }),
+        4,
+        'riceOffer',
+      ),
+    ],
+  }),
   'the rice offer applied': reducedView(),
   'a discount on the bread, the rice offer waiting': breadReducedView(),
   'an empty bill': view(),
@@ -332,15 +386,20 @@ const NAMED: readonly (readonly ItemKey[])[] = [
 ];
 const NUMBERS = [0, 1, 2, -1, 3, 99, 100, -99, 0.5, Number.NaN];
 
-/** Every ask over every scope, with several lists of named items and several numbers. */
+/**
+ * Every ask over every scope, with several lists of named items and several numbers, and every ask
+ * about an item that the words of the caller leave open.
+ */
 export function everyOpenQuestion(): readonly OpenQuestion[] {
   return OPEN_ASKS.flatMap((ask) => {
     const numbers = ask === 'totalIfQuantity' || ask === 'totalIfChange' ? NUMBERS : [0];
-    return QUESTION_SCOPES.flatMap((of) =>
+    const unclear: OpenQuestion = { ask, of: 'named', items: [], number: 0, unclear: true };
+    const clear = QUESTION_SCOPES.flatMap((of) =>
       (of === 'named' ? NAMED : [[]]).flatMap((items) =>
-        numbers.map((number) => ({ ask, of, items, number })),
+        numbers.map((number): OpenQuestion => ({ ask, of, items, number })),
       ),
     );
+    return [...clear, unclear];
   });
 }
 

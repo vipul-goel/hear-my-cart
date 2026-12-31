@@ -203,6 +203,12 @@ export interface Question {
    * about, or absent to list every discount.
    */
   readonly lineId?: LineId;
+  /**
+   * Only on what a line states of the bill (`Utterance.states`). Set when its words rest on this fact
+   * and do not say it: the price of a line that lost a comparison, or that went into a sum. The words
+   * can become false by it, and nobody has been told it by them.
+   */
+  readonly unnamed?: true;
 }
 
 /** An item of the store's catalog, whether it is on the bill or not. */
@@ -215,13 +221,15 @@ export interface ItemKey {
  * One question that is more than a single fact of one line, with its items already resolved. `items`
  * lists them when it is about named ones, and is empty for every other scope and for the bill as a
  * whole. `number` is the quantity of `totalIfQuantity`, the change of `totalIfChange`, and 0 for
- * every other ask.
+ * every other ask. `unclear` marks a question about a named item where the words do not say which one:
+ * `items` is then empty, and the answer says that, and not that the item could not be found.
  */
 export interface OpenQuestion {
   readonly ask: OpenAsk;
   readonly of: QuestionScope;
   readonly items: readonly ItemKey[];
   readonly number: number;
+  readonly unclear?: true;
 }
 
 /**

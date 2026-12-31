@@ -874,6 +874,17 @@ describe('[T13] only what the bill makes false is corrected', () => {
       [asking('discount'), breadReduced, []],
       [asking('unitPrice', 'named', SKU.filterCoffee), oneCoffee, []],
       [asking('noData'), oneCoffee, []],
+      // A comparison: the line that takes the place of the one that was named, and it alone.
+      [
+        asking('dearest'),
+        { lines: sampleWith(line(SKU.tea, { quantity: 4, version: 2 })) },
+        ['The line price of tea is six hundred forty rupees, for four boxes.'],
+      ],
+      [
+        asking('mostUnits'),
+        { lines: sampleWith(line(SKU.tea, { quantity: 4, version: 2 })) },
+        ['Tea. Four boxes are on the register.'],
+      ],
     ];
     for (const [question, after, expected] of cases) {
       const b = linked();
@@ -892,6 +903,107 @@ describe('[T13] only what the bill makes false is corrected', () => {
     b.change({ lines: soap, store: nine.store });
     b.wait(60_000);
     expect(b.words(), 'the seventh line on was not read out yet').toEqual([]);
+  });
+
+  describe('[T13] an answer that is worked out from a value and does not say it', () => {
+    const asking = (
+      ask: OpenQuestion['ask'],
+      of: OpenQuestion['of'] = 'all',
+      ...skus: readonly string[]
+    ): OpenQuestion => ({ ask, of, items: skus.map(keyOf), number: 0 });
+    const teas = (quantity: number): LineFacts => line(SKU.tea, { quantity, version: 2 });
+    const TEA_PRICE: Question = { field: 'linePrice', lineId: lineIdOf(SKU.tea) };
+    const TEA_QUANTITY: Question = { field: 'quantity', lineId: lineIdOf(SKU.tea) };
+    const TWO_FOR_320 = 'The line price of tea is three hundred twenty rupees, for two boxes.';
+    const TWO_BOXES = 'Tea. Two boxes are on the register.';
+
+    /** The tea is told, there are two of it then, and this is asked before the correction is said. */
+    function toldThenAsked(told: Question, question: OpenQuestion): string[] {
+      const b = linked({ bill: view({ lines: sampleWith(coffees(5)) }) });
+      b.tell(told);
+      b.wait(500);
+      b.change({ lines: sampleWith(coffees(5), teas(2)) });
+      b.wait(200);
+      b.tellOpen(question);
+      b.wait(60_000);
+      return b.words();
+    }
+
+    it.each([
+      {
+        name: 'the highest price',
+        told: TEA_PRICE,
+        asked: asking('dearest'),
+        expected: TWO_FOR_320,
+      },
+      {
+        name: 'the lowest price',
+        told: TEA_PRICE,
+        asked: asking('cheapest'),
+        expected: TWO_FOR_320,
+      },
+      {
+        name: 'a sum',
+        told: TEA_PRICE,
+        asked: asking('sum', 'named', SKU.coffee, SKU.tea),
+        expected: TWO_FOR_320,
+      },
+      {
+        name: 'the largest quantity',
+        told: TEA_QUANTITY,
+        asked: asking('mostUnits'),
+        expected: TWO_BOXES,
+      },
+      { name: 'a count', told: TEA_QUANTITY, asked: asking('unitCount'), expected: TWO_BOXES },
+    ])(
+      '[T13] $name leaves the correction of what was said before as it is',
+      ({ told, asked, expected }) => {
+        expect(toldThenAsked(told, asked)).toEqual([expected]);
+      },
+    );
+
+    it('[T13] one that names the item and gives its value takes the correction back, as any answer does', () => {
+      const b = linked();
+      b.tell(TEA_PRICE);
+      b.wait(500);
+      b.change({ lines: sampleWith(teas(4)) });
+      b.wait(200);
+      b.tellOpen(asking('dearest'));
+      b.wait(60_000);
+      expect(b.words()).toEqual([]);
+    });
+
+    it.each([
+      { first: asking('dearest'), then: asking('cheapest') },
+      { first: asking('cheapest'), then: asking('sum', 'named', SKU.coffee, SKU.bread, SKU.tea) },
+      { first: asking('unitCount'), then: asking('mostUnits') },
+    ])(
+      '[T13] $first.ask that turned false is corrected, once, also when $then.ask was asked in between and does not say the value either',
+      ({ first, then }) => {
+        const b = linked({ bill: view({ lines: sampleWith(coffees(5)) }) });
+        b.tellOpen(first);
+        b.wait(500);
+        b.change({ lines: sampleWith(coffees(5), teas(2)) });
+        b.wait(200);
+        b.tellOpen(then);
+        b.wait(200);
+        b.tellOpen(then);
+        b.wait(60_000);
+        expect(b.words()).toEqual([first.ask === 'unitCount' ? TWO_BOXES : TWO_FOR_320]);
+      },
+    );
+
+    it('[T13] it is corrected itself when a value under it changes, and a value said before is then told once', () => {
+      const b = linked();
+      b.tell(TEA_PRICE);
+      b.tellOpen(asking('dearest'));
+      b.wait(500);
+      b.change({ lines: sampleWith(teas(4)) });
+      b.wait(60_000);
+      expect(b.words()).toEqual([
+        'The line price of tea is six hundred forty rupees, for four boxes.',
+      ]);
+    });
   });
 
   it('[T13] what an outcome, an alert or an answer has told since is left out, and with nothing left there is no correction', () => {

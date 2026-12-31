@@ -1,3 +1,4 @@
+import type { BasketView, Question } from '../../../services/facade.js';
 import { createSpokenFacts } from '../../session/facts/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
@@ -18,7 +19,12 @@ import {
   type Resolver,
 } from '../types.js';
 import { createWelcomeMenu, estimatedSpeakingMs } from '../welcome/index.js';
-import { NO_VIEW, createConversationFlow, type ConversationParts } from './conversation.js';
+import {
+  NO_VIEW,
+  createConversationFlow,
+  mayAskCashier,
+  type ConversationParts,
+} from './conversation.js';
 import { createKeyPlaces } from './key-places.js';
 import { recordListener, type NoticeListener } from './notice-listeners.js';
 
@@ -57,7 +63,9 @@ function resolverFor(deps: DialogDeps): Resolver {
  * The notice listeners of the call: its record of spoken facts (`session/facts`), one for each
  * call. The record gets the call's clock and timers, a read of the bill, and the words it may say,
  * from the templates and helpers the dialogs use; it gets no facade, no consent gate and no way to
- * end the call. If it cannot be built, the call has no listener and goes on without one.
+ * end the call. Its words for an answer leave out that the cashier can be asked for an offer while a
+ * request of the caller is open, or when that cannot be read (`mayAskCashier`). If it cannot be
+ * built, the call has no listener and goes on without one.
  */
 function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
   try {
@@ -73,7 +81,17 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
           return NO_VIEW;
         }
       },
-      words: Object.freeze({ answer: queryAnswer, feedLoss: () => sessionPrompts.feedLoss() }),
+      words: Object.freeze({
+        // Only words about discounts say what the cashier can be asked for. Whether they may is read
+        // as each correction is worded, as for an answer.
+        answer: (view: BasketView, question: Question): string =>
+          queryAnswer(
+            view,
+            question,
+            question.field !== 'discount' || mayAskCashier(facades.request),
+          ),
+        feedLoss: () => sessionPrompts.feedLoss(),
+      }),
       lineChangeKey,
       speakingMs: estimatedSpeakingMs,
     });

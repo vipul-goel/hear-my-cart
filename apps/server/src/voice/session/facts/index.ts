@@ -4,7 +4,7 @@
  * about its own words (`Utterance.states`).
  */
 export { createSpokenFacts } from './record.js';
-export { statedByOpen, statedByStatus, statedFrom } from './stated.js';
+export { onceEach, statedByOpen, statedByStatus, statedFrom } from './stated.js';
 export type {
   CreateSpokenFacts,
   FactsSession,

@@ -22,6 +22,7 @@ import {
   MORE_ON_THE_LIST,
   SHALL_I_GO_ON,
   THREE_AT_A_TIME,
+  WITHOUT_THE_CONDITION,
   besideWords,
   billVersion,
   leftRequests,
@@ -68,6 +69,37 @@ describe('[F02] the answers to the questions of one sentence are one line', () =
     expect(words).toBe(
       `${textOf(bill, TOTAL)} ${textOf(bill, HOW_MANY)} I can answer three questions at a time. Please ask the rest again.`,
     );
+  });
+
+  it('[F02] what two answers would both say is said once: what closes two totals that would be, and the same words', () => {
+    const bill = sampleView();
+    const without = (sku: string): OpenQuestion => asking('totalIfRemoved', 'named', [sku]);
+    const { words, states } = openAnswers(
+      bill,
+      null,
+      several(without(SKU.bread), without(SKU.tea)),
+      true,
+    );
+    expect(words).toBe(
+      `Without bread, your total would be one thousand forty rupees. Without tea, your total would be nine hundred eighty rupees. Each of these is worked out on its own. The bill has not changed. ${textOf(bill, TOTAL)}`,
+    );
+    expect(states).toEqual([{ field: 'total' }]);
+    const unclear: OpenQuestion = { ...asking('quantity', 'named'), unclear: true };
+    const twice = openAnswers(bill, null, several(unclear, { ...unclear, ask: 'size' }), true);
+    expect(twice.words).toBe("I'm not sure which item you mean. Please ask about it by name.");
+  });
+
+  it('[F02] what the cashier can be asked for goes with whether the caller may ask, in every line with answers', () => {
+    const offered = 'You can ask the cashier for it.';
+    const bill = sampleView();
+    const all = (mayAsk: boolean): readonly string[] => [
+      openAnswers(bill, null, several(DISCOUNTS), true, mayAsk).words,
+      besideWords(bill, null, { ...several(DISCOUNTS), left: [] }, mayAsk).words,
+      nextPart(bill, null, { question: DISCOUNTS, from: 0, bill: billVersion(bill) }, true, mayAsk)
+        .words,
+    ];
+    for (const words of all(true)) expect(words).toContain(offered);
+    for (const words of all(false)) expect(words).not.toContain('ask the cashier');
   });
 
   it('[F08] it states every fact of its answers once, and of a status what the status states', () => {
@@ -273,6 +305,16 @@ describe('[T06] what a sentence held beside its request', () => {
     });
   });
 
+  it('[F05] that a condition is not passed on is the last sentence, after the answers and what was left', () => {
+    const bill = sampleView();
+    const held = beside({ questions: [TOTAL], more: true, left: LEFT });
+    const { words, states } = besideWords(bill, null, held, true, true);
+    expect(words).toBe(
+      `${besideWords(bill, null, held).words} I can't pass on a condition, so this is the request without it.`,
+    );
+    expect(states).toEqual(besideWords(bill, null, held).states);
+  });
+
   it('[T06] it never asks whether to go on with a list, whatever the list has more to give', () => {
     const { words } = besideWords(NINE, null, beside({ questions: [THE_BILL], left: LEFT }));
     expect(words).toBe(`${textOf(NINE, THE_BILL)} ${MORE_ON_THE_LIST} ${leftRequests(NINE, LEFT)}`);
@@ -286,6 +328,7 @@ it('[T12] none of these sentences names a key, and only one asks anything', () =
     MORE_ON_THE_LIST,
     BILL_HAS_CHANGED,
     ALL_RIGHT,
+    WITHOUT_THE_CONDITION,
     leftRequests(sampleView(), [{ what: null, item: null }]),
   ];
   for (const words of [...sentences, SHALL_I_GO_ON]) {

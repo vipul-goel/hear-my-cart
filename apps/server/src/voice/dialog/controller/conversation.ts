@@ -102,6 +102,7 @@ import {
 import type { NoticeListener } from './notice-listeners.js';
 import {
   ALL_RIGHT,
+  WITHOUT_THE_CONDITION,
   besideWords,
   nextPart,
   openAnswers,
@@ -241,14 +242,17 @@ import {
  *
  * Open questions (`sayOpenAnswers`, `open-answers.ts`). The answers to the one to three questions of a
  * sentence are one line, in the order asked, each in the query templates' words, and worded as the
- * line is sent, from the view and the latest request read then. When the sentence held more, the line
+ * line is sent, from the view and the latest request read then. What closes two answers about what the
+ * total would be is said once, after the last of them. When the sentence held more, the line
  * says that the call answers three at a time. It states what its answers state of the bill, a status
  * among them included, and is an answer in every other respect: it sets the row of failures back, the
  * question of a confirmation that waits is read again after it, and 7 says it again as things stand
  * then. A status asked for among the questions offers nothing to withdraw: 6 and a question about the
- * status alone do.
+ * status alone do. An answer about an offer, to an open question, to a question about one fact and to
+ * 5, says that the caller can ask the cashier for it only while no request of theirs is open as the
+ * line is sent (`mayAskCashier`).
  *
- * What stands beside a request (`sayBeside`). A sentence can hold questions, or further requests,
+ * What stands beside a request (`besideLine`). A sentence can hold questions, or further requests,
  * beside the request that is taken up (`Beside`). They are one line, before anything the request leads
  * to: the answers, as above, and then which requests are still to be asked, each by the name of its
  * item only while the view gives that item as the line is sent. Then the change, the question back,
@@ -257,6 +261,15 @@ import {
  * counts as worked out, not the row of failures, and not which question is read again. The line asks
  * nothing, and no request but the first is drafted for it. After answers, the recovery prompt says
  * that it did not catch the rest.
+ *
+ * A condition on a request (`proposeWithoutCondition`). A request that the caller tied to a condition
+ * is drafted without it, since no cashier is told of one. Right before the readback the caller hears
+ * that the condition is not passed on: as the last sentence of the line above, or, with no such line,
+ * as an aside (`FlowSpeechQueue.sayAside`), and after the line that names a request the new one
+ * replaced. The sentence belongs to that first readback: it has no words when none follows, as when
+ * the change is refused or the bill cannot be checked, and a repeat and every later reading leave it
+ * out. It asks nothing and names no key. The gate is not told of it: an answer said during it comes
+ * too early, as one during the readback does, and a yes that counts sends the request as it was read.
  *
  * Shall I go on (`listLeft`, `wentOn`). An answer whose list has more to give ends by asking whether
  * to go on, when nothing waits for an answer as the line is sent and a yes said next would be taken up
@@ -748,7 +761,7 @@ import {
  *   state when the line says so, and with a read of the view for that moment, which is made only if
  *   the listener asks. The lines that say what they state: the answer to a question about the bill
  *   (`answer`), the answers to open questions, alone or beside a request (`sayOpenAnswers`,
- *   `sayBeside`), the request's status (`sayStatus`, `statedByStatus`), the resolver's refusals
+ *   `besideLine`), the request's status (`sayStatus`, `statedByStatus`), the resolver's refusals
  *   (`sayResolution`, `statedByRefusal`), the earlier answer said again in place of a line of the
  *   keypad menu, as it was first queued (`repeatLast`), and the lines of the outcomes, alerts,
  *   guided and draft dialogs that are queued with it (`Utterance.states`). The words are never read
@@ -958,6 +971,41 @@ interface SaidOutcome {
 
 /** The view when it cannot be read: words from it state no fact about the bill. */
 export const NO_VIEW: BasketView = Object.freeze({ available: false, reason: 'gap' });
+
+/**
+ * Whether an answer may say that the caller can ask the cashier for an offer, read as its line is
+ * worded: only while no request of theirs is open, since the call would refuse another one. When the
+ * request cannot be read it may not: an offer that the call might refuse is worse than none. A
+ * request that only waits for its yes has not been sent, and one that is closed no longer counts.
+ */
+export function mayAskCashier(request: Pick<DialogDeps['facades']['request'], 'open'>): boolean {
+  try {
+    return request.open() === null;
+  } catch {
+    return false;
+  }
+}
+
+/** `session` in every part but one: after each aside queued through its speech queue, `then` runs. */
+function afterAsides(session: FlowSession, then: () => void): FlowSession {
+  const { sayAside } = session.speech;
+  if (sayAside === undefined) return session;
+  const speech: FlowSession['speech'] = Object.freeze({
+    ...session.speech,
+    sayAside: (render: () => string): UtteranceId => {
+      const id = sayAside(render);
+      then();
+      return id;
+    },
+  });
+  return Object.freeze({
+    ...session,
+    speech,
+    get ended(): boolean {
+      return session.ended;
+    },
+  });
+}
 
 const GUIDED_CONTEXTS: ReadonlySet<KeypadContext> = new Set<KeypadContext>([
   'guidedItems',
@@ -1760,6 +1808,26 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
   };
 
+  /**
+   * Queues a line that is said once, as an aside: 7, a repeat and a copy after a platform error leave
+   * it out. With a session that has no asides it is a line that 7 passes over, as the lines of the
+   * keypad menu are. Gives its id, or null as `say` does.
+   */
+  const sayOnce = (target: FlowSession, render: () => string): UtteranceId | null => {
+    const { sayAside } = target.speech;
+    if (sayAside === undefined) {
+      const id = say(target, render);
+      if (id !== null) watched.markMenuLines(target, [id]);
+      return id;
+    }
+    try {
+      return sayAside(render);
+    } catch {
+      failed('say');
+      return null;
+    }
+  };
+
   /* Lines that name keys: placed as they are queued, withdrawn once their place is left. */
 
   /** Places lines just queued in the context the call is in now. */
@@ -2453,7 +2521,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       () => {
         shown = viewNow();
         questionAnswered(() => statedFrom(shown, question));
-        return queryAnswer(shown, question);
+        return queryAnswer(shown, question, mayAskCashier(facades.request));
       },
       () => statedFrom(shown, question),
     );
@@ -2471,7 +2539,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /**
    * One line with the answers to open questions, worded as it is sent from the view and the latest
    * request read then: `words` gives them, told whether the line may ask to go on with a list
-   * (`mayAskToGoOn`). The view is read first, since reading it can end the confirmation. As the line
+   * (`mayAskToGoOn`), and whether it may tell what the cashier can be asked for (`mayAskCashier`). The
+   * view is read first, since reading it can end the confirmation. As the line
    * is sent, where the list goes on is kept (`listLeft`; see "Shall I go on"), and any earlier such
    * place is gone. The line says what its words state of the bill, and when they state something the
    * draft dialog is told that a question was answered, as in `answer`.
@@ -2483,19 +2552,27 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const sayOpenAnswers = (
     target: FlowSession,
     withStatus: boolean,
-    words: (view: BasketView, request: Request | null, asks: boolean) => OpenAnswerLine,
+    words: (
+      view: BasketView,
+      request: Request | null,
+      asks: boolean,
+      mayAsk: boolean,
+    ) => OpenAnswerLine,
   ): void => {
     let said: OpenAnswerLine | null = null;
-    const worded = (): string => {
+    const now = (asks: () => boolean): OpenAnswerLine => {
       const view = viewNow();
-      const line = words(view, latestRequest(), mayAskToGoOn(target));
+      return words(view, latestRequest(), asks(), mayAskCashier(facades.request));
+    };
+    const worded = (): string => {
+      const line = now(() => mayAskToGoOn(target));
       said = line;
       listLeft = line.place;
       questionAnswered(() => line.states);
       return line.words;
     };
     if (withStatus) statusLines.add(worded);
-    const asksBack = mayAskToGoOn(target) && words(viewNow(), latestRequest(), true).place !== null;
+    const asksBack = mayAskToGoOn(target) && now(() => true).place !== null;
     say(target, worded, () => said?.states ?? [], { asksBack });
   };
 
@@ -2507,17 +2584,27 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * `failure` says that the request gets a line for words the call could not take up. The draft dialog
    * is then not told that a question was answered: the request decides what the turn does to the
    * failures in a row, and the row must not be set back after it was counted.
+   * `unconditioned` says, as the line is sent, whether it ends with the sentence that a condition is
+   * not passed on (`proposeWithoutCondition`).
+   * Gives what queues the line, for a line whose place among others is not settled yet.
    */
-  const sayBeside = (target: FlowSession, beside: Beside, failure: boolean): void => {
+  const besideLine = (
+    target: FlowSession,
+    beside: Beside,
+    failure: boolean,
+    unconditioned: () => boolean = () => false,
+  ): (() => UtteranceId | null) => {
     let stated: readonly Question[] = [];
     const worded = (): string => {
-      const { words, states } = besideWords(viewNow(), latestRequest(), beside);
+      const view = viewNow();
+      const mayAsk = mayAskCashier(facades.request);
+      const { words, states } = besideWords(view, latestRequest(), beside, mayAsk, unconditioned());
       stated = states;
       if (!failure) questionAnswered(() => states);
       return words;
     };
     if (asksStatus(beside.questions)) statusLines.add(worded);
-    say(target, worded, () => stated);
+    return () => say(target, worded, () => stated);
   };
 
   /**
@@ -2662,16 +2749,68 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * last until now is no longer the last thing said (`saidOutcomeLast`). A refused change leaves
    * that as it is. Gives back what the change came to, which matters only for one asked for in
    * speech.
+   * `gone` runs when the dialog has queued its line that names the request the new one replaces, which
+   * comes right before the readback.
    */
-  const propose = (target: FlowSession, change: ProposedChange): CameTo => {
-    const forChange = statusSayingView(target, sayingNow(target));
+  const propose = (target: FlowSession, change: ProposedChange, gone?: () => void): CameTo => {
+    const saying = statusSayingView(target, sayingNow(target));
+    let proposing = true;
+    const forChange =
+      gone === undefined
+        ? saying
+        : afterAsides(saying, () => {
+            // The dialog may keep the view, and what it queues later is no part of this change.
+            if (proposing) gone();
+          });
     const made = watched.watch(() => draft.propose(change, forChange));
+    proposing = false;
     if (made.threw) failed('propose');
     else if (draftMade(made.result)) saidBeforeReadback = watched.saidCount(target);
     const refusal = made.threw ? null : refusalOf(made.result);
     if (made.threw || refusal === 'requestOpen') place(made.queued.said, 'menu');
     syncFromGate(target);
     return refusal === 'basketClosed' || refusal === 'notLinked' ? 'noCheckout' : null;
+  };
+
+  /**
+   * A change that the caller tied to a condition: proposed as any other, with the sentence that the
+   * condition is not passed on right before the readback (see "A condition on a request"). It is the
+   * last sentence of the line with what the sentence held beside the request, or a line of its own
+   * with none. A request that this one replaces is named before that line, so the line is queued again
+   * once the draft dialog has named it.
+   * The sentence is said only while the confirmation that this change opened is still read for the
+   * first time as the line is sent: so not when the change was refused, nor when the line is said
+   * again after that confirmation is over.
+   */
+  const proposeWithoutCondition = (
+    target: FlowSession,
+    change: ProposedChange,
+    beside: Beside | null,
+  ): CameTo => {
+    let opened: ConfirmationId | undefined;
+    const readingId = (): ConfirmationId | undefined => {
+      try {
+        const pending = target.gate.pending();
+        return pending?.state === 'reading' ? pending.id : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const unconditioned = (): boolean =>
+      billCheckable() && opened !== undefined && readingId() === opened;
+    const alone = beside === null || (beside.questions.length === 0 && beside.left.length === 0);
+    const queue = alone
+      ? () => sayOnce(target, () => (unconditioned() ? WITHOUT_THE_CONDITION : ''))
+      : besideLine(target, beside, false, unconditioned);
+    const waited = pendingId(target);
+    let queued = queue();
+    const cameTo = propose(target, change, () => {
+      if (queued !== null) takeBack(target, queued);
+      queued = queue();
+    });
+    const reading = readingId();
+    if (reading !== waited) opened = reading;
+    return cameTo;
   };
 
   /** Follows a step of the guided menu: one of its contexts, the linked call, or a change. */
@@ -3320,7 +3459,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * new, while no confirmation is pending; any other resolution but an abandoned one leaves it behind
    * (see "The line nobody heard"). Help, a repeat and the status get what the same wish gets when
    * the closed list reads it (`routeSpeech`). What the sentence held beside its request is said first
-   * (`sayBeside`), and then the request goes the way it goes when it was said alone.
+   * (`besideLine`), and then the request goes the way it goes when it was said alone.
    */
   const route = (target: FlowSession, resolution: Resolution): CameTo => {
     const unheard = resolution.kind === 'abandoned' ? null : takeUnheard(target);
@@ -3329,7 +3468,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     const nth = countTurn(target, resolution);
     const beside = heldBeside(resolution);
-    if (beside !== null) sayBeside(target, beside, failedToTakeUp(resolution));
+    if (resolution.kind === 'change' && resolution.conditional === true) {
+      return proposeWithoutCondition(target, resolution.change, beside);
+    }
+    if (beside !== null) besideLine(target, beside, failedToTakeUp(resolution))();
     switch (resolution.kind) {
       case 'query':
         answer(target, resolution.question);
@@ -3382,8 +3524,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       case 'clarify':
         return askBack(target, resolution) ? 'askedBack' : null;
       case 'questions':
-        sayOpenAnswers(target, asksStatus(resolution.questions), (view, request, asks) =>
-          openAnswers(view, request, resolution, asks),
+        sayOpenAnswers(target, asksStatus(resolution.questions), (view, request, asks, mayAsk) =>
+          openAnswers(view, request, resolution, asks, mayAsk),
         );
         return null;
       case 'refuse':
@@ -3723,7 +3865,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     noFailure();
     if (reply === 'enough') say(target, () => ALL_RIGHT);
     else {
-      sayOpenAnswers(target, false, (view, request, asks) => nextPart(view, request, list, asks));
+      sayOpenAnswers(target, false, (view, request, asks, mayAsk) =>
+        nextPart(view, request, list, asks, mayAsk),
+      );
     }
     return true;
   };
@@ -3984,17 +4128,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * What a line just rendered means for an answer that nobody heard (see "The line nobody heard").
    * The answer is overtaken by a correction, which is the one alert queued without a coalescing key
    * (`session/facts/record.ts`), and by a line that states one of the questions it stated: the same
-   * field of the same line of the bill, or of the bill as a whole. An answer about a watch is so by
-   * any alert (`sayUnheard`). Outcomes and safety lines need no mark here: the session settles every
-   * earlier line as it sends one.
+   * field of the same line of the bill, or of the bill as a whole. What the words of either only rest
+   * on (`Question.unnamed`) does not count, since the one does not tell what the other did. An answer
+   * about a watch is so by any alert (`sayUnheard`). Outcomes and safety lines need no mark here: the
+   * session settles every earlier line as it sends one.
    */
   const noteStated = (line: RenderedLine, stated: readonly Question[]): void => {
     const correction = line.priority === 'alert' && !line.keyed;
+    const says = ({ unnamed }: Question): boolean => unnamed !== true;
     for (const answered of [answerStated, unheardStated]) {
       if (answered === null) continue;
-      const again = answered.states.some((one) =>
-        stated.some((other) => other.field === one.field && other.lineId === one.lineId),
-      );
+      const again = answered.states
+        .filter(says)
+        .some((one) =>
+          stated.some(
+            (other) => says(other) && other.field === one.field && other.lineId === one.lineId,
+          ),
+        );
       if (correction || again) answered.overtaken = true;
       if (line.priority === 'alert') answered.alerted = true;
     }

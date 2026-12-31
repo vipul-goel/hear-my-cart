@@ -46,6 +46,16 @@ export interface Piece {
   /** The questions about one fact whose answers the words give (`voice/session/facts`). */
   readonly states: readonly Question[];
   readonly endings?: readonly Ending[];
+  /**
+   * True for a sentence that says what the caller can ask the cashier for. It is said only while the
+   * call would take a request up (`textOf`).
+   */
+  readonly invites?: true;
+  /**
+   * Set on the sentences that close an answer about what the total would be: that the bill has not
+   * changed, and the current total. Several such answers in one line share them (`open.ts`).
+   */
+  readonly closes?: 'unchanged' | 'total';
 }
 
 /** Words that state nothing of the bill that a later change could make false. */
@@ -61,18 +71,27 @@ export function withEndings(view: BasketFacts, pieces: readonly Piece[]): readon
   const needs = (ending: Ending) => (piece: Piece) => piece.endings?.includes(ending) === true;
   const offers = pieces.filter(needs('askForOffer')).length;
   const lastOffer = pieces.findLastIndex(needs('askForOffer'));
+  const ask: Piece = {
+    ...plain(`You can ask the cashier for ${offers === 1 ? 'it' : 'them'}.`),
+    invites: true,
+  };
   const said = pieces.flatMap((piece, at) =>
     // On a closed checkout there is nothing left to ask for.
-    at === lastOffer && view.state !== 'CLOSED'
-      ? [piece, plain(`You can ask the cashier for ${offers === 1 ? 'it' : 'them'}.`)]
-      : [piece],
+    at === lastOffer && view.state !== 'CLOSED' ? [piece, ask] : [piece],
   );
   if (!pieces.some(needs('offersUnknown'))) return said;
   return [...said, plain(offers === 0 ? OFFERS_UNKNOWN : OTHER_OFFERS_UNKNOWN)];
 }
 
-export function textOf(pieces: readonly Piece[]): string {
-  return pieces.map(({ text }) => text).join(' ');
+/**
+ * The words of these pieces. With `mayAsk` false, as while a request of the caller is open, they do
+ * not say that the caller can ask the cashier for something, since the call would refuse it.
+ */
+export function textOf(pieces: readonly Piece[], mayAsk = true): string {
+  return pieces
+    .filter(({ invites }) => mayAsk || invites !== true)
+    .map(({ text }) => text)
+    .join(' ');
 }
 
 /** That the store's offers are not known. Never said as none. */
@@ -237,8 +256,14 @@ export function discountPiece(view: BasketFacts, line: LineFacts): Piece {
   }
 }
 
-/** The answer about one line on the bill. */
-function lineAnswer(view: BasketFacts, line: LineFacts, field: Field, named = true): string {
+/** The answer about one line on the bill, without the name when the sentence before has said it. */
+function lineAnswer(
+  view: BasketFacts,
+  line: LineFacts,
+  field: Field,
+  mayAsk: boolean,
+  named = true,
+): string {
   switch (field) {
     case 'quantity':
       return quantityAnswer(line, named);
@@ -249,7 +274,7 @@ function lineAnswer(view: BasketFacts, line: LineFacts, field: Field, named = tr
     case 'linePrice':
       return linePriceAnswer(view, line);
     case 'discount':
-      return textOf(withEndings(view, [discountPiece(view, line)]));
+      return textOf(withEndings(view, [discountPiece(view, line)]), mayAsk);
     default:
       return QUERY_FALLBACK;
   }
@@ -260,18 +285,19 @@ export function addedAgainAnswer(
   view: BasketFacts,
   target: Extract<LineTarget, { kind: 'addedAgain' }>,
   field: Field,
+  mayAsk = true,
 ): string {
   const removed = `${startOf(target.removed.item)} was removed and added again.`;
-  return `${removed} ${lineAnswer(view, target.line, field, false)}`;
+  return `${removed} ${lineAnswer(view, target.line, field, mayAsk, false)}`;
 }
 
-function aboutLine(view: BasketFacts, lineId: LineId, field: Field): string {
+function aboutLine(view: BasketFacts, lineId: LineId, field: Field, mayAsk: boolean): string {
   const target = targetOf(view, lineId);
   switch (target.kind) {
     case 'onBill':
-      return lineAnswer(view, target.line, field);
+      return lineAnswer(view, target.line, field, mayAsk);
     case 'addedAgain':
-      return addedAgainAnswer(view, target, field);
+      return addedAgainAnswer(view, target, field, mayAsk);
     case 'removed':
       return `${startOf(target.line.item)} is no longer on the bill.`;
     case 'unknown':
@@ -364,6 +390,10 @@ function discountNow(view: BasketFacts, line: LineFacts): string | null {
   return amount === null ? null : `${name} now has a discount of ${amount}.`;
 }
 
+/** "Instant coffee changed from two packets to one packet." */
+const quantityChanged = ({ item }: LineFacts, from: string, to: string): string =>
+  `${startOf(item)} changed from ${from} to ${to}.`;
+
 /** One register write, told from the line before and after it. */
 function changeSentence(view: BasketFacts, change: LineChangeFacts): string {
   const { before, after } = change;
@@ -382,8 +412,7 @@ function changeSentence(view: BasketFacts, change: LineChangeFacts): string {
   if (before.quantity !== after.quantity) {
     const from = unitsOf(after.item, before.quantity);
     const to = unitsOf(after.item, after.quantity);
-    const sentence =
-      from === null || to === null ? updated : `${name} changed from ${from} to ${to}.`;
+    const sentence = from === null || to === null ? updated : quantityChanged(after, from, to);
     const discount = discountChanged ? discountNow(view, after) : null;
     return discount === null ? sentence : `${sentence} ${discount}`;
   }
@@ -401,8 +430,29 @@ export function changesAnswer(view: BasketFacts): string {
   return [intro, ...latest.map((change) => changeSentence(view, change))].join(' ');
 }
 
-/** The answer to a question about one fact. */
-export function answerTo(view: BasketView, question: Question): string {
+/**
+ * The quantity of a line that went down since the call was linked and is still lower, as the latest
+ * changes tell a quantity; null when none of the changes the call holds took anything off it, or what
+ * they took off is back. It is told from the highest quantity it was lowered from to the one it has
+ * now, in one sentence, so that several writes to the line are not told as if each still stood.
+ */
+export function reducedSentence(view: BasketFacts, line: LineFacts): string | null {
+  const from = view.changes
+    .filter(({ after }) => after.lineId === line.lineId)
+    .flatMap(({ before, after }) =>
+      before !== null && before.quantity > after.quantity && before.quantity > line.quantity
+        ? [before.quantity]
+        : [],
+    );
+  const before = unitsOf(line.item, Math.max(...from));
+  const now = unitsOf(line.item, line.quantity);
+  return before === null || now === null || line.quantity === 0
+    ? null
+    : quantityChanged(line, before, now);
+}
+
+/** The answer to a question about one fact. `mayAsk` is as for `textOf`. */
+export function answerTo(view: BasketView, question: Question, mayAsk = true): string {
   const { field, lineId } = question;
   if (!view.available) return unavailableAnswer(field, view.reason);
   switch (field) {
@@ -414,15 +464,15 @@ export function answerTo(view: BasketView, question: Question): string {
       return changesAnswer(view);
     case 'discount':
       return lineId === undefined
-        ? textOf(withEndings(view, discountPieces(view)))
-        : aboutLine(view, lineId, field);
+        ? textOf(withEndings(view, discountPieces(view)), mayAsk)
+        : aboutLine(view, lineId, field, mayAsk);
     case 'quantity':
     case 'size':
     case 'unitPrice':
     case 'linePrice':
       return lineId === undefined
         ? 'Please say which item you mean.'
-        : aboutLine(view, lineId, field);
+        : aboutLine(view, lineId, field, mayAsk);
     default:
       return QUERY_FALLBACK;
   }

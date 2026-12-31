@@ -57,6 +57,11 @@ export interface Statement {
   /** The revision of the bill the words came from. */
   readonly revision: number;
   readonly facts: readonly ToldFact[];
+  /**
+   * False when the words rest on the facts and do not say them (`Question.unnamed`). They are looked
+   * at like any others, and do not count as told: what an earlier line said is still to be corrected.
+   */
+  readonly said: boolean;
   /** The call's clock when the line that gave it has been said, as far as can be estimated. */
   readonly until: number;
   /** True when the bill was found to say otherwise while the line may still have been playing. */
@@ -224,21 +229,26 @@ function factsTold(view: BasketFacts, question: Question): readonly ToldFact[] {
 
 /**
  * The statements with this one after them. It takes the place of an earlier answer to the same
- * question; one that tells nothing which could turn false is not kept.
+ * question. One whose words only rest on it corrects nothing that was said before: it leaves an
+ * earlier one that said it, and one that rested on it as the bill was then ("the highest price", and
+ * after a change "the lowest"). A statement that tells nothing which could turn false is not kept.
  */
 export function withStatement(
   statements: readonly Statement[],
   view: BasketFacts,
-  question: Question,
+  { unnamed, ...question }: Question,
   until: number,
 ): readonly Statement[] {
-  const { field, lineId } = question;
+  const said = unnamed !== true;
   const others = statements.filter(
-    ({ question: other }) => other.field !== field || other.lineId !== lineId,
+    (other) =>
+      other.question.field !== question.field ||
+      other.question.lineId !== question.lineId ||
+      (!said && (other.said || other.revision < view.revision)),
   );
   const facts = factsTold(view, question);
   if (facts.length === 0) return others;
-  return [...others, { question, revision: view.revision, facts, until, owed: false }];
+  return [...others, { question, revision: view.revision, facts, said, until, owed: false }];
 }
 
 /** The keys of the facts told by the statement at this place, and by none after it, that are false. */
@@ -246,7 +256,9 @@ function falseKeys(statements: readonly Statement[], at: number, view: BasketFac
   const statement = statements[at];
   // At the revision the words came from, the bill is the one they were worded from.
   if (statement === undefined || statement.revision >= view.revision) return [];
-  const since = statements.slice(at + 1).flatMap(({ facts }) => facts.map(({ key }) => key));
+  const since = statements
+    .slice(at + 1)
+    .flatMap(({ facts, said }) => (said ? facts.map(({ key }) => key) : []));
   const toldSince = (key: string): boolean => since.includes(key);
   return statement.facts
     .filter(({ key, holds }) => !toldSince(key) && !holds(view, toldSince))

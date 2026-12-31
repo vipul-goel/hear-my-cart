@@ -7,16 +7,18 @@ import type {
   Question,
   SpokenItem,
 } from '../../../services/facade.js';
-import { statedByOpen, statedByStatus } from '../../session/facts/index.js';
-import { openAnswer } from '../../templates/query/index.js';
+import { onceEach, statedByOpen, statedByStatus } from '../../session/facts/index.js';
+import { openAnswer, openAnswersInOneLine } from '../../templates/query/index.js';
 import type { Beside, LeftRequest } from '../types.js';
 
 /*
  * The words for the open questions of one sentence, and for what a sentence held beside its request.
- * The answers themselves are the templates' (`openAnswer`); here they are put into one line, with
- * what the call says about them: that it answers three at a time, that a list has more to give, and
- * which requests it left. Every function is pure over the view and the request it is given, which
- * the conversation reads as the line is sent, so a line said again is worded anew.
+ * The answers themselves are the templates' (`openAnswer`, `openAnswersInOneLine`); here they are put
+ * into one line, with what the call says about them: that it answers three at a time, that a list has
+ * more to give, which requests it left, and that it cannot pass on a condition. Every function is pure
+ * over the view and the request it is given, which the conversation reads as the line is sent, so a
+ * line said again is worded anew. `mayAsk` says whether the answers may tell what the cashier can be
+ * asked for: not while a request of the caller is open. Left out, it follows from the latest request.
  *
  * A list gives a part at a time. When the line may ask (`asks`), it ends with "Shall I go on?", which
  * is always its last sentence, and says where the list goes on (`place`). When it may not, or for
@@ -36,6 +38,12 @@ export const MORE_ON_THE_LIST = 'There is more on the list. You can ask for it a
 export const BILL_HAS_CHANGED = 'The bill has changed.';
 /** The answer to a caller who wants no more of a list. */
 export const ALL_RIGHT = 'All right.';
+/**
+ * Said right before the readback of a request that the caller tied to a condition ("if it is over a
+ * hundred rupees"): what is read back, and sent on a yes, is the request alone.
+ */
+export const WITHOUT_THE_CONDITION =
+  "I can't pass on a condition, so this is the request without it.";
 
 /** Where a list goes on. */
 export interface ListPlace {
@@ -68,42 +76,35 @@ export function billVersion(view: BasketView): string {
     .join(' ');
 }
 
-/** The answer to one question from this place on, and what it states. */
-function answerFrom(
+/** What the answer to one question from this place on states of the bill. */
+const statedByAnswer = (
   view: BasketView,
   request: Request | null,
   question: OpenQuestion,
-  from = 0,
-): { readonly text: string; readonly next: number | null; readonly states: readonly Question[] } {
-  const { text, next } = openAnswer(view, question, request, from);
-  const states =
-    question.ask === 'status' ? statedByStatus(request, view) : statedByOpen(view, question, from);
-  return { text, next, states };
-}
-
-/** Each fact once, in the order it is first said. */
-function once(stated: readonly Question[]): readonly Question[] {
-  return stated.filter(
-    ({ field, lineId }, at) =>
-      stated.findIndex((other) => other.field === field && other.lineId === lineId) === at,
-  );
-}
+  from: number,
+): readonly Question[] =>
+  question.ask === 'status' ? statedByStatus(request, view) : statedByOpen(view, question, from);
 
 const joined = (sentences: readonly string[]): string => sentences.filter(Boolean).join(' ');
 
 /**
- * The answers to the questions of one sentence, in the order asked. With `more` the line also says
- * that the call answers three at a time. `asks` says whether it may ask to go on with a list.
+ * The answers to the questions of one sentence, in the order asked. What two of them would both say is
+ * said once (`openAnswersInOneLine`). With `more` the line also says that the call answers three at a
+ * time. `asks` says whether it may ask to go on with a list.
  */
 export function openAnswers(
   view: BasketView,
   request: Request | null,
   { questions, more }: Pick<Beside, 'questions' | 'more'>,
   asks: boolean,
+  mayAsk?: boolean,
 ): OpenAnswerLine {
-  const answers = questions.map((question) => ({
+  const worded = openAnswersInOneLine(view, questions, request, mayAsk);
+  const answers = questions.map((question, at) => ({
     question,
-    ...answerFrom(view, request, question),
+    text: worded[at]?.text ?? '',
+    next: worded[at]?.next ?? null,
+    states: statedByAnswer(view, request, question, 0),
   }));
   const last = asks ? answers.findLast(({ next }) => next !== null) : undefined;
   const sentences = answers.flatMap((answer) =>
@@ -113,7 +114,7 @@ export function openAnswers(
   if (last !== undefined) sentences.push(SHALL_I_GO_ON);
   return {
     words: joined(sentences),
-    states: once(answers.flatMap(({ states }) => states)),
+    states: onceEach(answers.flatMap(({ states }) => states)),
     place:
       last === undefined || last.next === null
         ? null
@@ -130,14 +131,16 @@ export function nextPart(
   request: Request | null,
   { question, from, bill }: ListPlace,
   asks: boolean,
+  mayAsk?: boolean,
 ): OpenAnswerLine {
   const now = billVersion(view);
   const changed = view.available && now !== bill;
-  const { text, next, states } = answerFrom(view, request, question, changed ? 0 : from);
+  const start = changed ? 0 : from;
+  const { text, next } = openAnswer(view, question, request, start, mayAsk);
   const goesOn = next === null ? '' : asks ? SHALL_I_GO_ON : MORE_ON_THE_LIST;
   return {
     words: joined([changed ? BILL_HAS_CHANGED : '', text, goesOn]),
-    states,
+    states: statedByAnswer(view, request, question, start),
     place: next !== null && asks ? { question, from: next, bill: now } : null,
   };
 }
@@ -191,13 +194,18 @@ export function leftRequests(view: BasketView, left: readonly LeftRequest[]): st
 /**
  * What a sentence held beside its request, said before what the request itself leads to: the answers
  * to its questions, and then the requests that were left. It never asks whether to go on with a list,
- * since the request follows at once and may ask something itself. No words when it held neither.
+ * since the request follows at once and may ask something itself. `conditional` says that the readback
+ * of a request that was tied to a condition follows: that the condition is not passed on is then the
+ * last thing said before it. No words when there is none of these.
  */
 export function besideWords(
   view: BasketView,
   request: Request | null,
   beside: Beside,
+  mayAsk?: boolean,
+  conditional = false,
 ): Omit<OpenAnswerLine, 'place'> {
-  const { words, states } = openAnswers(view, request, beside, false);
-  return { words: joined([words, leftRequests(view, beside.left)]), states };
+  const { words, states } = openAnswers(view, request, beside, false, mayAsk);
+  const last = conditional ? WITHOUT_THE_CONDITION : '';
+  return { words: joined([words, leftRequests(view, beside.left), last]), states };
 }

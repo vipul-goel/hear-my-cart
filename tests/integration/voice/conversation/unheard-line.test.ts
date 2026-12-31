@@ -489,6 +489,41 @@ describe('[F08] a lost line that is out of date or told already is not said agai
     expect(said).toHaveLength(3);
   });
 
+  it('[F07] a lost count is said again after a watch alert that gave one of its quantities, since the alert does not tell the count', async () => {
+    const conversation = await soloCall();
+    conversation.model.answer(
+      'watch the coffee',
+      aboutItem('coffee', (ref) => ({ kind: 'watch', ref })),
+    );
+    conversation.model.answer(
+      'how many things do I have',
+      replyWith({
+        kind: 'questions',
+        questions: [{ ask: 'unitCount', of: 'all', refs: [], number: 0 }],
+      }),
+    );
+    conversation.model.answer(UNCLEAR, replyWith({ kind: 'unsupported' }, { delayMs: 2_900 }));
+    await speak(conversation, 'watch the coffee');
+    await hearOut(conversation);
+    expect(await speak(conversation, 'how many things do I have')).toEqual([
+      'Four different items are on your bill, five units in all.',
+    ]);
+    const said = await speakOverWhile(
+      conversation,
+      UNCLEAR,
+      () => {
+        conversation.fake.register.setQuantity('COF-I', 3);
+      },
+      10_000,
+    );
+    expect(said.filter((line) => /three packets/iu.test(line))).toHaveLength(1);
+    expect(said.slice(-2)).toEqual([
+      'Four different items are on your bill, six units in all.',
+      CANNOT_HELP,
+    ]);
+    expect(said).toHaveLength(4);
+  });
+
   it('[F07] a watch alert about something else drops nothing', async () => {
     const conversation = await soloCall();
     conversation.model.answer(

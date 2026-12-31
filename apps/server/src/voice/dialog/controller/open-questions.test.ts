@@ -15,6 +15,7 @@ import {
 } from '../../session/playback/test-support.js';
 import { openAnswer, queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import type { CallMode, Resolution } from '../types.js';
+import { createConversation } from './index.js';
 import {
   AFTER_MS,
   BREAD,
@@ -347,6 +348,109 @@ describe('[F02] an answer to open questions is an answer in every other respect'
     expect(await says(c, questions(STATUS, TOTAL))).toEqual([`${status} ${answerNow(c, TOTAL)}`]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
     expect(c.h.callSession.gate.pending()).toBeNull();
+  });
+
+  it('[F02] two totals that would be, in one sentence: each its own, and what closes them once', async () => {
+    const c = await linkedCall();
+    const without = (sku: typeof BREAD): OpenQuestion => ({
+      ...ask('totalIfRemoved', 'named', [lineOf(c.h, sku).item]),
+    });
+    expect(await says(c, questions(without(BREAD), without(TEA)))).toEqual([
+      'Without bread, your total would be one thousand forty rupees. Without tea, your total would be nine hundred eighty rupees. Each of these is worked out on its own. The bill has not changed. Your current total is one thousand one hundred forty rupees.',
+    ]);
+    expect(await says(c, questions(without(BREAD)))).toEqual([
+      'Without bread, your total would be one thousand forty rupees. The bill has not changed. Your current total is one thousand one hundred forty rupees.',
+    ]);
+  });
+
+  it('[F02] a question whose item the words leave open is told so, beside the answer to another, and is never told as missing', async () => {
+    const c = await linkedCall();
+    const open: OpenQuestion = { ...ask('unitPrice', 'named'), unclear: true };
+    expect(await says(c, questions(TOTAL, open))).toEqual([
+      `${answerNow(c, TOTAL)} I'm not sure which item you mean. Please ask about it by name.`,
+    ]);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * What the cashier can be asked for
+ * ------------------------------------------------------------------------------------------ */
+
+describe('[F02][F05] "You can ask the cashier for it." is said only while no request of the caller is open', () => {
+  const OFFERED = 'Rice has an offer of forty rupees off, which is not on your bill yet.';
+  /** The same fact by each way to ask for it, each a whole answer of its own. */
+  const everyWay = async (c: Call): Promise<string[][]> => {
+    const rice = lineOf(c.h, RICE);
+    return [
+      await pressKey(c.h, '5'),
+      await pressKey(c.h, '7'),
+      await says(c, { kind: 'query', question: { field: 'discount' } }),
+      await says(c, { kind: 'query', question: { field: 'discount', lineId: rice.lineId } }),
+      await says(c, questions(DISCOUNTS)),
+      await sayWords(c.h, 'Say that again.'),
+      await says(c, questions(ask('offer', 'named', [rice.item]))),
+    ];
+  };
+  const all = (words: string): string[][] => Array.from({ length: 7 }, () => [words]);
+
+  it.each(MODES)(
+    '[F02] %s: with none open, with one that waits for its yes, with one open, and with one that is closed; by the open questions, the plain question and key 5, and said again',
+    async (mode) => {
+      const c = await linkedCall({}, mode);
+      expect(await everyWay(c), 'no request').toEqual(all(RICE_OFFER));
+      await draftRemoval(c.h);
+      await hearToTheEnd(c.h);
+      expect((await says(c, questions(DISCOUNTS)))[0], 'not sent yet').toBe(RICE_OFFER);
+      await c.h.utter('No.');
+      await c.h.settle();
+      c.h.fresh();
+      const { requestId } = await sendRemoval(c.h);
+      expect(await everyWay(c), 'one open').toEqual(all(OFFERED));
+      c.h.fakes.requests.update(requestId, { status: 'DECLINED', decision: 'declined' });
+      await c.h.settle(AFTER_MS);
+      c.h.fresh();
+      expect(await everyWay(c), 'one closed').toEqual(all(RICE_OFFER));
+    },
+  );
+
+  it('[F02] it is read as the line is worded: an answer said again after a request was sent leaves it out, and has it back once that is closed', async () => {
+    const c = await linkedCall();
+    expect(await says(c, questions(DISCOUNTS))).toEqual([RICE_OFFER]);
+    const line = c.h.queued.at(-1);
+    const { requestId } = await sendRemoval(c.h);
+    expect(line?.render()).toBe(OFFERED);
+    c.h.fakes.requests.update(requestId, { status: 'DECLINED', decision: 'declined' });
+    expect(line?.render()).toBe(RICE_OFFER);
+  });
+
+  it('[F02] an answer beside a request leaves it out while a request is open', async () => {
+    const c = await linkedCall();
+    await sendRemoval(c.h);
+    const beside = { questions: [DISCOUNTS], more: false, left: [] };
+    const change = { lineId: lineOf(c.h, TEA).lineId, proposal: { kind: 'remove' } } as const;
+    expect(await says(c, { kind: 'change', change, beside })).toEqual([
+      OFFERED,
+      'A request is already open. You can ask for its status.',
+    ]);
+  });
+
+  it('[F02] with a request that cannot be read it is left out, since the call might refuse to take one up', async () => {
+    let broken = false;
+    const h = await staffedCall({
+      flow: (deps) => {
+        const request = {
+          ...deps.facades.request,
+          open: () => {
+            if (broken) throw new Error('the request cannot be read');
+            return deps.facades.request.open();
+          },
+        };
+        return createConversation({ ...deps, facades: { ...deps.facades, request } });
+      },
+    });
+    expect(await pressKey(h, '5')).toEqual([RICE_OFFER]);
+    broken = true;
+    expect(await pressKey(h, '5')).toEqual([OFFERED]);
   });
 });
 

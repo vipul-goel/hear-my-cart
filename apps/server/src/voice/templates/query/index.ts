@@ -25,6 +25,8 @@
  *   duplicate or a mistake. A change is told from the lines before and after it; a difference
  *   between totals is never told as a saving.
  * - What the total would be is told as "would be", with that the bill has not changed.
+ * - That the cashier can be asked for an offer is said only while the call would take that request up:
+ *   not while a request of the caller is open, nor when that cannot be told (`mayAsk`).
  * - No answer asks something that a yes could be said to.
  * - A request status reports a quantity or an amount only from an available view. A count that is
  *   not the one a quantity request asked for is never told as its result. No words in any state say
@@ -32,7 +34,7 @@
  * - The templates are total: they return words for any view, question or request, and never throw.
  *   Every sentence ends with a full stop, by which the record of spoken facts tells them apart.
  */
-import type { LineId, Request } from '@hear-my-cart/contracts';
+import { isOpenRequestStatus, type LineId, type Request } from '@hear-my-cart/contracts';
 
 import type {
   BasketFacts,
@@ -45,12 +47,13 @@ import type { QueryAnswerText, RequestStatusText } from '../../dialog/types.js';
 import {
   addedAgainAnswer,
   answerTo,
+  plain,
   targetOf,
   textOf,
   totalSentence,
   unitPriceSentence,
 } from './bill.js';
-import { openPieces, openUnavailable } from './open.js';
+import { openPieces, openUnavailable, sharingTheClose, type OpenPieces } from './open.js';
 import {
   QUERY_FALLBACK,
   capitalized,
@@ -64,35 +67,79 @@ import {
 export { billWords, lineWords, type ListedWords } from './open.js';
 
 /** The words for one question about the bill, from the view as it is now. */
-export const queryAnswer: QueryAnswerText = (view, question) => {
+export const queryAnswer: QueryAnswerText = (view, question, mayAsk = true) => {
   try {
-    return answerTo(view, question);
+    return answerTo(view, question, mayAsk);
   } catch {
     return QUERY_FALLBACK;
   }
 };
 
+/** The words for one open question, and where its list goes on; null when nothing is left. */
+export interface OpenAnswer {
+  readonly text: string;
+  readonly next: number | null;
+}
+
+/** True when this latest request of the caller, or none, leaves a new one to be asked for. */
+const noneOpen = (request: Request | null): boolean =>
+  request === null || !isOpenRequestStatus(request.status);
+
+/** The pieces of the answer to one open question. Never throws, and never gives none. */
+function answerPieces(
+  view: BasketView,
+  question: OpenQuestion,
+  request: Request | null,
+  from: number,
+): OpenPieces {
+  const alone = (text: string): OpenPieces => ({ pieces: [plain(text)], next: null });
+  try {
+    if (question.ask === 'status') return alone(requestStatusAnswer(request, view));
+    if (!view.available) return alone(openUnavailable(question.ask, view.reason));
+    const answer = openPieces(view, question, from);
+    return answer.pieces.length === 0 ? alone(QUERY_FALLBACK) : answer;
+  } catch {
+    return alone(QUERY_FALLBACK);
+  }
+}
+
 /**
  * The words for one open question, from the view as it is now, and for the status of a request also
  * from the request. A list gives six entries at once: `next` is where it goes on, for a second call
- * with it as `from`, and null when nothing is left. The words do not ask whether to go on.
+ * with it as `from`, and null when nothing is left. The words do not ask whether to go on. `mayAsk`
+ * is as for `queryAnswer`; left out, it follows from the latest request.
  */
 export function openAnswer(
   view: BasketView,
   question: OpenQuestion,
   request: Request | null,
   from = 0,
-): { readonly text: string; readonly next: number | null } {
-  try {
-    if (question.ask === 'status') return { text: requestStatusAnswer(request, view), next: null };
-    if (!view.available) return { text: openUnavailable(question.ask, view.reason), next: null };
-    const { pieces, next } = openPieces(view, question, from);
-    return pieces.length === 0
-      ? { text: QUERY_FALLBACK, next: null }
-      : { text: textOf(pieces), next };
-  } catch {
-    return { text: QUERY_FALLBACK, next: null };
-  }
+  mayAsk = noneOpen(request),
+): OpenAnswer {
+  const { pieces, next } = answerPieces(view, question, request, from);
+  return { text: textOf(pieces, mayAsk), next };
+}
+
+/**
+ * The words for the open questions of one sentence, one entry for each, to be said in one line in
+ * this order. Each is as `openAnswer` gives it, but for what is said once: the sentences that close
+ * two or more answers about what the total would be, after the last of them (`sharingTheClose`), and
+ * an answer in the same words as one before it, whose text is then empty.
+ */
+export function openAnswersInOneLine(
+  view: BasketView,
+  questions: readonly OpenQuestion[],
+  request: Request | null,
+  mayAsk = noneOpen(request),
+): readonly OpenAnswer[] {
+  const each = questions.map((question) => answerPieces(view, question, request, 0));
+  const answers = (view.available ? sharingTheClose(view, each) : each).map(
+    ({ pieces, next }): OpenAnswer => ({ text: textOf(pieces, mayAsk), next }),
+  );
+  return answers.map((answer, at) => {
+    const before = answers.slice(0, at).some(({ text }) => text === answer.text);
+    return before && answer.next === null ? { text: '', next: null } : answer;
+  });
 }
 
 /* ------------------------------------------------------------------------------------------ *

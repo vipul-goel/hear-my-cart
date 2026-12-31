@@ -7,23 +7,27 @@
  * record of spoken facts takes them from here (`statedByOpen`), so words and facts cannot part.
  * What a piece names there:
  * - a value that is said: the fact whose answer it is;
- * - a count, a sum or a comparison over lines: the values it is worked out from, or the one that won;
- * - that an item was taken off the bill: its quantity, as that is what a correction would correct.
+ * - a count, a sum or a comparison over lines: the values it is worked out from, those of the lines
+ *   that did not win a comparison included, as a change of any of them can make it false. The values
+ *   that it does not say are marked so (`Question.unnamed`);
+ * - that an item was taken off the bill, or that some of it was: its quantity, as that is what a
+ *   correction would correct.
  * Nothing is named for what no question about one fact asks: the store's prices and offers, that an
  * item is not on the bill, and what the total would be.
  */
 import { wouldBeTotal, type WouldBeChange } from '@hear-my-cart/domain/basket';
 import { sumPaise, toPaise, toQuantity, type Paise } from '@hear-my-cart/domain/money';
 
-import type {
-  BasketFacts,
-  FactsUnavailableReason,
-  ItemKey,
-  LineFacts,
-  OpenQuestion,
-  Question,
-  SpokenItem,
-  StoreItemFacts,
+import {
+  MAX_LATEST_CHANGES,
+  type BasketFacts,
+  type FactsUnavailableReason,
+  type ItemKey,
+  type LineFacts,
+  type OpenQuestion,
+  type Question,
+  type SpokenItem,
+  type StoreItemFacts,
 } from '../../../services/facade.js';
 import {
   NO_ITEMS,
@@ -37,6 +41,7 @@ import {
   linesOnBill,
   plain,
   quantityAnswer,
+  reducedSentence,
   repeatsAnswer,
   sizeAnswer,
   textOf,
@@ -99,14 +104,22 @@ type OffBill = Extract<Subject, { readonly kind: 'offBill' }>;
 
 const CANNOT_FIND = "I can't find that item on your bill or in the store's list.";
 const CANNOT_FIND_ONE = "I can't find one of those items on your bill or in the store's list.";
+/** The words of the question do not say which item it is about, so nothing was looked for. */
+const WHICH_ITEM = "I'm not sure which item you mean. Please ask about it by name.";
 const CANNOT_WORK_OUT = "I can't work that out right now.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine.';
 const CHECKOUT_CLOSED = 'The checkout is closed, so the bill cannot change now.';
-const NOT_CHANGED = 'The bill has not changed.';
+const NOT_CHANGED: Piece = { ...plain('The bill has not changed.'), closes: 'unchanged' };
+const EACH_ON_ITS_OWN = plain('Each of these is worked out on its own.');
 
 const about = (field: Question['field'], line: LineFacts): readonly Question[] => [
   { field, lineId: line.lineId },
 ];
+/** A fact that the words rest on without saying it. */
+const unsaid = (fact: Question): Question => ({ ...fact, unnamed: true });
+/** What a count, a sum or a comparison does not tell of these lines, and is worked out from. */
+const restingOn = (field: Question['field'], lines: readonly LineFacts[]): readonly Question[] =>
+  lines.flatMap((line) => about(field, line)).map(unsaid);
 
 const totalPiece = (view: BasketFacts): Piece => ({
   text: totalAnswer(view),
@@ -236,10 +249,73 @@ function subjectsOf(view: BasketFacts, { of, items }: OpenQuestion): readonly Su
   }
 }
 
+/**
+ * The lines still on the bill that some was taken off of since the call was linked, each with what it
+ * went down from (`reducedSentence`). A caller who asks what was taken off means these too.
+ */
+function reductions(view: BasketFacts): readonly Piece[] {
+  return linesOnBill(view).flatMap((line) => {
+    const text = reducedSentence(view, line);
+    return text === null ? [] : [{ text, states: about('quantity', line) }];
+  });
+}
+
+const ALL_BACK = plain('What was taken off your bill is back on it.');
+const LATEST_ONLY = plain(
+  `I can tell only the latest ${countInWords(MAX_LATEST_CHANGES) ?? ''} changes.`,
+);
+
+/**
+ * True when some of a line that is on the bill may have been taken off since the call was linked
+ * without the view showing it. A line starts at version one, and each write to it adds one, so its
+ * versions tell what is not shown: a change over more than one version, which a snapshot gives for
+ * all the writes the call missed; and, once the view holds as many changes as it keeps, a line that
+ * was past version one at the first change the view has of it, or now when it has none.
+ */
+function changesMayBeMissing(view: BasketFacts): boolean {
+  const { changes } = view;
+  const oldestDropped = changes.length >= MAX_LATEST_CHANGES;
+  return linesOnBill(view).some(({ lineId, version }) => {
+    const own = changes.filter(({ after }) => after.lineId === lineId);
+    const [first] = own;
+    const known = first === undefined ? version : (first.before?.version ?? 0);
+    return (
+      (oldestDropped && known > 1) ||
+      own.some(({ before, after }) => after.version - (before?.version ?? 0) > 1)
+    );
+  });
+}
+
+/** The changes held that took some of a line off, each with whether that is back on the bill. */
+const takenOff = (view: BasketFacts): readonly { readonly back: boolean }[] =>
+  view.changes.flatMap(({ before, after }) => {
+    if (before === null || before.quantity <= after.quantity) return [];
+    const line = linesOnBill(view).find(({ lineId }) => lineId === after.lineId);
+    return [{ back: line !== undefined && line.quantity >= before.quantity }];
+  });
+
+/** What is told of the reductions, and that older ones cannot be told when there may be some. */
+const reductionsKnown = (view: BasketFacts): readonly Piece[] => [
+  ...reductions(view),
+  ...(changesMayBeMissing(view) ? [LATEST_ONLY] : []),
+];
+
 /** Why none of the items on the bill is meant, or what is known of them all the same. */
 function noneMeant(view: BasketFacts, of: Scope, from: number): OpenPieces {
   if (of === 'named') return whole(plain(CANNOT_FIND));
-  if (of === 'removed') return whole(plain('No item was taken off your bill.'));
+  if (of === 'removed') {
+    const known = reductionsKnown(view);
+    if (reductions(view).length > 0) return whole(...known);
+    // That no item is gone is certain. That none has fewer units, and that all that was taken off is
+    // back, is so only with every change known, and nothing is known of a quantity that went down
+    // before the call was linked.
+    const taken = takenOff(view);
+    if (known.length === 0 && taken.length > 0 && taken.every(({ back }) => back)) {
+      return whole(ALL_BACK);
+    }
+    const which = known.length > 0 || taken.length > 0 ? 'completely' : 'since you connected';
+    return whole(plain(`No item was taken off your bill ${which}.`), ...known);
+  }
   if (of === 'store') return whole(plain("Every item in the store's list is on your bill."));
   if (linesOnBill(view).length === 0) {
     return whole({ text: NO_ITEMS, states: [{ field: 'repeats' }] });
@@ -567,7 +643,7 @@ function countOnBill(lines: readonly LineFacts[]): Piece {
     return plain(`${start}. The number of units in all is unavailable right now.`);
   }
   const inAll = units === items ? 'one of each' : `${sumInWords(units) ?? 'many'} units in all`;
-  return { text: `${start}, ${inAll}.`, states: lines.flatMap((line) => about('quantity', line)) };
+  return { text: `${start}, ${inAll}.`, states: restingOn('quantity', lines) };
 }
 
 /** "Two items were taken off your bill, bread and tea.", and what is on it again. */
@@ -668,7 +744,7 @@ function sumOfLines(view: BasketFacts, lines: readonly LineFacts[]): Piece {
   const after = lines.some(({ discountPaise }) => discountPaise !== 0) ? ', after discounts' : '';
   return {
     text: `${names} cost ${amount} together${after}.`,
-    states: lines.flatMap((line) => about('linePrice', line)),
+    states: restingOn('linePrice', lines),
   };
 }
 
@@ -708,7 +784,8 @@ const forEach = (prices: readonly Priced[]): string =>
 /**
  * The highest or the lowest price among these items, and every item that has it. Lines on the bill
  * are compared by their line prices. With an item among them that is not on the bill, which has no
- * line price, all are compared by the price of one unit. The words say which.
+ * line price, all are compared by the price of one unit. The words say which. They rest on the price of
+ * every line compared, since another line can take the place of the one they name.
  */
 function comparePrices(
   view: BasketFacts,
@@ -750,11 +827,11 @@ function comparePrices(
     of === 'all' ? `The ${extreme} on your bill is` : `${amongWords(of)}the ${extreme} is`;
   return whole(...before, {
     text: `${start} ${amount}, ${forEach(winners)}.`,
-    states: winners.flatMap(({ states }) => states),
+    states: prices.flatMap(({ paise, states }) => (paise === best ? states : states.map(unsaid))),
   });
 }
 
-/** The largest quantity among these lines, and every item that has it. */
+/** The largest quantity among these lines, and every item that has it. Rests on all their quantities. */
 function mostUnits(view: BasketFacts, of: Scope, subjects: readonly Subject[]): OpenPieces {
   const lines = linesOf(subjects);
   const before = notes(of, subjects);
@@ -779,7 +856,10 @@ function mostUnits(view: BasketFacts, of: Scope, subjects: readonly Subject[]): 
     of === 'all'
       ? `${capitalized(names)} ${verb} the largest quantity on your bill, ${count}.`
       : `${amongWords(of)}${names} ${verb} the largest quantity, ${count}.`;
-  return whole(...before, { text, states: winners.flatMap((line) => about('quantity', line)) });
+  const states = lines.flatMap((line) =>
+    line.quantity === most ? about('quantity', line) : restingOn('quantity', [line]),
+  );
+  return whole(...before, { text, states });
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -789,12 +869,17 @@ function mostUnits(view: BasketFacts, of: Scope, subjects: readonly Subject[]): 
 const discountedLines = (view: BasketFacts): readonly LineFacts[] =>
   linesOnBill(view).filter(({ discountPaise }) => discountPaise !== 0);
 
-function totalBeforeDiscounts(view: BasketFacts): OpenPieces {
+/**
+ * The bill without its discounts. With none on it, that is the current total, said after what there is
+ * of discounts and offers (`discountsTotal`): that every item is at its full price does not tell a
+ * caller of an offer that waits.
+ */
+function totalBeforeDiscounts(view: BasketFacts, from: number): OpenPieces {
   const total = totalPiece(view);
   const complete = view.pricesComplete && view.discountsComplete;
   if (!complete || linesOnBill(view).length === 0) return whole(total);
   const discounted = discountedLines(view);
-  if (discounted.length === 0) return whole(fullPricePiece(view), total);
+  if (discounted.length === 0) return discountsTotal(view, from, total);
   const taken = sumOf(discounted.map(({ discountPaise }) => discountPaise));
   const before = sumOf([view.totalPaise, taken]);
   const words = [before, taken].map((paise) => (paise === null ? null : moneyInWords(paise)));
@@ -805,31 +890,35 @@ function totalBeforeDiscounts(view: BasketFacts): OpenPieces {
   return whole(
     {
       text: `Before discounts, your bill comes to ${beforeWords}. Discounts take off ${takenWords} in all.`,
-      states: discounted.flatMap((line) => about('discount', line)),
+      states: restingOn('discount', discounted),
     },
     total,
   );
 }
 
-function discountsTotal(view: BasketFacts, from: number): OpenPieces {
+/** What the discounts come to, and the offers that wait. `outro` is said once nothing is left of them. */
+function discountsTotal(view: BasketFacts, from: number, outro: Piece | null = null): OpenPieces {
   const discounted = discountedLines(view);
   const all = discountPieces(view);
   const taken = sumOf(discounted.map(({ discountPaise }) => discountPaise));
   const amount = taken === null ? null : moneyInWords(taken);
   // Also when the discounts are not known, or when nothing is on the bill: this says so.
-  if (!view.discountsComplete || amount === null) return paged(view, from, all);
+  if (!view.discountsComplete || amount === null) return paged(view, from, all, { outro });
   const waiting = linesOnBill(view).filter((line) => offerOn(view, line).kind === 'waiting');
-  if (discounted.length === 0 && waiting.length === 0) return paged(view, from, all);
-  const intro: Piece =
-    discounted.length === 0
-      ? fullPricePiece(view)
-      : {
-          text: `Discounts take ${amount} off your bill in all.`,
-          states: discounted.flatMap((line) => about('discount', line)),
-        };
-  if (waiting.length === 0) return whole(intro);
+  if (discounted.length === 0) {
+    // Every offer there is, and that others cannot be checked when that is so.
+    return paged(view, from, all, {
+      intro: waiting.length === 0 ? null : fullPricePiece(view),
+      outro,
+    });
+  }
+  const intro: Piece = {
+    text: `Discounts take ${amount} off your bill in all.`,
+    states: restingOn('discount', discounted),
+  };
+  if (waiting.length === 0) return whole(intro, ...(outro === null ? [] : [outro]));
   const entries = waiting.map((line) => discountPiece(view, line));
-  return paged(view, from, entries, { intro });
+  return paged(view, from, entries, { intro, outro });
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -904,6 +993,42 @@ function quantityPlan(view: BasketFacts, { ask, number }: OpenQuestion, subject:
   };
 }
 
+/** The current total, as the last sentence of an answer about what it would be. */
+const closingTotal = (view: BasketFacts): Piece => ({ ...totalPiece(view), closes: 'total' });
+
+/**
+ * The pieces of several answers that are said in one line, with what closes an answer about what the
+ * total would be said once for all of them, after the last: that each was worked out on its own, when
+ * there are two totals or more, that the bill has not changed, and the current total. A single such
+ * answer keeps its own closing sentences.
+ */
+export function sharingTheClose(
+  view: BasketFacts,
+  answers: readonly OpenPieces[],
+): readonly OpenPieces[] {
+  const closes = ({ pieces }: OpenPieces, by?: Piece['closes']): boolean =>
+    pieces.some((piece) => piece.closes !== undefined && (by === undefined || piece.closes === by));
+  const closed = answers.filter((answer) => closes(answer));
+  if (closed.length < 2) return answers;
+  const totals = closed.filter((answer) => closes(answer, 'unchanged')).length;
+  const close: readonly Piece[] = [
+    ...(totals > 1 ? [EACH_ON_ITS_OWN] : []),
+    ...(totals > 0 ? [NOT_CHANGED] : []),
+    closingTotal(view),
+  ];
+  return answers.map((answer) =>
+    closes(answer)
+      ? {
+          ...answer,
+          pieces: [
+            ...answer.pieces.filter((piece) => piece.closes === undefined),
+            ...(answer === closed.at(-1) ? close : []),
+          ],
+        }
+      : answer,
+  );
+}
+
 /** "With one packet of instant coffee and without bread" */
 function changesInWords(plans: readonly Extract<Plan, { readonly kind: 'change' }>[]): string {
   const of = (how: (typeof plans)[number]['how']): readonly string[] =>
@@ -960,7 +1085,7 @@ function wouldBePieces(
   const unchanged = plans.flatMap((plan) => (plan.kind === 'none' ? plan.pieces : []));
   if (changes.length === 0) {
     const why = of === 'store' ? [storeIntro(asked.length)] : unchanged;
-    return paged(view, from, why, { outro: totalPiece(view) });
+    return paged(view, from, why, { outro: closingTotal(view) });
   }
   const now = wouldBeTotal(view, []);
   const would = wouldBeTotal(
@@ -978,8 +1103,8 @@ function wouldBePieces(
   return whole(
     ...(of === 'named' ? unchanged : []),
     plain(`${changesInWords(changes)}, your total would be ${amount}.`),
-    plain(NOT_CHANGED),
-    totalPiece(view),
+    NOT_CHANGED,
+    closingTotal(view),
   );
 }
 
@@ -1102,7 +1227,7 @@ export function openPieces(view: BasketFacts, question: OpenQuestion, from = 0):
     case 'changes':
       return whole({ text: changesAnswer(view), states: [{ field: 'changes' }] });
     case 'totalBeforeDiscounts':
-      return totalBeforeDiscounts(view);
+      return totalBeforeDiscounts(view, from);
     case 'discountsTotal':
       return discountsTotal(view, from);
     case 'noData':
@@ -1117,13 +1242,21 @@ export function openPieces(view: BasketFacts, question: OpenQuestion, from = 0):
     default:
       break;
   }
+  if (question.unclear === true) return whole(plain(WHICH_ITEM));
   const unknown = scopeUnknown(view, of);
   if (unknown !== null) return whole(unknown);
   const subjects = subjectsOf(view, question);
   if (subjects.length === 0) return noneMeant(view, of, from);
   const answer = aboutItems(view, question, subjects, from);
+  // The rest is said once nothing is left of a list.
+  if (answer.next !== null) return answer;
+  const { pieces } = answer;
+  if (of === 'removed') {
+    const known = reductionsKnown(view);
+    // Before a total that would be: after it, what the bill was changed by would seem to belong to it.
+    const wouldBe = pieces.some(({ closes }) => closes !== undefined);
+    return { next: null, pieces: wouldBe ? [...known, ...pieces] : [...pieces, ...known] };
+  }
   const missing = of === 'named' && items.some((key) => subjectsNamed(view, key).length === 0);
-  return missing && answer.next === null
-    ? { ...answer, pieces: [...answer.pieces, plain(CANNOT_FIND_ONE)] }
-    : answer;
+  return missing ? { next: null, pieces: [...pieces, plain(CANNOT_FIND_ONE)] } : answer;
 }

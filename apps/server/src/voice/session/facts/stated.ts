@@ -140,14 +140,32 @@ export function statedFrom(
 }
 
 /**
+ * Each fact once, in the order it comes first. One that some of the words say counts as said, also
+ * when others only rest on it (`Question.unnamed`).
+ */
+export function onceEach(stated: readonly Question[]): readonly Question[] {
+  const same =
+    (one: Question) =>
+    (other: Question): boolean =>
+      other.field === one.field && other.lineId === one.lineId;
+  return stated.flatMap((one, at) =>
+    stated.findIndex(same(one)) === at
+      ? [stated.filter(same(one)).find(({ unnamed }) => unnamed !== true) ?? one]
+      : [],
+  );
+}
+
+/**
  * The single facts that the answer to an open question states, for words that the answer template
  * (`openAnswer` in `templates/query`) gave from this view, this question and this `from`. The words
  * and their facts are made together (`templates/query/open.ts`), and each fact is one that
  * `statedFrom` would state too. Each is named once, in the order it is said:
  * - a list names the facts of the entries that were said, not of those still to come;
- * - a count, a sum or a comparison over lines names the values of the lines it was worked out from,
- *   or of the line that won: when one of them changes, its own answer is the correction. An item
- *   scanned afterwards changes such a count too, and no fact here shows it, as with `repeats`;
+ * - a count, a sum or a comparison over lines names the values of every line it was worked out from,
+ *   and marks those that its words do not say (`Question.unnamed`): when one of them changes, its own
+ *   answer is the correction. An item scanned afterwards changes such a count too, and no fact here
+ *   shows it, as with `repeats`;
+ * - that some of an item was taken off names the quantity the item has now;
  * - what the total would be is never named, nor what the store's list has of an item, as the bill
  *   cannot make either false. The current total said beside it is named.
  * Nothing for the status of a request, which needs the request: `statedByStatus` has it. Nothing from
@@ -161,11 +179,7 @@ export function statedByOpen(
   if (!view.available) return NONE;
   try {
     const { pieces } = openPieces(view, question, from);
-    const named = statedFrom(view, ...pieces.flatMap(({ states }) => states));
-    return named.filter(
-      ({ field, lineId }, at) =>
-        named.findIndex((other) => other.field === field && other.lineId === lineId) === at,
-    );
+    return onceEach(statedFrom(view, ...pieces.flatMap(({ states }) => states)));
   } catch {
     // The template then gives words that hold no fact.
     return NONE;

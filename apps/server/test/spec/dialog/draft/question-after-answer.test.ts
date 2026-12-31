@@ -64,6 +64,8 @@ interface Understood {
   /** What is said before the line, of the requests that the call does not take up now. */
   readonly left?: string;
   readonly line: string | RegExp;
+  /** The line while a request of the caller is open, where that is another one. */
+  readonly whileOpen?: string;
 }
 
 const ANSWERS: readonly Understood[] = [
@@ -83,6 +85,8 @@ const ANSWERS: readonly Understood[] = [
     words: 'Are there any discounts?',
     reply: () => answerWith({ kind: 'query', field: 'discount' }),
     line: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    // The call takes one request at a time, so it does not offer another one.
+    whileOpen: 'Rice has an offer of forty rupees off, which is not on your bill yet.',
   },
   {
     title: 'help, from the closed list',
@@ -141,9 +145,14 @@ const NO_SECOND_REQUEST: readonly Understood[] = [
   },
 ];
 
+/** The answers while the request that an offer to withdraw is about is open. */
+const ANSWERS_WHILE_OPEN: readonly Understood[] = ANSWERS.map((each) =>
+  each.whileOpen === undefined ? each : { ...each, line: each.whileOpen },
+);
+
 const ofKind: Readonly<Record<Kind, readonly Understood[]>> = {
   draft: [...ANSWERS, ...REFUSED_CHANGES],
-  withdrawal: [...ANSWERS, ...NO_SECOND_REQUEST],
+  withdrawal: [...ANSWERS_WHILE_OPEN, ...NO_SECOND_REQUEST],
 };
 
 /** The words were said, and what the call said to them was sent just now. */

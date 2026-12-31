@@ -3,8 +3,10 @@ import { BILL_ASKS, MAX_QUESTIONS, type OpenAsk } from '@hear-my-cart/contracts'
 import type { ItemKey, OpenQuestion, Question } from '../../../services/facade.js';
 import type { Bill, ItemId } from './items.js';
 import type { Reference } from './refs.js';
+import { set } from './sentence-words.js';
+import type { Part } from './sentence.js';
 import { namesUnknown, pointsBack, type Sentence } from './tasks.js';
-import type { Mentions } from './words.js';
+import { stem, type Mentions } from './words.js';
 
 /*
  * Questions: which items each is about. The reply gives the kind of the question and references;
@@ -59,7 +61,7 @@ export function itemsOfOne(ids: readonly ItemId[], words: QuestionWords): AskedI
   if (on.length > 1) return { kind: 'which', items: on };
   if (without.length > 0) return items(on.length > 0 ? on : without);
   const { parts } = words.sentence;
-  if (!pointsBack(parts) && (ids.length === 0 || namesUnknown(parts))) return items(ids);
+  if (!parts.some(asksOfThem) && (ids.length === 0 || namesUnknown(parts))) return items(ids);
   switch (words.remembered.kind) {
     case 'item':
       return items([words.remembered.id]);
@@ -71,23 +73,118 @@ export function itemsOfOne(ids: readonly ItemId[], words: QuestionWords): AskedI
 }
 
 /**
- * The items of one question among several tasks. The reply split the sentence, so its references
- * stand. Without one, the question is about the first items named that no other question lists,
- * and about each of them when the words fit several; then about what the call remembers.
+ * What a question about a bill speaks of, beside the words that name no item in a request: "what's
+ * the size of the tea", "is there a deal on the rice", "how much is the shopping".
+ */
+const SPOKEN_OF = set(
+  // The bill, and what is paid.
+  ...['damage', 'shopping', 'groceries', 'grocery', 'purchase', 'purchases', 'trolley', 'invoice'],
+  ...['payment', 'sum', 'balance', 'receipt', 'subtotal', 'calculation', 'cash', 'tax', 'taxes'],
+  ...['gst', 'fee', 'fees', 'charge', 'charges', 'value', 'rate', 'rates', 'mrp', 'tag', 'label'],
+  // What an item has.
+  ...['size', 'sizes', 'weight', 'weights', 'volume', 'gram', 'grams', 'kilo', 'kilos', 'litre'],
+  ...['litres', 'unit', 'units', 'pack', 'packs', 'packet', 'packets', 'piece', 'pieces', 'box'],
+  ...['boxes', 'bags', 'loaf', 'loaves', 'bottle', 'bottles', 'name', 'names', 'brand', 'brands'],
+  ...['expiry', 'date', 'dates', 'ingredients', 'contents', 'colour', 'color', 'flavour', 'kind'],
+  ...['type', 'quality', 'detail', 'details', 'information', 'info', 'description', 'difference'],
+  // Offers.
+  ...['deal', 'deals', 'sale', 'promotion', 'promotions', 'promo', 'scheme', 'schemes', 'coupon'],
+  ...['coupons', 'voucher', 'vouchers', 'saving', 'savings', 'reduction', 'reductions', 'rebate'],
+  ...['concession', 'bargain', 'cashback', 'benefit', 'specials'],
+  // What came of it, and who and when.
+  ...['requests', 'status', 'answer', 'changes', 'update', 'updates', 'question', 'questions'],
+  ...['result', 'summary', 'breakdown', 'story', 'situation', 'matter', 'problem', 'reason'],
+  ...['point', 'idea', 'help', 'time', 'today', 'tomorrow', 'end', 'customer', 'people', 'family'],
+);
+/** Words that rank the items of a bill: what they mean is an item, and no name for it. */
+const RANKING = set(
+  ...['cheapest', 'dearest', 'costliest', 'priciest', 'most', 'least', 'highest', 'lowest'],
+  ...['biggest', 'largest', 'smallest', 'heaviest', 'lightest', 'best', 'worst'],
+);
+/** Words that say how or which, and name nothing: a name can come after them, "the new saffron". */
+const BESIDE_A_NAME = set(
+  ...RANKING,
+  ...['cheap', 'cheaper', 'expensive', 'costly', 'costlier', 'dear', 'dearer', 'pricey', 'pricier'],
+  ...['higher', 'lower', 'bigger', 'larger', 'smaller', 'maximum', 'minimum', 'average', 'free'],
+  ...['final', 'grand', 'full', 'current', 'exact', 'overall', 'complete', 'entire', 'latest'],
+  ...['same', 'usual', 'normal', 'regular', 'actual', 'original', 'real', 'new', 'old', 'single'],
+  ...['individual', 'particular', 'previous', 'recent', 'special', 'separate', 'different'],
+  ...['there', 'here', 'still', 'also', 'actually', 'really', 'currently', 'already', 'even'],
+  ...['just', 'only', 'exactly', 'roughly', 'around', 'altogether', 'then', 'now', 'far', 'please'],
+  ...['very', 'quite', 'pretty', 'what', 'how', 'who', 'when', 'where', 'which', 'why', 'whether'],
+  ...['not', 'never', 'and', 'but', 'with', 'from', 'per', 'each', 'every', 'than', 'among'],
+  ...['between', 'because', 'while', 'like', 'after', 'before', 'worth', 'left', 'you', 'she'],
+  ...['her', 'his', 'their', 'everyone', 'everybody', 'someone', 'available', 'possible'],
+  ...['correct', 'true', 'okay', 'fine', 'good', 'bad', 'nice', 'sure', 'valid', 'active'],
+  ...['applicable', 'supposed', 'going', 'due', 'payable', 'retail', 'net', 'gross', 'longer'],
+  // The verbs of a question: "how much was the tea", "what deals have you got".
+  ...['was', 'were', 'did', 'has', 'had', 'been', 'will', 'would', 'can', 'could', 'shall'],
+  ...['should', 'may', 'might', 'must', 'got', 'get', 'come', 'comes', 'came', 'spent', 'paid'],
+  ...['they', 'mine', 'ours', 'yours', 'others', 'top', 'course'],
+);
+/** Words that point back in a question, beside "it" and "that one": "and are they on offer?". */
+const THEY = set('they', 'their', 'theirs');
+const asksOfThem = (part: Part): boolean =>
+  pointsBack([part]) || part.words.some((word) => THEY.has(word));
+
+/** Words a name stands behind, whatever it begins with: "the washing powder", "of red lentils". */
+const BEFORE_A_NAME = set(
+  ...['the', 'a', 'an', 'my', 'our', 'your', 'some', 'any', 'no', 'of', 'for', 'on', 'another'],
+);
+
+/**
+ * True when a part that points back to nothing names something that is no item the application
+ * knows: "how much is the saffron". The words that name an item it knows are left out of that, and
+ * so is a first word that only looks like a verb: in "the washing powder" the name is "powder".
+ */
+function namesNobodyKnows(part: Part): boolean {
+  if (asksOfThem(part)) return false;
+  const words = part.words
+    .filter((word) => !BESIDE_A_NAME.has(word))
+    .map((word) => (part.naming.has(stem(word)) || SPOKEN_OF.has(word) ? 'item' : word))
+    .filter((word, index, all) => {
+      if (!/(?:ing|ed)$/u.test(word)) return true;
+      const before = all[index - 1] ?? '';
+      const amount = (before === 'is' || before === 'are') && all[index - 2] === 'much';
+      return !BEFORE_A_NAME.has(before) && !amount;
+    });
+  return namesUnknown([{ ...part, words }]);
+}
+
+/**
+ * The items of one question among several tasks; null when the words leave open which item it is
+ * about. The reply split the sentence, so its references stand. Without one, the question is about
+ * the first items named that no other question lists, and about each of them when the words fit
+ * several. What is named in the sentence comes before what the call remembers: in "How much is the
+ * tea, and is there a deal on it?" the second is about the tea, whatever was spoken of before. The
+ * same goes for a name that no item fits, as in "How much is the saffron, and is there a deal on it?":
+ * then it is no item, and not an open one. Only a sentence that names and ranks nothing is about what
+ * the call remembers, when it points back.
  */
 function itemsAmong(
   ids: readonly ItemId[],
   claimed: ReadonlySet<ItemId>,
-  words: QuestionWords,
-): readonly ItemId[] {
+  { sentence: { tasks, parts }, remembered }: QuestionWords,
+): readonly ItemId[] | null {
   if (ids.length > 0) return ids;
-  const named = words.sentence.tasks.filter((task) => task.items.length > 0);
-  const free = named.find((task) => !task.items.some((id) => claimed.has(id)));
-  if (free !== undefined) return free.items;
-  const points = pointsBack(words.sentence.parts);
-  if (points && words.remembered.kind === 'item') return [words.remembered.id];
-  if (!points && namesUnknown(words.sentence.parts)) return [];
-  return named.length === 1 ? (named[0]?.items ?? []) : [];
+  const named = tasks.map((task) => task.items).filter((items) => items.length > 0);
+  const free = named.find((items) => !items.some((id) => claimed.has(id)));
+  if (free !== undefined) return free;
+  const points = parts.some(asksOfThem);
+  const unknown = parts.some(namesNobodyKnows);
+  const [first] = named;
+  if (first !== undefined) {
+    if (unknown && !points) return [];
+    // With something else named beside it, "it" may be either.
+    const alone = named.every((items) => items.join() === first.join());
+    return alone && !unknown ? first : null;
+  }
+  if (unknown) return [];
+  // "What is the cheapest item, and is there a deal on it?": "it" is that one, whichever it is.
+  const ranks = parts.some(({ words }) => words.some((word) => RANKING.has(word)));
+  if (!points || ranks) return null;
+  if (remembered.kind === 'item') return [remembered.id];
+  return remembered.kind === 'notOnBill' ? remembered.ids : null;
 }
 
 const ofTheBill: readonly OpenAsk[] = BILL_ASKS;
@@ -104,16 +201,17 @@ function keysOf(bill: Bill, ids: readonly ItemId[]): readonly ItemKey[] {
   });
 }
 
-/** A question as the answer reads it. */
+/** A question as the answer reads it. `ids` is null when the words leave open which item is meant. */
 export const openQuestion = (
   question: AskedQuestion,
-  ids: readonly ItemId[],
+  ids: readonly ItemId[] | null,
   bill: Bill,
 ): OpenQuestion => ({
   ask: question.ask,
   of: question.of,
-  items: needsItems(question) ? keysOf(bill, ids) : [],
+  items: needsItems(question) ? keysOf(bill, ids ?? []) : [],
   number: question.number,
+  ...(ids === null ? { unclear: true } : {}),
 });
 
 /** The first questions of a sentence, those that are answered, and whether there were more. */
@@ -134,7 +232,7 @@ export function questionsAmong(
   const about: ItemId[] = [];
   const questions = asked.slice(0, MAX_QUESTIONS).map((question) => {
     const ids = needsItems(question) ? itemsAmong(question.ids, claimed, words) : [];
-    for (const id of ids) {
+    for (const id of ids ?? []) {
       claimed.add(id);
       if (!about.includes(id)) about.push(id);
     }

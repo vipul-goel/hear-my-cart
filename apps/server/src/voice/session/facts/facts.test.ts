@@ -1071,10 +1071,13 @@ describe('[F08] what an answer states', () => {
  * - `before`: the same, of the item the sentence before names;
  * - `off`: the line of every item it names, which was taken off the bill;
  * - `every`, `discounted`: every line on the bill, or every line with a discount;
+ * - `compared`: every line on the bill that the question means. Those the sentence does not name are
+ *   not said, and it rests on them (`Question.unnamed`);
  * - `bill`: the bill as a whole.
+ * With `rests`, the sentence says none of these values and rests on all of them: a count or a sum.
  */
-type OfWhat = 'named' | 'before' | 'off' | 'every' | 'discounted' | 'bill';
-type Given = readonly [Field, OfWhat];
+type OfWhat = 'named' | 'before' | 'off' | 'every' | 'discounted' | 'compared' | 'bill';
+type Given = readonly [Field, OfWhat, 'rests'?];
 
 /** A sentence that starts with the name of an item of these bills or of the store's list. */
 const ofItem = (rest: RegExp): RegExp =>
@@ -1128,8 +1131,8 @@ const OPEN_SAID: readonly (readonly [
     ['discount', 'named'],
   ],
   [/^Every item on your bill is at its full price now\.$/, ['discount', 'every']],
-  [/^Discounts take [a-z ]+ off your bill in all\.$/, ['discount', 'discounted']],
-  [/^Discounts take off [a-z ]+ in all\.$/, ['discount', 'discounted']],
+  [/^Discounts take [a-z ]+ off your bill in all\.$/, ['discount', 'discounted', 'rests']],
+  [/^Discounts take off [a-z ]+ in all\.$/, ['discount', 'discounted', 'rests']],
   [/^You can ask the cashier for (?:it|them)\.$/, null],
   [/^The store's (?:other )?offers cannot be checked right now\.$/, null],
   [/^The store's offer for it cannot be applied\.$/, null],
@@ -1137,7 +1140,7 @@ const OPEN_SAID: readonly (readonly [
   [/^One item is on your bill\.$/, null],
   [
     /^[A-Z][a-z ]+ different items are on your bill, (?:one of each|[a-z ]+ units in all)\.$/,
-    ['quantity', 'every'],
+    ['quantity', 'every', 'rests'],
   ],
   [/^[A-Z][a-z ]+ different items are on your bill\.$/, null],
   [/^The number of units in all is unavailable right now\.$/, null],
@@ -1152,20 +1155,23 @@ const OPEN_SAID: readonly (readonly [
     null,
   ],
   [/^That is [a-z ]+ (?:units in all|different items on your bill|item on your bill)\.$/, null],
-  [/^[A-Z][a-z ,]+ cost [a-z ]+ together(?:, after discounts)?\.$/, ['linePrice', 'named']],
+  [
+    /^[A-Z][a-z ,]+ cost [a-z ]+ together(?:, after discounts)?\.$/,
+    ['linePrice', 'named', 'rests'],
+  ],
   [/^What [a-z ,]+ cost together is unavailable right now\.$/, null],
   [
     /^(?:The|Of [a-z' ]+, the) (?:highest|lowest) line price (?:on your bill )?is [a-z ]+, for [a-z ,]+\.$/,
-    ['linePrice', 'named'],
+    ['linePrice', 'compared'],
   ],
   [
     /^(?:The|Of [a-z' ]+, the) (?:highest|lowest) unit price (?:on your bill )?is [a-z ]+, for [a-z ,]+\.$/,
-    ['unitPrice', 'named'],
+    ['unitPrice', 'compared'],
   ],
   [/^The prices cannot be compared right now\.$/, null],
   [
     /^(?:Of [a-z' ]+, )?[A-Za-z][a-z ,]+ (?:has|have) the largest quantity(?: on your bill)?, [a-z ]+\.$/,
-    ['quantity', 'named'],
+    ['quantity', 'compared'],
   ],
   // The whole bill. The total beside it says of an empty bill that it is empty.
   [
@@ -1177,7 +1183,15 @@ const OPEN_SAID: readonly (readonly [
   // The two sentences after it give the discounts and the total that it is the sum of.
   [/^Before discounts, your bill comes to [a-z ]+\.$/, null],
   [/^The total before discounts is unavailable right now\.$/, null],
-  ...ANSWERS.changes.map((pattern) => [pattern, ['changes', 'bill']] as const),
+  // Asked what was taken off, a quantity that went down is told in the words of the latest changes.
+  ...ANSWERS.changes.map(
+    (pattern) =>
+      [
+        pattern,
+        ({ ask }: OpenQuestion): Given =>
+          ask === 'changes' ? ['changes', 'bill'] : ['quantity', 'named'],
+      ] as const,
+  ),
   // What the total would be. The bill is as it was.
   [/^With(?:out)? .+, your total would be [a-z ]+\.$/, null],
   [/^The bill has not changed\.$/, null],
@@ -1188,7 +1202,9 @@ const OPEN_SAID: readonly (readonly [
   [/^I can't work that out, because the (?:price|discount) information is incomplete\.$/, null],
   // What is not on the bill, and what cannot be said.
   [/^(?!The store )[A-Z][a-z ]+ is not on your bill\.$/, null],
-  [/^No item was taken off your bill\.$/, null],
+  [/^No item was taken off your bill (?:completely|since you connected)\.$/, null],
+  [/^What was taken off your bill is back on it\.$/, null],
+  [/^I can tell only the latest three changes\.$/, null],
   [/^Every item in the store's list is on your bill\.$/, null],
   [/^The store also has (?:one item that is|[a-z ]+ items that are) not on your bill\.$/, null],
   [/^The store has it in a \d+ k?g [a-z]+(?:, at .+)?\.$/, null],
@@ -1198,6 +1214,8 @@ const OPEN_SAID: readonly (readonly [
   [/^One each of [a-z ,]+ costs [a-z ]+ at the store's prices(?:, without any offer)?\.$/, null],
   [ofItem(/, a \d+ k?g [a-z]+, .+\.$/), null],
   [/^I can't find (?:that item|one of those items) on your bill or in the store's list\.$/, null],
+  [/^I'm not sure which item you mean\.$/, null],
+  [/^Please ask about it by name\.$/, null],
   [/^I don't have that information\.$/, null],
   [/^I can tell you what is on your bill(?:, | and ).+\.$/, null],
   [
@@ -1221,10 +1239,33 @@ describe('[F02] what the answer to an open question states', () => {
     return bill.catalog.filter((each) => at(each) >= 0).sort((a, b) => at(a) - at(b));
   }
 
-  function lineFactsOf(bill: BasketFacts, what: OfWhat, sentence: string, before: string) {
+  /** The lines on the bill that a question over several items is about. */
+  function linesMeant(bill: BasketFacts, { of, items }: OpenQuestion): readonly LineFacts[] {
+    const offer = (sku: string): number =>
+      bill.store?.find(({ item: each }) => each.sku === sku)?.offerPaise ?? 0;
+    return bill.lines.filter(({ item: { sku }, quantity, discountPaise }) => {
+      if (quantity === 0) return false;
+      if (of === 'named') return items.some((each) => each.sku === sku);
+      if (of === 'discounted') return discountPaise !== 0;
+      if (of === 'offered') return discountPaise === 0 && offer(sku) > 0;
+      if (of === 'several') return quantity > 1;
+      if (of === 'removed') return bill.removed.some((each) => each.item.sku === sku);
+      return of === 'all';
+    });
+  }
+
+  function lineFactsOf(
+    bill: BasketFacts,
+    question: OpenQuestion,
+    what: OfWhat,
+    sentence: string,
+    before: string,
+  ) {
     const removed = [...bill.removed, ...bill.lines.filter(({ quantity }) => quantity === 0)];
     const onBill = bill.lines.filter(({ quantity }) => quantity !== 0);
     switch (what) {
+      case 'compared':
+        return linesMeant(bill, question);
       case 'every':
         return onBill;
       case 'discounted':
@@ -1256,18 +1297,26 @@ describe('[F02] what the answer to an open question states', () => {
       const says = found[1];
       const given = typeof says === 'function' ? says(question, words) : says;
       if (given === null) return { sentence, gives: [] };
-      const [field, what] = given;
+      const [field, what, rests] = given;
       if (what === 'bill') return { sentence, gives: [{ field }] };
-      const lines = lineFactsOf(bill, what, sentence, sentences[at - 1] ?? '');
-      return { sentence, gives: lines.map(({ lineId }) => ({ field, lineId })) };
+      const lines = lineFactsOf(bill, question, what, sentence, sentences[at - 1] ?? '');
+      const names = namedIn(bill, sentence).map(({ sku }) => sku);
+      const gives = lines.map(({ lineId, item: { sku } }): Question => {
+        const said = rests === undefined && (what !== 'compared' || names.includes(sku));
+        return { field, lineId, ...(said ? {} : { unnamed: true }) };
+      });
+      return { sentence, gives };
     });
   }
 
-  const once = (questions: readonly Question[]): Question[] =>
-    questions.filter(
-      ({ field, lineId }, at) =>
-        questions.findIndex((other) => other.field === field && other.lineId === lineId) === at,
+  /** Each fact once. One that a sentence says is said, whatever else rests on it. */
+  function once(questions: readonly Question[]): Question[] {
+    const said = questions.filter(({ unnamed }) => unnamed === undefined);
+    return [...said, ...questions].filter(
+      ({ field, lineId }, at, all) =>
+        all.findIndex((other) => other.field === field && other.lineId === lineId) === at,
     );
+  }
 
   /** Every answer of every bill that can give facts, each part of a list by itself. */
   function forEveryAnswer(
@@ -1311,12 +1360,19 @@ describe('[F02] what the answer to an open question states', () => {
   it('[F02] every ask over every scope: exactly the facts its sentences give, each once and in their order; a list only those of the part that was said', () => {
     const seen = new Set<Field>();
     let parts = 0;
+    let rested = 0;
     forEveryAnswer((bill, question, from, words) => {
       const given = once(readIn(bill, question, words).flatMap(({ gives }) => gives));
       const stated = statedByOpen(bill, question, from);
       const byKey = (all: readonly Question[]): string[] =>
-        all.map(({ field, lineId }) => `${field} ${lineId ?? ''}`).sort();
+        all
+          .map(
+            ({ field, lineId, unnamed }) =>
+              `${field} ${lineId ?? ''}${unnamed === true ? ', not said' : ''}`,
+          )
+          .sort();
       expect(byKey(stated), about(question, words)).toEqual(byKey(given));
+      if (stated.some(({ unnamed }) => unnamed === true)) rested += 1;
       // What the answer to the single question would not give either is never stated.
       expect(statedFrom(bill, ...stated), about(question, words)).toEqual(stated);
       for (const { field } of stated) seen.add(field);
@@ -1324,6 +1380,7 @@ describe('[F02] what the answer to an open question states', () => {
     });
     expect([...seen].sort()).toEqual([...FIELDS].sort());
     expect(parts, 'second parts of a list').toBeGreaterThan(5);
+    expect(rested, 'answers that rest on what they do not say').toBeGreaterThan(20);
   });
 
   it('[F02] no amount and no count is said that is neither stated nor known to be none of the bill: a would-be total, the store’s list, or the total before the discounts beside both its parts', () => {
@@ -1366,7 +1423,12 @@ describe('[F02] what the answer to an open question states', () => {
           expect(stated.includes(amount) || notOfTheBill, about(question, sentence)).toBe(true);
         }
         if (notOfTheBill || sentence.includes('unavailable')) continue;
+        // What a quantity was before it went down is known from the change that is told.
+        const written = sentence.includes(' changed from ')
+          ? bill.changes.flatMap(({ before, after }) => [before?.quantity ?? 0, after.quantity])
+          : [];
         const counts = [
+          ...written,
           ...valuesOf('quantity', ({ quantity }) => quantity),
           ...valuesOf('linePrice', ({ quantity }) => quantity),
           ...(gives.some(({ field }) => field === 'unitPrice') ? [1] : []),
@@ -1389,25 +1451,32 @@ describe('[F02] what the answer to an open question states', () => {
   });
 
   it('[F02] what is stated is in the words: changing one stated fact alone in the bill changes them', () => {
-    /** The bill with one fact changed; an item that was taken off is put back. */
-    const changing = (bill: BasketFacts, fact: Question): BasketFacts => {
+    /**
+     * The bill with one fact changed; an item that was taken off is put back. A price that was
+     * compared becomes the one the answer names: the highest, or the lowest.
+     */
+    const changing = (bill: BasketFacts, fact: Question, { ask }: OpenQuestion): BasketFacts => {
       const { field, lineId } = fact;
+      const extreme = ask === 'dearest' ? 1_000_000 : ask === 'cheapest' ? 1 : null;
+      const changedLine = (each: LineFacts): LineFacts => {
+        if (extreme === null) return altered(each, field);
+        if (field === 'linePrice') return { ...each, linePricePaise: extreme };
+        return field === 'unitPrice' ? { ...each, unitPricePaise: extreme } : altered(each, field);
+      };
       if (lineId === undefined) return factChanged(bill, fact).changed;
       const off = bill.removed.find((each) => each.lineId === lineId);
       if (off !== undefined) {
         const lines = [...bill.lines, altered(off, 'quantity')];
         return { ...bill, lines, removed: bill.removed.filter((each) => each !== off) };
       }
-      const lines = bill.lines.map((each) =>
-        each.lineId === lineId ? altered(each, field) : each,
-      );
+      const lines = bill.lines.map((each) => (each.lineId === lineId ? changedLine(each) : each));
       return { ...bill, lines };
     };
     let compared = 0;
     forEveryAnswer((bill, question, from, words) => {
       for (const fact of statedByOpen(bill, question, from)) {
         compared += 1;
-        const { text } = openAnswer(changing(bill, fact), question, null, from);
+        const { text } = openAnswer(changing(bill, fact, question), question, null, from);
         expect(text, `${about(question, words)} ${JSON.stringify(fact)}`).not.toBe(words);
       }
     });
@@ -1423,7 +1492,12 @@ describe('[F02] what the answer to an open question states', () => {
       expect(stated.at(-1), about(question, words)).toEqual(TOTAL);
       const others = stated.slice(0, -1).map(({ field }) => field);
       expect(others.every((field) => field === 'quantity' || field === 'discount')).toBe(true);
-      if (question.of !== 'named') expect(stated).toEqual([TOTAL]);
+      // Beside what was taken off, a quantity that went down is told too, and stated.
+      const lowered =
+        question.of === 'removed' && words.includes(' changed from ')
+          ? [questionOf('quantity')]
+          : [];
+      if (question.of !== 'named') expect(stated).toEqual([...lowered, TOTAL]);
     });
     expect(would).toBeGreaterThan(50);
   });
@@ -1474,7 +1548,28 @@ describe('[F02] what the answer to an open question states', () => {
     expect(statedByOpen(both, ask('itemCount', 'discounted'))).toEqual([of('discount', SKU.bread)]);
     expect(statedByOpen(sample, ask('totalIfRemoved', 'named', SKU.bread))).toEqual([TOTAL]);
     expect(statedByOpen(sample, ask('unitPrice', 'named', SKU.filterCoffee))).toEqual([]);
-    expect(statedByOpen(sample, ask('dearest', 'all'))).toEqual([of('linePrice', SKU.coffee)]);
+    // A comparison rests on every line it compared, and says the value of the one it names.
+    const everyLine = (field: Field, ...named: readonly string[]): Question[] =>
+      [SKU.coffee, SKU.rice, SKU.bread, SKU.tea].map((sku) =>
+        named.includes(sku) ? of(field, sku) : { ...of(field, sku), unnamed: true },
+      );
+    expect(statedByOpen(sample, ask('dearest', 'all'))).toEqual(everyLine('linePrice', SKU.coffee));
+    expect(statedByOpen(sample, ask('cheapest', 'all'))).toEqual(everyLine('linePrice', SKU.bread));
+    expect(statedByOpen(sample, ask('mostUnits', 'all'))).toEqual(
+      everyLine('quantity', SKU.coffee),
+    );
+    // A count and a sum name the lines and say the value of none.
+    expect(statedByOpen(sample, ask('unitCount', 'all'))).toEqual(everyLine('quantity'));
+    expect(statedByOpen(sample, ask('sum', 'named', SKU.coffee, SKU.tea))).toEqual([
+      { ...of('linePrice', SKU.coffee), unnamed: true },
+      { ...of('linePrice', SKU.tea), unnamed: true },
+    ]);
+    expect(
+      statedByOpen(sample, ask('dearest', 'named', SKU.rice, SKU.tea, SKU.filterCoffee)),
+    ).toEqual([of('unitPrice', SKU.rice), { ...of('unitPrice', SKU.tea), unnamed: true }]);
+    expect(
+      statedByOpen(OPEN_BILLS['one coffee of two and the bread taken off'], ask('line', 'removed')),
+    ).toEqual([of('quantity', SKU.bread), of('quantity', SKU.coffee)]);
     expect(statedByOpen(OPEN_BILLS['bread removed'], ask('onBill', 'named', SKU.bread))).toEqual([
       of('quantity', SKU.bread),
     ]);
