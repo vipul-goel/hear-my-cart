@@ -1,7 +1,7 @@
 /*
- * Two solo demos never meet: each call has a sample basket of its own, and nothing one call does,
- * and no end of it, is seen or heard by the other (docs/FEATURES.md, F01 and F06; T02 in
- * docs/TEST_PLAN.md).
+ * Two solo demos never meet: each call has a basket of its own, empty at its start and scanned to
+ * the sample by a simulated cashier of its own, and nothing one call does, and no end of it, is seen
+ * or heard by the other (docs/FEATURES.md, F01 and F06; T02 in docs/TEST_PLAN.md).
  */
 import type { DraftId } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
@@ -27,14 +27,18 @@ import {
   type WatchedDemo,
 } from './demo.js';
 
-/** Two demos started at the same moment, each with the sample on its bill. */
+/** Two demos started at the same moment, each then scanned to the sample by its own cashier. */
 async function twoDemos() {
   const world = createSoloWorld();
   const first = world.start(CALL_A);
   const second = world.start(CALL_B);
-  await world.settle();
+  await world.scanAll(first);
+  await world.scanAll(second);
   return { world, first, second };
 }
+
+/** The latest changes of a bill, without the scans of its simulated cashier. */
+const changesMade = ({ bill }: WatchedDemo) => bill().changes.filter(({ cause }) => cause !== 'scan');
 
 /** Runs a step and shows that nothing at all was seen or heard of the demos given. */
 async function expectUntouched(
@@ -49,20 +53,47 @@ async function expectUntouched(
 }
 
 describe('[T02] two solo demos at the same time', () => {
-  it('[T02] each of two calls that start together has the sample at 114000 paise, and no fact before it', async () => {
+  it('[T02] each of two calls that start together has an empty bill that can be read at once, and is scanned to 114000 paise by itself: a scan on one is neither seen nor heard by the other, also while the other has a request waiting', async () => {
     const world = createSoloWorld();
-    const demos = [world.start(CALL_A), world.start(CALL_B)];
-    for (const { demo } of demos) {
-      expect(demo.query.view()).toEqual({ available: false, reason: 'notLinked' });
+    const [first, second] = [world.start(CALL_A), world.start(CALL_B)];
+    const demos = [first, second];
+    for (const demo of demos) {
+      expect(demo.bill()).toMatchObject({
+        mode: 'solo',
+        state: 'SCANNING',
+        lines: [],
+        totalPaise: 0,
+        removed: [],
+        changes: [],
+      });
     }
-    await world.settle();
+
+    await expectUntouched([second], world.settle, async () => {
+      expect(first.scan()).toEqual(DONE);
+      await world.settle();
+      expect(first.total()).toBe(24_000);
+      first.send(COFFEE, { kind: 'remove' });
+      await world.receive();
+    });
+    // The request of the first holds its own scans back, and none of the second's.
+    expect(first.scan()).toEqual(refusedAs('requestOpen'));
+    await expectUntouched([first], world.settle, () => world.scanAll(second));
+    expect([first.total(), second.total()]).toEqual([24_000, SAMPLE_PAISE]);
+    expect(first.open().status).toBe('DELIVERED');
+
+    // The first request is taken back, and the rest of its list is scanned.
+    await expectUntouched([second], world.settle, async () => {
+      expect(
+        (await first.demo.request.withdraw(consentToWithdraw(CALL_A, first.open()))).ok,
+      ).toBe(true);
+      await world.scanAll(first);
+    });
     for (const demo of demos) {
       expect(demo.bill()).toMatchObject({
         mode: 'solo',
         state: 'SCANNING',
         totalPaise: SAMPLE_PAISE,
         removed: [],
-        changes: [],
       });
       expect(demo.bill().lines.map(({ item, quantity }) => [item.sku, quantity])).toEqual([
         ['COF-I', 2],
@@ -74,7 +105,7 @@ describe('[T02] two solo demos at the same time', () => {
     }
   });
 
-  it('[T02] a change on one leaves the other untouched, which can then be changed by itself, and a later call starts at 114000', async () => {
+  it('[T02] a change on one leaves the other untouched, which can then be changed by itself, and a later call is scanned to 114000', async () => {
     const { world, first, second } = await twoDemos();
 
     await expectUntouched([second], world.settle, async () => {
@@ -87,8 +118,8 @@ describe('[T02] two solo demos at the same time', () => {
       expect(first.seen()).not.toEqual(before);
     });
     expect([first.total(), second.total()]).toEqual([ONE_COFFEE_PAISE, SAMPLE_PAISE]);
-    expect(first.bill().changes).toHaveLength(1);
-    expect(second.bill().changes).toEqual([]);
+    expect(changesMade(first)).toHaveLength(1);
+    expect(changesMade(second)).toEqual([]);
 
     await expectUntouched([first], world.settle, async () => {
       const before = second.seen();
@@ -103,7 +134,7 @@ describe('[T02] two solo demos at the same time', () => {
     await expectUntouched([first, second], world.settle, async () => {
       const third = await world.open(CALL_C);
       expect(third.total()).toBe(SAMPLE_PAISE);
-      expect(third.bill().changes).toEqual([]);
+      expect(changesMade(third)).toEqual([]);
     });
   });
 

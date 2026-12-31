@@ -22,8 +22,8 @@ import type { KeypadContext } from '../types.js';
  * which, as the line is sent (`conversation.ts`, "When a line names a key"). The places
  * (`KeyPlace`):
  * - `linked`: the linked call, with no confirmation waiting and no keypad menu, for the last
- *   sentence of the solo start line and of "Connected.", which says what to ask, and for the
- *   outcomes dialog's lines about Ready, End and the review total;
+ *   sentence of "Connected.", which says what to ask, and for the outcomes dialog's lines about
+ *   Ready, End and the review total. The solo start line has no such sentence;
  * - `paused`: speech paused and the call outside the keypad menu, for the pause message, which
  *   names star to resume;
  * - `status`: outside the keypad menu and a draft's readback, for the draft dialog's lines that

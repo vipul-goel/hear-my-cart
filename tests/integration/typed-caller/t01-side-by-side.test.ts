@@ -17,12 +17,11 @@ import {
   HOW_MANY,
   HUNG_UP,
   MAKE_IT_ONE,
-  SOLO_STARTED,
   agent,
   pressed,
   said,
 } from './helpers/screen-words.js';
-import { APPLIED, GUARD_MS, openParty, openShop } from './helpers/shop.js';
+import { APPLIED, GUARD_MS, openParty, openShop, startDemo } from './helpers/shop.js';
 
 /*
  * Typed calls side by side in one server (docs/DEMO_PLAN.md, "Second lane in parallel";
@@ -114,7 +113,7 @@ describe('[T02] a typed solo demo beside a typed call on a lane', () => {
       const shop = await openShop();
       const { cashier, person: shopper } = await openParty(shop);
       const judge = await shop.dial();
-      await judge.presses('1', SOLO_STARTED);
+      await startDemo(judge);
 
       // The shopper's request waits for a person at the register, whoever presses 9.
       await shopper.says(HOW_MANY, TWO_COFFEES);

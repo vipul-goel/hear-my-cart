@@ -3,7 +3,7 @@
  * simulated cashier is a stand-in. The factories a demo is built from are watched, so that a test
  * can look at a demo's own register and bus from outside, and have any one of them fail.
  */
-import type { CommandResult, Draft } from '@hear-my-cart/contracts';
+import type { Draft } from '@hear-my-cart/contracts';
 import type { Catalog } from '@hear-my-cart/domain/catalog';
 import { err, type Scheduler } from '@hear-my-cart/domain/kernel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ import type * as ServicesModule from '../../services/register-services.js';
 import type * as RequestModule from '../../services/request-facade/index.js';
 import type * as RegisterModule from '../register.js';
 import type { SoloRegister } from '../register.js';
+import { SOLO_SCANS } from '../scan-list.js';
 import { createSoloMode } from './index.js';
 import {
   APPLIED,
@@ -37,7 +38,7 @@ import {
   type StartedDemo,
 } from './test-support.js';
 
-type Part = 'catalog' | 'register' | 'query' | 'draft' | 'request' | 'cashier' | 'sample';
+type Part = 'catalog' | 'register' | 'query' | 'draft' | 'request' | 'cashier';
 
 const watched = vi.hoisted(() => ({
   /** The part that fails as it is built. */
@@ -46,8 +47,6 @@ const watched = vi.hoisted(() => ({
   registers: [] as SoloRegister[],
   /** For each bus, how many subscriptions stand on it. */
   standing: [] as (() => number)[],
-  /** What a register answers to the load of its sample; null: the real answer. */
-  sample: null as (() => Promise<CommandResult>) | null,
   /** Runs as a step reaches a register's request service, by the name of the step. */
   atRequests: null as ((step: string) => void) | null,
   /** Makes the close of a query facade and of a register fail once each has closed. */
@@ -121,10 +120,6 @@ vi.mock('../register.js', async (importOriginal) => {
       return {
         ...real,
         requests: watchedRequests,
-        loadSample: () => {
-          failAt('sample');
-          return watched.sample === null ? real.loadSample() : watched.sample();
-        },
         close: () => {
           real.close();
           if (watched.closesFail) throw new Error('the register fails as it closes');
@@ -176,7 +171,6 @@ beforeEach(() => {
   watched.catalogs.length = 0;
   watched.registers.length = 0;
   watched.standing.length = 0;
-  watched.sample = null;
   watched.atRequests = null;
   watched.closesFail = false;
 });
@@ -210,10 +204,10 @@ function createWorld(wrap: (scheduler: Scheduler) => Scheduler = (scheduler) => 
     cashiers,
     mode,
     start: (call = CALL_A) => startDemo(mode, cashiers, call),
-    /** A demo with the sample on its bill. */
+    /** A demo with every item of the list on its bill. */
     async started(call = CALL_A): Promise<StartedDemo> {
       const started = startDemo(mode, cashiers, call);
-      await started.sampleOn();
+      await started.allScanned();
       return started;
     },
     settle: () => bench.scheduler.advanceByAsync(0),
@@ -276,116 +270,89 @@ describe('[F01] the start of a solo demo', () => {
     expect(cards.map(({ card }) => card.requestId)).toEqual([request.requestId]);
   });
 
-  it('[F01] no fact is given until the sample is on the bill, which is then told once, as no change', async () => {
+  it('[F01] its bill can be read as the start returns, open and empty, and a day with no signal puts nothing on it', async () => {
     const world = createWorld();
-    const { demo, notices, facts, cashier } = world.start();
+    const { demo, notices, messages, facts, cashier } = world.start();
+    const EMPTY = {
+      mode: 'solo',
+      state: 'SCANNING',
+      lines: [],
+      removed: [],
+      totalPaise: 0,
+      changes: [],
+    };
+    expect(facts()).toMatchObject(EMPTY);
     const noLine = 'line' as Parameters<typeof demo.draft.create>[0];
-    let onBillUnsaid = 0;
-    for (let turn = 0; turn < ENOUGH_TURNS && notices.length === 0; turn += 1) {
-      expect(demo.query.view()).toEqual(NOT_LINKED);
-      expect(demo.draft.create(noLine, { kind: 'remove' })).toEqual(refused('notLinked'));
-      expect(demo.request.open()).toBeNull();
-      // No timer is started before the sample is on the bill: the scheduler holds none.
-      expect(world.scheduler.pendingCount()).toBe(0);
-      if (cashier.deps.basket()?.basket.totalPaise === SAMPLE_PAISE) onBillUnsaid += 1;
-      await turns(1);
-    }
-    // There was a time when the register had the sample and had not answered yet.
-    expect(onBillUnsaid).toBeGreaterThan(0);
-    expect(facts()).toMatchObject({ mode: 'solo', totalPaise: SAMPLE_PAISE, changes: [] });
-    expect(facts().lines).toHaveLength(4);
-    expect(notices).toEqual([{ kind: 'availability', view: facts() }]);
+    expect(demo.draft.create(noLine, { kind: 'remove' })).toEqual(refused('notOnBill'));
+    expect(demo.request.open()).toBeNull();
+    // Nothing is under way and no timer waits: no scan comes by itself.
     expect(world.scheduler.pendingCount()).toBe(0);
-    await world.settle();
-    expect(notices).toHaveLength(1);
+    await world.scheduler.advanceByAsync(ONE_DAY_MS);
+    expect(facts()).toMatchObject(EMPTY);
+    expect([notices, messages, cashier.signals]).toEqual([[], [], []]);
     expect(world.capture.lines).toEqual([]);
   });
 
-  it('[F01] a later change is the only one of the latest changes', async () => {
+  it('[F01] each scan is told once, as one change of the bill and one of its latest changes, and so is a later change', async () => {
     const world = createWorld();
-    const started = await world.started();
+    const started = world.start();
+    const { notices, facts, cashier } = started;
+    const scanned: string[] = [];
+    for (const sku of SOLO_SCANS) {
+      expect(await cashier.scan(sku)).toEqual(APPLIED);
+      scanned.push(sku);
+      expect(notices.map(({ kind }) => kind)).toEqual(scanned.map(() => 'applied'));
+      expect(facts().changes.map(({ after }) => after.item.sku)).toEqual(scanned.slice(-3));
+    }
+    expect(facts().totalPaise).toBe(SAMPLE_PAISE);
+    expect(started.messages).toEqual([]);
+
     started.send(COFFEE, ONE_COFFEE);
-    expect(await started.cashier.act('ApplyRequest')).toEqual(APPLIED);
+    expect(await cashier.act('ApplyRequest')).toEqual(APPLIED);
     await world.settle();
-    expect(started.facts().totalPaise).toBe(ONE_COFFEE_PAISE);
-    expect(started.facts().changes).toMatchObject([
-      { before: { item: { sku: COFFEE }, quantity: 2 }, after: { quantity: 1 } },
-    ]);
+    expect(facts().totalPaise).toBe(ONE_COFFEE_PAISE);
+    expect(facts().changes.at(-1)).toMatchObject({
+      before: { item: { sku: COFFEE }, quantity: 2 },
+      after: { quantity: 1 },
+    });
+    expect(world.capture.lines).toEqual([]);
   });
 
-  const NO_SAMPLE: readonly (readonly [string, () => Promise<CommandResult>])[] = [
-    ['rejected', () => Promise.resolve({ outcome: 'rejected', reason: 'notAllowed' })],
-    ['unknown', () => Promise.resolve({ outcome: 'unknown' } as CommandResult)],
-    ['failed', () => Promise.reject(new Error('114000 paise at the register'))],
-  ];
+  it('[F01] a scan that is refused ends nothing: the bill stays readable as it was, and the next scan is taken', async () => {
+    const world = createWorld();
+    const { notices, facts, cashier } = world.start();
+    expect(await cashier.scan('SOAP')).toEqual({ outcome: 'rejected', reason: 'notAllowed' });
+    expect(facts()).toMatchObject({ lines: [], totalPaise: 0 });
+    expect(cashier.closes()).toBe(0);
+    expect(notices).toEqual([]);
+    expect(await cashier.scan(COFFEE)).toEqual(APPLIED);
+    expect(facts().totalPaise).toBe(24_000);
+    expect(world.capture.lines).toEqual([]);
+  });
 
-  it.each(NO_SAMPLE)(
-    '[F01] a sample whose write is %s closes the demo by itself, with one line that has the call and fixed words',
-    async (outcome, sample) => {
-      const world = createWorld();
-      watched.sample = sample;
-      const started = world.start();
-      await turns(ENOUGH_TURNS);
-      expect(started.demo.query.view()).toEqual(NOT_LINKED);
-      for (const signal of SOLO_SIGNALS) {
-        expect(started.demo.signal(signal)).toEqual(refused('basketClosed'));
-      }
-      expect(started.cashier.signals).toEqual([]);
-      expect(started.cashier.closes()).toBe(1);
-      expect([started.notices, started.messages]).toEqual([[], []]);
-      expectNothingLeft(world);
-
-      const [line, ...more] = world.capture.records();
-      expect(more).toEqual([]);
-      expect(line).toMatchObject({ level: 50, call: CALL_A, outcome });
-      expect(line?.['msg']).toBe('A solo demo has no sample on its bill, so it was closed.');
-      expect(line).not.toHaveProperty('err');
-      expect(JSON.stringify(line)).not.toContain('paise');
-      started.demo.close();
-      expect(world.capture.records()).toHaveLength(1);
-    },
-  );
-
-  it.each(NO_SAMPLE)(
-    '[F01] a call that ended before its sample’s write is %s is no error: nothing is logged, and the demo is over',
-    async (_, sample) => {
-      const world = createWorld();
-      watched.sample = sample;
-      world.start().demo.mute();
-      await turns(ENOUGH_TURNS);
-      expect(world.capture.lines).toEqual([]);
-      expectNothingLeft(world);
-    },
-  );
-
-  it('[F01] a call that ends at any moment of the sample’s write hears nothing more, logs nothing and leaves nothing', async () => {
-    const closedAt = new Set<boolean>();
+  it('[F01] a call that ends at any moment of a scan hears nothing more, logs nothing and leaves nothing', async () => {
+    const closedAt = new Set<number>();
     for (let count = 0; count <= ENOUGH_TURNS; count += 1) {
       const world = createWorld();
-      const { demo, notices } = world.start();
-      await turns(count);
-      closedAt.add(demo.query.view().available);
+      const { demo, notices, facts, cashier } = world.start();
+      const scan = cashier.scan(COFFEE);
+      if (count > 0) await turns(count);
+      closedAt.add(facts().totalPaise);
       const heard = notices.length;
       if (count % 2 === 0) demo.mute();
       demo.close();
+      await scan;
       await world.scheduler.advanceByAsync(ONE_DAY_MS);
       expect(demo.query.view()).toEqual(NOT_LINKED);
       expect(notices).toHaveLength(heard);
       expect(world.capture.lines).toEqual([]);
       expectNothingLeft(world);
     }
-    expect([...closedAt]).toEqual([false, true]);
+    // The first end came before the item was on the bill, and the last one after it.
+    expect([...closedAt]).toEqual([0, 24_000]);
   });
 
-  const PARTS: readonly Part[] = [
-    'catalog',
-    'register',
-    'query',
-    'draft',
-    'request',
-    'cashier',
-    'sample',
-  ];
+  const PARTS: readonly Part[] = ['catalog', 'register', 'query', 'draft', 'request', 'cashier'];
 
   it.each(PARTS)(
     '[F01] a start that fails at the %s is unavailable, logs one line and leaves nothing, and the next one works',
@@ -398,7 +365,6 @@ describe('[F01] the start of a solo demo', () => {
       ]);
       expect(watched.registers).toHaveLength(part === 'catalog' || part === 'register' ? 0 : 1);
       expectNothingLeft(world);
-      if (part === 'sample') expect(world.cashiers.made[0]?.closes()).toBe(1);
 
       watched.failing = null;
       await world.started();
@@ -408,34 +374,38 @@ describe('[F01] the start of a solo demo', () => {
 });
 
 describe('[F06] the signals of a solo demo', () => {
-  it('[F06] before the sample is on, nothing waits, and neither signal reaches the cashier', async () => {
+  it('[F06] every signal reaches the cashier from the start, while the bill is still empty', async () => {
     const world = createWorld();
     const started = world.start();
     for (const signal of SOLO_SIGNALS) {
-      expect(started.demo.signal(signal)).toEqual(refused('nothingWaiting'));
+      expect(started.demo.signal(signal)).toEqual({ ok: true, value: null });
     }
-    expect(started.cashier.signals).toEqual([]);
-    await started.sampleOn();
+    expect(started.cashier.signals).toEqual(SOLO_SIGNALS);
+    await started.allScanned();
     expect(started.facts().state).toBe('SCANNING');
   });
 
   it('[F06] the answer is the cashier’s own, until the call ends', async () => {
     const world = createWorld();
     const { demo, cashier } = await world.started();
-    for (const reason of ['requestOpen', 'alreadyReady', 'nothingWaiting'] as const) {
+    const REASONS = ['requestOpen', 'alreadyReady', 'nothingWaiting', 'stillScanning'] as const;
+    for (const reason of REASONS) {
       const answer = err(reason);
       cashier.answer = () => answer;
       expect(demo.signal('reviewTotal')).toBe(answer);
     }
+    const nothingLeft = err('allScanned' as const);
+    cashier.answer = () => nothingLeft;
+    expect(demo.signal('scanNext')).toBe(nothingLeft);
     cashier.answer = () => ({ ok: true, value: null });
     expect(demo.signal('advance')).toEqual({ ok: true, value: null });
-    expect(cashier.signals).toEqual(['reviewTotal', 'reviewTotal', 'reviewTotal', 'advance']);
+    expect(cashier.signals).toEqual([...REASONS.map(() => 'reviewTotal'), 'scanNext', 'advance']);
 
     demo.mute();
     for (const signal of SOLO_SIGNALS) expect(demo.signal(signal)).toEqual(refused('basketClosed'));
     demo.close();
     for (const signal of SOLO_SIGNALS) expect(demo.signal(signal)).toEqual(refused('basketClosed'));
-    expect(cashier.signals).toHaveLength(4);
+    expect(cashier.signals).toHaveLength(6);
   });
 
   it('[F06] a cashier that throws is logged, and the refusal says what is true of the register then', async () => {
@@ -456,7 +426,9 @@ describe('[F06] the signals of a solo demo', () => {
     };
     expect(demo.signal('advance')).toEqual(refused('basketClosed'));
     expect(world.logged()).toEqual(
-      Array<string>(5).fill('The simulated cashier of a solo demo failed at a signal.'),
+      Array<string>(2 * SOLO_SIGNALS.length + 1).fill(
+        'The simulated cashier of a solo demo failed at a signal.',
+      ),
     );
   });
 });
@@ -512,7 +484,8 @@ describe('[F06] what the call hears of its demo', () => {
     });
     const later: unknown[] = [];
     started.demo.query.onNotice((notice) => later.push(notice));
-    await started.sampleOn();
+    expect(await started.cashier.scan(COFFEE)).toEqual(APPLIED);
+    expect(started.facts().totalPaise).toBe(24_000);
     expect(later).toHaveLength(1);
     expect(world.logged()).toHaveLength(1);
     expect(started.demo.busy()).toBe(false);
@@ -548,7 +521,8 @@ describe('[F06] when a demo is busy', () => {
       return [...seen];
     };
 
-    expect(await during(() => started.sampleOn())).toEqual(['availability busy']);
+    const scans = await during(() => started.allScanned());
+    expect(scans).toEqual(SOLO_SCANS.map(() => 'applied busy'));
     expect(await during(() => demo.signal('advance'))).toEqual(['signal busy']);
     const drafted = await during(() => started.prepare(COFFEE, ONE_COFFEE));
     expect(drafted).toEqual(['draft busy']);
@@ -670,7 +644,7 @@ describe('[F01] the end of a solo demo', () => {
   });
 
   const STATES: readonly (readonly [string, number, (started: StartedDemo) => unknown])[] = [
-    ['with the sample', 0, () => undefined],
+    ['with all scanned', 0, () => undefined],
     ['with a draft', 2, (started) => started.prepare(COFFEE, ONE_COFFEE)],
     ['with a request', 2, (started) => started.send(COFFEE, ONE_COFFEE)],
     [
@@ -770,7 +744,7 @@ describe('[F01] the end of a solo demo', () => {
         if (where === 'a message') close();
       });
       demo.onMessage(() => later.push('message'));
-      await turns(ENOUGH_TURNS);
+      for (const sku of SOLO_SCANS) await cashier.scan(sku);
       if (where !== 'the first notice') {
         if (where === 'a later notice') demo.query.onNotice(close);
         if (where === 'a card') cashier.duringCard = close;
@@ -867,13 +841,16 @@ describe('[T02] two solo demos at once', () => {
     ['two calls', CALL_B],
     ['the same call handle, started twice', CALL_A],
   ])(
-    '[T02] %s: each starts at ₹1,140 and all that one does changes and reaches nothing of the other',
+    '[T02] %s: each is scanned to ₹1,140 by itself and all that one does changes and reaches nothing of the other',
     async (_, other) => {
       const world = createWorld();
       const first = world.start(CALL_A);
       const second = world.start(other);
-      await first.sampleOn();
-      await second.sampleOn();
+      const untouched = second.seen();
+      await first.allScanned();
+      expect(second.seen()).toBe(untouched);
+      expect(second.facts().totalPaise).toBe(0);
+      await second.allScanned();
       second.send(RICE, { kind: 'discountReview' });
       const before = second.seen();
       const step = async (work: () => unknown): Promise<void> => {
@@ -968,14 +945,20 @@ describe('[T02] two solo demos at once', () => {
     expect(second.facts().totalPaise).toBe(SAMPLE_PAISE);
   });
 
-  it('[T02] a demo whose sample is refused closes alone', async () => {
+  it('[T02] a request on one, open between its scans, holds nothing of the other: each cashier scans its own list', async () => {
     const world = createWorld();
-    const first = await world.started(CALL_A);
-    watched.sample = () => Promise.resolve({ outcome: 'rejected', reason: 'notAllowed' });
+    const first = world.start(CALL_A);
     const second = world.start(CALL_B);
-    await turns(ENOUGH_TURNS);
-    expect(second.demo.query.view()).toEqual(NOT_LINKED);
-    expect(first.facts().totalPaise).toBe(SAMPLE_PAISE);
-    expect(first.send(COFFEE, ONE_COFFEE).status).toBe('QUEUED');
+    expect(await first.cashier.scan(COFFEE)).toEqual(APPLIED);
+    expect(first.send(COFFEE, { kind: 'remove' }).status).toBe('QUEUED');
+    const before = first.seen();
+    await second.allScanned();
+    expect(second.demo.request.open()).toBeNull();
+    expect(first.seen()).toBe(before);
+    second.demo.close();
+    expect(first.seen()).toBe(before);
+    expect(await first.cashier.act('ApplyRequest')).toEqual(APPLIED);
+    await world.settle();
+    expect(first.facts()).toMatchObject({ lines: [], totalPaise: 0 });
   });
 });

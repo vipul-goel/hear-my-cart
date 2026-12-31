@@ -25,6 +25,7 @@ import {
   riceDiscountApplied,
   scriptCoffeeQuestion,
   totalLine,
+  untilScanned,
   type Caller,
   type SpokenRequest,
   type WatchedDemo,
@@ -70,7 +71,7 @@ const passOf =
   (ms: number): Promise<void> =>
     world.pass(ms);
 
-/** From the welcome to the first line of the demo, both heard to their end. */
+/** From the welcome to the last scan of the demo, with every line heard to its end. */
 async function startBySpeech(reported: Reported): Promise<Demo> {
   const shop = await openShop({}, { tracker: 'event' });
   const { world } = shop;
@@ -81,6 +82,7 @@ async function startBySpeech(reported: Reported): Promise<Demo> {
   await caller.relay.playOut({ pass: passOf(world) });
   expectDemoStarted(await speakUp(world, caller, 'The demo.'));
   await caller.relay.playOut({ pass: passOf(world) });
+  await untilScanned(shop, caller);
   expect(caller.heard(), 'nothing more by itself').toEqual([]);
   return { world, caller, demo: shop.demoOf(caller), playing };
 }

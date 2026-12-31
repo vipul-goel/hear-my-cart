@@ -45,8 +45,9 @@ import {
  *
  * - The welcome names its choices while it still waits for one. A 1 that starts a solo demo, or a
  *   2 that connects a call linked to its lane, leaves it.
- * - The solo start line and "Connected." say what to ask in the linked call. The hash key into the
- *   keypad menu, where speech is not taken up, leaves it.
+ * - "Connected." says what to ask in the linked call. The hash key into the keypad menu, where
+ *   speech is not taken up, leaves it. The solo start line has no such sentence: its copy is the
+ *   same in every place.
  * - The pause message names star while speech is paused and the call is outside the keypad menu. A
  *   second star, which turns speech on again, and the hash key into the menu leave that place.
  * - The line that an offer to withdraw ended as the request's status changed says how to get the
@@ -236,7 +237,7 @@ for (const mode of MODES) {
     expect(await pressKey(h, '0'), '0 in the linked call').toEqual([linkedHelp(mode)]);
   });
 
-  it(`[T12][F01][F04][F08] ${mode} call, ${first} sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without its sentence that says what to ask, then the item line; 0 in the item list leaves the menu`, async () => {
+  it(`[T12][F01][F04][F08] ${mode} call, ${first} sent: a platform error, then the hash key before the copy is sent: the call is in the keypad menu, so the copy is said without a sentence that says what to ask, then the item line; 0 in the item list leaves the menu`, async () => {
     const h = await linkedCall(mode);
     platformError(h);
     pressBeforeTheCopy(h, '#');

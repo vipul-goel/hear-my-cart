@@ -7,6 +7,9 @@
  *   await sendInDemo(shop, caller, ONE_COFFEE);
  *   expect(await pressUntilSilent(shop.world, caller, '9')).toEqual([...]);
  *
+ * - A demo begins with an empty bill, and its simulated cashier scans the items one by one while the
+ *   caller is quiet. `startDemo` gives a caller whose bill is scanned to the end; a test that begins
+ *   the demo by itself lets that time pass with `untilScanned`.
  * - The callers, the model and the clock are those of tests/integration/staffed/helpers: the time
  *   moves only when a test moves it, and a line finishes playing only when it is heard out.
  * - Nothing has to be closed: `openShop` has the shop checked and closed when the test is over. A
@@ -40,16 +43,20 @@ export {
   FIVE_COFFEES,
   HOW_MANY_COFFEES,
   SAMPLE,
+  SCANNED,
   TEA_DISCOUNT,
   askAboutCoffee,
   askInDemo,
   expectDemoStarted,
+  expectOnlyScanned,
   expectTotal,
   hearWithdrawOffer,
   pressUntilSilent,
   scriptCoffeeQuestion,
   sendInDemo,
   startDemo,
+  untilReviewTotal,
+  untilScanned,
   untilSilent,
 } from './steps.js';
 export {
@@ -62,6 +69,7 @@ export {
   RECEIVED_ALONE,
   REVIEW_TOTAL_WAITS,
   REVIEW_TOTAL_WAITS_FOR_SPEECH,
+  SCANS_FIRST,
   TEA_REVIEWED,
   TWO_COFFEES,
   amountsIn,

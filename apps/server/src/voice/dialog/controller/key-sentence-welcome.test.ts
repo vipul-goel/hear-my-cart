@@ -47,23 +47,24 @@ import { CONNECTED, SOLO_NOT_STARTED, SOLO_STARTED, noActionWords } from './word
 
 /*
  * The welcome, the solo start line and "Connected." when keys or speech come before they are sent
- * (docs/FEATURES.md, F01 and sections 3.1, 3.2, 6.1 and 6.2). Each of these lines ends with what
- * holds only in its place: the welcome's two sentences of choices, "Ask about your bill, for
- * example, how many coffees." and "Ask about your bill, for example, what is my total.".
+ * (docs/FEATURES.md, F01 and sections 3.1, 3.2, 6.1 and 6.2). Two of these lines end with what
+ * holds only in their place: the welcome with its two sentences of choices, and "Connected." with
+ * "Ask about your bill, for example, what is my total.". The solo start line is one sentence, the
+ * same in every place: the bill is still empty, so it does not say what to ask.
  *
  * - The welcome is said with its choices only while the welcome still waits for a choice when it
  *   is sent. Once 1 has started a solo demo, 2 has connected a call already linked to its lane, or
  *   2 has opened the code entry on a new call, it is said without them. A 1 or a 2 that cannot
  *   take up its mode, 0, speech and a key with no action leave the welcome waiting, and the
  *   welcome is said whole.
- * - The solo start line and "Connected." are said with their sentence that says what to ask only
- *   while the call is still in the linked call when they are sent, with speech on. The hash key
- *   into the keypad menu and a spoken change that opens a readback leave it; a call that leaves
- *   and comes back before the line is sent says it without that sentence too, and so does one
- *   whose speech star has paused by then. 0, 7, a spoken question and a key with no action leave
- *   the call in the linked call, and the line is said whole.
- * - The disclosure is always said: the welcome's first three sentences, and the solo start line's
- *   first sentence, that the cashier is simulated.
+ * - "Connected." is said with its sentence that says what to ask only while the call is still in
+ *   the linked call when it is sent, with speech on. The hash key into the keypad menu and a spoken
+ *   change that opens a readback leave it; a call that leaves and comes back before the line is
+ *   sent says it without that sentence too, and so does one whose speech star has paused by then.
+ *   0, 7, a spoken question and a key with no action leave the call in the linked call, and the
+ *   line is said whole. The tests give a solo call the same inputs: its line is said each time.
+ * - The disclosure is always said: the welcome's first three sentences, and the solo start line,
+ *   that the cashier is simulated.
  * - Said again by 7 or by a repeat asked for in speech, the first line of the call is worded as
  *   the call stands then: whole in the linked call, also when it was said without its sentence
  *   before and is said again in place of a line of the keypad menu after a request was sent from
@@ -151,7 +152,7 @@ function readbackNow(h: ConversationHarness): string {
   return draftReadback(facts);
 }
 
-/** The disclosure sentences the first line of a mode says: the solo start line's first sentence. */
+/** The disclosure sentences the first line of a mode says: the solo start line's one sentence. */
 function firstLineDisclosure(mode: CallMode): readonly string[] {
   return mode === 'solo' ? [SOLO_DISCLOSURE] : [];
 }
@@ -277,7 +278,7 @@ for (const mode of MODES) {
   const first = firstLineName(mode);
   const at = mode === 'solo' ? 'welcome sent' : 'welcome of a call linked to its lane, sent';
 
-  it(`[F01][F04] ${at}: ${choice} and the hash key at once: ${first} without its sentence that says what to ask, then the item line; 0 in the item list leaves the menu`, async () => {
+  it(`[F01][F04] ${at}: ${choice} and the hash key at once: ${first} without a sentence that says what to ask, then the item line; 0 in the item list leaves the menu`, async () => {
     const c = await welcomeSent(mode);
     c.h.press(`${choice}#`);
     const said = await heard(c.h);
@@ -287,7 +288,7 @@ for (const mode of MODES) {
     expect(await pressKey(c.h, '0'), '0 in the item list').toEqual([MENU_LEFT]);
   });
 
-  it(`[F01][F05] ${at}: ${choice}, then a spoken change before ${first} is sent: ${first} without its sentence that says what to ask, then the readback; 0 while it is read does not give help`, async () => {
+  it(`[F01][F05] ${at}: ${choice}, then a spoken change before ${first} is sent: ${first} without a sentence that says what to ask, then the readback; 0 while it is read does not give help`, async () => {
     const c = await welcomeSent(mode);
     c.h.press(choice);
     await says(c, coffeeRemoval(c.h), 'Remove the coffee.');
@@ -300,7 +301,7 @@ for (const mode of MODES) {
     ]);
   });
 
-  it(`[F01][F04] ${at}: ${choice}, the hash key and 0 at once: the call left the linked call and came back before ${first} was sent, so it is said without its sentence that says what to ask, then the line that the menu was left; 0 then gives help`, async () => {
+  it(`[F01][F04] ${at}: ${choice}, the hash key and 0 at once: the call left the linked call and came back before ${first} was sent, so it is said without a sentence that says what to ask, then the line that the menu was left; 0 then gives help`, async () => {
     const c = await welcomeSent(mode);
     c.h.press(`${choice}#0`);
     const said = await heard(c.h);
@@ -319,7 +320,7 @@ for (const mode of MODES) {
   const first = firstLineName(mode);
   const at = mode === 'solo' ? 'welcome sent' : 'welcome of a call linked to its lane, sent';
 
-  it(`[T12][F01][F03] ${at}: ${choice} and star at once: ${first} without its sentence that says what to ask, as speech is paused when it is sent and nothing said would be taken up, then the pause message; 0 then gives help, worded as speech is paused`, async () => {
+  it(`[T12][F01][F03] ${at}: ${choice} and star at once: ${first} without a sentence that says what to ask, as speech is paused when it is sent and nothing said would be taken up, then the pause message; 0 then gives help, worded as speech is paused`, async () => {
     const c = await welcomeSent(mode);
     c.h.press(`${choice}*`);
     const said = await heard(c.h);
@@ -363,7 +364,7 @@ for (const mode of MODES) {
 }
 
 /* ------------------------------------------------------------------------------------------ *
- * The first line of the call said again, once it was said without its sentence that says what to ask
+ * The first line of the call said again, once it was said without a sentence that says what to ask
  * ------------------------------------------------------------------------------------------ */
 
 for (const mode of MODES) {
@@ -374,7 +375,7 @@ for (const mode of MODES) {
   for (const repeat of REPEATS) {
     const ids = repeat === BY_SEVEN ? '[T12][F01][F03]' : '[F01][F03]';
 
-    const sent = `${at}: ${choice} and the hash key at once say ${first} without its sentence that says what to ask; then a removal sent from the keypad menu`;
+    const sent = `${at}: ${choice} and the hash key at once say ${first} without a sentence that says what to ask; then a removal sent from the keypad menu`;
 
     /** The call up to the status of the removal sent, every line checked on the way. */
     const removalSent = async (): Promise<Call> => {

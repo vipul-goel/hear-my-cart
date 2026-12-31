@@ -49,7 +49,7 @@ import {
   pressedEarly,
   said,
 } from './helpers/screen-words.js';
-import { SAMPLE_TOTAL, openShop, type Person, type Shop } from './helpers/shop.js';
+import { SAMPLE_TOTAL, openShop, startDemo, type Person, type Shop } from './helpers/shop.js';
 
 /*
  * The end of a solo demo by itself (docs/FEATURES.md, F06 "Solo mode" and criterion 25): after the
@@ -66,6 +66,8 @@ const QUIET_MS = 10_000;
 const REVIEW_BY_ITSELF_MS = 5_000;
 /** Longer than any quiet, and than the estimate of everything said before it. */
 const LONG_MS = 120_000;
+/** By then every item of a demo is scanned, also when no line was reported and all go by estimate. */
+const SCANNED_BY_MS = 60_000;
 /** How long after a question to say yes or no to the call asks for an answer. */
 const ASKED_AGAIN_AFTER_MS = 5_000;
 
@@ -110,9 +112,10 @@ async function thinksAtAQuestion(shop: Shop, person: Person, ms: number): Promis
   await person.seesNothingFor(ms - passed);
 }
 
-async function startDemo(shop: Shop): Promise<Person> {
+/** A demo whose bill was scanned to the end. */
+async function openScanned(shop: Shop): Promise<Person> {
   const person = await shop.dial();
-  await person.presses('1', SOLO_STARTED);
+  await startDemo(person);
   return person;
 }
 
@@ -161,7 +164,7 @@ describe('[T02] [F06] the closing quiet of a solo demo typed at a terminal', () 
         }
       };
       await wait();
-      await person.presses('1', SOLO_STARTED);
+      await startDemo(person);
       await wait();
       await person.says(HOW_MANY, TWO_COFFEES);
       await wait();
@@ -182,7 +185,7 @@ describe('[T02] [F06] the closing quiet of a solo demo typed at a terminal', () 
 
   it('[T02] [F06] [F10] with 8 typed while three lines are still to be shown, the 10 seconds count from the end of the review total, which is shown last', async () => {
     const shop = await openShop();
-    const person = await startDemo(shop);
+    const person = await openScanned(shop);
     for (const line of ['/3', '/3', '/3', '/8']) await person.types(line);
     const keys = [pressed('3'), pressedEarly('3'), pressedEarly('3'), pressedEarly('8')];
     await person.sees(...keys, ...agent(TOTAL, TOTAL, TOTAL, REVIEW_TOTAL));
@@ -199,7 +202,7 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
     '[T02] [F06] [F10] $what in its last moment: the answer is shown to its end and the call does not end, nor after more lines, until 8 is pressed again',
     async ({ typed, echo, answer }) => {
       const shop = await openShop();
-      const person = await startDemo(shop);
+      const person = await openScanned(shop);
       await person.presses('8', REVIEW_TOTAL);
       await person.seesNothingFor(QUIET_MS - 1);
       await person.types(typed);
@@ -214,7 +217,7 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
 
   it('[T02] [F06] [F10] a key typed while the review total is still being shown: the total is then shown to its end, and that starts no quiet', async () => {
     const shop = await openShop();
-    const person = await startDemo(shop);
+    const person = await openScanned(shop);
     const [first = '', ...rest] = agent(REVIEW_TOTAL);
     await person.types('/8');
     await person.sees(pressed('8'), first);
@@ -227,10 +230,9 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
 
   it('[T02] [F06] [F10] a request asked for while the review total is still being shown: the call ends neither while the readback waits for its key nor while the request is open, nor after its outcome, until 8 is pressed again', async () => {
     const shop = await openShop();
-    const person = await startDemo(shop);
+    const person = await openScanned(shop);
     const [first = '', ...rest] = agent(REVIEW_TOTAL);
     // So long after the start of the demo the first sentence on it can be typed at once.
-    await person.seesNothingFor(5_000);
     await person.types('/8');
     await person.sees(pressed('8'), first);
     await person.types(HOW_MANY);
@@ -261,7 +263,7 @@ describe('[T02] [F06] a typed solo demo goes on after something was typed in the
 describe('[T02] [F06] the closing quiet when a line is reported late or never', () => {
   afterEach(closeAll);
 
-  /** A demo at its first line, reported or not, and how it goes on. */
+  /** A demo whose first line was reported or not and whose items are scanned, and how it goes on. */
   async function openDemo({ reports }: { readonly reports: boolean }) {
     const world = await startListening();
     const client = await dial(world);
@@ -296,6 +298,9 @@ describe('[T02] [F06] the closing quiet when a line is reported late or never', 
     if (reports) await report(WELCOME);
     await press('1', SOLO_STARTED);
     if (reports) await report(SOLO_STARTED);
+    // The items are scanned once both lines are over, by their reports or by the estimate.
+    await wait(SCANNED_BY_MS);
+    hears();
     return { estimate, now, wait, press, report, expectEndAt };
   }
 
@@ -331,8 +336,11 @@ describe('[T02] [F06] the closing quiet when a line is reported late or never', 
 
   it('[T02] [F06] no line is ever reported: the call still ends, once every line has had its estimated time and 10 seconds are over', async () => {
     const demo = await openDemo({ reports: false });
-    await demo.wait(1_000);
-    await demo.press('3', TOTAL);
+    // The keys come sooner than any voice could say the lines before them.
+    for (let times = 0; times < 3; times += 1) {
+      await demo.wait(1_000);
+      await demo.press('3', TOTAL);
+    }
     await demo.press('8', REVIEW_TOTAL);
     await demo.expectEndAt(demo.estimate.endsAt());
   });
@@ -365,9 +373,14 @@ describe('[T02] [F06] the closing quiet of a solo demo on a phone call', () => {
         estimate.sent(line, world.scheduler.now());
       };
       hears(caller.lines(), WELCOME);
+      await world.pass(1_000);
+      hears(await caller.press('1'), SOLO_STARTED);
+      // The items are scanned while the caller is quiet.
+      await world.pass(SCANNED_BY_MS);
+      expect(caller.heard(), 'nothing more by itself').toEqual([]);
       // The keys come sooner than any voice could say the lines before them.
       for (const [key, line] of [
-        ['1', SOLO_STARTED],
+        ['3', TOTAL],
         ['3', TOTAL],
         ['8', REVIEW_TOTAL],
       ] as const) {

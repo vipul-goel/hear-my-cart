@@ -10,6 +10,7 @@ import { loadConfig } from '../../config/index.js';
 import {
   ASK_ONE_COFFEE,
   GUARD_MS,
+  SCANNED_BY_MS,
   WORDS,
   closeAll,
   dial,
@@ -117,7 +118,8 @@ describe('[T06] a phone call beside a typed call', () => {
     await both(READBACK_MS);
     phone.press('1');
     typed.press('1');
-    await both(READBACK_MS);
+    // The simulated cashier of each demo scans the items one by one while nobody speaks.
+    await both(SCANNED_BY_MS);
     // Both began to speak well after the demo started, and each call is told so before the words.
     typed.send({ type: 'typing' });
     await phone.speak(ASK_ONE_COFFEE, { pass: both });

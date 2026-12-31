@@ -28,6 +28,9 @@ export const REVIEW_TOTAL_WAITS =
   'A request is still open, so the review total cannot start yet. Press 6 for its status.';
 export const REVIEW_TOTAL_WAITS_FOR_SPEECH =
   'A request is still open, so the review total cannot start yet. You can ask for its status.';
+/** 8 or "I'm finished" while the simulated cashier still scans. As built. */
+export const SCANS_FIRST =
+  'The simulated cashier scans the rest first. Then you will hear the review total.';
 
 /** Approved: five packets. No other test says this amount, 186000 paise. */
 export const FIVE_PACKETS =

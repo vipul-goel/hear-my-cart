@@ -1,4 +1,9 @@
-import { CallHandleSchema, CallSidSchema, type InputMode } from '@hear-my-cart/contracts';
+import {
+  CallHandleSchema,
+  CallSidSchema,
+  type InputMode,
+  type Sku,
+} from '@hear-my-cart/contracts';
 import { createFakeScheduler, type FakeScheduler } from '@hear-my-cart/domain/testing';
 import { afterEach, expect } from 'vitest';
 
@@ -110,6 +115,11 @@ export interface ConversationHarnessOptions {
   readonly start?: 'unpaired' | 'linked' | 'solo';
   /** The basket's lines once the call has one. Default: the sample basket. */
   readonly lines?: readonly FakeLineSeed[];
+  /**
+   * What the simulated cashier of a solo demo still scans onto those lines, one item each time the
+   * solo dialog asks. Default: nothing, so that the demo has its whole bill from the start.
+   */
+  readonly toScan?: readonly Sku[];
   /** The code the facades accept and the lane it reserves. Default: no code is accepted. */
   readonly pairing?: { readonly code: string; readonly lane: string };
   /** The configuration's environment. Default: none, so every value is its default. */
@@ -409,6 +419,7 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     call: handle,
     lines: options.lines ?? SAMPLE_LINES,
     start: options.start ?? 'unpaired',
+    ...(options.toScan === undefined ? {} : { toScan: options.toScan }),
     ...(options.pairing === undefined ? {} : { pairing: options.pairing }),
   });
   const trace: string[] = [];

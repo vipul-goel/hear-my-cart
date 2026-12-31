@@ -2,6 +2,7 @@ import type { SoloSignalRefusal } from '../../../services/facade.js';
 import { STATUS_KEY, STATUS_WORDS } from '../draft/spoken.js';
 import { helpWords } from '../help/words.js';
 import { KEYPAD_OPTIONS, SAY_IT_AGAIN } from '../resolve/spoken.js';
+import { SCANS_FIRST } from '../solo/words.js';
 import type { CallMode, KeyTable } from '../types.js';
 
 /*
@@ -20,22 +21,18 @@ const CONNECTED_ALONE = 'Connected.';
  */
 export const CONNECTED = `${CONNECTED_ALONE} Ask about your bill, for example, what is my total.`;
 
-/** The first sentence of the solo start line: the cashier is simulated. Said in every case. */
-const SOLO_DISCLOSURE = 'This is a solo demo, and the cashier is simulated.';
-
 /**
- * When a solo demo starts: the cashier is simulated, and a sample question to begin with
- * (docs/FEATURES.md, section 3.2, step 2). It names no key.
+ * When a solo demo starts: the cashier is simulated (docs/FEATURES.md, section 3.2, step 2). It asks
+ * for nothing: the bill is still empty, and the simulated cashier begins to scan. It names no key.
  */
-export const SOLO_STARTED = `${SOLO_DISCLOSURE} Ask about your bill, for example, how many coffees.`;
+export const SOLO_STARTED = 'This is a solo demo, and the cashier is simulated.';
 
 /**
- * The first line of the linked call of a mode: the solo start line or the connected line, whole,
- * or without its last sentence, which says what to ask, when `whole` is false: "This is a solo
- * demo, and the cashier is simulated." or "Connected.".
+ * The first line of the linked call of a mode: the solo start line, or the connected line, whole or
+ * without its last sentence, which says what to ask, when `whole` is false: "Connected.".
  */
 export function linkedLine(mode: CallMode, whole: boolean): string {
-  if (mode === 'solo') return whole ? SOLO_STARTED : SOLO_DISCLOSURE;
+  if (mode === 'solo') return SOLO_STARTED;
   return whole ? CONNECTED : CONNECTED_ALONE;
 }
 
@@ -109,8 +106,14 @@ export function soloRefusalText(reason: SoloSignalRefusal, inWords = false): str
       return reviewTotalWaits(inWords);
     case 'basketClosed':
       return DEMO_CHECKOUT_CLOSED;
+    case 'stillScanning':
+      // The rest is then scanned, and the review total comes by itself (`solo/scans.ts`).
+      return SCANS_FIRST;
     case 'alreadyReady':
       // The review total is said again, in the words it was announced with.
+      return null;
+    case 'allScanned':
+      // Only the solo dialog asks for the next scan, by itself, and it says nothing for a refusal.
       return null;
     case 'notSolo':
       // Only a call in its solo demo sends the simulated cashier a signal.

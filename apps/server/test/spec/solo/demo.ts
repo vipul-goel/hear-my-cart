@@ -94,7 +94,7 @@ export const consentToWithdraw = (call: CallHandle, request: Request): Consent =
 function watch(
   call: CallHandle,
   demo: SoloDemo,
-  { backstage, acted }: { backstage: SimulatedCashierDeps; acted: readonly SoloAction['type'][] },
+  { backstage, acted }: { backstage: SimulatedCashierDeps; acted: SoloAction['type'][] },
 ) {
   const notices: BasketNotice[] = [];
   const messages: CallMessage[] = [];
@@ -155,6 +155,12 @@ function watch(
     total: () => bill().totalPaise,
     nine: () => demo.signal('advance'),
     eight: () => demo.signal('reviewTotal'),
+    /** The call's solo dialog asks for the next item. */
+    scan: () => demo.signal('scanNext'),
+    /** Forgets what was seen, heard and asked so far, as if the test began now. */
+    forget(): void {
+      for (const record of [notices, messages, cards, draftIds, acted]) record.length = 0;
+    },
     /** What the call was told: the status of a request, or the kind of anything else. */
     told: (): string[] =>
       messages.map((message) => {
@@ -222,7 +228,7 @@ export function createSoloWorld() {
   /** Lets the time pass after which the simulated cashier acknowledges a request just sent. */
   const receive = (): Promise<void> => scheduler.advanceByAsync(RECEIPT_MS);
 
-  /** Starts the demo of a call. Its bill cannot be read yet when this returns. */
+  /** Starts the demo of a call. Its bill can be read when this returns, and is empty. */
   function start(call: CallHandle): WatchedDemo {
     const before = built.length;
     const started = mode.start(call);
@@ -234,6 +240,25 @@ export function createSoloWorld() {
     return watch(call, started.value, cashier);
   }
 
+  /**
+   * The simulated cashier scans the rest of its list, one item for each signal, as the call's solo
+   * dialog asks for it, until nothing is left. What was seen and heard of it is then forgotten, so
+   * that a test sees only what comes after.
+   */
+  async function scanAll(demo: WatchedDemo): Promise<void> {
+    for (;;) {
+      const asked = demo.scan();
+      if (!asked.ok) {
+        if (asked.error !== 'allScanned') throw new Error(`expected a scan, not ${asked.error}`);
+        demo.forget();
+        return;
+      }
+      const before = demo.total();
+      await settle();
+      if (demo.total() <= before) throw new Error('expected one more item on the bill');
+    }
+  }
+
   return {
     deps,
     scheduler,
@@ -241,10 +266,11 @@ export function createSoloWorld() {
     receive,
     advance: (ms: number): Promise<void> => scheduler.advanceByAsync(ms),
     start,
-    /** A demo whose sample is on the bill. */
+    scanAll,
+    /** A demo whose whole list was scanned: the sample is on the bill. */
     async open(call: CallHandle = CALL_A): Promise<WatchedDemo> {
       const demo = start(call);
-      await settle();
+      await scanAll(demo);
       return demo;
     },
   };

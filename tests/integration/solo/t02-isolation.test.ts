@@ -16,15 +16,17 @@ import {
   pressUntilSilent,
   sendInDemo,
   startDemo,
+  untilScanned,
 } from './helpers/index.js';
 
 /*
  * Solo calls side by side (docs/TEST_PLAN.md, T02; docs/EDGE_CASES.md, EC-SOLO-01 to -03): each call
- * has a bill of its own, which starts at 114000 paise whatever other callers did or do.
+ * has a bill of its own, which starts empty and is scanned to 114000 paise by a simulated cashier of
+ * its own, whatever other callers did or do.
  */
 
 describe('[T02] solo calls side by side', () => {
-  it('[T02] two callers press 1 at the same moment: each hears that the cashier is simulated and a total of 1,140 rupees; a change on one is never heard or seen on the other; and a third call after them starts at 1,140 rupees again (EC-SOLO-01, -02, -03)', async () => {
+  it('[T02] two callers press 1 at the same moment: each hears that the cashier is simulated and has an empty bill, which is scanned by itself to a total of 1,140 rupees; a change on one is never heard or seen on the other; and the bill of a third call after them is scanned to 1,140 rupees again (EC-SOLO-01, -02, -03)', async () => {
     const shop = await openShop();
     const { world } = shop;
     const first = await world.dial(NUMBER_A);
@@ -32,9 +34,13 @@ describe('[T02] solo calls side by side', () => {
     first.relay.press('1');
     second.relay.press('1');
     await world.settle();
-    for (const caller of [first, second]) expectDemoStarted(caller.heard());
     for (const caller of [first, second]) {
-      await caller.hearEverythingOut();
+      expectDemoStarted(caller.heard());
+      expect(shop.demoOf(caller).bill()).toMatchObject({ state: 'SCANNING', lines: [] });
+    }
+    for (const caller of [first, second]) await caller.hearEverythingOut();
+    for (const caller of [first, second]) {
+      await untilScanned(shop, caller);
       await expectTotal(caller, SAMPLE);
     }
     expect(shop.simulatedCashiers(), 'a simulated cashier for each').toBe(2);

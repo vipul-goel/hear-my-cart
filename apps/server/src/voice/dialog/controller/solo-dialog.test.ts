@@ -1744,7 +1744,8 @@ describe('[F06] a solo dialog that says nothing changes nothing', () => {
 
 describe('[F06] 8 and 9 in a solo demo', () => {
   it('[F06] 9 advances the simulated cashier and 8 asks for the review total, each through the session facade once; the solo dialog is told of each only as something the caller did', async () => {
-    expect([...SOLO_SIGNALS].sort()).toEqual(['advance', 'reviewTotal']);
+    // The third signal is given by no key: the solo dialog scans with it.
+    expect([...SOLO_SIGNALS].sort()).toEqual(['advance', 'reviewTotal', 'scanNext']);
     const { h, solo } = await callWithRequest();
     const made = h.fakes.calls.length;
     h.press('9');

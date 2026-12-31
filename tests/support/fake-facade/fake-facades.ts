@@ -77,13 +77,18 @@ import {
  * - listeners run synchronously, before the method that caused the message returns, as the bus
  *   delivers them; a submit announces the new request, a status change announces the request;
  * - nothing about a basket is available before the call is linked or its solo demo starts;
+ * - a solo demo has the lines a test gives it from the start, and its simulated cashier then has
+ *   nothing left to scan (`allScanned`), unless the test gives it items to scan (`toScan`). A scan
+ *   is on the bill before the signal returns;
  * - pairing steps change the call as the pairing rules do: only a refused code uses an attempt, and
  *   the attempts used are kept through a reservation, a confirmation and a link; a code that was
  *   accepted once is spent; `pairingNotCompleted` is announced only to a call that had confirmed.
  *   No pairing time limit runs by itself and no rate limit applies: the test ends a pairing.
  *
- * Every call that changes something is recorded in `calls`, in order. The test's controls
- * (`register`, `requests`, `pairing`) stand in for the cashier, the register and the bus.
+ * Every call that changes something is recorded in `calls`, in order, and so is each that was
+ * refused, but for a `scanNext` with nothing left to scan, which the solo dialog asks for by itself.
+ * The test's controls (`register`, `requests`, `pairing`) stand in for the cashier, the register and
+ * the bus.
  */
 
 /** One line of the starting basket, by catalog SKU, in register order. */
@@ -115,6 +120,11 @@ export interface FakeFacadeOptions {
   readonly start?: 'linked' | 'solo' | 'unpaired';
   /** The basket's lines once the call has one. Default: the sample basket. */
   readonly lines?: readonly FakeLineSeed[];
+  /**
+   * What the simulated cashier of a solo demo still scans onto those lines, one item for each
+   * `scanNext`. Default: nothing, so that the demo has its whole bill from the start.
+   */
+  readonly toScan?: readonly Sku[];
   /** The code `enterCode` accepts, once, and the lane it reserves. Default: no code matches. */
   readonly pairing?: { readonly code: string; readonly lane: string };
 }
@@ -256,6 +266,8 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
     discounts: catalog.completeness.discounts,
   };
   let changes: LineChangeFacts[] = [];
+  /** What the simulated cashier has not scanned yet, the next item first. */
+  const toScan = [...(options.toScan ?? [])];
 
   // Drafts and requests.
   let draft: DraftFacts | null = null;
@@ -840,11 +852,19 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
           if (state === 'CLOSED') return err('basketClosed');
           if (signal === 'advance')
             return openRequest() === null ? err('nothingWaiting') : ok(null);
+          if (signal === 'scanNext' && (toScan.length === 0 || state === 'READY')) {
+            return err('allScanned');
+          }
           if (openRequest() !== null) return err('requestOpen');
+          if (signal === 'scanNext') return ok(null);
+          if (toScan.length > 0) return err('stillScanning');
           if (state === 'READY') return err('alreadyReady');
           return ok(null);
         })();
-        calls.push({ method: 'session.soloSignal', signal, result });
+        const nothingLeft = !result.ok && result.error === 'allScanned';
+        if (!nothingLeft) calls.push({ method: 'session.soloSignal', signal, result });
+        const scanned = result.ok && signal === 'scanNext' ? toScan.shift() : undefined;
+        if (scanned !== undefined) register.scan(scanned);
         if (result.ok && signal === 'reviewTotal' && state === 'SCANNING') {
           register.setState('READY');
           announce({ kind: 'basketReady' });

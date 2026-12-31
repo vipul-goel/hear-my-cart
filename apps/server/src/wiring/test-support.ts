@@ -9,7 +9,8 @@
  * through its own facades and a lane through the cashier's path. One timeline records, in order,
  * every message the bus delivered to the lanes and calls, and every message each call's facades
  * passed on to it. For a test of the real app, the register's services it shares on its root, and
- * a link made through them. Nothing here is used by production code.
+ * a link made through them; for a solo demo, the scans that bring its bill to the sample. Nothing
+ * here is used by production code.
  */
 import {
   CallSidSchema,
@@ -524,4 +525,34 @@ export async function linkThroughServices(
       offerId: offer.offerId,
     }),
   ).toEqual(APPLIED);
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * A solo demo
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The simulated cashier of a call's demo scans its whole list, asked as the call's solo dialog asks
+ * it: one signal for each item, until nothing is left to scan. `settle` lets each write end. The bill
+ * of the demo is open before, and is the sample bill after.
+ */
+export async function scanWholeBill(
+  { query, session }: VoiceFacades,
+  settle: () => Promise<unknown>,
+): Promise<void> {
+  for (;;) {
+    const before = query.view();
+    if (!before.available) throw new Error(`expected the bill, not ${before.reason}`);
+    const signalled = session.soloSignal('scanNext');
+    if (!signalled.ok) {
+      expect(signalled.error, 'why the scans end').toBe('allScanned');
+      expect(before).toMatchObject({ mode: 'solo', state: 'SCANNING', totalPaise: 114_000 });
+      return;
+    }
+    await settle();
+    const after = query.view();
+    if (!after.available || after.totalPaise <= before.totalPaise) {
+      throw new Error('expected one more item on the bill');
+    }
+  }
 }

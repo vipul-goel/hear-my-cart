@@ -288,9 +288,7 @@ describe('[T02] the start of a demo', () => {
     const keyed = await world.dial(NUMBER_A);
     const lines = await keyed.press('1');
     expectDemoStarted(lines);
-    expect(lines).toEqual([
-      'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.',
-    ]);
+    expect(lines).toEqual(['This is a solo demo, and the cashier is simulated.']);
     expect(spoken.lines().at(-1)).toBe(lines[0]);
   });
 });

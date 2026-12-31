@@ -37,6 +37,7 @@ import {
   callSidOf,
   countingBus,
   createTestCallStore,
+  scanWholeBill,
   servicesOfApp,
   type AcceptedCall,
 } from './test-support.js';
@@ -189,7 +190,7 @@ describe('[F01] what the app hands its solo demos', () => {
     }
   });
 
-  it('[F01] 1 at the welcome gives a call of the app its own demo, with a register built then and the sample once it is written; a staffed lane beside it, and the app’s bus, see nothing of it or of a change in it', async () => {
+  it('[F01] 1 at the welcome gives a call of the app its own demo, with a register built then and an empty bill that its simulated cashier scans; a staffed lane beside it, and the app’s bus, see nothing of it or of a change in it', async () => {
     const { app, scheduler, core, services } = await startApp();
     const { bus, cashier, pairing, requests, store } = services;
     const lane = { kind: 'lane', lane: LANE_A } as const;
@@ -224,16 +225,17 @@ describe('[F01] what the app hands its solo demos', () => {
     expect(cores[0]).toBe(core);
     expect(cores[1]?.bus).not.toBe(core.bus);
 
-    // The answer comes before the sample is written: until then there is no fact about the bill.
-    expect(facades.query.view()).toEqual({ available: false, reason: 'notLinked' });
-    await scheduler.advanceByAsync(0);
+    // The bill can be read as soon as the start answers, and nothing is on it yet.
     expect(facades.query.view()).toMatchObject({
       available: true,
       mode: 'solo',
       state: 'SCANNING',
-      totalPaise: 114_000,
+      lines: [],
+      totalPaise: 0,
       changes: [],
     });
+    await scanWholeBill(facades, () => scheduler.advanceByAsync(0));
+    expect(facades.query.view()).toMatchObject({ state: 'SCANNING', totalPaise: 114_000 });
     expect(staffed()).toEqual(before);
 
     sendOneCoffee(CALL_A, facades);
@@ -905,8 +907,8 @@ function sendOneCoffee(call: CallHandle, facades: VoiceFacades): void {
 }
 
 /**
- * 1, 9 and 8 on this call at this standing: the start is refused for this reason and the signals as
- * `notSolo`, the call and lane A stay as they were, and no register is built.
+ * 1, then 9, 8 and a scan on this call at this standing: the start is refused for this reason and
+ * the signals as `notSolo`, the call and lane A stay as they were, and no register is built.
  */
 function expectRefused(
   world: World,
@@ -1007,7 +1009,7 @@ describe('[F01] a call in one of the app’s own demos', () => {
     expect(session.startSolo()).toEqual({ ok: true, value: null });
     expect(session.standing()).toEqual({ state: 'solo' });
     expect(coresBuilt()).toBe(cores + 1);
-    await settle();
+    await scanWholeBill(call.facades, settle);
     expect(query.view()).toMatchObject({ mode: 'solo', state: 'SCANNING', totalPaise: 114_000 });
 
     expect(session.soloSignal('advance')).toEqual({ ok: false, error: 'nothingWaiting' });
@@ -1076,9 +1078,10 @@ describe('[F01] what a staffed call is told while the app has solo demos', () =>
     const { world, settle } = createOwnWorld();
     const solo = world.connect(CALL_C, 'c');
     const { session, query } = solo.facades;
-    const steps: (() => void)[] = [
-      () => {
+    const steps: (() => void | Promise<void>)[] = [
+      async () => {
         expect(session.startSolo()).toEqual({ ok: true, value: null });
+        await scanWholeBill(solo.facades, settle);
       },
       () => {
         sendOneCoffee(CALL_C, solo.facades);
@@ -1092,7 +1095,7 @@ describe('[F01] what a staffed call is told while the app has solo demos', () =>
       },
     ];
     const said = await transcript(world, false, async () => {
-      steps.shift()?.();
+      await steps.shift()?.();
       await settle();
     });
     // The demo took every step, and its own call heard of each.
@@ -1133,7 +1136,7 @@ describe('[F01] the end of a call that asked for a demo', () => {
     const { world, settle } = createOwnWorld();
     const call = world.connect(CALL_A, 'a');
     expect(call.facades.session.startSolo()).toEqual({ ok: true, value: null });
-    await settle();
+    await scanWholeBill(call.facades, settle);
     sendOneCoffee(CALL_A, call.facades);
     await world.scheduler.advanceByAsync(RECEIPT_DELAY_MS);
     expect(call.facades.request.open()?.status).toBe('DELIVERED');

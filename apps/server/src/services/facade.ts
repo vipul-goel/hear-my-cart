@@ -405,13 +405,18 @@ export type CallStanding =
 /** Why a pairing step was refused: the pairing service's refusals, or a call in a solo demo. */
 export type PairingStepRefusal = PairingServiceRefusal | 'solo';
 
-export const SOLO_SIGNALS = ['advance', 'reviewTotal'] as const;
+export const SOLO_SIGNALS = ['advance', 'reviewTotal', 'scanNext'] as const;
 /**
  * The signals of a solo demo to its simulated cashier.
  * - `advance`: the simulated cashier acts on what is waiting for it. Key 9 gives it, and so does
  *   the solo dialog by itself, some seconds after the receipt of a request.
  * - `reviewTotal`: the synthetic checkout is marked ready, so the review total can be read. Key 8
- *   gives it, and so does a caller who says that they are finished.
+ *   gives it, and so does a caller who says that they are finished. When either came before the last
+ *   scan, the solo dialog gives it by itself once nothing is left to scan.
+ * - `scanNext`: the simulated cashier scans the next item of its list, which makes the sample bill
+ *   one item at a time. An item that the register does not take is tried again at the next signals,
+ *   and left out after the third try. Only the solo dialog gives the signal, by itself, when the
+ *   caller can hear about the next item. No key and no words do.
  */
 export type SoloSignal = (typeof SOLO_SIGNALS)[number];
 
@@ -419,19 +424,28 @@ export const SOLO_SIGNAL_REFUSALS = [
   'notSolo',
   'nothingWaiting',
   'requestOpen',
+  'stillScanning',
   'alreadyReady',
+  'allScanned',
   'basketClosed',
 ] as const;
 /**
  * Why a solo signal did nothing.
  * - `notSolo`: the call is not a solo demo. On a staffed call neither key 8 or 9 nor a caller who
- *   says that they are finished reaches the facade.
+ *   says that they are finished reaches the facade, and nothing there asks for a scan.
  * - `nothingWaiting`: `advance`, and nothing is waiting for the simulated cashier.
- * - `requestOpen`: `reviewTotal` while a request is open.
+ * - `requestOpen`: `reviewTotal` or `scanNext` while a request is open.
+ * - `stillScanning`: `reviewTotal` before the last item of the simulated cashier's list is on the
+ *   bill or left out, also while the scan of that item is under way.
  * - `alreadyReady`: `reviewTotal` again on a checkout that is marked ready. Nothing is announced
- *   for it, so the call says the review total again itself. `reviewTotal` looks at a closed
- *   checkout first, then at an open request, then at this.
+ *   for it, so the call says the review total again itself.
+ * - `allScanned`: `scanNext`, and nothing is left to scan: every item of the list was scanned or left
+ *   out, or the checkout is marked ready.
  * - `basketClosed`: the demo's checkout is closed.
+ *
+ * `reviewTotal` looks at a closed checkout first, then at an open request, then at items still to be
+ * scanned, then at a checkout already marked ready. `scanNext` looks at a closed checkout first, then
+ * at whether anything is left to scan, then at an open request.
  */
 export type SoloSignalRefusal = (typeof SOLO_SIGNAL_REFUSALS)[number];
 
@@ -459,7 +473,10 @@ export interface SessionFacade {
   confirmLane(): Result<null, PairingStepRefusal>;
   /** 2 at the store and lane readback: the code is void and nothing is linked. */
   rejectLane(): Result<null, PairingStepRefusal>;
-  /** 1 at the welcome: a fresh sample basket for this call alone. */
+  /**
+   * The demo chosen at the welcome: a fresh, empty basket for this call alone. Its simulated cashier
+   * then scans the sample items one by one (`scanNext`).
+   */
   startSolo(): Result<null, SoloStartRefusal>;
   /** A signal to the simulated cashier of a solo demo: see `SoloSignal` for what gives each. */
   soloSignal(signal: SoloSignal): Result<null, SoloSignalRefusal>;
@@ -520,12 +537,11 @@ export interface SoloMode {
    * A demo that cannot be built is `unavailable`, and then nothing of it is left: no basket, timer or
    * subscription, also when this throws.
    *
-   * The sample is put on the bill as every register write is, and the demo's facades follow the bill
-   * only once it is there. So no fact can be given yet when this returns (`notLinked`). The write
-   * waits for no timer: before the call's next message it has settled, and the listeners have been
-   * told that the bill can be read, as they are when a link goes live. A demo starts with the sample,
-   * so the sample is none of its latest changes. A register that refuses the sample has no demo to
-   * show: the demo closes itself, and the bill stays `notLinked`.
+   * The bill is open and empty when this returns, and the demo's facades follow it from then on. So
+   * the first facts can be given at once: nothing is on the bill, and the total is zero. Nothing is
+   * scanned by itself. Each `scanNext` puts one item of the simulated cashier's list on the bill, as
+   * a register write like any other: it settles after the signal has returned and waits for no timer,
+   * the listeners hear it as a change of the bill, and it is one of the bill's latest changes.
    */
   start(call: CallHandle): Result<SoloDemo, 'unavailable'>;
 }

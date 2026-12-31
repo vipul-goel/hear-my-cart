@@ -1,6 +1,7 @@
 import { expect, onTestFinished } from 'vitest';
 
 import { relayFrame, sentencesOf, turnPrompt } from '../../support/mock-relay-caller/index.js';
+import { untilScanned } from '../solo/helpers/steps.js';
 import {
   expectCleanServerLog,
   expectEveryLineObserved,
@@ -98,7 +99,6 @@ export async function questionSent(
   const call = demo ? await demoOn(await openDemoWorld(options)) : await laneOn(options);
   expect(call.world.config.playbackTracker).toBe(tracker === 'event' ? 'event' : 'fail-closed');
   expect(call.world.config.timing.consentGuardMs).toBe(GUARD_MS);
-  await playAll(call);
   await askByMenu(call);
   if (kind === 'withdrawal') {
     await playAll(call);
@@ -115,7 +115,9 @@ async function laneOn(
   options: Parameters<typeof openTwoLanes>[0],
 ): Promise<Omit<Question, 'kind'>> {
   const { world, a } = await openTwoLanes(options);
-  return { world, caller: a.caller, cashier: a.cashier };
+  const call = { world, caller: a.caller, cashier: a.cashier };
+  await playAll(call);
+  return call;
 }
 
 /**
@@ -135,11 +137,15 @@ async function openDemoWorld(options: WorldOptions): Promise<World> {
   return startWorld(options);
 }
 
+/** A demo whose first line was heard out and whose simulated cashier has scanned every item. */
 async function demoOn(world: World): Promise<Omit<Question, 'kind'>> {
   const caller = await world.dial(NUMBER_A);
   const call = { world, caller, cashier: null };
   await playAll(call);
   expect(await caller.press('1'), 'the demo starts').toHaveLength(1);
+  await playAll(call);
+  await untilScanned({ world }, caller);
+  expect(caller.heard(), 'nothing more by itself').toEqual([]);
   return call;
 }
 

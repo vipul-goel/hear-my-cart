@@ -164,9 +164,11 @@ import {
  *   the caller hears it, then the status of the same request.
  * - 8 and 9 in a solo demo: the solo signals, passed to the session facade from here. What the
  *   simulated cashier then does is announced; a refusal is said here. 8 on a checkout that is
- *   already marked ready says the review total again, as it was announced. A caller who says that
- *   they are finished gets what 8 does (see "A caller who is finished"), and the solo dialog gives
- *   the signal of 9 by itself some seconds after a request was received (`solo/`).
+ *   already marked ready says the review total again, as it was announced. 8 while the simulated
+ *   cashier still has items to scan says that the rest is scanned first, and the solo dialog is told
+ *   (`SoloDialog.finishWanted`): it has the rest scanned and then gives the signal of 8 itself. A
+ *   caller who says that they are finished gets what 8 does (see "A caller who is finished"), and the
+ *   solo dialog gives the signal of 9 by itself some seconds after a request was received (`solo/`).
  * - The keys of the two confirmation contexts (send, cancel, repeat the readback, withdraw, keep the
  *   request) belong to the consent gate. One that reaches the call flow anyway does nothing: a
  *   request is sent or withdrawn only from the draft dialog's `consented`.
@@ -376,12 +378,12 @@ import {
  * A caller who is finished. A short whole sentence that says so ("I'm finished.", `callCommand`) is
  * read here before the resolver is asked, so that it works while the model is down; the resolver
  * gives the same for other words (`finish`). With no confirmation pending both do one thing
- * (`callerFinished`): in a solo demo exactly what 8 does, its refusals and their lines included,
- * and on a staffed call nothing but a fixed line that the cashier finishes the checkout: no signal
- * and no command. While a confirmation is pending, or the gate cannot be read, the sentence goes to
- * the resolver as any other, and the caller hears the refusal of an unsupported request, and then the
- * question that is pending (see "The question again"): it finishes, sends, cancels and withdraws
- * nothing.
+ * (`callerFinished`): in a solo demo exactly what 8 does, its refusals and their lines included, the
+ * line that the rest is scanned first among them, and on a staffed call nothing but a fixed line that
+ * the cashier finishes the checkout: no signal and no command. While a confirmation is pending, or
+ * the gate cannot be read, the sentence goes to the resolver as any other, and the caller hears the
+ * refusal of an unsupported request, and then the question that is pending (see "The question
+ * again"): it finishes, sends, cancels and withdraws nothing.
  *
  * While a request is open, a question back that the resolver marks as belonging to a change is not
  * asked (`askBack`): the caller hears at once the draft dialog's line that a request is already
@@ -549,16 +551,15 @@ import {
  * - Worded as it is sent: the lines above that the confirmation pending then words, and the lead of
  *   the keypad menu's item line, which the menu words as it is sent. In every line that names 7 for a
  *   draft, the words for 7 are worded as the line is sent, by the bill then (above), also in a line
- *   held for a place. So are seven kinds of line that end with a sentence naming a key, or asking for
+ *   held for a place. So are six kinds of line that end with a sentence naming a key, or asking for
  *   the answer to a question, each of them a fact the caller must hear: each is said with that
  *   sentence only while the call is still in the place the sentence was queued for, and otherwise
  *   without it, every other sentence said in order, word for word. The kinds, and the place:
  *   - the welcome, which carries the call's disclosure: its last two sentences, the choices, while
  *     the welcome menu has not been stopped and has not said goodbye, and the call is not on the
  *     staffed path (`WelcomeMenu`, `enterPairing`);
- *   - the solo start line, which carries the call's disclosure too: its last sentence, which says
- *     what to ask, while the call is in the linked call and speech is not paused (`enterLinked`);
- *   - "Connected.": its last sentence, which says what to ask, in the same place;
+ *   - "Connected.": its last sentence, which says what to ask, while the call is in the linked call
+ *     and speech is not paused (`enterLinked`). The solo start line has no such sentence;
  *   - the store and lane readback: its question, while the call is at the readback. The pairing
  *     dialog words it, by where it stands as the line is sent (`pairing/`). When 1 is accepted
  *     before it is sent, the caller still hears the store and the lane, first. It is withdrawn only
@@ -579,7 +580,7 @@ import {
  *   is taken, the place is the menu where it stood, and any move of the menu leaves it. So the end
  *   of an offer that the hash key stopped to open the menu is said whole, since the menu opens as
  *   that end is handled. A line of the outcomes dialog takes the place it gives: the linked call,
- *   as the solo start line does; the pause, as the pause message does; or `status`.
+ *   as "Connected." does; the pause, as the pause message does; or `status`.
  *   For every kind but two, the welcome, whose choices follow the welcome menu as it is whenever
  *   the welcome is sent, and the store and lane readback, whose question follows the pairing dialog
  *   the same way, the place is taken once the input that queued the line has been handled
@@ -791,7 +792,8 @@ import {
  * over; only what they would say after those words is dropped.
  *
  * Modes. The demo chosen at the welcome, by speech or with 1, starts a solo demo through the session
- * facade; once it has started the call is in the linked context of a solo demo. A code from the
+ * facade; once it has started the call is in the linked context of a solo demo, whose bill is open
+ * and empty until the simulated cashier scans its items (`solo/scans.ts`). A code from the
  * cashier chosen there, by speech or with 2, hands the call to the pairing dialog (`pairing/`), with
  * the code when the caller said it at once, and so do these inputs of the staffed path until the
  * link: a full code from the code entry, the reports that the code entry cleared a partial code after
@@ -824,9 +826,15 @@ import {
  * belongs to that outcome: 7 after it gives the request's status (see "The repeat after a request's
  * outcome"). It takes no key: 8 and 9 go to the session facade from here, once it has been told of
  * the input, and it is told when the simulated cashier took a 9 (`reviewBegan`). By itself it takes
- * one step through a facade, from its own timer: the signal of 9, some seconds after a request was
- * received, for which it asks whether the caller's words are still being worked out
- * (`SoloCall.workingOut`). It is also told each time the review total was just said with its repeat
+ * three steps through a facade, each from its own timer: the signal for the next scan, when the
+ * caller can hear about the next item; the signal of 8, once all is scanned for a caller who was
+ * finished before that; and the signal of 9, some seconds after a request was received. For each it
+ * asks whether the caller's words are still being worked out (`SoloCall.workingOut`). For the scans
+ * it is told more: with the bare fact that the caller is active, that words may still come
+ * (`SoloDialog.input`); that the call took up an input, wherever a failure is no longer counted
+ * (`noFailure`, `takenUp`); that a caller was finished before the last scan (`finishWanted`); and that
+ * a change was asked for or a confirmation waits, after which that caller is not finished any more
+ * (`notFinished`). It is also told each time the review total was just said with its repeat
  * offer on a checkout marked ready, its total stated (`reviewTotalSaid`), and counts from there the
  * quiet that ends the call. That is decided from the words rendered and the view they were worked
  * out from, whatever asked for them, and told in the same step, once the time they take to say
@@ -1626,6 +1634,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** The caller was understood, or a key acted: the next failure is a first one again. */
   const noFailure = (): void => {
     failuresInRow = 0;
+    inSolo(() => {
+      solo.takenUp?.();
+    });
   };
 
   /**
@@ -2052,6 +2063,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const followGate = (target: FlowSession, pending: Confirmation | null): void => {
     if (pending !== null) {
       noFailure();
+      inSolo(() => {
+        solo.notFinished?.();
+      });
       // The question that waits is the one to answer now, and no list goes on beside it.
       listLeft = null;
       if (GUIDED_CONTEXTS.has(context)) {
@@ -2149,14 +2163,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * The caller pressed a key or said something, for the two dialogs with times that this puts off
-   * (`PairingDialog.callerActive`, `SoloDialog.input`).
+   * (`PairingDialog.callerActive`, `SoloDialog.input`). `wordsToCome` for the bare fact that the
+   * caller is active, which words may still follow.
    */
-  const callerActed = (): void => {
+  const callerActed = (wordsToCome: boolean): void => {
     guard('pairing', () => {
       pairing.callerActive();
     });
     inSolo(() => {
-      solo.input();
+      solo.input(wordsToCome);
     });
   };
 
@@ -2167,7 +2182,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * place before they are reported here (`handling.speech`), and nothing after them can.
    */
   const inputCame = (): void => {
-    callerActed();
+    callerActed(false);
     wordlessSound.stop();
     listLeft = null;
     if (withResolver?.isCurrent() === false) withResolver = null;
@@ -2282,10 +2297,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * The call can hear about its basket: the linked call of a mode, and its first line. The last
-   * sentence of that line says what to ask: it is said only while the call is still in the linked
-   * call it was queued in (`keySentence`) and speech is not paused as it is sent, and otherwise the
-   * line is its first sentence alone (`linkedLine`). The call's count of failures starts here.
+   * The call can hear about its basket: the linked call of a mode, and its first line. On a staffed
+   * call the last sentence of that line says what to ask: it is said only while the call is still in
+   * the linked call it was queued in (`keySentence`) and speech is not paused as it is sent, and
+   * otherwise the line is its first sentence alone (`linkedLine`). A solo demo begins with an empty
+   * bill, so its line asks for nothing. The call's count of failures starts here.
    */
   const enterLinked = (target: FlowSession, next: CallMode): void => {
     mode = next;
@@ -2728,6 +2744,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     );
     // Neither 6 nor the status asked for in speech is offered in the keypad menu.
     if (refusal === 'requestOpen') placeOne(id, 'menu');
+    if (refusal === 'stillScanning') {
+      inSolo(() => {
+        solo.finishWanted?.();
+      });
+    }
   };
 
   /**
@@ -2753,6 +2774,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * comes right before the readback.
    */
   const propose = (target: FlowSession, change: ProposedChange, gone?: () => void): CameTo => {
+    // Whatever comes of it, a caller who asks for a change is not finished yet.
+    inSolo(() => {
+      solo.notFinished?.();
+    });
     const saying = statusSayingView(target, sayingNow(target));
     let proposing = true;
     const forChange =
@@ -4584,7 +4609,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
      */
     callerActive(): void {
       if (over) return;
-      callerActed();
+      callerActed(true);
       if (withResolver?.isCurrent() === false) {
         withResolver = null;
         wordlessSound.questionEnded();

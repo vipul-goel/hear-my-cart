@@ -6,6 +6,7 @@ import {
   expectDemoStarted,
   openShop,
   reviewTotal,
+  untilScanned,
   type Shop,
 } from '../solo/helpers/index.js';
 import {
@@ -244,11 +245,13 @@ async function atWelcome(): Promise<AtWelcome> {
   return { shop, world, caller };
 }
 
-/** 1 at the welcome: the demo starts, and its first line is heard out. */
+/** 1 at the welcome: the demo starts, its first line is heard out, and every item is scanned. */
 async function startByKey(on: AtWelcome): Promise<void> {
   expectDemoStarted([...(await said(on, await on.caller.press('1')))]);
-  expect(on.shop.demoOf(on.caller).bill()).toMatchObject({ state: 'SCANNING', totalPaise: SAMPLE });
+  expect(on.shop.demoOf(on.caller).bill()).toMatchObject({ state: 'SCANNING', lines: [] });
   await on.caller.hearEverythingOut();
+  await untilScanned(on.shop, on.caller);
+  expect(on.shop.demoOf(on.caller).bill()).toMatchObject({ state: 'SCANNING', totalPaise: SAMPLE });
 }
 
 describe('[T15] a sentence begun at the welcome and ended after the demo started', () => {
@@ -304,6 +307,8 @@ describe('[T15] a sentence begun at the welcome and ended after the demo started
     caller.relay.say('the demo', { partials: ['the'] });
     await world.settle();
     expectDemoStarted([...(await said(on, caller.heard()))]);
+    await caller.hearEverythingOut();
+    await untilScanned(shop, caller);
     expect(shop.demoOf(caller).bill()?.totalPaise).toBe(SAMPLE);
     await expectTotalAnswered(on, SAMPLE);
   });

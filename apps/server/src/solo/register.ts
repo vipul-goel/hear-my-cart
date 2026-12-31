@@ -1,7 +1,6 @@
 import {
   LaneLabelSchema,
   type CallHandle,
-  type CommandResult,
   type Event,
   type LaneLabel,
 } from '@hear-my-cart/contracts';
@@ -40,7 +39,7 @@ export interface SoloRegisterDeps extends ServiceDeps, Pick<RegisterCoreDeps, 'c
 /**
  * The register of one solo demo: a bus, a store, a request service and a cashier adapter of its own,
  * with one empty solo basket. The adapter itself is not given out: the simulated cashier acts through
- * `authority`, and the sample is loaded once through `loadSample`.
+ * `authority`, the scans that fill the basket among all that it does, and nothing else writes here.
  */
 export interface SoloRegister {
   readonly scope: BasketScope;
@@ -53,8 +52,6 @@ export interface SoloRegister {
   readonly requests: RegisterCore['requests'];
   /** The right to act on this demo's basket, for its simulated cashier alone. */
   readonly authority: SoloAuthority;
-  /** Puts the sample on the basket, once. The write settles later, as every register write does. */
-  loadSample(): Promise<CommandResult>;
   /** Every card the register shows, new or changed, in order. */
   onCard(listener: (card: SoloCard) => void): Unsubscribe;
   /**
@@ -119,7 +116,7 @@ export function openSoloRegister(deps: SoloRegisterDeps): SoloRegister {
     faults: null,
     mode: 'solo',
   });
-  const { store, requests, cashier } = core;
+  const { store, requests } = core;
   const scope = store.openLane(SOLO_KEY);
 
   /** Every subscription to the demo's bus, each ended with the demo. */
@@ -144,11 +141,6 @@ export function openSoloRegister(deps: SoloRegisterDeps): SoloRegister {
     snapshot: () => store.snapshot(scope),
     requests,
     authority: grantSoloAuthority(core, SOLO_KEY),
-    loadSample: () =>
-      cashier.act(
-        { kind: 'lane', lane: SOLO_KEY },
-        { type: 'LoadSample', generation: scope.generation },
-      ),
     onCard: (listener) =>
       keep(
         bus.subscribeLane(SOLO_KEY, (message) => {

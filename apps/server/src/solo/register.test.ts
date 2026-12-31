@@ -32,6 +32,7 @@ import type {
 import { createQueryFacade } from '../services/query/index.js';
 import { createRegisterServices, loadCatalog } from '../services/register-services.js';
 import { SOLO_KEY, openSoloRegister } from './register.js';
+import { SOLO_SCANS } from './scan-list.js';
 import type { SoloAction, SoloCard } from './types.js';
 
 interface WatchedBus {
@@ -114,6 +115,7 @@ const CALL_C = callHandle('callerc');
 const STRANGER = callHandle('stranger');
 const SAMPLE_PAISE = 114_000;
 const ONE_COFFEE_PAISE = 90_000;
+const RICE_PAISE = 40_000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1_000;
 const COFFEE = 'COF-I';
 const RICE = 'RIC';
@@ -146,6 +148,8 @@ function openDemo(bench: Bench, call: CallHandle = CALL_A) {
   const { scope, requests, authority } = register;
   const act = (action: SoloAction): Promise<CommandResult> =>
     authority.act(authority.capability, action);
+  const scan = (sku: string): Promise<CommandResult> =>
+    act({ type: 'Scan', generation: scope.generation, sku });
 
   return {
     register,
@@ -164,8 +168,10 @@ function openDemo(bench: Bench, call: CallHandle = CALL_A) {
     strangerHeard,
     act,
     total: () => register.snapshot()?.basket.totalPaise,
-    async loadSample(): Promise<void> {
-      expect(await register.loadSample()).toEqual(APPLIED);
+    scan,
+    /** The scans of the simulated cashier, one after the other: the whole sample bill. */
+    async scanAll(): Promise<void> {
+      for (const sku of SOLO_SCANS) expect(await scan(sku)).toEqual(APPLIED);
     },
     /** The shopper's request on an item's line, confirmed. */
     send(sku: string, proposal: Proposal): Request {
@@ -254,7 +260,7 @@ const spoken = (announcements: readonly Announcement[]): string[] =>
   announcements.map((said) => (said.kind === 'requestStatus' ? said.request.status : said.kind));
 
 describe('[F01] the basket of a solo demo', () => {
-  it('[F01] a demo starts empty, solo and of no lane, and its sample comes to ₹1,140', async () => {
+  it('[F01] a demo starts empty, solo and of no lane, and its scans come to ₹1,140', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
     expect(demo.register.snapshot()).toEqual({
@@ -273,7 +279,12 @@ describe('[F01] the basket of a solo demo', () => {
       },
     });
 
-    await demo.loadSample();
+    const totals: unknown[] = [];
+    for (const sku of SOLO_SCANS) {
+      expect(await demo.scan(sku)).toEqual(APPLIED);
+      totals.push(demo.total());
+    }
+    expect(totals).toEqual([24_000, 64_000, 88_000, 98_000, SAMPLE_PAISE]);
     const basket = demo.register.snapshot()?.basket;
     expect(basket?.totalPaise).toBe(SAMPLE_PAISE);
     expect(basket?.lines.map((line) => [line.sku, line.quantity])).toEqual([
@@ -282,28 +293,26 @@ describe('[F01] the basket of a solo demo', () => {
       ['BRD', 1],
       ['TEA', 1],
     ]);
-    expect(demo.events.map((event) => event.kind)).toEqual(['sampleLoaded']);
-    // The sample goes on an empty basket only.
-    expect(await demo.register.loadSample()).toEqual(rejected('notAllowed'));
-    expect(demo.total()).toBe(SAMPLE_PAISE);
+    // Each scan is one change of the bill, of its own.
+    expect(demo.events.map((event) => event.kind)).toEqual(SOLO_SCANS.map(() => 'lineChanged'));
   });
 
   it('[F07] its source is always live: a day without a word changes nothing', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
-    await demo.loadSample();
+    await demo.scanAll();
     await bench.scheduler.advanceByAsync(ONE_DAY_MS);
     expect(demo.register.snapshot()).toMatchObject({
       sourceHealth: 'live',
       basket: { sourceHealth: 'live', totalPaise: SAMPLE_PAISE },
     });
-    expect(demo.events).toHaveLength(1);
+    expect(demo.events).toHaveLength(SOLO_SCANS.length);
   });
 
-  it('[F06] the four actions of its simulated cashier take it through the two checkpoints to Ready', async () => {
+  it('[F06] the five actions of its simulated cashier take it from empty through the two checkpoints to Ready', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
-    await demo.loadSample();
+    await demo.scanAll();
     demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     expect(await demo.onCard('CardRendered')).toEqual(APPLIED);
     expect(await demo.onCard('ApplyRequest')).toEqual(APPLIED);
@@ -369,49 +378,50 @@ describe('[F02] the latest changes of a fresh demo', () => {
   }
   const NOT_LINKED = { available: false, reason: 'notLinked' };
 
-  it('[F02] no fact is given until the sample is on, which is then told once and is no change; a later change is the only one', async () => {
+  it('[F02] the empty bill can be read before the first scan; each scan is told as one change, and so is what a request changes later', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
     const bill = followBill(demo);
     expect(bill.view()).toEqual(NOT_LINKED);
-    const write = demo.register.loadSample();
-    expect(bill.view()).toEqual(NOT_LINKED);
-    expect(await write).toEqual(APPLIED);
-    expect(bill.view()).toEqual(NOT_LINKED);
-    expect(bill.notices).toEqual([]);
 
     bill.follow();
-    expect(bill.facts()).toMatchObject({ mode: 'solo', totalPaise: SAMPLE_PAISE, changes: [] });
-    expect(bill.facts().lines).toHaveLength(4);
+    expect(bill.facts()).toMatchObject({ mode: 'solo', lines: [], totalPaise: 0, changes: [] });
     expect(bill.notices).toEqual([{ kind: 'availability', view: bill.facts() }]);
+
+    /** The quantity before and after, and the item, of each of the latest changes. */
+    const changes = () =>
+      bill
+        .facts()
+        .changes.map(({ before, after }) => [
+          before?.quantity ?? null,
+          after.quantity,
+          after.item.sku,
+        ]);
+    for (const [count, sku] of SOLO_SCANS.entries()) {
+      expect(await demo.scan(sku)).toEqual(APPLIED);
+      expect(bill.notices).toHaveLength(count + 2);
+      expect(changes().at(-1)?.[2]).toBe(sku);
+    }
+    expect(bill.facts().totalPaise).toBe(SAMPLE_PAISE);
+    expect(changes()).toEqual([
+      [1, 2, COFFEE],
+      [null, 1, 'BRD'],
+      [null, 1, 'TEA'],
+    ]);
 
     demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     expect(await demo.onCard('CardRendered')).toEqual(APPLIED);
     expect(await demo.onCard('ApplyRequest')).toEqual(APPLIED);
     await settle(bench);
     expect(bill.facts().totalPaise).toBe(ONE_COFFEE_PAISE);
-    expect(bill.facts().changes).toMatchObject([
-      { before: { item: { sku: COFFEE }, quantity: 2 }, after: { quantity: 1 } },
-    ]);
+    expect(changes().at(-1)).toEqual([2, 1, COFFEE]);
   });
 
-  it('[F02] a bill that is followed before the sample is on would tell the sample as changes', async () => {
-    const demo = openDemo(serviceDeps());
-    const bill = followBill(demo);
-    bill.follow();
-    await demo.loadSample();
-    expect(bill.facts().changes.map(({ before, after }) => [before, after.item.sku])).toEqual([
-      [null, RICE],
-      [null, 'BRD'],
-      [null, 'TEA'],
-    ]);
-  });
-
-  it('[F02] the demo the dialog is tested with starts as a real one stands once its sample is on', async () => {
+  it('[F02] the demo the dialog is tested with starts as a real one stands once all is scanned, but for the latest changes', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
     const bill = followBill(demo);
-    await demo.loadSample();
+    await demo.scanAll();
     bill.follow();
     const fake = createFakeFacades({ clock: bench.scheduler, start: 'unpaired' });
     expect(fake.query.view()).toEqual(NOT_LINKED);
@@ -424,10 +434,12 @@ describe('[F02] the latest changes of a fresh demo', () => {
       totalPaise: SAMPLE_PAISE,
       changes: [],
     });
-    // All but the line IDs, which each makes for itself.
+    // All but the line IDs, which each makes for itself, and the numbers that count the writes: the
+    // bill of the fake is there from the start, and the real one took five scans, two of the coffee.
     const withoutIds = (facts: BasketFacts) => ({
       ...facts,
-      lines: facts.lines.map((line) => ({ ...line, lineId: null })),
+      revision: null,
+      lines: facts.lines.map((line) => ({ ...line, lineId: null, version: null })),
     });
     if (!view.available) throw new Error('expected the bill of the fake demo');
     expect(withoutIds(view)).toEqual(withoutIds(bill.facts()));
@@ -438,7 +450,7 @@ describe('[T02] who hears a solo demo', () => {
   it('[T02] its one call hears every announcement, and no other call hears any, even on the demo’s own bus', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
-    await demo.loadSample();
+    await demo.scanAll();
     demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     expect(await demo.onCard('CardRendered')).toEqual(APPLIED);
     expect(await demo.onCard('ApplyRequest')).toEqual(APPLIED);
@@ -461,12 +473,12 @@ describe('[T02] who hears a solo demo', () => {
       demo.register.onAnnouncement((announcement) => heard.push(announcement)),
       demo.register.onCard((card) => heard.push(card)),
     ];
-    await demo.loadSample();
-    expect(heard).toHaveLength(1);
+    await demo.scanAll();
+    expect(heard).toHaveLength(5);
     for (const end of ends) end();
     demo.send(COFFEE, { kind: 'remove' });
-    expect(heard).toHaveLength(1);
-    expect([demo.events.length, demo.announcements.length, demo.cards.length]).toEqual([2, 1, 1]);
+    expect(heard).toHaveLength(5);
+    expect([demo.events.length, demo.announcements.length, demo.cards.length]).toEqual([6, 1, 1]);
   });
 });
 
@@ -480,9 +492,9 @@ describe('[T02] two demos and a staffed lane at the same time', () => {
     return { bench, first, second, staffed };
   }
 
-  it('[T02] each demo starts at ₹1,140, and all that one does changes and reaches neither the other nor the staffed lane', async () => {
+  it('[T02] each demo is scanned to ₹1,140 by itself, and all that one does changes and reaches neither the other nor the staffed lane', async () => {
     const { bench, first, second, staffed } = await world();
-    await second.loadSample();
+    await second.scanAll();
     second.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     staffed.send();
     const before = [second.seen(), staffed.seen()];
@@ -494,7 +506,7 @@ describe('[T02] two demos and a staffed lane at the same time', () => {
       expect([second.seen(), staffed.seen()]).toEqual(before);
     };
 
-    await step(() => first.loadSample());
+    for (const sku of SOLO_SCANS) await step(() => first.scan(sku));
     expect(first.total()).toBe(SAMPLE_PAISE);
     await step(() => first.send(COFFEE, { kind: 'setQuantity', quantity: 1 }));
     await step(() => first.onCard('CardRendered'));
@@ -519,7 +531,7 @@ describe('[T02] two demos and a staffed lane at the same time', () => {
   it('[T02] all that happens on the staffed lane changes and reaches neither demo', async () => {
     const { bench, first, second, staffed } = await world();
     for (const demo of [first, second]) {
-      await demo.loadSample();
+      await demo.scanAll();
       demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     }
     const before = [first.seen(), second.seen()];
@@ -598,7 +610,7 @@ describe('[T02] the key a demo’s register holds its basket under', () => {
       await settle(bench);
       snapshots.push(demo.register.snapshot(), demo.register.requests.openRequest(demo.scope));
     };
-    await step(() => demo.loadSample());
+    await step(() => demo.scanAll());
     await step(() => demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 }));
     await step(() => demo.ready());
     await step(() => demo.onCard('CardRendered'));
@@ -654,7 +666,7 @@ describe('[T02] pairing in the register of a demo', () => {
   it('[T02] a whole demo asks its pairing service for nothing', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
-    await demo.loadSample();
+    await demo.scanAll();
     demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     expect(await demo.onCard('CardRendered')).toEqual(APPLIED);
     expect(await demo.onCard('ApplyRequest')).toEqual(APPLIED);
@@ -709,12 +721,13 @@ describe('[T02] the end of a demo', () => {
   /** The states a demo can be closed in, each with a timer that waits on the scheduler, or none. */
   const STATES: readonly (readonly [string, number, (demo: Demo, bench: Bench) => unknown])[] = [
     ['empty', 0, () => undefined],
-    ['with the sample', 0, (demo) => demo.loadSample()],
+    ['with one item scanned', 0, (demo) => demo.scan(COFFEE)],
+    ['with all scanned', 0, (demo) => demo.scanAll()],
     [
       'with a draft',
       1,
       async (demo) => {
-        await demo.loadSample();
+        await demo.scanAll();
         const line = demo.register.snapshot()?.basket.lines[0];
         if (line === undefined) throw new Error('expected a line');
         const { requests } = demo.register;
@@ -725,7 +738,7 @@ describe('[T02] the end of a demo', () => {
       'with a request its cashier has not seen',
       2,
       async (demo) => {
-        await demo.loadSample();
+        await demo.scanAll();
         demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
       },
     ],
@@ -733,7 +746,7 @@ describe('[T02] the end of a demo', () => {
       'with a request that waits for 9',
       1,
       async (demo) => {
-        await demo.loadSample();
+        await demo.scanAll();
         demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
         expect(await demo.onCard('CardRendered')).toEqual(APPLIED);
       },
@@ -742,7 +755,7 @@ describe('[T02] the end of a demo', () => {
       'marked ready',
       0,
       async (demo) => {
-        await demo.loadSample();
+        await demo.scanAll();
         expect(await demo.ready()).toEqual(APPLIED);
       },
     ],
@@ -770,7 +783,7 @@ describe('[T02] the end of a demo', () => {
       };
       expectGone();
 
-      expect(await register.loadSample()).toEqual(rejected('sessionExpired'));
+      for (const sku of SOLO_SCANS) expect(await demo.scan(sku)).toEqual(rejected('notAllowed'));
       expect(await demo.ready()).toEqual(rejected('notAllowed'));
       if (line !== undefined) {
         expect(requests.draft(scope, line.lineId, { kind: 'remove' })).toEqual({
@@ -808,7 +821,7 @@ describe('[T02] the end of a demo', () => {
   it('[T02] a draft read back before the close cannot be sent after it', async () => {
     const bench = serviceDeps();
     const demo = openDemo(bench);
-    await demo.loadSample();
+    await demo.scanAll();
     const { requests } = demo.register;
     const line = demo.register.snapshot()?.basket.lines[0];
     if (line === undefined) throw new Error('expected a line');
@@ -852,9 +865,9 @@ describe('[T02] the end of a demo', () => {
     expect(demo.standing()).toBe(before);
     // Each of these is heard until the close.
     const late = [register.onEvent(hear), register.onAnnouncement(hear), register.onCard(hear)];
-    await demo.loadSample();
+    await demo.scanAll();
     demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
-    expect(heard).toHaveLength(4);
+    expect(heard).toHaveLength(8);
     const [card] = demo.cards;
     if (card === undefined) throw new Error('expected a card');
 
@@ -871,7 +884,7 @@ describe('[T02] the end of a demo', () => {
     bus.card(SOLO_KEY, 'update', card.card);
     bus.publish({ kind: 'sourceHealthChanged', ...scope, payload: { sourceHealth: 'stale' } });
     expect(direct).toHaveLength(3);
-    expect(heard).toHaveLength(4);
+    expect(heard).toHaveLength(8);
     expect([demo.events.length, demo.announcements.length, demo.cards.length]).toEqual(counts);
 
     for (const end of [...ended, ...late]) end();
@@ -884,7 +897,7 @@ describe('[T02] the end of a demo', () => {
     const first = openDemo(bench, CALL_A);
     const second = openDemo(bench, CALL_B);
     for (const demo of [first, second]) {
-      await demo.loadSample();
+      await demo.scanAll();
       demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
     }
     const pending = bench.scheduler.pendingCount();
@@ -903,13 +916,13 @@ describe('[T02] the end of a demo', () => {
   /** A write settles within this many turns of the promise queue, as the last case checks. */
   const TURNS = 20;
 
-  it('[T02] a close while the sample is being written, at any moment of it, leaves nothing behind', async () => {
+  it('[T02] a close while an item is being scanned, at any moment of it, leaves nothing behind', async () => {
     const answers = new Set<string>();
     const closedAt = new Set<number | undefined>();
     for (let count = 0; count <= TURNS; count += 1) {
       const bench = serviceDeps();
       const demo = openDemo(bench);
-      const write = demo.register.loadSample();
+      const write = demo.scan(RICE);
       if (count > 0) await turns(count);
       closedAt.add(demo.total());
       demo.register.close();
@@ -923,7 +936,7 @@ describe('[T02] the end of a demo', () => {
       expect(bench.capture.records()).toEqual([]);
     }
     // The first close came before the write, and the last one after its answer.
-    expect([...closedAt]).toEqual([0, SAMPLE_PAISE]);
+    expect([...closedAt]).toEqual([0, RICE_PAISE]);
     expect([...answers]).toEqual(['sessionExpired', 'applied']);
   });
 
@@ -932,7 +945,7 @@ describe('[T02] the end of a demo', () => {
     for (let count = 0; count <= TURNS; count += 1) {
       const bench = serviceDeps();
       const demo = openDemo(bench);
-      await demo.loadSample();
+      await demo.scanAll();
       demo.send(COFFEE, { kind: 'setQuantity', quantity: 1 });
       const approval = demo.onCard('ApplyRequest');
       if (count > 0) await turns(count);

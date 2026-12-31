@@ -71,6 +71,8 @@ const CALL_PATHS: readonly CallPath[] = ['staffed', 'solo'];
  */
 const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 const TOTAL_WORDS = 'one thousand one hundred forty rupees';
+/** By then the simulated cashier of a demo has scanned every item for a caller who stays quiet. */
+const SCANNED_BY_MS = 60_000;
 
 afterEach(async () => {
   closeCallers();
@@ -153,8 +155,8 @@ interface WholeCall {
 /**
  * One whole call through the real app, dialled with `from` in From (and in Caller, which the
  * platform fills the same way): the welcome, a key with no action there, caller speech, then the
- * call's path. A staffed call presses 2 and is asked for its code. A solo call presses 1 and, in its
- * demo, asks for the total, presses 9 with nothing waiting and 8 for the review total; it says
+ * call's path. A staffed call presses 2 and is asked for its code. A solo call presses 1 and, once the
+ * items of its demo are scanned, asks for the total, presses 9 with nothing waiting and 8 for the review total; it says
  * nothing there, since speech in a demo goes to the language model. Each input is answered with at
  * least one line. Then comes the end of the call, by the number's status callback (which carries
  * From as well) or by the relay socket closing. Resolves once the relay and the register's services
@@ -187,11 +189,13 @@ async function wholeCall(
     },
     ...(path === 'staffed' ? ['2'] : ['1', '3', '9', '8']).map(pressing),
   ];
-  for (const input of inputs) {
+  for (const [index, input] of inputs.entries()) {
     const heard = call.utterances().length;
     input();
     await flush(call, testApp.scheduler);
     expect(call.utterances().length).toBeGreaterThan(heard);
+    // The 1 that starts a demo: its items are then scanned one by one while the caller is quiet.
+    if (path === 'solo' && index === 2) await flush(call, testApp.scheduler, SCANNED_BY_MS);
   }
   // The call was where its path leads, and not still at the welcome.
   const said = call.utterances().join('\n');

@@ -357,6 +357,70 @@ describe('[F06] 8 in a solo demo', () => {
   });
 });
 
+describe('[F06] before the last scan of a solo demo', () => {
+  it('[F06] the bill is empty and stays so until the call asks for the next item; each signal then scans one, to the fixture’s sample', async () => {
+    const world = createSoloWorld();
+    const demo = world.start(CALL_A);
+    await world.advance(600_000);
+    expect([demo.total(), demo.acted]).toEqual([0, []]);
+
+    const items: string[] = [];
+    while (demo.scan().ok) {
+      await world.settle();
+      expect(demo.writes()).toBe(items.length + 1);
+      items.push(demo.bill().changes.at(-1)?.after.item.sku ?? '');
+      await world.advance(60_000);
+      expect(demo.writes(), 'one item for each signal').toBe(items.length);
+    }
+    expect(items).toEqual([COFFEE, RICE, COFFEE, BREAD, TEA]);
+    expect(demo.bill().lines.map(({ item, quantity: count }) => [item.sku, count])).toEqual(
+      basketFixture.sampleLines.map(({ sku, quantity: count }) => [sku, count]),
+    );
+    expect(demo.total()).toBe(SAMPLE_PAISE);
+    expect(demo.scan()).toEqual(refusedAs('allScanned'));
+    expect(demo.told(), 'a scan announces nothing').toEqual([]);
+  });
+
+  it.each([0, 1, 4])(
+    '[F06] with %i items scanned, 8 is refused as still scanning and 9 finds nothing waiting; neither changes or announces anything',
+    async (count) => {
+      const world = createSoloWorld();
+      const demo = world.start(CALL_A);
+      for (let scanned = 0; scanned < count; scanned += 1) {
+        expect(demo.scan()).toEqual(DONE);
+        await world.settle();
+      }
+      const before = demo.seen();
+      expect(demo.eight()).toEqual(refusedAs('stillScanning'));
+      expect(demo.nine()).toEqual(refusedAs('nothingWaiting'));
+      await world.settle();
+      expect(demo.seen()).toEqual(before);
+      // Once all is scanned, the same 8 marks the checkout ready.
+      await world.scanAll(demo);
+      expect(demo.eight()).toEqual(DONE);
+      await world.settle();
+      expect(demo.bill()).toMatchObject({ state: 'READY', totalPaise: SAMPLE_PAISE });
+    },
+  );
+
+  it('[F06] an open request holds the next scan back, and is named before the scans when 8 is pressed; a removal changes nothing of the list', async () => {
+    const world = createSoloWorld();
+    const demo = world.start(CALL_A);
+    demo.scan();
+    await world.settle();
+    demo.send(COFFEE, REMOVAL);
+    for (const step of [demo.scan, demo.eight]) expect(step()).toEqual(refusedAs('requestOpen'));
+    await world.receive();
+    for (const step of [demo.scan, demo.eight]) expect(step()).toEqual(refusedAs('requestOpen'));
+    expect(demo.nine()).toEqual(DONE);
+    await world.settle();
+    expect(demo.total()).toBe(0);
+    await world.scanAll(demo);
+    // The second packet of coffee was still to be scanned; the first one stays off the bill.
+    expect([demo.line(COFFEE).quantity, demo.total()]).toEqual([1, ONE_COFFEE_PAISE]);
+  });
+});
+
 describe('[F06] keys pressed twice in quick succession', () => {
   it.each([
     ['coffee to 1', COFFEE, quantity(1), 90_000],

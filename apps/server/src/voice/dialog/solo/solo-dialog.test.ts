@@ -13,6 +13,7 @@ import { sendRemovalOfFirstItem, soloCall } from '../controller/test-support.js'
 import type { OutcomeAnnouncement, OutcomeWords } from '../outcomes/types.js';
 import type { DialogDeps } from '../types.js';
 import { createSoloDialog, type SoloDialog } from './index.js';
+import { SCAN_AFTER_MS } from './scans.js';
 import { FINISHED, GUIDANCE, GUIDANCE_PAUSED, HOUR, QUIET, openRequest } from './test-support.js';
 import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
 
@@ -21,7 +22,8 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * words it gives for each announcement, when it gives them no words, its countdown, and the review
  * that begins by itself, with a facade, a gate and an estimate of the speaking time that the test
  * drives. What a whole call says is tested beside this file: `after-request.test.ts`,
- * `closing-quiet.test.ts`, `review-by-itself.test.ts` and `staffed.test.ts`.
+ * `closing-quiet.test.ts`, `review-by-itself.test.ts`, `scans-in-a-call.test.ts` and
+ * `staffed.test.ts`; when an item is scanned, in `scans.test.ts`.
  */
 
 const READY = { available: true, state: 'READY' } as BasketView;
@@ -90,6 +92,8 @@ async function alone(): Promise<Alone> {
       session: {
         ...facades.session,
         soloSignal: (signal: SoloSignal) => {
+          // Everything was scanned before these tests begin: the scans are tested beside this file.
+          if (signal === 'scanNext') return err('allScanned');
           signals.push({ signal, at: h.scheduler.now() });
           return world.signal();
         },
@@ -101,6 +105,7 @@ async function alone(): Promise<Alone> {
       return world.over();
     },
     gate: { pending: () => world.pending() },
+    input: { mode: () => 'conversation' },
     speech: { waiting: () => world.waiting() },
     paused: () => world.paused(),
   } as unknown as FlowSession;
@@ -114,6 +119,9 @@ async function alone(): Promise<Alone> {
       given.push(words);
     },
   });
+  // The dialog asks for a scan once, and hears that nothing is left to scan.
+  await h.scheduler.advanceByAsync(SCAN_AFTER_MS);
+  world.spokenBy = h.scheduler.now();
   const loggedBefore = h.capture.records().length;
   return {
     dialog,

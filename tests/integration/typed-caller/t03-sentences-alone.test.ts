@@ -39,6 +39,7 @@ import {
   SAMPLE_TOTAL,
   expectNothingSent,
   openShop,
+  untilScanned,
   waitToTypeMs,
   type Person,
 } from './helpers/shop.js';
@@ -139,6 +140,7 @@ describe('[T03] a whole call with sentences alone, typed at a terminal', () => {
     await shop.openLane();
     const person = await shop.dial();
     await person.says('Try the demo, please.', SOLO_STARTED);
+    await untilScanned(person);
     await asksAround(person);
 
     await person.says(NO_BREAD, BREAD_READBACK);

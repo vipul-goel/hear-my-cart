@@ -1,7 +1,8 @@
 /*
- * The simulated cashier over the register of a real demo: what it does by itself, what 9 and 8 make
- * it do, and what each key is answered. Every action it asks for is recorded on its way to the
- * register, and a test can hold one back, refuse it or let it fail there.
+ * The simulated cashier over the register of a real demo: what it does by itself, what 9, 8 and the
+ * signal for the next scan make it do, and what each is answered. Every action it asks for is
+ * recorded on its way to the register, and a test can hold one back, refuse it or let it fail there.
+ * Unless a test says otherwise, it begins with every item of the list scanned.
  */
 import { readFileSync } from 'node:fs';
 
@@ -19,8 +20,9 @@ import { describe, expect, it } from 'vitest';
 
 import { callHandle, levelsOf, serviceDeps, testCatalog } from '../../services/bus/test-support.js';
 import { openSoloRegister } from '../register.js';
+import { SOLO_SCANS } from '../scan-list.js';
 import { SOLO_ACTION_TYPES, type SoloAction, type SoloCard } from '../types.js';
-import { createSimulatedCashier, RECEIPT_DELAY_MS as RECEIPT_MS } from './index.js';
+import { createSimulatedCashier, RECEIPT_DELAY_MS as RECEIPT_MS, SCAN_TRIES } from './index.js';
 
 const COFFEE = 'COF-I';
 const RICE = 'RIC';
@@ -29,6 +31,8 @@ const TEA = 'TEA';
 const SAMPLE_PAISE = 114_000;
 const ONE_COFFEE: Proposal = { kind: 'setQuantity', quantity: 1 };
 const EXPIRY_MS = 120_000;
+/** More turns of the promise queue than a scan needs to settle. */
+const SCAN_TURNS = 30;
 
 const APPLIED: CommandResult = { outcome: 'applied' };
 const REFUSED: CommandResult = { outcome: 'rejected', reason: 'notAllowed' };
@@ -66,10 +70,9 @@ type Bench = ReturnType<typeof serviceDeps>;
 async function openDemo(
   bench: Bench = serviceDeps(),
   call: CallHandle = callHandle('callera'),
-  { holdsCards = true } = {},
+  { holdsCards = true, scans = SOLO_SCANS.length } = {},
 ) {
   const register = openSoloRegister({ ...bench.deps, catalog: testCatalog(), call });
-  expect(await register.loadSample()).toEqual(APPLIED);
   const { scope, requests, authority } = register;
 
   const announcements: Announcement[] = [];
@@ -112,6 +115,16 @@ async function openDemo(
     logger: bench.deps.logger,
   });
 
+  // The items that are on the bill as the test begins, scanned as the cashier scans them.
+  for (let count = 0; count < scans; count += 1) {
+    expect(cashier.signal('scanNext')).toEqual(OK);
+    await turns(SCAN_TURNS);
+  }
+  expect(asked.splice(0)).toHaveLength(scans);
+  if (scans === SOLO_SCANS.length) {
+    expect(register.snapshot()?.basket.totalPaise).toBe(SAMPLE_PAISE);
+  }
+
   const settle = (): Promise<void> => bench.scheduler.advanceByAsync(0);
   /** Lets the delay of a card that has just come pass. */
   const receive = (): Promise<void> => bench.scheduler.advanceByAsync(RECEIPT_MS);
@@ -130,6 +143,7 @@ async function openDemo(
     receive,
     nine: () => cashier.signal('advance'),
     eight: () => cashier.signal('reviewTotal'),
+    scan: () => cashier.signal('scanNext'),
     basket() {
       const basket = register.snapshot()?.basket;
       if (basket === undefined) throw new Error('expected a basket');
@@ -1052,14 +1066,384 @@ describe('[F06] 8 in a solo demo', () => {
   });
 });
 
+describe('[F06] the scans of a solo demo', () => {
+  const demoAt = (scans: number): Promise<Demo> =>
+    openDemo(serviceDeps(), callHandle('callera'), { scans });
+  const linesOf = (demo: Demo) =>
+    demo.basket().lines.map(({ sku, quantity }) => [sku, quantity] as const);
+  const skusAsked = (demo: Demo) =>
+    demo.asked.map((action) => (action.type === 'Scan' ? action.sku : action.type));
+
+  it('[F06] each signal scans the next item of the list, one unit, and nothing is scanned without one', async () => {
+    const demo = await demoAt(0);
+    await demo.bench.scheduler.advanceByAsync(EXPIRY_MS);
+    expect(demo.asked).toEqual([]);
+    expect(demo.basket()).toMatchObject({ lines: [], totalPaise: 0 });
+
+    const totals: number[] = [];
+    for (let nth = 0; nth < SOLO_SCANS.length; nth += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+      totals.push(demo.basket().totalPaise);
+      await demo.bench.scheduler.advanceByAsync(EXPIRY_MS);
+    }
+    const { generation } = demo.register.scope;
+    expect(demo.asked).toEqual(SOLO_SCANS.map((sku) => ({ type: 'Scan', generation, sku })));
+    expect(totals).toEqual([24_000, 64_000, 88_000, 98_000, SAMPLE_PAISE]);
+    expect(linesOf(demo)).toEqual([
+      [COFFEE, 2],
+      [RICE, 1],
+      [BREAD, 1],
+      [TEA, 1],
+    ]);
+    // A scan is a change of the bill, which the call follows itself: nothing is announced.
+    expect(demo.heard()).toEqual([]);
+    expect(demo.bench.capture.lines).toEqual([]);
+  });
+
+  it('[F06] after the last item, and on a checkout that is ready, nothing is left to scan', async () => {
+    const demo = await demoAt(SOLO_SCANS.length);
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    expect(demo.eight()).toEqual(OK);
+    await demo.settle();
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    expect(demo.types()).toEqual(['Ready']);
+    expect(demo.basket()).toMatchObject({ state: 'READY', totalPaise: SAMPLE_PAISE });
+  });
+
+  it('[F06] a checkout that is ready before the last scan, which no key of the call can bring about, gets no more', async () => {
+    const demo = await demoAt(2);
+    demo.control.basket = (real) =>
+      real && { ...real, basket: { ...real.basket, state: 'READY' as const } };
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    await demo.settle();
+    expect(demo.asked).toEqual([]);
+  });
+
+  it('[F06] a signal while a scan is under way asks for nothing more, and the next one scans the next item', async () => {
+    const demo = await demoAt(0);
+    const register = holding();
+    demo.control.between = register.between;
+    for (let count = 0; count < 3; count += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(skusAsked(demo)).toEqual([COFFEE]);
+    register.letGo();
+    await demo.settle();
+    expect(demo.scan()).toEqual(OK);
+    expect(skusAsked(demo)).toEqual([COFFEE, RICE]);
+    register.letGo();
+    await demo.settle();
+    expect(linesOf(demo)).toEqual([
+      [COFFEE, 1],
+      [RICE, 1],
+    ]);
+  });
+
+  it.each([0, 1, 2, 3, 4])(
+    '[F06] with %i scanned, 8 and “I’m finished” are told that it still scans, also while the last scan is under way',
+    async (scans) => {
+      const demo = await demoAt(scans);
+      expect(demo.eight()).toEqual(refusal('stillScanning'));
+      const register = holding();
+      demo.control.between = register.between;
+      expect(demo.scan()).toEqual(OK);
+      expect(demo.eight()).toEqual(refusal('stillScanning'));
+      expect(demo.nine()).toEqual(refusal('nothingWaiting'));
+      register.letGo();
+      await demo.settle();
+      demo.control.between = null;
+      expect(demo.eight()).toEqual(scans === 4 ? OK : refusal('stillScanning'));
+      await demo.settle();
+      expect(demo.basket().state).toBe(scans === 4 ? 'READY' : 'SCANNING');
+    },
+  );
+
+  it.each(OPEN_REQUEST_STATUSES)(
+    '[F06] while a request is %s nothing is scanned, and 8 names the request first; the scans go on once it is closed',
+    async (status) => {
+      const demo = await demoAt(3);
+      await demo.sendAndReceive(COFFEE, ONE_COFFEE);
+      demo.asked.length = 0;
+      demo.control.open = (real) => (real === null ? null : { ...real, status });
+      expect(demo.scan()).toEqual(refusal('requestOpen'));
+      expect(demo.eight()).toEqual(refusal('requestOpen'));
+      await demo.settle();
+      expect(demo.asked).toEqual([]);
+
+      demo.control.open = (real) => real;
+      expect(demo.nine()).toEqual(OK);
+      await demo.settle();
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+      expect(linesOf(demo)).toEqual([
+        [COFFEE, 1],
+        [RICE, 1],
+        [BREAD, 1],
+      ]);
+    },
+  );
+
+  it('[F06] a removal changes nothing of the list: an item still to come is scanned again, and one that has been is not', async () => {
+    const demo = await demoAt(2);
+    for (const sku of [COFFEE, RICE]) {
+      await demo.sendAndReceive(sku, { kind: 'remove' });
+      expect(demo.nine()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(demo.basket().totalPaise).toBe(0);
+    demo.asked.length = 0;
+    for (let count = 2; count < SOLO_SCANS.length; count += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(skusAsked(demo)).toEqual([COFFEE, BREAD, TEA]);
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    expect(demo.basket().totalPaise).toBe(50_000);
+  });
+
+  const NOT_TAKEN: readonly (readonly [string, Between])[] = [
+    ['refused', () => REFUSED],
+    ['answered as unknown', () => ({ outcome: 'unknown' })],
+    ['a rejected promise', () => Promise.reject(new Error('no luck with 24000 of COF-I'))],
+    [
+      'a throw',
+      () => {
+        throw new Error('no luck with 24000 of COF-I');
+      },
+    ],
+  ];
+
+  /** Fixed, and written out here, so that a changed number is seen. */
+  const TRIES = 3;
+
+  it.each(NOT_TAKEN)(
+    '[F06] a scan that is %s is logged once in fixed words, and the next signals try that same item again, three times in all',
+    async (_, between) => {
+      expect(SCAN_TRIES).toBe(TRIES);
+      const demo = await demoAt(1);
+      demo.control.between = between;
+      const unhandled = await unhandledDuring(async () => {
+        for (let count = 0; count < TRIES - 1; count += 1) {
+          expect(demo.scan()).toEqual(OK);
+          await demo.settle();
+        }
+      });
+      expect(unhandled).toEqual([]);
+      expect(skusAsked(demo)).toEqual([RICE, RICE]);
+      expect(demo.eight()).toEqual(refusal('stillScanning'));
+      const { capture } = demo.bench;
+      expect(capture.records()).toMatchObject([
+        { step: 'Scan', msg: 'A step of the simulated cashier failed.' },
+      ]);
+      expect(levelsOf(capture)).toEqual([50]);
+      for (const secret of ['no luck', RICE, COFFEE, '24000', demo.register.scope.basketId]) {
+        expect(capture.lines.join('\n')).not.toContain(secret);
+      }
+
+      demo.control.between = null;
+      for (let count = 1; count < SOLO_SCANS.length; count += 1) {
+        expect(demo.scan()).toEqual(OK);
+        await demo.settle();
+      }
+      expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
+      expect(capture.records()).toHaveLength(1);
+    },
+  );
+
+  /** Gives the signal for the next scan until nothing is left, and tells how often it was taken. */
+  async function scanToTheEnd(demo: Demo): Promise<number> {
+    let taken = 0;
+    for (; demo.scan().ok; taken += 1) {
+      if (taken > 50) throw new Error('The scans do not end.');
+      await demo.settle();
+    }
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    return taken;
+  }
+
+  /** So many lines in the log, one for each place that failed, and nothing of an item in them. */
+  function expectFailedPlaces(demo: Demo, places: number): void {
+    const { capture } = demo.bench;
+    expect(capture.records().map(({ step, msg }) => [step, msg])).toEqual(
+      Array(places).fill(['Scan', 'A step of the simulated cashier failed.']),
+    );
+    for (const secret of ['no luck', ...SOLO_SCANS, '24000', demo.register.scope.basketId]) {
+      expect(capture.lines.join('\n')).not.toContain(secret);
+    }
+  }
+
+  it.each(NOT_TAKEN)(
+    '[F06] an item whose scan is %s every time is left out after the third try: the next one follows, and 8 gives the review total of what is on the bill',
+    async (_, between) => {
+      const demo = await demoAt(0);
+      demo.control.between = (action, take) =>
+        action.type === 'Scan' && action.sku === RICE ? between(action, take) : take();
+      const unhandled = await unhandledDuring(async () => {
+        expect(await scanToTheEnd(demo)).toBe(SOLO_SCANS.length + TRIES - 1);
+      });
+      expect(unhandled).toEqual([]);
+      expect(skusAsked(demo)).toEqual([COFFEE, RICE, RICE, RICE, COFFEE, BREAD, TEA]);
+      expect(linesOf(demo)).toEqual([
+        [COFFEE, 2],
+        [BREAD, 1],
+        [TEA, 1],
+      ]);
+      expectFailedPlaces(demo, 1);
+      expect(demo.eight()).toEqual(OK);
+      await demo.settle();
+      expect(demo.basket()).toMatchObject({ state: 'READY', totalPaise: 74_000 });
+      expect(demo.heard()).toEqual(['basketReady']);
+    },
+  );
+
+  it('[F06] the last item, refused every time: 8 is told that it still scans until it is left out', async () => {
+    const demo = await demoAt(4);
+    demo.control.between = (action, take) => (action.type === 'Scan' ? REFUSED : take());
+    for (let count = 0; count < TRIES; count += 1) {
+      expect(demo.eight()).toEqual(refusal('stillScanning'));
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(demo.scan()).toEqual(refusal('allScanned'));
+    expect(demo.eight()).toEqual(OK);
+    await demo.settle();
+    expect(demo.basket()).toMatchObject({ state: 'READY', totalPaise: 98_000 });
+  });
+
+  it('[F06] every item refused every time: each is tried three times, the list ends, and 8 marks the empty bill ready', async () => {
+    const demo = await demoAt(0);
+    demo.control.between = (action, take) => (action.type === 'Scan' ? REFUSED : take());
+    expect(await scanToTheEnd(demo)).toBe(TRIES * SOLO_SCANS.length);
+    expect(skusAsked(demo)).toEqual(SOLO_SCANS.flatMap((sku) => [sku, sku, sku]));
+    expectFailedPlaces(demo, SOLO_SCANS.length);
+    expect(demo.eight()).toEqual(OK);
+    await demo.settle();
+    expect(demo.basket()).toMatchObject({ state: 'READY', lines: [], totalPaise: 0 });
+    expect(demo.heard()).toEqual(['basketReady']);
+  });
+
+  it('[F06] a signal that comes while a try is under way is no try of its own', async () => {
+    const demo = await demoAt(1);
+    const register = holding();
+    demo.control.between = register.between;
+    for (let count = 0; count < TRIES; count += 1) {
+      for (let again = 0; again < TRIES; again += 1) {
+        expect(demo.scan()).toEqual(OK);
+        await demo.settle();
+      }
+      expect(skusAsked(demo)).toEqual(Array(count + 1).fill(RICE));
+      register.letGo(REFUSED);
+      await demo.settle();
+    }
+    expect(demo.scan()).toEqual(OK);
+    expect(skusAsked(demo).at(-1)).toBe(COFFEE);
+    register.letGo();
+    await demo.settle();
+  });
+
+  it('[F06] another item that fails later is logged too, once', async () => {
+    const demo = await demoAt(0);
+    for (let nth = 0; nth < SOLO_SCANS.length; nth += 1) {
+      demo.control.between = () => REFUSED;
+      for (let count = 0; count < 2; count += 1) {
+        demo.scan();
+        await demo.settle();
+      }
+      demo.control.between = null;
+      demo.scan();
+      await demo.settle();
+    }
+    expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
+    expect(demo.bench.capture.records()).toHaveLength(SOLO_SCANS.length);
+  });
+
+  it.each([
+    ['unknown', (): CommandResult => ({ outcome: 'unknown' })],
+    [
+      'an error',
+      (): CommandResult => {
+        throw new Error('the answer was lost');
+      },
+    ],
+  ])(
+    '[F06] an item that is on the bill though its scan was answered with %s is not scanned twice',
+    async (_, answer) => {
+      const demo = await demoAt(0);
+      demo.control.between = async (_action, take) => {
+        await take();
+        return answer();
+      };
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+      demo.control.between = null;
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+      expect(linesOf(demo)).toEqual([
+        [COFFEE, 1],
+        [RICE, 1],
+      ]);
+      expect(demo.bench.capture.records()).toEqual([]);
+    },
+  );
+
+  it('[T02] closed while a scan is held back, it logs nothing for it, asks for nothing more and answers a closed checkout', async () => {
+    for (const registerCloses of [false, true]) {
+      const demo = await demoAt(1);
+      const register = holding();
+      const unhandled = await unhandledDuring(async () => {
+        demo.control.between = register.between;
+        expect(demo.scan()).toEqual(OK);
+        demo.cashier.close();
+        if (registerCloses) demo.register.close();
+        register.letGo(registerCloses ? undefined : REFUSED);
+        await demo.settle();
+      });
+      expect(unhandled).toEqual([]);
+      expect(demo.scan()).toEqual(refusal('basketClosed'));
+      await demo.settle();
+      expect(skusAsked(demo)).toEqual([RICE]);
+      expect(demo.bench.capture.records()).toEqual([]);
+    }
+  });
+
+  it('[T02] two demos at once: each cashier keeps its own place in the list', async () => {
+    const bench = serviceDeps();
+    const first = await openDemo(bench, callHandle('callera'), { scans: 0 });
+    const second = await openDemo(bench, callHandle('callerb'), { scans: 0 });
+    for (let count = 0; count < 3; count += 1) {
+      first.scan();
+      await first.settle();
+    }
+    expect(second.basket()).toMatchObject({ lines: [], totalPaise: 0 });
+    first.send(COFFEE, ONE_COFFEE);
+    expect(first.scan()).toEqual(refusal('requestOpen'));
+    for (let nth = 0; nth < SOLO_SCANS.length; nth += 1) {
+      expect(second.scan()).toEqual(OK);
+      await second.settle();
+    }
+    expect(second.basket().totalPaise).toBe(SAMPLE_PAISE);
+    expect(first.basket().totalPaise).toBe(88_000);
+  });
+});
+
 describe('[F06] a checkout that is closed or gone', () => {
   const OVER: readonly (readonly [string, (real: Snapshot | null) => Snapshot | null])[] = [
     ['closed', (real) => real && { ...real, basket: { ...real.basket, state: 'CLOSED' } }],
     ['gone', () => null],
   ];
   it.each(OVER)(
-    '[F06] 9 and 8 are told that it is closed before anything else, when it is %s',
+    '[F06] every signal is told that it is closed before anything else, before the last scan too, when it is %s',
     async (_, view) => {
+      const early = await openDemo(serviceDeps(), callHandle('callera'), { scans: 2 });
+      early.control.basket = view;
+      expect([early.nine(), early.eight(), early.scan()]).toEqual(
+        Array(3).fill(refusal('basketClosed')),
+      );
+      await early.settle();
+      expect(early.asked).toEqual([]);
+
       const demo = await openDemo();
       demo.control.basket = view;
       expect([demo.nine(), demo.eight()]).toEqual([
@@ -1302,8 +1686,14 @@ describe('[T02] the end of the simulated cashier', () => {
 });
 
 describe('[T02] what the simulated cashier can reach', () => {
-  it('[T02] a whole demo takes the four actions and no other, with its own capability: ₹1,140, ₹900, ₹860, ready, and nothing declined', async () => {
-    const demo = await openDemo();
+  it('[T02] a whole demo takes the five actions and no other, with its own capability: empty, ₹1,140, ₹900, ₹860, ready, and nothing declined', async () => {
+    const demo = await openDemo(serviceDeps(), callHandle('callera'), { scans: 0 });
+    expect(demo.basket()).toMatchObject({ lines: [], totalPaise: 0 });
+    for (let nth = 0; nth < SOLO_SCANS.length; nth += 1) {
+      expect(demo.scan()).toEqual(OK);
+      await demo.settle();
+    }
+    expect(demo.basket().totalPaise).toBe(SAMPLE_PAISE);
     const steps = [
       [COFFEE, ONE_COFFEE, 90_000],
       [RICE, { kind: 'discountReview' }, 86_000],

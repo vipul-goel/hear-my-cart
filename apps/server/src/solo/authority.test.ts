@@ -1,6 +1,7 @@
 /*
  * The simulated cashier's right to act: issued for the basket of a solo demo alone, good for that
- * one basket and four actions, and worth nothing at the register of a staffed lane. Every refusal
+ * one basket, five actions and the items of one list, and worth nothing at the register of a staffed
+ * lane. Every refusal
  * is tried with everything else valid: the same action is applied as soon as the one thing that is
  * wrong is put right.
  */
@@ -30,6 +31,7 @@ import type {
 import { createRegisterServices } from '../services/register-services.js';
 import { grantSoloAuthority } from './authority.js';
 import { SOLO_KEY } from './register.js';
+import { SOLO_SCANS } from './scan-list.js';
 import { SOLO_ACTION_TYPES, type SoloAction, type SoloCapability } from './types.js';
 
 const APPLIED: CommandResult = { outcome: 'applied' };
@@ -234,12 +236,15 @@ describe('[T02] a capability that is not the one issued for the demo', () => {
   ];
 
   it.each(IMPOSTORS)(
-    '[T02] %s is refused for every one of the four actions, and the one issued is taken',
+    '[T02] %s is refused for every one of the five actions, and the one issued is taken',
     async (_, make) => {
       const { demo, request } = await demoWithRequest();
       const review = await demoWithRequest(RICE, { kind: 'discountReview' });
       const closing = openDemo();
+      const scanning = openDemo();
+      const scan: SoloAction = { type: 'Scan', generation: scanning.generation(), sku: COFFEE };
       const cases: readonly (readonly [Demo, SoloAction])[] = [
+        [scanning, scan],
         [demo, onCard('CardRendered', request)],
         [demo, onCard('ApplyRequest', request)],
         [review.demo, onCard('CloseReview', review.request)],
@@ -252,6 +257,8 @@ describe('[T02] a capability that is not the one issued for the demo', () => {
         await expectRefused(asked, () => asked.authority.act(presented, action));
       }
       // Nothing else was wrong: the capability issued for each demo has its action applied.
+      expect(await scanning.act(scan)).toEqual(APPLIED);
+      expect(scanning.snapshot().basket.totalPaise).toBe(24_000);
       expect(await review.demo.act(onCard('CloseReview', review.request))).toEqual(APPLIED);
       expect(await closing.act({ type: 'Ready', generation: closing.generation() })).toEqual(
         APPLIED,
@@ -333,8 +340,9 @@ const SOLO_TYPES: ReadonlySet<string> = new Set(SOLO_ACTION_TYPES);
 const OTHER_TYPES = EVERY_TYPE.filter((type) => !SOLO_TYPES.has(type));
 
 describe('[T02] what the simulated cashier may ask', () => {
-  it('[T02] four actions and no other: receipt, approval, a review closed with no change, and Ready', () => {
+  it('[T02] five actions and no other: a scan, receipt, approval, a review closed with no change, and Ready', () => {
     expect([...SOLO_ACTION_TYPES]).toEqual([
+      'Scan',
       'CardRendered',
       'ApplyRequest',
       'CloseReview',
@@ -342,7 +350,61 @@ describe('[T02] what the simulated cashier may ask', () => {
     ]);
     // The list above this test names every command of a cashier but the session's own.
     expect([...EVERY_TYPE, 'ExtendSession'].sort()).toEqual([...CASHIER_COMMAND_TYPES].sort());
-    expect(OTHER_TYPES).toHaveLength(EVERY_TYPE.length - 4);
+    expect(OTHER_TYPES).toHaveLength(EVERY_TYPE.length - 5);
+  });
+
+  const LISTED = new Set<string>(SOLO_SCANS);
+  const scanOf = (demo: Demo, sku: string): SoloAction => ({
+    type: 'Scan',
+    generation: demo.generation(),
+    sku,
+  });
+
+  it.each([...LISTED])('[T02] a scan of %s, an item of the list, is taken', async (sku) => {
+    const demo = openDemo();
+    expect(await demo.act(scanOf(demo, sku))).toEqual(APPLIED);
+    expect(demo.line(sku).quantity).toBe(1);
+  });
+
+  it('[T02] a scan of any other item of the store is refused, though the register itself would take it', async () => {
+    const others = testCatalog().items.filter(({ sku }) => !LISTED.has(sku));
+    expect(others.length).toBeGreaterThan(0);
+    for (const { sku } of others) {
+      const demo = openDemo();
+      await expectRefused(demo, () => demo.act(scanOf(demo, sku)));
+      expect(await demo.atRegister(scanOf(demo, sku))).toEqual(APPLIED);
+    }
+  });
+
+  it.each(['cof-i', ' COF-I', 'COF-I\n', '', 'constructor', undefined, ['COF-I']])(
+    '[T02] a scan of something that is no item of the list, %j, is refused',
+    async (sku) => {
+      const demo = openDemo();
+      await expectRefused(demo, () => demo.act(scanOf(demo, sku as string)));
+    },
+  );
+
+  it('[T02] an item that changes once it was checked, by a later write or at every read, never brings another item to the register', async () => {
+    const [other] = testCatalog().items.filter(({ sku }) => !LISTED.has(sku));
+    if (other === undefined) throw new Error('expected an item that is not on the list');
+    const demo = openDemo();
+    const action = scanOf(demo, COFFEE);
+    const asked = demo.act(action);
+    Object.assign(action, { sku: other.sku });
+    expect(await asked).toEqual(APPLIED);
+
+    let reads = 0;
+    const shifty = {
+      type: 'Scan',
+      generation: demo.generation(),
+      get sku(): string {
+        reads += 1;
+        return reads === 1 ? RICE : other.sku;
+      },
+    } as const;
+    expect(await demo.act(shifty)).toEqual(APPLIED);
+    expect(reads).toBe(1);
+    expect(demo.snapshot().basket.lines.map((line) => line.sku)).toEqual([COFFEE, RICE]);
   });
 
   it.each(OTHER_TYPES)(
@@ -464,6 +526,8 @@ describe('[T02] a basket that is not the one the capability was issued for', () 
     await expectRefused(demo, () => demo.act(onCard('ApplyRequest', fresh)));
     await expectRefused(demo, () => demo.act({ type: 'Ready', generation: 2 }));
     await expectRefused(demo, () => demo.act({ type: 'Ready', generation: 1 }));
+    await expectRefused(demo, () => demo.act({ type: 'Scan', generation: 2, sku: TEA }));
+    await expectRefused(demo, () => demo.act({ type: 'Scan', generation: 1, sku: TEA }));
     await expectRefused(demo, () => demo.act(onCard('ApplyRequest', demo.now(request))));
     // The register itself would take the approval in the new basket.
     expect(await demo.atRegister(onCard('ApplyRequest', fresh))).toEqual(APPLIED);
@@ -476,6 +540,7 @@ describe('[T02] a basket that is not the one the capability was issued for', () 
       onCard('CardRendered', request),
       onCard('ApplyRequest', request),
       { type: 'Ready', generation: 1 } as const,
+      { type: 'Scan', generation: 1, sku: TEA } as const,
     ]) {
       await expectRefused(demo, () => demo.act(action));
     }
@@ -491,6 +556,9 @@ describe('[T02] a basket that is not the one the capability was issued for', () 
 
     await expectRefused(demo, () => demo.act(onCard('ApplyRequest', fresh)));
     await expectRefused(demo, () => demo.act({ type: 'Ready', generation: fresh.generation }));
+    await expectRefused(demo, () =>
+      demo.act({ type: 'Scan', generation: fresh.generation, sku: TEA }),
+    );
     expect(await demo.atRegister(onCard('ApplyRequest', fresh))).toEqual(APPLIED);
   });
 
@@ -508,13 +576,30 @@ describe('[T02] a basket that is not the one the capability was issued for', () 
         real === null ? null : { ...real, basket: { ...real.basket, ...wrong } },
       );
       await expectRefused(demo, () => demo.act(onCard('ApplyRequest', request)));
+      await expectRefused(demo, () => demo.act({ type: 'Scan', generation: 1, sku: TEA }));
       demo.showAuthority(null);
       expect(await demo.act(onCard('ApplyRequest', request))).toEqual(APPLIED);
     },
   );
 });
 
-describe('[F06] the four actions, through the register’s own path', () => {
+describe('[F06] the five actions, through the register’s own path', () => {
+  it('[F06] a scan puts one unit on the bill each time, and is taken again after a removal', async () => {
+    const demo = openDemo();
+    const scan: SoloAction = { type: 'Scan', generation: demo.generation(), sku: COFFEE };
+    expect(await demo.act(scan)).toEqual(APPLIED);
+    expect(await demo.act(scan)).toEqual(APPLIED);
+    expect(demo.handed.map(({ action }) => action)).toEqual([scan, scan]);
+    expect(demo.line(COFFEE).quantity).toBe(2);
+    const request = demo.send(COFFEE, { kind: 'remove' });
+    expect(await demo.act(onCard('ApplyRequest', request))).toEqual(APPLIED);
+    await demo.settle();
+    expect(demo.snapshot().basket.totalPaise).toBe(0);
+    expect(await demo.act(scan)).toEqual(APPLIED);
+    expect(demo.line(COFFEE).quantity).toBe(1);
+    expect(demo.snapshot().basket.totalPaise).toBe(24_000);
+  });
+
   it('[F06] each is handed to the adapter once, as it was asked, for the demo’s own key', async () => {
     const { demo, request } = await demoWithRequest();
     const action = onCard('CardRendered', request);
@@ -662,7 +747,7 @@ describe('[T02] the simulated cashier’s right at the register of staffed lanes
     },
   );
 
-  it('[T02] the types keep the two rights apart, and the four actions from every other', async () => {
+  it('[T02] the types keep the two rights apart, and the five actions from every other', async () => {
     const { demo, request } = await demoWithRequest();
     const { capability } = demo;
     const lane: CashierCapability = { kind: 'lane', lane: KEY };
@@ -679,7 +764,7 @@ describe('[T02] the simulated cashier’s right at the register of staffed lanes
     asSolo(lane);
     // @ts-expect-error -- nothing built by hand is a solo capability, whatever its fields
     asSolo({ kind: 'solo', scope: demo.scope() });
-    // @ts-expect-error -- Decline is not one of the four actions
+    // @ts-expect-error -- Decline is not one of the five actions
     asAction(onCard('Decline', request));
     // @ts-expect-error -- and neither is Reset
     asAction({ type: 'Reset', generation: 1 });

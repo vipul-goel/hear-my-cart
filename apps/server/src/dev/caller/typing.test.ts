@@ -261,6 +261,12 @@ describe('[T15] the terminal tells the server that a sentence was begun', () => 
 
 describe('[T15] the first sentence typed after the demo starts, on the real server', () => {
   const SAY_AGAIN = shownAs('I did not catch that.', 'Please say it again.');
+  /** The answers to the question, by how much coffee the simulated cashier has scanned by then. */
+  const NO_COFFEE = shownAs(
+    'Instant coffee is not on your bill.',
+    'The store has it in a 200 g packet, at two hundred forty rupees for one packet.',
+  );
+  const ONE_COFFEE = shownAs('Instant coffee.', 'One packet is on the register.');
   const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.');
 
   const linesWith = (server: TestApp, message: string): number =>
@@ -269,7 +275,10 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
   interface Started {
     readonly server: TestApp;
     begin(): void;
-    /** Enters the sentence, waits for this answer, and gives how often each answer was shown. */
+    /**
+     * Enters the sentence, waits for this line, and gives how often the person was asked to say it
+     * again and how often the question was answered, whatever was on the bill.
+     */
     enter(answer: readonly string[]): Promise<{ readonly again: number; readonly used: number }>;
     pass(ms: number): Promise<void>;
   }
@@ -304,7 +313,8 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
         await terminal.until(() => shown(answer) > before, `"${answer.at(-1) ?? ''}"`);
         // Whatever else there is to say has had its time.
         await terminal.pass(3_000);
-        return { again: shown(SAY_AGAIN), used: shown(TWO_COFFEES) };
+        const answers = [NO_COFFEE, ONE_COFFEE, TWO_COFFEES].map(shown);
+        return { again: shown(SAY_AGAIN), used: answers.reduce((sum, count) => sum + count, 0) };
       },
     };
   }
@@ -327,12 +337,16 @@ describe('[T15] the first sentence typed after the demo starts, on the real serv
   const CERTAIN_MS = 4_920;
 
   it('[T15] begun 300 ms into the demo or later, at least 50 ms before it is entered, and entered once 2.52 seconds and 600 ms for each word have passed: answered at once', async () => {
-    for (const begunAfterMs of [300, CERTAIN_MS - 50]) {
+    // The answer is that of the bill as it stands: nothing is scanned while the sentence is typed.
+    for (const [begunAfterMs, answer] of [
+      [300, NO_COFFEE],
+      [CERTAIN_MS - 50, TWO_COFFEES],
+    ] as const) {
       const call = await started();
       await call.pass(begunAfterMs);
       call.begin();
       await call.pass(CERTAIN_MS - begunAfterMs);
-      expect(await call.enter(TWO_COFFEES), String(begunAfterMs)).toEqual({ again: 0, used: 1 });
+      expect(await call.enter(answer), String(begunAfterMs)).toEqual({ again: 0, used: 1 });
     }
   });
 

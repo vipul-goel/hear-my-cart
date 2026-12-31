@@ -4,17 +4,23 @@ import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 import type { FlowSession } from '../../session/types.js';
 import type { OutcomeAnnouncement, OutcomeWords } from '../outcomes/types.js';
 import type { DialogDeps } from '../types.js';
+import { createScans } from './scans.js';
 import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
 
 /*
  * What a call says and does only in a solo demo, beside the dialogs that every call has
- * (docs/FEATURES.md, F06, "Solo mode"): the start of the simulated cashier's review, what comes
- * after a resolved request, and the quiet after the review total that ends the call.
+ * (docs/FEATURES.md, F06, "Solo mode"): the scans of the simulated cashier, which fill the empty bill
+ * one item at a time, the start of its review, what comes after a resolved request, and the quiet
+ * after the review total that ends the call.
  *
  * The conversation (`controller/conversation.ts`) tells this dialog of nothing until the call is in
  * its solo demo, and never of a staffed call, so a staffed call has none of its timers. The keys 8
  * and 9, and a caller who says that they are finished, are not its own: the conversation takes them
- * to the session facade, and what the simulated cashier then does comes as announcements.
+ * to the session facade, and what the simulated cashier then does comes as announcements. Only when
+ * the caller was finished before the last scan does this dialog bring the review total itself.
+ *
+ * The scans. When the next item is scanned, what holds it back, and what becomes of a caller who is
+ * finished before the last scan, is all in `scans.ts`.
  *
  * The review that begins by itself. The simulated cashier decides nothing without a signal. So that
  * a caller who only speaks gets a decision, this dialog gives the signal of 9 (`advance`) once the
@@ -117,6 +123,8 @@ export interface SoloCall {
    * its answer has not been acted on yet. False once a later input has taken their place.
    */
   readonly workingOut: () => boolean;
+  /** Whether the reading of the bill has nothing left to say and no line of it is being said. Absent: true. */
+  readonly readingOver?: () => boolean;
   /**
    * Queues the lines in order and ends the call when the words say so, as the conversation does with
    * the words for an announcement (`OutcomeWords`). Also from a timer. Lines given while the dialog
@@ -129,8 +137,8 @@ export interface SoloCall {
 
 export interface SoloDialog {
   /**
-   * The call is in its solo demo, and its first line there is queued. Called once. The sample is not
-   * on the bill yet, so the query facade gives no fact here.
+   * The call is in its solo demo, and its first line there is queued. Called once. The bill can be
+   * read and is empty: the scans begin from here.
    */
   started(call: SoloCall): void;
   /**
@@ -160,8 +168,8 @@ export interface SoloDialog {
   /**
    * Optional. The call's playback tracker reported an utterance as finished, and `SoloCall.spokenBy`
    * counts from that report by now. It sets a countdown that is running, and the wait before a
-   * review, to that time again, and does nothing when neither is: it is no input of the caller,
-   * says nothing and ends nothing. Never told on a phone call with the fail-closed tracker, the
+   * review or a scan, to that time again, and does nothing when none is: it is no input of the
+   * caller, says nothing and ends nothing. Never told on a phone call with the fail-closed tracker, the
    * default. A dialog without it looks at the time once its timers run out.
    */
   lineFinished?(): void;
@@ -176,8 +184,27 @@ export interface SoloDialog {
    * interpretation is paused, whose words are still dropped; and a key on which the consent gate
    * failed. So one utterance or one entry can be told several times. Nothing here says which input
    * it was.
+   *
+   * `wordsToCome` is true for the bare fact, when words may still follow, and matters to the scans
+   * alone: they wait until none can be expected any more. Left out, it is false.
    */
-  input(): void;
+  input(wordsToCome?: boolean): void;
+  /**
+   * Optional. The call took up what the caller did last, by key or in words, so it was no noise. Told
+   * once the input was acted on, and also when it was told already. Only the scans go by it.
+   */
+  takenUp?(): void;
+  /**
+   * Optional. The caller is finished, by voice or with 8, before the simulated cashier has scanned
+   * all, and the line that says so is queued (`SCANS_FIRST`). The rest is scanned promptly, and the
+   * dialog brings the review total by itself once it is and the lines are over.
+   */
+  finishWanted?(): void;
+  /**
+   * Optional. The caller asks for a change, or a confirmation waits for its answer: a caller who was
+   * finished before the last scan is not any more, and no review total comes by itself.
+   */
+  notFinished?(): void;
   /**
    * The call is over, or its basket is gone. The dialog stops its timers. Called once, and nothing
    * is told after it.
@@ -232,6 +259,10 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
       // A failing log line never stops the call.
     }
   };
+
+  const scans = createScans(deps, (event, message) => {
+    log('warn', event, message);
+  });
 
   const cancelCountdown = (): void => {
     const running = countdown;
@@ -446,10 +477,14 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
   return Object.freeze({
     started(given: SoloCall): void {
       call = given;
+      scans.begin(given);
     },
 
     heard(announcement: OutcomeAnnouncement): void {
-      if (announcement.kind === 'basketReady') announced += 1;
+      if (announcement.kind === 'basketReady') {
+        announced += 1;
+        scans.stop();
+      }
       if (announcement.kind !== 'requestStatus' || call === null) return;
       requestHeard(announcement.request);
       if (isTerminalRequestStatus(announcement.request.status)) call.say(askAnother());
@@ -469,6 +504,7 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
 
     lineFinished(): void {
       if (call === null) return;
+      scans.lineFinished();
       lookAgain();
       if (countdown === null) return;
       const left = Math.max(quietMs, quietLeft(call));
@@ -476,15 +512,29 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
       countdown = scheduler.schedule(left, ranOut);
     },
 
-    input(): void {
+    input(wordsToCome = false): void {
       cancelCountdown();
+      scans.input(wordsToCome);
       if (received === null) return;
       received.quietSince = clock.now();
       lookAgain();
     },
 
+    takenUp(): void {
+      scans.takenUp();
+    },
+
+    finishWanted(): void {
+      scans.finishWanted();
+    },
+
+    notFinished(): void {
+      scans.notFinished();
+    },
+
     stop(): void {
       call = null;
+      scans.stop();
       cancelCountdown();
       dropReview();
     },

@@ -80,6 +80,9 @@ export const SECOND_SENTENCE = 'and the trombone costs more';
 export const TOTAL_QUESTION = 'What is my total?';
 export const TOTAL_COUNTS_MS = 4_920;
 
+/** Said before the total while nothing is on the bill, as in a demo before its first scan. As built. */
+const EMPTY_BILL = 'No items are on the bill.';
+
 /** Longer than any line waits for the caller to be quiet. */
 const QUIET_MS = 5_000;
 
@@ -187,7 +190,7 @@ export interface Utterance {
 export class LinkedCall {
   readonly world: World;
   readonly caller: Caller;
-  readonly totalPaise: number;
+  readonly #totalPaise: () => number;
   readonly #linkedAt: number;
   readonly #expectOpening: (lines: readonly string[]) => void;
   #opened = false;
@@ -198,7 +201,8 @@ export class LinkedCall {
     world: World,
     caller: Caller,
     parts: {
-      readonly totalPaise: number;
+      /** The total of the caller's bill at the moment. That of a demo grows while it is scanned. */
+      readonly totalPaise: () => number;
       readonly linkedAt: number;
       readonly expectOpening: (lines: readonly string[]) => void;
       /** True when the line that says the call is linked was heard already. */
@@ -207,11 +211,17 @@ export class LinkedCall {
   ) {
     this.world = world;
     this.caller = caller;
-    this.totalPaise = parts.totalPaise;
+    this.#totalPaise = parts.totalPaise;
     this.#linkedAt = parts.linkedAt;
     this.#expectOpening = parts.expectOpening;
     this.#opened = parts.opened ?? false;
     this.#takeOpening();
+  }
+
+  /** What the caller hears of the total of their own bill as it stands now. */
+  #totalNow(): string {
+    const totalPaise = this.#totalPaise();
+    return totalPaise === 0 ? `${EMPTY_BILL} ${totalLine(0)}` : totalLine(totalPaise);
   }
 
   /**
@@ -280,7 +290,7 @@ export class LinkedCall {
   /** The words were used: the model got exactly them, and the caller heard its answer. */
   async expectUsed(utterance: Utterance): Promise<void> {
     const asked = this.world.model.asked();
-    expect(await this.utter(utterance)).toEqual([totalLine(this.totalPaise)]);
+    expect(await this.utter(utterance)).toEqual([this.#totalNow()]);
     this.#notUsed = 0;
     expect(this.world.model.asked(), 'what the model was given').toEqual([
       ...asked,
@@ -307,11 +317,11 @@ export class LinkedCall {
     expect(lines.filter(asksAgain), 'the words were used').toEqual([]);
     const given = model.asked().slice(before);
     expect(given.length, 'the model was asked at most once').toBeLessThanOrEqual(1);
-    if (given.length === 1) expect(lines).toEqual([totalLine(this.totalPaise)]);
+    if (given.length === 1) expect(lines).toEqual([this.#totalNow()]);
     for (const text of given) expect(text, 'digits given to the model').not.toMatch(ANY_DIGIT);
 
     const next = { text: TOTAL_QUESTION, wordsAt: this.now() };
-    expect(await this.utter(next, noted)).toEqual([totalLine(this.totalPaise)]);
+    expect(await this.utter(next, noted)).toEqual([this.#totalNow()]);
     this.#notUsed = 0;
     expect(contexts, 'every question was noted').toHaveLength(given.length + 1);
     for (const context of contexts) {
@@ -556,7 +566,7 @@ export async function inWait({
       expect(world.scheduler.now(), 'the accept takes no time').toBe(linkedAt);
       expect(world.services.pairing.linkOf(caller.handle)?.lane).toBe(cashier.lane);
       return new LinkedCall(world, caller, {
-        totalPaise: TOTAL_A,
+        totalPaise: () => TOTAL_A,
         linkedAt,
         expectOpening(lines) {
           expect(lines).toEqual([CONNECTED]);
@@ -591,11 +601,16 @@ export async function atWelcome(
       const lines =
         by === 'key' ? await caller.press('1') : await sendWords(world, caller, 'the demo');
       expect(world.scheduler.now(), 'the start takes no time').toBe(linkedAt);
-      expect(shop.demoOf(caller).bill()).toMatchObject({ state: 'SCANNING', totalPaise: TOTAL_A });
+      const demo = shop.demoOf(caller);
+      expect(demo.bill()).toMatchObject({ state: 'SCANNING', lines: [], totalPaise: 0 });
       // The line of the start may wait for the caller to be quiet, as at the link to a lane.
       if (lines.length > 0) expectDemoStarted(lines);
       return new LinkedCall(world, caller, {
-        totalPaise: TOTAL_A,
+        totalPaise() {
+          const basket = demo.bill();
+          if (basket === null) throw new Error('The demo is over.');
+          return basket.totalPaise;
+        },
         linkedAt,
         opened: lines.length > 0,
         expectOpening: expectDemoStarted,

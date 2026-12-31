@@ -13,12 +13,12 @@ import type { MenuCall } from './menu-repeat-support.js';
 import { CONNECTED, SOLO_STARTED } from './words.js';
 
 /*
- * Helpers for the tests of five kinds of line that end with a sentence that holds only in one
- * place of the call: the welcome with its choices, the solo start line and "Connected." with what
- * to ask, the pause message with its key, and the draft dialog's lines that end with how to get
- * the status of the request ("You can ask for its status." in answer to speech or said by the call
- * itself, "Press 6 for its status." in answer to a key or while speech is paused); and of the
- * receipt of a request in a solo demo, which has none. When keys or speech handled before such a
+ * Helpers for the tests of four kinds of line that end with a sentence that holds only in one
+ * place of the call: the welcome with its choices, "Connected." with what to ask, the pause message
+ * with its key, and the draft dialog's lines that end with how to get the status of the request
+ * ("You can ask for its status." in answer to speech or said by the call itself, "Press 6 for its
+ * status." in answer to a key or while speech is paused); and of the solo start line and the
+ * receipt of a request in a solo demo, which have none. When keys or speech handled before such a
  * line is sent have moved the call out of the place that sentence was true for, the line is said
  * without it; every other sentence is said, in the same order, word for word.
  *
@@ -49,11 +49,11 @@ export const DISCLOSURE_SENTENCES: readonly string[] = [
   'Please do not say personal or payment details on this call.',
 ];
 
-/** The solo start line's first sentence: the cashier is simulated. Said in every case. */
+/**
+ * The solo start line's one sentence: the cashier is simulated. Said in every case. It does not say
+ * what to ask, as the bill is still empty then, and it names no key.
+ */
 export const SOLO_DISCLOSURE = 'This is a solo demo, and the cashier is simulated.';
-
-/** The solo start line's sentence of the linked call: what to ask. It names no key. */
-export const SOLO_KEY_SENTENCE = 'Ask about your bill, for example, how many coffees.';
 
 /** "Connected.", the connected line's sentence said in every case. */
 export const CONNECTED_ALONE = 'Connected.';
@@ -86,25 +86,28 @@ export const STATUS_KEY_SENTENCE = 'Press 6 for its status.';
 /** The same sentence in words: in answer to speech, and in what the call says by itself. */
 export const STATUS_WORDS_SENTENCE = 'You can ask for its status.';
 
-/** The first line of the linked call, said without its sentence that names a key. */
+/**
+ * The first line of the linked call, said without its sentence that says what to ask. The solo
+ * start line has no such sentence: it is the same line in every place.
+ */
 export function firstLineAlone(mode: CallMode): string {
   return mode === 'solo' ? SOLO_DISCLOSURE : CONNECTED_ALONE;
 }
 
-/** The first line of the linked call, whole: the solo start line, or "Connected." and its key. */
+/** The first line of the linked call, whole: the solo start line, or "Connected." and what to ask. */
 export function firstLineWhole(mode: CallMode): string {
   return mode === 'solo' ? SOLO_STARTED : CONNECTED;
 }
 
 /**
  * Fails unless every line split above is today's line, word for word: the sentences always said,
- * then the sentence that names a key.
+ * then the sentence of the place, which the solo start line has not.
  */
 export function expectTodaysWords(): void {
   expect(welcome(), 'the welcome').toBe(`${WELCOME_DISCLOSURE} ${WELCOME_CHOICES}`);
   expect(welcomeChoices(), "the welcome's choices").toBe(WELCOME_CHOICES);
   expect(DISCLOSURE_SENTENCES.join(' '), 'the disclosure').toBe(WELCOME_DISCLOSURE);
-  expect(SOLO_STARTED, 'the solo start line').toBe(`${SOLO_DISCLOSURE} ${SOLO_KEY_SENTENCE}`);
+  expect(SOLO_STARTED, 'the solo start line').toBe(SOLO_DISCLOSURE);
   expect(CONNECTED, 'the connected line').toBe(`${CONNECTED_ALONE} ${CONNECTED_KEY_SENTENCE}`);
   expect(SPEECH_PAUSED, 'the pause message').toBe(`${PAUSE_NOTICE} ${PAUSE_KEY_SENTENCE}`);
   expect(withdrawalEndedText('targetChanged', true), 'the offer ended by a status change').toBe(
@@ -117,7 +120,7 @@ export function expectTodaysWords(): void {
 
 /**
  * Fails unless each sentence of the call's disclosure given is in the lines sent, whole and in
- * order: the welcome's three, the solo start line's first sentence, or both.
+ * order: the welcome's three, the solo start line's one sentence, or both.
  */
 export function expectDisclosed(said: readonly string[], sentences: readonly string[]): void {
   const text = said.join(' ');

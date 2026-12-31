@@ -5,6 +5,7 @@ import {
   ASK_COFFEES,
   ASK_ONE_COFFEE,
   GUARD_MS,
+  SCANNED_BY_MS,
   WORDS,
   closeAll,
   dial,
@@ -94,7 +95,7 @@ describe('[F10] a staffed call typed at a terminal', () => {
 });
 
 describe('[F10] a solo demo typed at a terminal', () => {
-  it('[F10] starts with 1, and a request confirmed there is reviewed with 9 and its result said, with no lane touched', async () => {
+  it('[F10] starts with 1, has its items scanned while nothing is typed, and a request confirmed there is reviewed with 9 and its result said, with no lane touched', async () => {
     const world = await startListening();
     const lane = await laneWithSample(world, 'Lane A');
     const before = lane.messages.length;
@@ -104,6 +105,8 @@ describe('[F10] a solo demo typed at a terminal', () => {
     terminal.press('1');
     await pass(world, 1_000, terminal);
     expect(terminal.fresh()).toEqual([WORDS.soloStarted]);
+    await pass(world, SCANNED_BY_MS, terminal);
+    expect(terminal.fresh(), 'nothing more by itself').toEqual([]);
 
     await types(world, terminal, ASK_ONE_COFFEE);
     await settle(world, terminal);

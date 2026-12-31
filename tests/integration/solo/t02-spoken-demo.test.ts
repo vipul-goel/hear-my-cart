@@ -22,6 +22,7 @@ import {
   plainAnswer,
   reviewTotal,
   totalLine,
+  untilScanned,
   withdrawOffer,
   type Caller,
   type WatchedDemo,
@@ -51,7 +52,7 @@ function expectNotReady(demo: WatchedDemo, lines: readonly string[]): void {
 
 describe('[T02] a demo started by speech', () => {
   it.each(['the demo', 'The demo.', 'demo', 'Demo, please.', 'try the demo'])(
-    '[T02][F01] "%s" at the welcome starts a fresh demo at 114000 paise, with no key pressed and no question to the model',
+    '[T02][F01] "%s" at the welcome starts a fresh demo, which is scanned to 114000 paise, with no key pressed and no question to the model',
     async (words) => {
       const shop = await openShop();
       const { world } = shop;
@@ -68,7 +69,7 @@ describe('[T02] a demo started by speech', () => {
     },
   );
 
-  it('[T02][F01] two callers say "the demo" at the same moment: each has a demo of their own at 114000 paise, and a change and an end in one leave the other as it was', async () => {
+  it('[T02][F01] two callers say "the demo" at the same moment: each has a demo of their own, scanned to 114000 paise, and a change and an end in one leave the other as it was', async () => {
     const shop = await openShop();
     const { world } = shop;
     const a = await world.dial(NUMBER_A);
@@ -80,6 +81,7 @@ describe('[T02] a demo started by speech', () => {
     for (const caller of [a, b]) expect(caller.heard()).toHaveLength(1);
     await hearOutTogether(world, [a, b]);
     const [demoA, demoB] = [shop.demoOf(a), shop.demoOf(b)];
+    for (const caller of [a, b]) await untilScanned(shop, caller);
     for (const demo of [demoA, demoB]) expect(demo.bill()?.totalPaise).toBe(SAMPLE);
     expect(demoA.bill()?.id).not.toBe(demoB.bill()?.id);
     const untouched = JSON.stringify(demoB.bill());

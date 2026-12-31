@@ -54,8 +54,7 @@ const REQUEST_LIFE_MS = 45_000;
  * They are the conversation's own words, from apps/server/src/voice/dialog/controller/words.ts,
  * which the server package does not export, so they are written out here.
  */
-const SOLO_STARTED =
-  'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.';
+const SOLO_STARTED = 'This is a solo demo, and the cashier is simulated.';
 const NOTHING_WAITING = 'Nothing is waiting for the simulated cashier.';
 // Written out in the same way: the prompt with which 2 at the welcome opens the code entry, and the
 // line for speech there that holds no code (apps/server/src/voice/templates/pairing/index.ts).
@@ -338,7 +337,7 @@ describe('[F10] a call when the full conversation is configured', () => {
     ['unset', null],
     ['full', 'full'],
   ] as const)(
-    '[F10] with the voice flow %s 1 at the welcome starts a solo demo: its start line is said, 3 gives the total, 9 says that nothing is waiting, and 8 marks the checkout ready and gives the total again',
+    '[F10] with the voice flow %s 1 at the welcome starts a solo demo: its start line is said, the items are scanned, 3 gives the total, 9 says that nothing is waiting, and 8 marks the checkout ready and gives the total again',
     async (_name, voiceFlow) => {
       const testApp = await voiceTestApp({ env: localVoiceEnv(voiceFlow) });
       expect(testApp.config.voiceFlow).toBe('full');
@@ -346,7 +345,11 @@ describe('[F10] a call when the full conversation is configured', () => {
       await caller.dial();
       const call = await caller.connect({ closeOnEnd: false });
       await flush(call, testApp.scheduler);
-      for (const key of ['1', '3', '9', '8']) {
+      call.press('1');
+      // The simulated cashier scans the items one by one while the caller is quiet.
+      await flush(call, testApp.scheduler);
+      await flush(call, testApp.scheduler, REQUEST_LIFE_MS);
+      for (const key of ['3', '9', '8']) {
         call.press(key);
         await flush(call, testApp.scheduler);
       }

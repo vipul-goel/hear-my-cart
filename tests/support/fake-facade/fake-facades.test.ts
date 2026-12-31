@@ -348,6 +348,73 @@ describe('[F10] the fake facades for dialog tests', () => {
     expect(request.open(), 'the request is still open').not.toBeNull();
     refused('basketClosed');
   });
+
+  it('[F06] a solo demo has the lines the test gives it, and its simulated cashier then has nothing left to scan: refused each time, with nothing changed, told or recorded', () => {
+    const facades = createFakeFacades({ clock: manualClock(), start: 'solo' });
+    const heard: (CallMessage | BasketNotice)[] = [];
+    facades.session.onMessage((message) => heard.push(message));
+    facades.query.onNotice((notice) => heard.push(notice));
+    const before = facades.query.view();
+    expect(before.available && before.totalPaise).toBe(114_000);
+    for (let time = 0; time < 2; time += 1) {
+      expect(facades.session.soloSignal('scanNext')).toEqual({ ok: false, error: 'allScanned' });
+    }
+    expect(facades.query.view()).toEqual(before);
+    expect(heard).toEqual([]);
+    expect(facades.calls).toEqual([]);
+  });
+
+  it('[F06] a solo demo with items to scan: each signal scans the next one onto the bill; the review total waits for the last, an open request holds a scan back, and a closed checkout refuses it', () => {
+    const toScan = ['COF-I', 'RIC', 'COF-I'] as const;
+    const facades = createFakeFacades({ clock: manualClock(), start: 'solo', lines: [], toScan });
+    const { session, query, draft, request } = facades;
+    const bill = (): unknown => {
+      const view = query.view();
+      return view.available && view.lines.map((line) => [line.item.sku, line.quantity]);
+    };
+    expect(bill()).toEqual([]);
+    expect(session.soloSignal('reviewTotal')).toEqual({ ok: false, error: 'stillScanning' });
+    expect(session.soloSignal('scanNext').ok).toBe(true);
+    expect(bill()).toEqual([['COF-I', 1]]);
+
+    const made = draft.create(lineIdOf(facades, 'COF-I'), { kind: 'remove' });
+    if (!made.ok) throw new Error('expected a draft');
+    const { draftId, lineVersion } = made.value.draft;
+    expect(request.submit(consentFor(facades, { kind: 'draft', draftId }, lineVersion)).ok).toBe(
+      true,
+    );
+    for (const signal of ['scanNext', 'reviewTotal'] as const) {
+      expect(session.soloSignal(signal), signal).toEqual({ ok: false, error: 'requestOpen' });
+    }
+    expect(bill()).toEqual([['COF-I', 1]]);
+    const open = request.open();
+    if (open === null) throw new Error('expected a request open');
+    facades.requests.update(open.requestId, { status: 'WITHDRAWN' });
+
+    expect(session.soloSignal('scanNext').ok).toBe(true);
+    expect(session.soloSignal('scanNext').ok).toBe(true);
+    expect(bill()).toEqual([
+      ['COF-I', 2],
+      ['RIC', 1],
+    ]);
+    expect(session.soloSignal('scanNext')).toEqual({ ok: false, error: 'allScanned' });
+    expect(session.soloSignal('reviewTotal').ok).toBe(true);
+
+    facades.register.setState('CLOSED');
+    expect(session.soloSignal('scanNext')).toEqual({ ok: false, error: 'basketClosed' });
+  });
+
+  it('[F06] a staffed call and a call with no basket have no simulated cashier: every signal is refused', () => {
+    for (const start of ['linked', 'unpaired'] as const) {
+      const { session } = createFakeFacades({ clock: manualClock(), start, toScan: ['TEA'] });
+      for (const signal of ['advance', 'reviewTotal', 'scanNext'] as const) {
+        expect(session.soloSignal(signal), `${start}: ${signal}`).toEqual({
+          ok: false,
+          error: 'notSolo',
+        });
+      }
+    }
+  });
 });
 
 describe('[F01] the pairing steps of the fake session facade', () => {

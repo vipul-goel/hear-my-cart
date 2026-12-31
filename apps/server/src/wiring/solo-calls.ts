@@ -35,7 +35,7 @@ import type { ServiceDeps } from '../services/ports.js';
  *   closed.
  * - A listener subscribed before the demo started hears the demo from then on, and the staffed side
  *   no more. The listeners of the bill's notices are then told how the demo's bill stands, as they
- *   are told of a link.
+ *   are told of a link: it is open, and still empty, since the simulated cashier has yet to scan.
  * - The end of the call mutes its demo and closes it. A call that ends while its demo is being
  *   built, or while its listeners are being subscribed there, does not go over: the demo is closed
  *   before the start returns.

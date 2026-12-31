@@ -22,6 +22,12 @@ import { agentLine, textCapture, typedInput, type TextCapture } from '../test-su
 /** The real-time limit of every wait, in milliseconds: less than the limit of a test. */
 const DEADLINE_MS = 4_000;
 
+/**
+ * Longer than the simulated cashier of a solo demo needs for its five items, at one a second, once
+ * the first line of the demo was shown and while nothing is typed.
+ */
+export const SCANNED_AFTER_MS = 10_000;
+
 /** What the terminal prints while it shows a line of the agent, given its sentences. */
 export function shownAs(...sentences: readonly string[]): string[] {
   return sentences.map((sentence, index) =>
@@ -234,5 +240,34 @@ export async function startTerminal(
 export async function runPiped(server: TestApp, typed: readonly string[]) {
   const input = typedInput(typed);
   const terminal = await startTerminal(server, { lines: input.lines, atKeyboard: false });
+  return { terminal, input, code: await terminal.finish() };
+}
+
+/** The first line of a solo demo, on the screen. */
+const DEMO_STARTED = agentLine('This is a solo demo, and the cashier is simulated.');
+
+/**
+ * As `runPiped`, for a solo demo whose first typed line starts it. The pipe is slow after that line:
+ * the others come all at once when the simulated cashier has scanned the whole sample.
+ */
+export async function runPipedDemo(server: TestApp, typed: readonly string[]) {
+  const input = typedInput(typed);
+  let goOn = (): void => undefined;
+  const scanned = new Promise<void>((resolve) => {
+    goOn = resolve;
+  });
+  async function* slowly(): AsyncGenerator<string, void> {
+    for await (const line of input.lines) {
+      yield line;
+      await scanned;
+    }
+  }
+  const terminal = await startTerminal(server, { lines: slowly(), atKeyboard: false });
+  await terminal.until(() => terminal.spoken().includes(DEMO_STARTED), 'the start of the demo');
+  const before = terminal.spoken().length;
+  await terminal.pass(SCANNED_AFTER_MS);
+  const said = terminal.spoken().slice(before);
+  if (said.length > 0) throw new Error(`Said during the scans: ${said.join(' ')}`);
+  goOn();
   return { terminal, input, code: await terminal.finish() };
 }

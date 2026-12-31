@@ -17,7 +17,9 @@ import { servicesOfApp } from '../../wiring/test-support.js';
 import { act, laneWithSample, scopeOf, type World } from '../inject/test-support.js';
 import { MOCK_CALL_LABEL } from './label.js';
 import {
+  SCANNED_AFTER_MS,
   runPiped,
+  runPipedDemo,
   shownAs,
   socketCount,
   startTerminal,
@@ -43,10 +45,8 @@ const WELCOME = shownAs(
   'To try the demo, say demo.',
   'If you have a code from the cashier, say code.',
 );
-const SOLO_STARTED = shownAs(
-  'This is a solo demo, and the cashier is simulated.',
-  'Ask about your bill, for example, how many coffees.',
-);
+const SOLO_STARTED = shownAs('This is a solo demo, and the cashier is simulated.');
+const ONE_COFFEE = shownAs('Instant coffee.', 'One packet is on the register.');
 const TWO_COFFEES = shownAs('Instant coffee.', 'Two packets are on the register.');
 const READBACK = shownAs(
   'Instant coffee, 200 g packet.',
@@ -122,7 +122,7 @@ async function atKeyboard() {
 describe('[F10] a solo demo in a typed call', () => {
   it('[F10] over lines from a pipe, a question is answered, the change is read back, a 1 after the readback sends it, and 9 has it reviewed, with the new total in words', async () => {
     const typed = ['/1', ASK_COFFEES, ASK_ONE_COFFEE, '/1', '/9'];
-    const { terminal, input } = await runPiped(await createTestApp(), typed);
+    const { terminal, input } = await runPipedDemo(await createTestApp(), typed);
     expect(terminal.spoken()).toEqual([
       ...WELCOME,
       pressed('1'),
@@ -146,7 +146,7 @@ describe('[F10] a solo demo in a typed call', () => {
   it('[F10] [T06] a piped "yes" after a readback sends the request, once', async () => {
     const typed = ['/1', ASK_ONE_COFFEE, 'yes', '/9'];
     const server = await createTestApp();
-    const { terminal } = await runPiped(server, typed);
+    const { terminal } = await runPipedDemo(server, typed);
     expect(terminal.spoken()).toEqual([
       ...WELCOME,
       pressed('1'),
@@ -177,7 +177,8 @@ describe('[F10] a solo demo in a typed call', () => {
         printed,
         ...SOLO_STARTED,
         said(ASK_COFFEES),
-        ...TWO_COFFEES,
+        // The question comes so soon that one item has been scanned.
+        ...ONE_COFFEE,
         ...END_OF_INPUT,
       ]);
       expectCleanEnd(terminal);
@@ -186,7 +187,7 @@ describe('[F10] a solo demo in a typed call', () => {
 
   it('[F10] 2 after a readback cancels the request, and 6 then says that none was sent', async () => {
     const typed = ['/1', ASK_ONE_COFFEE, '/2', '/6'];
-    const { terminal } = await runPiped(await createTestApp(), typed);
+    const { terminal } = await runPipedDemo(await createTestApp(), typed);
     expect(terminal.spoken()).toEqual([
       ...WELCOME,
       pressed('1'),
@@ -210,6 +211,9 @@ describe('[F10] a solo demo in a typed call', () => {
       ).length;
     await type('/1');
     await expectNext(pressed('1'), ...SOLO_STARTED);
+    // The simulated cashier scans the items one by one while nothing is typed.
+    await terminal.pass(SCANNED_AFTER_MS);
+    await expectNext();
     await type(ASK_ONE_COFFEE);
     await expectNext(said(ASK_ONE_COFFEE), ...READBACK.slice(0, 1));
 

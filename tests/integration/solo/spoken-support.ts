@@ -8,6 +8,7 @@ import {
   askInDemo,
   expectDemoStarted,
   playingMs,
+  untilScanned,
   type Caller,
   type Shop,
   type SpokenRequest,
@@ -121,7 +122,10 @@ export class Listener {
 /** The line that says the simulated cashier has the request. */
 export const RECEIPT = /\breceived your request\b/i;
 
-/** A caller dials in and says these words: a demo has begun, and its first line was heard out. */
+/**
+ * A caller dials in and says these words: a demo has begun, its first line was heard out, and its
+ * simulated cashier has scanned every item.
+ */
 export async function demoBySpeech(
   shop: Shop,
   number: string,
@@ -132,6 +136,7 @@ export async function demoBySpeech(
   await caller.hearEverythingOut();
   expectDemoStarted(await speak(world, caller, words));
   await caller.hearEverythingOut();
+  await untilScanned(shop, caller);
   expect(caller.heard(), 'nothing more by itself').toEqual([]);
   return caller;
 }

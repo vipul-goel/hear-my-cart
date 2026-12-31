@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { closeAllTestApps, createTestApp } from '../../../../../tests/support/harness.js';
-import { runPiped } from './real-server/test-support.js';
+import { runPipedDemo } from './real-server/test-support.js';
 import { agentLine as agent, labelled } from './test-support.js';
 
 /*
@@ -23,9 +23,12 @@ const RICE_OFFER = [
 const TOTAL = 'What is the total?';
 const TOTAL_ANSWER = 'Your current total is one thousand one hundred forty rupees.';
 
-/** What is printed from the first typed question to the end of the input, in a solo demo. */
+/**
+ * What is printed from the first typed question to the end of the input, in a solo demo whose items
+ * were all scanned before that question.
+ */
 async function ask(...questions: readonly string[]): Promise<string[]> {
-  const { code, terminal } = await runPiped(await createTestApp(), ['/1', ...questions]);
+  const { code, terminal } = await runPipedDemo(await createTestApp(), ['/1', ...questions]);
   expect(code).toBe(0);
   expect(terminal.err.text()).toBe('');
   const lines = terminal.out.lines();

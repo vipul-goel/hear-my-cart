@@ -215,7 +215,7 @@ const LOGGED_FIELDS: ReadonlySet<string> = new Set([
 describe('[T12][F08] a line with a sentence of one place is said without that sentence when its place cannot be taken or checked', () => {
   for (const fault of LINE_FAULTS) {
     for (const mode of ['solo', 'staffed'] as const) {
-      it(`[T12][F08] ${mode} call, ${fault.how}: the first line of the call is said without its sentence that says what to ask, also said again by 7; 0 still gives help`, async () => {
+      it(`[T12][F08] ${mode} call, ${fault.how}: the first line of the call is said without a sentence that says what to ask, also said again by 7; 0 still gives help`, async () => {
         const c = await callWith(mode, fault);
         expect(c.h.said().at(-1), 'the first line of the call').toBe(firstLineAlone(mode));
         expect(await BY_SEVEN.ask(c), 'what 7 says').toEqual([firstLineAlone(mode)]);

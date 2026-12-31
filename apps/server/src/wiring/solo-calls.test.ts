@@ -296,11 +296,11 @@ describe('[F01] which side a call’s facades reach', () => {
     );
   });
 
-  it('[F01] before a start every method reaches the staffed side with its arguments and gives its answer, and 9 and 8 are notSolo', () => {
+  it('[F01] before a start every method reaches the staffed side with its arguments and gives its answer, and 9, 8 and a scan are notSolo', () => {
     const world = createWorld();
     const call = world.connect();
     expectOn(world, call, call.staffed);
-    for (const signal of ['advance', 'reviewTotal'] as const) {
+    for (const signal of ['advance', 'reviewTotal', 'scanNext'] as const) {
       expect(call.facades.session.soloSignal(signal)).toEqual(refusal('notSolo'));
     }
     expect(world.asked).toEqual([]);

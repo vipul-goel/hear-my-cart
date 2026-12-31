@@ -5,19 +5,33 @@ import type {
   RequestCard,
   RequestId,
   RequestStatus,
+  Sku,
 } from '@hear-my-cart/contracts';
 import { err, ok, type Result, type TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type { SoloSignal } from '../../services/facade.js';
+import { SOLO_SCANS } from '../scan-list.js';
 import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from '../types.js';
 
 /*
  * The simulated cashier of one solo demo (docs/FEATURES.md, F06 "Solo mode"; docs/TRD.md,
  * section 13). What it answers is listed on `SimulatedCashier` in ../types.ts; these notes say how.
  *
- * - All that it does is one of the four actions of its authority, which go the way of a staffed
- *   cashier's. The register checks each one again as it takes it, and may refuse it: that is no
- *   error, and the register's own announcements tell the caller how the request stands.
+ * - All that it does is one of the five actions of its authority, which go the way of a staffed
+ *   cashier's. The register checks each one again as it takes it, and may refuse it. For a request
+ *   that is no error, and the register's own announcements tell the caller how the request stands.
+ * - It scans the items of its list (`../scan-list.ts`) in their order, one for each `scanNext`, and
+ *   never by itself. It keeps its place in the list, and how often the item there has failed: it goes
+ *   by what it scanned and not by what is on the bill, so an item that the caller has had removed is
+ *   not scanned again for that, and one still to come is scanned all the same. It scans nothing while
+ *   a request is open, and nothing once the checkout is marked ready.
+ * - A scan that the register did not take leaves the place where it was, so the next `scanNext` tries
+ *   the same item again. After `SCAN_TRIES` tries of one place that item is left out, and the list
+ *   goes on with the next one: so the list always comes to its end, and a caller who is finished gets
+ *   the review total of what is on the bill. A failure is logged once for its place, in fixed words,
+ *   however often the item is tried.
+ *   When the register cannot say whether it took a scan, the bill says so: a revision after the one
+ *   before the scan means that the item is on it, since nothing else writes there without a request.
  * - Its inbox is the card the register showed last. The card says what can be decided: the change,
  *   where the card offers it, otherwise the review closed with no change. A request whose card it
  *   does not hold is not waiting for it.
@@ -27,9 +41,10 @@ import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from
  * - The register takes one acknowledgement of a request, and always before the decision: one that has
  *   not been made when 9 is pressed is made then, and a request whose acknowledgement the register
  *   did not take is not decided.
- * - An answer tells what the register shows at the press. A press that repeats one whose action is
- *   still under way is answered ok and asks for nothing more.
- * - An action that fails is logged once, by its name alone, and the next press is judged afresh. A
+ * - An answer tells what the register shows at the signal. A signal that repeats one whose action is
+ *   still under way is answered ok and asks for nothing more. The checkout is not ready for its review
+ *   total before the last item is on the bill or left out, so not while its scan is under way either.
+ * - An action that fails is logged once, by its name alone, and the next signal is judged afresh. A
  *   register that cannot be read is logged too, and answered as a closed checkout.
  */
 
@@ -41,7 +56,14 @@ import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from
  */
 export const RECEIPT_DELAY_MS = 500;
 
-type CardAction = Exclude<SoloAction['type'], 'Ready'>;
+/**
+ * How many times in all an item is tried that the register does not take, before it is left out. A
+ * failure that passes costs no item, and one that stays holds up neither the items after it nor the
+ * review total. Fixed, not configuration.
+ */
+export const SCAN_TRIES = 3;
+
+type CardAction = Exclude<SoloAction['type'], 'Ready' | 'Scan'>;
 
 /** The register as it shows the demo at one moment. */
 interface Register {
@@ -79,6 +101,12 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
   let deciding: RequestId | null = null;
   /** True while a Ready is under way. */
   let readying = false;
+  /** The place in its list of the next item: those before it were scanned or left out. */
+  let place = 0;
+  /** How many tries of the item at that place have failed. */
+  let failedTries = 0;
+  /** True while a scan is under way. */
+  let scanning = false;
   let closed = false;
 
   /** The error itself is left out: its text could name a request or a basket. */
@@ -162,8 +190,53 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
     return ok(null);
   };
 
+  /** Whether the register took the scan it answered so; no answer is null (see the header). */
+  const taken = (result: CommandResult | null, before: Basket): boolean => {
+    if (result?.outcome === 'applied') return true;
+    if (result?.outcome === 'rejected') return false;
+    try {
+      const now = deps.basket()?.basket ?? null;
+      return now !== null && now.revision > before.revision;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Never rejects: a scan that the register did not take is counted, and logged once for its place. */
+  async function scan(sku: Sku, basket: Basket): Promise<void> {
+    let result: CommandResult | null = null;
+    try {
+      const { generation } = basket;
+      result = await authority.act(authority.capability, { type: 'Scan', generation, sku });
+    } catch {
+      // Judged below, as any scan that the register gave no clear answer to.
+    }
+    if (closed) return;
+    if (!taken(result, basket)) {
+      failedTries += 1;
+      if (failedTries === 1) report('Scan');
+      if (failedTries < SCAN_TRIES) return;
+    }
+    place += 1;
+    failedTries = 0;
+  }
+
+  const scanNext = ({ basket, open }: Register): Result<null, SimulatedCashierRefusal> => {
+    const sku = SOLO_SCANS[place];
+    if (sku === undefined || basket.state === 'READY') return err('allScanned');
+    if (open !== null) return err('requestOpen');
+    if (!scanning) {
+      scanning = true;
+      void scan(sku, basket).then(() => {
+        scanning = false;
+      });
+    }
+    return ok(null);
+  };
+
   const reviewTotal = ({ basket, open }: Register): Result<null, SimulatedCashierRefusal> => {
     if (open !== null) return err('requestOpen');
+    if (place < SOLO_SCANS.length) return err('stillScanning');
     if (basket.state === 'READY') return err('alreadyReady');
     if (!readying) {
       readying = true;
@@ -197,6 +270,8 @@ export const createSimulatedCashier: CreateSimulatedCashier = (deps) => {
           return advance(now);
         case 'reviewTotal':
           return reviewTotal(now);
+        case 'scanNext':
+          return scanNext(now);
       }
     },
     close(): void {

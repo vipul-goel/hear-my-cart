@@ -1,4 +1,4 @@
-import type { Basket, CallHandle, RequestCard } from '@hear-my-cart/contracts';
+import type { Basket, CallHandle, RequestCard, Sku } from '@hear-my-cart/contracts';
 import { registerWebSocketServer, requestIdFor } from '@hear-my-cart/server/app';
 import {
   clientErrorHandlerWith,
@@ -40,7 +40,9 @@ export interface WatchedDemo {
   readonly call: CallHandle;
   /** The demo's bill as its own register holds it now; null once the demo is over. */
   bill(): Basket | null;
-  /** Every action the simulated cashier asked of the demo's register, in order. */
+  /** Every item the simulated cashier scanned, or tried to, in order. */
+  readonly scans: readonly Sku[];
+  /** Every other action the simulated cashier asked of the demo's register, in order. */
   readonly actions: readonly SoloAction['type'][];
   /** Every card the simulated cashier was shown, in order: one for each status of a request. */
   readonly cards: readonly RequestCard[];
@@ -70,7 +72,10 @@ function watchedSoloMode(parts: Parts): {
 } {
   const { config, logger, scheduler, random } = parts;
   const built: SimulatedCashierDeps[] = [];
-  const actionsOf = new Map<SimulatedCashierDeps, SoloAction['type'][]>();
+  const askedOf = new Map<
+    SimulatedCashierDeps,
+    { readonly scans: Sku[]; readonly actions: SoloAction['type'][] }
+  >();
   const demos: WatchedDemo[] = [];
   const mode = createSoloMode({
     config,
@@ -79,16 +84,18 @@ function watchedSoloMode(parts: Parts): {
     scheduler,
     random,
     createCashier: (backstage) => {
+      const scans: Sku[] = [];
       const actions: SoloAction['type'][] = [];
       built.push(backstage);
-      actionsOf.set(backstage, actions);
+      askedOf.set(backstage, { scans, actions });
       const { authority } = backstage;
       return createSimulatedCashier({
         ...backstage,
         authority: {
           capability: authority.capability,
           act: (capability, action) => {
-            actions.push(action.type);
+            if (action.type === 'Scan') scans.push(action.sku);
+            else actions.push(action.type);
             return authority.act(capability, action);
           },
         },
@@ -108,7 +115,8 @@ function watchedSoloMode(parts: Parts): {
           demos.push({
             call,
             bill: () => backstage.basket()?.basket ?? null,
-            actions: actionsOf.get(backstage) ?? [],
+            scans: askedOf.get(backstage)?.scans ?? [],
+            actions: askedOf.get(backstage)?.actions ?? [],
             cards,
           });
         }

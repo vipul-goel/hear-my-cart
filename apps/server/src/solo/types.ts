@@ -1,6 +1,6 @@
 /**
- * The solo demo: one caller alone, with a sample basket of their own and a simulated cashier
- * (docs/FEATURES.md, section 3.2 and F06; docs/TRD.md, section 13).
+ * The solo demo: one caller alone, with a basket of their own and a simulated cashier, who scans the
+ * sample items onto it one by one (docs/FEATURES.md, section 3.2 and F06; docs/TRD.md, section 13).
  *
  * How it is kept apart from every staffed basket
  * - Each demo has a register of its own: a store, a request service and a cashier adapter built for
@@ -29,15 +29,22 @@ export type { SoloDemo, SoloMode } from '../services/facade.js';
  * The simulated cashier's authority
  * ------------------------------------------------------------------------------------------ */
 
-export const SOLO_ACTION_TYPES = ['CardRendered', 'ApplyRequest', 'CloseReview', 'Ready'] as const;
+export const SOLO_ACTION_TYPES = [
+  'Scan',
+  'CardRendered',
+  'ApplyRequest',
+  'CloseReview',
+  'Ready',
+] as const;
 /**
  * All that the simulated cashier may ask of its register.
+ * - `Scan`: one unit of an item of the fixed list (`scan-list.ts`), and of no other item.
  * - `CardRendered`: the card reached its own inbox.
  * - `ApplyRequest`: it approves the exact change bound to the card; for a discount review, the
  *   store's offer, when the card offers it.
  * - `CloseReview`: "Reviewed, no change."
  * - `Ready`: the synthetic checkout is marked ready.
- * It never declines, scans, edits a line, ends, resets or pairs.
+ * It never loads the sample in one step, declines, edits a line, ends, resets or pairs.
  */
 export type SoloAction = Extract<
   CashierAction,
@@ -65,7 +72,8 @@ export interface SoloAuthority {
    * Performs one action on the demo's basket, through the cashier adapter of the demo's own
    * register, with every check a cashier's action gets there. Refused as `notAllowed`, with
    * nothing handed to the adapter: a capability that is not this demo's, an action that is not a
-   * `SoloAction`, and a register whose basket now is not the solo basket the capability names.
+   * `SoloAction`, a scan of an item that is not on the list, and a register whose basket now is not
+   * the solo basket the capability names.
    */
   act(capability: SoloCapability, action: SoloAction): Promise<CommandResult>;
 }
@@ -104,11 +112,19 @@ export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
  *   quantity or removal, and a discount review for which the card offers the store's discount; it
  *   closes any other review with no change; it never declines. `nothingWaiting` when no request
  *   waits.
- * - `reviewTotal` (key 8, or a caller who says that they are finished): it marks the checkout
- *   ready; `requestOpen` while a request is open, and `alreadyReady` when it has marked it ready
- *   and nothing has changed since.
- * - Either is `basketClosed` once the checkout is closed. What it did reaches the call as the
- *   register's own announcements.
+ * - `scanNext` (the call by itself, when the caller can hear about the next item): it scans the next
+ *   item of its list (`scan-list.ts`), one unit. `allScanned` when none is left or the checkout is
+ *   marked ready, and `requestOpen` while a request is open, so that no scan changes a line that the
+ *   caller has asked about. What the caller changes on the bill meanwhile changes nothing of the list.
+ *   An item that the register did not take is tried again at the next signal, three times in all
+ *   (`SCAN_TRIES`); then it is left out, and the next signal scans the one after it. The bill is what
+ *   the register shows, with or without that item.
+ * - `reviewTotal` (key 8, a caller who says that they are finished, or the call by itself for a caller
+ *   who said so before the last scan): it marks the checkout ready; `requestOpen` while a request is
+ *   open, `stillScanning` until the last item of its list is on the bill or left out, and
+ *   `alreadyReady` when it has marked it ready and nothing has changed since.
+ * - Each is `basketClosed` once the checkout is closed. What it did reaches the call as the
+ *   register's own events and announcements.
  */
 export interface SimulatedCashier {
   signal(signal: SoloSignal): Result<null, SimulatedCashierRefusal>;

@@ -13,6 +13,7 @@ import type { SoloAction } from '../../../src/solo/index.js';
 import { openSoloRegister } from '../../../src/solo/register.js';
 import {
   APPLIED,
+  BREAD,
   CALL_A,
   CALL_B,
   CALL_C,
@@ -58,6 +59,9 @@ describe('[T02] a simulated cashier for a staffed basket', () => {
     expect(solo.authority.capability).toEqual({ kind: 'solo', scope: solo.scope });
   });
 });
+
+/** A scan of an item that is on the simulated cashier's list. */
+const scanTea = (generation: number) => ({ type: 'Scan', generation, sku: TEA }) as const;
 
 /** A running demo beside a staffed lane with a request on its coffee that waits for its cashier. */
 async function besideStaffedLane() {
@@ -136,6 +140,15 @@ describe('[T02] a simulated cashier beside a staffed lane', () => {
       ['another demo’s request, through its own', () => authority.act(capability, theirs)],
       ['a copy of it', () => authority.act({ ...capability }, own)],
       ['a deep copy of it', () => authority.act(structuredClone(capability), own)],
+      [
+        'a scan on the lane with no request, at the staffed register',
+        () => services.cashier.act(asLane, scanTea(free.generation)),
+      ],
+      [
+        'a scan on another demo, through that demo’s authority',
+        () => other.backstage.authority.act(capability, scanTea(theirs.generation)),
+      ],
+      ['a scan with a copy of it', () => authority.act({ ...capability }, scanTea(own.generation))],
     ];
     for (const [name, attempt] of attempts) {
       expect((await attempt()).outcome, name).toBe('rejected');
@@ -157,6 +170,16 @@ describe('[T02] a simulated cashier beside a staffed lane', () => {
       ONE_COFFEE_PAISE,
       ONE_COFFEE_PAISE,
     ]);
+    for (const { backstage } of [demo, other]) {
+      const scan = scanTea(own.generation);
+      expect(await backstage.authority.act(backstage.authority.capability, scan)).toEqual(APPLIED);
+    }
+    await world.settle();
+    expect([lane.total(), demo.total(), other.total()]).toEqual([
+      ONE_COFFEE_PAISE,
+      ONE_COFFEE_PAISE + 16_000,
+      ONE_COFFEE_PAISE + 16_000,
+    ]);
   });
 });
 
@@ -168,8 +191,11 @@ interface Target {
   readonly offerId: OfferId;
 }
 
-/** What a cashier may do and the simulated one may not, on a basket with the sample and a request. */
-const NOT_FOR_IT: readonly (readonly [CashierAction['type'], (target: Target) => CashierAction])[] =
+/**
+ * What a cashier may do and the simulated one may not, on a basket with the sample and a request. It
+ * scans the items of its own list and no other: filter coffee is not one of them.
+ */
+const NOT_FOR_IT: readonly (readonly [string, (target: Target) => CashierAction])[] =
   [
     ['Decline', ({ request }) => onCard('Decline', request)],
     ['Discuss', ({ request }) => onCard('Discuss', request)],
@@ -185,7 +211,10 @@ const NOT_FOR_IT: readonly (readonly [CashierAction['type'], (target: Target) =>
         absoluteQuantity: 2,
       }),
     ],
-    ['Scan', ({ generation }) => ({ type: 'Scan', generation, sku: TEA })],
+    [
+      'Scan of an item that is not on its list',
+      ({ generation }) => ({ type: 'Scan', generation, sku: 'COF-F' }),
+    ],
     [
       'ApplyRiceOffer',
       ({ generation, line }) => ({
@@ -251,7 +280,7 @@ describe('[T02] what the simulated cashier may not do on its own basket', () => 
     },
   );
 
-  it('[T02] LoadSample is refused too, on a solo basket that is still empty and would take it', async () => {
+  it('[T02] LoadSample is refused too, on a solo basket that is still empty: its cashier scans the items one by one', async () => {
     const world = createSoloWorld();
     const solo = openSoloRegister({ ...world.deps, catalog: loadCatalog(), call: CALL_A });
     const { authority, scope } = solo;
@@ -262,7 +291,10 @@ describe('[T02] what the simulated cashier may not do on its own basket', () => 
     );
     await world.settle();
     expect(solo.snapshot()).toEqual(before);
-    expect(await solo.loadSample()).toEqual(APPLIED);
+    for (const sku of [COFFEE, RICE, COFFEE, BREAD, TEA]) {
+      const scan = { type: 'Scan', generation: scope.generation, sku } as const;
+      expect(await authority.act(authority.capability, scan)).toEqual(APPLIED);
+    }
     expect(solo.snapshot()?.basket.totalPaise).toBe(SAMPLE_PAISE);
   });
 });

@@ -41,6 +41,11 @@ import {
 
 /** The guard window after a readback was shown, in milliseconds: the configured default. */
 export const GUARD_MS = 300;
+/**
+ * So long after the 1 that started a solo demo its simulated cashier has scanned every item, when
+ * nothing is typed and no terminal reports its lines: the call then goes by the time they take.
+ */
+export const SCANNED_BY_MS = 60_000;
 
 /*
  * What the calls say
@@ -61,8 +66,7 @@ export const WORDS = Object.freeze({
   sending: 'Sending your request.',
   onScreen: 'Your request is on the cashier’s screen.',
   nowOnePacket: 'Your bill now shows one packet. Your current total is nine hundred rupees.',
-  soloStarted:
-    'This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.',
+  soloStarted: 'This is a solo demo, and the cashier is simulated.',
   received: 'The simulated cashier received your request and is checking it.',
 });
 

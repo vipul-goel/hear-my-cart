@@ -23,6 +23,7 @@ import type {
   SoloDemo,
   SoloSignal,
 } from '../../services/facade.js';
+import { SOLO_SCANS } from '../scan-list.js';
 import type {
   SimulatedCashierDeps,
   SimulatedCashierRefusal,
@@ -61,7 +62,9 @@ export interface StandInCashier {
   /** Runs inside its close. */
   duringClose: () => void;
   /** A card action on the open request, at its version now, or Ready. */
-  act(type: SoloAction['type']): Promise<CommandResult>;
+  act(type: Exclude<SoloAction['type'], 'Scan'>): Promise<CommandResult>;
+  /** The scan of one item. */
+  scan(sku: string): Promise<CommandResult>;
 }
 
 /** Makes stand-in cashiers, and keeps each one in the order they were made. */
@@ -90,6 +93,10 @@ export function standInCashiers() {
           requestId,
           requestVersion: version,
         });
+      },
+      scan(sku) {
+        const { generation } = authority.capability.scope;
+        return authority.act(authority.capability, { type: 'Scan', generation, sku });
       },
     };
     deps.onCard((card) => {
@@ -179,9 +186,9 @@ export function startDemo(
     facts,
     lineOf,
     prepare,
-    /** Lets the sample be written, with no timer and no time. */
-    async sampleOn(): Promise<void> {
-      await turns(ENOUGH_TURNS);
+    /** Every item of the list scanned by the cashier, with no timer and no time. */
+    async allScanned(): Promise<void> {
+      for (const sku of SOLO_SCANS) expect(await cashier.scan(sku)).toEqual(APPLIED);
       expect(facts().totalPaise).toBe(SAMPLE_PAISE);
     },
     /** The shopper's request, confirmed. */

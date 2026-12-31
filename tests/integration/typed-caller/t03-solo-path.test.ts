@@ -17,12 +17,11 @@ import {
   HOW_MANY,
   MAKE_IT_ONE,
   SOLO_FINISHED,
-  SOLO_STARTED,
   agent,
   pressed,
   said,
 } from './helpers/screen-words.js';
-import { GUARD_MS, SAMPLE_TOTAL, expectNothingSent, openShop } from './helpers/shop.js';
+import { GUARD_MS, SAMPLE_TOTAL, expectNothingSent, openShop, startDemo } from './helpers/shop.js';
 
 /*
  * The solo path of docs/DEMO_PLAN.md, section 2, typed at a terminal in both orders. A cashier has a
@@ -73,7 +72,7 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
       const shop = await openShop();
       await shop.openLane();
       const person = await shop.dial();
-      await person.presses('1', SOLO_STARTED);
+      await startDemo(person);
       for (const { words, readback, outcome } of requests) {
         // "Make it one" is about the coffee that was asked about just before.
         if (words === MAKE_IT_ONE) await person.says(HOW_MANY, TWO_COFFEES);
@@ -96,7 +95,7 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
   );
 
   it.each(ORDERS)(
-    '[T03] [F06] [F10] $order, over lines from a pipe, with 3 at each checkpoint: the totals are $totals rupees, a request that waits changes none of them, and no card is on any lane',
+    '[T03] [F06] [F10] $order, over lines from a pipe that all come at once after the last scan, with 3 at each checkpoint: the totals are $totals rupees, a request that waits changes none of them, and no card is on any lane',
     async ({ requests }) => {
       const shop = await openShop();
       await shop.openLane();
@@ -113,7 +112,7 @@ describe('[T03] [F06] the solo path, typed at a terminal', () => {
         printed.push([said(words), ...agent(line)]);
       };
 
-      key('1', SOLO_STARTED);
+      await startDemo(person);
       let total = SAMPLE_TOTAL;
       key('3', totalLine(total));
       for (const request of requests) {
@@ -142,7 +141,7 @@ describe('[T02] [F06] the quiet end of the solo path, typed at a terminal', () =
     const shop = await openShop();
     const person = await shop.dial();
     await person.seesNothingFor(2_000);
-    await person.presses('1', SOLO_STARTED);
+    await startDemo(person);
     for (const { words, readback, outcome } of ORDERS[1].requests) {
       if (words === MAKE_IT_ONE) {
         await person.seesNothingFor(2_000);

@@ -35,7 +35,7 @@ import {
  * Calls of the real app, through its signed webhook and relay socket, driven by the mock relay
  * caller: the composition root gives each connected call its facades over the register's
  * services, and whatever ends the call tears them down once. The app's solo demos are the real
- * ones, except where a test has them refuse every start, or their registers refuse the sample.
+ * ones, except where a test has them refuse every start, or their registers refuse scans.
  */
 
 /** While `refuse` is true, the demos of every app refuse each start as one that cannot be built. */
@@ -56,33 +56,50 @@ vi.mock('../../../solo/index.js', async (importOriginal) => {
   };
 });
 
-/** While `refuse` is true, the register of every demo refuses its sample. */
-const samples = vi.hoisted(() => ({ refuse: false }));
+/**
+ * The register of every demo refuses each scan of the items in `refused`, or of every item for
+ * `all`. `asked` holds the item of every scan it was asked for, in order.
+ */
+const scans = vi.hoisted(() => ({
+  refused: [] as readonly string[] | 'all',
+  asked: [] as string[],
+}));
 
 vi.mock('../../../solo/register.js', async (importOriginal) => {
+  interface Action {
+    readonly type: string;
+    readonly sku?: string;
+  }
+  interface Authority {
+    readonly act: (capability: unknown, action: Action) => Promise<CommandResult>;
+  }
   const original = await importOriginal<{
-    readonly openSoloRegister: (deps: unknown) => {
-      readonly loadSample: () => Promise<CommandResult>;
-    };
+    readonly openSoloRegister: (deps: unknown) => { readonly authority: Authority };
   }>();
   return {
     ...original,
     openSoloRegister: (deps: unknown) => {
       const register = original.openSoloRegister(deps);
-      return {
-        ...register,
-        loadSample: (): Promise<CommandResult> =>
-          samples.refuse
-            ? Promise.resolve({ outcome: 'rejected', reason: 'notAllowed' })
-            : register.loadSample(),
+      const { authority } = register;
+      const act: Authority['act'] = (capability, action) => {
+        const { type, sku } = action;
+        if (type === 'Scan' && sku !== undefined) {
+          scans.asked.push(sku);
+          if (scans.refused === 'all' || scans.refused.includes(sku)) {
+            return Promise.resolve({ outcome: 'rejected', reason: 'notAllowed' });
+          }
+        }
+        return authority.act(capability, action);
       };
+      return { ...register, authority: { ...authority, act } };
     },
   };
 });
 
 afterEach(() => {
   demos.refuse = false;
-  samples.refuse = false;
+  scans.refused = [];
+  scans.asked.length = 0;
 });
 
 const PUBLIC_BASE_URL = 'https://example.com';
@@ -117,6 +134,12 @@ afterEach(async () => {
   callers.clear();
   await closeAllTestApps();
 });
+
+/**
+ * So long after the 1 that started a demo its simulated cashier has nothing left to scan, for a
+ * caller who stays quiet, also when each item is tried three times.
+ */
+const SCANNED_BY_MS = 60_000;
 
 /** Lets the server handle what the call sent, run due timers, and send what it has. */
 async function flush(call: RelayCall, scheduler: FakeScheduler, ms = 0): Promise<void> {
@@ -180,13 +203,15 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
     },
   );
 
-  it('[F01] on a phone call, 1 at the welcome starts a solo demo: it says that the cashier is simulated, 3 then gives the total of the sample, and the call goes on', async () => {
+  it('[F01] on a phone call, 1 at the welcome starts a solo demo: it says that the cashier is simulated, 3 gives the total of the sample once its items were scanned, and the call goes on', async () => {
     const testApp = await createTestApp({ env: localEnv('full') });
     const { call } = await connectedCall(testApp);
 
     call.press('1');
     await flush(call, testApp.scheduler);
     expect(call.utterances()).toEqual([welcome(), SOLO_STARTED]);
+    await flush(call, testApp.scheduler, SCANNED_BY_MS);
+    expect(scans.asked).toEqual(['COF-I', 'RIC', 'COF-I', 'BRD', 'TEA']);
     call.press('3');
     await flush(call, testApp.scheduler);
 
@@ -256,10 +281,26 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
     },
   );
 
-  it('[F01] when the register refuses the sample of a demo that has started, the demo is closed with one log line, the call goes on, and apart from the example in the start line no line of it holds an amount, a quantity or an item of the bill', async () => {
-    samples.refuse = true;
+  /** The log lines on steps of a simulated cashier that failed, as written. */
+  const failedSteps = (testApp: TestApp): string[] =>
+    testApp.capture.lines.filter((line) =>
+      line.includes('A step of the simulated cashier failed.'),
+    );
+
+  /** One such line for each place in the list, in fixed words: nothing in it tells the item. */
+  function expectFailedScans(testApp: TestApp, places: number): void {
+    const failed = failedSteps(testApp);
+    expect(failed).toHaveLength(places);
+    for (const line of failed) {
+      expect(JSON.parse(line)).toMatchObject({ level: 50, step: 'Scan' });
+      expect(line).not.toMatch(/COF-I|RIC|BRD|TEA|coffee|rice|bread|\btea\b/i);
+    }
+  }
+
+  it('[F01] [F06] when the register of a demo refuses every scan, the call goes on with an empty bill and each refused place has one log line of fixed words; no line of the call holds an amount, a quantity or an item of a bill but the zero that the register shows, and after 8 the review total of the empty bill still comes', async () => {
+    scans.refused = 'all';
     const testApp = await createTestApp({ env: localEnv('full') });
-    const { call, handle } = await connectedCall(testApp);
+    const { call } = await connectedCall(testApp);
 
     for (const key of ['1', '3', '8', '9']) {
       call.press(key);
@@ -269,35 +310,108 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
       await speak(call, testApp.scheduler, words);
       await flush(call, testApp.scheduler);
     }
-    await flush(call, testApp.scheduler, 45_000);
+    // The caller is quiet until the simulated cashier has left out every item.
+    for (let passed = 0; call.utterances().length < 8 && passed < 120_000; passed += 1_000) {
+      await flush(call, testApp.scheduler, 1_000);
+    }
     const heard = call.utterances();
+    // What the store sells is no part of the bill: it is said of an item that the caller has named.
+    const fromTheStore =
+      'Rice is not on your bill. The store has it in a 5 kg bag, at four hundred rupees for one bag, before an offer of forty rupees off.';
     expect(heard).toEqual([
       welcome(),
       SOLO_STARTED,
-      'The total is unavailable right now, because this call is not connected to a bill.',
-      'The demo checkout is closed.',
-      'The demo checkout is closed.',
-      'I cannot check the bill right now.',
-      'I cannot check the bill right now.',
+      'No items are on the bill. Your current total is zero rupees.',
+      'The simulated cashier scans the rest first. Then you will hear the review total.',
+      'Nothing is waiting for the simulated cashier.',
+      'No items are on the bill. Your current total is zero rupees.',
+      fromTheStore,
+      'Your basket is marked ready for checkout. No items are on the bill. Your current total is zero rupees. Say repeat to hear it again.',
     ]);
 
-    // Apart from the keys to press and the example in the start line, no line has a number, a word
-    // of an amount or the name of an item.
+    // Apart from the keys to press, the zero of the empty bill and what the store sells, no line has
+    // a number, a word of an amount or the name of an item.
     const ofTheBill =
       /\d|₹|\b(rupees?|paise|packets?|coffees?|rice|bread|tea|one|two|three|four|five|six|seven|eight|nine|ten|forty|hundred|thousand)\b/i;
     const ofTheLine = (line: string): string =>
-      line.replace('for example, how many coffees.', '').replace(/\b(press|or) \d\b/gi, '');
+      line
+        .replace('Your current total is zero rupees.', '')
+        .replace(/\b(press|or) \d\b/gi, '')
+        .replace(fromTheStore, '');
     for (const line of heard) expect(ofTheLine(line)).not.toMatch(ofTheBill);
     expect(ofTheLine('Your current total is ₹1,140.')).toMatch(ofTheBill);
+    expect(ofTheLine('Your current total is forty rupees.')).toMatch(ofTheBill);
     expect(ofTheLine('There are two packets of it.')).toMatch(ofTheBill);
 
     expect(call.endReceived()).toBe(false);
     expect(call.closeInfo()).toBeNull();
-    const closed = linesWith(testApp, 'A solo demo has no sample on its bill, so it was closed.');
-    expect(closed.map((record) => [record.call, record.outcome])).toEqual([[handle, 'rejected']]);
+    expect(scans.asked, 'each of the five places three times').toHaveLength(15);
+    expectFailedScans(testApp, 5);
     call.hangUp();
     await call.closed;
   });
+
+  it.each([
+    {
+      name: 'one item, which has one place in the list',
+      refused: ['RIC'],
+      tries: 7,
+      places: 1,
+      total: 'Your current total is seven hundred forty rupees.',
+    },
+    {
+      name: 'one item, which has two places in the list',
+      refused: ['COF-I'],
+      tries: 9,
+      places: 2,
+      total: 'Your current total is six hundred sixty rupees.',
+    },
+    {
+      name: 'every item',
+      refused: 'all' as const,
+      tries: 15,
+      places: 5,
+      total: 'No items are on the bill. Your current total is zero rupees.',
+    },
+  ])(
+    '[F06] a register that refuses $name every time does not keep a caller who said "I\'m finished" waiting: the review total of what is on the bill comes, once, and nothing is scanned after it',
+    async ({ refused, tries, places, total }) => {
+      scans.refused = refused;
+      const testApp = await createTestApp({ env: localEnv('full') });
+      const { scheduler } = testApp;
+      const { call } = await connectedCall(testApp);
+      call.press('1');
+      while (scans.asked.length === 0) await flush(call, scheduler, 1_000);
+      await speak(call, scheduler, "I'm finished");
+      await flush(call, scheduler);
+      const before = [
+        welcome(),
+        SOLO_STARTED,
+        'The simulated cashier scans the rest first. Then you will hear the review total.',
+      ];
+      expect(call.utterances()).toEqual(before);
+
+      const review = `Your basket is marked ready for checkout. ${total} Say repeat to hear it again.`;
+      await flush(call, scheduler, 15_000);
+      expect(call.utterances()).toEqual([...before, review]);
+      expect(call.endReceived()).toBe(false);
+      expect(scans.asked).toHaveLength(tries);
+      expectFailedScans(testApp, places);
+
+      // The call then ends as every finished demo does.
+      await flush(call, scheduler, 60_000);
+      expect(call.utterances()).toEqual([
+        ...before,
+        review,
+        'The solo demo is finished, so this call will end now. Thank you, and goodbye.',
+      ]);
+      expect(call.endReceived()).toBe(true);
+      expect(scans.asked, 'nothing is scanned any more').toHaveLength(tries);
+      expectFailedScans(testApp, places);
+      call.hangUp();
+      await call.closed;
+    },
+  );
 });
 
 describe('[T14] the end of a call of the real app tears its facades down once', () => {

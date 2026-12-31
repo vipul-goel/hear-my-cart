@@ -1,4 +1,4 @@
-import type { CallHandle, CommandResult, Event } from '@hear-my-cart/contracts';
+import type { CallHandle, Event } from '@hear-my-cart/contracts';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
 import { err, ok, type Result } from '@hear-my-cart/domain/kernel';
 
@@ -30,11 +30,16 @@ import { createDemoTimers } from './timers.js';
  *   it, so there is no list or name by which anything else could find one. Of the app, two demos
  *   share the configuration, logger, clock, scheduler and random source.
  *
- * The sample
- * - The demo's basket source has no scope until the register has answered that the sample is on the
- *   bill. Then the scope opens and its listeners are told, so the call's view starts from a bill
- *   that has the sample, and the sample is none of its changes.
- * - Any other answer closes the demo and logs one line, unless the call has ended.
+ * The bill
+ * - It is open and empty from the start: the basket source has its one scope when the facades are
+ *   built, so the call can read the bill, with nothing on it, as soon as `start` returns. The scope
+ *   never changes, so the source has nothing to tell anybody about it.
+ * - Nothing is written to it here. The simulated cashier scans one item of its list for each
+ *   `scanNext`, as an ordinary write of the register, so the call hears of each item as a change of
+ *   its bill, and each is one of the bill's latest changes. When a scan comes is for the call to say.
+ * - A scan that the register refuses ends nothing: the bill stays as it is, and the simulated cashier
+ *   tries the same item at the next signal, and leaves it out when it fails time after time
+ *   (`../actor/index.ts`). A demo of which no item could be scanned goes on with an empty bill.
  *
  * Deliveries
  * - Every delivery to the call, and every draft, discard, submit and signal, runs inside `within`,
@@ -68,24 +73,18 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
   /** The call ended, or the demo is over. */
   let muted = false;
   let closed = false;
-  /** The sample is on the bill. */
-  let sampleOn = false;
   /** How many deliveries and steps are under way, one inside another. */
   let depth = 0;
-  const scopeListeners: Entry<BasketScope | null>[] = [];
   const messageListeners: Entry<CallMessage>[] = [];
   /** The parts built so far that have to be closed, the latest first. */
   const parts: { close(): void }[] = [];
 
-  const log = (fields: Readonly<Record<string, unknown>>, message: string): void => {
+  const report = (error: unknown, message: string): void => {
     try {
-      logger.error({ call, ...fields }, message);
+      logger.error({ call, err: error }, message);
     } catch {
       // A failing log line changes nothing.
     }
-  };
-  const report = (error: unknown, message: string): void => {
-    log({ err: error }, message);
   };
 
   const within = <T>(work: () => T): T => {
@@ -135,7 +134,6 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
         report(error, 'A part of a solo demo could not be closed; the others still were.');
       }
     }
-    scopeListeners.length = 0;
     messageListeners.length = 0;
   };
 
@@ -151,14 +149,14 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
       tell(messageListeners, Object.freeze({ kind: 'announcement', announcement }));
     });
 
-    const scopeNow = (): BasketScope | null => (sampleOn && !muted ? register.scope : null);
+    const scopeNow = (): BasketScope | null => (muted ? null : register.scope);
     const isNow = (scope: BasketScope): boolean => {
       const now = scopeNow();
       return now !== null && sameScope(now, scope);
     };
     const source: CallBasketSource = Object.freeze({
       scope: scopeNow,
-      onScope: (listener: (scope: BasketScope | null) => void) => listen(scopeListeners, listener),
+      onScope: () => NOTHING_TO_END,
       snapshot: (scope: BasketScope) => (isNow(scope) ? register.snapshot() : null),
       events: (scope: BasketScope, listener: (event: Event) => void) =>
         isNow(scope) ? register.onEvent(listener) : NOTHING_TO_END,
@@ -209,7 +207,6 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
 
     const signal = (asked: SoloSignal): Result<null, SimulatedCashierRefusal> => {
       if (muted) return err('basketClosed');
-      if (!sampleOn) return err('nothingWaiting');
       try {
         return within(() => cashier.signal(asked));
       } catch (error: unknown) {
@@ -221,7 +218,7 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
       }
     };
 
-    const demo: SoloDemo = Object.freeze({
+    return Object.freeze({
       query,
       draft,
       request,
@@ -233,26 +230,6 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
       },
       close,
     });
-
-    /** The register did not put the sample on the bill, so there is no demo to show. */
-    const noSample = (outcome: 'rejected' | 'unknown' | 'failed'): void => {
-      if (!muted) log({ outcome }, 'A solo demo has no sample on its bill, so it was closed.');
-      close();
-    };
-    register.loadSample().then(
-      ({ outcome }: CommandResult) => {
-        if (outcome !== 'applied') {
-          noSample(outcome);
-          return;
-        }
-        sampleOn = true;
-        tell(scopeListeners, register.scope);
-      },
-      () => {
-        noSample('failed');
-      },
-    );
-    return demo;
   };
 
   try {

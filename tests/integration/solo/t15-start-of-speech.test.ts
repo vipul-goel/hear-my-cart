@@ -21,11 +21,13 @@ import {
 import {
   NO_BREAD,
   NUMBER_A,
-  SAMPLE,
+  SCANS_FIRST,
   SENDING,
   expectDemoStarted,
+  expectOnlyScanned,
   openRealShop,
-  reviewTotal,
+  untilReviewTotal,
+  untilScanned,
 } from './helpers/index.js';
 
 /*
@@ -41,10 +43,13 @@ const SIGNS: readonly (readonly [name: string, sign: Sign])[] = (
 
 const FINISHED = "I'm finished";
 
-/** The demo is as it began: its bill, and nothing asked of its simulated cashier. */
+/**
+ * The demo goes on as it began: its bill holds what its simulated cashier scanned by itself, and
+ * nothing else was asked of that cashier.
+ */
 function expectUnchanged({ shop, caller }: BeforeLink): void {
   const demo = shop.demoOf(caller);
-  expect(demo.bill()).toMatchObject({ state: 'SCANNING', totalPaise: SAMPLE });
+  expectOnlyScanned(demo);
   expect(demo.cards, 'no card').toEqual([]);
   expect(demo.actions, 'nothing asked of the simulated cashier').toEqual([]);
 }
@@ -129,7 +134,8 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
       await call.expectNotUsed({ text: FINISHED, wordsAt: GUARD_MS });
       await call.expectNotUsed({ text: FINISHED, wordsAt: GUARD_MS });
       expectUnchanged(at);
-      expect(await call.utter(call.begunLater(FINISHED))).toEqual([reviewTotal(SAMPLE)]);
+      expect(await call.utter(call.begunLater(FINISHED))).toEqual([SCANS_FIRST]);
+      await untilReviewTotal(at.world, at.caller);
       expect(at.shop.demoOf(at.caller).bill()?.state).toBe('READY');
       expectModelNeverAsked(at.world);
     },
@@ -142,7 +148,8 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
       const call = await at.link();
       await call.expectNotUsed({ text: FINISHED, wordsAt: HANDED_OVER_MS });
       expectUnchanged(at);
-      expect(await sendWords(at.world, at.caller, FINISHED)).toEqual([reviewTotal(SAMPLE)]);
+      expect(await sendWords(at.world, at.caller, FINISHED)).toEqual([SCANS_FIRST]);
+      await untilReviewTotal(at.world, at.caller);
       expect(at.shop.demoOf(at.caller).bill()?.state).toBe('READY');
       expectModelNeverAsked(at.world);
     },
@@ -182,13 +189,14 @@ describe('[T15] words that may have begun before the demo do nothing in it', () 
     expectModelNeverAsked(at.world);
   });
 
-  it('[T15][F05] the request said again after unused words 2,520 ms after the start is read back: the first time changed nothing for it', async () => {
+  it('[T15][F05] the request said again after unused words 2,520 ms after the start, once the bread is scanned, is read back: the first time changed nothing for it', async () => {
     const at = await atWelcome('key');
-    const { world, caller } = at;
+    const { shop, world, caller } = at;
     const call = await at.link();
     await call.expectNotUsed({ text: NO_BREAD.words, wordsAt: HANDED_OVER_MS });
     world.model.whenAsked(NO_BREAD.words, NO_BREAD.answer);
-    await call.at(HANDED_OVER_MS + 100);
+    await caller.hearEverythingOut();
+    await untilScanned(shop, caller);
     expect(await sendWords(world, caller, NO_BREAD.words)).toEqual([NO_BREAD.readback]);
     expect(world.model.asked()).toEqual([NO_BREAD.words]);
     expectUnchanged(at);
@@ -205,7 +213,7 @@ describe('[T15] on the server’s own app', () => {
     expectNotLogged(world, FINISHED);
   });
 
-  it('[T15][F01][F06] "I\'m finished" begun after the guard window: the caller hears the review total', async () => {
+  it('[T15][F01][F06] "I\'m finished" begun after the guard window: the rest is scanned, and the caller hears the review total', async () => {
     const world = await openRealShop();
     const caller = await world.dial(NUMBER_A);
     expectDemoStarted(await caller.press('1'));
@@ -213,6 +221,7 @@ describe('[T15] on the server’s own app', () => {
     await world.pass(3_000);
     await giveSign(world, caller, 'speaking');
     await world.pass(720);
-    expect(await sendWords(world, caller, FINISHED)).toEqual([reviewTotal(SAMPLE)]);
+    expect(await sendWords(world, caller, FINISHED)).toEqual([SCANS_FIRST]);
+    await untilReviewTotal(world, caller);
   });
 });

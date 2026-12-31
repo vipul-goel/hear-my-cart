@@ -45,6 +45,9 @@ export const SAMPLE_TOTAL = 114_000;
 /** The guard window after a readback, in milliseconds: the default of docs/FEATURES.md, 7.5. */
 export const GUARD_MS = 300;
 
+/** Longer than the five scans of a demo take once its first line was shown, at one a second. */
+const SCANNED_AFTER_MS = 10_000;
+
 /** So long after a moment a person begins to type these words, so that they come late enough to count. */
 export const waitToTypeMs = (words: string): number => waitToSpeakMs(words, TYPING_MS);
 
@@ -405,6 +408,21 @@ export async function pair(shop: Shop, cashier: Cashier, person: Person): Promis
   await person.sees(...agent(CONNECTED));
   expect(cashier.pairing()?.status).toBe('linked');
   expect(shop.services.pairing.linkOf(person.call)).toMatchObject({ lane: cashier.lane });
+}
+
+/**
+ * The demo of this person began just now and its first line was shown to its end. Nothing is typed
+ * while the simulated cashier scans the items one by one, until the sample is on the bill. From
+ * outside nothing shows it: only the time passes, longer than the scans take.
+ */
+export async function untilScanned(person: Person): Promise<void> {
+  await person.seesNothingFor(SCANNED_AFTER_MS);
+}
+
+/** A person at the welcome who presses 1, and whose bill was then scanned to the end. */
+export async function startDemo(person: Person): Promise<void> {
+  await person.presses('1', SOLO_STARTED);
+  await untilScanned(person);
 }
 
 /** A lane with the sample bill, and a person linked to it. */
