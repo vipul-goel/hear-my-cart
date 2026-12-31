@@ -23,10 +23,104 @@
    forced colours, where the ground is not drawn, an open card shows a thick solid edge and a
    closed one a thin dashed edge. The two large numbers of a quantity card repeat what its Request
    line says, so they are hidden from screen readers. Blocks wrap, and a long word breaks, so the
-   page never scrolls sideways (WCAG 1.4.10). */
+   page never scrolls sideways (WCAG 1.4.10).
 
-.request-unresolved p + p {
+   A press on a card changes the page, and a second press at the same place must not meet another
+   control that is on. So what changes has its room beforehand: the marker and the status of an
+   open card have room for the longer of two wordings, and the panel keeps room at its foot after a
+   card has closed. The wording that does not apply is unseen and hidden from screen readers. */
+
+.request-unresolved > * + * {
   margin-top: 0.125rem;
+}
+
+/* One cell for two wordings in the same place, of which one is seen. The cell is as high as the
+   longer one, at any width and size of text. */
+.request-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.request-room > *,
+.request-room[data-other]::after {
+  grid-area: 1 / 1;
+}
+
+/* The marker's other wording. It wraps as the line itself does: the same bold beginning, the same
+   spaces. */
+.request-twin {
+  visibility: hidden;
+}
+
+.request-twin::before {
+  content: attr(data-lead);
+  font-weight: bolder;
+}
+
+.request-twin::after {
+  content: attr(data-rest);
+}
+
+/* The status's other wording. "New request" takes one line of text (1.4em) and goes when the
+   cashier checks with the shopper. While it is there, the other wording counts one line less; once
+   it is gone, the other wording counts one line more. So the card is as high before as after. */
+.request-room[data-other]::after {
+  content: attr(data-other);
+  visibility: hidden;
+  padding-bottom: 1.4em;
+}
+
+.request-new ~ .request-facts .request-room[data-other]::after {
+  margin-top: -1.4em;
+  padding-bottom: 0;
+}
+
+/* When a card closes, the marker goes and the card gets smaller. Until the next request opens, room
+   at the foot keeps the checkout below the place of the button that was pressed. The card that
+   closed last is the last of the list, and how it closed says which button that was:
+   --room-closed    any of its buttons, down to the lowest;
+   --room-verified  a quantity or a removal that is verified: the first button, the highest, so
+                    less room is enough. A verified review needs none, for it had no large numbers
+                    above its first button.
+   Both are larger on a narrower page, where more of an open card's text wraps, and in a low window,
+   where a closed card is set closer. */
+.section-requests {
+  --room-closed: 14.125rem;
+  --room-verified: 10rem;
+}
+
+@container page (min-width: 84rem) {
+  .section-requests {
+    --room-closed: 11.75rem;
+    --room-verified: 7.125rem;
+  }
+
+  @media (max-height: 47.5rem) {
+    .section-requests {
+      --room-closed: 12.875rem;
+      --room-verified: 8.25rem;
+    }
+  }
+}
+
+.section-requests:has(.request-card):not(:has(.request-card-open)) {
+  padding-bottom: var(--room-closed);
+}
+
+.section-requests:has(.request-card-verified:last-child):not(:has(.request-card-open)) {
+  padding-bottom: 0;
+}
+
+.section-requests:has(.request-card-verified.request-card-quantity:last-child):not(
+    :has(.request-card-open)
+  ) {
+  padding-bottom: var(--room-verified);
+}
+
+/* The chime setting stands closer to the closed cards, so that it stays above that place. */
+
+.section-requests:not(:has(.request-card-open)) > .request-list + .request-chime {
+  margin-top: 0.5rem;
 }
 
 .request-closed {
@@ -230,7 +324,8 @@
 
 /* A low window: the cards stand closer, and an open card without the large figures is set
    closer too, so that it stays in view under a closed one. Its buttons stay 2.5rem high, the first
-   one 3rem, filled in or not. */
+   one 3rem, filled in or not. The facts of a closed card stand closer as well, which makes up for
+   the line of room that the marker keeps. */
 @media (max-height: 47.5rem) {
   .request-list {
     gap: 0.5rem;
@@ -238,6 +333,11 @@
 
   .request-card:not(.request-card-open) {
     padding-block: 0.5rem 0.625rem;
+  }
+
+  .request-card:not(.request-card-open) .request-facts {
+    margin-bottom: 0.25rem;
+    line-height: 1.2;
   }
 
   .request-card:not(.request-card-open) .register-button {

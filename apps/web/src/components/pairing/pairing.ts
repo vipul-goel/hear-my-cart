@@ -60,6 +60,21 @@ export function pairingStatusText(pairing: PairingView | null): string {
   return PAIRING_STATUS_WORDS[pairing.status];
 }
 
+/**
+ * The class of the status line after Accept caller or Reject caller. The section gets shorter with
+ * either press; by this class the stylesheet keeps room at its foot, so that no scan button comes
+ * to lie where the pressed button was. Undefined in every other state.
+ */
+export function pairingRoomClass(
+  pairing: PairingView | null,
+): 'pairing-linked' | 'pairing-rejected' | undefined {
+  if (pairing?.status === 'linked') return 'pairing-linked';
+  if (pairing?.status === 'void' && pairing.voidReason === 'cashierRejected') {
+    return 'pairing-rejected';
+  }
+  return undefined;
+}
+
 /** The code's six digits while it is issued; otherwise null. */
 export function issuedCode(pairing: PairingView | null): string | null {
   return pairing?.status === 'issued' ? pairing.code : null;

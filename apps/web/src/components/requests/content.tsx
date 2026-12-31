@@ -11,8 +11,10 @@ import {
   isNewRequest,
   isOpen,
   openCards,
+  otherStatusText,
   requestText,
   statusText,
+  unresolvedText,
 } from './cards.js';
 import './requests.css';
 
@@ -30,6 +32,9 @@ export const NO_REQUESTS_TEXT =
 export const NOT_LIVE_NOTE =
   'The lane is not live, so the request controls are off. These cards are as the server last sent them.';
 
+/** What each line of the unresolved marker begins with, in bold. */
+const UNRESOLVED_LEAD = 'Unresolved request:';
+
 /** The chime checkbox's label. */
 export const CHIME_LABEL = 'Play a chime when a new request arrives';
 
@@ -45,10 +50,18 @@ interface RequestCardItemProps {
   readonly nextAction: CardAction | null;
 }
 
-/** The classes of a card's list item: open or closed, and whether it closed as verified. */
+/**
+ * The classes of a card's list item: open or closed; and for a closed one whether it closed as
+ * verified, and whether it asked for a quantity or a removal. The stylesheet needs the last to know
+ * how much room to keep below: such a card was higher while it was open than a review, because it
+ * showed the change as large numbers.
+ */
 function cardClass(card: RequestCard): string {
   if (isOpen(card)) return 'request-card request-card-open';
-  return card.status === 'VERIFIED' ? 'request-card request-card-verified' : 'request-card';
+  const classes = ['request-card'];
+  if (card.status === 'VERIFIED') classes.push('request-card-verified');
+  if (card.kind === 'setQuantity' || card.kind === 'remove') classes.push('request-card-quantity');
+  return classes.join(' ');
 }
 
 /**
@@ -63,6 +76,41 @@ function changeOf(card: RequestCard): { readonly from: number; readonly to: numb
     return { from: card.existingQuantity, to: card.requestedQuantity };
   }
   return null;
+}
+
+/**
+ * One line of the unresolved marker. While Check with shopper can change its status, the line's
+ * other wording lies unseen in the same place, drawn by the stylesheet from the attributes, so that
+ * the line has room for the longer of the two.
+ */
+function UnresolvedLine({ card }: { readonly card: RequestCard }) {
+  const other = otherStatusText(card);
+  return (
+    <div className="request-room">
+      <p>
+        <strong>{UNRESOLVED_LEAD}</strong> {unresolvedText(card, statusText(card))}
+      </p>
+      {other !== null && (
+        <span
+          className="request-twin"
+          aria-hidden="true"
+          data-lead={UNRESOLVED_LEAD}
+          data-rest={` ${unresolvedText(card, other)}`}
+        />
+      )}
+    </div>
+  );
+}
+
+/** A card's status in words, with room for its other wording as in the marker. */
+function StatusValue({ card }: { readonly card: RequestCard }) {
+  const other = otherStatusText(card);
+  if (other === null) return <dd>{statusText(card)}</dd>;
+  return (
+    <dd className="request-room" data-other={other}>
+      <span>{statusText(card)}</span>
+    </dd>
+  );
 }
 
 /** One persistent card: item and size, unit price, the request, its status and its controls. */
@@ -96,7 +144,7 @@ function RequestCardItem({ card, phase, actions, nextAction }: RequestCardItemPr
         </div>
         <div className="request-status">
           <dt>Status</dt>
-          <dd>{statusText(card)}</dd>
+          <StatusValue card={card} />
         </div>
       </dl>
       <div className="register-actions">
@@ -141,10 +189,7 @@ export function RequestPanelContent({
       {open.length > 0 && (
         <div className="request-unresolved">
           {open.map((card) => (
-            <p key={card.requestId}>
-              <strong>Unresolved request:</strong> {cardLabel(card)}. {requestText(card)}.{' '}
-              {statusText(card)}
-            </p>
+            <UnresolvedLine key={card.requestId} card={card} />
           ))}
           <p>Scanning can continue.</p>
         </div>

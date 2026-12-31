@@ -102,6 +102,21 @@ export function statusText(card: RequestCard): string {
 }
 
 /**
+ * The status words on the other side of a press on Check with shopper: those of DISCUSS while the
+ * card is new, those of DELIVERED once it is being checked. The page keeps room for the longer of
+ * the two, so that the press moves nothing below. Null in every other status.
+ */
+export function otherStatusText(card: RequestCard): string | null {
+  if (isNewRequest(card)) return STATUS_WORDS.DISCUSS;
+  return card.status === 'DISCUSS' ? STATUS_WORDS.DELIVERED : null;
+}
+
+/** What the unresolved marker says of a request with these status words: item, request, status. */
+export function unresolvedText(card: RequestCard, status: string): string {
+  return `${cardLabel(card)}. ${requestText(card)}. ${status}`;
+}
+
+/**
  * Shown and announced for a request that closed while the register was disconnected. The page does
  * not know how it closed, so it says no more than that.
  */

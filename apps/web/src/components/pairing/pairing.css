@@ -30,3 +30,14 @@
 .pairing-waiting > * + * {
   margin-top: 0.5rem;
 }
+
+/* The section gets shorter when the cashier answers a caller, and the scan buttons below it come
+   up. This room at its foot keeps them below the place of the button that was pressed: a little
+   after Accept caller, more after Reject caller, which leaves less in the section. */
+.section-pairing:has(> .pairing-linked) {
+  padding-bottom: 0.625rem;
+}
+
+.section-pairing:has(> .pairing-rejected) {
+  padding-bottom: 7.5rem;
+}

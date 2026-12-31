@@ -11,6 +11,7 @@ import {
   issuedCode,
   latestPairingRefusal,
   pairingRefusalText,
+  pairingRoomClass,
   pairingStatusText,
   rejectPairCommand,
   spacedDigits,
@@ -40,7 +41,7 @@ export const PairingPanel: Panel = ({ view, actions }) => {
   };
   return (
     <>
-      <p>{pairingStatusText(view.pairing)}</p>
+      <p className={pairingRoomClass(view.pairing)}>{pairingStatusText(view.pairing)}</p>
       {code !== null && (
         <>
           <p className="pairing-code-line">

@@ -47,6 +47,7 @@ import {
   controlName,
   isNewRequest,
   openCards,
+  otherStatusText,
   requestText,
   statusText,
 } from './cards.js';
@@ -526,6 +527,73 @@ describe('RequestPanel', () => {
     }
     expect(markerText(liveView())).toBeNull();
     expect(markerText(INITIAL_VIEW)).toBeNull();
+  });
+
+  /** The words each status keeps room for besides its own; the other open statuses keep none. */
+  const OTHER_WORDS: Partial<Record<RequestStatus, string>> = {
+    QUEUED: 'Checking with the shopper. The request stays open.',
+    DELIVERED: 'Checking with the shopper. The request stays open.',
+    DISCUSS: 'Waiting for your decision.',
+  };
+
+  it('[T16] keeps room in the marker for the words after or before Check with shopper, hidden and not as text', () => {
+    for (const kind of REQUEST_KINDS) {
+      for (const status of OPEN_REQUEST_STATUSES) {
+        const where = `${kind} ${status}`;
+        const card = requestCardOf({ kind, status });
+        const marker = elementsIn(treeOf(liveView({ cards: [card] }))).find(
+          (element) => element.props.className === 'request-unresolved',
+        );
+        if (marker === undefined) throw new Error('no marker');
+        const twins = elementsIn([marker]).filter((element) => element.type === 'span');
+        const other = OTHER_WORDS[status];
+        expect(twins, where).toHaveLength(other === undefined ? 0 : 1);
+        for (const twin of twins) {
+          expect(twin.props['aria-hidden'], where).toBe('true');
+          expect(twin.children, where).toEqual([]);
+          expect(twin.props['data-lead'], where).toBe('Unresolved request:');
+          expect(twin.props['data-rest'], where).toBe(
+            ` ${cardLabel(card)}. ${requestText(card)}. ${other}`,
+          );
+        }
+        expect(renderedText(marker), where).toBe(
+          `Unresolved request: ${cardLabel(card)}. ${requestText(card)}. ${statusText(card)}Scanning can continue.`,
+        );
+      }
+    }
+  });
+
+  it('[T16] keeps room in the status of a card for the same words, and its text stays the status alone', () => {
+    for (const kind of REQUEST_KINDS) {
+      for (const status of REQUEST_STATUSES) {
+        const where = `${kind} ${status}`;
+        const card = requestCardOf({ kind, status });
+        const value = elementsIn([onlyCard(liveView({ cards: [card] }))])
+          .filter((element) => element.type === 'dd')
+          .at(-1);
+        if (value === undefined) throw new Error('no status');
+        expect(otherStatusText(card), where).toBe(OTHER_WORDS[status] ?? null);
+        expect(value.props['data-other'], where).toBe(OTHER_WORDS[status]);
+        expect(renderedText(value), where).toBe(statusText(card));
+      }
+    }
+  });
+
+  it('[T16] marks a closed quantity or removal card for the room below it, and no review and no open card', () => {
+    for (const kind of REQUEST_KINDS) {
+      for (const status of REQUEST_STATUSES) {
+        const item = onlyCard(liveView({ cards: [requestCardOf({ kind, status })] }));
+        const open = (OPEN_REQUEST_STATUSES as readonly RequestStatus[]).includes(status);
+        const expected = open
+          ? ['request-card', 'request-card-open']
+          : [
+              'request-card',
+              ...(status === 'VERIFIED' ? ['request-card-verified'] : []),
+              ...(kind === 'setQuantity' || kind === 'remove' ? ['request-card-quantity'] : []),
+            ];
+        expect(String(item.props.className).split(' '), `${kind} ${status}`).toEqual(expected);
+      }
+    }
   });
 
   it('[T07] marks a card awaiting the first decision as a new request, in text', () => {

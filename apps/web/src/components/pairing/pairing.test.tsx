@@ -36,6 +36,7 @@ import {
   issueCodeCommand,
   latestPairingRefusal,
   pairingRefusalText,
+  pairingRoomClass,
   pairingStatusText,
   pendingCallerAnnouncement,
   rejectPairCommand,
@@ -114,6 +115,24 @@ describe('PairingPanel', () => {
     expect(statusLine(liveView())).toBe('Pairing is available once the lane connects.');
     const all = [...Object.values(words), ...Object.values(reasons), NO_PAIRING_TEXT];
     expect(new Set(all).size).toBe(LANE_PAIRING_STATUSES.length - 1 + 6 + 1);
+  });
+
+  it('[T16] marks the status line only while a call is linked and after the cashier rejected the caller', () => {
+    const classOf = (view: RegisterView) =>
+      elementsIn(renderPanel(PairingPanel, view, recorder().actions))[0]?.props.className;
+    for (const status of LANE_PAIRING_STATUSES.filter((each) => each !== 'void')) {
+      const expected = status === 'linked' ? 'pairing-linked' : undefined;
+      expect(pairingRoomClass(pairingOf(status)), status).toBe(expected);
+      expect(classOf(viewWith(status)), status).toBe(expected);
+    }
+    for (const voidReason of PAIRING_VOID_REASONS) {
+      const expected = voidReason === 'cashierRejected' ? 'pairing-rejected' : undefined;
+      const pairing = pairingOf('void', { voidReason });
+      expect(pairingRoomClass(pairing), voidReason).toBe(expected);
+      expect(classOf(liveView({ pairing })), voidReason).toBe(expected);
+    }
+    expect(pairingRoomClass(null)).toBeUndefined();
+    expect(classOf(INITIAL_VIEW)).toBeUndefined();
   });
 
   it('[F01] shows the six digits and the time the code stays valid only while it is issued', () => {

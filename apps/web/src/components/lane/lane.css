@@ -3,6 +3,7 @@
    Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
    label and number --ink on --counter             13.60:1
    "Connected." --muted on --counter               6.59:1
+   note of a new basket --muted on --counter       6.59:1
    A lost connection and an ended session are said in ink, with the rule of a refusal at their
    side; nothing here is told by colour. */
 
@@ -34,4 +35,28 @@
   padding-left: 0.625rem;
   border-left: 0.1875rem solid var(--ink);
   font-weight: 600;
+}
+
+/* Load sample for a new basket stands below the place where Start empty was, on a first opening and
+   after an ended session, so that a second press there does not meet it. For this its note has
+   space above, and room for two lines where it takes only one. The note is set small, to keep the
+   section short. */
+.section-lane > .lane-sample-note {
+  min-height: 2.8em;
+  margin-top: 1rem;
+  align-content: end;
+  font-size: 0.9375rem;
+  font-stretch: 85%;
+  line-height: 1.4;
+}
+
+.section-lane > .lane-sample-actions {
+  margin-top: 0.4375rem;
+}
+
+/* Room at the foot while a lane is held. In three columns it keeps Issue code below the place where
+   Load sample was: the one that opened the lane, on a first opening and after an ended session, and
+   the one for a new basket. */
+.section-lane:has(> .lane-label) {
+  padding-bottom: 0.625rem;
 }

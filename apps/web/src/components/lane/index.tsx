@@ -103,10 +103,10 @@ export const LanePanel: Panel = ({ view, actions }) => {
       )}
       {showsLoadSample(view) && (
         <>
-          <p className="register-note">
+          <p className="register-note lane-sample-note">
             This basket is new, so it can still start from the sample lines.
           </p>
-          <div className="register-actions">
+          <div className="register-actions lane-sample-actions">
             <button
               type="button"
               className="register-button"
