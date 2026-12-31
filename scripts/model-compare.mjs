@@ -16,6 +16,9 @@
 //   --timeout-ms <n>           The model timeout, 100 to 60000. Default 3000.
 //   --confirm-spend            Required for the live provider. A live run sends one billable
 //                              request per utterance per model.
+//   --show-refusal             Fake only. Shows what a run does when the provider refuses a request
+//                              as malformed: a made-up refusal goes through the live provider's own
+//                              code, and nothing is sent. Ends with exit code 3, as a real one does.
 //   --json                     Print the report as JSON instead of text.
 //   --help                     Print this usage and exit.
 //
@@ -24,24 +27,40 @@
 // live run, with nothing sent, unless --confirm-spend is given and the key is present, and it
 // prints how many requests it will send before the first one. Requests go one at a time, never in
 // parallel, so that response times are comparable. The live provider is used as the server uses
-// it, unchanged.
+// it, unchanged: the script only reads the status, the stop reason and the number of output tokens
+// of each reply as it passes.
 //
 // How an answer is judged: every entry goes through the server's context builder, so the provider
-// sees candidate references (r1, r2, ...) and never a SKU. A reply is correct when its intent,
-// with each reference mapped back to its SKU, equals the entry's expected intent or one of its
-// alsoAccepted intents. A typed failure (timeout, invalid, refused, unavailable) is counted under
-// its class and is never correct.
+// sees references and labels, as on a call, and never a SKU: the entry's candidates as the items on
+// the bill (r1, r2, ...) and every other item of the catalog as one that the store sells (s1, s2,
+// ...). A reply is correct when its intent, with each reference mapped back to its SKU, equals the
+// entry's expected intent or one of its alsoAccepted intents, which are there for sentences with more
+// than one right answer that tells the caller the same facts. The order of the requests in a sentence
+// counts, since the first is the one taken up. The order of the questions does not, but which of them
+// are among the first few does, since a call answers no more than those.
+//
+// What went wrong is told apart. A wrong answer is an intent that is not the expected one. A request
+// without an answer is counted by its reason: a timeout, an invalid reply, a reply cut off at the
+// token limit, one that the model declined, or a provider that could not be reached or answered with
+// an error. A request that the provider refuses as malformed is none of these: every question would
+// be refused in the same way, so the run stops at once and judges nothing.
 //
 // Response time is wall-clock milliseconds from the call to `propose` until it settles, rounded
-// to whole milliseconds, for every request including failed ones. Percentiles use the nearest-rank
-// method: for n sorted times, the p-th percentile is the value at rank ceil(p / 100 * n), counting
-// from 1. The slowest time is the largest.
+// to whole milliseconds, for every request including failed ones. The first request to a model is
+// shown apart and is not among the others, because the provider compiles the reply format on it.
+// Percentiles use the nearest-rank method: for n sorted times, the p-th percentile is the value at
+// rank ceil(p / 100 * n), counting from 1. The slowest time is the largest.
 //
-// The report prints entry IDs, intent kinds and numbers only: never a key and never a reply's text.
+// The report prints entry IDs, SKUs, the closed words of the intents and numbers only: never a key
+// and never a reply's text.
 //
-// Exit codes: 0 when the run completed (for the fake provider: and every entry was correct); 1 when
-// the utterance set is invalid, the harness fails, or an entry is wrong under the fake provider;
-// 2 for bad usage or a refused live run.
+// The fake run also checks the harness itself: that each accepted alternative counts as right, that
+// another answer counts as wrong, and, with made-up replies that go through the live provider's own
+// code, that a cut-off reply is told apart and a refused request stops the run.
+//
+// Exit codes: 0 when the run completed (for the fake provider: and every check passed); 1 when the
+// utterance set is invalid, the harness fails, or a check fails under the fake provider; 2 for bad
+// usage or a live run that was not started; 3 when the provider refused a request as malformed.
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -69,6 +88,12 @@ const FIXTURE_VERSION = 1;
 const CATEGORIES = [
   'item-question',
   'bill-question',
+  'list-question',
+  'what-if',
+  'off-bill',
+  'no-data',
+  'several-tasks',
+  'report-or-negation',
   'watch-and-alerts',
   'change-request',
   'review-request',
@@ -96,6 +121,12 @@ const MAX_NOTE_LENGTH = 200;
 
 const FAKE_NOTE =
   'This run uses the scripted fake provider, so it tests the harness and says nothing about any language model.';
+const REHEARSAL_NOTE =
+  'This is a rehearsal with a made-up refusal. Nothing was sent, and it says nothing about any language model.';
+
+const EXIT_FAILED = 1;
+const EXIT_USAGE = 2;
+const EXIT_REQUEST_REFUSED = 3;
 
 const USAGE = `Usage: node scripts/model-compare.mjs --provider fake|anthropic [options]
 
@@ -105,11 +136,18 @@ Options:
   --utterances <path>        The utterance set. Default: fixtures/utterances.json.
   --timeout-ms <n>           The model timeout, ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}. Default ${DEFAULT_TIMEOUT_MS}.
   --confirm-spend            Required for the live provider: it sends billable requests.
+  --show-refusal             Fake only. Shows what happens when the provider refuses a request
+                             as malformed. Sends nothing and ends with exit code ${EXIT_REQUEST_REFUSED}.
   --json                     Print the report as JSON.
   --help                     Print this text.
 
 The live provider also needs a key in the AI_API_KEY environment variable.
-Exit codes: 0 completed, 1 invalid utterance set or harness error or a wrong fake answer, 2 usage.
+
+Exit codes:
+  0  The run completed. A live run also ends with 0 when some answers were wrong: read the report.
+  ${EXIT_FAILED}  The utterance set is invalid, the harness failed, or a check failed under the fake provider.
+  ${EXIT_USAGE}  Wrong usage, or a live run without --confirm-spend or without the key. Nothing was sent.
+  ${EXIT_REQUEST_REFUSED}  The provider refused a request as malformed. The run stopped at once.
 `;
 
 class UsageError extends Error {}
@@ -121,7 +159,7 @@ class FixtureError extends Error {
 }
 
 const VALUE_OPTIONS = ['--provider', '--models', '--utterances', '--timeout-ms'];
-const FLAG_OPTIONS = ['--confirm-spend', '--json', '--help'];
+const FLAG_OPTIONS = ['--confirm-spend', '--show-refusal', '--json', '--help'];
 
 /** Reads the command line. Throws a UsageError for anything unknown, repeated or missing. */
 function parseArguments(argv) {
@@ -168,6 +206,9 @@ function readOptions({ values, flags }) {
   if (!live && flags.has('--confirm-spend')) {
     throw new UsageError('--confirm-spend applies to the live provider only.');
   }
+  if (live && flags.has('--show-refusal')) {
+    throw new UsageError('--show-refusal applies to the fake provider only.');
+  }
 
   let timeoutMs = DEFAULT_TIMEOUT_MS;
   if (values.has('--timeout-ms')) {
@@ -200,6 +241,7 @@ function readOptions({ values, flags }) {
     models,
     timeoutMs,
     confirmSpend: flags.has('--confirm-spend'),
+    showRefusal: flags.has('--show-refusal'),
     json: flags.has('--json'),
     utterancesFile: values.has('--utterances')
       ? path.resolve(process.cwd(), values.get('--utterances'))
@@ -214,16 +256,19 @@ async function loadServerModules() {
   const load = (specifier) => tsImport(specifier, SCRIPT_URL);
   const contracts = await load('../packages/contracts/src/index.ts');
   const ai = await load('../apps/server/src/ai/index.ts');
+  const live = await load('../apps/server/src/ai/live/index.ts');
   const proposal = await load('../apps/server/src/ai/proposal/index.ts');
   const config = await load('../apps/server/src/config/index.ts');
   const logging = await load('../apps/server/src/logging/index.ts');
   return {
     IntentSchema: contracts.IntentSchema,
-    INTENT_FAILURES: contracts.INTENT_FAILURES,
+    MAX_QUESTIONS: contracts.MAX_QUESTIONS,
     buildIntentContext: ai.buildIntentContext,
     createFakeIntentProvider: ai.createFakeIntentProvider,
-    createIntentProvider: ai.createIntentProvider,
+    createLiveIntentProvider: ai.createLiveIntentProvider,
+    MAX_REPLY_TOKENS: live.MAX_REPLY_TOKENS,
     MAX_CANDIDATES: ai.MAX_CANDIDATES,
+    MAX_STORE_ITEMS: ai.MAX_STORE_ITEMS,
     MAX_RECENT_TURNS: ai.MAX_RECENT_TURNS,
     MAX_TURN_LENGTH: ai.MAX_TURN_LENGTH,
     MAX_UTTERANCE_LENGTH: ai.MAX_UTTERANCE_LENGTH,
@@ -242,27 +287,64 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 const normalise = (text) => text.trim().replace(/\s+/g, ' ');
 
-/** The catalog's products by SKU, from the demo catalog. */
+/** The labels of the demo catalog by SKU, worded as a call sends them: the name and the size. */
 async function readCatalog() {
   const parsed = JSON.parse(await fs.readFile(CATALOG_FILE, 'utf8'));
-  return new Map(parsed.catalog.map((product) => [product.sku, product.name]));
+  return new Map(parsed.catalog.map(({ sku, name, size }) => [sku, `${name} ${size}`]));
 }
 
-function canonical(intent) {
-  const sorted = Object.entries(intent).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return JSON.stringify(Object.fromEntries(sorted));
+/**
+ * A copy of an intent with `rename` applied to every item it names: its own, and those of the
+ * questions and the requests it lists.
+ */
+function withItems(intent, rename) {
+  const mapped = { ...intent };
+  if ('ref' in mapped) mapped.ref = rename(mapped.ref);
+  if (Array.isArray(mapped.refs)) mapped.refs = mapped.refs.map(rename);
+  for (const list of ['questions', 'requests']) {
+    if (Array.isArray(mapped[list])) {
+      mapped[list] = mapped[list].map((one) => (isRecord(one) ? withItems(one, rename) : one));
+    }
+  }
+  return mapped;
 }
 
-/** Why a SKU-form intent is not a valid one for these candidates, or null when it is. */
+const sortedJson = (value) =>
+  JSON.stringify(
+    Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  );
+
+/**
+ * One text for all forms of an intent that count as the same. The order of the items in a question
+ * and the order of the questions are left out, except for which questions are among the first
+ * `maxQuestions`: a call answers only those. The order of the requests stays.
+ */
+function canonical(intent, maxQuestions) {
+  const plain = { ...intent };
+  if (Array.isArray(plain.questions)) {
+    const asked = plain.questions.map((question) =>
+      sortedJson({ ...question, refs: [...question.refs].sort() }),
+    );
+    plain.questions = [asked.slice(0, maxQuestions).sort(), asked.slice(maxQuestions).sort()];
+  }
+  if (Array.isArray(plain.requests)) plain.requests = plain.requests.map(sortedJson);
+  return sortedJson(plain);
+}
+
+/** Why a SKU-form intent is not a valid one for the items of this entry, or null when it is. */
 function intentProblem(intent, built, skuToRef, catalog, server) {
   if (!isRecord(intent)) return 'is not an object';
-  const mapped = { ...intent };
-  if ('ref' in mapped) {
-    if (typeof mapped.ref !== 'string') return 'has a ref that is not a SKU';
-    if (!catalog.has(mapped.ref)) return `names the unknown sku "${mapped.ref}"`;
-    const ref = skuToRef.get(mapped.ref);
-    if (ref === undefined) return `names sku "${mapped.ref}", which is not one of the candidates`;
-    mapped.ref = ref;
+  const unknown = [];
+  const mapped = withItems(intent, (sku) => {
+    const ref = skuToRef.get(sku);
+    if (ref === undefined) unknown.push(String(sku));
+    return ref ?? '?';
+  });
+  const [sku] = unknown;
+  if (sku !== undefined) {
+    return catalog.has(sku)
+      ? `names sku "${sku}", which was not sent`
+      : `names the unknown sku "${sku}"`;
   }
   const parsed = server.IntentSchema.safeParse(mapped);
   if (!parsed.success) {
@@ -410,11 +492,15 @@ function checkEntry(entry, index, seenIds, catalog, server, problems) {
     return null;
   }
 
-  // The context the provider will see, built the way the server builds it.
+  // The context the provider will see, built the way the server builds it. What is not on the bill
+  // of the entry is an item that the store sells.
+  const listed = (skus) => skus.map((sku) => ({ key: sku, label: catalog.get(sku) }));
+  const offBill = [...catalog.keys()].filter((sku) => !candidates.includes(sku));
   const buildFor = () =>
     server.buildIntentContext({
       utterance: entry.utterance,
-      candidates: candidates.map((sku) => ({ key: sku, label: catalog.get(sku) })),
+      candidates: listed(candidates),
+      storeItems: listed(offBill),
       recentTurns,
       pendingClarification: pending,
     });
@@ -429,24 +515,32 @@ function checkEntry(entry, index, seenIds, catalog, server, problems) {
   ) {
     add('a recent turn would be changed by the redaction before it reaches the model');
   }
-  const skuToRef = new Map(candidates.map((sku, number) => [sku, context.candidates[number].ref]));
+  const skuToRef = new Map(
+    [...context.candidates, ...context.storeItems].map(({ ref }) => [built.keyFor(ref), ref]),
+  );
 
   const expected = entry.expected;
+  const formOf = (intent) => canonical(intent, server.MAX_QUESTIONS);
   const accepted = [];
   const expectedProblem = intentProblem(expected, built, skuToRef, catalog, server);
   if (expectedProblem !== null) add(`expected ${expectedProblem}`);
-  else accepted.push(canonical(expected));
+  else accepted.push(formOf(expected));
 
+  const alternatives = [];
   if ('alsoAccepted' in entry) {
+    if (!isText(entry.note)) add('has alsoAccepted, so its note must say why both are right');
     if (!Array.isArray(entry.alsoAccepted) || entry.alsoAccepted.length === 0) {
       add('alsoAccepted must be a non-empty list of intents');
     } else {
       entry.alsoAccepted.forEach((intent, number) => {
         const problem = intentProblem(intent, built, skuToRef, catalog, server);
         if (problem !== null) add(`alsoAccepted[${number}] ${problem}`);
-        else if (accepted.includes(canonical(intent))) {
+        else if (accepted.includes(formOf(intent))) {
           add(`alsoAccepted[${number}] repeats an intent that already counts`);
-        } else accepted.push(canonical(intent));
+        } else {
+          accepted.push(formOf(intent));
+          alternatives.push(intent);
+        }
       });
     }
   }
@@ -462,10 +556,11 @@ function checkEntry(entry, index, seenIds, catalog, server, problems) {
   return {
     id: entry.id,
     category: entry.category,
-    expectedKind: expected.kind,
     expected,
-    candidates,
-    accepted: new Set(accepted),
+    alternatives,
+    accepts: (intent) => accepted.includes(formOf(intent)),
+    /** An intent of this entry with the references that were sent in place of its SKUs. */
+    toSent: (intent) => withItems(intent, (sku) => skuToRef.get(sku)),
     buildFor,
   };
 }
@@ -510,25 +605,235 @@ async function loadEntries(file, catalog, server) {
 // ---------------------------------------------------------------------------------------------
 // Running and judging.
 
-/** Rewrites each reference of an intent as a SKU, or returns null when the reference is unknown. */
-function toSkuIntent(intent, keyFor) {
-  if (!('ref' in intent)) return { ...intent };
-  const sku = keyFor(intent.ref);
-  return sku === undefined ? null : { ...intent, ref: sku };
+const STOP_REASONS = ['end_turn', 'max_tokens', 'refusal'];
+
+/**
+ * A transport that sees each reply of the live provider on its way through and changes none. It keeps
+ * the status, the stop reason when it is one of the known words, and the number of output tokens.
+ */
+function watchReplies(transport) {
+  let latest = null;
+  const readBody = async (response, seen) => {
+    try {
+      const body = await response.json();
+      if (!isRecord(body)) return;
+      seen.stopReason = STOP_REASONS.find((reason) => reason === body.stop_reason) ?? null;
+      const tokens = body.usage?.output_tokens;
+      if (Number.isInteger(tokens)) seen.outputTokens = tokens;
+    } catch {
+      // The request was given up, or the body is not JSON: nothing more is known of the reply.
+    }
+  };
+  return {
+    async fetch(input, init) {
+      const request = {
+        seen: { status: null, stopReason: null, outputTokens: null },
+        read: Promise.resolve(),
+      };
+      latest = request;
+      const response = await transport(input, init);
+      request.seen.status = response.status;
+      if (response.ok) request.read = readBody(response.clone(), request.seen);
+      return response;
+    },
+    /** Forgets the reply seen last, before the next request. */
+    start() {
+      latest = null;
+    },
+    /** What was seen of the latest reply, or null when no request went out. */
+    async last() {
+      await latest?.read;
+      return latest?.seen ?? null;
+    },
+  };
 }
 
-/** The expected intent with its SKU written as the reference of this request. */
-function toRefIntent(entry, context) {
-  if (!('ref' in entry.expected)) return { ...entry.expected };
-  const position = entry.candidates.indexOf(entry.expected.ref);
-  return { ...entry.expected, ref: context.candidates[position].ref };
+/**
+ * Asks one question after the other. A scripted source gives the `answer` that stands beside each.
+ * Stops at once when the provider refuses a request as malformed, and tells of it in `refused`.
+ */
+async function runEntries(asked, source) {
+  const results = [];
+  for (const { entry, answer } of asked) {
+    const built = entry.buildFor();
+    if (source.fake !== null) {
+      source.fake.clearScript();
+      source.fake.script(built.context.utterance, { kind: 'intent', intent: entry.toSent(answer) });
+    }
+    source.replies?.start();
+    const signal = new AbortController().signal;
+    const started = performance.now();
+    const proposal = await source.provider.propose(built.context, signal);
+    const ms = Math.round(performance.now() - started);
+    const [refused] = source.refusals;
+    if (refused !== undefined) return { results, refused };
+    const seen = (await source.replies?.last()) ?? null;
+    const returned = proposal.ok ? withItems(proposal.intent, (ref) => built.keyFor(ref)) : null;
+    const correct = returned !== null && entry.accepts(returned);
+    results.push({ entry, proposal, returned, seen, ms, correct });
+  }
+  source.fake?.clearScript();
+  return { results, refused: null };
 }
 
-function describeWrong(entry, proposal) {
-  if (!proposal.ok) return `failure ${proposal.failure}`;
-  return proposal.intent.kind === entry.expectedKind
-    ? `${proposal.intent.kind} (different item or value)`
-    : proposal.intent.kind;
+const asExpected = (entries) => entries.map((entry) => ({ entry, answer: entry.expected }));
+
+/** Why a request has no answer, by the word the report counts it under. */
+const NO_ANSWER = {
+  timeout: 'timeout',
+  invalid: 'invalid reply',
+  cutOff: 'cut off at the token limit',
+  declined: 'declined by the model',
+  cutOffOrDeclined: 'cut off or declined, not known which',
+  unavailable: 'provider not reached or in error',
+};
+
+function noAnswerReason({ proposal, seen }) {
+  if (proposal.failure !== 'refused') return proposal.failure;
+  if (seen?.stopReason === 'max_tokens') return 'cutOff';
+  return seen?.stopReason === 'refusal' ? 'declined' : 'cutOffOrDeclined';
+}
+
+/** The reason in words, with the provider's status when it answered with an error. */
+function describeNoAnswer(result) {
+  const reason = noAnswerReason(result);
+  const status = result.seen?.status ?? null;
+  return reason === 'unavailable' && status !== null
+    ? `${NO_ANSWER[reason]} (status ${status})`
+    : NO_ANSWER[reason];
+}
+
+const VALUE_ORDER = [
+  'field',
+  'change',
+  'ref',
+  'absoluteQuantity',
+  'delta',
+  'subject',
+  'repeats',
+  'discounts',
+];
+
+function describeQuestion({ ask, of, refs, number }) {
+  const about = of !== 'named' ? of : refs.length === 0 ? 'no item given' : refs.join(' ');
+  return `${ask}(${about}${number === 0 ? '' : `, ${number}`})`;
+}
+
+/** An intent in its closed words, its SKUs and its numbers. */
+function describeIntent(intent) {
+  if (Array.isArray(intent.questions) || Array.isArray(intent.requests)) {
+    const tasks = [
+      ...(intent.questions ?? []).map(describeQuestion),
+      ...(intent.requests ?? []).map(describeIntent),
+    ];
+    return `${intent.kind}: ${tasks.join(' + ')}`;
+  }
+  const values = VALUE_ORDER.filter((name) => intent[name] !== undefined).map((name) =>
+    typeof intent[name] === 'boolean' ? `${name} ${intent[name] ? 'on' : 'off'}` : intent[name],
+  );
+  return values.length === 0 ? intent.kind : `${intent.kind}(${values.join(', ')})`;
+}
+
+const describeExpected = ({ expected, alternatives }) =>
+  [expected, ...alternatives].map(describeIntent).join(', or ');
+
+/** A request that cannot be read back yet, by what is wrong with it. */
+const UNREADY_REQUESTS = {
+  item: 'request without a single item',
+  count: 'request without a count',
+  range: 'request with a count out of range',
+};
+
+/** The word of a request that an intent makes, or null when it makes none. */
+function requestWord(intent) {
+  switch (intent.kind) {
+    case 'quantityDraft':
+      return 'setQuantity';
+    case 'relativeQuantityDraft':
+      return 'changeQuantity';
+    case 'removeDraft':
+      return 'remove';
+    case 'reviewDraft':
+      return intent.subject === 'price' ? 'checkPrice' : 'checkDiscount';
+    case 'clarify':
+      return intent.change === undefined ? null : UNREADY_REQUESTS[intent.change];
+    default:
+      return null;
+  }
+}
+
+/** What a sentence asks and wants, by the closed words of its expected intent. */
+function tasksOf(intent) {
+  const request = requestWord(intent);
+  if (request !== null) return { questions: [], requests: [request], other: [] };
+  switch (intent.kind) {
+    case 'query': {
+      const { field, ref } = intent;
+      const question =
+        field === 'repeats'
+          ? { ask: 'quantity', of: 'several' }
+          : { ask: field, of: ref === undefined ? 'all' : 'named' };
+      return { questions: [question], requests: [], other: [] };
+    }
+    case 'questions':
+      return { questions: intent.questions, requests: [], other: [] };
+    case 'several':
+      return {
+        questions: intent.questions,
+        requests: intent.requests.map(requestWord),
+        other: [],
+      };
+    default:
+      return { questions: [], requests: [], other: [intent.kind] };
+  }
+}
+
+/** How the tasks of a sentence stand together. */
+function togetherOf({ questions, requests }) {
+  if (questions.length + requests.length < 2) return [];
+  if (questions.length > 0 && requests.length > 0) return ['questions beside a request'];
+  if (requests.length > 0) return ['two or more requests'];
+  return [questions.length === 2 ? 'two questions' : 'three or more questions'];
+}
+
+/** The parts of the report that count right answers by what a sentence holds. */
+const GROUPS = [
+  { name: 'categories', title: 'category', of: ({ entry }) => [entry.category] },
+  {
+    name: 'questions',
+    title: 'kind of question',
+    of: ({ tasks }) => tasks.questions.map(({ ask }) => ask),
+  },
+  {
+    name: 'scopes',
+    title: 'items a question is about',
+    of: ({ tasks }) => tasks.questions.map(({ of }) => of),
+  },
+  { name: 'requests', title: 'kind of request', of: ({ tasks }) => tasks.requests },
+  { name: 'together', title: 'tasks in one sentence', of: ({ tasks }) => togetherOf(tasks) },
+  { name: 'others', title: 'any other intent', of: ({ tasks }) => tasks.other },
+];
+
+const percentage = (part, whole) => (whole === 0 ? 0 : Math.round((part / whole) * 1000) / 10);
+
+/** The sentences that hold each word, and how many of them were answered right. */
+function countBy(results, wordsOf) {
+  const counts = new Map();
+  for (const result of results) {
+    const words = wordsOf({ entry: result.entry, tasks: tasksOf(result.entry.expected) });
+    for (const word of new Set(words)) {
+      const count = counts.get(word) ?? { entries: 0, correct: 0 };
+      count.entries += 1;
+      if (result.correct) count.correct += 1;
+      counts.set(word, count);
+    }
+  }
+  return [...counts].map(([word, { entries, correct }]) => ({
+    word,
+    entries,
+    correct,
+    accuracyPercent: percentage(correct, entries),
+  }));
 }
 
 function nearestRank(sorted, percent) {
@@ -536,82 +841,109 @@ function nearestRank(sorted, percent) {
   return sorted[rank - 1];
 }
 
-const percentage = (part, whole) => (whole === 0 ? 0 : Math.round((part / whole) * 1000) / 10);
+/** The times of the requests after the first, or null when there was only one. */
+function timesOf(results) {
+  const times = results.map(({ ms }) => ms).sort((a, b) => a - b);
+  if (times.length === 0) return null;
+  return {
+    p50: nearestRank(times, 50),
+    p90: nearestRank(times, 90),
+    p95: nearestRank(times, 95),
+    slowest: times[times.length - 1],
+  };
+}
+
+/** The reply with the most output tokens, or null when no reply told its number. */
+function longestReply(results, server) {
+  const told = results.filter(({ seen }) => (seen?.outputTokens ?? null) !== null);
+  if (told.length === 0) return null;
+  const longest = told.reduce((a, b) => (b.seen.outputTokens > a.seen.outputTokens ? b : a));
+  return {
+    largest: longest.seen.outputTokens,
+    limit: server.MAX_REPLY_TOKENS,
+    id: longest.entry.id,
+  };
+}
 
 function summarise(model, results, server) {
-  const failures = Object.fromEntries(server.INTENT_FAILURES.map((failure) => [failure, 0]));
-  const byCategory = new Map(CATEGORIES.map((category) => [category, { entries: 0, correct: 0 }]));
-  const wrong = [];
-  let correct = 0;
-  for (const result of results) {
-    const group = byCategory.get(result.entry.category);
-    group.entries += 1;
-    if (result.correct) {
-      correct += 1;
-      group.correct += 1;
-    } else {
-      wrong.push({
-        id: result.entry.id,
-        expected: result.entry.expectedKind,
-        returned: describeWrong(result.entry, result.proposal),
-      });
-    }
-    if (!result.proposal.ok) failures[result.proposal.failure] += 1;
-  }
-  const times = results.map((result) => result.ms).sort((a, b) => a - b);
+  const noAnswer = Object.fromEntries(Object.keys(NO_ANSWER).map((reason) => [reason, 0]));
+  const unanswered = results.filter(({ proposal }) => !proposal.ok);
+  for (const result of unanswered) noAnswer[noAnswerReason(result)] += 1;
+  const wrong = results.filter(({ proposal, correct }) => proposal.ok && !correct);
+  const correct = results.length - unanswered.length - wrong.length;
+  const [first, ...others] = results;
   return {
     model,
     entries: results.length,
     correct,
     accuracyPercent: percentage(correct, results.length),
-    failures,
-    categories: [...byCategory]
-      .filter(([, group]) => group.entries > 0)
-      .map(([category, group]) => ({
-        category,
-        entries: group.entries,
-        correct: group.correct,
-        accuracyPercent: percentage(group.correct, group.entries),
-      })),
-    responseMs: {
-      p50: nearestRank(times, 50),
-      p90: nearestRank(times, 90),
-      p95: nearestRank(times, 95),
-      slowest: times[times.length - 1],
+    noAnswer,
+    ...Object.fromEntries(GROUPS.map(({ name, of }) => [name, countBy(results, of)])),
+    firstRequest: {
+      ms: first.ms,
+      outcome: first.proposal.ok ? 'answered' : describeNoAnswer(first),
     },
-    wrong,
+    responseMs: timesOf(others),
+    outputTokens: longestReply(results, server),
+    wrong: wrong.map(({ entry, returned }) => ({
+      id: entry.id,
+      expected: describeExpected(entry),
+      returned: describeIntent(returned),
+    })),
+    unanswered: unanswered.map((result) => ({
+      id: result.entry.id,
+      expected: describeExpected(result.entry),
+      reason: describeNoAnswer(result),
+    })),
   };
-}
-
-/** Runs every entry through one provider, one request at a time. */
-async function runEntries(entries, provider, fake) {
-  const results = [];
-  for (const entry of entries) {
-    const built = entry.buildFor();
-    if (fake !== null) {
-      fake.clearScript();
-      fake.script(built.context.utterance, {
-        kind: 'intent',
-        intent: toRefIntent(entry, built.context),
-      });
-    }
-    const signal = new AbortController().signal;
-    const started = performance.now();
-    const proposal = await provider.propose(built.context, signal);
-    const ms = Math.round(performance.now() - started);
-    let correct = false;
-    if (proposal.ok) {
-      const returned = toSkuIntent(proposal.intent, built.keyFor);
-      correct = returned !== null && entry.accepted.has(canonical(returned));
-    }
-    results.push({ entry, proposal, ms, correct });
-  }
-  if (fake !== null) fake.clearScript();
-  return results;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Output.
+
+function renderModel(model) {
+  const reasons = Object.entries(model.noAnswer)
+    .filter(([reason, count]) => count > 0 || reason !== 'cutOffOrDeclined')
+    .map(([reason, count]) => `${NO_ANSWER[reason]} ${count}`)
+    .join(', ');
+  const times = model.responseMs;
+  const tokens = model.outputTokens;
+  const lines = [
+    `Model: ${model.model}`,
+    `  Entries: ${model.entries}  Right: ${model.correct}  Accuracy: ${model.accuracyPercent.toFixed(1)}%`,
+    `  Wrong answers: ${model.wrong.length}  No answer: ${model.unanswered.length} (${reasons})`,
+    `  First request (ms): ${model.firstRequest.ms}, ${model.firstRequest.outcome}. Shown apart: a provider may compile the reply format on it.`,
+  ];
+  if (times !== null) {
+    lines.push(
+      `  Response time of the others (ms): p50 ${times.p50}  p90 ${times.p90}  p95 ${times.p95}  slowest ${times.slowest}`,
+    );
+  }
+  if (tokens !== null) {
+    lines.push(
+      `  Output tokens: at most ${tokens.largest} in one reply (${tokens.id}); the limit is ${tokens.limit}`,
+    );
+  }
+  if (model.unanswered.length === model.entries) {
+    lines.push('  No request was answered, so nothing is known about how well this model reads.');
+  }
+  for (const { name, title } of GROUPS) {
+    if (model[name].length === 0) continue;
+    lines.push(`  Right by ${title}:`);
+    for (const { word, entries, correct, accuracyPercent } of model[name]) {
+      lines.push(`    ${word}: ${correct} of ${entries} (${accuracyPercent.toFixed(1)}%)`);
+    }
+  }
+  lines.push(model.wrong.length === 0 ? '  Wrong answers: none' : '  Wrong answers:');
+  for (const { id, expected, returned } of model.wrong) {
+    lines.push(`    ${id}`, `      expected ${expected}`, `      came     ${returned}`);
+  }
+  if (model.unanswered.length > 0) lines.push('  Without an answer:');
+  for (const { id, expected, reason } of model.unanswered) {
+    lines.push(`    ${id}: ${reason}; expected ${expected}`);
+  }
+  return lines;
+}
 
 function renderText(report) {
   const lines = [];
@@ -620,33 +952,34 @@ function renderText(report) {
     `Utterance set: ${report.entries} ${report.entries === 1 ? 'entry' : 'entries'}. ` +
       `Providers compared: ${report.models.length}. Percentiles: nearest rank.`,
   );
-  for (const model of report.models) {
-    const failureText = Object.entries(model.failures)
-      .map(([failure, count]) => `${failure} ${count}`)
-      .join(', ');
-    lines.push(
-      '',
-      `Model: ${model.model}`,
-      `  Entries: ${model.entries}  Correct: ${model.correct}  Accuracy: ${model.accuracyPercent.toFixed(1)}%`,
-      `  Failures: ${failureText}`,
-      `  Response time (ms): p50 ${model.responseMs.p50}  p90 ${model.responseMs.p90}  p95 ${model.responseMs.p95}  slowest ${model.responseMs.slowest}`,
-      '  Accuracy by category:',
-    );
-    for (const group of model.categories) {
-      lines.push(
-        `    ${group.category}: ${group.correct} of ${group.entries} (${group.accuracyPercent.toFixed(1)}%)`,
-      );
-    }
-    if (model.wrong.length === 0) {
-      lines.push('  Wrong entries: none');
-    } else {
-      lines.push('  Wrong entries:');
-      for (const item of model.wrong) {
-        lines.push(`    ${item.id}: expected ${item.expected}, returned ${item.returned}`);
-      }
-    }
-  }
+  for (const model of report.models) lines.push('', ...renderModel(model));
+  if (report.checks.length > 0) lines.push('', 'Checks of the harness itself:');
+  for (const { check, passed, of } of report.checks) lines.push(`  ${check}: ${passed} of ${of}`);
   return `${lines.join('\n')}\n`;
+}
+
+/** What to tell when the provider refused a request as malformed. */
+function renderRefusal({ model, status, type, answeredBefore, sent, planned }) {
+  const meaning =
+    answeredBefore === 0
+      ? [
+          'Every question sends the same reply format and the same settings, so every question of ' +
+            'every call with this model would fail like this.',
+          'No answer of this model was judged. This is neither a wrong answer nor an outage, and it ' +
+            'says nothing about how well the model reads.',
+        ]
+      : [
+          'The provider answered earlier requests of this model with the same reply format and ' +
+            `settings (${answeredBefore} of them), so not every question fails like this.`,
+          'No answer of this model was judged, those earlier ones included.',
+        ];
+  return [
+    'THE PROVIDER REFUSED THE REQUEST ITSELF, as malformed.',
+    `Model: ${model}. Status: ${status}. Error type: ${type ?? 'not given'}.`,
+    ...meaning,
+    `The run stopped at once: request ${sent} of ${planned} was the last one sent.`,
+    '',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -668,66 +1001,181 @@ const scheduler = {
   },
 };
 
-/** Builds the providers to compare: the scripted fake, or one live provider per model. */
-function buildProviders(options, key, server, logger) {
-  const common = { clock, scheduler, logger };
-  if (!options.live) {
-    const fake = server.createFakeIntentProvider({ ...common, timeoutMs: options.timeoutMs });
-    return [{ label: 'fake', provider: fake, fake }];
-  }
-  return options.models.map((model) => {
-    // The key goes only into the server's own configuration loader.
-    const loaded = server.loadConfig({
-      AI_PROVIDER: 'anthropic',
-      AI_MODEL: model,
-      AI_API_KEY: key,
-      MODEL_TIMEOUT_MS: String(options.timeoutMs),
-    });
-    if (!loaded.ok) {
-      const issues = server.formatConfigIssues(loaded.issues).join('; ');
-      throw new Error(`The configuration for ${model} is not valid: ${issues}`);
-    }
-    const provider = server.createIntentProvider({ config: loaded.config, ...common });
-    return { label: model, provider, fake: null };
+/** The scripted provider, which contacts nothing. */
+function fakeSource(options, server, logger) {
+  const fake = server.createFakeIntentProvider({
+    clock,
+    scheduler,
+    logger,
+    timeoutMs: options.timeoutMs,
   });
+  return { label: 'fake', provider: fake, fake, replies: null, refusals: [] };
+}
+
+/** The live provider as the server builds it, over the given transport. */
+function liveSource({ label, model, key, transport }, options, server, logger) {
+  // The key goes only into the server's own configuration loader.
+  const loaded = server.loadConfig({
+    AI_PROVIDER: 'anthropic',
+    AI_MODEL: model,
+    AI_API_KEY: key,
+    MODEL_TIMEOUT_MS: String(options.timeoutMs),
+  });
+  if (!loaded.ok) {
+    const issues = server.formatConfigIssues(loaded.issues).join('; ');
+    throw new Error(`The configuration for ${model} is not valid: ${issues}`);
+  }
+  const replies = watchReplies(transport);
+  const refusals = [];
+  const provider = server.createLiveIntentProvider(
+    { config: loaded.config, clock, scheduler, logger },
+    { fetch: replies.fetch, onRefusedRequest: (refused) => refusals.push(refused) },
+  );
+  return { label, provider, fake: null, replies, refusals };
+}
+
+/**
+ * The live provider's own code over a transport that gives one made-up reply to every request, so
+ * that nothing leaves this machine. The model and the key are made up as well.
+ */
+function rehearsedSource(status, body, options, server, logger) {
+  const transport = () =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+  const madeUp = { label: 'fake', model: 'made-up', key: 'x'.repeat(40), transport };
+  return liveSource(madeUp, options, server, logger);
+}
+
+const REFUSED_REPLY = {
+  type: 'error',
+  error: { type: 'invalid_request_error', message: 'A made-up refusal.' },
+};
+const cutReply = (tokens) => ({
+  type: 'message',
+  role: 'assistant',
+  content: [{ type: 'text', text: '{"intent":' }],
+  stop_reason: 'max_tokens',
+  usage: { input_tokens: 1, output_tokens: tokens },
+});
+
+/** What the fake run checks of the harness itself. Each check says how many of its cases passed. */
+async function checkHarness(entries, source, options, server, logger) {
+  const checks = [];
+  const add = (check, passed) =>
+    checks.push({ check, passed: passed.filter(Boolean).length, of: passed.length });
+
+  const alternatives = entries.flatMap((entry) =>
+    entry.alternatives.map((answer) => ({ entry, answer })),
+  );
+  const accepted = await runEntries(alternatives, source);
+  add(
+    'An accepted alternative counts as right',
+    accepted.results.map(({ correct }) => correct),
+  );
+
+  const other = (entry) =>
+    [{ kind: 'repeat' }, { kind: 'stopWatch' }].find((intent) => !entry.accepts(intent));
+  const mistaken = await runEntries(
+    entries.map((entry) => ({ entry, answer: other(entry) })),
+    source,
+  );
+  add(
+    'Another answer counts as wrong',
+    mistaken.results.map(({ proposal, correct }) => proposal.ok && !correct),
+  );
+
+  const limit = server.MAX_REPLY_TOKENS;
+  const cutting = rehearsedSource(200, cutReply(limit), options, server, logger);
+  const cut = await runEntries(asExpected(entries.slice(0, 1)), cutting);
+  add(
+    'A reply cut off at the token limit is told apart',
+    cut.results.map(
+      (result) => noAnswerReason(result) === 'cutOff' && result.seen.outputTokens === limit,
+    ),
+  );
+
+  const refusing = rehearsedSource(400, REFUSED_REPLY, options, server, logger);
+  const stopped = await runEntries(asExpected(entries), refusing);
+  add('A refused request stops the run (see --show-refusal)', [
+    stopped.refused?.status === 400 &&
+      stopped.results.length === 0 &&
+      refusing.refusals.length === 1,
+  ]);
+  return checks;
+}
+
+/** What to compare: the scripted fake, a rehearsed refusal, or one live provider per model. */
+function buildSources(options, key, server, logger) {
+  if (options.showRefusal) return [rehearsedSource(400, REFUSED_REPLY, options, server, logger)];
+  if (!options.live) return [fakeSource(options, server, logger)];
+  const transport = (input, init) => globalThis.fetch(input, init);
+  return options.models.map((model) =>
+    liveSource({ label: model, model, key, transport }, options, server, logger),
+  );
 }
 
 /** Loads and checks everything, runs every provider over every entry, and prints the report. */
 async function execute(options, key) {
   const server = await loadServerModules();
   const catalog = await readCatalog();
+  if (catalog.size > server.MAX_STORE_ITEMS) {
+    throw new Error('The catalog holds more items than one request sends.');
+  }
   const entries = await loadEntries(options.utterancesFile, catalog, server);
   const logger = server.createLogger({ level: 'silent', destination: { write() {} } });
-  const providers = buildProviders(options, key, server, logger);
+  const sources = buildSources(options, key, server, logger);
+  const planned = entries.length * sources.length;
 
   if (options.live) {
-    const total = entries.length * providers.length;
     process.stderr.write(
-      `Sending ${total} billable requests to the live provider ` +
-        `(${entries.length} entries x ${providers.length} models), one at a time.\n`,
+      `Sending ${planned} billable requests to the live provider ` +
+        `(${entries.length} entries x ${sources.length} models), one at a time.\n`,
     );
   }
 
   const models = [];
-  for (const { label, provider, fake } of providers) {
-    const results = await runEntries(entries, provider, fake);
-    models.push(summarise(label, results, server));
+  let refused = null;
+  for (const source of sources) {
+    const run = await runEntries(asExpected(entries), source);
+    if (run.refused !== null) {
+      const { status, type } = run.refused;
+      const { length: answeredBefore } = run.results.filter(({ proposal }) => proposal.ok);
+      const sent = models.length * entries.length + run.results.length + 1;
+      refused = { model: source.label, status, type, answeredBefore, sent, planned };
+      break;
+    }
+    models.push(summarise(source.label, run.results, server));
   }
+  const checks =
+    options.live || options.showRefusal
+      ? []
+      : await checkHarness(entries, sources[0], options, server, logger);
 
   const report = {
     mode: options.live ? 'live' : 'fake',
-    note: options.live ? null : FAKE_NOTE,
+    note: options.live ? null : options.showRefusal ? REHEARSAL_NOTE : FAKE_NOTE,
     entries: entries.length,
     models,
+    checks,
+    refused,
   };
   process.stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : renderText(report));
 
-  const wrong = models.reduce((count, model) => count + model.wrong.length, 0);
-  if (!options.live && wrong > 0) {
+  if (refused !== null) {
+    process.stderr.write(`\n${renderRefusal(refused)}`);
+    return EXIT_REQUEST_REFUSED;
+  }
+  const missed = models.reduce((count, model) => count + model.entries - model.correct, 0);
+  if (!options.live && (missed > 0 || checks.some(({ passed, of }) => passed < of))) {
     process.stderr.write(
-      `${wrong} entries were wrong under the fake provider: the utterance set or the harness is at fault.\n`,
+      `${missed} entries were not answered right under the fake provider, or a check of the harness ` +
+        'failed: the utterance set or the harness is at fault.\n',
     );
-    return 1;
+    return EXIT_FAILED;
   }
   return 0;
 }
@@ -744,7 +1192,7 @@ async function main(argv) {
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     process.stderr.write(`${error.message}\n\n${USAGE}`);
-    return 2;
+    return EXIT_USAGE;
   }
 
   let key;
@@ -755,7 +1203,7 @@ async function main(argv) {
           'It needs --confirm-spend, to approve the spend, and the key in the AI_API_KEY ' +
           'environment variable.\n',
       );
-      return 2;
+      return EXIT_USAGE;
     }
     key = process.env.AI_API_KEY;
     if (key === undefined || key.trim() === '') {
@@ -763,7 +1211,7 @@ async function main(argv) {
         'Refused: a live run needs the key in the AI_API_KEY environment variable. ' +
           'Nothing was sent.\n',
       );
-      return 2;
+      return EXIT_USAGE;
     }
     secretText = key;
   }
@@ -775,11 +1223,11 @@ async function main(argv) {
       process.stderr.write(
         `${error.message}\n${error.problems.map((problem) => `  ${scrub(problem)}`).join('\n')}\n`,
       );
-      return 1;
+      return EXIT_FAILED;
     }
     const message = error instanceof Error ? error.message : 'unknown error';
     process.stderr.write(`Harness error: ${scrub(message)}\n`);
-    return 1;
+    return EXIT_FAILED;
   }
 }
 

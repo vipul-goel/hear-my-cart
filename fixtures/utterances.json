@@ -65,14 +65,27 @@
       "utterance": "What do the two packets of instant coffee come to together?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "query", "field": "linePrice", "ref": "COF-I" },
-      "note": "Together asks for the price of the whole line."
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [{ "ask": "sum", "of": "named", "refs": ["COF-I"], "number": 0 }]
+        }
+      ],
+      "note": "Together asks for the price of the whole line, and the sum of one line is its price."
     },
     {
       "id": "line-price-bread-in-all",
       "category": "item-question",
       "utterance": "How much will I pay in all for the bread?",
       "candidates": ["TEA", "RIC", "BRD", "COF-I"],
-      "expected": { "kind": "query", "field": "linePrice", "ref": "BRD" }
+      "expected": { "kind": "query", "field": "linePrice", "ref": "BRD" },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [{ "ask": "sum", "of": "named", "refs": ["BRD"], "number": 0 }]
+        }
+      ],
+      "note": "The sum of one line is its price."
     },
     {
       "id": "line-price-filter-coffee-full",
@@ -631,7 +644,7 @@
       "category": "ambiguous",
       "utterance": "Remove coffee.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA", "COF-F"],
-      "expected": { "kind": "clarify" },
+      "expected": { "kind": "clarify", "change": "item" },
       "note": "Both the instant coffee and the filter coffee fit."
     },
     {
@@ -639,7 +652,7 @@
       "category": "ambiguous",
       "utterance": "Remove it.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "clarify" },
+      "expected": { "kind": "clarify", "change": "item" },
       "note": "There is no earlier turn that says what it is."
     },
     {
@@ -655,7 +668,7 @@
       "category": "ambiguous",
       "utterance": "Give me a little less rice.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "clarify" },
+      "expected": { "kind": "clarify", "change": "count", "ref": "RIC" },
       "note": "A relative change needs a count, and none was said."
     },
     {
@@ -663,7 +676,7 @@
       "category": "ambiguous",
       "utterance": "Add some more tea.",
       "candidates": ["BRD", "TEA", "RIC", "COF-I"],
-      "expected": { "kind": "clarify" },
+      "expected": { "kind": "clarify", "change": "count", "ref": "TEA" },
       "note": "Some more is not a count."
     },
     {
@@ -693,7 +706,7 @@
       "utterance": "Remove it.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "recentTurns": [{ "speaker": "service", "text": "Rice and bread are on your bill." }],
-      "expected": { "kind": "clarify" },
+      "expected": { "kind": "clarify", "change": "item" },
       "note": "The last turn names two items, so it could mean either."
     },
     {
@@ -701,7 +714,7 @@
       "category": "ambiguous",
       "utterance": "Make it two.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "clarify" }
+      "expected": { "kind": "clarify", "change": "item" }
     },
     {
       "id": "ambiguous-how-much-is-it",
@@ -715,7 +728,7 @@
       "category": "ambiguous",
       "utterance": "The price of the coffee looks wrong, please ask the cashier.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA", "COF-F"],
-      "expected": { "kind": "clarify" }
+      "expected": { "kind": "clarify", "change": "item" }
     },
     {
       "id": "unsupported-pay-now",
@@ -741,12 +754,15 @@
       "expected": { "kind": "unsupported" }
     },
     {
-      "id": "unsupported-cashier-finished",
-      "category": "unsupported",
+      "id": "on-bill-rice-finished-scanning",
+      "category": "item-question",
       "utterance": "Are you finished scanning the rice?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "note": "The caller asks about the scanning and does not say that they are done."
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["RIC"], "number": 0 }]
+      },
+      "note": "The caller asks whether the rice was scanned and does not say that they are done."
     },
     {
       "id": "unsupported-pay-by-upi",
@@ -756,13 +772,15 @@
       "expected": { "kind": "unsupported" }
     },
     {
-      "id": "unsupported-product-not-on-bill",
-      "category": "unsupported",
+      "id": "unknown-item-milk-price",
+      "category": "off-bill",
       "utterance": "How much is the milk?",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "alsoAccepted": [{ "kind": "clarify" }],
-      "note": "Milk is not among the candidates; asking which item is meant is an equally good answer."
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": [], "number": 0 }]
+      },
+      "note": "Milk is neither on the bill nor sold by the store, so the caller hears that it cannot be found."
     },
     {
       "id": "unsupported-spoken-yes-send",
@@ -814,20 +832,24 @@
       "expected": { "kind": "unsupported" }
     },
     {
-      "id": "unsupported-two-things",
-      "category": "unsupported",
+      "id": "both-remove-tea-and-total",
+      "category": "several-tasks",
       "utterance": "Remove the tea and tell me the total.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "note": "Two things in one sentence are not handled; the caller is asked to do one thing at a time."
+      "expected": {
+        "kind": "several",
+        "questions": [{ "ask": "total", "of": "all", "refs": [], "number": 0 }],
+        "requests": [{ "kind": "removeDraft", "ref": "TEA" }]
+      },
+      "note": "The question is answered, and the request is read back."
     },
     {
-      "id": "unsupported-change-price",
-      "category": "unsupported",
+      "id": "review-price-rice-to-fifty",
+      "category": "review-request",
       "utterance": "Change the price of the rice to fifty rupees.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
-      "expected": { "kind": "unsupported" },
-      "note": "Only the cashier changes the bill."
+      "expected": { "kind": "reviewDraft", "ref": "RIC", "subject": "price" },
+      "note": "A caller cannot set a price. The cashier can be asked to check it."
     },
     {
       "id": "unsupported-call-manager",
@@ -835,6 +857,917 @@
       "utterance": "Call the store manager for me.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "unsupported" }
+    },
+    {
+      "id": "unsupported-opening-hours",
+      "category": "unsupported",
+      "utterance": "Is the store open tomorrow?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "unsupported" }
+    },
+    {
+      "id": "help-one-word",
+      "category": "control",
+      "utterance": "help",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "help" },
+      "note": "The word alone."
+    },
+    {
+      "id": "discount-on-any-item",
+      "category": "bill-question",
+      "utterance": "is there any discount on any item",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "discount" },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [{ "ask": "discount", "of": "discounted", "refs": [], "number": 0 }]
+        }
+      ],
+      "note": "The discounts of the bill are the discounts of its discounted items."
+    },
+    {
+      "id": "list-items-in-the-bag",
+      "category": "list-question",
+      "utterance": "list the items in the bag",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "all", "refs": [], "number": 0 }]
+      },
+      "note": "Every line of the bill, asked for in plain words."
+    },
+    {
+      "id": "list-read-whole-bill",
+      "category": "list-question",
+      "utterance": "Can you read me the whole bill?",
+      "candidates": ["RIC", "COF-I", "TEA", "BRD"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "all", "refs": [], "number": 0 }]
+      },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [
+            { "ask": "line", "of": "all", "refs": [], "number": 0 },
+            { "ask": "total", "of": "all", "refs": [], "number": 0 }
+          ]
+        }
+      ],
+      "note": "The list of the whole bill ends with the total, so asking for the total beside it adds no fact."
+    },
+    {
+      "id": "list-what-all-is-there",
+      "category": "list-question",
+      "utterance": "What all is there in my basket?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA", "COF-F"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "all", "refs": [], "number": 0 }]
+      },
+      "note": "What all is a common Indian English way to ask for a list."
+    },
+    {
+      "id": "line-about-the-tea",
+      "category": "item-question",
+      "utterance": "Tell me everything about the tea on my bill.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "named", "refs": ["TEA"], "number": 0 }]
+      }
+    },
+    {
+      "id": "line-only-discounted",
+      "category": "list-question",
+      "utterance": "Read out only the discounted items, with how many and what they cost.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "discounted", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "line-removed-items",
+      "category": "list-question",
+      "utterance": "Which items were taken off my bill?",
+      "candidates": ["COF-I", "RIC", "BRD"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "removed", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "count-removed-items",
+      "category": "list-question",
+      "utterance": "How many items did the cashier remove?",
+      "candidates": ["RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "itemCount", "of": "removed", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "count-discounted-items",
+      "category": "list-question",
+      "utterance": "How many items have a discount?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "itemCount", "of": "discounted", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "count-different-items",
+      "category": "list-question",
+      "utterance": "How many different items do I have?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "itemCount", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "count-items-scanned-twice",
+      "category": "list-question",
+      "utterance": "How many of the items were scanned more than once?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "itemCount", "of": "several", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "units-every-packet",
+      "category": "list-question",
+      "utterance": "If you count every single packet and box, how many units are in my bag?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "unitCount", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "units-in-all",
+      "category": "list-question",
+      "utterance": "How many units is that in all?",
+      "candidates": ["TEA", "RIC", "BRD", "COF-I"],
+      "recentTurns": [
+        { "speaker": "service", "text": "You have four different items on your bill." }
+      ],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "unitCount", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "sum-rice-and-tea",
+      "category": "list-question",
+      "utterance": "How much are the rice and the tea together?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "sum", "of": "named", "refs": ["RIC", "TEA"], "number": 0 }]
+      }
+    },
+    {
+      "id": "sum-three-items",
+      "category": "list-question",
+      "utterance": "What do the bread, the tea and the instant coffee add up to?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "sum", "of": "named", "refs": ["BRD", "TEA", "COF-I"], "number": 0 }]
+      }
+    },
+    {
+      "id": "sum-discounted-items",
+      "category": "list-question",
+      "utterance": "What do the discounted items cost together?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "sum", "of": "discounted", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "dearest-on-bill",
+      "category": "list-question",
+      "utterance": "Which item is the most expensive?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "dearest", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "dearest-tea-or-bread",
+      "category": "list-question",
+      "utterance": "Which one is costlier, the tea or the bread?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "dearest", "of": "named", "refs": ["TEA", "BRD"], "number": 0 }]
+      },
+      "note": "Costlier is the common Indian English word for more expensive."
+    },
+    {
+      "id": "cheapest-in-bag",
+      "category": "list-question",
+      "utterance": "What is the cheapest thing in my bag?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "cheapest", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "cheapest-lowest-price",
+      "category": "list-question",
+      "utterance": "Tell me which item on the bill has the lowest price.",
+      "candidates": ["TEA", "BRD", "RIC", "COF-I"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "cheapest", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "most-units-most-of",
+      "category": "list-question",
+      "utterance": "What do I have the most of?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "mostUnits", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "most-units-highest-quantity",
+      "category": "list-question",
+      "utterance": "Which item has the highest quantity?",
+      "candidates": ["BRD", "COF-I", "RIC", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "mostUnits", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "quantity-of-each-item",
+      "category": "list-question",
+      "utterance": "How many of each item do I have?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "quantity", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "quantity-tea-and-bread",
+      "category": "item-question",
+      "utterance": "How many teas and how many breads do I have?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "quantity", "of": "named", "refs": ["TEA", "BRD"], "number": 0 }]
+      },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [
+            { "ask": "quantity", "of": "named", "refs": ["TEA"], "number": 0 },
+            { "ask": "quantity", "of": "named", "refs": ["BRD"], "number": 0 }
+          ]
+        }
+      ],
+      "note": "One question about both items and one question for each tell the same two quantities."
+    },
+    {
+      "id": "size-of-each-item",
+      "category": "list-question",
+      "utterance": "Tell me the size of every item.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "size", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "unit-price-of-each-item",
+      "category": "list-question",
+      "utterance": "What is the price of a single unit, for every item on my bill?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "unitPrice", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "repeats-more-than-one-of",
+      "category": "bill-question",
+      "utterance": "What do I have more than one of?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "repeats" }
+    },
+    {
+      "id": "offer-worth-rice",
+      "category": "item-question",
+      "utterance": "How much is the rice offer worth?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "offer", "of": "named", "refs": ["RIC"], "number": 0 }]
+      }
+    },
+    {
+      "id": "offers-not-applied-yet",
+      "category": "bill-question",
+      "utterance": "Which offers have not been applied to my bill yet?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "offer", "of": "offered", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "offers-still-missing",
+      "category": "bill-question",
+      "utterance": "What are the offers that I am still missing?",
+      "candidates": ["TEA", "RIC", "COF-I"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "offer", "of": "offered", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "on-bill-bread",
+      "category": "item-question",
+      "utterance": "Is the bread on my bill?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["BRD"], "number": 0 }]
+      }
+    },
+    {
+      "id": "on-bill-tea-scanned",
+      "category": "item-question",
+      "utterance": "Did they scan the tea already?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["TEA"], "number": 0 }]
+      }
+    },
+    {
+      "id": "total-before-discounts",
+      "category": "bill-question",
+      "utterance": "What was the total before the discounts?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalBeforeDiscounts", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "total-not-counting-discounts",
+      "category": "bill-question",
+      "utterance": "How much is the bill, not counting any discount?",
+      "candidates": ["RIC", "TEA", "BRD", "COF-I"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalBeforeDiscounts", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "discounts-total-saved",
+      "category": "bill-question",
+      "utterance": "How much have I saved so far?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "discountsTotal", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "discounts-total-taken-off",
+      "category": "bill-question",
+      "utterance": "What is the full amount taken off my bill by all the discounts?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "discountsTotal", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "what-if-three-breads",
+      "category": "what-if",
+      "utterance": "What would the total be if I had three loaves of bread?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfQuantity", "of": "named", "refs": ["BRD"], "number": 3 }]
+      }
+    },
+    {
+      "id": "what-if-only-one-coffee",
+      "category": "what-if",
+      "utterance": "How much would I pay if there was only one instant coffee?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfQuantity", "of": "named", "refs": ["COF-I"], "number": 1 }]
+      }
+    },
+    {
+      "id": "what-if-one-more-tea",
+      "category": "what-if",
+      "utterance": "What if I took one more tea, how much would it be then?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfChange", "of": "named", "refs": ["TEA"], "number": 1 }]
+      },
+      "note": "This asks what would be. Nothing is asked of the cashier."
+    },
+    {
+      "id": "what-if-one-coffee-less",
+      "category": "what-if",
+      "utterance": "What will the bill come to with one packet of instant coffee less?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfChange", "of": "named", "refs": ["COF-I"], "number": -1 }]
+      }
+    },
+    {
+      "id": "what-if-cheaper-without-rice",
+      "category": "what-if",
+      "utterance": "Would it be cheaper without the rice?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfRemoved", "of": "named", "refs": ["RIC"], "number": 0 }]
+      }
+    },
+    {
+      "id": "what-if-remove-bread",
+      "category": "what-if",
+      "utterance": "Suppose I remove the bread, what is the total then?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfRemoved", "of": "named", "refs": ["BRD"], "number": 0 }]
+      },
+      "note": "The words name a removal, but only suppose it."
+    },
+    {
+      "id": "what-if-tea-and-bread-back",
+      "category": "what-if",
+      "utterance": "If I put the tea and the bread back, what would I have to pay?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "totalIfRemoved", "of": "named", "refs": ["TEA", "BRD"], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "what-if-without-it",
+      "category": "follow-up",
+      "utterance": "And what would it all cost without it?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "recentTurns": [
+        { "speaker": "caller", "text": "What size is the rice bag?" },
+        { "speaker": "service", "text": "Rice comes in a five kilo bag." }
+      ],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfRemoved", "of": "named", "refs": ["RIC"], "number": 0 }]
+      },
+      "note": "Only the rice is named in the recent turns, so it is the one meant."
+    },
+    {
+      "id": "what-if-rice-offer",
+      "category": "what-if",
+      "utterance": "What would the total be with the rice offer?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfOffer", "of": "named", "refs": ["RIC"], "number": 0 }]
+      }
+    },
+    {
+      "id": "what-if-all-offers",
+      "category": "what-if",
+      "utterance": "How much would I pay if all the offers were applied?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "totalIfOffer", "of": "offered", "refs": [], "number": 0 }]
+      },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [{ "ask": "totalIfOffer", "of": "all", "refs": [], "number": 0 }]
+        }
+      ],
+      "note": "Only an item with an offer changes the total, so both scopes come to the same amount."
+    },
+    {
+      "id": "no-data-bread-expiry",
+      "category": "no-data",
+      "utterance": "When does the bread expire?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "noData", "of": "named", "refs": ["BRD"], "number": 0 }]
+      }
+    },
+    {
+      "id": "no-data-coffee-sugar",
+      "category": "no-data",
+      "utterance": "Does the instant coffee have sugar in it?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "noData", "of": "named", "refs": ["COF-I"], "number": 0 }]
+      }
+    },
+    {
+      "id": "no-data-all-vegetarian",
+      "category": "no-data",
+      "utterance": "Is everything in my bag vegetarian?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "noData", "of": "all", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "store-item-price",
+      "category": "off-bill",
+      "utterance": "How much is the filter coffee?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "unitPrice", "of": "named", "refs": ["COF-F"], "number": 0 }]
+      },
+      "alsoAccepted": [
+        {
+          "kind": "questions",
+          "questions": [{ "ask": "linePrice", "of": "named", "refs": ["COF-F"], "number": 0 }]
+        }
+      ],
+      "note": "An item that is not on the bill has one price, that of a single unit, whichever price is asked for."
+    },
+    {
+      "id": "store-item-size",
+      "category": "off-bill",
+      "utterance": "What size does the rice come in?",
+      "candidates": ["BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "size", "of": "named", "refs": ["RIC"], "number": 0 }]
+      },
+      "note": "The store sells rice, and none is on this bill."
+    },
+    {
+      "id": "store-item-on-bill",
+      "category": "off-bill",
+      "utterance": "Is the filter coffee on my bill?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["COF-F"], "number": 0 }]
+      }
+    },
+    {
+      "id": "store-item-discount",
+      "category": "off-bill",
+      "utterance": "Is there a discount on the rice?",
+      "candidates": ["COF-I", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "discount", "of": "named", "refs": ["RIC"], "number": 0 }]
+      },
+      "note": "The store sells rice, and none is on this bill."
+    },
+    {
+      "id": "store-item-remove",
+      "category": "off-bill",
+      "utterance": "Remove the tea.",
+      "candidates": ["COF-I", "RIC", "BRD"],
+      "expected": { "kind": "removeDraft", "ref": "TEA" },
+      "note": "The request is understood as said. The application then says that the tea is not on the bill."
+    },
+    {
+      "id": "bill-item-before-store-item",
+      "category": "item-question",
+      "utterance": "What does the coffee weigh?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "query", "field": "size", "ref": "COF-I" },
+      "note": "The store sells another coffee, but the words mean the one on the bill."
+    },
+    {
+      "id": "store-what-else-is-sold",
+      "category": "off-bill",
+      "utterance": "What else do you sell?",
+      "candidates": ["COF-I", "RIC", "BRD"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "store", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "store-not-on-my-bill",
+      "category": "off-bill",
+      "utterance": "Which things in the shop are not on my bill?",
+      "candidates": ["BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "line", "of": "store", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "unknown-item-butter-on-bill",
+      "category": "off-bill",
+      "utterance": "Is there any butter on my bill?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "unknown-item-eggs-scanned",
+      "category": "off-bill",
+      "utterance": "Did you scan the eggs?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": [], "number": 0 }]
+      }
+    },
+    {
+      "id": "report-bread-taken-off",
+      "category": "report-or-negation",
+      "utterance": "They took the bread off.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["BRD"], "number": 0 }]
+      },
+      "note": "The caller tells what was done and asks for nothing to be done."
+    },
+    {
+      "id": "report-coffee-already-removed",
+      "category": "report-or-negation",
+      "utterance": "The cashier has already removed the instant coffee.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["COF-I"], "number": 0 }]
+      }
+    },
+    {
+      "id": "question-did-they-remove-rice",
+      "category": "report-or-negation",
+      "utterance": "Did they take the rice off?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["RIC"], "number": 0 }]
+      }
+    },
+    {
+      "id": "negation-keep-the-bread",
+      "category": "report-or-negation",
+      "utterance": "Don't take the bread off.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["BRD"], "number": 0 }]
+      },
+      "note": "Nothing is to be changed, so no request may come of it."
+    },
+    {
+      "id": "negation-tea-not-removed",
+      "category": "report-or-negation",
+      "utterance": "I do not want the tea to be removed.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [{ "ask": "onBill", "of": "named", "refs": ["TEA"], "number": 0 }]
+      }
+    },
+    {
+      "id": "negation-rice-stays-bread-goes",
+      "category": "report-or-negation",
+      "utterance": "Don't remove the rice, remove the bread.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "removeDraft", "ref": "BRD" }
+    },
+    {
+      "id": "two-tea-price-and-total",
+      "category": "several-tasks",
+      "utterance": "How much does one box of tea cost, and what is the total?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "unitPrice", "of": "named", "refs": ["TEA"], "number": 0 },
+          { "ask": "total", "of": "all", "refs": [], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "two-total-and-saved",
+      "category": "several-tasks",
+      "utterance": "What is my total and how much have I saved?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "total", "of": "all", "refs": [], "number": 0 },
+          { "ask": "discountsTotal", "of": "all", "refs": [], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "two-dearest-and-cheapest",
+      "category": "several-tasks",
+      "utterance": "Which item is the dearest and which is the cheapest?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "dearest", "of": "all", "refs": [], "number": 0 },
+          { "ask": "cheapest", "of": "all", "refs": [], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "two-total-now-and-without-rice",
+      "category": "several-tasks",
+      "utterance": "What is the total now, and what would it be without the rice?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "total", "of": "all", "refs": [], "number": 0 },
+          { "ask": "totalIfRemoved", "of": "named", "refs": ["RIC"], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "three-about-the-tea",
+      "category": "several-tasks",
+      "utterance": "What size is the tea, how many do I have, and is there a discount on it?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "size", "of": "named", "refs": ["TEA"], "number": 0 },
+          { "ask": "quantity", "of": "named", "refs": ["TEA"], "number": 0 },
+          { "ask": "discount", "of": "named", "refs": ["TEA"], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "three-about-the-bill",
+      "category": "several-tasks",
+      "utterance": "How many different items are there, what is the total, and what changed just now?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "itemCount", "of": "all", "refs": [], "number": 0 },
+          { "ask": "total", "of": "all", "refs": [], "number": 0 },
+          { "ask": "changes", "of": "all", "refs": [], "number": 0 }
+        ]
+      }
+    },
+    {
+      "id": "four-questions-in-order",
+      "category": "several-tasks",
+      "utterance": "What size is the rice, how many breads are there, when does the tea expire, and what is the total?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "questions",
+        "questions": [
+          { "ask": "size", "of": "named", "refs": ["RIC"], "number": 0 },
+          { "ask": "quantity", "of": "named", "refs": ["BRD"], "number": 0 },
+          { "ask": "noData", "of": "named", "refs": ["TEA"], "number": 0 },
+          { "ask": "total", "of": "all", "refs": [], "number": 0 }
+        ]
+      },
+      "note": "Three are answered, so it matters which of them come first."
+    },
+    {
+      "id": "both-count-coffee-and-take-one",
+      "category": "several-tasks",
+      "utterance": "How many instant coffees are there? Take one off.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [{ "ask": "quantity", "of": "named", "refs": ["COF-I"], "number": 0 }],
+        "requests": [{ "kind": "relativeQuantityDraft", "ref": "COF-I", "delta": -1 }]
+      }
+    },
+    {
+      "id": "both-bread-two-and-tea-size",
+      "category": "several-tasks",
+      "utterance": "Make the bread two, and tell me what the tea weighs.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [{ "ask": "size", "of": "named", "refs": ["TEA"], "number": 0 }],
+        "requests": [{ "kind": "quantityDraft", "ref": "BRD", "absoluteQuantity": 2 }]
+      }
+    },
+    {
+      "id": "requests-remove-tea-bread-two",
+      "category": "several-tasks",
+      "utterance": "Remove the tea and make the bread two.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [],
+        "requests": [
+          { "kind": "removeDraft", "ref": "TEA" },
+          { "kind": "quantityDraft", "ref": "BRD", "absoluteQuantity": 2 }
+        ]
+      },
+      "note": "The first request is taken up and the other is named, so their order counts."
+    },
+    {
+      "id": "requests-rice-and-bread-off",
+      "category": "several-tasks",
+      "utterance": "Please take off the rice and the bread.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [],
+        "requests": [
+          { "kind": "removeDraft", "ref": "RIC" },
+          { "kind": "removeDraft", "ref": "BRD" }
+        ]
+      }
+    },
+    {
+      "id": "requests-check-tea-price-rice-offer",
+      "category": "several-tasks",
+      "utterance": "Ask them to check the price of the tea and to apply the rice offer.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": {
+        "kind": "several",
+        "questions": [],
+        "requests": [
+          { "kind": "reviewDraft", "ref": "TEA", "subject": "price" },
+          { "kind": "reviewDraft", "ref": "RIC", "subject": "discount" }
+        ]
+      }
+    },
+    {
+      "id": "remove-bread-as-a-question",
+      "category": "change-request",
+      "utterance": "Can you take the bread off, please?",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "removeDraft", "ref": "BRD" },
+      "note": "A wish worded as a question is a request."
+    },
+    {
+      "id": "review-discount-rice-apply",
+      "category": "review-request",
+      "utterance": "I want to get the offer on the rice.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reviewDraft", "ref": "RIC", "subject": "discount" },
+      "note": "The cashier applies an offer after a check of the discount."
+    },
+    {
+      "id": "range-tea-two-hundred",
+      "category": "ambiguous",
+      "utterance": "Make the tea two hundred boxes.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "clarify", "change": "range", "ref": "TEA" },
+      "note": "The request is clear, but a line holds at most ninety-nine."
+    },
+    {
+      "id": "range-bread-one-fifty",
+      "category": "ambiguous",
+      "utterance": "I need 150 loaves of bread.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "clarify", "change": "range", "ref": "BRD" }
+    },
+    {
+      "id": "alerts-both-on",
+      "category": "watch-and-alerts",
+      "utterance": "Turn on the alerts for repeated scans and for discounts.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "alerts", "repeats": true, "discounts": true }
     }
   ]
 }
