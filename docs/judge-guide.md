@@ -52,10 +52,10 @@ The keypad leads to the same readbacks, without speaking. For one coffee, press 
 
 ## Questions to try
 
-These change nothing. The answers are for the bill as it starts. A phrase may not be understood, so the first three also have a key.
+These change nothing. The answers are for the bill as it starts, with no request open. A phrase may not be understood, so the first three also have a key.
 
 - "What is the total?", or press 3: "Your current total is one thousand one hundred forty rupees."
-- "Are there any discounts?", or press 5: "No item discount is listed."
+- "Are there any discounts?", or press 5: "Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it."
 - "What changed?", or press 4: "No item on the bill has changed since you connected."
 - "What is the unit price of the bread?": "The unit price of bread is one hundred rupees, for one loaf."
 - "What size is the rice?": "Rice comes in a 5 kg bag."

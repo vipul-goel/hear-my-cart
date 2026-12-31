@@ -78,7 +78,7 @@ This is the main part of both kinds of call. You can speak or use these keys. If
 - **0**: Help. Says the keys of this part of the call. Saying "which keys" does the same.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
-- **5**: Says the discounts on the bill.
+- **5**: Says the discounts on the bill, and the store's offers for items on the bill that are not on it yet.
 - **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the simulated cashier has your request and has not reviewed it, the status is "The simulated cashier received your request and is checking it." Asking for the status in speech does the same.
 - **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since. And it does that if the last answer said that your request was not withdrawn, and that request has since been withdrawn, approved or closed, or you have sent another.
 - **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8, but while a request is open the last sentence is then "You can ask for its status."

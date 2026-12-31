@@ -62,12 +62,14 @@ The call runs on the server, so `VOICE_FLOW` and the language model are settings
 
 It follows keyword rules:
 
-- asking for help, a repeat or the total, and questions about discounts;
-- how many there are of an item, or its price: `How many coffees?`, `How much is the bread?`;
+- asking for help, a repeat or the total, and questions about discounts, offers and changes: `Which offers am I missing?`, `What changed?`;
+- how many there are of an item, its price or its size: `How many coffees?`, `How much is the bread?`;
+- the whole bill, counts, sums and what the total would be: `What is on my bill?`, `How many items are in my bag?`;
 - a new quantity or a removal: `Remove the bread.`, or `Ask them to make it one.` right after a question about the coffee;
-- a price or discount review: `Ask them to check the rice discount.`
+- a price or discount review: `Ask them to check the rice discount.`;
+- several of these in one sentence.
 
-To most other sentences the call answers "I can't help with that. Say help to hear what you can ask.", and from the second time in a row "I can't help with that. Press 0 for help." It cannot turn on alerts or follow an item, and no key does.
+To most other sentences the call answers, on the sample bill, "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.", and from the second time in a row "I can't help with that. Press 0 for help." It cannot turn on alerts or follow an item, and no key does.
 
 ### The built page
 
@@ -82,7 +84,7 @@ The first command builds the register page into `apps/web/dist`. The second star
 
 - **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and asks for a choice: "demo" for a solo demo, or "code" for a staffed checkout. 1 and 2 do the same.
 - **Pairing.** The caller says or types the six-digit code that the cashier reads out, hears the lane and the store, and says "yes" or presses 1. The cashier then accepts. Until then the call says nothing about the bill.
-- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
+- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts and the offers that are not on the bill yet. Up to three questions in one spoken sentence are answered. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
 - **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back as a question and says how to answer it. Only a clear "yes" or a fresh press of 1 after that sends it, and a clear "no" or 2 cancels it. The server decides whether a "yes" counts, never the language model: it must be the whole answer, and it must come late enough to have been begun after the question had ended. So wait until the call has finished speaking, then say a plain "yes". One said over the message, or one that comes so soon that it may have been begun too early, is asked for again. That can also happen to one said straight after the message. The 1 key has no such limit once the message has finished. [Section 6.5 of the features](docs/FEATURES.md#65-confirmation-discipline) has the whole rule, and [section 9.1 of the technical requirements](docs/TRD.md#91-input-modes-and-turns) says what it rests on. The call cannot tell who spoke, so a clear "yes" from someone nearby at that moment can count too; the cashier still decides. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
 - **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
@@ -104,18 +106,18 @@ Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge
 
 ## What the AI does
 
-The language model has one job: it turns a caller's sentence into one proposed intent from a fixed list, such as a question about the total or a request to make the coffee one. The server checks that proposal against a strict schema and the current bill, and drops what does not fit.
+The language model has one job: it turns a caller's sentence into a proposed list of questions and requests of fixed kinds, such as a question about the total or a request to make the coffee one. The server checks that proposal against a strict schema, the caller's own words and the current bill, and drops what does not fit. The server takes up one request at a time.
 
 The model never:
 
-- writes a spoken fact. Every item, count and amount comes from fixed sentences filled from the register;
+- writes a spoken fact. Every item, count and amount comes from fixed sentences filled from the register and the store's list;
 - changes the bill, or confirms, sends, approves or withdraws a request;
 - chooses a lane or a call;
 - receives the code when the caller says or types it to pair, or the caller's number. At the welcome and during pairing the server reads speech itself, from fixed lists of words. It also removes long runs of digits from what the caller says before the model gets it.
 
 Keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call asks the caller to say it again, and names the keypad from the second failure in a row on. A correction can be prepared by keys alone.
 
-The chosen model is `claude-opus-5-5`. In one comparison run it read all 97 scripted sentences it was given as meant, with a median of 1106 ms. [Section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures for the three models compared. They are times for typed text, not for a phone call.
+The chosen model is `claude-opus-5-5`. In one comparison run it read all 97 scripted sentences it was given as meant, with a median of 1106 ms. [Section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures for the three models compared. They are times for typed text, not for a phone call. That run was made before a sentence could hold several questions and requests. The present form of the model's reply has not been tried on a live model yet.
 
 ## Setting up the phone side
 
