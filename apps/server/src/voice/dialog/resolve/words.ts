@@ -61,6 +61,8 @@ export function stem(word: string): string {
 const UNIT_NUMBERS: ReadonlyMap<string, number> = new Map([
   ['zero', 0],
   ['one', 1],
+  // Said for "one" in an English sentence too: "coffee ek kam kar do".
+  ['ek', 1],
   ['two', 2],
   ['three', 3],
   ['four', 4],
@@ -1445,12 +1447,12 @@ const INDEFINITE_WORDS: ReadonlySet<string> = new Set([
   'most',
 ]);
 
-/** Words that are a count of one or twelve by themselves: "another", "a single", "a dozen". */
+/** Words that are a count of one by themselves: "another", "a single". */
 const COUNT_WORDS: ReadonlyMap<string, number> = new Map([
   ['another', 1],
   ['single', 1],
-  ['dozen', 12],
 ]);
+const DOZEN = 'dozen';
 /** "A" or "an" is a count of one before the noun of an item or a unit: "take a packet off". */
 const ARTICLES: ReadonlySet<string> = new Set(['a', 'an']);
 
@@ -1609,6 +1611,11 @@ export function isPronounOne(said: Pick<Said, 'tokens' | 'nouns'>, index: number
   }
   const before = wordAt(tokens, index - 1);
   if (before !== undefined && (ORDINALS.has(before) || before === LAST)) return true;
+  // "Coffee, just the one, please" and "make that one" say how many, and "just the one on offer"
+  // which.
+  const lead = `${wordAt(tokens, index - 2) ?? ''} ${before ?? ''}`;
+  const closes = next === undefined || next === 'please' || next === 'thanks' || next === 'then';
+  if (/^(?:just the|only the|make that)$/u.test(lead) && closes) return false;
   for (let back = 1; back <= PRONOUN_REACH; back += 1) {
     const token = tokens[index - back];
     if (token === undefined || token.kind === 'break') return false;
@@ -1643,10 +1650,27 @@ function continuesNumber(word: string | undefined): boolean {
  * "a hundred and fifty", "one hundred fifty"). Words that cannot make one number are separate
  * numbers: "four eight two" is three. Undefined when no number starts there.
  */
-export function numberAt(
-  tokens: readonly Token[],
-  start: number,
-): { readonly value: number; readonly end: number } | undefined {
+export function numberAt(tokens: readonly Token[], start: number): NumberSaid | undefined {
+  // "A dozen", "half a dozen", "two dozen".
+  const half = wordAt(tokens, start) === 'half';
+  const article = ARTICLES.has(wordAt(tokens, half ? start + 1 : start) ?? '');
+  const place = start + (half ? 1 : 0) + (article ? 1 : 0);
+  if (wordAt(tokens, place) === DOZEN) return { value: half ? 6 : 12, end: place + 1 };
+  // "A pair of breads".
+  const pair = article && wordAt(tokens, place) === 'pair' && wordAt(tokens, place + 1) === 'of';
+  if (pair && !half) return { value: 2, end: place + 1 };
+  const said = plainNumberAt(tokens, start);
+  if (said === undefined || wordAt(tokens, said.end) !== DOZEN) return said;
+  return { value: said.value * 12, end: said.end + 1 };
+}
+
+interface NumberSaid {
+  readonly value: number;
+  readonly end: number;
+}
+
+/** The number said from `start`, without the dozens. */
+function plainNumberAt(tokens: readonly Token[], start: number): NumberSaid | undefined {
   const first = tokens[start];
   if (first === undefined) return undefined;
   if (first.kind === 'digits') return { value: Number(first.text), end: start + 1 };
@@ -1864,9 +1888,27 @@ function asksByAmount(said: Said, words: readonly string[]): boolean {
   return !tells && freeWord(RELATIVE_PARTICLES) && hasCount(said);
 }
 
-/** The words give an amount that is not a count: "some", "a few", "a bit". */
-export function hasIndefiniteAmount(said: Said): boolean {
-  return hasAny(said, INDEFINITE_WORDS);
+/** What "some", "few" and "half" say of something other than goods: "some other time", "half price". */
+const NOT_OF_GOODS: ReadonlySet<string> = new Set([
+  ...['other', 'time', 'day', 'days', 'reason', 'mistake', 'error', 'problem', 'people', 'friends'],
+  ...['guests', 'kind', 'sort', 'place', 'shop', 'price', 'rate', 'weeks', 'months', 'hours'],
+  ...['likely', 'later', 'late', 'early', 'heavy', 'expensive', 'dear', 'costly', 'much'],
+]);
+
+/** The words give an amount that is not a count: "some", "a few", "a bit", not "half a dozen". */
+export function hasIndefiniteAmount({ tokens }: Said): boolean {
+  return tokens.some(({ kind, text }, index) => {
+    if (kind !== 'word' || !INDEFINITE_WORDS.has(text)) return false;
+    if (numberAt(tokens, index) !== undefined) return false;
+    const before = wordAt(tokens, index - 1) ?? '';
+    // "At most two", "the whole lot", "that little bag".
+    if (text === 'most' && before === 'at') return false;
+    if (text === 'lot' && (before === 'whole' || before === 'the')) return false;
+    // "Every bit counts", "every little bit of it".
+    if (before === 'every' || wordAt(tokens, index - 2) === 'every') return false;
+    if (text === 'little' && !ARTICLES.has(before) && before !== 'very') return false;
+    return !NOT_OF_GOODS.has(wordAt(tokens, index + 1) ?? '') && !timeAt(tokens, index + 1);
+  });
 }
 
 /** The words, or the text they came from, speak of money or a price. */

@@ -1,3 +1,4 @@
+import { followsHindiVerb, insideHindiVerb } from './hindi.js';
 import {
   AWAY,
   DETERMINERS,
@@ -94,7 +95,9 @@ export const PEOPLE = set(
   ...['sister', 'brother', 'friend', 'neighbour', 'neighbor', 'kid', 'kids', 'child', 'children'],
   ...['doctor', 'maid', 'helper', 'driver', 'uncle', 'aunty', 'aunt', 'colleague', 'somebody'],
   ...['someone', 'nobody', 'everybody', 'everyone', 'anybody', 'anyone', 'shopkeeper', 'people'],
-  ...['guests', 'grandson', 'granddaughter', 'family', 'cousin'],
+  ...['guests', 'grandson', 'granddaughter', 'family', 'cousin', 'grandma', 'grandpa', 'granny'],
+  ...['grandmother', 'grandfather', 'mummy', 'papa', 'amma', 'appa', 'dadi', 'nani', 'baby'],
+  ...['sons', 'daughters', 'friends', 'neighbours', 'neighbors', 'customer', 'customers', 'nurse'],
 );
 /** Words that are always the one who does something. */
 const SUBJECTS = set('i', 'we', 'they', 'he', 'she');
@@ -125,12 +128,18 @@ const SAYING = set(
   ...['mentioned', 'show', 'shows', 'showed', 'tell', 'told', 'ask', 'asked', 'asking', 'confirm'],
   ...['check', 'understand', 'understood', 'seems', 'seem', 'explain', 'afraid', 'certain'],
   ...['promised', 'insisted', 'complained', 'ensure', 'telling', 'wondered', 'watched', 'seeing'],
+  ...['checking', 'confirming', 'explaining', 'finding', 'reading', 'showing', 'verify', 'recheck'],
+  ...['imagine', 'doubt', 'bet', 'reckon', 'suspect', 'assume', 'assumed', 'presume', 'expect'],
+  ...['expected', 'swear', 'promise', 'realise', 'realised', 'realize', 'realized', 'worry'],
 );
 /** Verbs of having someone do something: "let them take it off", "help me remove it". */
 const HAVING_DONE = set(
   ...['let', 'make', 'have', 'help', 'get', 'ask', 'tell', 'want', 'need', 'letting', 'allowing'],
-  ...['helping', 'making', 'getting', 'asking', 'telling', 'lets', 'makes', 'helps'],
+  ...['helping', 'making', 'getting', 'asking', 'telling', 'lets', 'makes', 'helps', 'made', 'had'],
+  ...['helped'],
 );
+/** Those of them by which a caller tells what someone did: "I had them take it off". */
+const HAD_DONE = set('had', 'let', 'made');
 const HAD_SAID = set('told', 'asked');
 /** Verbs that take someone and what is said to them: "tell her I do not want it". */
 const TELLS_SOMEONE = set(
@@ -153,11 +162,16 @@ const LINKS = set(
   ...['unless', 'once', 'until', 'till', 'although', 'though', 'cos'],
 );
 const DENYING = set('not', 'never');
-/** Verbs that go on with another one: "go check it", "want to", "try". */
-const GOING_ON = set('go', 'come', 'try', 'let', 'make', 'help', 'double');
+/** Verbs that go on with another one: "go check it", "want to", "try", "don't you dare". */
+const GOING_ON = set('go', 'come', 'try', 'let', 'make', 'help', 'double', 'dare');
 
-/** Words between a subject and its verb that make it a habit: "they always add something". */
-export const HABITS = set('always', 'usually', 'often', 'sometimes', 'normally', 'generally');
+/**
+ * Words between a subject and its verb that make it a habit, or say that it was not done after all:
+ * "they always add something", "I nearly put it back".
+ */
+export const HABITS = set(
+  ...['always', 'usually', 'often', 'sometimes', 'normally', 'generally', 'nearly', 'almost'],
+);
 
 /** Words before a clause that says which one is meant: "everything I bought". */
 const MEANT_BY = set(
@@ -178,7 +192,7 @@ const TAKES_NOTHING = set(
   ...['coming', 'going', 'visiting', 'staying', 'arriving', 'leaving', 'travelling', 'finishing'],
   ...['fasting', 'waiting', 'morning', 'evening', 'wedding', 'nothing', 'thing', 'anything'],
 );
-/** What may follow "ditch it", so that the word before "it" is a verb that no list holds. */
+/** What may follow "yeet it", so that the word before "it" is a verb that no list holds. */
 const AFTER_IT = set(
   'from',
   'please',
@@ -198,16 +212,41 @@ const AFTER_IT = set(
 /** The words of a run, with the clause that is being read. */
 interface Run {
   readonly words: Words;
+  /** What was said before them, up to the mark that parts the two. */
+  readonly before: Words;
   /** Where the clause says something: past small words and "I think". */
   readonly body: number;
   readonly isItemWord: (word: string) => boolean;
 }
 
+/** True for a word that is known to be something else than the plain form of a verb. */
+const isNoPlainVerb = (word: string, isItemWord: (word: string) => boolean): boolean =>
+  isItemWord(word) ||
+  isNumber(word) ||
+  neverEnds(word) ||
+  /(?:ing|ed|ly|s)$/u.test(word) ||
+  [FACT_NOUNS, PEOPLE, AWAY, DETERMINERS, GAPS, POINTERS, SUBJECTS].some((all) => all.has(word)) ||
+  set('in', 'on', 'up', 'down', 'over', 'under', 'around', 'near', 'you', 'me').has(word);
+
+/** True when the clause opens with a verb that no list holds, and its object: "yeet the bread". */
+function opensWithOther({ words, body, isItemWord }: Run): boolean {
+  const next = words[body + 1] ?? '';
+  const named = DETERMINERS.has(next) && isItemWord(words[body + 2] ?? '');
+  return (named || POINTERS.has(next)) && !isNoPlainVerb(words[body] ?? '', isItemWord);
+}
+
 /** True for a word that is a verb in some form, wherever it is not used as a noun. */
-function isVerb({ words, isItemWord }: Run, at: number): boolean {
+function isVerb(run: Run, at: number): boolean {
+  const { words, isItemWord } = run;
   const word = words[at] ?? '';
-  if (isItemWord(word) || BEFORE_NOUNS.has(words[at - 1] ?? '')) return false;
-  if (ALSO_NOUNS.has(word) && FACT_NOUNS.has(words[at - 1] ?? '')) return false;
+  // What stands before the first word of a clause says nothing of it: "no forget it".
+  const before = at === run.body ? '' : (words[at - 1] ?? '');
+  if (isItemWord(word) || BEFORE_NOUNS.has(before)) return false;
+  if (ALSO_NOUNS.has(word) && FACT_NOUNS.has(before)) return false;
+  if (at === run.body && opensWithOther(run)) return true;
+  // "Before I pay", "to save a bit": what follows someone, or an opening "to", is the verb.
+  const doer = SUBJECTS.has(before) || (before === 'you' && words[at - 2] !== 'thank');
+  if ((doer || (before === 'to' && at === run.body + 1)) && !GAPS.has(word)) return true;
   return (
     isPast(word) ||
     isTaskVerb(word) ||
@@ -310,19 +349,38 @@ function verbBefore({ words }: Run, person: number): string {
   return DETERMINERS.has(before) ? (words[person - 2] ?? '') : before;
 }
 
+/** True when the person whom words name last is the caller's own: "my wife", and not "the lady". */
+export function namesOwnLast(words: Words): boolean {
+  const named = words.findLastIndex((word) => PEOPLE.has(word));
+  return /^(?:my|our)$/u.test(words[named - 1] ?? '');
+}
+
 /**
  * "My wife says take the rice off", "my mother is saying one coffee is enough": someone of the
  * caller's own, whose words are read as the caller's.
  */
-function passesOn({ words, body }: Run, last: number): boolean {
+function passesOn({ words, body, before }: Run, last: number): boolean {
   if (!set('says', 'saying', 'thinks', 'feels').has(words[last] ?? '')) return false;
-  const isOwn = (word: string, at: number): boolean =>
-    (word === 'my' || word === 'our') && PEOPLE.has(words[at + 1] ?? '');
-  // "My wife is on the phone, she says": the one who was named before.
-  const spoken = /^(?:he|she|they)$/u.test(words[body] ?? '') && words.slice(0, body).some(isOwn);
+  const own = /^(?:my|our)$/u.test(words[body] ?? '') && PEOPLE.has(words[body + 1] ?? '');
+  // "My wife is on the phone, she says": the one who was named last.
+  const spoken =
+    /^(?:he|she|they)$/u.test(words[body] ?? '') &&
+    namesOwnLast([...before, ...words.slice(0, body)]);
   const denied = words.slice(body, last).some((word) => DENYING.has(word) || HABITS.has(word));
-  return (isOwn(words[body] ?? '', body) || spoken) && !denied;
+  return (own || spoken) && !denied;
 }
+
+/** "He put it in without asking", "without telling me": complete, and nothing said goes with it. */
+const endsWithoutAsking = ({ words }: Run, last: number): boolean => {
+  const ing = OBJECT_PERSONS.has(words[last] ?? '') ? last - 1 : last;
+  return words[ing - 1] === 'without' && (words[ing] ?? '').endsWith('ing');
+};
+
+/** Several people with no "the" or "my" are company, and are made to do nothing: "we had guests". */
+const hadAsCompany = ({ words }: Run, person: number): boolean =>
+  words[person - 1] === 'had' &&
+  PEOPLE.has(words[person] ?? '') &&
+  /^(?:people|family|children|\w+s)$/u.test(words[person] ?? '');
 
 const PAST_DAYS = set('yesterday', 'last', 'ago', 'earlier');
 
@@ -359,18 +417,28 @@ function takesVerb(run: Run, last: number, at: number): boolean {
   const ofIt = words[at + 1] === 'it' || words[at + 1] === 'them';
   if (ofIt && isTaskVerb(verb) && set('about', 'for', 'of', 'with', 'from').has(word)) return false;
   if (word === 'it' && set('check', 'confirm', 'forget').has(words[last - 1] ?? '')) return false;
+  // "Under no circumstances remove the tea."
+  const never = words[last - 1] === 'no' && /^(?:circumstances|account|means|case)$/u.test(word);
+  if (never) return true;
+  // "The other one is not take it off": no plain verb goes with "is not".
+  if (word === 'not' && BE.has(words[last - 1] ?? '') && last - 1 > body) return false;
   if (neverEnds(word) || SUBJECTS.has(word) || WANTS.has(word)) return true;
   // "It did not come, please add it", "I have to go, please remove it".
   const polite = set('please', 'kindly').has(words[at - 1] ?? '');
   if (polite && (word === 'come' || word === 'go')) return false;
+  if (endsWithoutAsking(run, last)) return false;
   if (GOING_ON.has(word)) return true;
   if (word === 'you') return words[last - 1] !== 'thank';
-  // "I saw them take it off", "I hope you take it off".
-  if (SAYING.has(verbBefore(run, last)) || (SAYING.has(word) && !isPast(word))) return true;
-  if (HAVING_DONE.has(verbBefore(run, last))) {
-    const doer = words[last] === 'it' ? set('let', 'make', 'help') : HAVING_DONE;
-    const mover = words[last - 2] ?? '';
-    return doer.has(verbBefore(run, last)) && !SUBJECTS.has(mover);
+  // "I saw them take it off", "I hope you take it off", and not "it is not showing please fix it".
+  const says = SAYING.has(word) && !isPast(word) && !(polite && word.startsWith('show'));
+  if (SAYING.has(verbBefore(run, last)) || says) return true;
+  const having = verbBefore(run, last);
+  if (HAVING_DONE.has(having)) {
+    // "I want them take it off" asks for it. "I had them take it off" tells of it, and "would they
+    // let me take it off" asks whether they would.
+    const caller = set('i', 'we').has(words[words.lastIndexOf(having, last) - 1] ?? '');
+    const doer = word !== 'it' || set('let', 'make', 'help').has(having);
+    return doer && !(caller && !HAD_DONE.has(having)) && !hadAsCompany(run, last);
   }
   // "My son put one more", and not "the rice, put it back".
   if (PEOPLE.has(word) && (SAME_PAST.has(verb) || word.endsWith('s') || word === 'people')) {
@@ -383,8 +451,10 @@ function takesVerb(run: Run, last: number, at: number): boolean {
 function takesClause(run: Run, last: number): boolean {
   const word = run.words[last] ?? '';
   if (word === 'in' || word === 'on') return !holdsVerb(run, run.body, last);
-  if (passesOn(run, last)) return false;
+  if (passesOn(run, last) || endsWithoutAsking(run, last)) return false;
   if (neverEnds(word) || SUBJECTS.has(word) || WANTS.has(word) || SAYING.has(word)) return true;
+  // "Check that the bread is off", "make sure that they removed it".
+  if (word === 'that' && SAYING.has(run.words[last - 1] ?? '')) return true;
   // "Tell her I do not want it", and not "can you hear me I want it off".
   return TELLS_SOMEONE.has(verbBefore(run, last)) || GOING_ON.has(word);
 }
@@ -409,8 +479,10 @@ function isPlainVerb(run: Run, last: number, at: number): boolean {
   const next = words.slice(at + 1).find((word) => word !== 'please' && word !== 'kindly') ?? '';
   if (!isTaskVerb(verb)) return isUnlistedVerb(run, last, at);
   const complete = holdsVerb(run, run.body, last);
-  // "I asked for the price review", "a discount review on the rice": here the word is a noun.
-  const noun = ALSO_NOUNS.has(verb) && FACT_NOUNS.has(words[at - 1] ?? '');
+  // "I asked for the price review", "a discount review on the rice", "cancel the bread check": here
+  // the word is a noun.
+  const ofItem = run.isItemWord(words[at - 1] ?? '') && asksForDoing(run);
+  const noun = ALSO_NOUNS.has(verb) && (FACT_NOUNS.has(words[at - 1] ?? '') || ofItem);
   if (noun && set('', 'on', 'in', 'up', 'down').has(next)) return false;
   if (next === '') {
     // "Please add", "kindly correct": the polite word makes it a request.
@@ -435,7 +507,7 @@ function isPlainVerb(run: Run, last: number, at: number): boolean {
   return !takesVerb(run, last, at);
 }
 
-/** A verb that no list holds, by the way it is built: "the bread is stale ditch it". */
+/** A verb that no list holds, by the way it is built: "the bread is stale yeet it". */
 function isUnlistedVerb(run: Run, last: number, at: number): boolean {
   const { words, isItemWord } = run;
   const verb = words[at] ?? '';
@@ -447,20 +519,7 @@ function isUnlistedVerb(run: Run, last: number, at: number): boolean {
     // "Please hold the tea" shows the verb by its polite word.
     return false;
   }
-  const known =
-    isVerb(run, at) ||
-    isItemWord(verb) ||
-    FACT_NOUNS.has(verb) ||
-    PEOPLE.has(verb) ||
-    neverEnds(verb) ||
-    AWAY.has(verb) ||
-    DETERMINERS.has(verb) ||
-    GAPS.has(verb) ||
-    POINTERS.has(verb) ||
-    SUBJECTS.has(verb) ||
-    isNumber(verb) ||
-    /(?:ing|ed|ly|s)$/u.test(verb) ||
-    set('in', 'on', 'up', 'down', 'over', 'under', 'around', 'near', 'you', 'me').has(verb);
+  const known = isVerb(run, at) || isNoPlainVerb(verb, isItemWord);
   return !known && (polite || holdsVerb(run, run.body, last)) && !takesVerb(run, last, at);
 }
 
@@ -489,11 +548,15 @@ function isInverted(run: Run, last: number, at: number): boolean {
   const named = mayAsk && set('the', 'my', 'our', 'this', 'that').has(next);
   const asked = ASKED_OF.has(next) && !(HAVE.has(verb) && next === 'it' && verb !== 'has');
   if (!asked && !named) return false;
-  // "The bread is there twice" tells.
-  if (next === 'there' && run.isItemWord(word)) return false;
+  // "The bread is there twice" and "remove the bread was the idea of my son" tell.
+  if ((next === 'there' || (verb === 'was' && named)) && run.isItemWord(word)) return false;
   // "That is it", with nothing asked.
   if (next === 'it' && (word === 'that' || word === 'this')) return false;
-  if (neverEnds(word) || WANTS.has(word) || SUBJECTS.has(word) || word === 'you') return false;
+  // "The tea I've changed my mind about can you lose it": nothing else can follow "about" there.
+  const ended = modal && PREPOSITIONS.has(word) && word !== 'to';
+  if ((neverEnds(word) && !ended) || WANTS.has(word) || SUBJECTS.has(word) || word === 'you') {
+    return false;
+  }
   return waitingQuestion(run, last) < 0;
 }
 
@@ -557,6 +620,15 @@ function leavesOpen({ words, isItemWord }: Run, subject: number): boolean {
   );
 }
 
+/** True when words without a verb ask by themselves: "rice out please", "bread off", "one tea please". */
+function wishesAlone({ words, body, isItemWord }: Run, last: number, at: number): boolean {
+  const said = words.slice(body, last + 1);
+  const goes = AWAY.has(words[last] ?? '') && last > body;
+  return (
+    said.some(isItemWord) && (goes || words[at - 1] === 'please' || words[at - 1] === 'kindly')
+  );
+}
+
 /** Someone or "it" with a verb: "they charged me twice", "it is too costly", "I want only one". */
 function isStatement(run: Run, last: number, at: number): boolean {
   const { words, isItemWord } = run;
@@ -564,7 +636,14 @@ function isStatement(run: Run, last: number, at: number): boolean {
   const before = words[last] ?? '';
   // "The tea, I mean the rice": said in the middle of anything.
   if (word === 'i' && words[at + 1] === 'mean') return !ASKING_WORDS.has(before);
-  const whole = holdsVerb(run, run.body, last) || exclaims(words, run.body);
+  // "(I came for rice and) tea | the bread got in by accident": a name, and another with its verb.
+  const isName = (one: string): boolean => isItemWord(one) || DETERMINERS.has(one);
+  const named = isItemWord(before) && words.slice(run.body, last).every(isName);
+  if (named && DETERMINERS.has(word) && isItemWord(words[at + 1] ?? '')) {
+    return isNounWithVerb(run, last, at);
+  }
+  const whole =
+    holdsVerb(run, run.body, last) || exclaims(words, run.body) || wishesAlone(run, last, at);
   if (!whole || takesClause(run, last)) return false;
   if (SUBJECTS.has(word)) {
     if (before === 'that') return false;
@@ -599,8 +678,10 @@ function isNounWithVerb(run: Run, last: number, at: number): boolean {
   const people = /\bwe are(?: only| just| all)?$/u.test(words.slice(0, last).join(' '));
   if (!opens || isTaskVerb(before) || (isNumber(before) && !people)) return false;
   if (before === 'in' || before === 'on') return false;
-  // "Instant coffee is": a name of two words opens at its first.
-  if (!DETERMINERS.has(word) && (isItemWord(before) || DETERMINERS.has(before))) return false;
+  // "Instant coffee is": a name of two words opens at its first. "Two breads please one is not
+  // enough" has a word between them.
+  const beside = last === at - 1 && (isItemWord(before) || DETERMINERS.has(before));
+  if (!DETERMINERS.has(word) && beside) return false;
   if (isNumber(word) && before === 'one') return false;
   for (let verb = at + 1; verb < Math.min(words.length, at + 7); verb += 1) {
     const one = words[verb] ?? '';
@@ -639,9 +720,13 @@ function isTakingBack(run: Run, last: number, at: number): boolean {
         const tells = words.slice(at + 1, at + 5).some((word) => BE.has(word) || HAVE.has(word));
         return next === 'need' || (isItemWord(next ?? '') && !tells);
       }
-      // "There is no bread" and "they said no": the word is part of what is told.
+      // "There is no bread" and "they said no": the word is part of what is told. "Next time no
+      // bread" says when.
       if (isVerb(run, last) || neverEnds(before)) return false;
+      if (/^(?:time|week|month|day)$/u.test(before)) return false;
       if (next === undefined) return holdsVerb(run, run.body, last);
+      // "The rice no take it off", and not "no change to the tea".
+      if (isTaskVerb(next) && opensObject(run, words[at + 2] ?? '')) return true;
       return AFTER_NO.has(next) || isItemWord(next) || isNumber(next);
     case 'not':
       return NEEDED.has(next ?? '') && !neverEnds(before) && holdsVerb(run, run.body, last);
@@ -655,17 +740,31 @@ function isAmount(run: Run, last: number, at: number): boolean {
   const { words } = run;
   const word = words[at] ?? '';
   const next = words[at + 1] ?? '';
-  if (asksForDoing(run) || !holdsVerb(run, run.body, last) || takesClause(run, last)) return false;
-  // "I am paying two hundred" takes the number, and "my guests are coming" does not.
   const doing = words[last] ?? '';
-  if (isVerb(run, last) || isNumber(doing)) return false;
+  const rest = words.slice(at, at + 7);
+  if (asksForDoing(run) || !holdsVerb(run, run.body, last)) return false;
+  // "Oh I nearly forgot one more bread please": it is asked for now.
+  const recalled = doing === 'forgot' && rest.includes('please');
+  if (!recalled && (takesClause(run, last) || isVerb(run, last))) return false;
+  // "If it is over fifty please."
+  if (set('over', 'under', 'above', 'below', 'around', 'least', 'most').has(doing)) return false;
+  // "I am paying two hundred" takes the number, and "my guests are coming" does not.
+  if (isNumber(doing)) return false;
   if (doing.endsWith('ing') && !TAKES_NOTHING.has(doing)) return false;
   if ((word === 'less' || word === 'minus') && (isNumber(next) || next === 'it')) return true;
   if ((word === 'just' || word === 'only') && isNumber(next)) return true;
   if (!isNumber(word) && word !== 'another') return false;
-  const rest = words.slice(at, at + 7);
+  // "I do not need this one."
+  if (word === 'one' && DETERMINERS.has(words[at - 1] ?? '')) return false;
   return rest.some((one) => set('please', 'kindly', 'less', 'fewer', 'enough').has(one));
 }
+
+/** "The tea is too much for me off it goes": the word of taking away stands first. */
+const isOffItGoes = ({ words }: Run, last: number, at: number): boolean =>
+  AWAY.has(words[at] ?? '') &&
+  /^(?:it|that|this|they|those|these)$/u.test(words[at + 1] ?? '') &&
+  /^(?:go|goes|comes?)$/u.test(words[at + 2] ?? '') &&
+  !neverEnds(words[last] ?? '');
 
 /** "Not the rice the bread": the item said after one that is left out. */
 function isAfterContrast(run: Run, last: number, at: number): boolean {
@@ -699,25 +798,37 @@ function begins(run: Run, last: number, at: number): boolean {
     isStatement(run, last, at) ||
     isTakingBack(run, last, at) ||
     isAfterContrast(run, last, at) ||
+    isOffItGoes(run, last, at) ||
     isNextInList(run, last, at) ||
     isAmount(run, last, at)
   );
 }
 
-/** The places in a run of words, after the first, where a new clause begins. */
+/**
+ * The places in a run of words, after the first, where a new clause begins. `before` are the words
+ * that were said before the run.
+ */
 export function clauseStarts(
   words: Words,
   isItemWord: (word: string) => boolean,
+  before: Words = [],
 ): readonly number[] {
   const starts: number[] = [];
   const runFrom = (from: number): Run => ({
     words,
+    before,
     body: words.length - pastLeadIns(words.slice(from)).length,
     isItemWord,
   });
   let run = runFrom(0);
   for (let at = 1; at < words.length; at += 1) {
-    if (at <= run.body) continue;
+    if (at <= run.body || insideHindiVerb(words, at)) continue;
+    // "Rice wapas kar do it is too heavy": the verb ends its clause.
+    if (followsHindiVerb(words, at)) {
+      starts.push(at);
+      run = runFrom(at);
+      continue;
+    }
     // "Please", "just" and the like go with the verb after them.
     let opening = at;
     while (LEADING.has(words[opening] ?? '')) opening += 1;
@@ -726,9 +837,13 @@ export function clauseStarts(
     if (opening >= words.length) break;
     const last = lastWord(run, at);
     if (last < 0 || !begins(run, last, opening)) continue;
-    starts.push(at);
-    run = runFrom(at);
-    at = Math.max(at, run.body);
+    // "Four breads please we have guests": there it goes with the words before it.
+    const ofBefore =
+      /^(?:please|kindly)$/u.test(words[at] ?? '') && isStatement(run, last, opening);
+    const from = ofBefore ? opening : at;
+    starts.push(from);
+    run = runFrom(from);
+    at = Math.max(from, run.body);
   }
   return starts;
 }

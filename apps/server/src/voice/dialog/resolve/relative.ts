@@ -2,6 +2,7 @@ import { MAX_QUANTITY, MIN_QUANTITY, type Intent, type Quantity } from '@hear-my
 import type { Proposal } from '@hear-my-cart/domain/requests';
 
 import { NOT_COUNTED, cuesOf, saysWhichWent, type Amount, type Cues, type Way } from './amounts.js';
+import { pastLeadIns } from './sentence-words.js';
 import type { Part } from './sentence.js';
 import {
   countsIn,
@@ -59,6 +60,8 @@ export interface WordsAboutItem {
   readonly parts: readonly Part[];
   /** The nouns of the items a caller may name, and of their units. */
   readonly nouns: ReadonlySet<string>;
+  /** True when they answer "How many should remain?": "it should be sixty" is a count there. */
+  readonly counting?: boolean;
 }
 
 /** A part with what it speaks of. */
@@ -130,12 +133,25 @@ const withRequests = (read: readonly Read[]): readonly Read[] =>
   });
 
 /**
+ * The parts, without the numbers that a correction of two words replaces: in "make it three, no
+ * sorry, four" four is meant. After one such word ("three, no, four") either may be.
+ */
+function withoutReplaced(read: readonly Read[]): readonly Read[] {
+  const last = read.findLastIndex((one) => one.part.replaces && numbersOf(one).length > 0);
+  return read.map((one, at) =>
+    at < last && isAsking(one) ? { ...one, cues: { ...one.cues, amounts: [] } } : one,
+  );
+}
+
+/**
  * Splits the words for one proposal. "Make the coffee one and check its price" holds two requests
  * for one item: each is checked against its own part. Words that hold no part of the proposal's kind
  * are all read, so that they can speak against it.
  */
 function splitFor(words: WordsAboutItem, review: boolean): Split {
-  const read = withRequests(words.parts.map((part) => ({ part, cues: cuesOf(part, words.nouns) })));
+  const { nouns, counting } = words;
+  const parts = words.parts.map((part) => ({ part, cues: cuesOf(part, nouns, counting) }));
+  const read = withoutReplaced(withRequests(parts));
   const asking = read.filter(isAsking);
   const ofKind = asking.filter((one) => forReview(one) === review);
   // "Take the discount off, I don't need it": it is the discount, and not the item, that goes.
@@ -234,6 +250,10 @@ const tellsOfGiving = ({ part: { words }, cues }: Read): boolean =>
   words.slice(0, 3).some((word) => word === 'i' || word === 'we') &&
   !words.some((word) => word === 'not' || word === 'never');
 
+/** True for a verb that asks for an item to be had, and never to go: "order the tea". */
+const asksToHave = ({ part: { words } }: Read): boolean =>
+  /^(?:order|try|bring)$/u.test(pastLeadIns(words)[0] ?? '');
+
 /** "Put it back", with no word of where it goes. */
 const PUT_BACK = /\b(?:put|bring|get|give) (?:it|them|that) back(?: please| now| again)?$/u;
 
@@ -276,10 +296,10 @@ function removalFits(split: Split, current: Quantity): DraftWordsCheck {
   if (goes && numbers.length === 0 && articles.length > 0 && current !== 1) return 'howManyRemain';
   if (goes || (around.some(tellsOfGiving) && asking.some(({ cues }) => cues.sets))) return 'ok';
   // A verb that no list holds may well ask for the item to go: the readback says what is proposed.
-  const known = asking.every(
-    ({ part, cues }) =>
-      part.kind === 'bare' || cues.sets || cues.keeps || cues.adds || cues.less || cues.checks,
-  );
+  const known = asking.every((one) => {
+    const { sets, keeps, adds, less, checks } = one.cues;
+    return one.part.kind === 'bare' || sets || keeps || adds || less || checks || asksToHave(one);
+  });
   return known ? 'howManyRemain' : 'ok';
 }
 
@@ -320,9 +340,10 @@ function reviewFits(split: Split, subject: 'price' | 'discount'): DraftWordsChec
   if (around.flatMap(numbersOf).some(({ ways }) => ways.length > 0)) return 'unusable';
   if (around.some(tellsOfGiving)) return 'unusable';
   // "Can that be fixed?" says neither what is wrong nor how: the readback says what is proposed.
-  return asking.some(({ part, cues }) => part.kind === 'request' && (cues.sets || !cues.keeps))
-    ? 'ok'
-    : 'unusable';
+  const open = asking.some(
+    (one) => one.part.kind === 'request' && (one.cues.sets || !(one.cues.keeps || asksToHave(one))),
+  );
+  return open ? 'ok' : 'unusable';
 }
 
 /**
@@ -365,6 +386,13 @@ export function checkDraftWords(
       return 'ok';
   }
 }
+
+/**
+ * True when what the words ask for, of the proposal's kind, hangs on a condition: "remove it if it
+ * is stale". Nothing checks it; the change is proposed all the same and says that it hung on one.
+ */
+export const hangsOnCondition = (intent: Intent, words: WordsAboutItem): boolean =>
+  splitFor(words, intent.kind === 'reviewDraft').asking.some(({ part }) => part.conditional);
 
 /**
  * True when a question back should ask for the count rather than the item: the words ask for a

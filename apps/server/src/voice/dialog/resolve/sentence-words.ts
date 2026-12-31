@@ -39,13 +39,16 @@ const FILLERS = set(
     'auntie',
     'boss',
   ],
-  ...['anna', 'akka', 'bhabhi', 'dada', 'better'],
+  ...['anna', 'akka', 'bhabhi', 'dada', 'better', 'mate', 'darling', 'buddy', 'pal', 'folks'],
 );
-/** The same words where they are the verb: "look up whether it was added" asks to be told. */
-const FILLERS_AS_VERBS = set(
+/**
+ * The same words where they are the verb ("look up whether it was added" asks to be told), or say
+ * when: "next time no bread" asks for nothing now.
+ */
+const NO_FILLERS = set(
   ...['like to', 'look up', 'look at', 'look into', 'look over', 'look for', 'look through'],
   ...['see if', 'see whether', 'see to', 'see that', 'see what', 'see how', 'see the', 'see my'],
-  ...['wait for', 'see why', 'see which'],
+  ...['wait for', 'see why', 'see which', 'next time', 'next week', 'next month'],
 );
 const LEAD_INS = phrases(
   ...['excuse me', 'hold on', 'hang on', 'one second', 'one sec', 'one moment'],
@@ -59,12 +62,41 @@ const LEAD_INS = phrases(
   ...['all right', 'let me think', 'let me see', 'good morning', 'good evening', 'good afternoon'],
   ...['go ahead and', 'you see', 'for now', 'of course', 'no wait', 'at least', 'at this point'],
   ...['to be honest', 'thank you', 'the problem is', 'the issue is', 'my problem is', 'good day'],
+  // Said to someone in the form of a request, and asking for nothing.
+  ...['trust me', 'believe me', 'believe you me', 'bear with me', 'bear with us', 'mind you'],
+  ...[
+    'correct me if i am wrong',
+    'take my word for it',
+    'mark my words',
+    'forgive me',
+    'pardon me',
+  ],
+  ...['do not get me wrong', 'let me tell you', 'tell you what', 'i tell you what', 'guess what'],
+  ...['take your time', 'relax', 'calm down', 'rest assured', 'change of plan', 'change of plans'],
+  ...['change of mind', 'change of heart', 'my bad', 'my mistake', 'my fault', 'my apologies'],
+  ...[
+    'after all',
+    'all in all',
+    'in the end',
+    'in fact',
+    'in any case',
+    'either way',
+    'if you ask me',
+  ],
+  ...['to tell you the truth', 'as a matter of fact', 'at the end of the day'],
+  // Said before the verb of a request, and part of its politeness.
+  ...['feel free to', 'be so kind as to', 'be so good as to', 'be kind enough to'],
+  ...['sorry love', 'please love', 'okay love', 'right love', 'hello love', 'hi love', 'no love'],
+  ...['yes love', 'thanks love', 'thank you love', 'excuse me love', 'my love', 'my dear'],
 );
 /** Words that say the caller is not sure. What follows them decides what the part does. */
 const HEDGES = phrases(
   ...['i think that', 'i think', 'i guess', 'i suppose', 'i believe', 'i reckon', 'i would say'],
   ...['i feel like', 'i feel', 'i forgot to say', 'i forgot to tell you', 'i wanted to say'],
   ...['i want to say', 'i want to tell you', 'i am saying', 'i already said', 'i am telling you'],
+  ...['i am afraid that', 'i am afraid', 'i am sorry', 'i am sure that', 'i am sure'],
+  ...['i keep saying', 'i keep telling you', 'i have said', 'i have told you', 'i did say'],
+  ...['i did tell you'],
 );
 
 /** Words between a subject and its verb that change nothing. */
@@ -125,6 +157,7 @@ const IRREGULAR_PAST = set(
 /** Words that end in "ed" and are no past form. */
 const NOT_PAST = set(
   ...['need', 'feed', 'seed', 'weed', 'shed', 'shred', 'bed', 'red', 'speed', 'indeed', 'proceed'],
+  ...['hundred', 'aniseed', 'linseed', 'flaxseed'],
 );
 /** Verbs whose past form is the same word: "you set it to one" tells, "set it to one" asks. */
 export const SAME_PAST = set('set', 'put', 'cut', 'let', 'hit', 'shut', 'read', 'cost');
@@ -189,7 +222,7 @@ export function pastLeadIns(given: Words): Words {
     const hedge = opensWith(words, HEDGES);
     if (lead > 0) words = words.slice(lead);
     else if (hedge > 0 && words.length > hedge) words = words.slice(hedge);
-    else if (FILLERS.has(words[0] ?? '') && !FILLERS_AS_VERBS.has(words.slice(0, 2).join(' '))) {
+    else if (FILLERS.has(words[0] ?? '') && !NO_FILLERS.has(words.slice(0, 2).join(' '))) {
       words = words.slice(1);
     } else return words;
   }

@@ -43,7 +43,13 @@ import {
   type AskedQuestion,
   type QuestionWords,
 } from './questions.js';
-import { checkDraftWords, sayOnlyHowMany, wantsCount, type WordsAboutItem } from './relative.js';
+import {
+  checkDraftWords,
+  hangsOnCondition,
+  sayOnlyHowMany,
+  wantsCount,
+  type WordsAboutItem,
+} from './relative.js';
 import {
   clarifyOrRecover,
   recoverFrom,
@@ -72,6 +78,7 @@ import {
   isSameTask,
   onlySaysYes,
   otherRequests,
+  placeOf,
   readSentence,
   saysHowMany,
   saysNoNumber,
@@ -365,12 +372,40 @@ function watch(turn: Turn, target: ItemId): Outcome {
   return ending(turn, { kind: 'watch', lineId: line.lineId }, [target]);
 }
 
+/**
+ * The items the words name, without one that the caller replaced by another: in "how many coffees,
+ * no, sorry, how many teas" the tea is asked about.
+ */
+function mentionsMeant({ mentions, sentence }: Turn): Mentions {
+  if (!sentence.parts.some((part) => part.corrects)) return mentions;
+  const meant = mentions.onBill.filter((id) =>
+    sentence.tasks.some(({ items }) => items.includes(id)),
+  );
+  return meant.length > 0 ? { ...mentions, onBill: meant } : mentions;
+}
+
 const questionWords = (turn: Turn): QuestionWords => ({
   bill: turn.bill,
-  mentions: turn.mentions,
+  mentions: mentionsMeant(turn),
   sentence: turn.sentence,
   remembered: rememberedBy(turn),
 });
+
+/**
+ * The item that a question of every discount is about after all: the only one the words name ("is
+ * there anything off on the bread?"). Null when they name none, several, or one to leave out.
+ */
+function onlyItemNamed(turn: Turn): ItemId | null {
+  const { onBill, offBill } = mentionsMeant(turn);
+  const [only] = onBill;
+  if (only === undefined || onBill.length > 1 || offBill.length > 0) return null;
+  const others = turn.sentence.parts.some(
+    ({ leftOut, words }) =>
+      leftOut.length > 0 ||
+      words.some((word) => /^(?:others?|else|besides|apart|except|than|rest)$/u.test(word)),
+  );
+  return others ? null : only;
+}
 
 /**
  * A question that stands alone. One fact of one line on the bill is a `query`; every other question
@@ -412,16 +447,35 @@ function query(
   if (field === 'total' || field === 'repeats' || field === 'changes') {
     return ending(turn, { kind: 'query', question: { field } });
   }
-  // A discount question without an item lists every discount, unless it names an item off the bill.
-  if (field === 'discount' && target === null && turn.mentions.offBill.length === 0) {
+  // A discount question without an item lists every discount, unless the words name one item.
+  const about = target ?? (field === 'discount' ? onlyItemNamed(turn) : null);
+  if (field === 'discount' && about === null && turn.mentions.offBill.length === 0) {
     return ending(turn, { kind: 'query', question: { field } });
   }
   return oneQuestion(turn, {
     ask: field,
     of: 'named',
-    ids: target === null ? [] : [target],
+    ids: about === null ? [] : [about],
     number: 0,
   });
+}
+
+/** Questions of the discounts or the offers of every item, as they are asked of one. */
+const OF_ONE: ReadonlyMap<AskedQuestion['of'], AskedQuestion['ask']> = new Map([
+  ['all', 'discount'],
+  ['discounted', 'discount'],
+  ['offered', 'offer'],
+]);
+
+/** The only question of a reply: one of every discount is about the only item the words name. */
+function aboutOneItem(turn: Turn, question: AskedQuestion): AskedQuestion {
+  const { ask, of, ids } = question;
+  const ofDiscounts = ask === 'discount' || ask === 'offer' || ask === 'line';
+  const one = OF_ONE.get(of);
+  if (!ofDiscounts || one === undefined || ids.length > 0) return question;
+  if (ask === 'line' && of === 'all') return question;
+  const only = onlyItemNamed(turn);
+  return only === null ? question : { ask: one, of: 'named', ids: [only], number: 0 };
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -430,14 +484,35 @@ function query(
 
 type Draft = Exclude<IntentRequest, { kind: 'clarify' }>;
 
+/**
+ * True when a change was asked for on a condition, in these words or in those that began the task:
+ * "remove the coffee if it is stale", "Which coffee ...?", "the instant one".
+ */
+function onCondition(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem): boolean {
+  const { pending } = turn.memory;
+  if (hangsOnCondition(intent, words)) return true;
+  if (pending === null || pending.asking) return false;
+  return hangsOnCondition(intent, wordsAbout(joined(turn, pending), id));
+}
+
 /** The change of a line, exactly as proposed, once nothing in the words speaks against it. */
-function proposedChange(turn: Turn, intent: Draft, line: LineFacts, id: ItemId): Outcome {
+function proposedChange(
+  turn: Turn,
+  intent: Draft,
+  line: LineFacts,
+  id: ItemId,
+  words: WordsAboutItem,
+): Outcome {
   const checked = checkLine(intent, line);
   if (!checked.ok) return refusing(turn, checked.refusal, [id]);
   if (checked.proposal === null) return recovering(turn, UNUSABLE_REPLY);
   return ending(
     turn,
-    { kind: 'change', change: { lineId: checked.line.lineId, proposal: checked.proposal } },
+    {
+      kind: 'change',
+      change: { lineId: checked.line.lineId, proposal: checked.proposal },
+      ...(onCondition(turn, intent, id, words) ? { conditional: true } : {}),
+    },
     [id],
   );
 }
@@ -448,7 +523,7 @@ function draftFrom(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem)
   if (line === undefined) return refusing(turn, 'notOnBill', [id]);
   switch (checkDraftWords(intent, words, line.quantity)) {
     case 'ok':
-      return proposedChange(turn, intent, line, id);
+      return proposedChange(turn, intent, line, id, words);
     case 'howManyRemain':
       return askHowMany(turn, id);
     case 'price':
@@ -566,7 +641,7 @@ function answer(
  * same question would be the second in a row, for a number the caller did say.
  */
 function numberFrom(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem): Outcome {
-  const outcome = draftFrom(turn, intent, id, words);
+  const outcome = draftFrom(turn, intent, id, { ...words, counting: true });
   return outcome.resolution.kind === 'recover' && saysOneNumber(words)
     ? recovering(turn, UNUSABLE_REPLY)
     : outcome;
@@ -774,8 +849,27 @@ function leftOf(
 }
 
 /**
- * Several tasks in one sentence, a request among them: the first request exactly as if it had been
- * said alone, with the questions to answer before it and the other requests, which are only named.
+ * The requests of a reply in the order of the caller's words. One whose place the words do not show
+ * stays behind the one before it in the reply.
+ */
+function inOrderSaid(
+  turn: Turn,
+  requests: readonly IntentRequest[],
+  targetOf: (one: IntentRequest) => ItemId | null,
+): readonly IntentRequest[] {
+  let last = -1;
+  const placed = requests.map((one) => {
+    const place = placeOf(turn.sentence, targetOf(one), whatOf(one));
+    if (place >= 0) last = place;
+    return { one, place: last };
+  });
+  return placed.toSorted((one, other) => one.place - other.place).map(({ one }) => one);
+}
+
+/**
+ * Several tasks in one sentence, a request among them: the first request in the caller's words,
+ * exactly as if it had been said alone, with the questions to answer before it and the other
+ * requests, which are only named.
  */
 function several(
   turn: Turn,
@@ -783,7 +877,7 @@ function several(
   itemOf: (ref: IntentRef | undefined) => ItemId | null,
 ): Outcome {
   const targetOf = (one: IntentRequest): ItemId | null => ('ref' in one ? itemOf(one.ref) : null);
-  const [first, ...rest] = intent.requests;
+  const [first, ...rest] = inOrderSaid(turn, intent.requests, targetOf);
   if (first === undefined) return recovering(turn, UNUSABLE_REPLY);
   const target = targetOf(first);
   const named = rest.map(targetOf).filter((id) => id !== null);
@@ -863,7 +957,7 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
       const asked = askedQuestions(intent.questions, itemOf);
       const [only] = asked;
       return asked.length === 1 && only !== undefined
-        ? oneQuestion(turn, only)
+        ? oneQuestion(turn, aboutOneItem(turn, only))
         : severalQuestions(turn, asked);
     }
     case 'several':

@@ -1,5 +1,6 @@
 import {
   CallHandleSchema,
+  MAX_QUANTITY,
   type Intent,
   type IntentProposal,
   type LineId,
@@ -25,6 +26,7 @@ import { createLineCapture, createLogger, type LineCapture } from '../../../logg
 import type { BasketView, QueryFacade, SpokenItem } from '../../../services/facade.js';
 import type { Resolution, Resolver } from '../types.js';
 import { createResolver, resolutionText } from './index.js';
+import { numberAt, readWords } from './words.js';
 
 /*
  * The resolver of one call, on the fake facades, the fake scheduler and an intent provider: the
@@ -382,6 +384,80 @@ export function otherwiseOf(resolution: Resolution): string {
     default:
       return resolution.kind;
   }
+}
+
+/** The items of the sample basket, each with its quantity there. */
+export const ON_BILL: readonly Subject[] = [{ ...COFFEE, on: 2 }, RICE, BREAD, TEA];
+
+/** Every number the words hold that a reply may propose as a quantity: 1 and 60 for "one sixty". */
+function numbersSaid(words: string): readonly number[] {
+  const { tokens } = readWords(words);
+  const values = tokens.map((_token, at) => numberAt(tokens, at)?.value ?? 0);
+  return [...new Set(values)].filter((value) => value > 0 && value <= MAX_QUANTITY);
+}
+
+/**
+ * Every change that comes out for the words, whatever a reply proposes for any item on the bill, as
+ * the name of the item and what it is changed to: none for words that ask for nothing. Every number
+ * the words hold is proposed as a quantity too. `begin` starts the call each proposal is made on.
+ */
+export async function changesFrom(
+  words: string,
+  begin: () => Promise<Harness> = () => Promise.resolve(harness()),
+): Promise<readonly string[]> {
+  const changes = new Set<string>();
+  const said = numbersSaid(words);
+  for (const item of ON_BILL) {
+    const ofNumbers = said.map((quantity) => [quantity, setTo(item.label, quantity)] as const);
+    for (const [proposed, answer] of [...everyProposalFor(item, item.on), ...ofNumbers]) {
+      const h = await begin();
+      h.answer(answer);
+      const change = changeIn(h, await h.say(words), item);
+      if (change === null) continue;
+      // What comes out is what was proposed, or nothing.
+      expect(change, words).toBe(proposed);
+      changes.add(`${item.label}: ${String(change)}`);
+    }
+  }
+  return [...changes];
+}
+
+/** What comes out for one proposal, as the item's name and what it is changed to, or what else. */
+export async function changeFrom(words: string, item: Subject, change: Change): Promise<string> {
+  const h = harness();
+  const answers: Readonly<Record<string, Answer>> = {
+    price: reviewOf(item.label, 'price'),
+    discount: reviewOf(item.label, 'discount'),
+    0: removal(item.label),
+  };
+  h.answer(answers[change] ?? setTo(item.label, Number(change)));
+  const resolution = await h.say(words);
+  const got = changeIn(h, resolution, item);
+  return got === null ? otherwiseOf(resolution) : `${item.label}: ${String(got)}`;
+}
+
+/** Verbs in the sample requests that no list of the resolver holds. */
+const UNLISTED_VERB =
+  /\b(?:zap|nix|junk|trash|boot|shelve|unscan|kill|scrub|scratch|yeet|whack|unlist)\b/iu;
+
+/**
+ * Tries every proposal on the words of a request: the change they ask for comes out, and no other
+ * does. After a verb that no list holds, and where the caller says that something is to be checked
+ * and not what (`open`), another change of the same item may come out, as it was proposed: then only
+ * the readback tells the caller which it is.
+ */
+export async function expectOnly(
+  words: string,
+  item: Subject,
+  change: Change,
+  open = false,
+): Promise<void> {
+  const meant = `${item.label}: ${String(change)}`;
+  expect(await changeFrom(words, item, change), words).toBe(meant);
+  const others = (await changesFrom(words)).filter((one) => one !== meant);
+  const ofItem = (one: string): boolean => one.startsWith(`${item.label}: `);
+  const mayDiffer = open || UNLISTED_VERB.test(words);
+  expect(mayDiffer ? others.filter((one) => !ofItem(one)) : others, words).toEqual([]);
 }
 
 /** Says the words once for each proposal, each on a call of its own that `begin` starts. */

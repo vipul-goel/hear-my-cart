@@ -2,14 +2,15 @@ import { cuesOf, type Amount } from './amounts.js';
 import type { ItemId } from './items.js';
 import type { Reference } from './refs.js';
 import { saysAmount, type WordsAboutItem } from './relative.js';
-import { AWAY } from './sentence-words.js';
-import { AWAY_ROOTS, AWAY_VERBS, partsOf, type Part } from './sentence.js';
+import { AWAY, DETERMINERS, holds, isFiller, pastLeadIns, set } from './sentence-words.js';
+import { AWAY_ROOTS, AWAY_VERBS, TILL_THINGS, partsOf, type Part } from './sentence.js';
 import {
   NUMBER_WORDS,
   affirms,
   bestItems,
   isQuestionOnly,
   negatesEveryAction,
+  stem,
   tellsOfChange,
   type ItemWords,
   type Said,
@@ -50,8 +51,6 @@ export interface Shelf {
   readonly isOnBill: (id: ItemId) => boolean;
 }
 
-const set = (...words: readonly string[]): ReadonlySet<string> => new Set(words);
-
 /** A task while its parts are gathered. */
 interface Gathering {
   parts: Part[];
@@ -64,6 +63,15 @@ function fitting(shelf: Shelf, naming: ReadonlySet<string>): readonly ItemId[] {
   const on = best.filter(shelf.isOnBill);
   return on.length > 0 ? on : best;
 }
+
+/** True when a part tells that something is as it should be: "the bread is right". */
+const saysWell = ({ kind, words }: Part): boolean =>
+  kind === 'told' &&
+  words.some((word) =>
+    /^(?:right|fine|okay|correct|good|great|lovely|nice|perfect|fresh|mine|ours)$/u.test(word),
+  ) &&
+  !words.includes('not') &&
+  !words.includes('too');
 
 /** Gathers the parts into tasks by the items they name. */
 function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
@@ -81,22 +89,24 @@ function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
     else if (items.length === 0 && kept && ofRest) open(part, items);
     else if (items.length === 0) task.parts.push(part);
     else if (task.items.length === 0) {
-      // "Take it off and check the bread price": "it" is not the bread named afterwards.
+      // "Take it off and check the bread price": "it" is not the bread named afterwards. Nor in "take
+      // it off, the bread is right", and "take it off, the bread is stale" says why.
       const already = task.parts.some((earlier) => earlier.kind === 'request');
       const own = part.kind === 'request' && !part.corrects && !part.goesOn;
-      if (already && own) open(part, items);
+      if (already && (own || part.kind === 'question' || saysWell(part))) open(part, items);
       else {
         task.parts.push(part);
         for (const word of part.naming) task.naming.add(word);
         task.items = items;
       }
     } else if (
-      // "I took the tea for coffee, can the tea be returned": told of both, and asked of one.
+      // "I took the tea for coffee, can the tea be returned", "tea yes bread no take the bread off":
+      // both are spoken of, and something is asked of one.
       part.kind === 'request' &&
       items.length === 1 &&
       task.items.length > 1 &&
       task.items.some((id) => items.includes(id)) &&
-      task.parts.every(({ kind }) => kind === 'told' || kind === 'question')
+      task.parts.every(({ kind }) => kind !== 'request' && kind !== 'negation')
     ) {
       open(part, items);
     } else if (task.items.some((id) => items.includes(id))) {
@@ -176,8 +186,9 @@ function wishesAmount(part: Part, nouns: ReadonlySet<string>, contrasts: boolean
   if (part.kind !== 'bare') return false;
   const cues = cuesOf(part, nouns);
   const wished = part.wished || contrasts || cues.less || cues.adds;
-  // "Less coffee, please" wishes an amount as well, and does not say which.
-  const open = (cues.less || cues.adds) && part.wished;
+  // "Less coffee, please" and "fewer coffees" wish an amount as well, and do not say which.
+  const fewer = part.words[0] === 'fewer' || part.words[0] === 'less';
+  const open = ((cues.less || cues.adds) && part.wished) || fewer;
   return cues.away || open || (saysAmount({ cues }) && wished);
 }
 
@@ -234,31 +245,75 @@ export function readSentence(said: Said, shelf: Shelf): Sentence {
     const after = task.parts.slice(at + 1);
     return !after.some((part) => takesBack(part, task.items, part === parts.at(-1), nouns));
   });
+  const lent = lentAmong(gathered, asking, nouns);
   const tasks: Task[] = gathered.map((task, index) => {
-    const own = asking[index] === true;
-    // "Remove the bread and the tea": the tea takes the request of the part it is joined to.
-    // Not with words that set it against another item: "the coffee but not the tea, take that off".
-    const joined =
-      !own &&
-      task.parts.every(
-        ({ kind, leftOut }) => (kind === 'bare' || kind === 'aside') && leftOut.length === 0,
-      );
-    // "I'll pay for the bread and the coffee, take the tea off": the coffee goes with the bread.
-    const before = gathered[index - 1]?.parts.at(-1);
-    const free = before === undefined || before.kind === 'bare' || before.items.length === 0;
-    const near = free ? [index - 1, index + 1] : [index - 1];
-    const from = joined ? near.find((one) => asking[one] === true) : undefined;
-    const beside = from === undefined ? [] : (gathered[from]?.parts ?? []);
-    const lent = beside.filter((part) => part.kind === 'request');
+    const taken = lent[index] ?? [];
     return {
-      parts: [...lent, ...task.parts],
+      parts: [...taken, ...task.parts],
       items: task.items,
-      asks: own || lent.length > 0,
-      lent,
+      asks: asking[index] === true || taken.length > 0,
+      lent: taken,
     };
   });
   const askingParts = gathered.flatMap((task) => task.parts.filter((part) => asksBy(part, task)));
   return { parts, tasks, asking: new Set(askingParts), nouns };
+}
+
+/** True when a part opens with its item, past "the" and a number: "the tea should come off". */
+function opensWithItem({ words, naming }: Part): boolean {
+  const first = words.find(
+    (word) => !DETERMINERS.has(word) && !isFiller(word) && !NUMBER_WORDS.has(word),
+  );
+  return first !== undefined && naming.has(stem(first));
+}
+
+/** Words that point at several items: "take them off", "remove both". */
+const pointsAtSeveral = ({ items, words }: Part): boolean =>
+  items.length === 0 && words.some((word) => /^(?:them|both|these|those|all)$/u.test(word));
+
+/**
+ * What each task takes from the one beside it, when it only names its item: the request of the task
+ * before ("remove the bread and the tea"), or that of the task after, when that one names no item
+ * of its own ("the bread and the tea, take them off") or stands with it before their verb ("bread
+ * and tea off please"). "The bread. Remove the tea." asks nothing of the bread. Items that are told
+ * of go with a request for several: "the bread is stale and the tea is old, take them off".
+ */
+function lentAmong(
+  tasks: readonly Gathering[],
+  asking: readonly boolean[],
+  nouns: ReadonlySet<string>,
+): readonly (readonly Part[])[] {
+  const lent: (readonly Part[])[] = tasks.map(() => []);
+  // "Tea off please" asks without a verb.
+  const asks = (part: Part): boolean =>
+    part.kind === 'request' || (part.kind === 'bare' && cuesOf(part, nouns).away);
+  const requestsOf = (index: number): readonly Part[] =>
+    asking[index] === true ? (tasks[index]?.parts ?? []).filter(asks) : (lent[index] ?? []);
+  // Not with words that set it against another item: "the coffee but not the tea, take that off".
+  const names = ({ parts }: Gathering): boolean =>
+    parts.some(({ kind, items }) => kind === 'bare' && items.length > 0) &&
+    parts.every(
+      ({ kind, leftOut }) => (kind === 'bare' || kind === 'aside') && leftOut.length === 0,
+    );
+  const tellsOf = ({ parts }: Gathering): boolean =>
+    parts.every((part) => part.kind === 'aside' || (part.kind === 'told' && opensWithItem(part))) &&
+    !parts.some(saysWell);
+  for (const [index, task] of tasks.entries()) {
+    if (asking[index] !== true && names(task)) lent[index] = requestsOf(index - 1);
+  }
+  for (const [index, task] of [...tasks.entries()].reverse()) {
+    if (asking[index] === true || (lent[index] ?? []).length > 0) continue;
+    const after = requestsOf(index + 1);
+    // "I'll pay for the bread and the coffee, take the tea off": the coffee goes with the bread.
+    const before = tasks[index - 1]?.parts.at(-1);
+    const free = before === undefined || before.kind === 'bare' || before.items.length === 0;
+    if (names(task) && free) {
+      lent[index] = after.filter(
+        (part) => part.items.length === 0 || (part.joined && opensWithItem(part)),
+      );
+    } else if (tellsOf(task)) lent[index] = after.filter(pointsAtSeveral);
+  }
+  return lent;
 }
 
 /** The first item that the words name alone, `target` before any other; null when they name none. */
@@ -270,7 +325,9 @@ function namedItem(sentence: Sentence, target: ItemId): ItemId | null {
 }
 
 /** Words that point at something said before, rather than naming it. */
-const POINTING = set('it', 'that', 'this', 'them', 'those', 'these', 'same', 'one', 'ones', 'both');
+const POINTING = set(
+  ...['it', 'its', 'that', 'this', 'them', 'those', 'these', 'same', 'one', 'ones', 'both'],
+);
 /** Words that name no item, where a noun may stand. */
 const NO_ITEM = set(
   ...['thing', 'things', 'item', 'items', 'something', 'anything', 'everything', 'bill', 'total'],
@@ -329,6 +386,7 @@ const NO_ITEM = set(
     'duplicate',
     'count',
   ],
+  ...TILL_THINGS,
 );
 /** Words that a noun may follow. */
 const BEFORE_NOUN = set(
@@ -426,6 +484,18 @@ const isTakenBack = (part: Part): boolean => part.kind === 'request' || part.lef
 
 /** Words of a review that speak of every item: "check the discounts" names none of them. */
 const OF_EVERY_ITEM = set('discounts', 'offers', 'deals', 'prices', 'costs');
+/** Words that speak of the whole bag: "remove everything", "take the whole lot off". */
+const WHOLE_BAG =
+  /\b(?:everything|(?:whole|entire|full|complete) (?:bag|bill|basket|cart|order|shopping|list|thing|lot)|all (?:of )?(?:the|my|our) (?:items?|things?|stuff|goods|groceries|shopping))\b/u;
+/** "Cancel my bill", "clear the order": all that is on it, and not "take one off my bill". */
+const WHOLE_BILL =
+  /^(?:cancel|clear|delete|remove|void|scrap|empty|drop|bin|return) (?:(?:the|my|our|this) )?(?:bill|basket|cart|order|shopping|list)\b/u;
+
+/** True when words speak of every item at once, and so of no single one. */
+const speaksOfAll = ({ words }: Part): boolean => {
+  const text = pastLeadIns(words).join(' ');
+  return holds(words, OF_EVERY_ITEM) || WHOLE_BAG.test(text) || WHOLE_BILL.test(text);
+};
 
 const unique = (ids: readonly ItemId[]): readonly ItemId[] => [...new Set(ids)];
 
@@ -487,12 +557,7 @@ export function aboutItem(
   if (mine.length > 0) return { kind: 'notARequest', item: target };
   const parts = asking.flatMap((task) => task.parts);
   if (parts.some((part) => part.leftOut.includes(target))) return { kind: 'which', items: [] };
-  if (
-    !pointsBack(parts) &&
-    parts.some((part) => part.words.some((word) => OF_EVERY_ITEM.has(word)))
-  ) {
-    return { kind: 'which', items: [] };
-  }
+  if (!pointsBack(parts) && parts.some(speaksOfAll)) return { kind: 'which', items: [] };
   const unknown = namesUnknown(parts);
   if (unknown && !parts.some((part) => part.words.some((word) => word === 'it'))) {
     return agreed(sentence, asking);
@@ -596,6 +661,34 @@ export function otherRequests(
 /** A quantity and a removal of one item are one task: "take the coffees off, just leave one". */
 export const isSameTask = (what: OtherRequest['what'], taken: OtherRequest['what']): boolean =>
   what === taken || (sideOf(what) === 'quantity' && sideOf(taken) === 'quantity');
+
+/**
+ * Where in the words a request stands: the place of the part that asks for it of its item, or -1
+ * when the words do not show it. An item that takes the request of the one beside it ("remove the
+ * bread and the tea") stands where it is named.
+ */
+export function placeOf(
+  sentence: Sentence,
+  target: ItemId | null,
+  what: OtherRequest['what'],
+): number {
+  if (target === null) return -1;
+  const asking = sentence.tasks.filter((task) => task.asks);
+  const about = asking.filter(({ items }) => items.includes(target));
+  // "Take it off": the item was spoken of before.
+  const tasks = about.length > 0 ? about : asking.filter(({ items }) => items.length === 0);
+  const places = tasks.map((task) => {
+    const own = task.parts.filter((part) => !task.lent.includes(part));
+    const asks = own.filter((part) => sentence.asking.has(part));
+    const said = asks.find((part) =>
+      asksFor({ ...task, parts: [part], lent: [] }, sentence).some(
+        (one) => one === null || what === null || isSameTask(one, what),
+      ),
+    );
+    return sentence.parts.findIndex((part) => part === (said ?? asks[0] ?? own[0]));
+  });
+  return places.length === 0 ? -1 : Math.min(...places);
+}
 
 /** True when a task of the words asks for a change or a check, whatever the reply says of them. */
 export const asksForChange = (sentence: Sentence): boolean =>
