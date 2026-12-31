@@ -7,12 +7,13 @@ import { RESOLVE_REFUSALS, type ResolveRefusal } from '../types.js';
 import { refusalText, resolutionText, type FailureForm } from './spoken.js';
 
 /*
- * The words of a refusal (docs/TEST_PLAN.md, T06 and T12; docs/FEATURES.md, F05). Only the line
- * that the call cannot help has more than one form: with what to say the first time, with 0 for
- * help from the second failure in a row on, and alone while a confirmation waits for its answer,
- * since its question is read again right after the answer. So no refusal says that something
- * waits, and none names a key then. Every other refusal is worded the same in each form. Every
- * expectation is the exact sentence.
+ * The words of a refusal (docs/TEST_PLAN.md, T06 and T12; docs/FEATURES.md, F05). Only the lines for
+ * words that the call could not take up have more than one form: that the call cannot help, and that
+ * it could not use all of the words. Each says what to say the first time, names the keys from the
+ * second failure in a row on, and is said alone while a confirmation waits for its answer, since its
+ * question is read again right after the answer. So no refusal says that something waits, and none
+ * names a key then. Every other refusal is worded the same in each form. Every expectation is the
+ * exact sentence.
  */
 
 const fakes = createFakeFacades({ clock: createFakeScheduler(1_000_000) });
@@ -34,23 +35,30 @@ const LATER: Readonly<Record<ResolveRefusal, string>> = {
   quantityOutOfRange: 'A quantity must be from zero to ninety-nine. Nothing was sent.',
   noChange: 'Nothing was sent. The bill shows two packets of instant coffee.',
   unavailable: 'I cannot check the bill right now.',
-  notAllHeard: 'I could not use all of what you said. Nothing was sent.',
+  notAllHeard:
+    'I could not use all of what you said. Please say it again in fewer words. Press the hash key for the keypad menu, or 0 for help.',
   notARequest: 'I did not take that as a request. Nothing was sent.',
   declined: 'All right. Nothing was sent.',
   noOwnPrice: 'You can ask the cashier to check a price, but not to set one. Nothing was sent.',
 };
 
-/** The same at the first failure: the line that the call cannot help says what to say. */
+/** The same at the first failure: the lines for words not taken up say what to say. */
 const FIRST: Readonly<Record<ResolveRefusal, string>> = {
   ...LATER,
   unsupported: "I can't help with that. Say help to hear what you can ask.",
+  notAllHeard: 'I could not use all of what you said. Please say it again in fewer words.',
 };
 
-/** The same, while a confirmation waits: only the line that the call cannot help is shorter. */
+/** The same, while a confirmation waits: only the lines for words not taken up are shorter. */
 const WHILE_WAITING: Readonly<Record<ResolveRefusal, string>> = {
   ...LATER,
   unsupported: "I can't help with that.",
+  notAllHeard: 'I could not use all of what you said.',
 };
+
+/** What the call can do now, as the conversation hands it over. */
+const CAN_DO =
+  'I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change.';
 
 const BY_FORM: Readonly<Record<FailureForm, Readonly<Record<ResolveRefusal, string>>>> = {
   first: FIRST,
@@ -83,7 +91,7 @@ describe('[T06] a refusal while a confirmation waits for its answer is the refus
     );
   });
 
-  it('[T12] with nothing waiting: the line that the call cannot help says what to say the first time and names no key, and has 0 for help from the second failure in a row on, which is also the form when none is given', () => {
+  it('[T12] with nothing waiting: the lines for words not taken up say what to say the first time and name no key, and name the keys from the second failure in a row on, which is also the form when none is given', () => {
     for (const reason of RESOLVE_REFUSALS) {
       expect(refusalText(VIEW, reason, COFFEE, 'first'), reason).toBe(FIRST[reason]);
       expect(refusalText(VIEW, reason, COFFEE, 'first'), reason).not.toMatch(/\bpress\b|\bkey\b/iu);
@@ -92,8 +100,23 @@ describe('[T06] a refusal while a confirmation waits for its answer is the refus
     }
   });
 
-  it('[T06] every refusal but the line that the call cannot help is worded the same in each form, with the bill or without', () => {
-    for (const reason of RESOLVE_REFUSALS.filter((each) => each !== 'unsupported')) {
+  it('[F05] told what the call can do now, the first line that it cannot help says that in place of the bare sentence; the later one, the one while a confirmation waits, and every other refusal keep their words', () => {
+    expect(refusalText(VIEW, 'unsupported', null, 'first', CAN_DO)).toBe(
+      `I can't help with that. ${CAN_DO} Say help for examples.`,
+    );
+    for (const reason of RESOLVE_REFUSALS) {
+      for (const form of FORMS) {
+        if (reason === 'unsupported' && form === 'first') continue;
+        expect(refusalText(VIEW, reason, COFFEE, form, CAN_DO), `${reason}, ${form}`).toBe(
+          BY_FORM[form][reason],
+        );
+      }
+    }
+  });
+
+  it('[T06] every refusal that was understood is worded the same in each form, with the bill or without', () => {
+    const notTakenUp: readonly ResolveRefusal[] = ['unsupported', 'notAllHeard'];
+    for (const reason of RESOLVE_REFUSALS.filter((each) => !notTakenUp.includes(each))) {
       for (const view of [VIEW, NO_FACTS]) {
         for (const form of FORMS) {
           expect(refusalText(view, reason, COFFEE, form), reason).toBe(
@@ -128,6 +151,9 @@ describe('[T06] the words of a resolution the resolver words itself', () => {
     expect(resolutionText(VIEW, { kind: 'refuse', reason: 'unsupported', item: null })).toBe(
       "I can't help with that. Press 0 for help.",
     );
+    expect(
+      resolutionText(VIEW, { kind: 'refuse', reason: 'unsupported', item: null }, 'first', CAN_DO),
+    ).toBe(`I can't help with that. ${CAN_DO} Say help for examples.`);
   });
 
   it('[T06] a refusal names no key while a confirmation waits; a question back is worded the same', () => {

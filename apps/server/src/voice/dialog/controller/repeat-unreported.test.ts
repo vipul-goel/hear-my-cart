@@ -379,20 +379,21 @@ interface EarlierAnswer {
 
 /**
  * A refusal by the resolver, said with nothing waiting for a key: the first time in a row that the
- * call could not take the words up, so it names no key. Said again while the removal waits, it is
- * the refusal alone.
+ * call could not take the words up, so it names no key. `canDo` is what the line then says that the
+ * call can do. Said again while the removal waits, it is the refusal alone.
  */
 function refusalSaid(
   name: string,
   words: string,
   refusal: (h: ConversationHarness) => Extract<Resolution, { kind: 'refuse' }>,
+  canDo: string | null = null,
 ): EarlierAnswer {
   return {
     name,
     stepOne: async (c) => {
       const answer = refusal(c.h);
       expect(await say(c, answer, words), 'what the caller heard for the words of step 1').toEqual([
-        refusalText(viewOf(c.h), answer.reason, answer.item, 'first'),
+        refusalText(viewOf(c.h), answer.reason, answer.item, 'first', canDo),
       ]);
       expect(workedOut(c.h), 'the turn of step 1 was reported as worked out').toBe(true);
     },
@@ -413,6 +414,7 @@ const REFUSAL_UNSUPPORTED = refusalSaid(
   'the refusal of something the call cannot do, said with nothing waiting',
   'Sing me a song.',
   () => ({ kind: 'refuse', reason: 'unsupported', item: null }),
+  'I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change.',
 );
 
 /**

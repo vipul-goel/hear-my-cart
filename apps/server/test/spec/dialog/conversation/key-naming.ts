@@ -83,6 +83,9 @@ const BY_ITSELF =
 const FIRST_FAILURES: ReadonlySet<string> = new Set([
   "Sorry, I didn't catch that. Please say it again.",
   "I can't help with that. Say help to hear what you can ask.",
+  // With the bill at hand the call also says what it can do: with no request open, and with one.
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.",
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and how your request stands. Say help for examples.",
   'I did not catch that. Please say it again.',
 ]);
 const LATER_FAILURES: ReadonlySet<string> = new Set([

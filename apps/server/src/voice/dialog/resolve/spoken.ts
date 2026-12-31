@@ -15,8 +15,9 @@ import { itemIdOf } from './items.js';
  * about the bill (a quantity, or that an item is not on it) is said only when that view is
  * available and shows it; otherwise the words say only that nothing was sent.
  *
- * The recovery prompt and the refusal of an unsupported request are the lines for words the call
- * could not take up, and each has three forms (`FailureForm`), which the conversation chooses:
+ * The recovery prompt and two refusals, of an unsupported request (`unsupported`) and of words that
+ * could not all be used (`notAllHeard`), are the lines for words the call could not take up. Each has
+ * three forms (`FailureForm`), which the conversation chooses:
  * - `first`: the first such failure in a row. It says what to say and names no key;
  * - `later`: from the second in a row on, and while speech is paused. It names the keys;
  * - `waiting`: while a confirmation waits for its answer. The line is said alone, since the question
@@ -25,7 +26,14 @@ import { itemIdOf } from './items.js';
  *   then has the `first` form, and for every later one the conversation puts what the caller can do
  *   about the question after this one.
  * The line after a second question back on the same task has no first form: it is the keypad that it
- * offers. Every other refusal is worded the same in every form.
+ * offers. Every other refusal is worded the same in every form: the call understood those words.
+ *
+ * With nothing waiting, the first refusal of an unsupported request says what the call can do now, in
+ * a sentence that the conversation hands over, since it follows from the state of the bill and of the
+ * request (`canDoNow` in `help/spoken-help.ts`). When the same sentence of the caller held questions
+ * that were just answered, the recovery prompt speaks of the rest of it alone ("I didn't catch the
+ * rest."). What else a sentence held beside its request is not worded here, but in the conversation's
+ * `open-answers.ts`.
  */
 
 const NOTHING_SENT = 'Nothing was sent.';
@@ -39,12 +47,19 @@ export const KEYPAD_OPTIONS = 'Press the hash key for the keypad menu, or 0 for 
 export const SAY_IT_AGAIN = 'Please say it again.';
 
 const SORRY = "Sorry, I didn't catch that.";
+/** In place of `SORRY` once the questions of the same sentence were answered. */
+const SORRY_THE_REST = "I didn't catch the rest.";
 const USE_THE_KEYPAD = 'You can use the keypad instead.';
 const CLARIFICATION_LIMIT = `${USE_THE_KEYPAD} ${KEYPAD_OPTIONS}`;
 
 const CANNOT_HELP = "I can't help with that.";
 const HELP_KEY = 'Press 0 for help.';
 const SAY_HELP = 'Say help to hear what you can ask.';
+/** After the sentence with what the call can do now. */
+const SAY_HELP_FOR_EXAMPLES = 'Say help for examples.';
+
+const NOT_ALL_USED = 'I could not use all of what you said.';
+const FEWER_WORDS = 'Please say it again in fewer words.';
 
 /**
  * How a line for words the call could not take up is said: at the first failure in a row, from the
@@ -170,16 +185,19 @@ function quantityOnBill(
 
 /**
  * Why nothing is drafted:
- * - unsupported: at the first failure in a row "I can't help with that. Say help to hear what you
- *   can ask."; from the second on "I can't help with that. Press 0 for help."; while a confirmation
- *   waits, "I can't help with that." alone (`form`, the later form when left out);
+ * - unsupported, by `form` (the later form when left out): at the first failure in a row "I can't help
+ *   with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier
+ *   for a change. Say help for examples.", where the second sentence is `canDo`, or, when none is
+ *   given, "I can't help with that. Say help to hear what you can ask."; from the second on "I can't
+ *   help with that. Press 0 for help."; while a confirmation waits, "I can't help with that." alone;
  * - not on the bill: "Filter coffee is not on the bill.", said only while the view shows that;
  * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.";
  * - no change: "Nothing was sent. The bill shows two packets of instant coffee.", the quantity as
  *   the view shows it now, with no claim that it is what the caller asked for;
  * - no facts: "I cannot check the bill right now.";
- * - words cut short, or with something taken out of them: "I could not use all of what you said.
- *   Nothing was sent.";
+ * - words cut short, or with something taken out of them, by `form` too: "I could not use all of what
+ *   you said. Please say it again in fewer words.", from the second failure in a row on with the
+ *   keypad options after that, and while a confirmation waits its first sentence alone;
  * - a question, a report or a negation: "I did not take that as a request. Nothing was sent.";
  * - an answer that declines: "All right. Nothing was sent.";
  * - a price of the caller's own: "You can ask the cashier to check a price, but not to set one.
@@ -192,11 +210,15 @@ export function refusalText(
   reason: ResolveRefusal,
   item: SpokenItem | null,
   form: FailureForm = 'later',
+  canDo: string | null = null,
 ): string {
   switch (reason) {
     case 'unsupported':
       if (form === 'waiting') return CANNOT_HELP;
-      return `${CANNOT_HELP} ${form === 'first' ? SAY_HELP : HELP_KEY}`;
+      if (form === 'later') return `${CANNOT_HELP} ${HELP_KEY}`;
+      return canDo === null
+        ? `${CANNOT_HELP} ${SAY_HELP}`
+        : `${CANNOT_HELP} ${canDo} ${SAY_HELP_FOR_EXAMPLES}`;
     case 'notOnBill': {
       const shown = item === null ? undefined : shownOnBill(view, item);
       return item !== null && shown?.line === null
@@ -212,7 +234,10 @@ export function refusalText(
     case 'unavailable':
       return 'I cannot check the bill right now.';
     case 'notAllHeard':
-      return `I could not use all of what you said. ${NOTHING_SENT}`;
+      if (form === 'waiting') return NOT_ALL_USED;
+      return form === 'first'
+        ? `${NOT_ALL_USED} ${FEWER_WORDS}`
+        : `${NOT_ALL_USED} ${FEWER_WORDS} ${KEYPAD_OPTIONS}`;
     case 'notARequest':
       return `I did not take that as a request. ${NOTHING_SENT}`;
     case 'declined':
@@ -249,32 +274,43 @@ export function statedByRefusal(
  * - `waiting`: each by itself. It names no key and nothing that waits: what follows it, the question
  *   of the confirmation or how to hear it again, is not said here.
  * The line after a second question back offers the keypad, so it names the keys in both other forms.
+ * With `afterAnswers`, when the questions of the same sentence were just answered, "I didn't catch the
+ * rest." stands in place of "Sorry, I didn't catch that.": the call did catch a part of it.
  */
-export function recoveryText(reason: RecoveryReason, form: FailureForm = 'later'): string {
+export function recoveryText(
+  reason: RecoveryReason,
+  form: FailureForm = 'later',
+  afterAnswers = false,
+): string {
   const twice = reason === 'clarificationLimit';
-  if (form === 'waiting') return twice ? USE_THE_KEYPAD : SORRY;
+  const sorry = afterAnswers ? SORRY_THE_REST : SORRY;
+  if (form === 'waiting') return twice ? USE_THE_KEYPAD : sorry;
   if (twice) return CLARIFICATION_LIMIT;
-  return `${SORRY} ${form === 'first' ? SAY_IT_AGAIN : KEYPAD_OPTIONS}`;
+  return `${sorry} ${form === 'first' ? SAY_IT_AGAIN : KEYPAD_OPTIONS}`;
 }
 
 /**
  * The words for a resolution the resolver words itself: a question back, a refusal or the
- * recovery prompt. The refusal of an unsupported request and the recovery prompt are said in the
- * form given (`FailureForm`, the later form when left out); every other line here is worded the same
- * in each. Null for every other resolution, which another dialog words.
+ * recovery prompt. The two refusals of words that could not be taken up and the recovery prompt are
+ * said in the form given (`FailureForm`, the later form when left out); every other line here is
+ * worded the same in each. `canDo` is what the call can do now, for a first refusal of an unsupported
+ * request (`refusalText`). What the sentence held beside its request is not said here, but whether
+ * its questions were answered shapes the recovery prompt. Null for every other resolution, which
+ * another dialog words.
  */
 export function resolutionText(
   view: BasketView,
   resolution: Resolution,
   form: FailureForm = 'later',
+  canDo: string | null = null,
 ): string | null {
   switch (resolution.kind) {
     case 'clarify':
       return clarifyText(resolution.question);
     case 'refuse':
-      return refusalText(view, resolution.reason, resolution.item, form);
+      return refusalText(view, resolution.reason, resolution.item, form, canDo);
     case 'recover':
-      return recoveryText(resolution.reason, form);
+      return recoveryText(resolution.reason, form, (resolution.beside?.questions.length ?? 0) > 0);
     default:
       return null;
   }

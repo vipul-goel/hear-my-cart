@@ -27,6 +27,7 @@ import { conversationParts, createConversationFlow } from './index.js';
 import { JUST_ANSWERED_MS } from './just-answered.js';
 import {
   BREAD,
+  CANNOT_HELP_REQUEST_OPEN,
   COFFEE,
   HELP_IN_OTHER_WORDS,
   REPEAT_IN_OTHER_WORDS,
@@ -79,7 +80,7 @@ const CANNOT_TELL =
   'I still cannot tell whether you heard the whole question, so I cannot send this request. Nothing was sent. You can still ask about your bill.';
 const CANNOT_HELP = "I can't help with that.";
 /** The same refusal with nothing waiting, the first time in a row: how to ask for help, no key. */
-const CANNOT_HELP_FIRST = `${CANNOT_HELP} Say help to hear what you can ask.`;
+const CANNOT_HELP_FIRST = `${CANNOT_HELP} I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.`;
 const SORRY = "Sorry, I didn't catch that.";
 const HOW_MANY = 'How many should remain?';
 const SAY_AGAIN = 'I did not catch that. Please say it again.';
@@ -1541,7 +1542,7 @@ describe('[T06] a bare yes or no right after the answer that settled it', () => 
       await hearToTheEnd(h);
       await answer(h, 'Yes.');
       // The model of the call is asked, and knows no such request.
-      expect(await answer(h, next, JUST_ANSWERED_MS), next).toEqual([CANNOT_HELP_FIRST]);
+      expect(await answer(h, next, JUST_ANSWERED_MS), next).toEqual([CANNOT_HELP_REQUEST_OPEN]);
       expect(h.intents.calls, next).toBe(1);
       actedOn(h, DRAFT, 1);
     }

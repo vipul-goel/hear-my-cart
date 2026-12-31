@@ -323,7 +323,7 @@ describe('[T11] End', () => {
     await caller.hearOut();
     world.model.whenAsked('Have I paid?', plainAnswer({ kind: 'unsupported' }));
     expect(await caller.say('Have I paid?')).toEqual([
-      "I can't help with that. Say help to hear what you can ask.",
+      "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.",
     ]);
     await caller.hearOut();
 

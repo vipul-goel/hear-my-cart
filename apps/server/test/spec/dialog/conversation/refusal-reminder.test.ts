@@ -89,7 +89,8 @@ const TEA_NOT_ON_BILL = 'Tea is not on the bill.';
 /** While a confirmation waits. */
 const CANNOT_HELP = "I can't help with that.";
 /** While nothing waits, the first time, and from the second failure in a row on. */
-const CANNOT_HELP_SAY_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP_SAY_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
 const CANNOT_HELP_WITH_HELP_KEY = "I can't help with that. Press 0 for help.";
 const CANNOT_CHECK = 'I cannot check the bill right now.';
 const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
@@ -170,8 +171,18 @@ interface Refusal {
   readonly words: string;
   /** The model's reply. */
   readonly reply: ModelReply;
+  /** What is said before the refusal, of the requests that the call does not take up now. */
+  readonly left?: string;
   readonly refusal: string;
 }
+
+/** The request for the coffee, named as the one that is still to be asked. */
+const COFFEE_LEFT =
+  'I take one request at a time. Please ask again afterwards about the quantity of instant coffee.';
+
+/** The lines of a refusal: the requests that were left, if any, and the refusal itself. */
+const linesOf = ({ left, refusal }: Pick<Refusal, 'left' | 'refusal'>): readonly string[] =>
+  left === undefined ? [refusal] : [left, refusal];
 
 /** Each refusal the resolver gives, with the bill as it is. */
 const RESOLVER_REFUSALS: readonly Refusal[] = [
@@ -197,6 +208,7 @@ const RESOLVER_REFUSALS: readonly Refusal[] = [
     name: 'two things at once, the first about an item that is not on the bill',
     words: FILTER_AND_COFFEE,
     reply: removedAndCoffeeToOne('filter coffee'),
+    left: COFFEE_LEFT,
     refusal: FILTER_NOT_ON_BILL,
   },
 ];
@@ -459,7 +471,7 @@ async function expectWithdrawnAfterReading(
 describe('[T06] after a refusal while a draft waits for its answer, the draft is read again', () => {
   it.each(RESOLVER_REFUSALS)(
     '[T06] the coffee readback heard to the end, then $name: the refusal alone, and then the readback once more; nothing is sent, also not by a 1 over it, and one fresh 1 after it sends exactly the coffee request',
-    async ({ words, reply, refusal }) => {
+    async ({ words, reply, left, refusal }) => {
       const h = await staffedCall({ lines: BILL });
       const model = scriptModel(h);
       const readback = await coffeeDraftArmed(h, model);
@@ -467,7 +479,7 @@ describe('[T06] after a refusal while a draft waits for its answer, the draft is
       model.answer(words, reply);
       const mark = h.fakes.calls.length;
 
-      expectHeard(await turn(h, words), refusal, readback);
+      expectHeard(await turn(h, words), ...linesOf({ left, refusal }), readback);
       expectReadAgain(h, before);
       await expectSentAfterReading(h, mark, COFFEE_TO_ONE);
     },
@@ -659,6 +671,7 @@ describe('[T06] after a refusal while the offer to withdraw waits for its answer
       name: 'two things at once',
       words: TWO_THINGS,
       reply: removedAndCoffeeToOne('bread'),
+      left: COFFEE_LEFT,
       refusal: REQUEST_OPEN,
     },
     ...RESOLVER_REFUSALS,
@@ -666,7 +679,7 @@ describe('[T06] after a refusal while the offer to withdraw waits for its answer
 
   it.each(OFFER_REFUSALS)(
     '[T06] the offer to withdraw the bread request heard to the end, then $name: the refusal alone, and then the offer once more; nothing is withdrawn, also not by a 1 over it, and one fresh 1 after it withdraws the request once',
-    async ({ words, reply, refusal }) => {
+    async ({ words, reply, left, refusal }) => {
       const h = await staffedCall({ lines: BILL });
       const model = scriptModel(h);
       const { open, offer } = await breadOfferArmed(h);
@@ -674,7 +687,7 @@ describe('[T06] after a refusal while the offer to withdraw waits for its answer
       model.answer(words, reply);
       const mark = h.fakes.calls.length;
 
-      expectHeard(await turn(h, words), refusal, offer);
+      expectHeard(await turn(h, words), ...linesOf({ left, refusal }), offer);
       expectReadAgain(h, before);
       await expectWithdrawnAfterReading(h, mark, open);
     },
@@ -961,6 +974,7 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
       name: 'two things at once, the first about an item that is not on the bill',
       words: FILTER_AND_COFFEE,
       reply: removedAndCoffeeToOne('filter coffee'),
+      left: COFFEE_LEFT,
       refusal: FILTER_NOT_ON_BILL,
     },
     {
@@ -996,14 +1010,16 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
 
   it.each(NOTHING_PENDING)(
     '[T06] nothing waits for an answer, then $name: the refusal alone, in full',
-    async ({ prepare, words, reply, refusal }) => {
+    async ({ prepare, words, reply, left, refusal }) => {
       const h = await staffedCall({ lines: BILL });
       const model = scriptModel(h);
       if (prepare !== undefined) await prepare(h);
       expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
       model.answer(words, reply);
 
-      expect(await turn(h, words), 'what the caller hears for the words').toEqual([refusal]);
+      expect(await turn(h, words), 'what the caller hears for the words').toEqual(
+        linesOf({ left, refusal }),
+      );
     },
   );
 
@@ -1101,9 +1117,10 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
     const mark = h.fakes.calls.length;
 
     const heard = await turn(h, TWO_THINGS);
-    expect(heard[0], 'the coffee request ends').toBe(COFFEE_CANCELLED);
-    expect(heard[1], 'the new readback').toMatch(/^Bread\b/);
-    expect(heard, 'nothing else is read back').toHaveLength(2);
+    expect(heard[0], 'the request that is still to be asked').toBe(COFFEE_LEFT);
+    expect(heard[1], 'the coffee request ends').toBe(COFFEE_CANCELLED);
+    expect(heard[2], 'the new readback').toMatch(/^Bread\b/);
+    expect(heard, 'nothing else is read back').toHaveLength(3);
     expect(draftAnswers(h, mark), 'one draft').toEqual(['made']);
     await expectSentAfterReading(h, mark, BREAD_OFF);
   });

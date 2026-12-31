@@ -1571,7 +1571,10 @@ const REFUSED: Sentences = [
   [/^I can't help with that\.$/, null],
   [/^Press 0 for help\.$/, null],
   [/^Say help to hear what you can ask\.$/, null],
-  [/^Please ask for one thing at a time\.$/, null],
+  [/^I can tell you what is on your bill, the prices and the discounts, and [a-z ]+\.$/, null],
+  [/^Say help for examples\.$/, null],
+  [/^Please say it again in fewer words\.$/, null],
+  [/^Press the hash key for the keypad menu, or 0 for help\.$/, null],
   // A fact, and one no question can ask about: the bill has no line of that item.
   [/^(?:Instant coffee|Filter coffee|Rice) is not on the bill\.$/, null],
   [/^A quantity must be from zero to ninety-nine\.$/, null],
@@ -1677,7 +1680,10 @@ describe('[F08] what a refusal states', () => {
   /** The forms a refusal has: a first failure, a later one, and one while a request waits. */
   const FORMS: readonly FailureForm[] = ['first', 'later', 'waiting'];
 
-  /** Every way a refusal is worded: the resolver's two, and the draft dialog's, for each reason. */
+  const CAN_DO =
+    'I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change.';
+
+  /** Every way a refusal is worded: the resolver's three, and the draft dialog's, for each reason. */
   const REFUSALS: readonly {
     readonly reason: ResolveRefusal | DraftRefusal;
     readonly words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) => string;
@@ -1687,6 +1693,12 @@ describe('[F08] what a refusal states', () => {
         reason,
         words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) =>
           refusalText(bill, reason, of, form),
+      },
+      {
+        // As the call words it with nothing waiting: with what it can do now.
+        reason,
+        words: (bill: BasketView, of: SpokenItem | null, form: FailureForm) =>
+          refusalText(bill, reason, of, form, CAN_DO),
       },
       {
         reason,

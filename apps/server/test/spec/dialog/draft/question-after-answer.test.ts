@@ -61,6 +61,8 @@ interface Understood {
   readonly words: string;
   /** What the model makes of it, when it is asked. */
   readonly reply?: (context: IntentContext) => FakeIntentStep;
+  /** What is said before the line, of the requests that the call does not take up now. */
+  readonly left?: string;
   readonly line: string | RegExp;
 }
 
@@ -119,6 +121,7 @@ const REFUSED_CHANGES: readonly Understood[] = [
     title: 'two things at once',
     words: 'Remove the filter coffee and make the coffee one.',
     reply: filterOffAndCoffeeToOne,
+    left: 'I take one request at a time. Please ask again afterwards about the quantity of instant coffee.',
     line: 'Filter coffee is not on the bill.',
   },
   {
@@ -151,12 +154,18 @@ async function saidTo(call: QuestionCall, { words, reply }: Understood): Promise
   return call.heard();
 }
 
-function expectAnswerThenQuestion(call: QuestionCall, said: string[], { line }: Understood): void {
+function expectAnswerThenQuestion(
+  call: QuestionCall,
+  heard: string[],
+  { left, line }: Understood,
+): void {
+  const said = left === undefined ? heard : heard.slice(1);
+  if (left !== undefined) expect(heard[0], 'the request still to be asked').toBe(left);
   expect(said).toHaveLength(2);
   if (typeof line === 'string') expect(said[0]).toBe(line);
   else expect(said[0]).toMatch(line);
   expect(said[0], 'the answer names no key').not.toMatch(NAMES_A_KEY);
-  expect(said[0], 'no reminder').not.toMatch(/still waiting/i);
+  expect(heard.join(' '), 'no reminder').not.toMatch(/still waiting/i);
   expect(said[1], 'the question itself').toBe(call.question);
   call.expectNothing('the words');
 }

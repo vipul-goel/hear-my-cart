@@ -22,7 +22,7 @@ import {
 } from '../draft/spoken.js';
 import type { WaitingSubject } from '../draft/waiting.js';
 import { actionLine, quantityPrompt, quantityRangePrompt } from '../guided/index.js';
-import { SPOKEN_HELP, helpWords, keyName } from '../help/words.js';
+import { helpWords, keyName } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { recoveryText, refusalText } from '../resolve/spoken.js';
@@ -31,8 +31,10 @@ import { estimatedSpeakingMs, notUnderstoodAtWelcome } from '../welcome/index.js
 import {
   AFTER_MS,
   BREAD,
+  CANNOT_HELP_FIRST,
   COFFEE,
   HELP_IN_OTHER_WORDS,
+  HELP_ON_THE_BILL,
   REPEAT_IN_OTHER_WORDS,
   RICE,
   TEA,
@@ -527,7 +529,7 @@ for (const mode of MODES) {
 
   it(`[T12][F03] ${at}: spoken help says what the caller can say, and names no key`, async () => {
     const c = await linkedCall(mode);
-    const words = mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed;
+    const words = HELP_ON_THE_BILL[mode];
     expect(await speak(c, HELP, HELP_IN_OTHER_WORDS)).toEqual([words]);
     expect(words).not.toMatch(/\bpress\b/iu);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
@@ -594,16 +596,17 @@ for (const mode of MODES) {
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
-  it(`[F04] ${at}: the refusal of an unsupported request, the first time in a row, says how to ask for help and names no key`, async () => {
+  it(`[F04] ${at}: the refusal of an unsupported request, the first time in a row, says what the call can do and how to ask for help, and names no key`, async () => {
     const c = await linkedCall(mode);
-    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null, 'first');
+    const refusal = CANNOT_HELP_FIRST;
+    expect(refusal).not.toMatch(/\bpress\b/iu);
     expect(await speak(c, UNSUPPORTED)).toEqual([refusal]);
     expect(await saidWithin(c.h, AFTER_MS)).toEqual([]);
   });
 
   it(`[T12][F04] ${at}: 7 after the refusal of an unsupported request says it again`, async () => {
     const c = await linkedCall(mode);
-    const refusal = refusalText(c.h.fakes.query.view(), 'unsupported', null, 'first');
+    const refusal = CANNOT_HELP_FIRST;
     expect(await speak(c, UNSUPPORTED)).toEqual([refusal]);
     // Said again, the line keeps the words its place in the row of failures gave it.
     expect(await pressKey(c.h, '7')).toEqual([refusal]);

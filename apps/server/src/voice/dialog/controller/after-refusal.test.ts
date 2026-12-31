@@ -50,7 +50,8 @@ const TURN_MS = 5_000;
 
 const CANNOT_HELP = "I can't help with that.";
 /** The same line with nothing waiting, the first time the call could not take the words up. */
-const CANNOT_HELP_SAY_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP_SAY_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
 const NO_CHANGE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 /** In answer to speech: the status is asked for in words. */
@@ -463,6 +464,8 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
     readonly what: string;
     readonly words: string;
     readonly intent: Intent;
+    /** What the call says of the rest of the sentence, before the refusal. */
+    readonly before: readonly string[];
     readonly refusal: string;
   }>([
     {
@@ -477,17 +480,21 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
           { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1 },
         ],
       },
+      before: [
+        'I take one request at a time. Please ask again afterwards about the quantity of instant coffee.',
+      ],
       refusal: FILTER_NOT_ON_BILL,
     },
     {
       what: 'something the call cannot help with',
       words: 'Sing me a song.',
       intent: { kind: 'unsupported' },
+      before: [],
       refusal: CANNOT_HELP,
     },
   ])(
     '[T06] $what: neither the refusal nor the question ever reaches the model: the next words go to it with no part of them, and one 1 sends the removal once its question, read again after each answer, was heard to its end',
-    async ({ words, intent, refusal }) => {
+    async ({ words, intent, before, refusal }) => {
       const h = await staffedCall();
       const contexts: IntentContext[] = [];
       const propose = h.intents.propose.bind(h.intents);
@@ -499,7 +506,7 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
       h.intents.script(words, { kind: 'intent', intent });
       h.speak(words);
       await h.settle(TURN_MS);
-      expect(h.fresh(), 'what the caller hears').toEqual([refusal, REMOVAL_QUESTION]);
+      expect(h.fresh(), 'what the caller hears').toEqual([...before, refusal, REMOVAL_QUESTION]);
       const mark = h.fakes.calls.length;
       /** A 1 before the new reading has been heard to its end sends nothing. */
       const tooEarly = async (): Promise<void> => {
@@ -781,7 +788,10 @@ describe('[T06] a refusal while what waits counts as being read, though the gate
     h.speak('Sing me a song.');
     await h.settle(TURN_MS);
     expect(h.callSession.gate.pending(), 'the offer').toBeNull();
-    expect(h.fresh(), 'what the caller hears').toEqual([CANNOT_HELP_SAY_HELP, STATUS_CHANGED]);
+    expect(h.fresh(), 'what the caller hears').toEqual([
+      "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and how your request stands. Say help for examples.",
+      STATUS_CHANGED,
+    ]);
     expect(sendsAndWithdrawals(h, mark), 'withdrawals').toEqual([]);
   });
 });

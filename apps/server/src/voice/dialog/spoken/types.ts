@@ -5,7 +5,8 @@ import type { ConfirmationSubject, YesNoAnswer } from '../../session/types.js';
 /*
  * What can be told from a caller's words without the language model. The call uses it before the
  * caller is linked, at the welcome, in the code entry and at the store and lane question; and after
- * that for short commands and for the answer to a question that waits for a yes or a no.
+ * that for short commands, for the answer to a question that waits for a yes or a no, and for the
+ * answer to whether the call shall go on with a list.
  * Each matcher is a pure function over one final transcript: no clock, no session, no log and no
  * facade. It takes the transcript only as a whole: closed lists of phrases, and for a code number
  * words and numerals. It gives one of a few fixed results, or the digits said, never the caller's
@@ -78,6 +79,15 @@ export type CallCommand = (typeof CALL_COMMANDS)[number];
 
 /** The command, or null when the words are anything else. */
 export type ReadCallCommand = (transcript: string) => CallCommand | null;
+
+/**
+ * The answer to "Shall I go on?" after a part of a list: `more` for the next part, `enough` for no
+ * more of it. It answers that question alone, and sends, withdraws and cancels nothing.
+ */
+export type GoOnReply = 'more' | 'enough';
+
+/** What the caller said to "Shall I go on?", or null when the words are anything else. */
+export type ReadGoOnReply = (transcript: string) => GoOnReply | null;
 
 /** What the caller said in the code entry. */
 export type CodeReply =

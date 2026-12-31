@@ -355,8 +355,12 @@ export const RECOVERY_PROMPT_WITH_KEYS =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
 /** A sound that ended a question still being worked out, with no words after it. The first failure. */
 export const DID_NOT_CATCH = 'I did not catch that. Please say it again.';
-/** What the call cannot do, with nothing waiting: the same two. */
-export const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+/**
+ * What the call cannot do, with nothing waiting: the same two. The first also says what it can do now,
+ * here with items on the bill and no request open.
+ */
+export const CANNOT_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
 export const CANNOT_HELP_WITH_KEY = "I can't help with that. Press 0 for help.";
 /** After a second question back on the same task. */
 export const USE_THE_KEYPAD =

@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { BasketFacts, LineFacts } from '../../../services/facade.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
-import { SPOKEN_HELP, helpWords } from '../help/words.js';
+import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
-import { recoveryText, refusalText, resolutionText } from '../resolve/spoken.js';
+import { recoveryText, resolutionText } from '../resolve/spoken.js';
 import type { Resolution } from '../types.js';
+import { CANNOT_HELP_FIRST, HELP_ON_THE_BILL } from './key-lines-support.js';
 import { keypadMenuSpeech } from './words.js';
 import {
   scriptedResolver,
@@ -81,8 +82,8 @@ describe('[T12] speech in the linked call', () => {
         calls: [],
         said: () => [requestStatusAnswer(null, h.fakes.query.view())],
       },
-      // Help asked for in speech is one fixed line of what the caller can say: no module is asked.
-      { resolution: { kind: 'help' }, calls: [], said: () => [SPOKEN_HELP.staffed] },
+      // Help asked for in speech is one line of what the caller can say now: no module is asked.
+      { resolution: { kind: 'help' }, calls: [], said: () => [HELP_ON_THE_BILL.staffed] },
       { resolution: { kind: 'repeat' }, calls: ['help.repeat'] },
       { resolution: { kind: 'watch', lineId: coffee.lineId }, calls: ['alerts.watch'] },
       { resolution: { kind: 'stopWatch' }, calls: ['alerts.stopWatch'] },
@@ -98,7 +99,7 @@ describe('[T12] speech in the linked call', () => {
       {
         resolution: { kind: 'refuse', reason: 'unsupported', item: null },
         calls: [],
-        said: () => [refusalText(h.fakes.query.view(), 'unsupported', null, 'first')],
+        said: () => [CANNOT_HELP_FIRST],
       },
       // The second in a row, of whatever kind the first was: the keypad options.
       {

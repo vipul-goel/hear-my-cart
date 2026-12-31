@@ -27,10 +27,10 @@ const PLACES = (['staffed', 'solo'] as const).flatMap((mode) =>
 /** What "help" gets, word for word. */
 const HELP = {
   staffed:
-    'You can ask, what is my total, or, how many coffees. You can also say, change the coffee to one. To hear the keys, say, which keys.',
-  solo: "You can ask, what is my total. You can also say, change the coffee to one, or, when you are done, I'm finished. To hear the keys, say, which keys.",
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+  solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
   requestOpen:
-    'You can ask, what is my total, or, what is the status of my request. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
   questionWaits:
     'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.',
 } as const;

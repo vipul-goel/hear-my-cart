@@ -945,7 +945,8 @@ describe('[F08] every other refusal, a question back and the recovery prompt sta
     ): Resolution => ({ kind: 'refuse', reason, item });
     // Each is said, and then said again by 7, a key that acts: so each is the first in a row of
     // words that the call could not take up, and a line said again keeps its words.
-    const sayHelp = "I can't help with that. Say help to hear what you can ask.";
+    const sayHelp =
+      "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
     const cases: readonly (readonly [Resolution, string])[] = [
       [refused('unsupported', null), sayHelp],
       [refused('unsupported', coffee), sayHelp],

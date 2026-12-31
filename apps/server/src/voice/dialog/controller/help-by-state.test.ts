@@ -9,13 +9,13 @@ import {
 import { queryAnswer } from '../../templates/query/index.js';
 import { ANSWER_KEYS, draftReadback, withdrawOffer } from '../../templates/readback/index.js';
 import type { DtmfKey } from '../../twilio/types.js';
-import { SPOKEN_HELP } from '../help/words.js';
 import type { CallMode, Resolution } from '../types.js';
 import {
   AFTER_MS,
   COFFEE,
   answerArrives,
   HELP_IN_OTHER_WORDS,
+  HELP_ON_THE_BILL,
   REPEAT_IN_OTHER_WORDS,
   WAITING_HELP,
   draftRemoval,
@@ -270,7 +270,7 @@ describe('[T12][F03] with nothing waiting, spoken help says what the caller can 
         async (words) => {
           const h = await linked(mode, track);
           const before = stateOf(h);
-          const expected = mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed;
+          const expected = HELP_ON_THE_BILL[mode];
           expect(await saidWithoutModel(h, words)).toEqual([expected]);
           expect(expected).not.toMatch(/\bpress\b/iu);
           expect(stateOf(h), 'the call after the words').toEqual(before);
@@ -283,8 +283,8 @@ describe('[T12][F03] with nothing waiting, spoken help says what the caller can 
       async (words) => {
         const h = await linked(mode, undefined);
         await sendRemoval(h);
-        expect(await saidWithoutModel(h, words)).toEqual([SPOKEN_HELP.requestOpen]);
-        expect(SPOKEN_HELP.requestOpen).not.toMatch(/\bpress\b/iu);
+        expect(await saidWithoutModel(h, words)).toEqual([HELP_ON_THE_BILL.requestOpen]);
+        expect(HELP_ON_THE_BILL.requestOpen).not.toMatch(/\bpress\b/iu);
         expect(h.callSession.gate.pending(), 'what waits for an answer').toBeNull();
       },
     );
@@ -299,8 +299,8 @@ describe('[T12][F03] with nothing waiting, spoken help says what the caller can 
       await answerArrives();
       h.fakes.requests.update(open.requestId, { status: 'DECLINED', decision: 'declined' });
       const said = await saidWithin(h, AFTER_MS);
-      expect(said).toContain(mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed);
-      expect(said).not.toContain(SPOKEN_HELP.requestOpen);
+      expect(said).toContain(HELP_ON_THE_BILL[mode]);
+      expect(said).not.toContain(HELP_ON_THE_BILL.requestOpen);
     });
   }
 });
@@ -507,9 +507,7 @@ describe('[T06][T12][F05] the same wish, read by the model in other words, gets 
     it(`[T12][F03] ${mode} call, nothing waiting: the model reads help, and the call says what can be asked, with no key`, async () => {
       const c = await withResolver(mode);
       c.resolver.next = { kind: 'help' };
-      expect(await sayWords(c.h, HELP_IN_OTHER_WORDS)).toEqual([
-        mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed,
-      ]);
+      expect(await sayWords(c.h, HELP_IN_OTHER_WORDS)).toEqual([HELP_ON_THE_BILL[mode]]);
     });
 
     it(`[T12][F03] ${mode} call, nothing waiting: the model reads a repeat, and the call says the last answer again, as 7 does`, async () => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createFakeFacades } from '../../../../../../tests/support/fake-facade/index.js';
 import type { SpokenItem } from '../../../services/facade.js';
-import type { ClarifyQuestion, RecoveryReason } from '../types.js';
+import type { Beside, ClarifyQuestion, RecoveryReason } from '../types.js';
 import { clarifyText, recoveryText, resolutionText, type FailureForm } from './spoken.js';
 
 /*
@@ -14,7 +14,8 @@ import { clarifyText, recoveryText, resolutionText, type FailureForm } from './s
  * the keypad options from the second failure in a row on; the line after a second question back is
  * followed by them in both. While a request read back or the offer to withdraw waits for its
  * answer, each is said alone: its question is read again right after the line, so the line names
- * no key and nothing that waits. Every expectation is the exact sentence.
+ * no key and nothing that waits. Once the call has answered questions of the same sentence, the
+ * recovery prompt is about the rest of it. Every expectation is the exact sentence.
  */
 
 const FIRST_RECOVERY = "Sorry, I didn't catch that. Please say it again.";
@@ -91,6 +92,44 @@ describe('[T06] the words for a resolution the resolver words itself', () => {
         );
       }
       expect(resolutionText(VIEW, { kind: 'recover', reason })).toBe(recoveryText(reason, 'later'));
+    }
+  });
+
+  it('[F04] once questions of the same sentence were answered, the recovery prompt is about the rest of it, in every form; requests that were only left, and the line after two questions back, change nothing', () => {
+    const answered = {
+      questions: [{ ask: 'total', of: 'all', items: [], number: 0 }],
+      more: false,
+      left: [],
+    } as const satisfies Beside;
+    const left = {
+      questions: [],
+      more: false,
+      left: [{ what: 'remove', item: itemOf('TEA') }],
+    } as const satisfies Beside;
+    const words = {
+      first: "I didn't catch the rest. Please say it again.",
+      later: "I didn't catch the rest. Press the hash key for the keypad menu, or 0 for help.",
+      waiting: "I didn't catch the rest.",
+    } as const;
+    for (const reason of INTENT_FAILURES) {
+      for (const form of FORMS) {
+        expect(
+          resolutionText(VIEW, { kind: 'recover', reason, beside: answered }, form),
+          `${reason}, ${form}`,
+        ).toBe(words[form]);
+        expect(resolutionText(VIEW, { kind: 'recover', reason, beside: left }, form)).toBe(
+          recoveryText(reason, form),
+        );
+      }
+    }
+    for (const form of FORMS) {
+      expect(
+        resolutionText(
+          VIEW,
+          { kind: 'recover', reason: 'clarificationLimit', beside: answered },
+          form,
+        ),
+      ).toBe(recoveryText('clarificationLimit', form));
     }
   });
 

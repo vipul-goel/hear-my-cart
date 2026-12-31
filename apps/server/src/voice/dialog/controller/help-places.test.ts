@@ -16,6 +16,7 @@ import {
   AFTER_MS,
   COFFEE,
   HELP_IN_OTHER_WORDS,
+  HELP_ON_THE_BILL,
   answerArrives,
   coalesceMs,
   draftRemoval,
@@ -48,7 +49,8 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
 const HELP: Resolution = { kind: 'help' };
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
-const HELP_LINES: readonly string[] = Object.values(SPOKEN_HELP);
+/** How every line of spoken help ends, whatever the state of the bill it follows. */
+const HELP_ENDS = /To hear the keys, say, which keys\.$/;
 const MENU_OPENED = /^Keypad menu\./;
 /** Said in place of the question of a request while the bill cannot be checked. */
 const WITHHELD = /^I cannot check the bill right now, so I cannot read your request back\./;
@@ -106,7 +108,7 @@ function removal(h: ConversationHarness): Resolution {
 
 /** The lines of spoken help among those said. */
 const helpAmong = (said: readonly string[]): string[] =>
-  said.filter((line) => HELP_LINES.includes(line));
+  said.filter((line) => HELP_ENDS.test(line));
 
 describe('[T12][F03] help asked for with nothing waiting holds for where it was asked', () => {
   it.each(ASKINGS)(
@@ -114,7 +116,7 @@ describe('[T12][F03] help asked for with nothing waiting holds for where it was 
     async (asking) => {
       const c = await call();
       await askedButUnsent(c, asking);
-      expect(await saidWithin(c.h, AFTER_MS)).toEqual([SPOKEN_HELP.staffed]);
+      expect(await saidWithin(c.h, AFTER_MS)).toEqual([HELP_ON_THE_BILL.staffed]);
       expect(await saidWithin(c.h, AFTER_MS), 'and not again').toEqual([]);
     },
   );
@@ -250,7 +252,7 @@ describe('[T06][T12][F03] help asked for while a question waits holds until the 
       c.h.press('2');
       expect(c.h.callSession.gate.pending(), 'a confirmation pending after 2').toBeNull();
       const said = await saidWithin(c.h, coalesceMs(c.h));
-      expect([...said].sort()).toEqual([SPOKEN_HELP.staffed, CANCELLED].sort());
+      expect([...said].sort()).toEqual([HELP_ON_THE_BILL.staffed, CANCELLED].sort());
       expect(await saidWithin(c.h, AFTER_MS), 'what follows by itself').toEqual([]);
       expect(await pressKey(c.h, '1'), 'a 1 after it').not.toContain('Sending your request.');
       expect(c.h.fakes.requests.sent(), 'nothing was sent').toEqual([]);
@@ -431,7 +433,7 @@ describe('[T06][F03] the gate cannot be read as the help line is sent', () => {
       const said = await saidWithin(c.h, AFTER_MS);
       c.reads.failAsSent = false;
       expect(c.reads.failed, 'the gate could not be read as the line was sent').toBeGreaterThan(0);
-      expect(said).toEqual([SPOKEN_HELP.staffed]);
+      expect(said).toEqual([HELP_ON_THE_BILL.staffed]);
       expect(c.h.callSession.ended, 'the call goes on').toBe(false);
     },
   );

@@ -23,6 +23,7 @@ import { RESOLVE_REFUSALS, type CallMode, type Resolution } from '../types.js';
 import {
   AFTER_MS,
   COFFEE,
+  HELP_ON_THE_BILL,
   STOPPED_OFFER,
   STOPPED_REQUEST,
   STOPPED_REQUEST_UNCHECKED,
@@ -368,7 +369,7 @@ describe('[T12][F08] a caller who presses no key is told no key', () => {
       );
       w.resolver.marksQuestions = false;
       keyless(w, '"Help.", a request open', await commands(w, 'Help.'));
-      expect(w.seen.at(-1)?.line).toBe(SPOKEN_HELP.requestOpen);
+      expect(w.seen.at(-1)?.line).toBe(HELP_ON_THE_BILL.requestOpen);
       for (const [name, resolution] of FIRST_FAILURES) {
         keyless(w, `a request open, ${name}`, await says(w, resolution));
         keyless(w, 'a request open, a question after it', await says(w, TOTAL));
@@ -542,7 +543,9 @@ describe('[T12][F08] the templates that have a form for speech name no key in it
   });
 
   it('[T12][F08] spoken help in every state, the start lines, the line for words not caught, and the lines about being finished', async () => {
-    for (const words of Object.values(SPOKEN_HELP)) expect(words).not.toMatch(NAMES_A_KEY);
+    for (const words of [...Object.values(SPOKEN_HELP), ...Object.values(HELP_ON_THE_BILL)]) {
+      expect(words).not.toMatch(NAMES_A_KEY);
+    }
     // Among them the two for a question that the call cannot tell was heard: no yes is offered.
     expect(Object.values(SPOKEN_HELP)).toEqual(
       expect.arrayContaining([
@@ -552,7 +555,8 @@ describe('[T12][F08] the templates that have a form for speech name no key in it
         'You can say no to cancel your request. To hear the keys, say, which keys.',
       ]),
     );
-    expect(Object.values(SPOKEN_HELP)).toHaveLength(7);
+    // Four while a question waits. With nothing waiting, help follows the state of the bill.
+    expect(Object.values(SPOKEN_HELP)).toHaveLength(4);
     for (const mode of MODES) {
       expect(linkedLine(mode, true)).not.toMatch(NAMES_A_KEY);
       expect(linkedLine(mode, false)).not.toMatch(NAMES_A_KEY);

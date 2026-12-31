@@ -90,7 +90,10 @@ async function totalSent(): Promise<Conversation> {
   return conversation;
 }
 
-const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
+/** The same while the bill cannot be checked: it offers nothing that the call cannot do then. */
+const CANNOT_HELP_UNCHECKED = "I can't help with that. Say help to hear what you can ask.";
 const CANNOT_HELP_WITH_KEY = "I can't help with that. Press 0 for help.";
 const WHICH_ITEM = 'Which item do you mean?';
 
@@ -560,7 +563,7 @@ describe('[F08] a lost line that is out of date or told already is not said agai
       conversation.fake.register.setAvailability('stale');
     });
     expect(said).not.toContain(TOTAL);
-    expect(said.at(-1)).toBe(CANNOT_HELP);
+    expect(said.at(-1)).toBe(CANNOT_HELP_UNCHECKED);
   });
 });
 

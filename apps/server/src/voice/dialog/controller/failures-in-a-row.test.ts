@@ -45,7 +45,8 @@ const SORRY_FIRST = "Sorry, I didn't catch that. Please say it again.";
 const SORRY_KEYS =
   "Sorry, I didn't catch that. Press the hash key for the keypad menu, or 0 for help.";
 const SORRY_ALONE = "Sorry, I didn't catch that.";
-const CANNOT_HELP_FIRST = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP_FIRST =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
 const CANNOT_HELP_KEYS = "I can't help with that. Press 0 for help.";
 const NOT_CAUGHT_FIRST = 'I did not catch that. Please say it again.';
 const NOT_CAUGHT_KEYS =

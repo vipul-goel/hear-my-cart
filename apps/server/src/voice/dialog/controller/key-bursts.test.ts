@@ -24,7 +24,7 @@ import {
   quantityRangePrompt,
   type ItemLead,
 } from '../guided/index.js';
-import { SPOKEN_HELP, helpWords } from '../help/words.js';
+import { helpWords } from '../help/words.js';
 import { keypad } from '../keypad/index.js';
 import { SPEECH_PAUSED, SPEECH_RESUMED } from '../pause/words.js';
 import { REMOVAL } from '../resolve/relative.js';
@@ -35,6 +35,7 @@ import {
   AFTER_MS,
   BREAD,
   COFFEE,
+  HELP_ON_THE_BILL,
   RICE,
   TEA,
   answerArrives,
@@ -749,7 +750,7 @@ for (const mode of MODES) {
     async ({ resolution, words }) => {
       const c = await linkedCall(mode);
       await says(c, resolution, words);
-      expect(await heard(c.h)).toEqual([mode === 'solo' ? SPOKEN_HELP.solo : SPOKEN_HELP.staffed]);
+      expect(await heard(c.h)).toEqual([HELP_ON_THE_BILL[mode]]);
     },
   );
 

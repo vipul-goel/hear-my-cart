@@ -10,7 +10,8 @@ import { NOTHING_TO_REPEAT, helpWords } from './words.js';
  * list of keys there is, as a direct answer. It is rendered when it is said, so what star does
  * follows whether speech is paused then, and 7 says it again as it stands. A caller who asks which
  * keys there are, with nothing waiting, gets the same words. Help asked for in speech is not said
- * here: the conversation says what the caller can say, with no key (`SPOKEN_HELP` in `words.ts`).
+ * here: the conversation says what the caller can say, with no key (`spoken-help.ts`, and `SPOKEN_HELP`
+ * in `words.ts` while a confirmation waits).
  *
  * Repeat asks the speech queue to say the last direct answer again, rendered from the latest
  * state, after any interrupted outcome: an amount that changed since is said as it is now. With no

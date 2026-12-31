@@ -51,7 +51,8 @@ const RECOVERY_NOTHING_WAITING = "Sorry, I didn't catch that. Please say it agai
 const KEYPAD_NOTHING_WAITING =
   'You can use the keypad instead. Press the hash key for the keypad menu, or 0 for help.';
 const HOW_MANY = 'How many should remain?';
-const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
 
 /** Whether the conversation's reads of the gate fail now. */
 interface GateReads {

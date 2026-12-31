@@ -31,15 +31,15 @@ const MODEL_MS = 500;
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
 const OFFER =
   'Do you want to withdraw your request for instant coffee? Please say yes to withdraw it, or no to keep it.';
-/** Every line of help asked for in speech begins so. */
-const HELP_LINE = /^You can (?:ask|say)\b/;
+/** Every line of help asked for in speech ends so, whatever the state of the bill. */
+const HELP_LINE = /To hear the keys, say, which keys\.$/;
 
 const HELP: Readonly<Record<Mode | 'requestOpen', string>> = {
   staffed:
-    'You can ask, what is my total, or, how many coffees. You can also say, change the coffee to one. To hear the keys, say, which keys.',
-  solo: "You can ask, what is my total. You can also say, change the coffee to one, or, when you are done, I'm finished. To hear the keys, say, which keys.",
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+  solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
   requestOpen:
-    'You can ask, what is my total, or, what is the status of my request. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
 };
 
 /** Help is ready to be said, and these keys come in the same instant, before it goes out. */

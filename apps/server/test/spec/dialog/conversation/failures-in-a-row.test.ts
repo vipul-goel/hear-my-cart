@@ -21,7 +21,9 @@ import {
  */
 
 const HASH_OR_HELP = 'Press the hash key for the keypad menu, or 0 for help.';
-const HELP_AT_FIRST = 'Say help to hear what you can ask.';
+/** With nothing waiting and no request open, the call also says what it can do. */
+const HELP_AT_FIRST =
+  'I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.';
 
 const TOTAL = 'Your current total is one thousand one hundred forty rupees.';
 const ONE_MOMENT = 'One moment.';

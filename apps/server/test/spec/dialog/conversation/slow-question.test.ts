@@ -94,7 +94,12 @@ const ONE_MOMENT = 'One moment.';
 const TOTAL_1140 = 'Your current total is one thousand one hundred forty rupees.';
 const TOTAL_900 = 'Your current total is nine hundred rupees.';
 const NOTHING_HERE = 'That key does nothing here. Press 0 for help.';
-const CANNOT_HELP = "I can't help with that. Say help to hear what you can ask.";
+const CANNOT_HELP =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
+const CANNOT_HELP_REQUEST_OPEN =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and how your request stands. Say help for examples.";
+/** While the bill cannot be checked the call does not say what it could tell. */
+const CANNOT_HELP_UNCHECKED = "I can't help with that. Say help to hear what you can ask.";
 /** The same from the second failure in a row on. */
 const CANNOT_HELP_AGAIN = "I can't help with that. Press 0 for help.";
 /** The same while a confirmation waits: its question comes right after it. */
@@ -962,7 +967,7 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
       });
       expect(said, declined ? 'declined in between' : 'still open').toEqual([
         declined ? DECLINED : REQUEST_OPEN,
-        CANNOT_HELP,
+        declined ? CANNOT_HELP : CANNOT_HELP_REQUEST_OPEN,
       ]);
     }
   });
@@ -1019,7 +1024,10 @@ describe('[T12] an answer or a failure line cut off by the caller’s voice befo
         },
       });
       const said = [...call.h.fresh(), ...(await after(call, TURN_MS))];
-      expect(said, back ? 'readable again' : 'still stale').toEqual([FEED_LOSS, CANNOT_HELP]);
+      expect(said, back ? 'readable again' : 'still stale').toEqual([
+        FEED_LOSS,
+        back ? CANNOT_HELP : CANNOT_HELP_UNCHECKED,
+      ]);
     }
   });
 

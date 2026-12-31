@@ -70,6 +70,27 @@ export const RICE: Sku = 'RIC';
 export const BREAD: Sku = 'BRD';
 export const TEA: Sku = 'TEA';
 
+/**
+ * Help asked for in speech with nothing waiting, on the sample basket: in a staffed call and in a
+ * solo demo with no request open, and in either while one is open.
+ */
+export const HELP_ON_THE_BILL = {
+  staffed:
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+  solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
+  requestOpen:
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
+} as const;
+
+/**
+ * The first refusal in a row of a request the call does not support, with nothing waiting, on the
+ * sample basket: with no request open, and while one is.
+ */
+export const CANNOT_HELP_FIRST =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.";
+export const CANNOT_HELP_REQUEST_OPEN =
+  "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and how your request stands. Say help for examples.";
+
 /** The item's line on the bill now. */
 export function lineOf(h: KeyLinesCall, sku: Sku): LineFacts {
   const line = h.fakes.register.line(sku);

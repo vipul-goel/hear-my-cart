@@ -624,7 +624,10 @@ describe('[T12][F08] lines the check must find', () => {
       'the keypad offered with nothing waiting, when something the call cannot do came after the one question back',
       `You can use the keypad instead. ${HASH_OR_HELP}`,
       ...answered('that one', 'Do you mean tea?'),
-      ...answered('sing a song', "I can't help with that. Say help to hear what you can ask."),
+      ...answered(
+        'sing a song',
+        "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.",
+      ),
       ...answered('that one', `You can use the keypad instead. ${HASH_OR_HELP}`),
     ],
     [

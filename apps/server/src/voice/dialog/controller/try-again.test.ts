@@ -232,9 +232,9 @@ const CANNOT_CHECK_WORDS = 'I cannot check the bill right now.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 /** A 1 right after the caller spoke, with the request heard to the end: the question follows. */
 const NOT_SENT = 'Nothing was sent yet. Let me ask again.';
-/** Spoken help with nothing waiting for an answer, while a request is open. */
+/** Spoken help with nothing waiting, while a request is open and the bill cannot be checked. */
 const HELP_REQUEST_OPEN =
-  'You can ask, what is my total, or, what is the status of my request. To hear the keys, say, which keys.';
+  'I cannot check the bill right now. You can still ask how your request stands. To hear the keys, say, which keys.';
 
 /* The lines of an offer to withdraw, as they always are. */
 
