@@ -15,16 +15,17 @@ import { REMOVAL, absoluteTarget, proposalForTarget } from './relative.js';
 
 /*
  * The checks of a proposed intent after the provider's own. The provider has already parsed the
- * reply and checked its reference, and nothing here relies on that. In this order:
+ * reply and checked its references, and nothing here relies on that. In this order:
  *
  *   1. the strict parse again: a kind outside the intent schema, a property it does not name or a
  *      value of the wrong type is refused, whichever provider answered;
  *   2. the requirements of each kind: an item question, a watch and every change name a
- *      reference, the total never does;
+ *      reference, the total never does. What a listed question needs, its number included, is part
+ *      of the intent schema (step 1);
  *   3. the quantity range: an absolute quantity is a whole number from 0 to 99, and a relative
  *      change a whole number from -99 to 99 other than zero;
- *   4. candidate membership: a reference must be one that this request sent, so an invented
- *      reference never becomes a line, even when a provider calls it valid;
+ *   4. membership: every reference, wherever the intent holds it, must be one that this request
+ *      sent, so an invented reference never becomes a line, even when a provider calls it valid;
  * and then, once the application has checked the caller's own words, against the view as it is
  * when the reply is used:
  *   5. the line's current state: on the bill (not removed, not only in the catalog), a quantity
@@ -50,6 +51,23 @@ export function referenceOf(intent: Intent): IntentRef | undefined {
   return 'ref' in intent ? intent.ref : undefined;
 }
 
+/** Every reference an intent holds: its own, and those of the questions and requests it lists. */
+export function referencesOf(intent: Intent): readonly IntentRef[] {
+  switch (intent.kind) {
+    case 'questions':
+      return intent.questions.flatMap(({ refs }) => refs);
+    case 'several':
+      return [
+        ...intent.questions.flatMap(({ refs }) => refs),
+        ...intent.requests.flatMap(referencesOf),
+      ];
+    default: {
+      const ref = referenceOf(intent);
+      return ref === undefined ? [] : [ref];
+    }
+  }
+}
+
 const named = (ref: IntentRef | undefined): boolean => typeof ref === 'string' && ref.length > 0;
 
 /** Step 2: the fields each kind needs, and none it must not have. */
@@ -66,6 +84,8 @@ export function meetsKindRequirements(intent: Intent): boolean {
       return named(intent.ref);
     case 'reviewDraft':
       return named(intent.ref) && (intent.subject === 'price' || intent.subject === 'discount');
+    case 'several':
+      return intent.requests.every(meetsKindRequirements);
     default:
       // An alerts intent with neither setting is valid; the alerts dialog decides what it means.
       return true;
@@ -87,6 +107,8 @@ export function quantityInRange(intent: Intent): boolean {
         intent.delta !== 0 &&
         Math.abs(intent.delta) <= MAX_QUANTITY
       );
+    case 'several':
+      return intent.requests.every(quantityInRange);
     default:
       return true;
   }
@@ -94,7 +116,10 @@ export function quantityInRange(intent: Intent): boolean {
 
 /** The outcome of steps 1 to 4. */
 export type ShapeCheck =
-  /** The intent, and the item its reference stands for, or null when it names none. */
+  /**
+   * The intent, and the item its own reference stands for, or null when it has none. The items that
+   * listed questions and requests name are looked up with the same `keyFor`: each has one.
+   */
   | { readonly ok: true; readonly intent: Intent; readonly target: ItemId | null }
   /** The reply cannot be used. */
   | { readonly ok: false };
@@ -120,15 +145,18 @@ export function checkShape(
   }
   if (!meetsKindRequirements(intent)) return UNUSABLE;
   if (!quantityInRange(intent)) return UNUSABLE;
-  const ref = referenceOf(intent);
-  if (ref === undefined) return { ok: true, intent, target: null };
-  let target: ItemId | undefined;
+  const items: ItemId[] = [];
   try {
-    target = keyFor(ref);
+    for (const ref of referencesOf(intent)) {
+      const item = keyFor(ref);
+      if (item === undefined) return UNUSABLE;
+      items.push(item);
+    }
   } catch {
     return UNUSABLE;
   }
-  return target === undefined ? UNUSABLE : { ok: true, intent, target };
+  const target = referenceOf(intent) === undefined ? null : (items[0] ?? null);
+  return { ok: true, intent, target };
 }
 
 /** Why a line cannot take what an intent asks: each is said to the caller. */

@@ -1,4 +1,4 @@
-import type { Intent, IntentRef } from '@hear-my-cart/contracts';
+import type { Intent, IntentRef, OpenQuestion } from '@hear-my-cart/contracts';
 import { createFakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -174,6 +174,86 @@ describe('validation of a reply: shape, kind, range and membership', () => {
     for (const intent of intents) {
       expect(checkShape(intent, keys())).toEqual({ ok: true, intent, target: null });
     }
+  });
+});
+
+describe('validation of a reply that lists questions and requests', () => {
+  const price: OpenQuestion = { ask: 'linePrice', of: 'named', refs: ['r1', 'r2'], number: 0 };
+  const total: OpenQuestion = { ask: 'total', of: 'all', refs: [], number: 0 };
+  const removal = { kind: 'removeDraft', ref: 'r2' } as const;
+
+  it('[F02] several questions, and requests beside them, are read when every item was sent', () => {
+    const intents: Intent[] = [
+      { kind: 'questions', questions: [price, total] },
+      { kind: 'questions', questions: [{ ...total, ask: 'line' }] },
+      { kind: 'several', questions: [price], requests: [removal] },
+      {
+        kind: 'several',
+        questions: [],
+        requests: [removal, { kind: 'clarify', change: 'count', ref: 'r1' }],
+      },
+    ];
+    for (const intent of intents) {
+      expect(checkShape(intent, keys())).toEqual({ ok: true, intent, target: null });
+    }
+  });
+
+  it('[F04] a request that lacks its count gives the item it names, and one that lacks its item none', () => {
+    const count = { kind: 'clarify', change: 'count', ref: 'r2' } as const;
+    expect(checkShape(count, keys())).toEqual({ ok: true, intent: count, target: TEA });
+    const item = { kind: 'clarify', change: 'item' } as const;
+    expect(checkShape(item, keys())).toEqual({ ok: true, intent: item, target: null });
+    expect(checkShape({ ...count, ref: 'r9' }, keys())).toEqual({ ok: false });
+  });
+
+  it('[T04] one reference that was not sent, wherever it is, is refused with the whole reply', () => {
+    for (const reply of [
+      { kind: 'questions', questions: [total, { ...price, refs: ['r1', 'r9'] }] },
+      { kind: 'several', questions: [{ ...price, refs: ['tea'] }], requests: [removal] },
+      { kind: 'several', questions: [price], requests: [removal, { ...removal, ref: 's1' }] },
+      {
+        kind: 'several',
+        questions: [price],
+        requests: [{ kind: 'clarify', change: 'range', ref: 'r3' }],
+      },
+    ]) {
+      expect(checkShape(reply, keys())).toEqual({ ok: false });
+    }
+    const broken = (): ItemId => {
+      throw new Error('broken');
+    };
+    expect(checkShape({ kind: 'questions', questions: [price] }, broken)).toEqual({ ok: false });
+  });
+
+  it('[T12] a listed question or request that its kind does not allow is refused, and no item is looked up', () => {
+    const keyFor = vi.fn(keys());
+    for (const reply of [
+      { kind: 'questions', questions: [] },
+      { kind: 'questions', questions: [{ ...total, refs: ['r1'] }] },
+      { kind: 'questions', questions: [{ ...price, of: 'all' }] },
+      { kind: 'questions', questions: [{ ...price, refs: ['r1', 'r1'] }] },
+      { kind: 'questions', questions: [{ ...price, number: 2 }] },
+      { kind: 'questions', questions: [{ ...price, ask: 'totalIfQuantity', number: 100 }] },
+      { kind: 'questions', questions: [{ ...price, ask: 'totalIfChange' }] },
+      { kind: 'questions', questions: [{ ...price, note: 'x' }] },
+      { kind: 'several', questions: [price], requests: [] },
+      { kind: 'several', questions: [], requests: [removal] },
+      { kind: 'several', questions: [price], requests: [{ kind: 'removeDraft' }] },
+      { kind: 'several', questions: [price], requests: [{ kind: 'clarify' }] },
+      {
+        kind: 'several',
+        questions: [price],
+        requests: [{ kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 150 }],
+      },
+      {
+        kind: 'several',
+        questions: [price],
+        requests: [{ kind: 'relativeQuantityDraft', ref: 'r1', delta: 0 }],
+      },
+    ]) {
+      expect(checkShape(reply, keyFor)).toEqual({ ok: false });
+    }
+    expect(keyFor).not.toHaveBeenCalled();
   });
 });
 

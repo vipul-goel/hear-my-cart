@@ -60,7 +60,14 @@ const reply = (value: unknown, stopReason = 'end_turn'): Response =>
     usage: { input_tokens: 40, output_tokens: 12 },
   });
 
-const answered = (): Response => reply({ intent: { kind: 'query', field: 'total' } });
+const answered = (): Response =>
+  reply({
+    intent: {
+      kind: 'asks',
+      questions: [{ ask: 'total', of: 'all', items: [], number: 0 }],
+      requests: [],
+    },
+  });
 
 interface Harness {
   readonly provider: IntentProvider;

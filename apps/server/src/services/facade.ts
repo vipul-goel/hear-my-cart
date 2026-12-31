@@ -39,9 +39,11 @@ import type {
   LaneLabel,
   LineChangeCause,
   LineId,
+  OpenAsk,
   Paise,
   Quantity,
   QueryField,
+  QuestionScope,
   ReadbackState,
   Request,
   RequestId,
@@ -183,6 +185,25 @@ export interface Question {
    * about, or absent to list every discount.
    */
   readonly lineId?: LineId;
+}
+
+/** An item of the store's catalog, whether it is on the bill or not. */
+export interface ItemKey {
+  readonly sku: Sku;
+  readonly variant: Variant;
+}
+
+/**
+ * One question that is more than a single fact of one line, with its items already resolved. `items`
+ * lists them when it is about named ones, and is empty for every other scope and for the bill as a
+ * whole. `number` is the quantity of `totalIfQuantity`, the change of `totalIfChange`, and 0 for
+ * every other ask.
+ */
+export interface OpenQuestion {
+  readonly ask: OpenAsk;
+  readonly of: QuestionScope;
+  readonly items: readonly ItemKey[];
+  readonly number: number;
 }
 
 /**

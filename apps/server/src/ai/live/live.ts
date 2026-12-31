@@ -15,8 +15,7 @@ import type {
   Message,
   MessageCreateParamsNonStreaming,
 } from '@anthropic-ai/sdk/resources/messages';
-import { IntentSchema, type IntentFailure, type IntentProposal } from '@hear-my-cart/contracts';
-import { z } from 'zod';
+import type { IntentFailure, IntentProposal } from '@hear-my-cart/contracts';
 
 import type { Secret } from '../../config/index.js';
 import { buildIntentContext } from '../context/index.js';
@@ -28,6 +27,8 @@ import {
 } from '../proposal/index.js';
 import type { IntentContext, IntentProvider, IntentProviderDeps } from '../types.js';
 import { SYSTEM_PROMPT, renderContext } from './prompt.js';
+import { refusedRequest, type RefusedRequest } from './refused-request.js';
+import { IntentReplySchema, intentOfReply } from './reply.js';
 
 /*
  * The live provider: one non-streaming request per question to the provider's Messages API
@@ -51,24 +52,16 @@ import { SYSTEM_PROMPT, renderContext } from './prompt.js';
 export const LIVE_API_BASE_URL = 'https://api.anthropic.com';
 
 /**
- * The output limit of one reply. A reply is a few dozen tokens; the rest leaves room for the
- * short reasoning the model does at low effort, which counts toward the limit.
+ * The output limit of one reply. Most replies are a few dozen tokens; three questions and requests
+ * that each list every item are a few hundred. The limit is at least twice the longest of them, and
+ * leaves room for the short reasoning the model does at low effort, which counts toward it.
  */
-export const MAX_REPLY_TOKENS = 1024;
+export const MAX_REPLY_TOKENS = 1536;
 
 /** The reasoning effort of every request. */
 export const REQUEST_EFFORT = 'low';
 
-/**
- * The shape the model is asked for: one intent under `intent`. The top level is an object so the
- * reply format is a plain object schema.
- */
-export const IntentReplySchema = z.strictObject({ intent: IntentSchema });
-
-/** The envelope as checked after the reply: exactly one property, `intent`, read as untrusted. */
-const ReplyEnvelopeSchema = z.strictObject({ intent: z.unknown() });
-
-/** The reply format sent with every request, built once by the SDK's helper. */
+/** The reply format sent with every request, built once by the SDK's helper from the reply form. */
 export const REPLY_FORMAT: JSONOutputFormat = (() => {
   const helper = zodOutputFormat(IntentReplySchema);
   return { type: helper.type, schema: helper.schema };
@@ -103,6 +96,12 @@ export const LIVE_PROVIDER_MESSAGES = {
 export interface LiveIntentProviderOptions {
   /** The transport. Default: the SDK's own. Tests pass a stub, so no test reaches the network. */
   readonly fetch?: ClientOptions['fetch'];
+  /**
+   * Told when the provider refused a request as malformed, which on a call is one more `unavailable`.
+   * For a program that compares models: nothing is logged, and only the status and the class of the
+   * error are handed over.
+   */
+  readonly onRefusedRequest?: (refused: RefusedRequest) => void;
 }
 
 /**
@@ -151,10 +150,10 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 /**
- * Reads a reply: the stop reason first, then exactly one text block, then the JSON envelope,
- * then the one validation path. The reply is untrusted, whatever the SDK's types say: a body
- * that is not an object, a missing or null block, or a property that cannot be read is
- * `invalid`. Never throws.
+ * Reads a reply: the stop reason first, then exactly one text block, then the JSON of the reply
+ * form, which `intentOfReply` turns into an intent, then the one validation path. The reply is
+ * untrusted, whatever the SDK's types say: a body that is not an object, a missing or null block,
+ * or a property that cannot be read is `invalid`. Never throws.
  */
 export function readReply(message: unknown, context: IntentContext): IntentProposal {
   try {
@@ -199,9 +198,8 @@ function readCheckedReply(message: unknown, context: IntentContext): IntentPropo
   } catch {
     return INVALID_PROPOSAL;
   }
-  const envelope = ReplyEnvelopeSchema.safeParse(value);
-  if (!envelope.success) return INVALID_PROPOSAL;
-  return validateIntent(envelope.data.intent, context);
+  const intent = intentOfReply(value);
+  return intent === 'invalid' ? INVALID_PROPOSAL : validateIntent(intent, context);
 }
 
 /**
@@ -251,6 +249,8 @@ export function createLiveIntentProvider(
       });
     } catch (error) {
       // The error is classified and dropped: its message can carry the response body.
+      const refused = refusedRequest(error);
+      if (refused !== null) options.onRefusedRequest?.(refused);
       return { ok: false, failure: failureOf(error) };
     }
     return readReply(message, context);

@@ -3199,6 +3199,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         return null;
       case 'clarify':
         return askBack(target, resolution) ? 'askedBack' : null;
+      // The resolver gives no such resolution yet. Without words of its own it gets the recovery
+      // prompt (`sayResolution`).
+      case 'questions':
       case 'refuse':
       case 'recover':
         sayResolution(target, resolution, nth);

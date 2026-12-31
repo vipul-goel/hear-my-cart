@@ -334,21 +334,29 @@ describe('fake intent provider: built-in rules', () => {
   const cases: readonly (readonly [string, readonly string[], unknown])[] = [
     ['help me', ['Rice 5 kg'], { kind: 'help' }],
     ['can you repeat that', ['Rice 5 kg'], { kind: 'repeat' }],
-    ['remove coffee', ['Instant coffee 200 g', 'Filter coffee 500 g'], { kind: 'clarify' }],
+    [
+      'remove coffee',
+      ['Instant coffee 200 g', 'Filter coffee 500 g'],
+      { kind: 'clarify', change: 'item' },
+    ],
     [
       'remove the instant coffee',
       ['Instant coffee 200 g', 'Filter coffee 500 g'],
       { kind: 'removeDraft', ref: 'r1' },
     ],
-    ['remove it', ['Instant coffee 200 g', 'Filter coffee 500 g'], { kind: 'clarify' }],
+    [
+      'remove it',
+      ['Instant coffee 200 g', 'Filter coffee 500 g'],
+      { kind: 'clarify', change: 'item' },
+    ],
     [
       'make the rice 2',
       ['Rice 5 kg', 'Tea 250 g'],
       { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 2 },
     ],
-    ['make it three', ['Rice 5 kg'], { kind: 'clarify' }],
-    ['remove it', ['Rice 5 kg'], { kind: 'clarify' }],
-    ['remove it', [], { kind: 'clarify' }],
+    ['make it three', ['Rice 5 kg'], { kind: 'clarify', change: 'item' }],
+    ['remove it', ['Rice 5 kg'], { kind: 'clarify', change: 'item' }],
+    ['remove it', [], { kind: 'clarify', change: 'item' }],
     ['is there only one instant coffee', ['Instant coffee 200 g'], { kind: 'unsupported' }],
     ['is it two more rice', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
     ['did you remove the tea', ['Rice 5 kg', 'Tea 250 g'], { kind: 'unsupported' }],
@@ -375,7 +383,11 @@ describe('fake intent provider: built-in rules', () => {
       ['Rice 5 kg', 'Tea 250 g'],
       { kind: 'relativeQuantityDraft', ref: 'r1', delta: 2 },
     ],
-    ['fewer rice please', ['Rice 5 kg', 'Tea 250 g'], { kind: 'clarify' }],
+    [
+      'fewer rice please',
+      ['Rice 5 kg', 'Tea 250 g'],
+      { kind: 'clarify', change: 'count', ref: 'r1' },
+    ],
     ['any discounts', ['Rice 5 kg', 'Tea 250 g'], { kind: 'query', field: 'discount' }],
     [
       'is there an offer on the tea',
@@ -451,7 +463,7 @@ describe('fake intent provider: built-in rules', () => {
     );
     await expect(fake.propose(asked, live())).resolves.toEqual({
       ok: true,
-      intent: { kind: 'clarify' },
+      intent: { kind: 'clarify', change: 'item' },
     });
   });
 
@@ -460,7 +472,7 @@ describe('fake intent provider: built-in rules', () => {
     const asked = withTurns('remove it', ['Rice 5 kg'], ['Your total is ready.']);
     await expect(fake.propose(asked, live())).resolves.toEqual({
       ok: true,
-      intent: { kind: 'clarify' },
+      intent: { kind: 'clarify', change: 'item' },
     });
   });
 
@@ -690,6 +702,8 @@ describe('fake intent provider: the words of the demo path', () => {
   const TEA = 'r4';
   const AFTER_TEA = ['How much is the tea?'];
   const CLARIFY = { kind: 'clarify' };
+  /** A request to the cashier that lacks a single item. */
+  const WHICH_ITEM = { kind: 'clarify', change: 'item' };
   const ALL_DISCOUNTS = { kind: 'query', field: 'discount' };
   const quantityOf = (ref: string) => ({ kind: 'query', field: 'quantity', ref });
   const linePriceOf = (ref: string) => ({ kind: 'query', field: 'linePrice', ref });
@@ -727,12 +741,12 @@ describe('fake intent provider: the words of the demo path', () => {
   });
 
   it('[F04] a plural that fits two items asks which one, and is never the item said earlier', async () => {
-    for (const utterance of [
-      'How many coffees?',
-      'How much are the coffees?',
-      'Remove the coffees.',
-    ]) {
-      expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA), utterance).toEqual(CLARIFY);
+    for (const [utterance, answer] of [
+      ['How many coffees?', CLARIFY],
+      ['How much are the coffees?', CLARIFY],
+      ['Remove the coffees.', WHICH_ITEM],
+    ] as const) {
+      expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA), utterance).toEqual(answer);
     }
     expect(await answerTo('How many filter coffees?', BOTH_COFFEES)).toEqual(quantityOf('r5'));
   });
@@ -779,10 +793,17 @@ describe('fake intent provider: the words of the demo path', () => {
     ['I want the rice discount reviewed.', { ...ALL_DISCOUNTS, ref: RICE }],
     ['Can I check the price of the tea', linePriceOf(TEA)],
     ['Check the price on the tea.', linePriceOf(TEA)],
-    ['Remove the bread and check the rice discount.', CLARIFY],
     ['Check the rice.', { kind: 'unsupported' }],
   ])('[F04] any other statement about an item is no review: "%s"', async (utterance, intent) => {
     expect(await answerTo(utterance)).toEqual(intent);
+  });
+
+  it('[F04] a removal and a check in one sentence are two requests, in the order said', async () => {
+    expect(await answerTo('Remove the bread and check the rice discount.')).toEqual({
+      kind: 'several',
+      questions: [],
+      requests: [{ kind: 'removeDraft', ref: 'r3' }, review(RICE, 'discount')],
+    });
   });
 
   it.each([
@@ -815,7 +836,7 @@ describe('fake intent provider: the words of the demo path', () => {
     'Ask them to check the price of the coffees.',
     'Ask them to check the discount on the coffee.',
   ])('[F04] a check of an item that could be two asks which one: "%s"', async (utterance) => {
-    expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA)).toEqual(CLARIFY);
+    expect(await answerTo(utterance, BOTH_COFFEES, AFTER_TEA)).toEqual(WHICH_ITEM);
   });
 });
 

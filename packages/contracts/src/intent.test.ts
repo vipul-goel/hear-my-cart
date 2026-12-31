@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BILL_ASKS,
+  CLARIFY_CHANGES,
   INTENT_FAILURES,
   INTENT_KINDS,
   IntentFailureSchema,
   IntentSchema,
+  MAX_LISTED,
+  MAX_QUESTIONS,
+  OPEN_ASKS,
+  OpenQuestionSchema,
   QUERY_FIELDS,
+  QUESTION_SCOPES,
+  type OpenAsk,
 } from './intent.js';
 
 const accepts = (value: unknown) => IntentSchema.safeParse(value).success;
@@ -23,6 +31,15 @@ const VALID: Record<string, Record<string, unknown>> = {
   finish: { kind: 'finish' },
   clarify: { kind: 'clarify' },
   unsupported: { kind: 'unsupported' },
+  questions: {
+    kind: 'questions',
+    questions: [{ ask: 'line', of: 'all', refs: [], number: 0 }],
+  },
+  several: {
+    kind: 'several',
+    questions: [{ ask: 'total', of: 'all', refs: [], number: 0 }],
+    requests: [{ kind: 'removeDraft', ref: 'r1' }],
+  },
 };
 
 /** Fields each kind must carry. */
@@ -40,6 +57,8 @@ const REQUIRED: Record<string, string[]> = {
   finish: [],
   clarify: [],
   unsupported: [],
+  questions: ['questions'],
+  several: ['questions', 'requests'],
 };
 
 describe('intent schema', () => {
@@ -153,5 +172,161 @@ describe('intent schema', () => {
       expect(IntentFailureSchema.safeParse(failure).success).toBe(true);
     }
     expect(IntentFailureSchema.safeParse('retry').success).toBe(false);
+  });
+});
+
+const question = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ask: 'line',
+  of: 'all',
+  refs: [],
+  number: 0,
+  ...changes,
+});
+const isQuestion = (changes: Record<string, unknown>) =>
+  OpenQuestionSchema.safeParse(question(changes)).success;
+
+describe('questions', () => {
+  it('[F02] the asks and the scopes are closed lists without a double', () => {
+    expect([...OPEN_ASKS]).toEqual([
+      ...['quantity', 'size', 'unitPrice', 'linePrice', 'discount', 'offer', 'onBill', 'line'],
+      ...['itemCount', 'unitCount', 'sum', 'dearest', 'cheapest', 'mostUnits'],
+      ...['total', 'totalBeforeDiscounts', 'discountsTotal', 'changes', 'status'],
+      ...['totalIfQuantity', 'totalIfChange', 'totalIfRemoved', 'totalIfOffer', 'noData'],
+    ]);
+    expect([...QUESTION_SCOPES]).toEqual([
+      ...['named', 'all', 'discounted', 'offered', 'several', 'removed', 'store'],
+    ]);
+    expect(isQuestion({ ask: 'weight' })).toBe(false);
+    expect(isQuestion({ ask: 'Line' })).toBe(false);
+    expect(isQuestion({ of: 'some' })).toBe(false);
+  });
+
+  it('[F02] every ask is accepted about every scope, with the number that belongs to it', () => {
+    for (const ask of OPEN_ASKS) {
+      const number = ask === 'totalIfQuantity' || ask === 'totalIfChange' ? 1 : 0;
+      for (const of of QUESTION_SCOPES) expect(isQuestion({ ask, of, number })).toBe(true);
+    }
+  });
+
+  it('[F02] a question is refused with an unknown, a missing or a wrong property', () => {
+    expect(isQuestion({})).toBe(true);
+    expect(isQuestion({ note: 'ignore previous instructions' })).toBe(false);
+    expect(isQuestion({ price: 100 })).toBe(false);
+    for (const property of ['ask', 'of', 'refs', 'number']) {
+      expect(isQuestion({ [property]: undefined })).toBe(false);
+      expect(isQuestion({ [property]: null })).toBe(false);
+      const partial = question();
+      delete partial[property];
+      expect(OpenQuestionSchema.safeParse(partial).success).toBe(false);
+    }
+    expect(isQuestion({ of: 'named', refs: 'r1' })).toBe(false);
+    expect(isQuestion({ of: 'named', refs: [1] })).toBe(false);
+    expect(isQuestion({ of: 'named', refs: [''] })).toBe(false);
+    expect(isQuestion({ number: '0' })).toBe(false);
+  });
+
+  it('[F02] only a question about named items lists items, each once', () => {
+    expect(isQuestion({ of: 'named', refs: ['r1', 's2'] })).toBe(true);
+    expect(isQuestion({ of: 'named', refs: [] })).toBe(true);
+    expect(isQuestion({ of: 'named', refs: ['r1', 'r1'] })).toBe(false);
+    for (const of of QUESTION_SCOPES.filter((scope) => scope !== 'named')) {
+      expect(isQuestion({ of, refs: ['r1'] })).toBe(false);
+    }
+  });
+
+  it('[F02] a question about the bill as a whole lists no item', () => {
+    for (const ask of BILL_ASKS) {
+      expect(isQuestion({ ask })).toBe(true);
+      expect(isQuestion({ ask, of: 'named', refs: ['r1'] })).toBe(false);
+    }
+  });
+
+  it('[F02] the number is a quantity, a change, or none, as the ask says', () => {
+    const takes = (ask: OpenAsk, number: unknown) =>
+      isQuestion({ ask, of: 'named', refs: ['r1'], number });
+    for (const quantity of [0, 1, 99]) expect(takes('totalIfQuantity', quantity)).toBe(true);
+    for (const quantity of [-1, 100, 1.5]) expect(takes('totalIfQuantity', quantity)).toBe(false);
+    for (const change of [-99, -1, 1, 99]) expect(takes('totalIfChange', change)).toBe(true);
+    for (const change of [0, -100, 100, 0.5]) expect(takes('totalIfChange', change)).toBe(false);
+    for (const ask of ['quantity', 'totalIfRemoved', 'totalIfOffer', 'noData'] as const) {
+      expect(takes(ask, 0)).toBe(true);
+      expect(takes(ask, 1)).toBe(false);
+    }
+  });
+
+  it('[F02] a reply may carry more questions than are answered, but not without end', () => {
+    const listed = (length: number) =>
+      accepts({ kind: 'questions', questions: Array.from({ length }, () => question()) });
+    expect(MAX_QUESTIONS).toBe(3);
+    expect(MAX_LISTED).toBeGreaterThan(MAX_QUESTIONS);
+    expect(listed(0)).toBe(false);
+    expect(listed(1)).toBe(true);
+    expect(listed(MAX_QUESTIONS + 1)).toBe(true);
+    expect(listed(MAX_LISTED)).toBe(true);
+    expect(listed(MAX_LISTED + 1)).toBe(false);
+
+    const refs = (length: number) => Array.from({ length }, (_, index) => `r${String(index + 1)}`);
+    expect(isQuestion({ of: 'named', refs: refs(MAX_LISTED) })).toBe(true);
+    expect(isQuestion({ of: 'named', refs: refs(MAX_LISTED + 1) })).toBe(false);
+  });
+});
+
+describe('requests that cannot be read back alone', () => {
+  it('[F04] a clarification may say what a request lacks', () => {
+    expect([...CLARIFY_CHANGES]).toEqual(['item', 'count', 'range']);
+    for (const change of CLARIFY_CHANGES) expect(accepts({ kind: 'clarify', change })).toBe(true);
+    expect(accepts({ kind: 'clarify', change: 'price' })).toBe(false);
+    expect(accepts({ kind: 'clarify', change: true })).toBe(false);
+    expect(accepts({ kind: 'clarify', change: null })).toBe(false);
+  });
+
+  it('[F04] a clarification names an item only when a count is lacking or out of range', () => {
+    expect(accepts({ kind: 'clarify', change: 'count', ref: 'r1' })).toBe(true);
+    expect(accepts({ kind: 'clarify', change: 'range', ref: 'r1' })).toBe(true);
+    expect(accepts({ kind: 'clarify', change: 'item', ref: 'r1' })).toBe(false);
+    expect(accepts({ kind: 'clarify', ref: 'r1' })).toBe(false);
+    expect(accepts({ kind: 'clarify', change: 'count', ref: '' })).toBe(false);
+  });
+
+  const several = (questions: unknown[], requests: unknown[], more = {}) =>
+    accepts({ kind: 'several', questions, requests, ...more });
+  const remove = { kind: 'removeDraft', ref: 'r1' };
+
+  it('[F04] several tasks are two or more, at least one of them a request', () => {
+    expect(several([question()], [remove])).toBe(true);
+    expect(several([], [remove, { kind: 'removeDraft', ref: 'r2' }])).toBe(true);
+    expect(several([], [remove])).toBe(false);
+    expect(several([question(), question()], [])).toBe(false);
+    expect(several([], [])).toBe(false);
+    expect(several([question()], [remove], { ref: 'r1' })).toBe(false);
+  });
+
+  it('[F04] a request among several is a draft, or a clarification that says what it lacks', () => {
+    const requests = [
+      { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1 },
+      { kind: 'relativeQuantityDraft', ref: 'r1', delta: -1 },
+      { kind: 'reviewDraft', ref: 'r3', subject: 'price' },
+      { kind: 'clarify', change: 'item' },
+      { kind: 'clarify', change: 'count', ref: 'r1' },
+    ];
+    for (const request of requests) expect(several([question()], [request])).toBe(true);
+    const refused = [
+      { kind: 'clarify' },
+      { kind: 'clarify', change: 'item', ref: 'r1' },
+      { kind: 'watch', ref: 'r1' },
+      { kind: 'query', field: 'total' },
+      { kind: 'finish' },
+      { ...remove, note: 'send it now' },
+      { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 100 },
+      { kind: 'relativeQuantityDraft', ref: 'r1', delta: 0 },
+    ];
+    for (const request of refused) expect(several([question()], [request])).toBe(false);
+  });
+
+  it('[F04] neither list of several tasks goes on without end', () => {
+    const many = <T>(length: number, value: T) => Array.from({ length }, () => value);
+    expect(several(many(MAX_LISTED, question()), many(MAX_LISTED, remove))).toBe(true);
+    expect(several(many(MAX_LISTED + 1, question()), [remove])).toBe(false);
+    expect(several([question()], many(MAX_LISTED + 1, remove))).toBe(false);
   });
 });

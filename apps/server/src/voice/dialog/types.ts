@@ -6,6 +6,7 @@ import type {
   BasketView,
   DraftFacts,
   DraftRefusal,
+  OpenQuestion,
   Question,
   SoloSignal,
   SpokenItem,
@@ -232,6 +233,10 @@ export const RESOLVE_REFUSALS = [
   'quantityOutOfRange',
   'noChange',
   'unavailable',
+  'notAllHeard',
+  'notARequest',
+  'declined',
+  'noOwnPrice',
 ] as const;
 /**
  * Why an utterance leads to nothing but words saying so. Nothing is drafted. While a confirmation
@@ -244,6 +249,11 @@ export const RESOLVE_REFUSALS = [
  * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
  * - `noChange`: the line already has that quantity.
  * - `unavailable`: the basket's facts cannot be given now, so nothing can be checked.
+ * - `notAllHeard`: the length limit cut the words, or the redaction took something out of them.
+ * - `notARequest`: a question, a report or a negation, whatever was proposed for it. The item is set
+ *   when the words name one.
+ * - `declined`: the answer to the call's question declines it.
+ * - `noOwnPrice`: a price the caller wants set. Only a check of the price can be asked for.
  */
 export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
 
@@ -256,14 +266,46 @@ export type ResolveRefusal = (typeof RESOLVE_REFUSALS)[number];
  */
 export type RecoveryReason = IntentFailure | 'clarificationLimit';
 
-/** What one utterance leads to, after the proposal was checked against the basket as it stands. */
+/**
+ * A request of the same sentence that the call does not take up now. It is named, so that the caller
+ * can ask for it again.
+ */
+export interface LeftRequest {
+  readonly what: 'quantity' | 'remove' | 'price' | 'discount';
+  /** Null when the words do not say which item is meant. */
+  readonly item: SpokenItem | null;
+}
+
+/** What else the sentence of a request held. */
+export interface Beside {
+  /** The questions to answer before the request is taken up: none to three, in the order asked. */
+  readonly questions: readonly OpenQuestion[];
+  /** Whether the sentence held more questions than these. */
+  readonly more: boolean;
+  /** The requests after the first, in the order said. */
+  readonly left: readonly LeftRequest[];
+}
+
+/**
+ * What one utterance leads to, after the proposal was checked against the basket as it stands.
+ * `beside` is absent when the sentence held one task.
+ */
 export type Resolution =
   /** A question about the bill. A question never creates a draft. */
   | { readonly kind: 'query'; readonly question: Question }
+  /**
+   * One to three questions, in the order asked. With `more` the sentence held more than three, and
+   * the call says that it answers three at a time.
+   */
+  | {
+      readonly kind: 'questions';
+      readonly questions: readonly OpenQuestion[];
+      readonly more: boolean;
+    }
   /** The status of the caller's request. */
   | { readonly kind: 'status' }
   /** A change to read back. */
-  | { readonly kind: 'change'; readonly change: ProposedChange }
+  | { readonly kind: 'change'; readonly change: ProposedChange; readonly beside?: Beside }
   | { readonly kind: 'watch'; readonly lineId: LineId }
   | { readonly kind: 'stopWatch' }
   /** Alerts on or off. When a request names neither kind, the alerts dialog decides. */
@@ -272,9 +314,14 @@ export type Resolution =
   | { readonly kind: 'repeat' }
   /** The caller is done with the call's questions. It never means payment. */
   | { readonly kind: 'finish' }
-  | { readonly kind: 'clarify'; readonly question: ClarifyQuestion }
+  | { readonly kind: 'clarify'; readonly question: ClarifyQuestion; readonly beside?: Beside }
   /** The item is set when the words name it, for example for `notOnBill`. */
-  | { readonly kind: 'refuse'; readonly reason: ResolveRefusal; readonly item: SpokenItem | null }
+  | {
+      readonly kind: 'refuse';
+      readonly reason: ResolveRefusal;
+      readonly item: SpokenItem | null;
+      readonly beside?: Beside;
+    }
   | { readonly kind: 'recover'; readonly reason: RecoveryReason }
   /** The turn was invalidated before the proposal came back: nothing is done or remembered. */
   | { readonly kind: 'abandoned' };

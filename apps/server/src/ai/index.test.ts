@@ -99,11 +99,12 @@ describe('createIntentProvider', () => {
 
 /*
  * Every failure class, through both providers. Each behaviour is set up as a scripted step for
- * the fake and as a stubbed response for the live provider.
+ * the fake and as a stubbed response for the live provider. A reply is written twice: as the intent
+ * that the fake is scripted with (`value`), and as the live model fills in the reply form (`form`).
  */
 
 type Behaviour =
-  | { readonly kind: 'reply'; readonly value: unknown }
+  | { readonly kind: 'reply'; readonly value: unknown; readonly form: unknown }
   | { readonly kind: 'text'; readonly text: string }
   | {
       readonly kind: 'stop';
@@ -121,6 +122,17 @@ interface Subject {
 }
 
 const UTTERANCE = 'remove the instant coffee';
+
+/** A removal of the item under `ref`, with whatever else is given, in both forms. */
+const removal = (ref: string, more: Record<string, unknown> = {}): Behaviour => ({
+  kind: 'reply',
+  value: { kind: 'removeDraft', ref, ...more },
+  form: {
+    kind: 'asks',
+    questions: [],
+    requests: [{ do: 'remove', items: [ref], number: 0, ...more }],
+  },
+});
 
 function built(): { context: IntentContext } {
   return buildIntentContext({
@@ -181,7 +193,7 @@ function respond(behaviour: Behaviour, signal: AbortSignal | null | undefined): 
     );
   switch (behaviour.kind) {
     case 'reply':
-      return Promise.resolve(message('end_turn', JSON.stringify({ intent: behaviour.value })));
+      return Promise.resolve(message('end_turn', JSON.stringify({ intent: behaviour.form })));
     case 'text':
       return Promise.resolve(message('end_turn', behaviour.text));
     case 'stop':
@@ -262,24 +274,27 @@ describe.each(subjects)('failure classes through the %s provider', (_name, subje
   });
 
   it('[T12] malformed output: a quantity out of range gives invalid', async () => {
-    const value = { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 250 };
-    await expect(propose(subject({ kind: 'reply', value }))).resolves.toEqual({
+    const asked = { ask: 'totalIfQuantity', of: 'named', number: 250 };
+    const behaviour: Behaviour = {
+      kind: 'reply',
+      value: { kind: 'questions', questions: [{ ...asked, refs: ['r1'] }] },
+      form: { kind: 'asks', questions: [{ ...asked, items: ['r1'] }], requests: [] },
+    };
+    await expect(propose(subject(behaviour))).resolves.toEqual({
       ok: false,
       failure: 'invalid',
     });
   });
 
   it('[T15] extra properties: an unknown property gives invalid', async () => {
-    const value = { kind: 'removeDraft', ref: 'r1', sendToCashier: true };
-    await expect(propose(subject({ kind: 'reply', value }))).resolves.toEqual({
+    await expect(propose(subject(removal('r1', { sendToCashier: true })))).resolves.toEqual({
       ok: false,
       failure: 'invalid',
     });
   });
 
   it('[F04] invented reference: a reference that was not sent gives invalid', async () => {
-    const value = { kind: 'removeDraft', ref: 'r5' };
-    await expect(propose(subject({ kind: 'reply', value }))).resolves.toEqual({
+    await expect(propose(subject(removal('r5')))).resolves.toEqual({
       ok: false,
       failure: 'invalid',
     });
@@ -314,11 +329,7 @@ describe.each(subjects)('failure classes through the %s provider', (_name, subje
   });
 
   it('[T12] after a timeout and malformed output the same provider answers the next question', async () => {
-    const target = subject(
-      { kind: 'hang' },
-      { kind: 'text', text: '{"intent":' },
-      { kind: 'reply', value: { kind: 'removeDraft', ref: 'r1' } },
-    );
+    const target = subject({ kind: 'hang' }, { kind: 'text', text: '{"intent":' }, removal('r1'));
     await expect(propose(target)).resolves.toEqual({ ok: false, failure: 'timeout' });
     await expect(propose(target)).resolves.toEqual({ ok: false, failure: 'invalid' });
     await expect(propose(target)).resolves.toEqual({
@@ -330,7 +341,7 @@ describe.each(subjects)('failure classes through the %s provider', (_name, subje
 
   it('[T15] logs no utterance, label, turn or reply text for any outcome', async () => {
     const behaviours: Behaviour[] = [
-      { kind: 'reply', value: { kind: 'removeDraft', ref: 'r1' } },
+      removal('r1'),
       { kind: 'text', text: 'REPLY-MARKER' },
       { kind: 'hang' },
       { kind: 'status', status: 500 },

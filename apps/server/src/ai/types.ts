@@ -41,11 +41,19 @@ export interface PendingClarification {
 
 /**
  * Everything that is sent to the model for one question, and nothing else: the redacted
- * utterance, the candidates, the recent relevant turns and any pending clarification.
+ * utterance, the items, the recent relevant turns and any pending clarification. An item is a
+ * reference and a label: no quantity, no price, and nothing on whether an offer exists.
  */
 export interface IntentContext {
   readonly utterance: RedactedText;
+  /** The lines on the bill: `r1`, `r2`, ... */
   readonly candidates: readonly IntentCandidate[];
+  /**
+   * The items the store sells that have no line on the bill: `s1`, `s2`, ... A question may be about
+   * one. A request about one is well formed, and the caller refuses it: the item is not on the bill.
+   * Left out when they are not known, which is not the same as none.
+   */
+  readonly storeItems?: readonly IntentCandidate[];
   /** Oldest first. */
   readonly recentTurns: readonly IntentContextTurn[];
   readonly pendingClarification: PendingClarification | null;
@@ -58,13 +66,14 @@ export interface IntentContext {
  * failure:
  * - `timeout`: no reply within the configured time, measured on the injected scheduler;
  * - `invalid`: a reply that is not exactly one intent (malformed, an unknown property, a value
- *   out of range), or one that names a reference that was not among the candidates sent;
+ *   out of range), or one that names a reference that was not among the items sent;
  * - `refused`: the model declined, or its reply was cut short;
  * - `unavailable`: the provider could not be reached, answered with an error, or the request
  *   was aborted through `signal`.
  *
  * A returned intent has passed the strict schema and names only references from
- * `context.candidates`. The caller still checks it against the current state of the bill.
+ * `context.candidates` and `context.storeItems`. The caller still checks it against the current
+ * state of the bill.
  * Nothing about the request or the reply is logged except latency, outcome class and intent
  * kind.
  */

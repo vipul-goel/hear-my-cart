@@ -4,6 +4,7 @@ export {
   ITEM_QUERY_FIELDS,
   meetsKindRequirements,
   referenceOf,
+  referencesOf,
   validateIntent,
 } from './validate.js';
 export {

@@ -50,6 +50,15 @@ let requests: ModelRequest[] = [];
 let behaviour: Behaviour = 'answer';
 const started: StartedServer[] = [];
 
+/** The model's answer to every request here: one question, about the total. */
+const TOTAL_ASKED = {
+  intent: {
+    kind: 'asks',
+    questions: [{ ask: 'total', of: 'all', items: [], number: 0 }],
+    requests: [],
+  },
+};
+
 const answer = (): Response =>
   new Response(
     JSON.stringify({
@@ -57,9 +66,7 @@ const answer = (): Response =>
       type: 'message',
       role: 'assistant',
       model: PRODUCTION_VALUES.model,
-      content: [
-        { type: 'text', text: JSON.stringify({ intent: { kind: 'query', field: 'total' } }) },
-      ],
+      content: [{ type: 'text', text: JSON.stringify(TOTAL_ASKED) }],
       stop_reason: 'end_turn',
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },

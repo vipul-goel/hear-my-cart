@@ -94,6 +94,113 @@ describe('reply validation', () => {
     expect(result.intent).not.toBe(reply);
   });
 
+  const withStore: IntentContext = {
+    ...context,
+    storeItems: [
+      { ref: 's1', label: text('Bread 400 g') },
+      { ref: 's2', label: text('Filter coffee 200 g') },
+    ],
+  };
+  const question = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ask: 'line',
+    of: 'named',
+    refs: [],
+    number: 0,
+    ...changes,
+  });
+  const questions = (...list: unknown[]): unknown => ({ kind: 'questions', questions: list });
+  const several = (list: unknown[], requests: unknown[]): unknown => ({
+    kind: 'several',
+    questions: list,
+    requests,
+  });
+  const removal = { kind: 'removeDraft', ref: 'r1' };
+
+  const acceptedWithStore: readonly unknown[] = [
+    questions(question({ of: 'all' })),
+    questions(question({ refs: ['r1', 's2'] }), question({ ask: 'total', of: 'all' })),
+    questions(question({ ask: 'onBill' })),
+    questions(question({ ask: 'totalIfQuantity', refs: ['r1'], number: 99 })),
+    questions(question({ ask: 'totalIfChange', refs: ['s1'], number: -99 })),
+    questions(...Array.from({ length: 5 }, () => question({ of: 'store' }))),
+    several([question({ refs: ['s1'] })], [removal]),
+    several([], [removal, { kind: 'reviewDraft', ref: 'r2', subject: 'price' }]),
+    several([question({ ask: 'total', of: 'all' })], [{ kind: 'clarify', change: 'item' }]),
+    { kind: 'clarify', change: 'item' },
+    { kind: 'clarify', change: 'count', ref: 'r1' },
+    { kind: 'clarify', change: 'range', ref: 's1' },
+    // An item of the store in a request or a watch is well formed: the caller refuses it.
+    { kind: 'removeDraft', ref: 's1' },
+    { kind: 'watch', ref: 's2' },
+  ];
+
+  it.each(acceptedWithStore)('[F02] accepts %j when both lists of items were sent', (intent) => {
+    expect(validateIntent(intent, withStore)).toEqual(ok(intent));
+  });
+
+  const rejectedWithStore: readonly (readonly [string, unknown])[] = [
+    ['a question about an item that was not sent', questions(question({ refs: ['r3'] }))],
+    ['a question whose second item was not sent', questions(question({ refs: ['r1', 's3'] }))],
+    [
+      'a second question about an item that was not sent',
+      questions(question({ refs: ['r1'] }), question({ refs: ['s9'] })),
+    ],
+    ['a question that names a line key', questions(question({ refs: ['line-tea'] }))],
+    [
+      'several tasks with a question about an item that was not sent',
+      several([question({ refs: ['r7'] })], [removal]),
+    ],
+    [
+      'several tasks with a request about an item that was not sent',
+      several([question({ refs: ['r1'] })], [removal, { kind: 'removeDraft', ref: 'r7' }]),
+    ],
+    [
+      'several tasks with a request that lacks its count for an item that was not sent',
+      several([question()], [{ kind: 'clarify', change: 'count', ref: 's7' }]),
+    ],
+    [
+      'a clarification about an item that was not sent',
+      { kind: 'clarify', change: 'range', ref: 'r7' },
+    ],
+    ['a clarification that names an item it does not need', { kind: 'clarify', ref: 'r1' }],
+    ['no question at all', questions()],
+    ['several tasks with no request', several([question(), question()], [])],
+    ['one request called several tasks', several([], [removal])],
+    ['a request that does not say what it lacks', several([question()], [{ kind: 'clarify' }])],
+    ['an item with a scope that takes none', questions(question({ of: 'all', refs: ['r1'] }))],
+    ['a total that names an item', questions(question({ ask: 'total', refs: ['r1'] }))],
+    [
+      'a quantity above the range in a question',
+      questions(question({ ask: 'totalIfQuantity', refs: ['r1'], number: 100 })),
+    ],
+    [
+      'no change in a question about one',
+      questions(question({ ask: 'totalIfChange', refs: ['r1'], number: 0 })),
+    ],
+    [
+      'a number in a question that takes none',
+      questions(question({ ask: 'quantity', refs: ['r1'], number: 2 })),
+    ],
+    [
+      'a quantity above the range among several tasks',
+      several([question()], [{ kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 100 }]),
+    ],
+  ];
+
+  it.each(rejectedWithStore)('[F02] rejects %s as invalid', (_label, value) => {
+    expect(validateIntent(value, withStore)).toEqual(invalid);
+  });
+
+  it('[F02] an item of the store is unknown when the store’s items were not sent', () => {
+    for (const intent of [
+      questions(question({ refs: ['s1'] })),
+      { kind: 'removeDraft', ref: 's1' },
+    ]) {
+      expect(validateIntent(intent, withStore)).toEqual(ok(intent));
+      expect(validateIntent(intent, context)).toEqual(invalid);
+    }
+  });
+
   it('[F04] needs a reference on item queries and none on the total; alerts need no setting', () => {
     expect(meetsKindRequirements({ kind: 'alerts' })).toBe(true);
     expect(meetsKindRequirements({ kind: 'query', field: 'total', ref: 'r1' })).toBe(false);

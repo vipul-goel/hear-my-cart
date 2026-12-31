@@ -178,7 +178,13 @@ function quantityOnBill(
  * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.";
  * - no change: "Nothing was sent. The bill shows two packets of instant coffee.", the quantity as
  *   the view shows it now, with no claim that it is what the caller asked for;
- * - no facts: "I cannot check the bill right now.".
+ * - no facts: "I cannot check the bill right now.";
+ * - words cut short, or with something taken out of them: "I could not use all of what you said.
+ *   Nothing was sent.";
+ * - a question, a report or a negation: "I did not take that as a request. Nothing was sent.";
+ * - an answer that declines: "All right. Nothing was sent.";
+ * - a price of the caller's own: "You can ask the cashier to check a price, but not to set one.
+ *   Nothing was sent.".
  * When the view does not back the fact (it is unavailable, the line is gone, or the item is on the
  * bill after all), the words are only "Nothing was sent.".
  */
@@ -208,6 +214,14 @@ export function refusalText(
     }
     case 'unavailable':
       return 'I cannot check the bill right now.';
+    case 'notAllHeard':
+      return `I could not use all of what you said. ${NOTHING_SENT}`;
+    case 'notARequest':
+      return `I did not take that as a request. ${NOTHING_SENT}`;
+    case 'declined':
+      return `All right. ${NOTHING_SENT}`;
+    case 'noOwnPrice':
+      return `You can ask the cashier to check a price, but not to set one. ${NOTHING_SENT}`;
   }
 }
 

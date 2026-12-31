@@ -5,14 +5,17 @@ import {
   KEY_LIKE_LENGTH,
   LONG_WORD_LENGTH,
   isKeyLike,
+  isStoreRef,
   MAX_CANDIDATES,
   MAX_LABEL_LENGTH,
   MAX_RECENT_TURNS,
+  MAX_STORE_ITEMS,
   MAX_TURN_LENGTH,
   MAX_UTTERANCE_LENGTH,
   REDACTION_MARKER,
   buildIntentContext,
   redactForModel,
+  storeRef,
   type IntentContextInput,
 } from './index.js';
 
@@ -745,6 +748,58 @@ describe('context builder', () => {
       input({ pendingClarification: { kind: 'howManyRemain', keys: [tea, filter] } }),
     );
     expect(built.context.pendingClarification).toEqual({ kind: 'howManyRemain', refs: ['r2'] });
+  });
+
+  it('[F02] sends the store’s other items under references of their own, as labels only', () => {
+    const built = buildIntentContext(
+      input({
+        candidates: [{ key: instant, label: 'Instant coffee 200 g' }],
+        storeItems: [
+          { key: filter, label: `Filter coffee call ${mobile}` },
+          { key: tea, label: 'Tea 250 g' },
+        ],
+      }),
+    );
+    expect(built.context.candidates).toEqual([{ ref: 'r1', label: 'Instant coffee 200 g' }]);
+    expect(built.context.storeItems).toEqual([
+      { ref: 's1', label: `Filter coffee call ${REDACTION_MARKER}` },
+      { ref: 's2', label: 'Tea 250 g' },
+    ]);
+    expect(built.keyFor('r1')).toBe(instant);
+    expect(built.keyFor('s1')).toBe(filter);
+    expect(built.keyFor('s2')).toBe(tea);
+    for (const ref of ['r2', 's3', 's0', 'S1', 's', '']) expect(built.keyFor(ref)).toBeUndefined();
+    expect(Object.isFrozen(built.context.storeItems)).toBe(true);
+    expect(JSON.stringify(built.context)).not.toContain('line-');
+  });
+
+  it('[F02] sends at most the first store items, and tells none from not known', () => {
+    const many = Array.from({ length: MAX_STORE_ITEMS + 5 }, (_, index) => ({
+      key: { line: `line-${String(index)}` },
+      label: `Item ${String(index)}`,
+    }));
+    const built = buildIntentContext(input({ storeItems: many }));
+    expect(built.context.storeItems).toHaveLength(MAX_STORE_ITEMS);
+    expect(built.keyFor(storeRef(MAX_STORE_ITEMS - 1))).toBe(many[MAX_STORE_ITEMS - 1]?.key);
+    expect(built.keyFor(storeRef(MAX_STORE_ITEMS))).toBeUndefined();
+    expect(buildIntentContext(input({ storeItems: [] })).context.storeItems).toEqual([]);
+    expect(buildIntentContext(input()).context).not.toHaveProperty('storeItems');
+  });
+
+  it('[F04] a pending question is about items on the bill only', () => {
+    const built = buildIntentContext(
+      input({
+        candidates: [{ key: instant, label: 'Instant coffee 200 g' }],
+        storeItems: [{ key: tea, label: 'Tea 250 g' }],
+        pendingClarification: { kind: 'whichItem', keys: [tea, instant] },
+      }),
+    );
+    expect(built.context.pendingClarification).toEqual({ kind: 'whichItem', refs: ['r1'] });
+  });
+
+  it('[F02] tells a reference of a store item by its form', () => {
+    expect(['s1', 's12', storeRef(0)].every(isStoreRef)).toBe(true);
+    expect(['r1', 's', 'S1', 's1a', ' s1', 'line-s1', ''].some(isStoreRef)).toBe(false);
   });
 
   it('[F04] returns a frozen context', () => {

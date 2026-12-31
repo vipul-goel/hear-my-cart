@@ -17,6 +17,8 @@ const UNDERSTOOD_PHRASES: Readonly<Record<IntentKind, string>> = {
   finish: 'something this service does not do',
   clarify: 'something I would need to ask you more about',
   unsupported: 'something this service does not do',
+  questions: 'questions about the bill',
+  several: 'several things at once',
 };
 
 const NOT_UNDERSTOOD_SENTENCES: Readonly<Record<IntentFailure, string>> = {

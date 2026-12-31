@@ -32,6 +32,76 @@ export const REVIEW_SUBJECTS = ['price', 'discount'] as const;
 export const ReviewSubjectSchema = z.enum(REVIEW_SUBJECTS);
 export type ReviewSubject = z.infer<typeof ReviewSubjectSchema>;
 
+/** What a question asks to be told, when it is more than one fact of one item. */
+export const OPEN_ASKS = [
+  // Of each item asked about.
+  'quantity',
+  'size',
+  'unitPrice',
+  'linePrice',
+  'discount',
+  'offer',
+  'onBill',
+  // The whole phrase for an item: its name, how many, the line price and the discount.
+  'line',
+  // Over the items asked about: how many different ones, how many units, what they cost together.
+  'itemCount',
+  'unitCount',
+  'sum',
+  'dearest',
+  'cheapest',
+  'mostUnits',
+  // Of the bill.
+  'total',
+  'totalBeforeDiscounts',
+  'discountsTotal',
+  'changes',
+  'status',
+  // What the total would be. The bill does not change.
+  'totalIfQuantity',
+  'totalIfChange',
+  'totalIfRemoved',
+  'totalIfOffer',
+  // About the bag or an item, and neither the bill nor the catalog can tell it.
+  'noData',
+] as const;
+export const OpenAskSchema = z.enum(OPEN_ASKS);
+export type OpenAsk = z.infer<typeof OpenAskSchema>;
+
+/** The asks about the bill as a whole: no item belongs to them. */
+export const BILL_ASKS = [
+  'total',
+  'totalBeforeDiscounts',
+  'discountsTotal',
+  'changes',
+  'status',
+] as const satisfies readonly OpenAsk[];
+
+/**
+ * Which items a question is about. `offered` means an offer of the store that is not on the line yet,
+ * `several` more than one unit, and `store` the items the store sells that are not on the bill.
+ */
+export const QUESTION_SCOPES = [
+  'named',
+  'all',
+  'discounted',
+  'offered',
+  'several',
+  'removed',
+  'store',
+] as const;
+export const QuestionScopeSchema = z.enum(QUESTION_SCOPES);
+export type QuestionScope = z.infer<typeof QuestionScopeSchema>;
+
+/** How many questions of one sentence are answered. The application answers these and says so. */
+export const MAX_QUESTIONS = 3;
+
+/**
+ * The longest list a reply may carry, of questions, of requests or of items. It is no rule of the
+ * conversation: it is far above what one sentence holds, and only stops a reply that runs away.
+ */
+export const MAX_LISTED = 24;
+
 /**
  * A relative change as the caller said it, for example -1 for "one fewer". Bounded so that the
  * application can still range-check the absolute target it computes from the current quantity.
@@ -91,8 +161,96 @@ export const StopWatchIntentSchema = z.strictObject({ kind: z.literal('stopWatch
  * wants to pay, also one who says in the same sentence that they are done, is `unsupported`.
  */
 export const FinishIntentSchema = z.strictObject({ kind: z.literal('finish') });
-export const ClarifyIntentSchema = z.strictObject({ kind: z.literal('clarify') });
+
+/**
+ * What a request to the cashier still lacks before it can be read back: a single item, a count, or a
+ * count that a line can hold.
+ */
+export const CLARIFY_CHANGES = ['item', 'count', 'range'] as const;
+export const ClarifyChangeSchema = z.enum(CLARIFY_CHANGES);
+export type ClarifyChange = z.infer<typeof ClarifyChangeSchema>;
+
+/**
+ * The words leave open what is meant. `change` is set when they are a request to the cashier that
+ * cannot be read back yet, and `ref` when the item of that request is known.
+ */
+export const ClarifyIntentSchema = z
+  .strictObject({
+    kind: z.literal('clarify'),
+    change: ClarifyChangeSchema.optional(),
+    ref: IntentRefSchema.optional(),
+  })
+  .refine(({ change, ref }) => ref === undefined || change === 'count' || change === 'range', {
+    message: 'only a request that lacks its count names an item',
+  });
+export type ClarifyIntent = z.infer<typeof ClarifyIntentSchema>;
 export const UnsupportedIntentSchema = z.strictObject({ kind: z.literal('unsupported') });
+
+/** Whether the number belongs to the ask: a quantity, a change, or 0 where none is used. */
+function numberFits(ask: OpenAsk, number: number): boolean {
+  if (ask === 'totalIfQuantity') return QuantitySchema.safeParse(number).success;
+  if (ask === 'totalIfChange') return RelativeDeltaSchema.safeParse(number).success;
+  return number === 0;
+}
+
+const isBillAsk = (ask: OpenAsk): boolean => (BILL_ASKS as readonly OpenAsk[]).includes(ask);
+
+/**
+ * One question. `refs` lists the items when it is about named ones, and is empty for every other
+ * scope, for the bill as a whole, and when the words point at an item without naming it. `number` is
+ * the quantity of `totalIfQuantity`, the change of `totalIfChange`, and 0 for every other ask.
+ */
+export const OpenQuestionSchema = z
+  .strictObject({
+    ask: OpenAskSchema,
+    of: QuestionScopeSchema,
+    refs: z.array(IntentRefSchema).max(MAX_LISTED),
+    number: z.number().int(),
+  })
+  .refine(({ ask, of, refs }) => refs.length === 0 || (of === 'named' && !isBillAsk(ask)), {
+    message: 'only a question about named items lists items',
+  })
+  .refine(({ refs }) => new Set(refs).size === refs.length, {
+    message: 'an item is listed once',
+  })
+  .refine(({ ask, number }) => numberFits(ask, number), {
+    message: 'the number does not belong to the question',
+  });
+export type OpenQuestion = z.infer<typeof OpenQuestionSchema>;
+
+/**
+ * One or more questions that are not the single fact a `query` asks for. More than `MAX_QUESTIONS`
+ * may come: the application answers the first of them and says that it does.
+ */
+export const QuestionsIntentSchema = z.strictObject({
+  kind: z.literal('questions'),
+  questions: z.array(OpenQuestionSchema).min(1).max(MAX_LISTED),
+});
+export type QuestionsIntent = z.infer<typeof QuestionsIntentSchema>;
+
+/** One request of a sentence that holds more: a draft, or a request that still lacks something. */
+export const IntentRequestSchema = z.discriminatedUnion('kind', [
+  QuantityDraftIntentSchema,
+  RelativeQuantityDraftIntentSchema,
+  RemoveDraftIntentSchema,
+  ReviewDraftIntentSchema,
+  ClarifyIntentSchema.refine(({ change }) => change !== undefined, {
+    message: 'a request says what it lacks',
+  }),
+]);
+export type IntentRequest = z.infer<typeof IntentRequestSchema>;
+
+/** Two or more tasks in one sentence, at least one of them a request, each list in the order said. */
+export const SeveralIntentSchema = z
+  .strictObject({
+    kind: z.literal('several'),
+    questions: z.array(OpenQuestionSchema).max(MAX_LISTED),
+    requests: z.array(IntentRequestSchema).min(1).max(MAX_LISTED),
+  })
+  .refine(({ questions, requests }) => questions.length + requests.length > 1, {
+    message: 'one task alone is its own kind',
+  });
+export type SeveralIntent = z.infer<typeof SeveralIntentSchema>;
 
 export const IntentSchema = z.discriminatedUnion('kind', [
   QueryIntentSchema,
@@ -108,6 +266,8 @@ export const IntentSchema = z.discriminatedUnion('kind', [
   FinishIntentSchema,
   ClarifyIntentSchema,
   UnsupportedIntentSchema,
+  QuestionsIntentSchema,
+  SeveralIntentSchema,
 ]);
 export type Intent = z.infer<typeof IntentSchema>;
 export type IntentKind = Intent['kind'];
@@ -126,6 +286,8 @@ export const INTENT_KINDS = [
   'finish',
   'clarify',
   'unsupported',
+  'questions',
+  'several',
 ] as const satisfies readonly IntentKind[];
 
 /** Why the intent provider produced no intent. Every failure leads to a recovery prompt. */

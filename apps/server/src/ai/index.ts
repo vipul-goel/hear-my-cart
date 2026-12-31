@@ -8,6 +8,7 @@ export {
   MAX_CANDIDATES,
   MAX_LABEL_LENGTH,
   MAX_RECENT_TURNS,
+  MAX_STORE_ITEMS,
   MAX_TURN_LENGTH,
   MAX_UTTERANCE_LENGTH,
   REDACTION_MARKER,
@@ -29,8 +30,8 @@ export type {
 } from './fake/index.js';
 export { PREPARE_AGAIN_AFTER_MS, PREPARE_PAUSE_AFTER_FAILURE_MS, keepReady } from './keep-ready.js';
 export type { ReadyProvider } from './keep-ready.js';
-export { createLiveIntentProvider } from './live/index.js';
-export type { LiveIntentProviderOptions } from './live/index.js';
+export { createLiveIntentProvider, refusedRequest } from './live/index.js';
+export type { LiveIntentProviderOptions, RefusedRequest } from './live/index.js';
 
 /** The message when the fake provider is configured in production. It carries no value. */
 export const FAKE_PROVIDER_REFUSED_MESSAGE = 'The fake intent provider is refused in production.';

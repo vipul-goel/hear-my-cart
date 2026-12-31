@@ -35,6 +35,10 @@ const LATER: Readonly<Record<ResolveRefusal, string>> = {
   quantityOutOfRange: 'A quantity must be from zero to ninety-nine. Nothing was sent.',
   noChange: 'Nothing was sent. The bill shows two packets of instant coffee.',
   unavailable: 'I cannot check the bill right now.',
+  notAllHeard: 'I could not use all of what you said. Nothing was sent.',
+  notARequest: 'I did not take that as a request. Nothing was sent.',
+  declined: 'All right. Nothing was sent.',
+  noOwnPrice: 'You can ask the cashier to check a price, but not to set one. Nothing was sent.',
 };
 
 /** The same at the first failure: the line that the call cannot help says what to say. */

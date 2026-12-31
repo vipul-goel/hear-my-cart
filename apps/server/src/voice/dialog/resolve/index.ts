@@ -513,6 +513,11 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
     case 'removeDraft':
     case 'reviewDraft':
       return change(turn, intent, target);
+    case 'questions':
+      // Read, and not answered yet.
+      return recovering(turn, UNUSABLE_REPLY);
+    case 'several':
+      return ending(turn, ONE_THING_AT_A_TIME);
   }
 }
 
