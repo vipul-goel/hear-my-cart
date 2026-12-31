@@ -1,7 +1,7 @@
 import { MAX_QUANTITY, MIN_QUANTITY, type Intent, type Quantity } from '@hear-my-cart/contracts';
 import type { Proposal } from '@hear-my-cart/domain/requests';
 
-import { cuesOf, type Amount, type Cues, type Way } from './amounts.js';
+import { NOT_COUNTED, cuesOf, saysWhichWent, type Amount, type Cues, type Way } from './amounts.js';
 import type { Part } from './sentence.js';
 import {
   countsIn,
@@ -92,6 +92,8 @@ interface Split {
   readonly asking: readonly Read[];
   /** The parts that tell, or that leave something out: they may only speak against a proposal. */
   readonly around: readonly Read[];
+  /** The questions. They speak against nothing, and may say what a check is of. */
+  readonly asked: readonly Read[];
 }
 
 const isAsking = ({ part }: Read): boolean => part.kind === 'request' || part.kind === 'bare';
@@ -136,12 +138,26 @@ function splitFor(words: WordsAboutItem, review: boolean): Split {
   const read = withRequests(words.parts.map((part) => ({ part, cues: cuesOf(part, words.nouns) })));
   const asking = read.filter(isAsking);
   const ofKind = asking.filter((one) => forReview(one) === review);
-  const requested = ofKind.some((one) => one.part.kind === 'request' || saysAmount(one));
+  // "Take the discount off, I don't need it": it is the discount, and not the item, that goes.
+  const offerGoes = asking.some(({ cues }) => cues.discount && cues.away);
+  const itsOwn = ofKind.some(({ part }) => part.naming.size > 0) || !offerGoes || review;
+  const requested = itsOwn && ofKind.some((one) => one.part.kind === 'request' || saysAmount(one));
   return {
     asking: requested ? ofKind : asking,
     around: read.filter((one) => !isAsking(one) && one.part.kind !== 'question'),
+    asked: read.filter((one) => one.part.kind === 'question'),
   };
 }
+
+/**
+ * True when the part names no item of its own and points at something, or leaves out what it is:
+ * "add it", "give me that", "ask them to add".
+ */
+const points = ({ naming, words }: Part): boolean => {
+  const said = words.filter((word) => word !== 'please');
+  const leavesOut = /^(?:add|include)$/u.test(said.at(-1) ?? '');
+  return naming.size === 0 && (leavesOut || words.some((word) => word === 'it' || word === 'that'));
+};
 
 /** True when words without a verb say how many, or that something goes: "just one", "bread off". */
 export function saysAmount({ cues }: { readonly cues: Cues }): boolean {
@@ -176,10 +192,12 @@ function everyNumberFits(split: Split, current: Quantity, target: number): boole
   if (last !== undefined && !leads(last)) return false;
   const ways = asked.flatMap((amount) => amount.ways);
   const left = [...asking, ...around].flatMap(leftOutOf);
+  // "There is one in my basket, make it one": a number told that is the target speaks for it.
+  const told = around.flatMap(numbersOf);
   return (
-    [...asked, ...around.flatMap(numbersOf)].every(
-      (amount) => amount.value === current || leads(amount),
-    ) && left.every((amount) => !leadsTo(amount.value, ways, current, target))
+    asked.every((amount) => amount.value === current || leads(amount)) &&
+    told.every((amount) => [current, target].includes(amount.value) || leads(amount)) &&
+    left.every((amount) => !leadsTo(amount.value, ways, current, target))
   );
 }
 
@@ -205,7 +223,19 @@ function quantityFits(split: Split, current: Quantity, target: number): DraftWor
 /** True when a part asks for more or less without saying how many: "fewer", "the extra one". */
 const openAmount = ({ part, cues }: Read): boolean =>
   !cues.amounts.some((amount) => !amount.article) &&
-  part.words.some((word) => /^(?:less|fewer|more|extra|spare)$/u.test(word));
+  part.words.some(
+    (word, at) =>
+      /^(?:less|fewer|more|extra|spare)$/u.test(word) && !NOT_COUNTED.has(part.words[at + 1] ?? ''),
+  );
+
+/** "I gave the bread back", which says how "please correct the bill" is meant. */
+const tellsOfGiving = ({ part: { words }, cues }: Read): boolean =>
+  cues.away &&
+  words.slice(0, 3).some((word) => word === 'i' || word === 'we') &&
+  !words.some((word) => word === 'not' || word === 'never');
+
+/** "Put it back", with no word of where it goes. */
+const PUT_BACK = /\b(?:put|bring|get|give) (?:it|them|that) back(?: please| now| again)?$/u;
 
 /** A removal of the whole line, proposed as such, as quantity zero or as a change down to it. */
 function removalFits(split: Split, current: Quantity): DraftWordsCheck {
@@ -213,21 +243,38 @@ function removalFits(split: Split, current: Quantity): DraftWordsCheck {
   // "Remove the discount on the rice" asks for no removal of the rice.
   if (asking.some(aboutPrice)) return asking.some(({ cues }) => cues.away) ? 'price' : 'unusable';
   if (onlyChecks(asking)) return 'unusable';
-  const open = asking.some(
-    (one) =>
-      one.cues.indefinite || openAmount(one) || (one.cues.often && !one.cues.none && current > 1),
-  );
+  // "Double the tea" takes nothing away, and "take off the one scanned twice" may leave one.
+  const often = ({ part, cues }: Read): boolean =>
+    cues.often && !cues.none && (current > 1 || !(cues.away || part.unwanted));
+  // "I don't need the second coffee", "it was scanned twice, take it off": one of them may be meant.
+  const said = [...asking, ...around];
+  const oneOfThem =
+    current > 1 &&
+    said.some(({ cues }) => cues.repeated) &&
+    !said.some(({ cues }) => cues.none) &&
+    asking.flatMap(numbersOf).length === 0;
+  const open =
+    oneOfThem || asking.some((one) => one.cues.indefinite || openAmount(one) || often(one));
   const partly =
     [...asking, ...around].some((one) => one.cues.notWhole) ||
     [...asking, ...around].flatMap(leftOutOf).length > 0;
-  if (open || partly) return 'howManyRemain';
+  // "You took the bread off, put it back": after a taking that was told, "back" is on the bill.
+  const told =
+    around.some(({ cues }) => cues.away) || asking.some(({ part }) => saysWhichWent(part));
+  const restores = asking.some(({ part }) => PUT_BACK.test(part.words.join(' ')));
+  // "Remove the bread and then add it again" leaves it on the bill.
+  const again = asking.some(
+    ({ part, cues }) =>
+      cues.adds && !cues.away && part.words.some((word) => word === 'again' || word === 'back'),
+  );
+  if (open || partly || again || (told && restores)) return 'howManyRemain';
   if (!everyNumberFits(split, current, MIN_QUANTITY)) return 'howManyRemain';
   const numbers = asking.flatMap(numbersOf);
   const articles = asking.flatMap(({ cues }) => cues.amounts.filter(({ article }) => article));
   const goes = asking.some(({ part, cues }) => cues.away || cues.none || part.unwanted);
   // "Take a coffee off" with two on the bill takes one of them.
   if (goes && numbers.length === 0 && articles.length > 0 && current !== 1) return 'howManyRemain';
-  if (goes) return 'ok';
+  if (goes || (around.some(tellsOfGiving) && asking.some(({ cues }) => cues.sets))) return 'ok';
   // A verb that no list holds may well ask for the item to go: the readback says what is proposed.
   const known = asking.every(
     ({ part, cues }) =>
@@ -253,15 +300,25 @@ function reviewFits(split: Split, subject: 'price' | 'discount'): DraftWordsChec
     const { part, cues } = one;
     if (part.unwanted || cues.none) return true;
     if (aboutPrice(one)) return false;
-    return cues.away || cues.adds || cues.less || cues.indefinite || numbersOf(one).length > 0;
+    // "The rice has an offer, add it": what is to be added is the offer told of right before.
+    const spoken = [...around, ...split.asked].some((other) => other.cues.discount);
+    const offer = cues.adds && points(part) && spoken;
+    const adds = cues.adds && !offer;
+    return cues.away || adds || cues.less || cues.indefinite || numbersOf(one).length > 0;
   });
   if (ofQuantity) return 'unusable';
-  const all = [...asking, ...around];
+  // "The coffee price, have it looked at": only when nothing else says what is to be looked at does
+  // a question say it.
+  const told = [...asking, ...around];
+  const all = told.some(aboutPrice) ? told : [...told, ...split.asked];
   const price = all.some(({ cues }) => cues.price);
   const discount = all.some(({ cues }) => cues.discount);
   if (price || discount) return (subject === 'price' ? price : discount) ? 'ok' : 'unusable';
   if (asking.some(({ cues }) => cues.checks)) return 'ok';
   if (all.some(({ cues }) => cues.often)) return 'unusable';
+  // "I bought one only, please correct": the number told says what is to be put right.
+  if (around.flatMap(numbersOf).some(({ ways }) => ways.length > 0)) return 'unusable';
+  if (around.some(tellsOfGiving)) return 'unusable';
   // "Can that be fixed?" says neither what is wrong nor how: the readback says what is proposed.
   return asking.some(({ part, cues }) => part.kind === 'request' && (cues.sets || !cues.keeps))
     ? 'ok'

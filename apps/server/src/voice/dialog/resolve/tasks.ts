@@ -2,7 +2,8 @@ import { cuesOf, type Amount } from './amounts.js';
 import type { ItemId } from './items.js';
 import type { Reference } from './refs.js';
 import { saysAmount, type WordsAboutItem } from './relative.js';
-import { AWAY, AWAY_VERBS, partsOf, type Part } from './sentence.js';
+import { AWAY } from './sentence-words.js';
+import { AWAY_ROOTS, AWAY_VERBS, partsOf, type Part } from './sentence.js';
 import {
   NUMBER_WORDS,
   affirms,
@@ -73,7 +74,11 @@ function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
   for (const part of parts) {
     const task = tasks.at(-1);
     const items = fitting(shelf, part.naming);
+    // "Keep the bread and the rice, remove the rest": the rest is what was not named.
+    const kept = task !== undefined && task.parts.every(({ kind }) => kind === 'negation');
+    const ofRest = part.words.some((word) => /^(?:rest|others|remaining|else)$/u.test(word));
     if (task === undefined) open(part, items);
+    else if (items.length === 0 && kept && ofRest) open(part, items);
     else if (items.length === 0) task.parts.push(part);
     else if (task.items.length === 0) {
       // "Take it off and check the bread price": "it" is not the bread named afterwards.
@@ -85,6 +90,15 @@ function gather(parts: readonly Part[], shelf: Shelf): readonly Gathering[] {
         for (const word of part.naming) task.naming.add(word);
         task.items = items;
       }
+    } else if (
+      // "I took the tea for coffee, can the tea be returned": told of both, and asked of one.
+      part.kind === 'request' &&
+      items.length === 1 &&
+      task.items.length > 1 &&
+      task.items.some((id) => items.includes(id)) &&
+      task.parts.every(({ kind }) => kind === 'told' || kind === 'question')
+    ) {
+      open(part, items);
     } else if (task.items.some((id) => items.includes(id))) {
       task.parts.push(part);
       for (const word of part.naming) task.naming.add(word);
@@ -131,7 +145,19 @@ function takesBack(
   nouns: Set<string>,
 ): boolean {
   if (part.kind === 'request' || part.kind === 'bare' || part.kind === 'told') return false;
-  if (part.kind === 'negation' && part.items.some((id) => items.includes(id))) {
+  // "Take the bread off, but I want to keep it", "no, do not take it off". "Do not put it back"
+  // takes nothing back.
+  const { words } = part;
+  const denied = words.includes('not') || words.includes('never');
+  const goes = words.some((word) => AWAY_ROOTS.test(word) || /^(?:off|out|away)$/u.test(word));
+  const stays = words.some((word) => /^(?:keep|stay|remain|retain)$/u.test(word));
+  const ofIt = part.items.length === 0 && words.some((word) => POINTING.has(word));
+  // "Remove the bread, no, leave everything as it is", and not "don't change anything else".
+  const ofOthers = words.some((word) => /^(?:else|others?|rest|remaining)$/u.test(word));
+  const corrects = part.corrects && part.items.length === 0 && !ofOthers;
+  const same =
+    part.items.some((id) => items.includes(id)) || corrects || (ofIt && (denied ? goes : stays));
+  if (part.kind === 'negation' && same) {
     // "Take one off, don't remove them all" bounds the request.
     const { amounts, notWhole } = cuesOf(part, nouns);
     return amounts.length === 0 && !notWhole;
@@ -150,7 +176,9 @@ function wishesAmount(part: Part, nouns: ReadonlySet<string>, contrasts: boolean
   if (part.kind !== 'bare') return false;
   const cues = cuesOf(part, nouns);
   const wished = part.wished || contrasts || cues.less || cues.adds;
-  return cues.away || (saysAmount({ cues }) && wished);
+  // "Less coffee, please" wishes an amount as well, and does not say which.
+  const open = (cues.less || cues.adds) && part.wished;
+  return cues.away || open || (saysAmount({ cues }) && wished);
 }
 
 /**
@@ -161,6 +189,14 @@ function countsItem(part: Part, nouns: ReadonlySet<string>): boolean {
   if (part.kind !== 'bare' || part.words.includes('both')) return false;
   const { amounts, none } = cuesOf(part, nouns);
   return none || amounts.some((one) => !one.article && !one.describes && !one.negated);
+}
+
+/** True when a part wants an item and says nothing else of it: "I need it for tomorrow". */
+function onlyKeeps(part: Part, nouns: ReadonlySet<string>): boolean {
+  const cues = cuesOf(part, nouns);
+  const other = [cues.away, cues.none, cues.adds, cues.less, cues.sets, cues.checks, cues.price];
+  const counted = cues.amounts.some((amount) => !amount.article);
+  return cues.keeps && !part.unwanted && !counted && !cues.discount && !other.some(Boolean);
 }
 
 /** The words of an utterance, read as tasks. */
@@ -180,16 +216,20 @@ export function readSentence(said: Said, shelf: Shelf): Sentence {
   // answers something, such as a request that was read back: "Yes, one coffee." asks for nothing new.
   const onlyNames =
     !affirms(said) && parts.every((part) => part.kind === 'bare' || part.kind === 'aside');
-  const asksBy = (part: Part, items: readonly ItemId[]): boolean => {
-    if (part.kind === 'request') return true;
-    if (!bareAsks) return false;
+  const asksBy = (part: Part, task: Gathering): boolean => {
+    // "Don't touch the bread, I need it": the wish says why it is to stay.
+    const kept = task.parts.some(({ kind }) => kind === 'negation') && onlyKeeps(part, nouns);
+    if (part.kind === 'request') return !kept;
+    // Polite words with an amount ask for it beside anything: "is the tea fresh, two teas please".
+    const polite = part.words.includes('please') || part.words.includes('kindly');
+    if (!bareAsks && !polite) return false;
     return (
       wishesAmount(part, nouns, contrasts) ||
-      (onlyNames && items.length > 0 && countsItem(part, nouns))
+      (onlyNames && task.items.length > 0 && countsItem(part, nouns))
     );
   };
   const asking = gathered.map((task) => {
-    const at = task.parts.findLastIndex((part) => asksBy(part, task.items));
+    const at = task.parts.findLastIndex((part) => asksBy(part, task));
     if (at < 0) return false;
     const after = task.parts.slice(at + 1);
     return !after.some((part) => takesBack(part, task.items, part === parts.at(-1), nouns));
@@ -197,9 +237,17 @@ export function readSentence(said: Said, shelf: Shelf): Sentence {
   const tasks: Task[] = gathered.map((task, index) => {
     const own = asking[index] === true;
     // "Remove the bread and the tea": the tea takes the request of the part it is joined to.
+    // Not with words that set it against another item: "the coffee but not the tea, take that off".
     const joined =
-      !own && task.parts.every((part) => part.kind === 'bare' || part.kind === 'aside');
-    const from = joined ? [index - 1, index + 1].find((near) => asking[near] === true) : undefined;
+      !own &&
+      task.parts.every(
+        ({ kind, leftOut }) => (kind === 'bare' || kind === 'aside') && leftOut.length === 0,
+      );
+    // "I'll pay for the bread and the coffee, take the tea off": the coffee goes with the bread.
+    const before = gathered[index - 1]?.parts.at(-1);
+    const free = before === undefined || before.kind === 'bare' || before.items.length === 0;
+    const near = free ? [index - 1, index + 1] : [index - 1];
+    const from = joined ? near.find((one) => asking[one] === true) : undefined;
     const beside = from === undefined ? [] : (gathered[from]?.parts ?? []);
     const lent = beside.filter((part) => part.kind === 'request');
     return {
@@ -209,9 +257,7 @@ export function readSentence(said: Said, shelf: Shelf): Sentence {
       lent,
     };
   });
-  const askingParts = gathered.flatMap((task) =>
-    task.parts.filter((part) => asksBy(part, task.items)),
-  );
+  const askingParts = gathered.flatMap((task) => task.parts.filter((part) => asksBy(part, task)));
   return { parts, tasks, asking: new Set(askingParts), nouns };
 }
 

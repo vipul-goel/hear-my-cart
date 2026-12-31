@@ -1097,69 +1097,82 @@ async function neverAChangeFrom({ words, label, reply, before, lines }: NoChange
   await neverAChange(words, label, before, lines);
 }
 
-describe('[T04] a check said in the first person asks to find out a fact, never for a review', () => {
-  const FIRST_PERSON_CHECKS: readonly NoChangeCase[] = [
+describe('[T04] a check of a price or a discount said in the first person asks for that review', () => {
+  const FIRST_PERSON_CHECKS: readonly {
+    readonly words: string;
+    readonly label: string;
+    readonly review: Proposal;
+    readonly before: readonly Turn[];
+  }[] = [
     {
       words: 'Can I check the bread price?',
       label: 'Bread',
-      reply: reviewOf('Bread', 'price'),
+      review: PRICE_REVIEW,
       before: [],
     },
     {
       words: 'Could I check the price of the tea?',
       label: 'Tea',
-      reply: reviewOf('Tea', 'price'),
+      review: PRICE_REVIEW,
       before: [],
     },
     {
       words: 'Can we check the rice discount?',
       label: 'Rice',
-      reply: reviewOf('Rice', 'discount'),
+      review: DISCOUNT_REVIEW,
       before: [],
     },
     {
       words: 'Could I check the price?',
       label: 'Bread',
-      reply: reviewOf('Bread', 'price'),
+      review: PRICE_REVIEW,
       before: [BREAD_QUESTION],
     },
     {
       words: 'I want to check the bread price.',
       label: 'Bread',
-      reply: reviewOf('Bread', 'price'),
+      review: PRICE_REVIEW,
       before: [],
     },
     {
       words: 'I need to check the rice discount.',
       label: 'Rice',
-      reply: reviewOf('Rice', 'discount'),
+      review: DISCOUNT_REVIEW,
       before: [],
     },
     {
       words: "I'd like to check the price of the tea.",
       label: 'Tea',
-      reply: reviewOf('Tea', 'price'),
+      review: PRICE_REVIEW,
       before: [],
     },
   ];
 
   it.each(FIRST_PERSON_CHECKS)(
-    '[T04] "$words" drafts no review, nor any change, whatever the reply',
-    async (row) => {
-      await neverAChangeFrom(row);
+    '[T04] "$words" gives that review, to be read back, and no other change, whatever the reply',
+    async ({ words, label, review, before }) => {
+      await onlyTheseChanges(words, label, [review], before);
     },
   );
 
-  it('[T04] with both coffees, "Can I check the coffee price?" asks which coffee, and "The instant one." drafts no review', async () => {
+  it('[T04] with both coffees, "Can I check the coffee price?" asks which coffee, and "The instant one." gives that review and no other change', async () => {
     const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
     expect(await h.say('Can I check the coffee price?')).toEqual(asksWhich('COF-I', 'COF-F')(h));
-    await neverAChangeFrom({
-      words: 'The instant one.',
-      label: 'Instant coffee',
-      reply: reviewOf('Instant coffee', 'price'),
-      before: [['Can I check the coffee price?', () => CLARIFY]],
-      lines: BOTH_COFFEES,
-    });
+    await onlyTheseChanges(
+      'The instant one.',
+      'Instant coffee',
+      [PRICE_REVIEW],
+      [['Can I check the coffee price?', () => CLARIFY]],
+      BOTH_COFFEES,
+    );
+  });
+
+  it.each([
+    'I want to check whether the bread was removed.',
+    'Can you check if the bread was removed?',
+    'Can I check if they took the bread off?',
+  ])('[T04] "%s" asks for a fact, and gives no change, whatever the reply', async (words) => {
+    await neverAChange(words, 'Bread');
   });
 
   it('[T04] a review asked of someone else, and a change asked with "can I", are still requests', async () => {

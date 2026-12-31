@@ -1,4 +1,5 @@
-import { AWAY, AWAY_ROOTS, AWAY_VERBS, CHECK_VERBS, NOTHING_LEFT, type Part } from './sentence.js';
+import { AWAY } from './sentence-words.js';
+import { AWAY_ROOTS, AWAY_VERBS, CHECK_VERBS, NOTHING_LEFT, type Part } from './sentence.js';
 import {
   DISCOUNT_SUBJECT,
   MONEY_LEADS,
@@ -69,6 +70,8 @@ export interface Cues {
   readonly indefinite: boolean;
   /** It says how often or how many without a number: "twice", "double", "too many". */
   readonly often: boolean;
+  /** It speaks of one of several units: "the second coffee", "scanned twice". */
+  readonly repeated: boolean;
   /** It leaves out the whole of a line: "not both", "not all of it". */
   readonly notWhole: boolean;
 }
@@ -82,22 +85,54 @@ const LESS_WORDS = set('less', 'fewer', 'minus', 'down', 'cut', 'cutting', 'extr
 const ADD_ROOTS =
   /^(?:add|increas|rais|includ|scan|rescan|buy|purchas|pack(?:$|ing|ed)|weigh|bump)/u;
 const ADD_WORDS = set('more', 'another', 'plus', 'additional', 'up', 'ring', 'ringing');
-const SET_ROOTS = /^(?:chang|fix|correct|adjust|updat|edit|amend|alter|modif|sort|replac|swap)/u;
+const SET_ROOTS =
+  /^(?:chang|appl[yi]|fix|correct|adjust|updat|edit|amend|alter|modif|sort|replac|swap)/u;
 const SET_WORDS = set('make', 'making', 'made', 'set', 'setting', 'switch', 'put', 'do', 'right');
 const KEEP_WORDS = set(
-  ...['want', 'need', 'like', 'love', 'prefer', 'have', 'having', 'take', 'taking', 'get', 'keep'],
+  ...[
+    'wants',
+    'asking',
+    'want',
+    'need',
+    'like',
+    'love',
+    'prefer',
+    'have',
+    'having',
+    'take',
+    'taking',
+    'get',
+    'keep',
+  ],
   ...['keeping', 'leave', 'leaving', 'left', 'give', 'let', 'buying', 'be', 'stay', 'remain'],
   ...['enough', 'plenty', 'should', 'must', 'needs', 'require', 'only', 'just', 'go', 'charge'],
-  ...['use', 'fine', 'supposed', 'meant', 'wanted', 'bill', 'billed', 'charged', 'retain'],
+  ...[
+    'sufficient',
+    'suffice',
+    'use',
+    'fine',
+    'supposed',
+    'meant',
+    'wanted',
+    'bill',
+    'billed',
+    'charged',
+    'retain',
+  ],
 );
 const OFTEN = set(
   ...['twice', 'double', 'doubled', 'duplicate', 'duplicated', 'thrice', 'again', 'count'],
   ...['quantity', 'number', 'many', 'times', 'extra'],
 );
+const REPEATED = set('twice', 'double', 'doubled', 'duplicate', 'duplicated', 'thrice');
+const ORDINALS = set('second', 'third', 'fourth', 'other');
 const WHOLE = set('both', 'all', 'every', 'everything', 'whole', 'entire', 'entirely');
 /** Words of money and offers that the word lists of a review do not hold. */
-const MORE_PRICE = set('money', 'overcharging', 'refund', 'pricey');
-const MORE_DISCOUNT = set('deal', 'deals', 'percent', 'coupon', 'voucher', 'savings');
+const MORE_PRICE = set('money', 'overcharging', 'refund', 'pricey', 'rate', 'rates');
+const MORE_DISCOUNT = set(
+  ...['deal', 'deals', 'percent', 'coupon', 'voucher', 'savings', 'scheme', 'schemes'],
+  ...['concession', 'rebate', 'reduction', 'sale'],
+);
 /** "Charge me for one" is no word of a price: it says how many to charge for. */
 const CHARGING = set('charge', 'charged', 'charging', 'charges');
 
@@ -113,7 +148,18 @@ const STAYING = set('leave', 'keep', 'leaving', 'keeping', 'retain');
 const FIXING = set('to', 'at', 'most', 'maximum', 'max', 'but', 'except', 'than');
 
 /** Things a number before them counts that are no items: "one thing", "two times". */
-const NOT_COUNTED = set('thing', 'things', 'question', 'questions', 'time', 'times', 'person');
+export const NOT_COUNTED = set(
+  ...['thing', 'things', 'question', 'questions', 'time', 'times', 'person', 'people', 'moment'],
+  ...['minute', 'second', 'day', 'days', 'week', 'doubt', 'favour', 'favor', 'items', 'mistake'],
+  ...['problem', 'kids', 'children', 'guests', 'month', 'months', 'weeks', 'hour', 'hours'],
+  ...['year', 'years', 'member', 'members', 'floor', 'minutes', 'seconds', 'reason', 'reasons'],
+  ...['son', 'sons', 'daughter', 'daughters', 'brothers', 'sisters', 'friends', 'shop', 'shops'],
+);
+/** Words of a place or a time other than this bill: "we have two at home", "last week I took two". */
+const ELSEWHERE = set(
+  ...['home', 'house', 'kitchen', 'fridge', 'cupboard', 'place', 'yesterday', 'last', 'usually'],
+  ...['normally', 'always', 'outside'],
+);
 /** Words between a number and what is said of it: "one packet of the coffee less". */
 const BETWEEN = set('of', 'the', 'them', 'those', 'these', 'my', 'it', 'too', 'that', 'item');
 const ARTICLES = set('a', 'an');
@@ -125,13 +171,58 @@ const holds = (words: Words, all: ReadonlySet<string>): boolean =>
 const holdsRoot = (words: Words, root: RegExp, all: ReadonlySet<string>): boolean =>
   words.some((word) => root.test(word) || all.has(word));
 
+/** Places that belong to the bill: what goes back there is wanted again. */
+const BILL_SIDE = set(
+  ...[
+    'bill',
+    'list',
+    'cart',
+    'basket',
+    'bag',
+    'trolley',
+    'receipt',
+    'order',
+    'it',
+    'there',
+    'please',
+  ],
+);
+/** True when "back" at a place brings something to the bill: "back on", "back on my bill". */
+function putsBack(words: Words, index: number): boolean {
+  if (!set('on', 'in', 'to', 'into', 'onto').has(at(words, index + 1))) return false;
+  const place = words.slice(index + 2).filter((word) => !ARTICLES.has(word) && !WHOSE.has(word));
+  return place[0] === undefined || BILL_SIDE.has(place[0]);
+}
+const WHOSE = set('the', 'my', 'our', 'your', 'that', 'this');
+/** Verbs by which something goes back where it came from. */
+const GOES_BACK =
+  /^(?:take|taking|taken|put|putting|giv|gave|send|sent|hand|go|goes|going|pop|keep|kept|bring|mov|shift|plac|return|leav)/u;
+/** True for "add it back" and "I want the bread back": it is to be on the bill again. */
+const wantsBack = (words: Words): boolean =>
+  words.includes('add') ||
+  (holds(words, set('want', 'need', 'like')) && !words.some((word) => GOES_BACK.test(word)));
+
+/** True for "money off" and "getting something off": what is less is the price. */
+function moneyOff(words: Words, index: number): boolean {
+  const what = at(words, index - 1);
+  if (what === 'money') return true;
+  const taking = words
+    .slice(0, index)
+    .some((word) => /^(?:take|takes|taking|took|cut)$/u.test(word));
+  return !taking && set('something', 'anything', 'percent', 'rupees', 'rupee').has(what);
+}
+
 /** True when a word such as "off" or "back" at a place takes something away. */
 function takesAway(words: Words, index: number): boolean {
   const word = at(words, index);
   if (!AWAY.has(word)) return false;
-  // "Put one back on" adds, and "out of" alone takes nothing away.
-  if (word === 'back') return !set('on', 'in', 'to').has(at(words, index + 1));
+  // "Something off on the coffee" is less to pay, and not less coffee.
+  if (word === 'off' && moneyOff(words, index)) return false;
+  // "Put one back on" adds, "back on the shelf" takes away, and "out of" alone does neither.
+  if (word === 'back') return !putsBack(words, index) && !wantsBack(words);
   if (word === 'out' && at(words, index + 1) === 'of') return holds(words, AWAY_VERBS);
+  // "Leave it behind", and not "the man behind me".
+  if (word === 'behind') return holds(words, STAYING) || words.includes('left');
   return word !== 'left';
 }
 
@@ -143,9 +234,20 @@ const wordsBesideItems = (part: Part, nouns: ReadonlySet<string>): Words =>
 function asksAway(words: Words, free: Words): boolean {
   if (holdsRoot(free, AWAY_ROOTS, AWAY_WORDS)) return true;
   if (words.some((_word, index) => takesAway(words, index))) return true;
+  // "Cut the rice from the bill".
+  const from = words.indexOf('from');
+  const ofBill = from > 0 && holds(words.slice(from), set('bill', 'list', 'there', 'here'));
+  if (ofBill && holds(words.slice(0, from), set('cut', 'take', 'get', 'pull', 'strike')))
+    return true;
   // "It needs to go", and not "let's go with one".
   return at(words, words.length - 1) === 'go' || (at(words, 0) === 'forget' && words.length > 1);
 }
+
+const TAKEN_BY_THEM =
+  /\b(?:you|they|he|she|cashier|lady) (?:just |already )?(?:removed|took|returned|deleted|cancelled)\b/u;
+/** "The bread that you removed": it says which one is meant, and asks for nothing to go. */
+export const saysWhichWent = ({ kind, words }: Part): boolean =>
+  kind === 'bare' && TAKEN_BY_THEM.test(words.join(' '));
 
 /** The first word past the item's own words after a number: "one coffee less", "two of them off". */
 function pastItem(words: Words, from: number, nouns: ReadonlySet<string>, part: Part): string {
@@ -223,11 +325,59 @@ function toldWays(
 ): readonly Way[] {
   const words = part.words;
   const next = pastItem(words, end, nouns, part);
-  if (next === 'extra' || next === 'many' || next === 'more') return ['less'];
-  if (at(words, start - 1) === 'extra') return ['less'];
   const caller = words[0] === 'i' || words[0] === 'we' || words.includes('i');
+  // "I picked one more" is one to add, and "they put one more" is one too many.
+  const adds = caller && holds(words, set('picked', 'added', 'took', 'got', 'put', 'taken'));
+  if (next === 'more' && adds) return ['more'];
+  if (next === 'extra' || next === 'many' || next === 'more') return ['less'];
+  // "Extra two", "one packet came extra".
+  if (words.includes('extra')) return ['less'];
+  // "I put one back on the shelf."
+  if (caller && words.some((_word, index) => takesAway(words, index))) return ['less'];
   const has = set('have', 'bought', 'got', 'took', 'picked', 'wanted', 'need', 'asked', 'want');
-  return caller && holds(words, has) ? ['keep'] : [];
+  // "In my bag there are three."
+  const carried = words.some(
+    (word, index) => word === 'my' && CARRIED_IN.has(at(words, index + 1)),
+  );
+  return (caller && holds(words, has)) || carried ? ['keep'] : [];
+}
+const CARRIED_IN = set('bag', 'bags', 'basket', 'hand', 'hands', 'cart', 'trolley');
+
+/**
+ * True for a number in a phrase that counts nothing: "one by one", "one more time", "one of these
+ * things", and "one of them is wrong" said of items. "Take one of them off" counts.
+ */
+function inSetPhrase({ kind, words }: Part, start: number, end: number): boolean {
+  const next = at(words, end);
+  if (next === 'by' && at(words, end + 1) === at(words, start)) return true;
+  if (at(words, start - 1) === 'by' && at(words, start - 2) === at(words, start)) return true;
+  if (next === 'after' && at(words, end + 1) === 'another') return true;
+  if (next === 'at' && at(words, end + 1) === 'a') return true;
+  if (next === 'more' && NOT_COUNTED.has(at(words, end + 1))) return true;
+  if (next !== 'of' || at(words, start) !== 'one') return false;
+  const things = words.slice(end + 1).some((word) => NOT_COUNTED.has(word));
+  return things || (kind !== 'request' && kind !== 'bare');
+}
+
+/** Things of the caller's that stand for the bill: "my basket has two". */
+const OWN_BILL = set(
+  ...['bill', 'list', 'cart', 'basket', 'bag', 'bags', 'trolley', 'receipt', 'order', 'total'],
+  ...['quantity', 'count', 'screen', 'items', 'hand', 'hands'],
+);
+/** "My bus is at five", "my number is four": told of something that is not on the bill. */
+const tellsOfOwn = ({ naming, words }: Part, nouns: ReadonlySet<string>): boolean =>
+  naming.size === 0 &&
+  (at(words, 0) === 'my' || at(words, 0) === 'our') &&
+  !OWN_BILL.has(at(words, 1)) &&
+  !nouns.has(stem(at(words, 1)));
+
+/** "We are five at home", "there are three of us": a number of people. */
+function countsPeople(words: Words, start: number, end: number): boolean {
+  if (at(words, end) === 'of' && at(words, end + 1) === 'us') return true;
+  const small = set('only', 'just', 'all', 'about', 'now');
+  let index = start - 1;
+  while (small.has(at(words, index))) index -= 1;
+  return at(words, index) === 'are' && at(words, index - 1) === 'we';
 }
 
 /** True when the number at a place is no number of units: a size, a time, money, or "the one". */
@@ -235,6 +385,8 @@ function isNoCount(part: Part, nouns: ReadonlySet<string>, start: number, end: n
   const { tokens, words } = part;
   const next = at(words, end);
   if (SIZE_UNITS.has(next) || timeAt(tokens, end) || NOT_COUNTED.has(next)) return true;
+  if (inSetPhrase(part, start, end) || countsPeople(words, start, end)) return true;
+  if (part.kind === 'told' && (holds(words, ELSEWHERE) || tellsOfOwn(part, nouns))) return true;
   // "The 200 one": the number says which item is meant.
   if (next === 'one' && isPronounOne({ tokens, nouns }, end)) return true;
   return end === start + 1 && at(words, start) === 'one' && isPronounOne({ tokens, nouns }, start);
@@ -293,8 +445,12 @@ function amountsOf(
     const next = at(words, index + 1);
     if (word === 'another' && numberAt(tokens, index + 1) === undefined) {
       push(1, index + 1, index + 1, false);
-    } else if (word === 'both') push(2, index, index + 1, false);
-    else if (word === 'single') push(1, index, index + 1, false);
+    } else if (word === 'both') {
+      // "My sons, both do not eat it" counts no item.
+      const ofItem = nouns.has(stem(next)) || part.naming.has(stem(next));
+      const counts = part.kind !== 'told' || ofItem || next === 'the' || next === 'of';
+      if (counts) push(2, index, index + 1, false);
+    } else if (word === 'single') push(1, index, index + 1, false);
     else if (word === 'dozen') push(12, index, index + 1, false);
     else if (ARTICLES.has(word) && (nouns.has(stem(next)) || part.naming.has(stem(next)))) {
       push(1, index, index + 1, true);
@@ -310,7 +466,7 @@ function amountsOf(
 export function cuesOf(part: Part, nouns: ReadonlySet<string>): Cues {
   const { words } = part;
   const free = wordsBesideItems(part, nouns);
-  const away = asksAway(words, free);
+  const away = asksAway(words, free) && !saysWhichWent(part);
   const { amounts, money } = amountsOf(part, nouns, away);
   const charging =
     holds(words, CHARGING) &&
@@ -322,19 +478,43 @@ export function cuesOf(part: Part, nouns: ReadonlySet<string>): Cues {
     amounts,
     away,
     none: words.some((word) => NOTHING_LEFT.test(word)),
-    adds: holdsRoot(free, ADD_ROOTS, ADD_WORDS),
+    // "One more thing" adds nothing. "Put the bread" adds it, and "put it right" does not.
+    adds:
+      holdsRoot(
+        free.filter((word, index) => word !== 'more' || !NOT_COUNTED.has(at(free, index + 1))),
+        ADD_ROOTS,
+        ADD_WORDS,
+      ) ||
+      (words.includes('put') && !away && !holds(words, set('right', 'straight', 'correct'))),
     less: holdsRoot(free, LESS_ROOTS, LESS_WORDS),
-    sets: holdsRoot(free, SET_ROOTS, SET_WORDS),
+    // "Rice hata do": the last word goes with a verb of another language.
+    sets: holdsRoot(
+      free.filter((word, index) => word !== 'do' || !['', 'please'].includes(at(free, index + 1))),
+      SET_ROOTS,
+      SET_WORDS,
+    ),
     keeps: holds(words, KEEP_WORDS),
     checks: holds(words, CHECK_VERBS) || looksAt(words),
     price: priced || charging || money,
     money,
-    discount: holds(words, DISCOUNT_SUBJECT) || holds(words, MORE_DISCOUNT),
+    discount:
+      holds(words, DISCOUNT_SUBJECT) ||
+      holds(words, MORE_DISCOUNT) ||
+      words.some((word, index) => word === 'off' && moneyOff(words, index)),
     indefinite: hasIndefiniteAmount(readWords(words.join(' '))),
     often: holds(words, OFTEN),
+    repeated: words.some((word, index) => {
+      if (REPEATED.has(word)) return true;
+      const next = at(words, index + 1);
+      // "The second one" is one of two items as well, and names it.
+      return ORDINALS.has(word) && (nouns.has(stem(next)) || part.naming.has(stem(next)));
+    }),
+    // "Don't take them all", and not "leave everything as it is".
     notWhole: words.some(
       (word, index) =>
-        WHOLE.has(word) && (at(words, index - 1) === 'not' || part.kind === 'negation'),
+        WHOLE.has(word) &&
+        (at(words, index - 1) === 'not' ||
+          (part.kind === 'negation' && holds(words, set('not', 'never')))),
     ),
   };
 }
@@ -345,10 +525,25 @@ function forItem(words: Words, index: number): boolean {
   return rest.includes('for');
 }
 
-/** True for "look at" and "look into", in any form. */
+/** True for "look at" and "look into", in any form, for "get them to look", and for "see it". */
 function looksAt(words: Words): boolean {
-  return words.some(
-    (word, index) =>
-      /^look(?:ing|ed)?$/u.test(word) && set('at', 'into', 'over').has(at(words, index + 1)),
-  );
+  return words.some((word, index) => {
+    if (word === 'see' || word === 'confirm') {
+      return /^(?:it|this|them)$/u.test(at(words, index + 1));
+    }
+    if (!/^look(?:ing|ed)?$/u.test(word)) return false;
+    const next = at(words, index + 1);
+    const goesOn = set(
+      'at',
+      'into',
+      'over',
+      'again',
+      'up',
+      'once',
+      'through',
+      'properly',
+      'please',
+    );
+    return goesOn.has(next) || (next === '' && at(words, index - 1) === 'to');
+  });
 }
