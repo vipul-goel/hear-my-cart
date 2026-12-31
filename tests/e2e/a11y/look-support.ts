@@ -1033,6 +1033,10 @@ export async function connectionToLose(reg: RegisterPage): Promise<() => Promise
 export interface HeldConnection {
   /** Closes the page's socket. The page connects again, and what the register then sends is held. */
   readonly lose: () => Promise<void>;
+  /** From now on, what the register sends is held. The connection stays. */
+  readonly hold: () => void;
+  /** Lets through the first message that is held, and says whether there was one. */
+  readonly passNext: () => boolean;
   /** Waits until a message of this type is held, and lets through every message before it. */
   readonly passBefore: (type: ServerEvent['type']) => Promise<void>;
   /** Lets through what is held and everything after it. */
@@ -1063,6 +1067,15 @@ export async function connectionToHold(reg: RegisterPage): Promise<HeldConnectio
       if (socket === undefined) throw new Error('The page has made no register socket.');
       holding = true;
       await socket.close({ code: 1001 });
+    },
+    hold: () => {
+      holding = true;
+    },
+    passNext: () => {
+      const [next, ...rest] = held;
+      held = rest;
+      next?.pass();
+      return next !== undefined;
     },
     passBefore: async (type) => {
       const first = () => held.findIndex((message) => message.type === type);

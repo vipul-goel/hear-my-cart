@@ -1170,13 +1170,13 @@ async function tabbedSections(reg: RegisterPage): Promise<string[]> {
   return sections;
 }
 
-/** The sections as the accessibility tree has them, in order. */
+/** The sections in the tree of roles and names that the test tool works out from the page, in order. */
 async function readSections(reg: RegisterPage): Promise<string[]> {
   const tree = await reg.page.getByRole('main').ariaSnapshot();
   return [...tree.matchAll(/^\s*- region "([^"]+)"/gm)].map((match) => match[1] ?? '');
 }
 
-test('[T16] at every width Tab and the accessibility tree go through the sections in one order: lane, pairing, catalog, basket, discounts, total, requests, checkout', async ({
+test('[T16] at every width Tab and the tree of roles and names that the test tool works out from the page go through the sections in one order: lane, pairing, catalog, basket, discounts, total, requests, checkout', async ({
   openRegister,
   server,
 }) => {
