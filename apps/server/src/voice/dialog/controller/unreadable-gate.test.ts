@@ -349,7 +349,7 @@ describe('[T06] a question back is said without reading the gate; the line that 
 /** The line that the call cannot help, while a confirmation waits for its key. */
 const CANNOT_HELP_WHILE_WAITING = "I can't help with that.";
 const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was sent.';
-const ONE_THING = 'Please ask for one thing at a time.';
+const NOT_A_REQUEST = 'I did not take that as a request. Nothing was sent.';
 
 interface RefusalCase {
   readonly what: string;
@@ -376,10 +376,10 @@ const REFUSAL_CASES: readonly RefusalCase[] = [
     failed: [],
   },
   {
-    what: 'the offer to withdraw waits and two things are asked at once',
+    what: 'the offer to withdraw waits and the words are no request',
     setUp: offerArmed,
-    resolution: { kind: 'refuse', reason: 'oneThingAtATime', item: null },
-    words: ONE_THING,
+    resolution: { kind: 'refuse', reason: 'notARequest', item: null },
+    words: NOT_A_REQUEST,
     failed: [],
   },
 ];

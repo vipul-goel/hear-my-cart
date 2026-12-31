@@ -4,6 +4,7 @@ import type { Resolution } from '../types.js';
 import {
   BOTH_COFFEES,
   CLARIFY,
+  COFFEE_AT_THREE,
   askingAbout,
   changeBy,
   checkEveryHarness,
@@ -22,9 +23,9 @@ import {
 
 /*
  * Every request and question the public documents give, said to the resolver with the reply a
- * model that understood it would give: each still ends where the documents say. A change comes
- * only from words that take one of the closed request or answer forms; the rows that give no
- * change are also tried with every change a reply could propose.
+ * model that understood it would give: each still ends where the documents say. The rows that give
+ * no change are also tried with every change a reply could propose, and so are the requests that
+ * allow only one: no other change ever comes out of them.
  */
 
 checkEveryHarness();
@@ -80,7 +81,7 @@ const asksHowMany =
 const refused =
   (reason: 'noChange' | 'notOnBill' | 'quantityOutOfRange', sku: string) =>
   (h: Harness): Resolution => ({ kind: 'refuse', reason, item: h.item(sku) });
-const refusedFor = (reason: 'oneThingAtATime' | 'unsupported') => (): Resolution => ({
+const refusedFor = (reason: 'notAllHeard' | 'unsupported') => (): Resolution => ({
   kind: 'refuse',
   reason,
   item: null,
@@ -103,6 +104,18 @@ const unusable = (): Resolution => UNUSABLE;
 const askingAboutBill =
   (field: 'total' | 'discount' | 'changes'): Answer =>
   () => ({ kind: 'query', field });
+/** One question about the line price of each item. */
+const askingAboutEach =
+  (...labels: readonly string[]): Answer =>
+  (context) => ({
+    kind: 'questions',
+    questions: labels.map((label) => ({
+      ask: 'linePrice',
+      of: 'named',
+      refs: [ref(context, label)],
+      number: 0,
+    })),
+  });
 const UNSUPPORTED_REPLY: Answer = () => ({ kind: 'unsupported' });
 const failing =
   (failure: 'timeout' | 'invalid'): Answer =>
@@ -295,11 +308,18 @@ const DOCUMENTED: readonly Row[] = [
     noChangeFor: 'Instant coffee',
   },
   {
-    name: '[T04] F04 acceptance 16 (docs/FEATURES.md:357), EC-INT-10 (docs/EDGE_CASES.md:139): "Remove the bread and make the coffee one." asks for one thing at a time',
+    name: '[T04] F04 acceptance 16 (docs/FEATURES.md:357), EC-INT-10 (docs/EDGE_CASES.md:139): "Remove the bread and make the coffee one." takes up the bread, and names the coffee as still to be asked',
     words: 'Remove the bread and make the coffee one.',
     reply: removal('Bread'),
-    gives: refusedFor('oneThingAtATime'),
-    noChangeFor: 'Bread',
+    gives: (h) => ({
+      kind: 'change',
+      change: { lineId: h.lineOf('BRD'), proposal: { kind: 'remove' } },
+      beside: {
+        questions: [],
+        more: false,
+        left: [{ what: 'quantity', item: h.item('COF-I') }],
+      },
+    }),
   },
   // FEATURES F04, behaviour, and the edge cases of intents.
   {
@@ -319,7 +339,7 @@ const DOCUMENTED: readonly Row[] = [
   },
   {
     name: '[T04] EC-INT-12 (docs/EDGE_CASES.md:141): after one question about coffee and rice, "Change it to one." asks which item',
-    before: [['How much are the coffee and the rice?', () => CLARIFY]],
+    before: [['How much are the coffee and the rice?', askingAboutEach('Instant coffee', 'Rice')]],
     words: 'Change it to one.',
     reply: setTo('Rice', 1),
     gives: asksWhich('COF-I', 'RIC'),
@@ -565,13 +585,12 @@ const DOCUMENTED: readonly Row[] = [
     reply: reviewOf('Tea', 'discount'),
     gives: reviewed('TEA', 'discount'),
   },
-  // A request in words outside the closed forms.
+  // A request in words that no document gives.
   {
-    name: '[T04] a request outside the closed forms, "Get rid of the bread.", gives the recovery prompt',
+    name: '[T04] a request in other words, "Get rid of the bread.", removes the bread',
     words: 'Get rid of the bread.',
     reply: removal('Bread'),
-    gives: unusable,
-    noChangeFor: 'Bread',
+    gives: removed('BRD'),
   },
 ];
 
@@ -615,6 +634,33 @@ async function neverAChange(
   }
 }
 
+type Proposal = Extract<Resolution, { kind: 'change' }>['change']['proposal'];
+
+/**
+ * Says the words after the earlier turns once with every change reply, and expects that no other
+ * change than those named ever comes out, and that each of them does.
+ */
+async function onlyTheseChanges(
+  words: string,
+  label: string,
+  expected: readonly Proposal[],
+  before: readonly Turn[] = [],
+  lines?: Lines,
+): Promise<void> {
+  const given = new Set<string>();
+  for (const reply of everyChangeOf(label)) {
+    const row = { name: words, words, reply, before, gives: unusable };
+    const { resolution } = await run(lines === undefined ? row : { ...row, lines }, reply);
+    if (resolution.kind === 'change') given.add(JSON.stringify(resolution.change.proposal));
+  }
+  expect([...given].sort(), words).toEqual(expected.map((one) => JSON.stringify(one)).sort());
+}
+
+const REMOVED: Proposal = { kind: 'remove' };
+const ONE: Proposal = { kind: 'setQuantity', quantity: 1 };
+const PRICE_REVIEW: Proposal = { kind: 'priceReview' };
+const DISCOUNT_REVIEW: Proposal = { kind: 'discountReview' };
+
 describe('[T04] a question that asks someone to make a change is a request', () => {
   const MODAL_REQUESTS = ['Can', 'Could', 'Will', 'Would'].flatMap((modal) =>
     ['you', 'they', 'the cashier'].map((who) => `${modal} ${who} remove the bread?`),
@@ -628,7 +674,7 @@ describe('[T04] a question that asks someone to make a change is a request', () 
     },
   );
 
-  it('[T04] a modal request asks for any change the closed forms allow', async () => {
+  it('[T04] a modal request asks for any kind of change', async () => {
     for (const [words, reply, gives] of [
       ['Could you make the coffee one?', setTo('Instant coffee', 1), setToCount('COF-I', 1)],
       ['Would they take one coffee off?', changeBy('Instant coffee', -1), setToCount('COF-I', 1)],
@@ -713,18 +759,22 @@ describe('[T04] words that ask whether a change happened, or tell of one, never 
     },
   );
 
-  it.each([
-    ['Remove the bread, I was overcharged.', 'Bread'],
-    ['Remove the bread, the pricing is wrong.', 'Bread'],
-    ['Remove the promotion on the rice.', 'Rice'],
-  ] as const)(
-    '[T04] a removal said with words of a price, "%s", gives no change',
-    async (words, label) => {
-      const h = harness({ answer: removal(label) });
-      expect((await h.say(words)).kind, words).not.toBe('change');
-      await neverAChange(words, label);
+  it.each(['Remove the bread, I was overcharged.', 'Remove the bread, the pricing is wrong.'])(
+    '[T04] a removal with a price only as its reason, "%s", gives that removal and no other change',
+    async (words) => {
+      await onlyTheseChanges(words, 'Bread', [REMOVED]);
     },
   );
+
+  it('[T04] "Remove the promotion on the rice." never removes the rice: only a check of the discount can be asked for', async () => {
+    const h = harness({ answer: removal('Rice') });
+    expect(await h.say('Remove the promotion on the rice.')).toEqual({
+      kind: 'refuse',
+      reason: 'noOwnPrice',
+      item: h.item('RIC'),
+    });
+    await onlyTheseChanges('Remove the promotion on the rice.', 'Rice', [DISCOUNT_REVIEW]);
+  });
 });
 
 describe('[T10] an amount of money is the same request said with the rupee sign or in words', () => {
@@ -746,8 +796,8 @@ describe('[T10] an amount of money is the same request said with the rupee sign 
     'Reduce the bread to eighty rupees.',
     '₹45 is wrong, check the bread price.',
     'Forty-five rupees is wrong, check the bread price.',
-  ])('[T10] "%s" gives no change, whatever the reply', async (words) => {
-    await neverAChange(words, 'Bread');
+  ])('[T10] "%s" gives a price review and no other change, whatever the reply', async (words) => {
+    await onlyTheseChanges(words, 'Bread', [PRICE_REVIEW]);
   });
 
   it.each([
@@ -783,7 +833,7 @@ describe('[T04] half or most of a line is an amount that is not a count', () => 
   );
 });
 
-describe('[T04] questions, negations, statements, corrections, two tasks and non-answers give no change', () => {
+describe('[T04] questions, negations, statements and non-answers give no change', () => {
   const HOW_MANY_QUESTION: Turn = ['Take some of the coffee off.', () => CLARIFY];
   const WHICH_COFFEE: Turn = ['Remove coffee.', () => CLARIFY];
 
@@ -825,12 +875,6 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
       before: [HOW_MANY_QUESTION, ['Never mind.', () => CLARIFY]],
     },
     {
-      kind: 'a count taken away, said as the count to keep',
-      words: 'Remove one.',
-      label: 'Instant coffee',
-      before: [HOW_MANY_QUESTION],
-    },
-    {
       kind: 'a refusal of every item offered',
       words: 'None of them.',
       label: 'Instant coffee',
@@ -843,18 +887,6 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
       label: 'Filter coffee',
       before: [WHICH_COFFEE],
       lines: BOTH_COFFEES,
-    },
-    {
-      kind: 'two tasks',
-      words: 'Remove the bread, make the coffee one.',
-      label: 'Bread',
-      before: [],
-    },
-    {
-      kind: 'two tasks',
-      words: 'Check the bread price and discount.',
-      label: 'Bread',
-      before: [],
     },
     { kind: 'a negation', words: "I don't want the rice removed.", label: 'Rice', before: [] },
     {
@@ -908,12 +940,6 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
     },
     {
       kind: 'a count corrected',
-      words: 'Make the coffee one, not two.',
-      label: 'Instant coffee',
-      before: [],
-    },
-    {
-      kind: 'a count corrected',
       words: 'Set the coffee to one, no, two.',
       label: 'Instant coffee',
       before: [],
@@ -928,12 +954,6 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
       kind: 'a removal limited by a negation',
       words: 'Remove the coffee, but not both.',
       label: 'Instant coffee',
-      before: [],
-    },
-    {
-      kind: 'a removal of a discount',
-      words: 'Remove the discount on the rice.',
-      label: 'Rice',
       before: [],
     },
     {
@@ -957,32 +977,17 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
     },
   );
 
-  it('[T04] words of a change by an amount take only that change, never an absolute one', async () => {
+  it('[T04] words of a change by an amount give only the quantity that amount leads to', async () => {
     for (const words of ['One fewer.', 'Take one coffee off.']) {
-      for (const reply of [
-        setTo('Instant coffee', 1),
-        setTo('Instant coffee', 0),
-        removal('Instant coffee'),
-        changeBy('Instant coffee', -2),
-        changeBy('Instant coffee', 1),
-      ]) {
-        const { resolution } = await run(
-          { name: words, words, reply, before: [COFFEE_QUESTION], gives: unusable },
-          reply,
-        );
-        expect(resolution.kind, words).not.toBe('change');
-      }
+      await onlyTheseChanges(words, 'Instant coffee', [ONE], [COFFEE_QUESTION]);
     }
   });
 
-  it('[T04] a reply of another kind, or of a count the caller did not say, is not used', async () => {
+  it('[T04] a reply that changes no quantity as the words ask, or changes one where they ask for none, is not used', async () => {
     for (const [words, reply] of [
-      ['Make the coffee two.', removal('Instant coffee')],
-      ['Set the rice to one.', removal('Rice')],
       ['Check the bread price.', removal('Bread')],
       ['Check the bread price.', reviewOf('Bread', 'discount')],
       ['Make the coffee two.', reviewOf('Instant coffee', 'price')],
-      ['Make the coffee one.', setTo('Instant coffee', 0)],
       ['Remove the bread.', reviewOf('Bread', 'price')],
     ] as const) {
       const h = harness({ answer: reply });
@@ -990,41 +995,80 @@ describe('[T04] questions, negations, statements, corrections, two tasks and non
     }
   });
 
-  it('[T04] after "How many should remain?", "One." is used only as the count to keep', async () => {
-    for (const reply of [
-      removal('Instant coffee'),
-      setTo('Instant coffee', 0),
-      setTo('Instant coffee', 2),
-      changeBy('Instant coffee', -1),
-      changeBy('Instant coffee', 1),
-      reviewOf('Instant coffee', 'price'),
-      reviewOf('Instant coffee', 'discount'),
-    ]) {
-      const { resolution } = await run(
-        {
-          name: 'One.',
-          words: 'One.',
-          reply,
-          before: [['Take some of the coffee off.', () => CLARIFY]],
-          gives: unusable,
-        },
-        reply,
-      );
-      expect(resolution.kind).not.toBe('change');
+  it('[T04] a reply of a count the caller did not say asks how many should remain', async () => {
+    for (const [words, reply, sku] of [
+      ['Make the coffee two.', removal('Instant coffee'), 'COF-I'],
+      ['Set the rice to one.', removal('Rice'), 'RIC'],
+      ['Make the coffee one.', setTo('Instant coffee', 0), 'COF-I'],
+    ] as const) {
+      const h = harness({ answer: reply });
+      expect(await h.say(words), words).toEqual(howMany(h.item(sku)));
     }
+  });
+
+  it('[T04] after "How many should remain?", "One." is used only as the count to keep', async () => {
+    await onlyTheseChanges('One.', 'Instant coffee', [ONE], [HOW_MANY_QUESTION]);
+    // At three, one kept is two fewer: a reply of one fewer is not what the answer says.
+    const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
+    await h.say('Take some of the coffee off.');
+    h.answer(changeBy('Instant coffee', -1));
+    expect(await h.say('One.')).toEqual(UNUSABLE);
+  });
+
+  it('[T04] after "How many should remain?", "Remove one." takes one away and never keeps one', async () => {
+    await onlyTheseChanges(
+      'Remove one.',
+      'Instant coffee',
+      [{ kind: 'setQuantity', quantity: 2 }],
+      [HOW_MANY_QUESTION],
+      COFFEE_AT_THREE,
+    );
+  });
+
+  it('[T04] a count said with the one it is not gives only the count that is asked for', async () => {
+    await onlyTheseChanges('Make the coffee one, not two.', 'Instant coffee', [ONE]);
+  });
+
+  it('[T04] of two tasks in one sentence, only the one proposed is taken up, and the other is named', async () => {
+    await onlyTheseChanges('Remove the bread, make the coffee one.', 'Bread', [REMOVED]);
+    await onlyTheseChanges('Check the bread price and discount.', 'Bread', [
+      PRICE_REVIEW,
+      DISCOUNT_REVIEW,
+    ]);
+    for (const [subject, other] of [
+      ['price', 'discount'],
+      ['discount', 'price'],
+    ] as const) {
+      const h = harness({ answer: reviewOf('Bread', subject) });
+      expect(await h.say('Check the bread price and discount.')).toEqual({
+        ...reviewed('BRD', subject)(h),
+        beside: { questions: [], more: false, left: [{ what: other, item: h.item('BRD') }] },
+      });
+    }
+  });
+
+  it('[T04] "Remove the discount on the rice." never removes the rice', async () => {
+    for (const reply of [removal('Rice'), setTo('Rice', 0), changeBy('Rice', -1)]) {
+      const h = harness({ answer: reply });
+      expect(await h.say('Remove the discount on the rice.')).toEqual({
+        kind: 'refuse',
+        reason: 'noOwnPrice',
+        item: h.item('RIC'),
+      });
+    }
+    await onlyTheseChanges('Remove the discount on the rice.', 'Rice', [DISCOUNT_REVIEW]);
   });
 });
 
 describe('[T04] an answer never completes a task whose words were kept only in part', () => {
   it('[T04] after a long request cut short for a later turn, the answer gives no change', async () => {
-    // Fillers, a request, and words after it that leave it no request form: the words kept for a
-    // later turn end at the request.
+    // Fillers, a request, and words after it: the words kept for a later turn end at the request.
     const words = `${'um, '.repeat(46)}remove coffee when the cashier has a moment to spare for it`;
     for (const answer of ['The instant one.', 'The first one.']) {
       const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
       expect(await h.say(words)).toEqual(asksWhich('COF-I', 'COF-F')(h));
       h.answer(removal('Instant coffee'));
-      expect(await h.say(answer), answer).toEqual(UNUSABLE);
+      expect(await h.say(answer), answer).toEqual(refusedFor('notAllHeard')());
     }
   });
 });
@@ -1278,10 +1322,16 @@ describe('[T10] a wish for the review of an item named asks for that review only
     expect(await h.say("I'd like the bread price checked.")).toEqual(reviewed('BRD', 'price')(h));
   });
 
+  it.each(['I want the rice discount.', 'I want the rice discount reviewed.'])(
+    '[T10] "%s" gives a discount review of the rice and no other change, whatever the reply',
+    async (words) => {
+      await onlyTheseChanges(words, 'Rice', [DISCOUNT_REVIEW]);
+    },
+  );
+
   it.each([
     'I wanted the rice discount reviewed.',
     'I want to know if the rice discount was reviewed.',
-    'I want the rice discount.',
     'The rice discount was reviewed.',
   ])('[T10] "%s" gives no change, whatever the reply', async (words) => {
     await neverAChangeFrom({
@@ -1334,7 +1384,7 @@ describe('[T04] an answer never completes a task whose words the length limit cu
     // The limit, and the shorter cut for a later turn, both keep only "remove coffee".
     const task = `remove coffee ${'um '.repeat(100)}no wait keep it`;
     const h = harness({ lines: BOTH_COFFEES, answer: removal('Instant coffee') });
-    expect(await h.say(task)).toEqual(asksWhich('COF-I', 'COF-F')(h));
+    expect(await h.say(task)).toEqual(refusedFor('notAllHeard')());
     await neverAChangeFrom({
       words: 'The instant one.',
       label: 'Instant coffee',
@@ -1359,10 +1409,11 @@ describe('[T04] "extra" adds only after "add": alone, a count "extra" may be one
   );
 
   it.each(['One extra.', 'One extra coffee.'])(
-    '[T04] after "How many coffees?", "%s" with a reply of one more gives the recovery prompt',
+    '[T04] after "How many coffees?", "%s" with a reply of one more asks how many should remain',
     async (words) => {
       const reply = changeBy('Instant coffee', 1);
-      const row: Row = { name: words, words, reply, before: [COFFEE_QUESTION], gives: unusable };
+      const gives = asksHowMany('COF-I');
+      const row: Row = { name: words, words, reply, before: [COFFEE_QUESTION], gives };
       const { h, resolution } = await run(row, reply);
       expect(resolution).toEqual(row.gives(h));
     },
@@ -1385,11 +1436,14 @@ describe('[T10] asking for a review by its name is a review request for the item
     );
   });
 
+  it('[T10] "Ask for the rice discount." gives a discount review of the rice and no other change', async () => {
+    await onlyTheseChanges('Ask for the rice discount.', 'Rice', [DISCOUNT_REVIEW]);
+  });
+
   it.each([
     'I asked for the rice discount review.',
     'Did you ask for the rice discount review?',
     "Don't ask for the rice discount review.",
-    'Ask for the rice discount.',
     'Ask about the rice discount review.',
     'Ask for a review.',
   ])('[T10] "%s" gives no change, whatever the reply', async (words) => {

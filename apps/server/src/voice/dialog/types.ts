@@ -228,7 +228,6 @@ export type ClarifyQuestion =
 
 export const RESOLVE_REFUSALS = [
   'unsupported',
-  'oneThingAtATime',
   'notOnBill',
   'quantityOutOfRange',
   'noChange',
@@ -244,7 +243,6 @@ export const RESOLVE_REFUSALS = [
  * the gate has given up on it (`Confirmation.gaveUp`).
  * - `unsupported`: not something the call can do; no fact is invented. While a confirmation waits
  *   whose question follows, the line names no key (`refusalText`).
- * - `oneThingAtATime`: two tasks in one utterance.
  * - `notOnBill`: the item named is not on the bill.
  * - `quantityOutOfRange`: the quantity, or the target a relative change gives, is outside 0 to 99.
  * - `noChange`: the line already has that quantity.
@@ -271,7 +269,8 @@ export type RecoveryReason = IntentFailure | 'clarificationLimit';
  * can ask for it again.
  */
 export interface LeftRequest {
-  readonly what: 'quantity' | 'remove' | 'price' | 'discount';
+  /** Null when the words do not say what is asked for: "and do something about the tea". */
+  readonly what: 'quantity' | 'remove' | 'price' | 'discount' | null;
   /** Null when the words do not say which item is meant. */
   readonly item: SpokenItem | null;
 }
@@ -288,7 +287,8 @@ export interface Beside {
 
 /**
  * What one utterance leads to, after the proposal was checked against the basket as it stands.
- * `beside` is absent when the sentence held one task.
+ * `beside` holds what else the sentence of a request held, whatever became of that request; it is
+ * absent when the sentence held nothing else.
  */
 export type Resolution =
   /** A question about the bill. A question never creates a draft. */
@@ -322,7 +322,7 @@ export type Resolution =
       readonly item: SpokenItem | null;
       readonly beside?: Beside;
     }
-  | { readonly kind: 'recover'; readonly reason: RecoveryReason }
+  | { readonly kind: 'recover'; readonly reason: RecoveryReason; readonly beside?: Beside }
   /** The turn was invalidated before the proposal came back: nothing is done or remembered. */
   | { readonly kind: 'abandoned' };
 

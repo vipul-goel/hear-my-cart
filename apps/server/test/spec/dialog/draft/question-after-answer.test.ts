@@ -41,6 +41,20 @@ const about =
     return answerWith(intent(found.ref));
   };
 
+/** Two requests in one sentence. The first is for an item that is not on the bill. */
+const filterOffAndCoffeeToOne = (context: IntentContext): FakeIntentStep => {
+  const filter = context.storeItems?.find(({ label }) => /filter coffee/i.test(label));
+  if (filter === undefined) throw new Error('Not among the items of the store: filter coffee');
+  return about(/instant coffee/i, (ref) => ({
+    kind: 'several',
+    questions: [],
+    requests: [
+      { kind: 'removeDraft', ref: filter.ref },
+      { kind: 'quantityDraft', ref, absoluteQuantity: 1 },
+    ],
+  }))(context);
+};
+
 /** Something the caller says that is understood, and what it gets. */
 interface Understood {
   readonly title: string;
@@ -103,8 +117,9 @@ const REFUSED_CHANGES: readonly Understood[] = [
   },
   {
     title: 'two things at once',
-    words: 'Remove the bread and make the coffee one.',
-    line: 'Please ask for one thing at a time.',
+    words: 'Remove the filter coffee and make the coffee one.',
+    reply: filterOffAndCoffeeToOne,
+    line: 'Filter coffee is not on the bill.',
   },
   {
     title: 'the status, with no request sent',

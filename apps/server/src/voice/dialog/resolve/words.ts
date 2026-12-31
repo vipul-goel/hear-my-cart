@@ -3,11 +3,14 @@ import type { SpokenItem } from '../../../services/facade.js';
 import { itemIdOf, type ItemId } from './items.js';
 
 /*
- * The application's own reading of the caller's words. Every check here can only turn a proposed
- * action into a question, a refusal or the recovery prompt, or pick among the items that the call
- * itself has just offered in a question; none of them creates an action. The words read are those
- * of the utterance as the model receives it, after the redaction, so that both read the same
- * words. Nothing here is logged, spoken or sent anywhere.
+ * The application's own reading of the caller's words: the items they name, the numbers they say,
+ * and what an utterance as a whole does (it only asks, it tells of a change, it answers a question
+ * of the call). What each part of a sentence asks for is read in sentence.ts and tasks.ts, with the
+ * words and numbers of this file. Every check here can only turn a proposed action into a question
+ * back or a refusal that says why, or pick among the items that the call itself has just offered in
+ * a question; none of them creates an action. The words read are those of the utterance as the
+ * model receives it, after the redaction, so that both read the same words. Nothing here is logged,
+ * spoken or sent anywhere.
  */
 
 /** One piece of the words: a word, a group of digits, or a punctuation mark that ends a clause. */
@@ -115,7 +118,8 @@ const COMMON_WORDS: ReadonlySet<string> = new Set([
   'that',
 ]);
 
-function itemWord(word: string): boolean {
+/** True when a word is long and telling enough to name an item. */
+export function itemWord(word: string): boolean {
   return word.length >= SHORTEST_ITEM_WORD && !COMMON_WORDS.has(word) && !NUMBER_WORDS.has(word);
 }
 
@@ -484,27 +488,6 @@ function opensWithQuestionWord(words: readonly string[]): boolean {
   );
 }
 
-/** Words after "tell me" or "let me know" that ask to hear of something later, as a watch does. */
-const LATER_PHRASES: readonly (readonly string[])[] = [
-  ['when'],
-  ['whenever'],
-  ['if'],
-  ['once'],
-  ['as', 'soon', 'as'],
-  ['in', 'case'],
-];
-
-/**
- * True when the words open with a phrase that asks for a fact now ("tell me the total"), and not
- * to hear of something later ("tell me when it changes", "let me know if it goes up").
- */
-function asksForAFactNow(words: readonly string[]): boolean {
-  const phrase = QUESTION_PHRASES.find((candidate) => startsWith(words, candidate));
-  if (phrase === undefined) return false;
-  const rest = words.slice(phrase.length);
-  return !LATER_PHRASES.some((later) => startsWith(rest, later));
-}
-
 /**
  * True when the words open as a request: "please ...", "I want ...", "is it possible to ...", or
  * a verb of a change in its plain form ("remove the bread?").
@@ -561,8 +544,8 @@ function asks(sentence: Sentence): boolean | undefined {
  *   "would it be cheaper to remove the bread?"), with or without a question mark;
  * - or it ends with a question mark and does not open as a request ("two coffees?").
  * A request phrased as a question ("can they check the bread price?", "could you remove the
- * bread?", "is it possible to remove the bread?") does not only ask. A question never becomes a
- * change.
+ * bread?", "is it possible to remove the bread?") does not only ask. In words that only ask, a
+ * number or an item without a verb is no request (see `readSentence` in tasks.ts).
  */
 export function isQuestionOnly(said: Said): boolean {
   const verdicts = sentences(said.tokens)
@@ -663,16 +646,6 @@ const OTHER_TASK_VERBS: ReadonlySet<string> = new Set([
   ...OTHER_TASK_BASE,
   ...OTHER_TASK_ING,
   ...OTHER_TASK_PAST,
-]);
-
-/** "Check" and "review" in every form: the verbs of a review, which never set a quantity. */
-const REVIEW_VERBS: ReadonlySet<string> = new Set([
-  'check',
-  'checking',
-  'checked',
-  'review',
-  'reviewing',
-  'reviewed',
 ]);
 
 /**
@@ -970,39 +943,6 @@ const STATEMENT_WORDS: ReadonlySet<string> = new Set([
   'told',
 ]);
 
-/** Change verbs that, said with a count, speak of a change by that count: "remove one coffee". */
-const COUNTING_VERBS: ReadonlySet<string> = new Set([
-  'remove',
-  'removing',
-  'removed',
-  'delete',
-  'deleting',
-  'deleted',
-  'drop',
-  'dropping',
-  'dropped',
-  'take',
-  'taking',
-  'taken',
-  'took',
-]);
-
-/** Change verbs that ask for an item to go: "remove", "delete", "drop". */
-const REMOVAL_VERBS: ReadonlySet<string> = new Set([
-  'remove',
-  'removing',
-  'removed',
-  'delete',
-  'deleting',
-  'deleted',
-  'drop',
-  'dropping',
-  'dropped',
-]);
-/** "Take" asks for an item to go with one of these: "take it off", "take out the bread". */
-const TAKE_FORMS: ReadonlySet<string> = new Set(['take', 'taking', 'taken', 'took']);
-const TAKE_AWAY_PARTICLES: ReadonlySet<string> = new Set(['off', 'out']);
-
 /** Words that, anywhere in a clause, ask for its task verbs not to be done. */
 const NEGATIONS: ReadonlySet<string> = new Set([
   "don't",
@@ -1258,9 +1198,8 @@ function asksForTask(words: readonly string[], index: number): boolean {
 }
 
 /**
- * The task verbs of one clause. With `everyForm`, every form counts, as it does when more verbs
- * can only mean more tasks, or a negation of them; otherwise only a form that asks for a task
- * (see `asksForTask`).
+ * The task verbs of one clause. With `everyForm`, every form counts, as it does when every one of
+ * them must be negated; otherwise only a form that asks for a task (see `asksForTask`).
  */
 function verbsOf(clause: Clause, everyForm: boolean): string[] {
   const verbs: string[] = [];
@@ -1279,11 +1218,6 @@ function taskVerbs(tokens: readonly Token[], everyForm = false): TaskVerb[] {
   );
 }
 
-/** True when the words hold a task verb that no negation reaches: "remove the bread". */
-export function hasAction(said: Said): boolean {
-  return taskVerbs(said.tokens).some((verb) => !verb.negated);
-}
-
 /**
  * True when the words hold task verbs, in any form, and a negation reaches every one: "don't
  * remove the rice", "they haven't removed it".
@@ -1294,17 +1228,18 @@ export function negatesEveryAction(said: Said): boolean {
 }
 
 /**
- * True when the words carry a task of their own that a change may come from: a verb of a change
- * that asks for it now and that no negation reaches ("remove", "make", "check", "I want it
- * removed"), or words that ask for a change by an amount ("one fewer"). "Two coffees", "the
- * instant one", "any discounts", "they removed the bread", "they took one off", "the bread was
- * removed", "I want to confirm the bread was removed" or "stop removing the bread" carry none.
+ * True when the words carry a task of their own, rather than only answer a question of the call: a
+ * verb of a change that asks for it now and that no negation reaches ("remove", "make", "check",
+ * "I want it removed"), or words that ask for a change by an amount ("one fewer"). "The instant
+ * one", "any discounts", "they removed the bread", "they took one off", "the bread was removed", "I
+ * want to confirm the bread was removed" or "stop removing the bread" carry none. No change depends
+ * on it: it says which question a clarification without a request leads to.
  */
 export function hasTaskWords(said: Said): boolean {
   const changeVerb = taskVerbs(said.tokens).some(
     (verb) => !verb.negated && CHANGE_VERBS.has(verb.verb),
   );
-  return changeVerb || relativeCue(said, false);
+  return changeVerb || clausesOf(said.tokens).some((clause) => asksByAmount(said, clause.words));
 }
 
 /**
@@ -1315,209 +1250,6 @@ export function tellsOfChange(said: Said): boolean {
   return clausesOf(said.tokens).some((clause) =>
     clause.words.some((word, index) => CHANGE_VERBS.has(word) && !asksForTask(clause.words, index)),
   );
-}
-
-/**
- * True when the only verbs that ask for a task now are "check" or "review": "check the coffee",
- * "can you check whether the coffee was changed to one". Such words never ask for a quantity or a
- * removal.
- */
-export function asksOnlyForReview(said: Said): boolean {
-  const verbs = taskVerbs(said.tokens).filter(
-    (verb) => !verb.negated && CHANGE_VERBS.has(verb.verb),
-  );
-  return verbs.length > 0 && verbs.every((verb) => REVIEW_VERBS.has(verb.verb));
-}
-
-/** A word of no amount at all: "none", "zero" or a run of zeros. */
-const NO_AMOUNT = /^(?:none|zero|0+)$/u;
-
-/** True when the clause holds a verb of taking away in any form: "remove", "take ... off". */
-function takesAwayIn(clause: Clause): boolean {
-  const words = clause.words;
-  if (words.some((word) => REMOVAL_VERBS.has(word))) return true;
-  return (
-    words.some((word) => TAKE_FORMS.has(word)) &&
-    words.some((word) => TAKE_AWAY_PARTICLES.has(word))
-  );
-}
-
-/**
- * True when "none" or zero is said with a verb of taking away in its clause, in any form: it is
- * what is taken away, so nothing goes. "Remove none", "take none off", "I want none of the coffee
- * removed", "remove zero coffees".
- */
-export function takesNothingAway(said: Said): boolean {
-  return clausesOf(said.tokens).some(
-    (clause) => takesAwayIn(clause) && clause.words.some((word) => NO_AMOUNT.test(word)),
-  );
-}
-
-/**
- * True when the words may ask for the item to go: a verb of removal that asks for it now and that
- * no negation reaches ("remove", "delete", "drop", "take off", "take out"), or a count of zero,
- * or "none" as the quantity that should remain ("make it zero", "set it to none"). "Make the
- * coffee two", "set the rice to one", "check the bread price", "they removed the bread", "remove
- * none" or "I want none of it removed" do not. A count said with the verb must still be the
- * line's whole quantity (see `checkDraftWords`).
- */
-export function asksToRemove(said: Said): boolean {
-  if (takesNothingAway(said)) return false;
-  if (saysNone(said) || countsIn(said).includes(0)) return true;
-  return clausesOf(said.tokens).some((clause) => {
-    if (clause.negated) return false;
-    const verbs = verbsOf(clause, false);
-    if (verbs.some((verb) => REMOVAL_VERBS.has(verb))) return true;
-    return (
-      verbs.some((verb) => TAKE_FORMS.has(verb)) &&
-      clause.words.some((word) => TAKE_AWAY_PARTICLES.has(word))
-    );
-  });
-}
-
-/**
- * True when the words speak of taking the item away, in any form: a verb of removal, "take" with
- * "off" or "out", "none" or a count of zero. A check that can only refuse reads these.
- */
-export function speaksOfRemoval(said: Said): boolean {
-  if (saysNone(said) || everyCountIn(said).includes(0)) return true;
-  return clausesOf(said.tokens).some(takesAwayIn);
-}
-
-/** Words that ask for an item, or some of it, to stay: "keep the instant one", "leave the bread". */
-const KEEP_WORDS: ReadonlySet<string> = new Set([
-  'keep',
-  'keeping',
-  'kept',
-  'leave',
-  'leaving',
-  'retain',
-]);
-
-/**
- * True when the words ask for something to stay: "keep the instant one", "leave the bread",
- * "remove the coffee but keep the instant one". Such words never ask for an item to go, and as
- * the answer to the call's question they never name the item a change is for.
- */
-export function asksToKeep(said: Said): boolean {
-  return hasAny(said, KEEP_WORDS);
-}
-
-/** Words that join two tasks. */
-const TASK_JOINS: ReadonlySet<string> = new Set(['and', 'then', 'also', 'plus']);
-/** Phrases that join two tasks. */
-const TASK_JOIN_PHRASES: readonly (readonly string[])[] = [
-  ['as', 'well', 'as'],
-  ['after', 'that'],
-];
-/** Marks that end a task, a comma included: "remove the bread, make the coffee one". */
-const TASK_ENDS: ReadonlySet<string> = new Set(['.', '!', '?', ';', '&', ',']);
-/** Words of an alert setting: "turn on repeat alerts and turn off discount alerts" is one task. */
-const ALERT_WORDS: ReadonlySet<string> = new Set(['alert', 'alerts']);
-/**
- * The nouns that name the subject of a price review and of a discount review: "check the bread
- * price", "check the discount on the rice", "check the rice promotion".
- */
-export const PRICE_NOUNS: ReadonlySet<string> = new Set([
-  'price',
-  'prices',
-  'pricing',
-  'cost',
-  'costs',
-]);
-export const DISCOUNT_NOUNS: ReadonlySet<string> = new Set([
-  'discount',
-  'discounts',
-  'offer',
-  'offers',
-  'promotion',
-  'promotions',
-  'promo',
-  'promos',
-]);
-/** Words of the two subjects of a review: "check the bread price and discount" is two tasks. */
-const PRICE_SUBJECT: ReadonlySet<string> = new Set([...PRICE_NOUNS, 'priced', 'costing']);
-const DISCOUNT_SUBJECT: ReadonlySet<string> = new Set([...DISCOUNT_NOUNS, 'discounted']);
-
-/** The parts of the words between the joins of two tasks. */
-function taskParts(tokens: readonly Token[]): Token[][] {
-  const parts: Token[][] = [[]];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token === undefined) continue;
-    if (token.kind === 'break' && TASK_ENDS.has(token.text)) {
-      parts.push([]);
-      continue;
-    }
-    if (token.kind === 'word') {
-      if (TASK_JOINS.has(token.text)) {
-        parts.push([]);
-        continue;
-      }
-      const rest = tokens.slice(index).map((next) => (next.kind === 'word' ? next.text : ''));
-      const phrase = TASK_JOIN_PHRASES.find((join) => startsWith(rest, join));
-      if (phrase !== undefined) {
-        parts.push([]);
-        index += phrase.length - 1;
-        continue;
-      }
-    }
-    parts.at(-1)?.push(token);
-  }
-  return parts.filter((part) => part.length > 0);
-}
-
-/** The subject of a review a part speaks of, when it speaks of exactly one. */
-function reviewSubject(words: readonly string[]): 'price' | 'discount' | null {
-  const price = words.some((word) => PRICE_SUBJECT.has(word));
-  const discount = words.some((word) => DISCOUNT_SUBJECT.has(word));
-  if (price === discount) return null;
-  return price ? 'price' : 'discount';
-}
-
-/**
- * The items the tasks name when the words hold two tasks or more; null for one task. Two parts
- * joined by "and", "then", "also", "plus", "as well as", "after that", a comma or a full stop are
- * two tasks when:
- * - each holds a task verb, opens with a question word or asks for a fact now ("remove the bread
- *   and make the coffee one", "remove the bread, make the coffee one", "remove the bread and tell
- *   me the total");
- * - they name different items ("remove the bread and the tea", "how much are the coffee and the
- *   rice");
- * - or one speaks of a price and the other of a discount ("check the bread price and discount").
- * Asking to hear of something later belongs to the task before it ("watch the coffee and tell me
- * when it changes"), and a part with none of these ("the instant one, please") adds no task. Alert
- * settings that name no item are one task.
- */
-export function tasksIn(said: Said, items: readonly ItemWords[]): readonly ItemId[] | null {
-  const parts = taskParts(said.tokens).map((tokens) => {
-    const words = withoutFillers(wordsOf(tokens));
-    return {
-      // Every form of a task verb counts here, so that more words make two tasks, never fewer.
-      task:
-        taskVerbs(tokens, true).some((verb) => !verb.negated) ||
-        opensWithQuestionWord(words) ||
-        asksForAFactNow(words),
-      items: bestItems(items, stemsOf(tokens)),
-      subject: reviewSubject(words),
-    };
-  });
-  const named: ItemId[] = [];
-  for (const part of parts) for (const id of part.items) if (!named.includes(id)) named.push(id);
-  if (named.length === 0 && [...said.words].some((word) => ALERT_WORDS.has(word))) return null;
-  for (const [index, first] of parts.entries()) {
-    for (const second of parts.slice(index + 1)) {
-      const bothTasks = first.task && second.task;
-      const differentItems =
-        first.items.length > 0 &&
-        second.items.length > 0 &&
-        first.items.every((id) => !second.items.includes(id));
-      const differentSubjects =
-        first.subject !== null && second.subject !== null && first.subject !== second.subject;
-      if (bothTasks || differentItems || differentSubjects) return named;
-    }
-  }
-  return null;
 }
 
 /* ------------------------------------------------------------------------------------------ *
@@ -1665,11 +1397,7 @@ const QUANTITY_CHANGE_WORDS: ReadonlySet<string> = new Set([
   'most',
 ]);
 
-/**
- * Words of a change by an amount whatever else is said: "one more", "two fewer", "another". With
- * one of them, only a relative change is used: the application computes the quantity that should
- * remain.
- */
+/** Words of a change by an amount whatever else is said: "one more", "two fewer", "another". */
 const COMPARATIVE_WORDS: ReadonlySet<string> = new Set([
   'more',
   'less',
@@ -1701,46 +1429,6 @@ const RELATIVE_VERBS: ReadonlySet<string> = new Set([
 /** Particles that speak of a change by an amount when a count is said with them: "take one off". */
 const RELATIVE_PARTICLES: ReadonlySet<string> = new Set(['off', 'back', 'up', 'down', 'out']);
 
-/** Words that take away: a change by an amount they speak of makes the quantity smaller. */
-const DOWN_WORDS: ReadonlySet<string> = new Set([
-  'less',
-  'fewer',
-  'minus',
-  'remove',
-  'removing',
-  'delete',
-  'deleting',
-  'drop',
-  'dropping',
-  'decrease',
-  'decreased',
-  'decreasing',
-  'reduce',
-  'reduced',
-  'reducing',
-  'lower',
-  'lowered',
-  'off',
-  'out',
-  'down',
-]);
-/** Words that add: a change by an amount they speak of makes the quantity larger. */
-const UP_WORDS: ReadonlySet<string> = new Set([
-  'more',
-  'extra',
-  'another',
-  'plus',
-  'add',
-  'added',
-  'adding',
-  'increase',
-  'increased',
-  'increasing',
-  'raise',
-  'raised',
-  'up',
-]);
-
 /** Amounts that are not a count: "some", "a few", "half", "most". */
 const INDEFINITE_WORDS: ReadonlySet<string> = new Set([
   'some',
@@ -1767,7 +1455,7 @@ const COUNT_WORDS: ReadonlyMap<string, number> = new Map([
 const ARTICLES: ReadonlySet<string> = new Set(['a', 'an']);
 
 /** Units of size: a number before one is a size ("200 g", "five kilo"), not a count. */
-const SIZE_UNITS: ReadonlySet<string> = new Set([
+export const SIZE_UNITS: ReadonlySet<string> = new Set([
   'g',
   'gm',
   'gms',
@@ -1788,7 +1476,7 @@ const SIZE_UNITS: ReadonlySet<string> = new Set([
 ]);
 
 /** Words of money: a number said right before one is an amount of money ("eighty rupees"). */
-const MONEY_WORDS: ReadonlySet<string> = new Set([
+export const MONEY_WORDS: ReadonlySet<string> = new Set([
   'rupee',
   'rupees',
   'rs',
@@ -1797,8 +1485,30 @@ const MONEY_WORDS: ReadonlySet<string> = new Set([
   'paisa',
 ]);
 /** Words of money said before an amount: "₹80", "rs 80". */
-const MONEY_LEADS: ReadonlySet<string> = new Set([RUPEE_SIGN, 'rs', 'inr']);
+export const MONEY_LEADS: ReadonlySet<string> = new Set([RUPEE_SIGN, 'rs', 'inr']);
 const MONEY_SIGN = /₹/u;
+
+/** Words of the subject of a price review, and of a discount review. */
+const PRICE_SUBJECT: ReadonlySet<string> = new Set([
+  'price',
+  'prices',
+  'pricing',
+  'priced',
+  'cost',
+  'costs',
+  'costing',
+]);
+export const DISCOUNT_SUBJECT: ReadonlySet<string> = new Set([
+  'discount',
+  'discounts',
+  'discounted',
+  'offer',
+  'offers',
+  'promotion',
+  'promotions',
+  'promo',
+  'promos',
+]);
 
 /** Words of what something costs, or of being charged for it: "too expensive", "overcharged". */
 const CHARGE_WORDS: ReadonlySet<string> = new Set([
@@ -1819,10 +1529,8 @@ const CHARGE_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Every word about money or prices, in one list that every check reads: the subjects of both
- * reviews, words of money, and words of cost or charge. A sentence with one never becomes a
- * quantity or a removal ("remove the bread, I was overcharged", "remove the promotion on the
- * rice").
+ * Every word about money or prices: the subjects of both reviews, words of money, and words of cost
+ * or charge. A question back asks for no count when the words hold one (see `wantsCount`).
  */
 const PRICE_WORDS: ReadonlySet<string> = new Set([
   ...PRICE_SUBJECT,
@@ -1835,7 +1543,7 @@ const PRICE_WORDS: ReadonlySet<string> = new Set([
  * Words of the subject of a price review: a price, a cost or an amount of money ("make the bread
  * eighty rupees"), or what something costs. Those of a discount review are `DISCOUNT_SUBJECT`.
  */
-const PRICE_REVIEW_WORDS: ReadonlySet<string> = new Set([
+export const PRICE_REVIEW_WORDS: ReadonlySet<string> = new Set([
   ...PRICE_SUBJECT,
   ...MONEY_WORDS,
   RUPEE_SIGN,
@@ -1890,14 +1598,17 @@ const PRONOUN_REACH = 3;
 /**
  * True when the "one" at `index` stands for an item rather than a count: after "the", "that" or
  * "which", with only describing words between ("the instant one", "the second one", "the 200 g
- * one", "that one"), and not before the noun of an item or "more" ("one coffee", "one more").
+ * one", "that one"), and not before the noun of an item or "more" ("one coffee", "one more"). A
+ * place in an order right before it says the same without "the": "second one", "last one".
  */
-function isPronounOne(said: Said, index: number): boolean {
+export function isPronounOne(said: Pick<Said, 'tokens' | 'nouns'>, index: number): boolean {
   const tokens = said.tokens;
   const next = wordAt(tokens, index + 1);
   if (next !== undefined && (COUNT_FOLLOWERS.has(next) || said.nouns.has(stem(next)))) {
     return false;
   }
+  const before = wordAt(tokens, index - 1);
+  if (before !== undefined && (ORDINALS.has(before) || before === LAST)) return true;
   for (let back = 1; back <= PRONOUN_REACH; back += 1) {
     const token = tokens[index - back];
     if (token === undefined || token.kind === 'break') return false;
@@ -1981,7 +1692,7 @@ export function numberAt(
 /**
  * Words after which a count is not one the caller asks for, until the clause ends or a word such
  * as "but" or "instead" ends the exclusion: "make it one, not two", "I didn't ask for two". "No"
- * is left out: "two, no, three" corrects the count, and the counts left are then asked about.
+ * is left out: in "two, no, three" it corrects the count, and three is still asked for.
  */
 const COUNT_NEGATIONS: ReadonlySet<string> = new Set(
   [...ITEM_NEGATIONS, ...NEGATIONS].filter((word) => word !== 'no' && word !== 'nothing'),
@@ -2004,22 +1715,21 @@ const TIME_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /** True when the words from `index` speak of time: "moment", or "more" and "second". */
-function timeAt(tokens: readonly Token[], index: number): boolean {
+export function timeAt(tokens: readonly Token[], index: number): boolean {
   const word = wordAt(tokens, index);
   if (word === undefined) return false;
   if (TIME_WORDS.has(word)) return true;
   return COUNT_FOLLOWERS.has(word) && TIME_WORDS.has(wordAt(tokens, index + 1) ?? '');
 }
 
-/** A count the words say, and the tokens it spans. */
+/** A count the words say, and the token it starts at. */
 interface Count {
   readonly value: number;
   readonly start: number;
-  readonly end: number;
 }
 
 /**
- * The counts the words say, with where each stands. With `asked`, only those the caller asks for:
+ * The counts the words say, with where each starts. With `asked`, only those the caller asks for:
  * a count a negation reaches, and a time, are left out.
  */
 function countsWithPlaces(said: Said, asked: boolean): Count[] {
@@ -2040,7 +1750,7 @@ function countsWithPlaces(said: Said, asked: boolean): Count[] {
       const pronoun =
         number.end === index + 1 && wordAt(tokens, index) === 'one' && isPronounOne(said, index);
       if (!size && !pronoun && !(asked && notAsked)) {
-        counts.push({ value: number.value, start: index, end: number.end });
+        counts.push({ value: number.value, start: index });
       }
       index = number.end;
       continue;
@@ -2054,9 +1764,9 @@ function countsWithPlaces(said: Said, asked: boolean): Count[] {
       else if (asked && negated) {
         // A count a negation reaches is not asked for.
       } else if (count !== undefined) {
-        counts.push({ value: count, start: index, end: index + 1 });
+        counts.push({ value: count, start: index });
       } else if (ARTICLES.has(word) && next !== undefined && said.nouns.has(stem(next))) {
-        counts.push({ value: 1, start: index, end: index + 1 });
+        counts.push({ value: 1, start: index });
       }
     }
     index += 1;
@@ -2076,127 +1786,17 @@ export function countsIn(said: Said): number[] {
   return countsWithPlaces(said, true).map((count) => count.value);
 }
 
-/**
- * Every number the words say as a count, in order, those a negation reaches and times included
- * ("not two", "one moment"). A check that can only refuse reads these, so that leaving such a
- * number out never lets more through.
- */
-export function everyCountIn(said: Said): number[] {
-  return countsWithPlaces(said, false).map((count) => count.value);
-}
-
-/** True when the words say any number as a count: see `everyCountIn`. */
-export function hasCount(said: Said): boolean {
-  return everyCountIn(said).length > 0;
-}
-
-/** Words of the whole of a line: "remove all of it", "remove both". */
-const WHOLE_WORDS: ReadonlySet<string> = new Set([
-  'all',
-  'both',
-  'everything',
-  'every',
-  'each',
-  'entire',
-  'whole',
-]);
-
-/**
- * True when a negation reaches a count, or a word of the whole of a line, as one does a count in
- * `countsIn`: "remove the coffee, not two", "remove it, but not both", "not all of it". A time is
- * no count.
- */
-export function negatesAmount(said: Said): boolean {
-  const tokens = said.tokens;
-  const asked = new Set(countsWithPlaces(said, true).map((count) => count.start));
-  const negatedCount = countsWithPlaces(said, false).some(
-    (count) => !asked.has(count.start) && !timeAt(tokens, count.end),
-  );
-  if (negatedCount) return true;
-  let negated = false;
-  for (const token of tokens) {
-    if (token.kind === 'break') {
-      negated = false;
-    } else if (token.kind === 'word') {
-      if (COUNT_NEGATIONS.has(token.text)) negated = true;
-      else if (NEGATION_ENDS.has(token.text)) negated = false;
-      else if (negated && WHOLE_WORDS.has(token.text)) return true;
-    }
-  }
-  return false;
-}
-
-/** True when the words say "both": as a count of one line, two. */
-export function saysBoth(said: Said): boolean {
-  return said.words.has('both');
-}
-
-/**
- * The counts of a line the words say, in order: every number said as a count (see
- * `everyCountIn`), one a negation reaches included, but not a time, an amount of money ("eighty
- * rupees", "₹80") or "a" before a noun ("the price of a packet"). A check that can only refuse
- * reads these.
- */
-export function lineCountsIn(said: Said): number[] {
-  const tokens = said.tokens;
-  return countsWithPlaces(said, false)
-    .filter((count) => {
-      const first = wordAt(tokens, count.start);
-      if (count.end === count.start + 1 && first !== undefined && ARTICLES.has(first)) return false;
-      if (timeAt(tokens, count.end)) return false;
-      return (
-        !MONEY_WORDS.has(wordAt(tokens, count.end) ?? '') &&
-        !MONEY_LEADS.has(wordAt(tokens, count.start - 1) ?? '')
-      );
-    })
-    .map((count) => count.value);
-}
+/** True when the words say any number as a count, one a negation reaches or a time included. */
+const hasCount = (said: Said): boolean => countsWithPlaces(said, false).length > 0;
 
 /**
  * True when the words say the quantity that should remain as "to" and a count: "reduce it to
  * one", "take it down to one", "change it to two".
  */
-export function statesTarget(said: Said): boolean {
+function statesTarget(said: Said): boolean {
   return countsWithPlaces(said, false).some(
     (count) => wordAt(said.tokens, count.start - 1) === 'to',
   );
-}
-
-/**
- * True when the asked count at `at` fixes the quantity that should remain: it is said after "to",
- * and every other count asked for is the same count again or the "from" count of the same range,
- * said after "from" and next to it among the counts ("change it from three to one"). A count after
- * "or", after a correction ("to one, no, two", "to one, I mean two"), or a second target leaves
- * the target unfixed, and so does a range with no "from" ("two to three").
- */
-function fixesTarget(said: Said, asked: readonly Count[], at: number): boolean {
-  const target = asked[at];
-  if (target === undefined || wordAt(said.tokens, target.start - 1) !== 'to') return false;
-  return asked.every(
-    (other, index) =>
-      other.value === target.value ||
-      (Math.abs(index - at) === 1 && wordAt(said.tokens, other.start - 1) === 'from'),
-  );
-}
-
-/** The distinct counts the words say, in the order first said. */
-export function distinctCounts(said: Said): number[] {
-  return [...new Set(countsIn(said))];
-}
-
-/**
- * The counts the caller asks for as the quantity that should remain, each once. When the words
- * hold more than one distinct count, only a target fixed with "to" (see `fixesTarget`); otherwise
- * all of them, and more than one means the words do not say which count they ask for: "make it
- * one or two", "change it to one or two", "change it to one, no, two", "take one off, I have two".
- */
-export function askedCounts(said: Said): number[] {
-  const distinct = distinctCounts(said);
-  if (distinct.length <= 1) return distinct;
-  const asked = countsWithPlaces(said, true);
-  const fixed = asked.filter((_count, at) => fixesTarget(said, asked, at));
-  const targets = [...new Set(fixed.map((count) => count.value))];
-  return targets.length === 1 ? targets : distinct;
 }
 
 /** The words ask for a quantity to change or be set: "one fewer", "make it", "take some off". */
@@ -2264,91 +1864,12 @@ function asksByAmount(said: Said, words: readonly string[]): boolean {
   return !tells && freeWord(RELATIVE_PARTICLES) && hasCount(said);
 }
 
-/**
- * True when the words speak of a change by an amount. With `everyForm`, a verb in any form counts
- * ("they added two"), and so do the other words of `hasRelativeCue` wherever they stand; otherwise
- * only a clause that asks for one now (see `asksByAmount`).
- */
-function relativeCue(said: Said, everyForm: boolean): boolean {
-  if (!everyForm) return clausesOf(said.tokens).some((clause) => asksByAmount(said, clause.words));
-  if (hasAny(said, COMPARATIVE_WORDS)) return true;
-  if (statesTarget(said)) return false;
-  if (taskVerbs(said.tokens, true).some((verb) => RELATIVE_VERBS.has(verb.verb))) return true;
-  return hasAny(said, RELATIVE_PARTICLES) && hasCount(said);
-}
-
-/**
- * The words speak of a change by an amount:
- * - "more", "less", "fewer", "extra", "another", "plus" or "minus" ("one more", "one fewer");
- * - unless the words say a target ("reduce it to one"), a verb such as "add" or "reduce" in any
- *   form ("add two"), or "off", "back", "up", "down" or "out" with a count ("take one off").
- * "Take the coffee off" is a removal, not a change by an amount.
- */
-export function hasRelativeCue(said: Said): boolean {
-  return relativeCue(said, true);
-}
-
-/** True when a verb of taking away is said with a count and no target: "remove one coffee". */
-function takesCountAway(said: Said, everyForm: boolean): boolean {
-  if (statesTarget(said)) return false;
-  const counting = taskVerbs(said.tokens, everyForm).some(
-    (verb) => !verb.negated && COUNTING_VERBS.has(verb.verb),
-  );
-  return counting && hasCount(said);
-}
-
-/**
- * The words allow a relative change: they ask for a change by an amount, or a verb of taking away
- * is said with a count and no target ("remove one coffee"). A verb that tells of a change done or
- * going on allows none ("they took one off" still speaks of one off, by its words).
- */
-export function allowsRelative(said: Said): boolean {
-  return relativeCue(said, false) || takesCountAway(said, false);
-}
-
-/**
- * The words may speak of a change by an amount, a verb in any form included ("remove one", "they
- * removed one"): a count said with them is never the quantity that should remain.
- */
-export function mayBeRelative(said: Said): boolean {
-  return hasRelativeCue(said) || takesCountAway(said, true);
-}
-
-/**
- * The way the words change a quantity: 'down' for words that take away ("fewer", "remove",
- * "off"), 'up' for words that add ("more", "add"), and null when they say neither or both ("take
- * one more off").
- */
-export function changeDirection(said: Said): 'up' | 'down' | null {
-  const up = hasAny(said, UP_WORDS);
-  const down = hasAny(said, DOWN_WORDS);
-  if (up === down) return null;
-  return up ? 'up' : 'down';
-}
-
 /** The words give an amount that is not a count: "some", "a few", "a bit". */
 export function hasIndefiniteAmount(said: Said): boolean {
   return hasAny(said, INDEFINITE_WORDS);
 }
 
-/** The words say "none": as an answer to "How many should remain?", a count of zero. */
-export function saysNone(said: Said): boolean {
-  return said.words.has('none');
-}
-
 /** The words, or the text they came from, speak of money or a price. */
 export function speaksOfPrice(said: Said): boolean {
   return hasAny(said, PRICE_WORDS) || MONEY_SIGN.test(said.text);
-}
-
-/**
- * The subject of a review the words speak of, when they speak of exactly one: 'price' for a
- * price, a cost or an amount of money ("check the bread price", "make the bread eighty rupees"),
- * 'discount' for a discount or an offer ("check the discount on the bread").
- */
-export function reviewSubjectOf(said: Said): 'price' | 'discount' | null {
-  const price = hasAny(said, PRICE_REVIEW_WORDS);
-  const discount = hasAny(said, DISCOUNT_SUBJECT);
-  if (price === discount) return null;
-  return price ? 'price' : 'discount';
 }

@@ -15,10 +15,14 @@ import {
 import {
   CLARIFY,
   TWO_COFFEES,
+  arm,
   breadOfferArmed,
   breadRequestOpen,
   expectHeldThenWithdrawn,
+  expectNothingWithdrawn,
+  expectWithdrawnOnce,
   pendingOf,
+  pressed,
   removal,
 } from './question-back-support.js';
 
@@ -29,11 +33,11 @@ import {
  *
  * When the model itself asks for a clarification while a request is open, the call says that a
  * request is already open in place of its question "Which coffee do you mean ...?" only when the
- * caller's words take one of the closed request forms, matched against the whole of what was said:
- * only such words are a new change request there. Words outside every request form keep their
- * question back, whatever verbs they use: a verb of a change said in another sense ("Add up the
- * coffees.", "Set a reminder for the coffee."), or a request form with more words after it
- * ("Remove the coffee I was tracking."). No answer to such a question drafts a change. While the
+ * caller's words ask for a change or a check, in whatever words ("Remove coffee.", "Remove the
+ * coffee I was tracking.", "Take a look at the coffee."): only such words are a new request there.
+ * Other words keep their question back, whatever verbs they use: a question, or a verb of a change
+ * said in another sense ("Add up the coffees.", "Set a reminder for the coffee."). No answer to
+ * such a question drafts a change. While the
  * offer to withdraw the open request waits for its answer, the question is still asked, with nothing
  * after it, and a 1 pressed after it is held as after any question back (docs/TRD.md, section 9.4;
  * docs/TEST_PLAN.md, T06): it withdraws nothing, the caller hears that the request was not withdrawn
@@ -54,38 +58,42 @@ const REQUEST_OPEN = 'A request is already open. You can ask for its status.';
 /** The recovery prompt with nothing waiting for a key. */
 const RECOVERY = "Sorry, I didn't catch that. Please say it again.";
 
-/* Words that use a verb of a change in another sense, and take no request form. */
+/** The line for words that ask for nothing to be done, when the model takes them for a request. */
+const NOT_A_REQUEST = 'I did not take that as a request. Nothing was sent.';
+
+/** How the readback of the removal of the instant coffee begins. */
+const INSTANT_COFFEE_READBACK = /^Instant coffee, 200 g packet\. .*Ask the cashier to remove this/;
+
+/* Words that use a verb of a change in another sense, and ask for no change. */
 const ADD_UP = 'Add up the coffees.';
 const SET_A_REMINDER = 'Set a reminder for the coffee.';
-const TAKE_A_LOOK = 'Take a look at the coffee.';
 const MAKE_A_NOTE = 'Make a note of the coffee.';
 const PUT_TOGETHER = 'Put the coffees together.';
 
 /** A question about the bill. */
 const COFFEE_PRICE = 'How much is the coffee?';
 
-/* Words in a request form: a new change request, with something still to ask. */
+/* Words that ask for a change or a check: a new request, with something still to ask. */
 const REMOVE_COFFEE = 'Remove coffee.';
 const TAKE_SOME_OFF = 'Take some of the coffee off.';
-
-/** A request form with more words after it: no form matches part of what was said. */
+const TAKE_A_LOOK = 'Take a look at the coffee.';
+/** The same with more words after it, which change nothing of what is asked for. */
 const TRACKED = 'Remove the coffee I was tracking.';
 
-/** Words in no request form that get their question back while a request is open. */
+/** Words that ask for no change and get their question back while a request is open. */
 const ASKED_WHILE_OPEN: readonly string[] = [
   ADD_UP,
   SET_A_REMINDER,
   COFFEE_PRICE,
-  TAKE_A_LOOK,
   MAKE_A_NOTE,
   PUT_TOGETHER,
 ];
 
-/** Words in a request form, which get the open-request line in place of the question. */
-const IN_A_REQUEST_FORM: readonly string[] = [REMOVE_COFFEE, TAKE_SOME_OFF];
+/** Words of a new request, which get the open-request line in place of the question. */
+const NEW_REQUESTS: readonly string[] = [REMOVE_COFFEE, TAKE_SOME_OFF, TAKE_A_LOOK, TRACKED];
 
 /** Every set of words these tests speak before an answer. */
-const EVERY_SAYING: readonly string[] = [...ASKED_WHILE_OPEN, ...IN_A_REQUEST_FORM, TRACKED];
+const EVERY_SAYING: readonly string[] = [...ASKED_WHILE_OPEN, ...NEW_REQUESTS];
 
 /** Two open states of the request (docs/FEATURES.md, section 7.4): as sent, and on the screen. */
 const OPEN_STATES = ['QUEUED', 'DELIVERED'] as const;
@@ -166,7 +174,7 @@ function expectOnly(scene: Scene, result: TurnResult, ...heard: readonly string[
   expect(h.fakes.request.open(), 'the open request is as it was').toEqual(request);
 }
 
-describe('[F05] while a request is open, words in no request form keep their question back', () => {
+describe('[F05] while a request is open, words that ask for no change keep their question back', () => {
   const cases = OPEN_STATES.flatMap((status) =>
     ASKED_WHILE_OPEN.map((words) => ({ status, words })),
   );
@@ -205,10 +213,8 @@ describe('[F05] while a request is open, words in no request form keep their que
   });
 });
 
-describe('[F05] while a request is open, words in a request form still get the open-request line at once', () => {
-  const cases = OPEN_STATES.flatMap((status) =>
-    IN_A_REQUEST_FORM.map((words) => ({ status, words })),
-  );
+describe('[F05] while a request is open, words that ask for a change get the open-request line at once', () => {
+  const cases = OPEN_STATES.flatMap((status) => NEW_REQUESTS.map((words) => ({ status, words })));
 
   it.each(cases)(
     '[F05] request $status: "$words" with a clarification from the model gets exactly the open-request line, with no question; nothing is drafted or sent',
@@ -220,7 +226,7 @@ describe('[F05] while a request is open, words in a request form still get the o
     },
   );
 
-  it.each(IN_A_REQUEST_FORM)(
+  it.each(NEW_REQUESTS)(
     '[F05] with the offer to withdraw the bread request heard to the end, "%s" with a clarification gets exactly the open-request line and then the offer itself, once; nothing is withdrawn, and the same offer is being read again',
     async (words) => {
       const scene = await offerArmed();
@@ -235,43 +241,58 @@ describe('[F05] while a request is open, words in a request form still get the o
   );
 });
 
-describe('[F05] while a request is open, a request form with more words after it keeps its question back, and no answer to it drafts anything', () => {
-  it.each(OPEN_STATES)(
-    '[F05] request %s: "Remove the coffee I was tracking." with a clarification from the model gets exactly the question which coffee, not the open-request line; nothing is drafted or sent',
-    async (status) => {
-      const scene = await requestOpenIn(status);
-      scene.model.answer(TRACKED, CLARIFY);
-
-      expectOnly(scene, await turn(scene.h, TRACKED), WHICH_COFFEE);
-    },
-  );
-
+describe('[F05] while a request is open, no answer drafts anything after the open-request line or after a question back', () => {
   it.each(ANSWERS)(
-    '[F05] request QUEUED: after the question for "Remove the coffee I was tracking.", "$answer" with a removal from the model drafts nothing: the caller hears the recovery prompt, and nothing waits for a key',
+    '[F05] request QUEUED: after the open-request line for "Remove the coffee I was tracking.", "$answer" with a removal from the model answers no question, for none was asked: nothing is drafted, the caller hears the recovery prompt, and nothing waits for a key',
     async ({ answer, reply }) => {
       const scene = await requestOpenIn('QUEUED');
       const { h, model } = scene;
       model.answer(TRACKED, CLARIFY);
       model.answer(answer, reply);
-      expectOnly(scene, await turn(h, TRACKED), WHICH_COFFEE);
+      expectOnly(scene, await turn(h, TRACKED), REQUEST_OPEN);
+
+      const result = await turn(h, answer);
+      expect(
+        model.contexts.at(-1)?.pendingClarification,
+        'the question that was not asked is not pending',
+      ).toBeNull();
+      expectOnly(scene, result, RECOVERY);
+      expect(h.callSession.gate.pending(), 'a confirmation waiting for a key').toBeNull();
+    },
+  );
+
+  it.each(ANSWERS)(
+    '[F05] request QUEUED: after the question for "Add up the coffees.", "$answer" with a removal from the model drafts nothing: the caller hears that it was not taken as a request, and nothing waits for a key',
+    async ({ answer, reply }) => {
+      const scene = await requestOpenIn('QUEUED');
+      const { h, model } = scene;
+      model.answer(ADD_UP, CLARIFY);
+      model.answer(answer, reply);
+      expectOnly(scene, await turn(h, ADD_UP), WHICH_COFFEE);
 
       const result = await turn(h, answer);
       expect(
         model.contexts.at(-1)?.pendingClarification,
         'the answer reached the model with the question pending',
       ).not.toBeNull();
-      expectOnly(scene, result, RECOVERY);
+      expectOnly(scene, result, NOT_A_REQUEST);
       expect(h.callSession.gate.pending(), 'a confirmation waiting for a key').toBeNull();
     },
   );
 
-  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Remove the coffee I was tracking." gets its question back; a 1 withdraws nothing and brings the offer again; the first fresh 1 after that reading withdraws the request once', async () => {
+  it('[F05] [T06] with the offer to withdraw the bread request heard to the end, "Remove the coffee I was tracking." gets the open-request line and the offer again; a 1 over that reading withdraws nothing, then or later; the first fresh 1 after it withdraws the request once', async () => {
     const scene = await offerArmed();
-    const { h, model } = scene;
+    const { h, model, request } = scene;
     model.answer(TRACKED, CLARIFY);
+    const mark = h.fakes.calls.length;
 
-    expectOnly(scene, await turn(h, TRACKED), WHICH_COFFEE);
-    await expectHeldThenWithdrawn(h, scene);
+    expectOnly(scene, await turn(h, TRACKED), REQUEST_OPEN, scene.text);
+    await pressed(h, '1', 0);
+    expectNothingWithdrawn(h, mark, request, 'what a 1 over the reading does');
+    await arm(h);
+    expectNothingWithdrawn(h, mark, request, 'what that 1 does later');
+    await pressed(h, '1');
+    expectWithdrawnOnce(h, mark, request);
   });
 });
 
@@ -291,8 +312,8 @@ describe('[F05] with no request open, every question back is asked as before', (
     },
   );
 
-  it.each([ADD_UP, TRACKED])(
-    '[F05] no request open: after the question for "%s", "The instant one." with a removal from the model drafts nothing: the caller hears the recovery prompt, and nothing waits for a key',
+  it.each([ADD_UP, SET_A_REMINDER, MAKE_A_NOTE, PUT_TOGETHER, COFFEE_PRICE])(
+    '[F05] no request open: after the question for "%s", "The instant one." with a removal from the model drafts nothing: the caller hears that it was not taken as a request, and nothing waits for a key',
     async (words) => {
       const h = await staffedCall({ lines: TWO_COFFEES });
       const model = scriptModel(h);
@@ -305,9 +326,22 @@ describe('[F05] with no request open, every question back is asked as before', (
         model.contexts.at(-1)?.pendingClarification,
         'the answer reached the model with the question pending',
       ).not.toBeNull();
-      expect(result.said, 'what the caller heard for the answer').toEqual([RECOVERY]);
+      expect(result.said, 'what the caller heard for the answer').toEqual([NOT_A_REQUEST]);
       expect(result.calls, 'drafts, cards and withdrawals').toEqual([]);
       expect(h.callSession.gate.pending(), 'a confirmation waiting for a key').toBeNull();
     },
   );
+
+  it('[F05] no request open: after the question for "Remove the coffee I was tracking.", "The instant one." with a removal from the model reads that removal back; nothing is sent', async () => {
+    const h = await staffedCall({ lines: TWO_COFFEES });
+    const model = scriptModel(h);
+    model.answer(TRACKED, CLARIFY);
+    model.answer('The instant one.', removal('instant coffee'));
+    expect((await turn(h, TRACKED)).said, 'the question back').toEqual([WHICH_COFFEE]);
+
+    const result = await turn(h, 'The instant one.');
+    expect(result.said, 'what the caller heard for the answer').toHaveLength(1);
+    expect(result.said[0], 'the readback').toMatch(INSTANT_COFFEE_READBACK);
+    expect(h.fakes.requests.sent(), 'requests the call has sent').toEqual([]);
+  });
 });

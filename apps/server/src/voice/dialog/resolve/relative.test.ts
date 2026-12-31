@@ -8,7 +8,9 @@ import {
   checkDraftWords,
   proposalForTarget,
   wantsCount,
+  type WordsAboutItem,
 } from './relative.js';
+import { partsOf } from './sentence.js';
 import { itemWords, nounsOf, readWords } from './words.js';
 
 /*
@@ -37,14 +39,18 @@ function item(sku: string, name: string, unit: string, unitPlural: string): Spok
   };
 }
 
+const ITEMS = [
+  item('COF-I', 'Instant coffee', 'packet', 'packets'),
+  item('RIC', 'Rice', 'bag', 'bags'),
+  item('BRD', 'Bread', 'loaf', 'loaves'),
+].map(itemWords);
 /** The nouns of a small catalog: "coffee", "rice", "bread", "packet", "bag", "loaf". */
-const NOUNS = nounsOf(
-  [
-    item('COF-I', 'Instant coffee', 'packet', 'packets'),
-    item('RIC', 'Rice', 'bag', 'bags'),
-    item('BRD', 'Bread', 'loaf', 'loaves'),
-  ].map(itemWords),
-);
+const NOUNS = nounsOf(ITEMS);
+/** The words, all taken as being about the item of the proposal. */
+const wordsAboutItem = (words: string): WordsAboutItem => ({
+  parts: partsOf(readWords(words, NOUNS).tokens, ITEMS),
+  nouns: NOUNS,
+});
 
 describe('[T04] the absolute target of a relative change', () => {
   it('[T04] the target is the current quantity plus the change', () => {
@@ -71,7 +77,7 @@ describe('[T04] the absolute target of a relative change', () => {
 describe('[T04] a change of quantity needs a count the caller said', () => {
   /** The check of a proposal against the words, for a line holding `current` (two by default). */
   const check = (intent: Intent, words: string, current: Quantity = 2): string =>
-    checkDraftWords(intent, readWords(words, NOUNS), current);
+    checkDraftWords(intent, wordsAboutItem(words), current);
 
   it('[T04] a relative change with a count said passes', () => {
     expect(check(relative(-1), 'One fewer coffee.')).toBe('ok');
@@ -90,42 +96,54 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
     expect(check(relative(1), 'Add a bit more rice.')).toBe('howManyRemain');
   });
 
-  it('[T04] a relative change from words that speak of no change by an amount is not used', () => {
-    expect(check(relative(-1), 'One.')).toBe('unusable');
-    expect(check(relative(1), 'Make the coffee one.')).toBe('unusable');
-    expect(check(relative(-1), 'Reduce the coffee to one.')).toBe('unusable');
-    expect(check(relative(-1), 'Take the second one off.')).toBe('unusable');
+  it('[T04] a relative change for words that say the quantity to keep passes only when it leaves that quantity', () => {
+    expect(check(relative(-1), 'One.', 2)).toBe('ok');
+    expect(check(relative(-1), 'One.', 3)).toBe('howManyRemain');
+    expect(check(relative(-1), 'Reduce the coffee to one.', 2)).toBe('ok');
+    expect(check(relative(-1), 'Reduce the coffee to one.', 3)).toBe('howManyRemain');
+    expect(check(relative(1), 'Make the coffee one.')).toBe('howManyRemain');
+    expect(check(relative(-1), 'Take the second one off.')).toBe('howManyRemain');
   });
 
   it('[T04] the size of a relative change must be a count the caller said', () => {
-    expect(check(relative(-2), 'Take one coffee off.')).toBe('unusable');
-    expect(check(relative(-1), 'Take two coffees off.')).toBe('unusable');
-    expect(check(relative(-3), 'One fewer coffee.')).toBe('unusable');
-    expect(check(relative(2), 'Add another one.')).toBe('unusable');
-    expect(check(relative(8), 'Add ninety-eight more coffees.')).toBe('unusable');
-    expect(check(relative(90), 'Add ninety-eight more coffees.')).toBe('unusable');
+    expect(check(relative(-2), 'Take one coffee off.')).toBe('howManyRemain');
+    expect(check(relative(-1), 'Take two coffees off.')).toBe('howManyRemain');
+    expect(check(relative(-3), 'One fewer coffee.')).toBe('howManyRemain');
+    expect(check(relative(2), 'Add another one.')).toBe('howManyRemain');
+    expect(check(relative(8), 'Add ninety-eight more coffees.')).toBe('howManyRemain');
+    expect(check(relative(90), 'Add ninety-eight more coffees.')).toBe('howManyRemain');
   });
 
   it('[T04] a relative change must go the way the words say', () => {
-    expect(check(relative(1), 'One fewer coffee.')).toBe('unusable');
-    expect(check(relative(1), 'Take one coffee off.')).toBe('unusable');
-    expect(check(relative(1), 'Remove one coffee.')).toBe('unusable');
-    expect(check(relative(-2), 'Two more, please.')).toBe('unusable');
-    expect(check(relative(-1), 'Add another one.')).toBe('unusable');
-    // Words that say neither way, or both, allow no relative change.
-    expect(check(relative(-1), 'Take one coffee.')).toBe('unusable');
-    expect(check(relative(-1), 'Take one more off.')).toBe('unusable');
-    expect(check(relative(1), 'Take one more off.')).toBe('unusable');
+    expect(check(relative(1), 'One fewer coffee.')).toBe('howManyRemain');
+    expect(check(relative(1), 'Take one coffee off.')).toBe('howManyRemain');
+    expect(check(relative(1), 'Remove one coffee.')).toBe('howManyRemain');
+    expect(check(relative(-2), 'Two more, please.')).toBe('howManyRemain');
+    expect(check(relative(-1), 'Add another one.')).toBe('howManyRemain');
+    expect(check(relative(1), 'Take one coffee.')).toBe('howManyRemain');
+    // "One more off" takes one more away, and adds none.
+    expect(check(relative(-1), 'Take one more off.')).toBe('ok');
+    expect(check(relative(1), 'Take one more off.')).toBe('howManyRemain');
   });
 
-  it('[T04] with words of a change by an amount, only a relative change is used', () => {
-    expect(check(absolute(1), 'One fewer coffee.')).toBe('unusable');
-    expect(check(absolute(0), 'One fewer instant coffee.')).toBe('unusable');
-    expect(check(absolute(4), 'Two more, please.')).toBe('unusable');
-    expect(check(absolute(0), 'Take two coffees off.')).toBe('unusable');
-    expect(check(absolute(1), 'Take one coffee off.')).toBe('unusable');
-    expect(check(REMOVE, 'Take one coffee off.', 1)).toBe('unusable');
-    expect(check(REMOVE, 'One fewer coffee.', 1)).toBe('unusable');
+  it('[T04] with words of a change by an amount, an absolute quantity passes only when it is what that change leaves', () => {
+    for (const [words, current, left] of [
+      ['One fewer coffee.', 3, 2],
+      ['Take one coffee off.', 3, 2],
+      ['Two more, please.', 2, 4],
+      ['Take two coffees off.', 3, 1],
+    ] as const) {
+      for (const target of [1, 2, 3, 4, 5, 6]) {
+        const expected = target === left ? 'ok' : 'howManyRemain';
+        expect(check(absolute(target), words, current), words).toBe(expected);
+      }
+      for (const intent of [REMOVE, absolute(0)]) {
+        expect(check(intent, words, current), words).toBe('howManyRemain');
+      }
+    }
+    // One fewer than one, and two off of two, are the whole line.
+    expect(check(absolute(0), 'Take two coffees off.', 2)).toBe('ok');
+    expect(check(REMOVE, 'Take one coffee off.', 1)).toBe('ok');
   });
 
   it('[T04] an absolute quantity needs a count; zero may be said as a removal', () => {
@@ -137,17 +155,17 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
     expect(check(absolute(0), 'None.')).toBe('ok');
     expect(check(absolute(0), 'Take it all off.')).toBe('ok');
     // Zero is a removal, and these words do not ask for the item to go.
-    expect(check(absolute(0), 'Change the coffee.')).toBe('unusable');
+    expect(check(absolute(0), 'Change the coffee.')).toBe('howManyRemain');
   });
 
   it('[T04] a removal is used only when the words ask for the item to go', () => {
     for (const intent of [REMOVE, absolute(0)]) {
-      expect(check(intent, 'Make the coffee two.', 2)).toBe('unusable');
-      expect(check(intent, 'Set the rice to one.', 1)).toBe('unusable');
-      expect(check(intent, 'Make the coffee one.')).toBe('unusable');
-      expect(check(intent, 'Change the coffee.')).toBe('unusable');
-      expect(check(intent, "Don't remove the coffee, make it one.")).toBe('unusable');
-      expect(check(intent, 'They removed the coffee.')).toBe('unusable');
+      expect(check(intent, 'Make the coffee two.', 2)).toBe('howManyRemain');
+      expect(check(intent, 'Set the rice to one.', 1)).toBe('howManyRemain');
+      expect(check(intent, 'Make the coffee one.')).toBe('howManyRemain');
+      expect(check(intent, 'Change the coffee.')).toBe('howManyRemain');
+      expect(check(intent, "Don't remove the coffee, make it one.")).toBe('howManyRemain');
+      expect(check(intent, 'They removed the coffee.')).toBe('notARequest');
       for (const words of [
         'Remove the coffee.',
         'Delete the coffee.',
@@ -166,42 +184,43 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
     expect(check(REMOVE, 'Check the bread price.')).toBe('unusable');
   });
 
-  it('[T04] with more than one count, only a target fixed with "to" is used', () => {
+  it('[T04] with more than one count, a target passes only when the words fix it', () => {
     expect(check(absolute(1), 'Make the coffee one, not two.', 3)).toBe('ok');
-    expect(check(absolute(2), 'Make the coffee one, not two.', 3)).toBe('unusable');
+    expect(check(absolute(2), 'Make the coffee one, not two.', 3)).toBe('howManyRemain');
     expect(check(absolute(1), 'Change it from three to one.', 3)).toBe('ok');
-    expect(check(absolute(3), 'Change it from three to one.', 3)).toBe('unusable');
+    expect(check(absolute(3), 'Change it from three to one.', 3)).toBe('howManyRemain');
     for (const quantity of [1, 2, 3]) {
       expect(check(absolute(quantity), 'Make it one or two.', 3)).toBe('howManyRemain');
       expect(check(absolute(quantity), 'Make it two to three.', 3)).toBe('howManyRemain');
     }
-    // A relative change needs the one count the words say.
-    expect(check(relative(-1), 'Take one coffee off, I have two.')).toBe('unusable');
-    expect(check(relative(-2), 'Take one coffee off, I have two.')).toBe('unusable');
+    // A second count may only be the quantity on the bill now.
+    expect(check(relative(-1), 'Take one coffee off, I have two.', 2)).toBe('ok');
+    expect(check(relative(-1), 'Take one coffee off, I have two.', 4)).toBe('howManyRemain');
+    expect(check(relative(-2), 'Take one coffee off, I have two.')).toBe('howManyRemain');
     expect(check(relative(-1), "Take one off, don't take two.")).toBe('ok');
-    expect(check(relative(-2), "Take one off, don't take two.")).toBe('unusable');
+    expect(check(relative(-2), "Take one off, don't take two.")).toBe('howManyRemain');
     // A removal needs every number said to be the whole quantity, even one a negation reaches.
-    expect(check(REMOVE, 'Remove two coffees, I mean one.', 2)).toBe('unusable');
-    expect(check(REMOVE, 'Remove the coffee, not two.', 3)).toBe('unusable');
+    expect(check(REMOVE, 'Remove two coffees, I mean one.', 2)).toBe('howManyRemain');
+    expect(check(REMOVE, 'Remove the coffee, not two.', 3)).toBe('howManyRemain');
   });
 
   it('[T04] an absolute quantity must be a count the caller said', () => {
-    expect(check(absolute(2), 'Make the coffee one.')).toBe('unusable');
-    expect(check(absolute(0), 'Make the coffee one.')).toBe('unusable');
-    expect(check(absolute(3), 'Set the rice to 2.')).toBe('unusable');
+    expect(check(absolute(2), 'Make the coffee one.')).toBe('howManyRemain');
+    expect(check(absolute(0), 'Make the coffee one.')).toBe('howManyRemain');
+    expect(check(absolute(3), 'Set the rice to 2.')).toBe('howManyRemain');
     expect(check(absolute(1), 'Reduce the coffee to one.')).toBe('ok');
     expect(check(absolute(1), 'Take it down to one.')).toBe('ok');
-    expect(check(absolute(2), 'Reduce the coffee to one.')).toBe('unusable');
+    expect(check(absolute(2), 'Reduce the coffee to one.')).toBe('howManyRemain');
   });
 
   it('[T04] compound numbers are one count', () => {
     expect(check(absolute(150), 'Make it a hundred and fifty coffees.')).toBe('ok');
     for (const part of [1, 50, 100, 15]) {
-      expect(check(absolute(part), 'Make it a hundred and fifty coffees.')).toBe('unusable');
+      expect(check(absolute(part), 'Make it a hundred and fifty coffees.')).toBe('howManyRemain');
     }
     expect(check(absolute(21), 'Make it twenty-one.')).toBe('ok');
-    expect(check(absolute(1), 'Make it twenty-one.')).toBe('unusable');
-    expect(check(absolute(20), 'Make it twenty-one.')).toBe('unusable');
+    expect(check(absolute(1), 'Make it twenty-one.')).toBe('howManyRemain');
+    expect(check(absolute(20), 'Make it twenty-one.')).toBe('howManyRemain');
     expect(check(relative(98), 'Add ninety eight more.')).toBe('ok');
   });
 
@@ -229,12 +248,12 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
     expect(check(REMOVE, 'Remove the instant one.')).toBe('ok');
   });
 
-  it('[T04] a removal said with a count other than the whole quantity is unusable', () => {
-    expect(check(REMOVE, 'Remove one coffee.', 2)).toBe('unusable');
+  it('[T04] a removal said with a count other than the whole quantity asks how many remain', () => {
+    expect(check(REMOVE, 'Remove one coffee.', 2)).toBe('howManyRemain');
     expect(check(REMOVE, 'Remove one coffee.', 1)).toBe('ok');
     expect(check(REMOVE, 'Remove two coffees.', 2)).toBe('ok');
-    expect(check(REMOVE, 'Remove two coffees.', 3)).toBe('unusable');
-    expect(check(absolute(0), 'Remove one coffee.', 2)).toBe('unusable');
+    expect(check(REMOVE, 'Remove two coffees.', 3)).toBe('howManyRemain');
+    expect(check(absolute(0), 'Remove one coffee.', 2)).toBe('howManyRemain');
     expect(check(absolute(0), 'Remove one coffee.', 1)).toBe('ok');
     // A count taken away is never read as the quantity that should remain.
     expect(check(absolute(1), 'Remove one coffee.', 3)).toBe('howManyRemain');
@@ -251,6 +270,10 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
     expect(check(REVIEW, 'Ask them to check the price of the bread.')).toBe('ok');
     expect(check(REVIEW, 'Make the bread eighty rupees.')).toBe('ok');
     expect(check(REVIEW, 'Make the bread ₹80.')).toBe('ok');
+    // The number says what the price is of, and asks for no quantity.
+    expect(check(REVIEW, 'Check the price of two coffees.')).toBe('ok');
+    // A price that is to be less asks for the price to be looked at, and for no quantity.
+    expect(check(REVIEW, 'Make the bread ten rupees less.')).toBe('ok');
     expect(check(discount, 'Check the discount on the bread.')).toBe('ok');
     expect(check(discount, 'Ask them to check the rice offer.')).toBe('ok');
     for (const words of [
@@ -258,32 +281,30 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
       'Remove the bread.',
       'Take one coffee off.',
       'Check the discount on the bread.',
-      'Check the price of two coffees.',
       'Remove the bread, the price is wrong.',
-      'Make the bread ten rupees less.',
-      'Check the price and the discount.',
     ]) {
       expect(check(REVIEW, words), words).toBe('unusable');
     }
-    for (const words of [
-      'Remove the bread.',
-      'Check the bread price.',
-      'Make the coffee one.',
-      'Remove the discount on the rice.',
-    ]) {
+    // Both are asked for: each reply is one of them, and the call names the other.
+    expect(check(REVIEW, 'Check the price and the discount.')).toBe('ok');
+    expect(check(discount, 'Check the price and the discount.')).toBe('ok');
+    for (const words of ['Remove the bread.', 'Check the bread price.', 'Make the coffee one.']) {
       expect(check(discount, words), words).toBe('unusable');
     }
+    // A discount that is to go can only be asked about: the readback says it is a check.
+    expect(check(discount, 'Remove the discount on the rice.')).toBe('ok');
   });
 
-  it('[F04] words about a price, a discount or an offer never give a removal', () => {
+  it('[F04] words that ask for a discount or an offer to go never give a removal; a price said as the reason leaves the removal', () => {
     for (const intent of [REMOVE, absolute(0)]) {
+      for (const words of ['Remove the discount on the rice.', 'Remove the offer on the rice.']) {
+        expect(check(intent, words), words).toBe('price');
+      }
       for (const words of [
-        'Remove the discount on the rice.',
-        'Remove the offer on the rice.',
         "Remove the bread, it's too expensive.",
         'Take the bread off, the price is wrong.',
       ]) {
-        expect(check(intent, words), words).toBe('price');
+        expect(check(intent, words), words).toBe('ok');
       }
     }
     // Words that ask for no removal at all stay unusable.
@@ -297,11 +318,11 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
         'Remove the coffee, not two.',
         'Remove the coffee, not all of it.',
       ]) {
-        expect(check(intent, words, 2), words).toBe('unusable');
+        expect(check(intent, words, 2), words).toBe('howManyRemain');
       }
       // "Both" of one line is two.
       expect(check(intent, 'Remove both coffees.', 2)).toBe('ok');
-      expect(check(intent, 'Remove both coffees.', 3)).toBe('unusable');
+      expect(check(intent, 'Remove both coffees.', 3)).toBe('howManyRemain');
       expect(check(intent, 'Remove the coffee.', 2)).toBe('ok');
     }
   });
@@ -330,11 +351,11 @@ describe('[T04] a change of quantity needs a count the caller said', () => {
         'Remove none of the coffee.',
         'Take none of the coffee off.',
       ]) {
-        expect(check(intent, words), words).toBe('unusable');
+        expect(check(intent, words), words).toBe('notARequest');
       }
     }
-    expect(check(REMOVE, 'Remove the coffee but keep the instant one.')).toBe('unusable');
-    expect(check(absolute(0), 'Leave the coffee, remove it.')).toBe('unusable');
+    // What is said last is what is asked for.
+    expect(check(absolute(0), 'Leave the coffee, remove it.')).toBe('ok');
   });
 });
 

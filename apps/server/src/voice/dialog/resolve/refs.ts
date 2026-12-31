@@ -39,12 +39,17 @@ export interface Pending {
   /** The question as the call said it. */
   readonly questionText: string;
   /**
-   * The words that began the task cannot make a change: a question ("How much is it?"), words
-   * with no task of their own ("the coffee"), words the length limit cut before they were read, or
-   * words cut shorter in `taskText` than they were read. An answer with no task verb of its own
-   * then never becomes a change.
+   * The question belongs to no change, or the words that began the task cannot make one: a question
+   * ("How much is it?"), words that ask for nothing ("the coffee"), or words that are not all kept
+   * (see `partly`). An answer that asks for nothing by itself then never becomes a change.
    */
   readonly asking: boolean;
+  /**
+   * Set when `taskText` does not hold all the caller said: the length limit cut the words before
+   * they were read, something was taken out of them, or they were cut shorter for a later turn. Such
+   * words never complete a request, and the caller is told that not all was heard.
+   */
+  readonly partly?: true;
   /** The clarifications this task has had in a row: 1 after the first question. */
   readonly clarifications: number;
 }

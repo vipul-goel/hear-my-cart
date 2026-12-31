@@ -5,7 +5,6 @@ import { mayAccompany } from './refs.js';
 import {
   BOTH_COFFEES,
   CLARIFY,
-  UNUSABLE,
   askingAbout,
   checkEveryHarness,
   harness,
@@ -110,6 +109,7 @@ describe('[F04] a caller sentence that the length cut shortened is not sent besi
         { ref: 'r3', label: 'Bread 400 g' },
         { ref: 'r4', label: 'Tea 250 g' },
       ],
+      storeItems: [{ ref: 's1', label: 'Filter coffee 200 g' }],
       recentTurns: [],
       pendingClarification: null,
     });
@@ -132,8 +132,12 @@ describe('[F04] a caller sentence that the length cut shortened is not sent besi
     expect(codeDigitsIn(lastSent(h).utterance)).toEqual([]);
 
     h.answer(removal('Instant coffee'));
-    // An answer never completes a task whose words were not all kept: the recovery prompt.
-    expect(await h.say('The instant coffee.')).toEqual(UNUSABLE);
+    // An answer never completes a task whose words were not all kept.
+    expect(await h.say('The instant coffee.')).toEqual({
+      kind: 'refuse',
+      reason: 'notAllHeard',
+      item: null,
+    });
     const context = lastSent(h);
     expect(context.utterance).toBe('The instant coffee.');
     expect(context.candidates).toEqual([
@@ -184,6 +188,7 @@ describe('[F04] a kept caller sentence of 200 characters or fewer still goes bes
         { ref: 'r3', label: 'Bread 400 g' },
         { ref: 'r4', label: 'Tea 250 g' },
       ],
+      storeItems: [{ ref: 's1', label: 'Filter coffee 200 g' }],
       recentTurns: [{ speaker: 'caller', text: first }],
       pendingClarification: null,
     });
@@ -209,6 +214,7 @@ describe('[F04] a kept caller sentence of 200 characters or fewer still goes bes
         { ref: 'r4', label: 'Bread 400 g' },
         { ref: 'r5', label: 'Tea 250 g' },
       ],
+      storeItems: [],
       recentTurns: [
         { speaker: 'caller', text: first },
         { speaker: 'service', text: 'Which coffee do you mean: instant coffee or filter coffee?' },

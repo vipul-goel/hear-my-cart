@@ -224,9 +224,9 @@ const KINDS: readonly Kind[] = [
     line: 'Filter coffee is not on the bill.',
   },
   {
-    kind: 'a refusal of two things at once',
-    resolution: () => ({ kind: 'refuse', reason: 'oneThingAtATime', item: null }),
-    line: 'Please ask for one thing at a time.',
+    kind: 'a refusal of words that are no request',
+    resolution: () => ({ kind: 'refuse', reason: 'notARequest', item: null }),
+    line: 'I did not take that as a request. Nothing was sent.',
   },
   {
     kind: 'a refusal of a quantity out of range',

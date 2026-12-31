@@ -173,7 +173,6 @@ function quantityOnBill(
  * - unsupported: at the first failure in a row "I can't help with that. Say help to hear what you
  *   can ask."; from the second on "I can't help with that. Press 0 for help."; while a confirmation
  *   waits, "I can't help with that." alone (`form`, the later form when left out);
- * - two tasks: "Please ask for one thing at a time.";
  * - not on the bill: "Filter coffee is not on the bill.", said only while the view shows that;
  * - out of range: "A quantity must be from zero to ninety-nine. Nothing was sent.";
  * - no change: "Nothing was sent. The bill shows two packets of instant coffee.", the quantity as
@@ -198,8 +197,6 @@ export function refusalText(
     case 'unsupported':
       if (form === 'waiting') return CANNOT_HELP;
       return `${CANNOT_HELP} ${form === 'first' ? SAY_HELP : HELP_KEY}`;
-    case 'oneThingAtATime':
-      return 'Please ask for one thing at a time.';
     case 'notOnBill': {
       const shown = item === null ? undefined : shownOnBill(view, item);
       return item !== null && shown?.line === null

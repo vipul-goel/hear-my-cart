@@ -70,7 +70,9 @@ describe('[F04] refusals', () => {
     expect(refusalText(view, 'unsupported', null)).toBe(
       "I can't help with that. Press 0 for help.",
     );
-    expect(refusalText(view, 'oneThingAtATime', null)).toBe('Please ask for one thing at a time.');
+    expect(refusalText(view, 'notARequest', null)).toBe(
+      'I did not take that as a request. Nothing was sent.',
+    );
     expect(refusalText(view, 'notOnBill', filter)).toBe('Filter coffee is not on the bill.');
     expect(refusalText(view, 'notOnBill', null)).toBe('Nothing was sent.');
     expect(refusalText(view, 'quantityOutOfRange', instant)).toBe(
@@ -150,8 +152,8 @@ describe('[T12] the recovery prompt', () => {
     expect(resolutionText(view, { kind: 'recover', reason: 'timeout' })).toBe(
       `Sorry, I didn't catch that. ${KEYPAD}`,
     );
-    expect(resolutionText(view, { kind: 'refuse', reason: 'oneThingAtATime', item: null })).toBe(
-      'Please ask for one thing at a time.',
+    expect(resolutionText(view, { kind: 'refuse', reason: 'notARequest', item: null })).toBe(
+      'I did not take that as a request. Nothing was sent.',
     );
     expect(
       resolutionText(view, { kind: 'clarify', question: { kind: 'whichItem', items: [] } }),

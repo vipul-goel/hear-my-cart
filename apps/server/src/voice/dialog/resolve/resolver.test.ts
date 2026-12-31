@@ -23,6 +23,7 @@ import {
   stub,
   whichItem,
   type Answer,
+  type Harness,
 } from './test-support.js';
 
 /*
@@ -32,6 +33,18 @@ import {
  */
 
 checkEveryHarness();
+
+/** The refusal of words that ask for nothing to be done, with the item they name, if any. */
+const notARequest = (h: Harness, sku: string | null): Resolution => ({
+  kind: 'refuse',
+  reason: 'notARequest',
+  item: sku === null ? null : h.item(sku),
+});
+const SKU_OF: Readonly<Record<string, string>> = {
+  'Instant coffee': 'COF-I',
+  Rice: 'RIC',
+  Bread: 'BRD',
+};
 
 describe('[T04] an ambiguous or missing target ends in a question, never an action', () => {
   it('[T04] "Remove coffee" with both coffees on the bill asks which coffee, whatever the reply', async () => {
@@ -81,10 +94,21 @@ describe('[T04] an ambiguous or missing target ends in a question, never an acti
 
   it('[T04] "Change it to one" just after a question about coffee and rice asks which item', async () => {
     const builtIn = harness();
+    // One question about two items is answered for both.
     expect(await builtIn.say('How much are the coffee and the rice?')).toEqual({
-      kind: 'refuse',
-      reason: 'oneThingAtATime',
-      item: null,
+      kind: 'questions',
+      questions: [
+        {
+          ask: 'linePrice',
+          of: 'named',
+          items: [
+            { sku: 'COF-I', variant: 'std' },
+            { sku: 'RIC', variant: 'std' },
+          ],
+          number: 0,
+        },
+      ],
+      more: false,
     });
     expect(await builtIn.say('Change it to one.')).toEqual(
       whichItem([builtIn.item('COF-I'), builtIn.item('RIC')]),
@@ -122,13 +146,15 @@ describe('[T04] an ambiguous or missing target ends in a question, never an acti
       change: { lineId: h.lineOf('RIC'), proposal: { kind: 'setQuantity', quantity: 2 } },
     });
 
-    // A reply that names the earlier item is not used.
+    // A reply that names the earlier item makes no change: the call asks which is meant.
     const guessing = harness({ answer: askingAbout('Instant coffee', 'quantity') });
     await guessing.say('How many coffees?');
     guessing.answer(askingAbout('Rice', 'linePrice'));
     await guessing.say('How much is the rice?');
     guessing.answer(setTo('Instant coffee', 1));
-    expect(await guessing.say('Change it to one.')).toEqual(UNUSABLE);
+    expect(await guessing.say('Change it to one.')).toEqual(
+      whichItem([guessing.item('RIC'), guessing.item('COF-I')]),
+    );
   });
 
   it('[T04] after the rice discount review, "How many coffees?" then "Ask them to make it one." is coffee two to one', async () => {
@@ -177,9 +203,9 @@ describe('[T04] an ambiguous or missing target ends in a question, never an acti
     });
   });
 
-  it('[T04] a reply naming one item when the words name another is not used', async () => {
+  it('[T04] a reply naming one item when the words name another makes no change: the call asks which of the two', async () => {
     const h = harness({ answer: (context) => ({ kind: 'removeDraft', ref: ref(context, 'Tea') }) });
-    expect(await h.say('Remove the bread.')).toEqual({ kind: 'recover', reason: 'invalid' });
+    expect(await h.say('Remove the bread.')).toEqual(whichItem([h.item('BRD'), h.item('TEA')]));
   });
 });
 
@@ -255,9 +281,9 @@ describe('[T04] references: a follow-up answers the pending question', () => {
 
     // "It" is now the tea, never a coffee.
     h.answer((context) => ({ kind: 'removeDraft', ref: ref(context, 'Instant coffee') }));
-    expect(await h.say('Remove it.')).toEqual({ kind: 'recover', reason: 'invalid' });
+    expect(await h.say('Remove it.')).toEqual(whichItem([h.item('TEA'), h.item('COF-I')]));
     h.answer((context) => ({ kind: 'removeDraft', ref: ref(context, 'Tea') }));
-    expect(await h.say('Remove it.')).toEqual({
+    expect(await h.say('The tea.')).toEqual({
       kind: 'change',
       change: { lineId: h.lineOf('TEA'), proposal: { kind: 'remove' } },
     });
@@ -323,11 +349,8 @@ describe('[T04] a question never becomes a change', () => {
     ];
     for (const answer of worst) {
       h.answer(answer);
-      expect(await h.say('Why two?')).toEqual({ kind: 'recover', reason: 'invalid' });
-      expect(await h.say('Is there only one instant coffee?')).toEqual({
-        kind: 'recover',
-        reason: 'invalid',
-      });
+      expect(await h.say('Why two?')).toEqual(notARequest(h, null));
+      expect(await h.say('Is there only one instant coffee?')).toEqual(notARequest(h, 'COF-I'));
     }
   });
 
@@ -335,7 +358,7 @@ describe('[T04] a question never becomes a change', () => {
     const h = harness({ answer: () => CLARIFY });
     expect(await h.say('How much is it?')).toEqual(whichItem([]));
     h.answer((context) => ({ kind: 'removeDraft', ref: ref(context, 'Instant coffee') }));
-    expect(await h.say('The coffee.')).toEqual({ kind: 'recover', reason: 'invalid' });
+    expect(await h.say('The coffee.')).toEqual(notARequest(h, 'COF-I'));
     h.answer((context) => ({
       kind: 'query',
       field: 'linePrice',
@@ -368,7 +391,7 @@ describe('[T04] a question never becomes a change', () => {
     const h = harness({
       answer: (context) => ({ kind: 'removeDraft', ref: ref(context, 'Rice') }),
     });
-    expect(await h.say("Don't remove the rice.")).toEqual({ kind: 'recover', reason: 'invalid' });
+    expect(await h.say("Don't remove the rice.")).toEqual(notARequest(h, 'RIC'));
   });
 
   it('[F04] a negation anywhere in the clause of a task verb asks for nothing to be done', async () => {
@@ -380,13 +403,13 @@ describe('[T04] a question never becomes a change', () => {
       'I do not want the rice taken off.',
       'Please never remove the rice.',
     ]) {
-      expect(await h.say(utterance)).toEqual(UNUSABLE);
+      expect(await h.say(utterance), utterance).toEqual(notARequest(h, 'RIC'));
     }
   });
 
   it('[T04] "Any discount on the rice?" is a question, even when the reply asks for a review', async () => {
     const h = harness({ answer: reviewOf('Rice', 'discount') });
-    expect(await h.say('Any discount on the rice?')).toEqual(UNUSABLE);
+    expect(await h.say('Any discount on the rice?')).toEqual(notARequest(h, 'RIC'));
   });
 
   it('[T04] "Any discounts?" just after a question about the rice is a question, whatever the reply', async () => {
@@ -394,22 +417,40 @@ describe('[T04] a question never becomes a change', () => {
     await h.say('How much is the rice?');
     for (const answer of [reviewOf('Rice', 'discount'), removal('Rice')]) {
       h.answer(answer);
-      expect(await h.say('Any discounts?')).toEqual(UNUSABLE);
+      expect(await h.say('Any discounts?')).toEqual(notARequest(h, null));
     }
   });
 
-  it('[T04] words with no task of their own never become a change, with or without a question mark', async () => {
+  it('[T04] words with no task of their own never become a change, with or without a question mark, and a number alone never one to another number', async () => {
     for (const answer of [
       removal('Instant coffee'),
       setTo('Instant coffee', 2),
       setTo('Instant coffee', 1),
       changeBy('Instant coffee', -1),
+      reviewOf('Instant coffee', 'price'),
     ]) {
       const h = harness({ answer });
-      expect(await h.say('Two coffees?')).toEqual(UNUSABLE);
-      expect(await h.say('Two coffees')).toEqual(UNUSABLE);
+      expect(await h.say('Two coffees?')).toEqual(notARequest(h, 'COF-I'));
+      expect(await h.say('The coffee?')).toEqual(notARequest(h, 'COF-I'));
       expect(await h.say('The coffee.')).toEqual(UNUSABLE);
     }
+    for (const answer of [
+      removal('Instant coffee'),
+      setTo('Instant coffee', 0),
+      setTo('Instant coffee', 1),
+      changeBy('Instant coffee', -1),
+      reviewOf('Instant coffee', 'price'),
+    ]) {
+      const h = harness({ answer });
+      expect(await h.say('Two coffees')).toEqual(howMany(h.item('COF-I')));
+    }
+    // Two are on the bill already.
+    const h = harness({ answer: setTo('Instant coffee', 2) });
+    expect(await h.say('Two coffees')).toEqual({
+      kind: 'refuse',
+      reason: 'noChange',
+      item: h.item('COF-I'),
+    });
   });
 
   it('[T04] a request phrased as a question, and a change by an amount, still become changes', async () => {
@@ -437,15 +478,27 @@ describe('[T04] a question never becomes a change', () => {
       'Could they have removed the bread by mistake.',
       'Would it be cheaper to remove the bread?',
       'Would it be cheaper to remove the bread.',
-      'Could that be removed?',
+      'Could the bread have been removed?',
       'Can there be a mistake with the bread?',
-      'So could the bread be removed?',
     ]) {
       for (const answer of worst) {
         const h = harness({ answer });
-        expect(await h.say(utterance)).toEqual(UNUSABLE);
+        expect(await h.say(utterance), utterance).toEqual(notARequest(h, 'BRD'));
       }
     }
+  });
+
+  it('[F04] "Could the bread be removed?" asks for it, and "Could that be removed?" with nothing said before asks which item', async () => {
+    const h = harness({ answer: removal('Bread') });
+    expect(await h.say('So could the bread be removed?')).toEqual({
+      kind: 'change',
+      change: { lineId: h.lineOf('BRD'), proposal: { kind: 'remove' } },
+    });
+    const pointing = harness({ answer: removal('Bread') });
+    expect(await pointing.say('Could that be removed?')).toEqual(whichItem([]));
+    // A check of the price is not what these words ask for.
+    const review = harness({ answer: reviewOf('Bread', 'price') });
+    expect(await review.say('So could the bread be removed?')).toEqual(UNUSABLE);
   });
 
   it('[T04] words that tell of a change done or going on never become a change', async () => {
@@ -458,7 +511,7 @@ describe('[T04] a question never becomes a change', () => {
     ]) {
       for (const answer of [removal('Bread'), setTo('Bread', 0)]) {
         const h = harness({ answer });
-        expect(await h.say(utterance)).toEqual(UNUSABLE);
+        expect(await h.say(utterance), utterance).toEqual(notARequest(h, 'BRD'));
       }
     }
   });
@@ -496,14 +549,17 @@ const everyChange = (label: string): Answer[] => [
 ];
 
 /**
- * Says the words on a fresh call once for each wrong reply, after the steps given, and expects the
- * recovery prompt every time: nothing is drafted, whatever the model proposes.
+ * Says the words on a fresh call once for each wrong reply, after the steps given, and expects every
+ * time that they are refused as no request, with the item they name: nothing is drafted, whatever
+ * the model proposes.
  */
 async function neverAChange(
   utterance: string,
   label: string,
   before: readonly (readonly [string, Answer])[] = [],
 ): Promise<void> {
+  const named = new RegExp(`\\b${label.split(' ').at(-1)?.toLowerCase() ?? ''}`, 'u');
+  const sku = named.test(utterance.toLowerCase()) ? (SKU_OF[label] ?? null) : null;
   for (const answer of everyChange(label)) {
     const h = harness();
     for (const [words, reply] of before) {
@@ -511,7 +567,7 @@ async function neverAChange(
       await h.say(words);
     }
     h.answer(answer);
-    expect(await h.say(utterance), utterance).toEqual(UNUSABLE);
+    expect(await h.say(utterance), utterance).toEqual(notARequest(h, sku));
   }
 }
 
@@ -609,7 +665,7 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
         const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
         expect(await h.say(task)).toEqual(whichItem([h.item('COF-I'), h.item('COF-F')]));
         h.answer(answer);
-        expect(await h.say(reply), reply).toEqual(UNUSABLE);
+        expect(await h.say(reply), reply).toEqual(notARequest(h, 'COF-I'));
       }
     }
     // An answer that only names the coffee still continues the task.
@@ -632,7 +688,7 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
         const h = harness({ answer: () => CLARIFY });
         expect(await h.say('Take some of the coffee off.')).toEqual(howMany(h.item('COF-I')));
         h.answer(answer);
-        expect(await h.say(reply), reply).toEqual(UNUSABLE);
+        expect(await h.say(reply), reply).toEqual(notARequest(h, 'COF-I'));
       }
     }
     const h = harness({ answer: () => CLARIFY });
@@ -757,7 +813,6 @@ describe('[T04] a review, a removal or a target is used only with words that ask
       ['Take one coffee off.', reviewOf('Instant coffee', 'price')],
       ['Check the bread price.', reviewOf('Bread', 'discount')],
       ['Check the discount on the bread.', reviewOf('Bread', 'price')],
-      ['Check the price of two coffees.', reviewOf('Instant coffee', 'price')],
     ] as const) {
       const h = harness({ answer });
       expect(await h.say(utterance), utterance).toEqual(UNUSABLE);
@@ -773,6 +828,13 @@ describe('[T04] a review, a removal or a target is used only with words that ask
       ],
       ['Ask them to check the price of the tea.', reviewOf('Tea', 'price'), 'TEA', 'priceReview'],
       ['Make the bread eighty rupees.', reviewOf('Bread', 'price'), 'BRD', 'priceReview'],
+      // The number says what the price is of, and asks for no quantity.
+      [
+        'Check the price of two coffees.',
+        reviewOf('Instant coffee', 'price'),
+        'COF-I',
+        'priceReview',
+      ],
     ] as const) {
       const h = harness({ answer });
       expect(await h.say(utterance), utterance).toEqual({
@@ -782,20 +844,30 @@ describe('[T04] a review, a removal or a target is used only with words that ask
     }
   });
 
-  it('[F04] words about a price, a discount or an offer never give a removal', async () => {
+  it('[F04] words that ask for a discount, an offer or a price to change never give a removal', async () => {
     for (const [utterance, label] of [
       ['Remove the discount on the rice.', 'Rice'],
       ['Remove the offer on the rice.', 'Rice'],
-      ["Remove the bread, it's too expensive.", 'Bread'],
+      ['Take ten rupees off the bread.', 'Bread'],
     ] as const) {
       for (const answer of [removal(label), setTo(label, 0)]) {
         const h = harness({ answer });
         expect(await h.say(utterance), utterance).toEqual({
           kind: 'refuse',
-          reason: 'unsupported',
-          item: null,
+          reason: 'noOwnPrice',
+          item: h.item(SKU_OF[label] ?? ''),
         });
       }
+    }
+  });
+
+  it('[F04] a price said only as the reason leaves the removal that is asked for', async () => {
+    for (const answer of [removal('Bread'), setTo('Bread', 0)]) {
+      const h = harness({ answer });
+      expect(await h.say("Remove the bread, it's too expensive.")).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf('BRD'), proposal: REMOVE_PROPOSAL },
+      });
     }
   });
 
@@ -833,7 +905,7 @@ describe('[T04] a review, a removal or a target is used only with words that ask
     ]) {
       for (const answer of [removal('Instant coffee'), setTo('Instant coffee', 0)]) {
         const h = harness({ answer });
-        expect(await h.say(utterance), utterance).toEqual(UNUSABLE);
+        expect(await h.say(utterance), utterance).toEqual(howMany(h.item('COF-I')));
       }
     }
     for (const utterance of ['Remove the coffee.', 'Remove both coffees.']) {
@@ -845,16 +917,19 @@ describe('[T04] a review, a removal or a target is used only with words that ask
     }
     // "Both" of one line is two, so it is not the whole of three.
     const h = harness({ lines: COFFEE_AT_THREE, answer: removal('Instant coffee') });
-    expect(await h.say('Remove both coffees.')).toEqual(UNUSABLE);
+    expect(await h.say('Remove both coffees.')).toEqual(howMany(h.item('COF-I')));
   });
 });
+
+/** The refusal of an answer that declines the call's question. */
+const DECLINED: Resolution = { kind: 'refuse', reason: 'declined', item: null };
 
 describe("[T04] answers to the call's own question", () => {
   it('[T04] after "How many should remain?", "Never mind." makes no change and ends the task', async () => {
     const h = harness({ answer: () => CLARIFY });
     await h.say('Take some of the coffee off.');
     h.answer(removal('Instant coffee'));
-    expect(await h.say('Never mind.')).toEqual(UNUSABLE);
+    expect(await h.say('Never mind.')).toEqual(DECLINED);
     // The task is over: a count now answers nothing.
     h.answer(setTo('Instant coffee', 1));
     expect(await h.say('One.')).toEqual(UNUSABLE);
@@ -862,7 +937,8 @@ describe("[T04] answers to the call's own question", () => {
   });
 
   it('[T04] after "How many should remain?", only the count said makes the change, as that count', async () => {
-    const h = harness({ answer: () => CLARIFY });
+    // At three: one fewer would leave two, which is not the count said.
+    const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
     await h.say('Take some of the coffee off.');
     for (const answer of [
       removal('Instant coffee'),
@@ -883,14 +959,10 @@ describe("[T04] answers to the call's own question", () => {
   it('[T04] after "How many should remain?", a count said with a verb of taking away is never the count to keep', async () => {
     for (const [words, answer] of [
       ['Remove one.', setTo('Instant coffee', 1)],
-      ['Remove one.', changeBy('Instant coffee', -1)],
       ['Drop one.', removal('Instant coffee')],
       ['Drop one.', setTo('Instant coffee', 1)],
-      ['Delete one.', changeBy('Instant coffee', -1)],
-      ['Delete one.', setTo('Instant coffee', 2)],
+      ['Delete one.', setTo('Instant coffee', 1)],
       ['Take one.', setTo('Instant coffee', 1)],
-      ["They're taking one.", setTo('Instant coffee', 1)],
-      ['They removed one.', setTo('Instant coffee', 1)],
     ] as const) {
       const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
       expect(await h.say('Take some of the coffee off.')).toEqual(howMany(h.item('COF-I')));
@@ -902,6 +974,30 @@ describe("[T04] answers to the call's own question", () => {
         kind: 'change',
         change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 2 } },
       });
+    }
+  });
+
+  it('[T04] after "How many should remain?", a count taken away leaves the rest, and words that tell of one taken are no answer', async () => {
+    for (const [words, answer] of [
+      ['Remove one.', changeBy('Instant coffee', -1)],
+      ['Delete one.', changeBy('Instant coffee', -1)],
+      ['Delete one.', setTo('Instant coffee', 2)],
+    ] as const) {
+      const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
+      expect(await h.say('Take some of the coffee off.')).toEqual(howMany(h.item('COF-I')));
+      h.answer(answer);
+      expect(await h.say(words), words).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 2 } },
+      });
+    }
+    for (const words of ["They're taking one.", 'They removed one.']) {
+      for (const answer of [setTo('Instant coffee', 1), changeBy('Instant coffee', -1)]) {
+        const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
+        await h.say('Take some of the coffee off.');
+        h.answer(answer);
+        expect(await h.say(words), words).toEqual(notARequest(h, 'COF-I'));
+      }
     }
   });
 
@@ -921,19 +1017,21 @@ describe("[T04] answers to the call's own question", () => {
   });
 
   it('[T04] after "How many should remain?", a count a negation reaches is not the answer', async () => {
-    for (const [words, quantity] of [
-      ['Not two.', 2],
-      ["Don't leave two.", 2],
-      // Two numbers are no single count, whichever the reply takes.
-      ['One, not two.', 1],
-      ['One, not two.', 2],
-    ] as const) {
+    for (const words of ['Not two.', "Don't leave two.", 'One, not two.']) {
       const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
       await h.say('Take some of the coffee off.');
-      h.answer(setTo('Instant coffee', quantity));
+      h.answer(setTo('Instant coffee', 2));
       // Asked again, which is the second question on this task: the keypad menu is offered.
-      expect(await h.say(words)).toEqual({ kind: 'recover', reason: 'clarificationLimit' });
+      expect(await h.say(words), words).toEqual({ kind: 'recover', reason: 'clarificationLimit' });
     }
+    // The count that the same words do ask for is the answer.
+    const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
+    await h.say('Take some of the coffee off.');
+    h.answer(setTo('Instant coffee', 1));
+    expect(await h.say('One, not two.')).toEqual({
+      kind: 'change',
+      change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 1 } },
+    });
   });
 
   it('[T04] "None." answers "How many should remain?" with a removal', async () => {
@@ -961,7 +1059,7 @@ describe("[T04] answers to the call's own question", () => {
       expect(question).toEqual(whichItem([h.item('COF-I')]));
       expect(h.words(question)).toBe('Do you mean instant coffee?');
       h.answer(removal('Instant coffee'));
-      expect(await h.say(answer)).toEqual(UNUSABLE);
+      expect(await h.say(answer), answer).toEqual(DECLINED);
     }
   });
 
@@ -1014,7 +1112,6 @@ describe('[T04] only items on the bill are candidates, named or offered', () => 
       () => CLARIFY,
       () => ({ kind: 'unsupported' }),
       (context) => ({ kind: 'removeDraft', ref: ref(context, 'Instant coffee') }),
-      (context) => ({ kind: 'query', field: 'unitPrice', ref: ref(context, 'Instant coffee') }),
     ];
     for (const answer of answers) {
       const h = harness(answer === undefined ? {} : { answer });
@@ -1023,6 +1120,20 @@ describe('[T04] only items on the bill are candidates, named or offered', () => 
       expect(h.words(resolution)).toBe('Filter coffee is not on the bill.');
       expect(refOf(lastSent(h), 'Filter coffee')).toBeUndefined();
     }
+    // Read as a question, the words are answered for the item they name, never for instant coffee.
+    const asked = harness({ answer: askingAbout('Instant coffee', 'unitPrice') });
+    expect(await asked.say('Remove the filter coffee.')).toEqual({
+      kind: 'questions',
+      questions: [
+        {
+          ask: 'unitPrice',
+          of: 'named',
+          items: [{ sku: 'COF-F', variant: 'std' }],
+          number: 0,
+        },
+      ],
+      more: false,
+    });
   });
 
   it('[F04] a removed line is not on the bill', async () => {
@@ -1050,38 +1161,77 @@ describe('[T04] only items on the bill are candidates, named or offered', () => 
   });
 });
 
-describe('[T04] one task at a time', () => {
-  it('[T04] two tasks in one utterance ask for one thing at a time, and the provider is not asked', async () => {
-    const h = harness({
-      answer: (context) => ({ kind: 'removeDraft', ref: ref(context, 'Bread') }),
-    });
-    for (const utterance of [
-      'Remove the bread and make the coffee one.',
-      'Remove the bread. Remove the tea.',
-      'Take the rice off, then what is the total?',
-      'Remove the bread and tell me the total.',
-    ]) {
-      const resolution = await h.say(utterance);
-      expect(resolution).toEqual({ kind: 'refuse', reason: 'oneThingAtATime', item: null });
-      expect(h.words(resolution)).toBe('Please ask for one thing at a time.');
+describe('[T04] one request at a time', () => {
+  it('[T04] of two requests in one utterance the proposed one alone is taken up, the other is named, and the provider is asked once', async () => {
+    for (const [utterance, answer, sku, proposal, left] of [
+      [
+        'Remove the bread and make the coffee one.',
+        removal('Bread'),
+        'BRD',
+        REMOVE_PROPOSAL,
+        ['quantity', 'COF-I'],
+      ],
+      [
+        'Remove the bread, make the coffee one.',
+        removal('Bread'),
+        'BRD',
+        REMOVE_PROPOSAL,
+        ['quantity', 'COF-I'],
+      ],
+      [
+        'Remove the bread. Remove the tea.',
+        removal('Bread'),
+        'BRD',
+        REMOVE_PROPOSAL,
+        ['remove', 'TEA'],
+      ],
+      [
+        'Check the bread price and discount.',
+        reviewOf('Bread', 'price'),
+        'BRD',
+        { kind: 'priceReview' },
+        ['discount', 'BRD'],
+      ],
+      [
+        'Check the price and the discount of the bread.',
+        reviewOf('Bread', 'price'),
+        'BRD',
+        { kind: 'priceReview' },
+        ['discount', 'BRD'],
+      ],
+    ] as const) {
+      const h = harness({ answer });
+      expect(await h.say(utterance), utterance).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf(sku), proposal },
+        beside: { questions: [], more: false, left: [{ what: left[0], item: h.item(left[1]) }] },
+      });
+      expect(h.sent, utterance).toHaveLength(1);
     }
-    expect(h.sent).toEqual([]);
   });
 
-  it('[T04] two tasks split by a comma, or a price and a discount, are refused without asking the provider', async () => {
-    const h = harness({ answer: removal('Bread') });
-    for (const utterance of [
-      'Remove the bread, make the coffee one.',
-      'Check the bread price and discount.',
-      'Check the price and the discount of the bread.',
-    ]) {
-      expect(await h.say(utterance)).toEqual({
-        kind: 'refuse',
-        reason: 'oneThingAtATime',
-        item: null,
+  it('[T04] a request and a question in one utterance: the question is answered beside the request', async () => {
+    for (const [utterance, label, sku] of [
+      ['Take the rice off, then what is the total?', 'Rice', 'RIC'],
+      ['Remove the bread and tell me the total.', 'Bread', 'BRD'],
+    ] as const) {
+      const h = harness({
+        answer: (context) => ({
+          kind: 'several',
+          questions: [{ ask: 'total', of: 'all', refs: [], number: 0 }],
+          requests: [{ kind: 'removeDraft', ref: ref(context, label) }],
+        }),
+      });
+      expect(await h.say(utterance), utterance).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf(sku), proposal: REMOVE_PROPOSAL },
+        beside: {
+          questions: [{ ask: 'total', of: 'all', items: [], number: 0 }],
+          more: false,
+          left: [],
+        },
       });
     }
-    expect(h.sent).toEqual([]);
   });
 
   it('[F03] turning one kind of alert on and another off is one task', async () => {
@@ -1218,15 +1368,25 @@ describe('[T04] relative changes resolve to an absolute target', () => {
     }
   });
 
-  it('[T04] an answer to "How many should remain?" read as a relative change is not used', async () => {
-    const h = harness({ answer: () => CLARIFY });
-    await h.say('Take some of the coffee off.');
-    h.answer((context) => ({
+  it('[T04] an answer to "How many should remain?" read as a relative change is used only when it leaves the count said', async () => {
+    const readAsOneFewer: Answer = (context) => ({
       kind: 'relativeQuantityDraft',
       ref: ref(context, 'Instant coffee'),
       delta: -1,
-    }));
+    });
+    const h = harness({ lines: COFFEE_AT_THREE, answer: () => CLARIFY });
+    await h.say('Take some of the coffee off.');
+    h.answer(readAsOneFewer);
     expect(await h.say('One.')).toEqual({ kind: 'recover', reason: 'invalid' });
+
+    // At two, one fewer leaves the one that was said.
+    const atTwo = harness({ answer: () => CLARIFY });
+    await atTwo.say('Take some of the coffee off.');
+    atTwo.answer(readAsOneFewer);
+    expect(await atTwo.say('One.')).toEqual({
+      kind: 'change',
+      change: { lineId: atTwo.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 1 } },
+    });
   });
 
   it('[F04] the quantity the line already has is no change', async () => {
@@ -1279,46 +1439,40 @@ describe('[T04] relative changes resolve to an absolute target', () => {
 });
 
 describe('[T04] the count of a change is one the caller said', () => {
-  it('[T04] "One fewer instant coffee." is only ever a change of one fewer', async () => {
-    for (const answer of [
-      setTo('Instant coffee', 0),
-      setTo('Instant coffee', 1),
-      removal('Instant coffee'),
-      changeBy('Instant coffee', -2),
-      changeBy('Instant coffee', 1),
+  it('[T04] "One fewer", "Take one off" and "Remove one" only ever leave one less than the bill shows: any other quantity asks how many should remain', async () => {
+    for (const utterance of [
+      'One fewer instant coffee.',
+      'Take one coffee off.',
+      'Remove one coffee.',
     ]) {
-      const h = harness({ answer });
-      expect(await h.say('One fewer instant coffee.')).toEqual(UNUSABLE);
+      for (const [lines, left] of [
+        [undefined, 1],
+        [COFFEE_AT_THREE, 2],
+      ] as const) {
+        const at = lines === undefined ? {} : { lines };
+        for (const answer of [
+          removal('Instant coffee'),
+          setTo('Instant coffee', 0),
+          setTo('Instant coffee', left === 1 ? 4 : 1),
+          changeBy('Instant coffee', -2),
+          changeBy('Instant coffee', 1),
+        ]) {
+          const h = harness({ ...at, answer });
+          expect(await h.say(utterance), utterance).toEqual(howMany(h.item('COF-I')));
+        }
+        // The change by one and the quantity it leaves are the same proposal.
+        for (const answer of [changeBy('Instant coffee', -1), setTo('Instant coffee', left)]) {
+          const h = harness({ ...at, answer });
+          expect(await h.say(utterance), utterance).toEqual({
+            kind: 'change',
+            change: {
+              lineId: h.lineOf('COF-I'),
+              proposal: { kind: 'setQuantity', quantity: left },
+            },
+          });
+        }
+      }
     }
-  });
-
-  it('[T04] "Take one coffee off." with a change of two, the wrong way or no change by an amount is not used', async () => {
-    for (const answer of [
-      changeBy('Instant coffee', -2),
-      changeBy('Instant coffee', 1),
-      setTo('Instant coffee', 1),
-      removal('Instant coffee'),
-    ]) {
-      const h = harness({ answer });
-      expect(await h.say('Take one coffee off.')).toEqual(UNUSABLE);
-    }
-  });
-
-  it('[T04] "Remove one coffee." with two on the bill is never a removal: an absolute reply asks how many should remain, one fewer is used', async () => {
-    // One of two is not the whole line: the words do not ask for the coffee to go.
-    for (const answer of [removal('Instant coffee'), setTo('Instant coffee', 0)]) {
-      const h = harness({ answer });
-      expect(await h.say('Remove one coffee.')).toEqual(UNUSABLE);
-    }
-    const asked = harness({ answer: setTo('Instant coffee', 1) });
-    expect(await asked.say('Remove one coffee.')).toEqual(howMany(asked.item('COF-I')));
-    const h = harness({ answer: changeBy('Instant coffee', -1) });
-    expect(await h.say('Remove one coffee.')).toEqual({
-      kind: 'change',
-      change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 1 } },
-    });
-    h.answer(changeBy('Instant coffee', 1));
-    expect(await h.say('Remove one coffee.')).toEqual(UNUSABLE);
   });
 
   it('[T04] a removal reply is used only when the words ask for the item to go', async () => {
@@ -1328,19 +1482,17 @@ describe('[T04] the count of a change is one the caller said', () => {
       ['Set the rice to one.', 'Rice'],
       ['Make the coffee one.', 'Instant coffee'],
       ['Change the coffee.', 'Instant coffee'],
-      ['Check the bread price.', 'Bread'],
       ['Remove two coffees, I mean one.', 'Instant coffee'],
     ] as const) {
-      const h = harness({ answer: removal(label) });
-      expect(await h.say(utterance)).toEqual(UNUSABLE);
+      for (const answer of [removal(label), setTo(label, 0)]) {
+        const h = harness({ answer });
+        expect(await h.say(utterance), utterance).toEqual(howMany(h.item(SKU_OF[label] ?? '')));
+      }
     }
-    for (const [utterance, label] of [
-      ['Make the coffee two.', 'Instant coffee'],
-      ['Set the rice to one.', 'Rice'],
-      ['Change the coffee.', 'Instant coffee'],
-    ] as const) {
-      const h = harness({ answer: setTo(label, 0) });
-      expect(await h.say(utterance)).toEqual(UNUSABLE);
+    // A check asks for no quantity at all, so there is none to ask about.
+    for (const answer of [removal('Bread'), setTo('Bread', 0)]) {
+      const h = harness({ answer });
+      expect(await h.say('Check the bread price.')).toEqual(UNUSABLE);
     }
     // "Make the coffee two." with two on the bill and a reply of two is still a no-op.
     const same = harness({ answer: setTo('Instant coffee', 2) });
@@ -1374,25 +1526,39 @@ describe('[T04] the count of a change is one the caller said', () => {
   });
 
   it('[T04] a count a negation reaches is not the count asked for', async () => {
-    const h = harness({ lines: COFFEE_AT_THREE, answer: setTo('Instant coffee', 2) });
-    expect(await h.say('Make the coffee one, not two.')).toEqual(UNUSABLE);
-    // A count corrected inside the utterance is no request form: not even the count kept is used.
-    h.answer(setTo('Instant coffee', 1));
-    expect(await h.say('Make the coffee one, not two.')).toEqual(UNUSABLE);
-    h.answer(changeBy('Instant coffee', -2));
-    expect(await h.say("Take one coffee off, don't take two.")).toEqual(UNUSABLE);
+    for (const [utterance, wrong, right, quantity] of [
+      ['Make the coffee one, not two.', setTo('Instant coffee', 2), setTo('Instant coffee', 1), 1],
+      [
+        "Take one coffee off, don't take two.",
+        changeBy('Instant coffee', -2),
+        changeBy('Instant coffee', -1),
+        2,
+      ],
+    ] as const) {
+      const asked = harness({ lines: COFFEE_AT_THREE, answer: wrong });
+      expect(await asked.say(utterance), utterance).toEqual(howMany(asked.item('COF-I')));
+      // The count that is asked for is used.
+      const h = harness({ lines: COFFEE_AT_THREE, answer: right });
+      expect(await h.say(utterance), utterance).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf('COF-I'), proposal: quantityOf(quantity) },
+      });
+    }
   });
 
   it('[T04] with more than one count, a change is used only when the words fix the target', async () => {
     // Coffee at two: a reply of two fewer would be a removal.
-    for (const answer of [
-      changeBy('Instant coffee', -2),
-      changeBy('Instant coffee', -1),
-      setTo('Instant coffee', 1),
-      removal('Instant coffee'),
-    ]) {
+    for (const answer of [changeBy('Instant coffee', -2), removal('Instant coffee')]) {
       const h = harness({ answer });
-      expect(await h.say('Take one coffee off, I have two.')).toEqual(UNUSABLE);
+      expect(await h.say('Take one coffee off, I have two.')).toEqual(howMany(h.item('COF-I')));
+    }
+    // One off, with two there now: the second count is the one on the bill.
+    for (const answer of [changeBy('Instant coffee', -1), setTo('Instant coffee', 1)]) {
+      const h = harness({ answer });
+      expect(await h.say('Take one coffee off, I have two.')).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf('COF-I'), proposal: quantityOf(1) },
+      });
     }
     for (const utterance of ['Make the coffee one or two.', 'Make the coffee two to three.']) {
       for (const quantity of [1, 2, 3]) {
@@ -1400,9 +1566,11 @@ describe('[T04] the count of a change is one the caller said', () => {
         expect(await h.say(utterance)).toEqual(howMany(h.item('COF-I')));
       }
     }
-    const h = harness({ lines: COFFEE_AT_THREE, answer: setTo('Instant coffee', 3) });
-    expect(await h.say('Change the coffee from three to one.')).toEqual(UNUSABLE);
-    h.answer(setTo('Instant coffee', 1));
+    const same = harness({ lines: COFFEE_AT_THREE, answer: setTo('Instant coffee', 3) });
+    expect(await same.say('Change the coffee from three to one.')).toEqual(
+      howMany(same.item('COF-I')),
+    );
+    const h = harness({ lines: COFFEE_AT_THREE, answer: setTo('Instant coffee', 1) });
     expect(await h.say('Change the coffee from three to one.')).toEqual({
       kind: 'change',
       change: { lineId: h.lineOf('COF-I'), proposal: { kind: 'setQuantity', quantity: 1 } },
@@ -1412,11 +1580,11 @@ describe('[T04] the count of a change is one the caller said', () => {
   it('[T04] a compound number is one count: no part of it is ever proposed', async () => {
     for (const quantity of [1, 5]) {
       const h = harness({ answer: setTo('Instant coffee', quantity) });
-      expect(await h.say('Make the coffee a hundred and five.')).toEqual(UNUSABLE);
+      expect(await h.say('Make the coffee a hundred and five.')).toEqual(howMany(h.item('COF-I')));
     }
     for (const quantity of [8, 90]) {
       const h = harness({ answer: setTo('Instant coffee', quantity) });
-      expect(await h.say('Make the coffee ninety-eight.')).toEqual(UNUSABLE);
+      expect(await h.say('Make the coffee ninety-eight.')).toEqual(howMany(h.item('COF-I')));
     }
     const h = harness({ answer: setTo('Instant coffee', 98) });
     expect(await h.say('Make the coffee ninety-eight.')).toEqual({
@@ -1425,16 +1593,30 @@ describe('[T04] the count of a change is one the caller said', () => {
     });
   });
 
-  it('[T04] "a hundred and fifty" drafts nothing, whatever the reply: the count is asked', async () => {
+  it('[T04] "a hundred and fifty" drafts nothing, whatever the reply: the caller is told that not all was heard', async () => {
     // Four digits' worth of number words are removed before the words are read, so no count is
     // heard at all.
     for (const quantity of [1, 15, 50]) {
       const h = harness({ answer: setTo('Instant coffee', quantity) });
       expect(await h.say('Make the coffee a hundred and fifty.')).toEqual({
-        kind: 'clarify',
-        question: { kind: 'howManyRemain', item: h.item('COF-I') },
+        kind: 'refuse',
+        reason: 'notAllHeard',
+        item: null,
       });
     }
+    // A reply that says the count is out of range is refused as that.
+    const range = harness({
+      answer: (context) => ({
+        kind: 'clarify',
+        change: 'range',
+        ref: ref(context, 'Instant coffee'),
+      }),
+    });
+    expect(await range.say('Make the coffee a hundred and fifty.')).toEqual({
+      kind: 'refuse',
+      reason: 'quantityOutOfRange',
+      item: range.item('COF-I'),
+    });
   });
 
   it('[T04] "one" that stands for an item is no count', async () => {
@@ -1648,7 +1830,8 @@ describe('[T15] an invalidated turn is abandoned and remembered nowhere', () => 
     }
     expect(await first).toEqual({ kind: 'abandoned' });
     expect(await second).toEqual({ kind: 'abandoned' });
-    expect(await third).toEqual({ kind: 'recover', reason: 'invalid' });
+    // The one still wanted is decided, and its reply names another item than the words do.
+    expect(await third).toEqual(whichItem([h.item('TEA'), h.item('BRD')]));
   });
 });
 
@@ -1894,8 +2077,8 @@ describe('[F02] other kinds of request', () => {
     });
     expect(await h.say('Make the bread eighty rupees.')).toEqual({
       kind: 'refuse',
-      reason: 'unsupported',
-      item: null,
+      reason: 'noOwnPrice',
+      item: h.item('BRD'),
     });
     const review = harness({
       answer: (context) => ({ kind: 'reviewDraft', ref: ref(context, 'Bread'), subject: 'price' }),

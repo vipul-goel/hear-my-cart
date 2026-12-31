@@ -26,19 +26,23 @@ import {
  * While a request is open, the call does not ask such a question: it says that a request is
  * already open, and has the resolver forget the question. The way the reply went decides the mark,
  * with the words where the reply leaves it open: every question back on the way to a change has
- * it, however long the words, and "How many should remain?" always has it. "Which ...?" on the
- * way to an answer about the bill or a watch, and for a clarification the model asked for, has it
- * only when the words take one of the closed request forms, as an answer to it could then
- * complete the change they ask for. There, any other words keep their question back, whatever
- * verbs they use, long or cut-off words among them, and no answer to it makes a change. The
- * resolver holds the mark for the resolution object it gave, whose shape stays as it was, and
- * forgets the question only while its memory is as that resolution left it.
+ * it, and "How many should remain?" always has it. "Which ...?" on the way to an answer about the
+ * bill or a watch, and for a clarification with no request in it, has it only when the words were
+ * all read and ask for a change themselves, in any words, as an answer to it could then complete
+ * that change. There, any other words keep their question back, whatever verbs they use, cut-off
+ * words among them, and no answer to it makes a change. Words that the length limit cut lead to no
+ * question on the way to a change: the caller is told that not all was heard. The resolver holds
+ * the mark for the resolution object it gave, whose shape stays as it was, and forgets the
+ * question only while its memory is as that resolution left it.
  */
 
 checkEveryHarness();
 
 /** "Which coffee do you mean: instant coffee or filter coffee?" */
 const bothCoffees = (h: Harness): Resolution => whichItem([h.item('COF-I'), h.item('COF-F')]);
+
+/** What words that were not all heard give on the way to a change. */
+const NOT_ALL_HEARD: Resolution = { kind: 'refuse', reason: 'notAllHeard', item: null };
 
 /** True when the resolver marks the resolution as a question back that belongs to a change. */
 const marked = (h: Harness, resolution: Resolution): boolean =>
@@ -55,32 +59,43 @@ const watching: Answer = (context) => ({ kind: 'watch', ref: ref(context, 'Insta
 
 describe('[F05] the resolver marks the questions back that belong to a change', () => {
   it('[F05] "How many should remain?" is always marked: after a change by an unknown amount or a clarification, however long the words', async () => {
-    const answers: readonly Answer[] = [changeBy('Instant coffee', -1), () => CLARIFY];
-    const sayings = [
-      'Take some of the coffee off.',
-      long('take some of the coffee off'),
-      cut('take some of the coffee off'),
+    const sayings: readonly (readonly [string, Answer])[] = [
+      ['Take some of the coffee off.', changeBy('Instant coffee', -1)],
+      [long('take some of the coffee off'), changeBy('Instant coffee', -1)],
+      ['Take some of the coffee off.', () => CLARIFY],
+      [long('take some of the coffee off'), () => CLARIFY],
+      [cut('take some of the coffee off'), () => CLARIFY],
     ];
-    for (const answer of answers) {
-      for (const words of sayings) {
-        const h = harness({ answer });
-        const resolution = await h.say(words);
-        expect(resolution, words).toEqual(howMany(h.item('COF-I')));
-        expect(marked(h, resolution), words).toBe(true);
-      }
+    for (const [words, answer] of sayings) {
+      const h = harness({ answer });
+      const resolution = await h.say(words);
+      expect(resolution, words).toEqual(howMany(h.item('COF-I')));
+      expect(marked(h, resolution), words).toBe(true);
     }
   });
 
-  it('[F05] "Which coffee ...?" on the way to a change is always marked, however long the words: longer than an earlier turn is kept, and past the length limit', async () => {
+  it('[F05] a change proposed for words that the length limit cut is refused, with no question back and no mark', async () => {
+    const cases: readonly (readonly [string, Answer])[] = [
+      ['take some of the coffee off', changeBy('Instant coffee', -1)],
+      ['remove coffee', removal('Instant coffee')],
+    ];
+    for (const [words, answer] of cases) {
+      const pastLimit = cut(words);
+      expect(pastLimit.length).toBeGreaterThan(MAX_UTTERANCE_LENGTH);
+      const h = harness({ lines: BOTH_COFFEES, answer });
+      const resolution = await h.say(pastLimit);
+      expect(resolution, words).toEqual(NOT_ALL_HEARD);
+      expect(marked(h, resolution), words).toBe(false);
+    }
+  });
+
+  it('[F05] "Which coffee ...?" on the way to a change is always marked, also for words longer than an earlier turn is kept', async () => {
     const pastTurn = long('remove coffee');
-    const pastLimit = cut('remove coffee');
     expect(pastTurn.length).toBeGreaterThan(MAX_TURN_LENGTH);
     expect(pastTurn.length).toBeLessThanOrEqual(MAX_UTTERANCE_LENGTH);
-    expect(pastLimit.length).toBeGreaterThan(MAX_UTTERANCE_LENGTH);
     const cases: readonly (readonly [string, Answer])[] = [
       ['Remove coffee.', removal('Instant coffee')],
       [pastTurn, removal('Instant coffee')],
-      [pastLimit, removal('Instant coffee')],
       ['Take some of the coffee off.', changeBy('Instant coffee', -1)],
       ['Check the coffee price.', reviewOf('Instant coffee', 'price')],
     ];
@@ -92,12 +107,15 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
     }
   });
 
-  it('[F05] the mark leaves words that were not all read as they were: no answer to their question makes a change', async () => {
-    for (const words of [long('remove coffee'), cut('remove coffee')]) {
-      const h = harness({ lines: BOTH_COFFEES, answer: removal('Instant coffee') });
-      expect(marked(h, await h.say(words)), words).toBe(true);
-      expect(await h.say('The instant one.'), words).toEqual(UNUSABLE);
-    }
+  it('[F05] the mark leaves words that were not all kept as they were: no answer to their question makes a change', async () => {
+    const h = harness({ lines: BOTH_COFFEES, answer: removal('Instant coffee') });
+    expect(marked(h, await h.say(long('remove coffee')))).toBe(true);
+    expect(await h.say('The instant one.')).toEqual(NOT_ALL_HEARD);
+
+    // Words that the limit cut asked no question: an answer to nothing makes no change either.
+    const refused = harness({ lines: BOTH_COFFEES, answer: removal('Instant coffee') });
+    expect(await refused.say(cut('remove coffee'))).toEqual(NOT_ALL_HEARD);
+    expect(await refused.say('The instant one.')).toEqual(UNUSABLE);
   });
 
   it('[F05] after "How many should remain?", a further question back would be the task\'s second: it is the keypad offer, which is no question and is not marked', async () => {
@@ -110,7 +128,7 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
     expect(marked(h, offer)).toBe(false);
   });
 
-  it('[F05] "Which coffee ...?" on the way to an answer about the bill or a watch is marked exactly when the words take a request form, whatever the reply; for other words it is not, whatever verbs they use', async () => {
+  it('[F05] "Which coffee ...?" on the way to an answer about the bill or a watch is marked exactly when the words ask for a change, whatever the reply; for other words it is not, whatever verbs they use', async () => {
     const cases: readonly (readonly [string, Answer, boolean])[] = [
       ['Check how many coffees are on the bill.', askingAbout('Instant coffee', 'quantity'), false],
       ['Remove coffee.', askingAbout('Instant coffee', 'quantity'), true],
@@ -120,11 +138,11 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
       ['Can they check the coffee price?', askingAbout('Instant coffee', 'linePrice'), true],
       ['Remove coffee.', watching, true],
     ];
-    for (const [words, answer, requestForm] of cases) {
+    for (const [words, answer, isRequest] of cases) {
       const h = harness({ lines: BOTH_COFFEES, answer });
       const resolution = await h.say(words);
       expect(resolution, words).toEqual(bothCoffees(h));
-      expect(marked(h, resolution), words).toBe(requestForm);
+      expect(marked(h, resolution), words).toBe(isRequest);
     }
   });
 
@@ -138,83 +156,92 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
     });
   });
 
-  it('[F05] for a clarification the model asked for, "Which coffee ...?" is marked only when the words take a request form, which matches the whole utterance: long or cut-off words take none', async () => {
+  it('[F05] for a clarification with no request in it, "Which coffee ...?" is marked only when the words were all read and ask for a change', async () => {
     /** "Which item do you mean?": the words leave no item to offer. */
     const noItem = (): Resolution => whichItem([]);
     const cases: readonly (readonly [string, boolean, (h: Harness) => Resolution])[] = [
       ['Remove coffee.', true, bothCoffees],
-      // Fillers after the words, or the cut of the length limit, leave them in no request form:
-      // their question back is asked, and no answer to it makes a change.
-      [long('remove coffee'), false, bothCoffees],
+      // Fillers after the words change nothing of what they ask for.
+      [long('remove coffee'), true, bothCoffees],
+      // What the length limit cut away may take the request back: no answer makes a change.
       [cut('remove coffee'), false, bothCoffees],
       ['Take some of the coffee off.', true, bothCoffees],
-      // A review asked for in a request form: a request the call can draft.
       ['Check the coffee price.', true, bothCoffees],
       ['Check how many coffees are on the bill.', false, bothCoffees],
       ['How much is the coffee?', false, bothCoffees],
       ['The coffee.', false, bothCoffees],
       ["Don't remove the coffee.", false, noItem],
-      // "Check" with no price or discount takes no request form: no answer drafts a change.
-      ['Check the coffee.', false, bothCoffees],
+      // A check with no price or discount named may still be a review that the reply proposes.
+      ['Check the coffee.', true, bothCoffees],
     ];
-    for (const [words, requestForm, question] of cases) {
+    for (const [words, isRequest, question] of cases) {
       const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
       const resolution = await h.say(words);
       expect(resolution, words).toEqual(question(h));
-      expect(marked(h, resolution), words).toBe(requestForm);
+      expect(marked(h, resolution), words).toBe(isRequest);
     }
   });
 
-  it('[F05] for a clarification the model asked for, words that use a verb of a change in another sense take no request form: "Which coffee ...?" is not marked', async () => {
-    const sayings = [
-      'Add up the coffees.',
-      'Set a reminder for the coffee.',
-      'Take a look at the coffee.',
-      'Make a note of the coffee.',
-      'Put the coffees together.',
-    ];
-    for (const words of sayings) {
-      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
-      const resolution = await h.say(words);
-      expect(resolution, words).toEqual(bothCoffees(h));
-      expect(marked(h, resolution), words).toBe(false);
+  /** Words that use a verb of a change in another sense: they ask for no change. */
+  const OTHER_SENSES = [
+    'Add up the coffees.',
+    'Set a reminder for the coffee.',
+    'Make a note of the coffee.',
+    'Put the coffees together.',
+  ];
+
+  it('[F05] words that use a verb of a change in another sense ask for no change: "Which coffee ...?" is not marked, for a clarification or on the way to an answer about the bill', async () => {
+    for (const answer of [
+      (): typeof CLARIFY => CLARIFY,
+      askingAbout('Instant coffee', 'quantity'),
+    ]) {
+      for (const words of OTHER_SENSES) {
+        const h = harness({ lines: BOTH_COFFEES, answer });
+        const resolution = await h.say(words);
+        expect(resolution, words).toEqual(bothCoffees(h));
+        expect(marked(h, resolution), words).toBe(false);
+      }
     }
   });
 
-  it('[F05] the same words take no request form on the way to an answer about the bill either, where only a request form marks "Which coffee ...?"', async () => {
-    const sayings = [
-      'Add up the coffees.',
-      'Set a reminder for the coffee.',
-      'Take a look at the coffee.',
-      'Make a note of the coffee.',
-      'Put the coffees together.',
-      // A request form with more words after it: no form matches part of what was said.
-      'Remove the coffee I was tracking.',
-    ];
-    for (const words of sayings) {
-      const h = harness({ lines: BOTH_COFFEES, answer: askingAbout('Instant coffee', 'quantity') });
-      const resolution = await h.say(words);
-      expect(resolution, words).toEqual(bothCoffees(h));
-      expect(marked(h, resolution), words).toBe(false);
-    }
-  });
-
-  it('[F05] after "Which coffee ...?" for words that take no request form, an answer that names a coffee makes no change, even when the model replies with its removal: the recovery prompt', async () => {
-    const sayings = [
-      'Add up the coffees.',
-      'Set a reminder for the coffee.',
-      'Take a look at the coffee.',
-      'Make a note of the coffee.',
-      'Put the coffees together.',
-      // A request form with more words after it: no form matches part of what was said.
-      'Remove the coffee I was tracking.',
-    ];
-    for (const words of sayings) {
+  it('[F05] after "Which coffee ...?" for words that ask for no change, an answer that names a coffee makes no change, even when the model replies with its removal', async () => {
+    for (const words of OTHER_SENSES) {
       const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
       expect(await h.say(words), words).toEqual(bothCoffees(h));
       h.answer(removal('Instant coffee'));
-      expect(await h.say('The instant one.'), words).toEqual(UNUSABLE);
+      expect(await h.say('The instant one.'), words).toEqual({
+        kind: 'refuse',
+        reason: 'notARequest',
+        item: h.item('COF-I'),
+      });
       expect(lastSent(h).pendingClarification, words).not.toBeNull();
+    }
+  });
+
+  it('[F05] a request with more words after it, and a look asked for, are requests: the question is marked, and an answer completes exactly what they ask for', async () => {
+    for (const [words, right, proposal, wrong] of [
+      [
+        'Remove the coffee I was tracking.',
+        removal('Instant coffee'),
+        { kind: 'remove' },
+        reviewOf('Instant coffee', 'price'),
+      ],
+      [
+        'Take a look at the coffee.',
+        reviewOf('Instant coffee', 'price'),
+        { kind: 'priceReview' },
+        removal('Instant coffee'),
+      ],
+    ] as const) {
+      const h = harness({ lines: BOTH_COFFEES, answer: () => CLARIFY });
+      expect(marked(h, await h.say(words)), words).toBe(true);
+      h.answer(wrong);
+      expect(await h.say('The instant one.'), words).toEqual(UNUSABLE);
+      h.answer(right);
+      expect(await h.say('The instant one.'), words).toEqual({
+        kind: 'change',
+        change: { lineId: h.lineOf('COF-I'), proposal },
+      });
     }
   });
 
@@ -232,7 +259,7 @@ describe('[F05] the resolver marks the questions back that belong to a change', 
     }
   });
 
-  it('[F05] "Which coffee ...?" is not marked for a question about the bill or a watch in words that take no request form', async () => {
+  it('[F05] "Which coffee ...?" is not marked for a question about the bill or a watch in words that ask for no change', async () => {
     const cases: readonly (readonly [string, Answer])[] = [
       ['How much is the coffee?', () => CLARIFY],
       ['How much is the coffee?', askingAbout('Instant coffee', 'linePrice')],

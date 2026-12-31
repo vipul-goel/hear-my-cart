@@ -318,9 +318,9 @@ interface Refusal {
  */
 const REFUSALS: readonly Refusal[] = [
   {
-    what: 'two things at a time',
-    answer: () => refused('oneThingAtATime', null),
-    words: same('Please ask for one thing at a time.'),
+    what: 'words that are no request',
+    answer: () => refused('notARequest', null),
+    words: same('I did not take that as a request. Nothing was sent.'),
   },
   {
     what: 'an item not on the bill',

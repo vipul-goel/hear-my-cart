@@ -30,7 +30,6 @@ const COFFEE = itemOf('COF-I');
 /** The refusal of each reason from the second failure in a row on, with instant coffee named. */
 const LATER: Readonly<Record<ResolveRefusal, string>> = {
   unsupported: "I can't help with that. Press 0 for help.",
-  oneThingAtATime: 'Please ask for one thing at a time.',
   notOnBill: 'Nothing was sent.',
   quantityOutOfRange: 'A quantity must be from zero to ninety-nine. Nothing was sent.',
   noChange: 'Nothing was sent. The bill shows two packets of instant coffee.',
@@ -75,12 +74,12 @@ describe('[T06] a refusal while a confirmation waits for its answer is the refus
     }
   });
 
-  it('[T06] for example, a quantity out of range and two tasks at once, while a confirmation waits', () => {
+  it('[T06] for example, a quantity out of range and words that are no request, while a confirmation waits', () => {
     expect(refusalText(VIEW, 'quantityOutOfRange', null, 'waiting')).toBe(
       'A quantity must be from zero to ninety-nine. Nothing was sent.',
     );
-    expect(refusalText(VIEW, 'oneThingAtATime', null, 'waiting')).toBe(
-      'Please ask for one thing at a time.',
+    expect(refusalText(VIEW, 'notARequest', null, 'waiting')).toBe(
+      'I did not take that as a request. Nothing was sent.',
     );
   });
 
@@ -133,8 +132,8 @@ describe('[T06] the words of a resolution the resolver words itself', () => {
 
   it('[T06] a refusal names no key while a confirmation waits; a question back is worded the same', () => {
     expect(
-      resolutionText(VIEW, { kind: 'refuse', reason: 'oneThingAtATime', item: null }, 'waiting'),
-    ).toBe('Please ask for one thing at a time.');
+      resolutionText(VIEW, { kind: 'refuse', reason: 'notARequest', item: null }, 'waiting'),
+    ).toBe('I did not take that as a request. Nothing was sent.');
     expect(
       resolutionText(VIEW, { kind: 'refuse', reason: 'unsupported', item: null }, 'waiting'),
     ).toBe("I can't help with that.");

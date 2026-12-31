@@ -41,14 +41,12 @@ export interface Clarification {
   /**
    * The question belongs to a change, so it is not asked while a request is open
    * (docs/FEATURES.md, F05). The place that makes the question decides it from the way the reply
-   * went and from the words, never from `Pending.asking`: every question back on the way to a
-   * change does, and so do "How many should remain?" wherever it is asked and the question that
-   * takes its place when its item cannot be said. Any other "Which ... do you mean?", on the way
-   * to an answer about the bill or a watch or for a clarification the model asked for, does
-   * exactly when the words take one of the closed request forms and, for a clarification, were
-   * all read (see `aboutOneItem` and `clarification` in ./index.ts): such words ask for a change,
-   * and unless they cannot make one at all (see `Asker.asking`), an answer to the question could
-   * lead to it. For any other words it does not, whatever verbs they use. Absent, it does not.
+   * went and from the words: every question back on the way to a change does, and so do "How many
+   * should remain?" wherever it is asked and the question that takes its place when its item cannot
+   * be said. Any other "Which ... do you mean?", on the way to an answer about the bill or a watch
+   * or for a clarification with no request in it, does exactly when the words were all read and ask
+   * for a change (see `readsAsChange` in ./index.ts). Only an answer to a question that belongs to a
+   * change can complete one (see `Pending.asking`). Absent, it does not.
    */
   readonly forChange?: boolean;
 }
@@ -57,11 +55,10 @@ export interface Clarification {
 export interface Asker {
   /** The caller's words, redacted and cut like an earlier turn. */
   readonly text: string;
-  /**
-   * The words cannot make a change: a question, words with no task of their own, words the length
-   * limit cut, or words that `text` keeps only in part.
-   */
+  /** No answer to the question may complete a change with these words: see `Pending.asking`. */
   readonly asking: boolean;
+  /** `text` does not hold all the caller said: see `Pending.partly`. */
+  readonly partly?: true;
 }
 
 /** A resolution and what the call remembers after it. */
@@ -80,9 +77,8 @@ export interface Outcome {
  * Asks the question, or offers the keypad menu when it would be this task's second clarification
  * in a row. `memory` is the memory for this utterance: it still holds the pending question when
  * the utterance continues the same task, and none when it starts a new one. The question belongs
- * to a change only as the clarification says (`forChange`); `Pending.asking` plays no part in it.
- * The keypad offer forgets the task and the earlier assumption, and is no question, so it never
- * belongs to a change.
+ * to a change only as the clarification says (`forChange`). The keypad offer forgets the task and
+ * the earlier assumption, and is no question, so it never belongs to a change.
  */
 export function clarifyOrRecover(
   memory: Memory,
@@ -94,12 +90,14 @@ export function clarifyOrRecover(
   if (clarifications >= CLARIFICATION_LIMIT) {
     return { resolution: { kind: 'recover', reason: 'clarificationLimit' }, memory: EMPTY_MEMORY };
   }
+  const partly = previous === null ? asker.partly : previous.partly;
   const pending: Pending = {
     kind: clarification.kind,
     items: clarification.items,
     questionText: clarification.questionText,
     taskText: previous?.taskText ?? asker.text,
     asking: previous?.asking ?? asker.asking,
+    ...(partly === undefined ? {} : { partly }),
     clarifications,
   };
   // The items the question offers become the latest reference: the answer chooses among them.

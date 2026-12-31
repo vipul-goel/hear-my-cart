@@ -1,4 +1,4 @@
-import { VersionSchema, type LineId } from '@hear-my-cart/contracts';
+import { VersionSchema, type Intent, type LineId } from '@hear-my-cart/contracts';
 import { err } from '@hear-my-cart/domain/kernel';
 import { describe, expect, it } from 'vitest';
 
@@ -59,7 +59,7 @@ const CANCELLED = 'Request cancelled. Nothing was sent.';
 const TOO_EARLY = 'That key came too early, so it did not count. Nothing was sent.';
 const OFFER_TOO_EARLY =
   'That key came too early, so it did not count. Your request was not withdrawn.';
-const ONE_AT_A_TIME = 'Please ask for one thing at a time.';
+const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
 /** The question of the removal, as the gate reads it. */
 const REMOVAL_QUESTION =
   'Instant coffee, 200 g packet. The bill shows two packets. Ask the cashier to remove this item from the bill? Please say yes to send it, or no to cancel it.';
@@ -459,20 +459,35 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
     },
   );
 
-  it.each([
+  it.each<{
+    readonly what: string;
+    readonly words: string;
+    readonly intent: Intent;
+    readonly refusal: string;
+  }>([
     {
-      what: 'two things at a time',
-      words: 'Remove the bread and make the coffee one.',
-      refusal: ONE_AT_A_TIME,
+      what: 'two things at a time, the first about an item that is not on the bill',
+      words: 'Remove the filter coffee and make the coffee one.',
+      // The filter coffee is the first item of the store without a line, the coffee the first line.
+      intent: {
+        kind: 'several',
+        questions: [],
+        requests: [
+          { kind: 'removeDraft', ref: 's1' },
+          { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1 },
+        ],
+      },
+      refusal: FILTER_NOT_ON_BILL,
     },
     {
       what: 'something the call cannot help with',
       words: 'Sing me a song.',
+      intent: { kind: 'unsupported' },
       refusal: CANNOT_HELP,
     },
   ])(
     '[T06] $what: neither the refusal nor the question ever reaches the model: the next words go to it with no part of them, and one 1 sends the removal once its question, read again after each answer, was heard to its end',
-    async ({ words, refusal }) => {
+    async ({ words, intent, refusal }) => {
       const h = await staffedCall();
       const contexts: IntentContext[] = [];
       const propose = h.intents.propose.bind(h.intents);
@@ -481,7 +496,7 @@ describe('[T06] what must hold after a refusal while a confirmation waits', () =
         return propose(context, signal);
       };
       await removalArmed(h);
-      h.intents.script('Sing me a song.', { kind: 'intent', intent: { kind: 'unsupported' } });
+      h.intents.script(words, { kind: 'intent', intent });
       h.speak(words);
       await h.settle(TURN_MS);
       expect(h.fresh(), 'what the caller hears').toEqual([refusal, REMOVAL_QUESTION]);

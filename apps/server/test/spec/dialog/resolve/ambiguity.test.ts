@@ -14,6 +14,7 @@ import {
   expectWhichItem,
   isRemoval,
   outsideRef,
+  refsNaming,
   replyRaw,
   replyWith,
   type ModelReply,
@@ -226,26 +227,63 @@ describe('[T04] questions and two tasks', () => {
   );
 
   const TWO_TASKS = 'Remove the bread and make the coffee one';
-  const TWO_TASK_REPLIES: readonly (readonly [string, ModelReply])[] = [
-    ['unsupported', replyWith({ kind: 'unsupported' })],
-    ['a clarification', replyWith({ kind: 'clarify' })],
-    ['a removal of the bread', aboutItem('bread', (ref) => ({ kind: 'removeDraft', ref }))],
-    [
-      'the coffee set to one',
-      aboutItem('coffee', (ref) => ({ kind: 'quantityDraft', ref, absoluteQuantity: 1 })),
-    ],
-  ];
+  const removeBread = aboutItem('bread', (ref) => ({ kind: 'removeDraft', ref }));
+  const coffeeToOne = aboutItem('coffee', (ref) => ({
+    kind: 'quantityDraft',
+    ref,
+    absoluteQuantity: 1,
+  }));
+  /** Both tasks, in the order said. */
+  const both: ModelReply = (context) => {
+    const [bread] = refsNaming(context, 'bread');
+    const [coffee] = refsNaming(context, 'coffee');
+    if (bread === undefined || coffee === undefined) throw new Error('Both items are sent.');
+    return replyWith({
+      kind: 'several',
+      questions: [],
+      requests: [
+        { kind: 'removeDraft', ref: bread },
+        { kind: 'quantityDraft', ref: coffee, absoluteQuantity: 1 },
+      ],
+    })(context);
+  };
 
-  it.each(TWO_TASK_REPLIES)(
-    '[T04] [T15] two tasks in one utterance are refused as one thing at a time, and nothing is drafted (reply: %s)',
-    async (_label, reply) => {
+  it('[T04] [T15] two tasks in one utterance that the reply does not take up propose nothing: the call says it cannot help, or asks which item', async () => {
+    const h = createResolverHarness();
+    h.model(TWO_TASKS, replyWith({ kind: 'unsupported' }));
+    const unsupported = await h.say(TWO_TASKS);
+    expectKind(unsupported, 'refuse');
+    expect(unsupported.reason).toBe('unsupported');
+    expectNothingDrafted(h, unsupported);
+
+    const other = createResolverHarness();
+    other.model(TWO_TASKS, replyWith({ kind: 'clarify' }));
+    const asked = await other.say(TWO_TASKS);
+    expect(expectWhichItem(asked).map((item) => item.sku)).toEqual(['COF-I', 'BRD']);
+    expectNothingDrafted(other, asked);
+  });
+
+  it.each<readonly [string, ModelReply, string, string]>([
+    ['both, in the order said', both, 'BRD', 'COF-I'],
+    ['a removal of the bread', removeBread, 'BRD', 'COF-I'],
+    ['the coffee set to one', coffeeToOne, 'COF-I', 'BRD'],
+  ])(
+    '[T04] [T15] of two tasks in one utterance exactly one is proposed, the other is only named, and nothing is drafted before its readback (reply: %s)',
+    async (_label, reply, taken, left) => {
       const h = createResolverHarness();
       h.model(TWO_TASKS, reply);
 
       const resolution = await h.say(TWO_TASKS);
-      expectKind(resolution, 'refuse');
-      expect(resolution.reason).toBe('oneThingAtATime');
-      expectNothingDrafted(h, resolution);
+      expectKind(resolution, 'change');
+      expect(resolution.change).toEqual({
+        lineId: h.line(taken).lineId,
+        proposal: taken === 'BRD' ? { kind: 'remove' } : { kind: 'setQuantity', quantity: 1 },
+      });
+      expect(resolution.beside?.questions).toEqual([]);
+      expect(resolution.beside?.left.map(({ what, item }) => [what, item?.sku])).toEqual([
+        [left === 'BRD' ? 'remove' : 'quantity', left],
+      ]);
+      expect(h.draftsRequested(), 'drafts the call asked for').toBe(0);
     },
   );
 });

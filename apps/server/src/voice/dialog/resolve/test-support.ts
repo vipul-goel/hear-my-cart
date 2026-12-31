@@ -22,7 +22,7 @@ import {
 } from '../../../ai/index.js';
 import { loadConfig, type AppConfig } from '../../../config/index.js';
 import { createLineCapture, createLogger, type LineCapture } from '../../../logging/index.js';
-import type { QueryFacade, SpokenItem } from '../../../services/facade.js';
+import type { BasketView, QueryFacade, SpokenItem } from '../../../services/facade.js';
 import type { Resolution, Resolver } from '../types.js';
 import { createResolver, resolutionText } from './index.js';
 
@@ -139,6 +139,8 @@ export function harness(
      * tells its listeners so while the read runs.
      */
     readonly duringRead?: (read: number, facades: FakeFacades) => void;
+    /** Changes the view that the resolver itself reads, for example to one without the store's list. */
+    readonly seen?: (view: BasketView) => BasketView;
   } = {},
 ): Harness {
   const scheduler = createFakeScheduler(1_000_000);
@@ -180,7 +182,8 @@ export function harness(
     view() {
       reads += 1;
       options.duringRead?.(reads, facades);
-      return facades.query.view();
+      const view = facades.query.view();
+      return options.seen?.(view) ?? view;
     },
     onNotice: (listener) => facades.query.onNotice(listener),
     close() {
@@ -279,3 +282,126 @@ export const howMany = (item: SpokenItem): Resolution => ({
   kind: 'clarify',
   question: { kind: 'howManyRemain', item },
 });
+
+/* Everything a sentence gives, whatever change a reply proposes for it. */
+
+/** What comes out as a change: the quantity that remains, zero for a removal, or a review. */
+export type Change = number | 'price' | 'discount';
+/** What a proposal ends in when it gives no change. */
+export type Otherwise =
+  | 'howMany'
+  | 'which'
+  | 'recover'
+  | 'limit'
+  | 'notOnBill'
+  | 'notARequest'
+  | 'notAllHeard'
+  | 'noChange'
+  | 'noOwnPrice'
+  | 'declined';
+export interface Gives {
+  readonly changes: readonly Change[];
+  readonly otherwise: readonly Otherwise[];
+}
+
+export const REMOVES: Gives = { changes: [0], otherwise: ['howMany', 'recover'] };
+export const leaves = (quantity: number): Gives => ({
+  changes: [quantity],
+  otherwise: ['howMany', 'recover'],
+});
+/** An item and a number alone: that number is read back, and any other proposal is asked about. */
+export const counts = (quantity: number): Gives => ({
+  changes: [quantity],
+  otherwise: ['howMany'],
+});
+export const ASKS_HOW_MANY: Gives = { changes: [], otherwise: ['howMany', 'recover'] };
+export const CHECKS_PRICE: Gives = { changes: ['price'], otherwise: ['noOwnPrice', 'recover'] };
+export const CHECKS_DISCOUNT: Gives = {
+  changes: ['discount'],
+  otherwise: ['noOwnPrice', 'recover'],
+};
+/** A check that does not say of what: the readback says which one is proposed. */
+export const CHECKS_EITHER: Gives = { changes: ['price', 'discount'], otherwise: ['recover'] };
+/** A change that does not say of what: a quantity is asked for, and a review is read back. */
+export const CHANGES_SOMETHING: Gives = { changes: ['price', 'discount'], otherwise: ['howMany'] };
+export const NO_REQUEST: Gives = { changes: [], otherwise: ['notARequest'] };
+export const ASKS_WHICH: Gives = { changes: [], otherwise: ['which'] };
+export const NOT_ALL_HEARD: Gives = { changes: [], otherwise: ['notAllHeard'] };
+/** Words that may put the talk aside as well as an item. */
+export const SETTLES_NOTHING: Gives = { changes: [], otherwise: ['recover'] };
+
+/** An item of the catalog, with its quantity on the bill of `COFFEE_AT_THREE`. */
+export interface Subject {
+  readonly label: string;
+  readonly sku: string;
+  readonly on: number;
+}
+export const COFFEE: Subject = { label: 'Instant coffee', sku: 'COF-I', on: 3 };
+export const FILTER: Subject = { label: 'Filter coffee', sku: 'COF-F', on: 1 };
+export const BREAD: Subject = { label: 'Bread', sku: 'BRD', on: 1 };
+export const RICE: Subject = { label: 'Rice', sku: 'RIC', on: 1 };
+export const TEA: Subject = { label: 'Tea', sku: 'TEA', on: 1 };
+
+/** Every change a reply may propose for a line, with the change it is once it is worked out. */
+const everyProposalFor = (
+  { label }: Subject,
+  on: number,
+): readonly (readonly [Change, Answer])[] => [
+  [0, removal(label)],
+  ...[0, 1, 2, 3].map((quantity) => [quantity, setTo(label, quantity)] as const),
+  ...[-2, -1, 1, 2].map((delta) => [on + delta, changeBy(label, delta)] as const),
+  ['price', reviewOf(label, 'price')],
+  ['discount', reviewOf(label, 'discount')],
+];
+
+/** The change of a resolution, checked to be for the line of the item; null when it is none. */
+export function changeIn(h: Harness, resolution: Resolution, { sku }: Subject): Change | null {
+  if (resolution.kind !== 'change') return null;
+  const { lineId, proposal } = resolution.change;
+  expect(lineId).toBe(h.lineOf(sku));
+  switch (proposal.kind) {
+    case 'remove':
+      return 0;
+    case 'setQuantity':
+      return proposal.quantity;
+    case 'priceReview':
+      return 'price';
+    case 'discountReview':
+      return 'discount';
+  }
+}
+
+export function otherwiseOf(resolution: Resolution): string {
+  switch (resolution.kind) {
+    case 'refuse':
+      return resolution.reason;
+    case 'clarify':
+      return resolution.question.kind === 'whichItem' ? 'which' : 'howMany';
+    case 'recover':
+      return resolution.reason === 'clarificationLimit' ? 'limit' : 'recover';
+    default:
+      return resolution.kind;
+  }
+}
+
+/** Says the words once for each proposal, each on a call of its own that `begin` starts. */
+export async function expectGives(
+  words: string,
+  item: Subject,
+  gives: Gives,
+  begin: () => Promise<Harness>,
+  on = item.on,
+): Promise<void> {
+  const otherwise = new Set<string>();
+  for (const [proposed, answer] of everyProposalFor(item, on)) {
+    const h = await begin();
+    h.answer(answer);
+    const resolution = await h.say(words);
+    const change = changeIn(h, resolution, item);
+    expect(change, `${words} (${String(proposed)})`).toBe(
+      gives.changes.includes(proposed) ? proposed : null,
+    );
+    if (change === null) otherwise.add(otherwiseOf(resolution));
+  }
+  expect([...otherwise].sort(), words).toEqual([...gives.otherwise].sort());
+}

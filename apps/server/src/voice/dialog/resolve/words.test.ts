@@ -5,44 +5,25 @@ import type { SpokenItem } from '../../../services/facade.js';
 import { itemIdOf } from './items.js';
 import {
   affirms,
-  allowsRelative,
-  askedCounts,
-  asksOnlyForReview,
-  asksToKeep,
-  asksToRemove,
   bestItems,
-  changeDirection,
   countsIn,
   declines,
-  distinctCounts,
-  everyCountIn,
-  hasAction,
-  hasCount,
-  hasRelativeCue,
   hasTaskWords,
   isQuestionOnly,
   itemWords,
-  lineCountsIn,
-  mayBeRelative,
-  negatesAmount,
   negatesEveryAction,
   nounsOf,
   ordinalChoice,
   readWords,
-  reviewSubjectOf,
-  saysBoth,
-  speaksOfRemoval,
-  statesTarget,
   stem,
-  takesNothingAway,
-  tasksIn,
   tellsOfChange,
   tokenize,
 } from './words.js';
 
 /*
- * The application's own reading of the caller's words: questions, tasks, counts and the items
- * named. Each check can only turn a proposed action into a question or a refusal.
+ * The application's own reading of the caller's words: questions, words of a task, counts and the
+ * items named. Each check can only turn a proposed action into a question or a refusal. What a
+ * sentence gives in the end is in the tests that say it to the resolver.
  */
 
 function item(sku: string, name: string, unit: string, unitPlural: string): SpokenItem {
@@ -173,32 +154,6 @@ describe('[T04] questions', () => {
     expect(negatesEveryAction(readWords("They haven't removed the bread."))).toBe(true);
   });
 
-  it('[T04] words that ask for the item to go', () => {
-    for (const text of [
-      'Remove the bread.',
-      'Delete the bread.',
-      'Drop the bread.',
-      'Take the bread off.',
-      'Take out the bread.',
-      'Make it zero.',
-      'None.',
-      'I want the bread removed.',
-    ]) {
-      expect(asksToRemove(said(text))).toBe(true);
-    }
-    for (const text of [
-      'Make the coffee two.',
-      'Set the rice to one.',
-      'Check the bread price.',
-      "Don't remove the bread.",
-      'They removed the bread.',
-      'Take one.',
-      'Not zero, one.',
-    ]) {
-      expect(asksToRemove(said(text))).toBe(false);
-    }
-  });
-
   it('[T04] a change needs task words of its own: a task verb or a change by an amount', () => {
     for (const text of [
       'Remove the bread.',
@@ -247,12 +202,10 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
       'I noticed they added another coffee.',
     ]) {
       expect(hasTaskWords(said(text)), text).toBe(false);
-      expect(allowsRelative(said(text)), text).toBe(false);
-      expect(asksToRemove(said(text)), text).toBe(false);
     }
   });
 
-  it('[T04] words that ask whether a change happened carry no task, or only a check', () => {
+  it('[T04] words that ask whether a change happened only ask, or carry no task', () => {
     for (const text of [
       'I want to confirm the bread was removed.',
       'I need to know if the bread was removed.',
@@ -271,17 +224,6 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
     ]) {
       expect(hasTaskWords(said(text)), text).toBe(false);
     }
-    for (const text of [
-      'I want to check whether the coffee was changed to one.',
-      'Can you check if the bread was removed?',
-      'Could you check whether one coffee was taken off?',
-    ]) {
-      expect(asksOnlyForReview(said(text)), text).toBe(true);
-      expect(asksToRemove(said(text)), text).toBe(false);
-      expect(allowsRelative(said(text)), text).toBe(false);
-    }
-    expect(asksOnlyForReview(said('Check the coffee and make it one.'))).toBe(false);
-    expect(asksOnlyForReview(said('Remove the bread.'))).toBe(false);
   });
 
   it('[T04] words that ask for a change to stop or not to be done carry no task', () => {
@@ -295,24 +237,6 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
       "I don't want one more coffee.",
     ]) {
       expect(hasTaskWords(said(text)), text).toBe(false);
-    }
-    for (const text of [
-      'I want none of the coffee removed.',
-      'Remove none of the coffee.',
-      'Take none of the coffee off.',
-      'I want zero coffees removed.',
-    ]) {
-      expect(takesNothingAway(said(text)), text).toBe(true);
-      expect(asksToRemove(said(text)), text).toBe(false);
-    }
-    for (const text of [
-      'None.',
-      'Set the coffee to none.',
-      'Make it zero.',
-      'Remove it, none left.',
-    ]) {
-      expect(takesNothingAway(said(text)), text).toBe(false);
-      expect(asksToRemove(said(text)), text).toBe(true);
     }
   });
 
@@ -341,8 +265,6 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
     ]) {
       expect(hasTaskWords(said(text)), text).toBe(true);
     }
-    // "Stop" and "cancel" are still read as verbs of their own.
-    expect(hasAction(said('Stop watching the coffee.'))).toBe(true);
   });
 
   it('[T04] a verb of a change that does not ask for it now tells of one', () => {
@@ -360,146 +282,13 @@ describe('[T04] words that tell of a change, ask whether one happened, or ask fo
     }
   });
 
-  it('[T04] words that ask for something to stay', () => {
-    expect(asksToKeep(said('Keep the instant one.'))).toBe(true);
-    expect(asksToKeep(said('Leave the bread.'))).toBe(true);
-    expect(asksToKeep(said('Remove the coffee but keep the instant one.'))).toBe(true);
-    expect(asksToKeep(said('Remove the bread.'))).toBe(false);
-  });
-});
-
-describe('[T04] the subject of a review and the amount of a removal', () => {
-  it('[T04] the subject of a review: a price, a cost or money, or a discount or an offer', () => {
-    expect(reviewSubjectOf(said('Check the bread price.'))).toBe('price');
-    expect(reviewSubjectOf(said('How much does the bread cost?'))).toBe('price');
-    expect(reviewSubjectOf(said('Make the bread eighty rupees.'))).toBe('price');
-    expect(reviewSubjectOf(said('Make the bread ₹80.'))).toBe('price');
-    expect(reviewSubjectOf(said('Check the discount on the bread.'))).toBe('discount');
-    expect(reviewSubjectOf(said('Is the rice offer on?'))).toBe('discount');
-    expect(reviewSubjectOf(said('Make the coffee two.'))).toBeNull();
-    expect(reviewSubjectOf(said('Remove the bread.'))).toBeNull();
-    expect(reviewSubjectOf(said('Check the price and the discount.'))).toBeNull();
-  });
-
-  it('[T04] the counts of a line leave out amounts of money, times and "a" before a noun', () => {
-    expect(lineCountsIn(said('Make the bread eighty rupees.'))).toEqual([]);
-    expect(lineCountsIn(said('Make the bread ₹80.'))).toEqual([]);
-    expect(lineCountsIn(said('Check the price of a packet of tea.'))).toEqual([]);
-    expect(lineCountsIn(said('Check the bread price, one moment.'))).toEqual([]);
-    expect(lineCountsIn(said('Check the price of two coffees.'))).toEqual([2]);
-    expect(lineCountsIn(said('Check the price, not two.'))).toEqual([2]);
-    expect(tokenize('₹80').map((token) => token.text)).toEqual(['₹', '80']);
-  });
-
-  it('[T04] words of taking away, in any form', () => {
-    for (const text of ['Remove the bread.', 'They took it off.', 'Make it zero.', 'None.']) {
-      expect(speaksOfRemoval(said(text)), text).toBe(true);
-    }
-    for (const text of ['Check the bread price.', 'Make the coffee two.', 'Take one.']) {
-      expect(speaksOfRemoval(said(text)), text).toBe(false);
-    }
-  });
-
-  it('[T04] a negation that reaches a count, "both" or "all"', () => {
-    for (const text of [
-      'Remove the coffee, but not both.',
-      'Remove the coffee, not two.',
-      'Remove the coffee, not all of it.',
-      "Don't remove both.",
-    ]) {
-      expect(negatesAmount(said(text)), text).toBe(true);
-    }
-    for (const text of [
-      'Remove the coffee.',
-      'Remove both coffees.',
-      'Remove all the coffee.',
-      'Not now, one moment.',
-    ]) {
-      expect(negatesAmount(said(text)), text).toBe(false);
-    }
-    expect(saysBoth(said('Remove both coffees.'))).toBe(true);
-    expect(saysBoth(said('Remove the coffee.'))).toBe(false);
-  });
-});
-
-describe('[T04] tasks', () => {
-  it('[T04] two task verbs, or a task and a question, in two parts are two tasks', () => {
-    expect(tasksIn(readWords('Remove the bread and make the coffee one.'), WORDS)).toEqual([
-      id('BRD'),
-      id('COF-I'),
-      id('COF-F'),
-    ]);
-    expect(tasksIn(readWords('Take the rice off, then what is the total?'), WORDS)).toEqual([
-      id('RIC'),
-    ]);
-    expect(tasksIn(readWords('Remove it. Change it to two.'), WORDS)).toEqual([]);
-    expect(tasksIn(readWords('Remove the bread and tell me the total.'), WORDS)).toEqual([
-      id('BRD'),
-    ]);
-    expect(tasksIn(readWords('Remove the rice, then could you tell me the total?'), WORDS)).toEqual(
-      [id('RIC')],
-    );
-    expect(tasksIn(readWords('Watch the rice. Also tell me the total.'), WORDS)).toEqual([
-      id('RIC'),
-    ]);
-  });
-
-  it('[T04] two parts naming different items are two tasks', () => {
-    expect(tasksIn(readWords('Remove the bread and the tea.'), WORDS)).toEqual([
-      id('BRD'),
-      id('TEA'),
-    ]);
-    expect(tasksIn(readWords('How much are the coffee and the rice?'), WORDS)).toEqual([
-      id('COF-I'),
-      id('COF-F'),
-      id('RIC'),
-    ]);
-  });
-
-  it('[T04] a comma splits two tasks, and a price and a discount are two reviews', () => {
-    expect(tasksIn(readWords('Remove the bread, make the coffee one.'), WORDS)).toEqual([
-      id('BRD'),
-      id('COF-I'),
-      id('COF-F'),
-    ]);
-    expect(tasksIn(readWords('Check the bread price and discount.'), WORDS)).toEqual([id('BRD')]);
-    expect(tasksIn(readWords('Check the price and the discount of the bread.'), WORDS)).toEqual([
-      id('BRD'),
-    ]);
-    for (const text of [
-      'Okay, remove the bread.',
-      'Remove the coffee, the instant one.',
-      'No, remove the bread, not the rice.',
-      'Check the bread price, please.',
-    ]) {
-      expect(tasksIn(readWords(text), WORDS)).toBeNull();
-    }
-  });
-
-  it('[T04] one task stays one task', () => {
-    for (const text of [
-      'Remove the bread.',
-      'Remove the instant one, please.',
-      'Remove the bread and butter.',
-      'Remove the rice and not the tea.',
-      'Turn on repeat alerts and turn off discount alerts.',
-      'Watch the coffee and tell me when it changes.',
-      'Watch the rice and let me know if it goes up.',
-      'Follow the tea and tell me as soon as it changes.',
-      'Okay and remove the bread.',
-    ]) {
-      expect(tasksIn(readWords(text), WORDS)).toBeNull();
-    }
-  });
-
   it('[F04] a negated task verb asks for nothing to be done', () => {
     expect(negatesEveryAction(readWords("Don't remove the rice."))).toBe(true);
     expect(negatesEveryAction(readWords('Please do not remove the rice.'))).toBe(true);
     expect(negatesEveryAction(readWords("Don't remove the rice, remove the bread."))).toBe(false);
     expect(negatesEveryAction(readWords('Remove the rice.'))).toBe(false);
     expect(negatesEveryAction(readWords('The rice.'))).toBe(false);
-    expect(hasAction(readWords("Don't remove the rice."))).toBe(false);
-    expect(hasAction(readWords('Take it off.'))).toBe(true);
+    expect(negatesEveryAction(readWords('Take it off.'))).toBe(false);
   });
 
   it('[F04] a negation reaches a task verb anywhere in its clause', () => {
@@ -534,6 +323,10 @@ describe('[T04] items named', () => {
     expect(named('Everything except the tea.')).toEqual([]);
   });
 
+  it('[T04] the rupee sign is a word of its own', () => {
+    expect(tokenize('₹80').map((token) => token.text)).toEqual(['₹', '80']);
+  });
+
   it('[T15] text the redaction removed is a break in the words', () => {
     expect(tokenize(`four ${REDACTION_MARKER} remove`).map((token) => token.text)).toEqual([
       'four',
@@ -553,11 +346,11 @@ describe('[T04] items named', () => {
 
 describe('[T04] counts and choices', () => {
   it('[T04] a count is a number or a word for one, never a size', () => {
-    expect(hasCount(readWords('Make it 2.'))).toBe(true);
-    expect(hasCount(readWords('Two more.'))).toBe(true);
-    expect(hasCount(said('Take a packet off.'))).toBe(true);
-    expect(hasCount(readWords('The 200 g coffee.'))).toBe(false);
-    expect(hasCount(readWords('Fewer coffees.'))).toBe(false);
+    expect(countsIn(readWords('Make it 2.'))).toEqual([2]);
+    expect(countsIn(readWords('Two more.'))).toEqual([2]);
+    expect(countsIn(said('Take a packet off.'))).toEqual([1]);
+    expect(countsIn(readWords('The 200 g coffee.'))).toEqual([]);
+    expect(countsIn(readWords('Fewer coffees.'))).toEqual([]);
   });
 
   it('[T04] "one" that stands for an item is not a count', () => {
@@ -603,60 +396,6 @@ describe('[T04] counts and choices', () => {
     ]) {
       expect(countsIn(said(text))).toEqual([]);
     }
-  });
-
-  it('[T04] the counts asked for: the one count said, or the one fixed as the target with "to"', () => {
-    expect(askedCounts(said('Make it one.'))).toEqual([1]);
-    expect(askedCounts(said('Make it two, two packets.'))).toEqual([2]);
-    expect(askedCounts(said('Change it from three to one.'))).toEqual([1]);
-    expect(askedCounts(said('Make it one or two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('Make it two to three.'))).toEqual([2, 3]);
-    expect(askedCounts(said('Take one off, I have two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('One moment.'))).toEqual([]);
-    expect(distinctCounts(said('Change it from three to one.'))).toEqual([3, 1]);
-    expect(statesTarget(said('Change it from three to one.'))).toBe(true);
-  });
-
-  it('[T04] a count after "to" fixes the target only when every other count is the "from" count of the same range', () => {
-    expect(askedCounts(said('Change it from two to one.'))).toEqual([1]);
-    expect(askedCounts(said('Change it to one from three.'))).toEqual([1]);
-    expect(askedCounts(said('Reduce it to one, one packet.'))).toEqual([1]);
-    expect(askedCounts(said('Change it to one, no, two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('Change it to one or two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('Change it to one, I mean two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('Change it to one and then to two.'))).toEqual([1, 2]);
-    expect(askedCounts(said('Change it from three to one, no, two.'))).toEqual([3, 1, 2]);
-  });
-
-  it('[T04] a check that can only refuse reads every number and every form of a verb', () => {
-    expect(everyCountIn(said('Make the coffee one, not two.'))).toEqual([1, 2]);
-    expect(everyCountIn(said('One moment.'))).toEqual([1]);
-    // "They're taking one" asks for no change by an amount, but its count is never one to keep.
-    expect(allowsRelative(said("They're taking one."))).toBe(false);
-    expect(mayBeRelative(said("They're taking one."))).toBe(true);
-    expect(mayBeRelative(said('Remove one.'))).toBe(true);
-    expect(mayBeRelative(said('Keep one.'))).toBe(false);
-  });
-
-  it('[T04] a change by an amount, its way, and a target said with "to"', () => {
-    expect(hasRelativeCue(said('One fewer coffee.'))).toBe(true);
-    expect(hasRelativeCue(said('Take one coffee off.'))).toBe(true);
-    expect(hasRelativeCue(said('Add two.'))).toBe(true);
-    expect(hasRelativeCue(said('Take the coffee off.'))).toBe(false);
-    expect(hasRelativeCue(said('Remove one coffee.'))).toBe(false);
-    expect(hasRelativeCue(said('Reduce the coffee to one.'))).toBe(false);
-    expect(hasRelativeCue(said('Take it down to one.'))).toBe(false);
-    expect(allowsRelative(said('Remove one coffee.'))).toBe(true);
-    expect(allowsRelative(said('Drop the coffee to one.'))).toBe(false);
-    expect(allowsRelative(said('Make it one.'))).toBe(false);
-    expect(statesTarget(said('Change it to one.'))).toBe(true);
-    expect(statesTarget(said('Add one to the coffee.'))).toBe(false);
-    expect(changeDirection(said('One fewer coffee.'))).toBe('down');
-    expect(changeDirection(said('Take one coffee off.'))).toBe('down');
-    expect(changeDirection(said('Remove one coffee.'))).toBe('down');
-    expect(changeDirection(said('Add another one.'))).toBe('up');
-    expect(changeDirection(said('Take one coffee.'))).toBeNull();
-    expect(changeDirection(said('Take one more off.'))).toBeNull();
   });
 
   it('[T04] an answer may choose an offered item by order', () => {

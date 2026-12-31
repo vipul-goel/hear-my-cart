@@ -1,13 +1,15 @@
 import {
   INTENT_FAILURES,
-  MIN_QUANTITY,
   type Intent,
   type IntentFailure,
   type IntentRef,
+  type IntentRequest,
+  type OpenQuestion as ProposedQuestion,
 } from '@hear-my-cart/contracts';
 
 import {
   MAX_UTTERANCE_LENGTH,
+  REDACTION_MARKER,
   buildIntentContext,
   redactForModel,
   type IntentCandidateInput,
@@ -22,15 +24,26 @@ import type {
   SpokenItem,
 } from '../../../services/facade.js';
 import type {
+  Beside,
   ClarifyQuestion,
   CreateResolver,
   DialogDeps,
+  LeftRequest,
   Resolution,
   ResolveInput,
+  ResolveRefusal,
 } from '../types.js';
-import { readRequest, wordsAskFor, type Hearing } from './forms.js';
-import { billOf, spokenItems, type Bill, type ItemId } from './items.js';
-import { checkDraftWords, wantsCount } from './relative.js';
+import { billOf, itemIdOf, spokenItems, type Bill, type ItemId } from './items.js';
+import {
+  itemsOfOne,
+  lineFactOf,
+  needsItems,
+  openQuestion,
+  questionsAmong,
+  type AskedQuestion,
+  type QuestionWords,
+} from './questions.js';
+import { checkDraftWords, sayOnlyHowMany, wantsCount, type WordsAboutItem } from './relative.js';
 import {
   clarifyOrRecover,
   recoverFrom,
@@ -48,29 +61,37 @@ import {
   startsNewTask,
   turnText,
   type Memory,
+  type Pending,
+  type Reference,
   type Ticket,
 } from './refs.js';
 import { clarifyText } from './spoken.js';
+import {
+  aboutItem,
+  asksForChange,
+  isSameTask,
+  onlySaysYes,
+  otherRequests,
+  readSentence,
+  saysHowMany,
+  saysNoNumber,
+  saysNothing,
+  saysOneNumber,
+  statesSomething,
+  wordsAbout,
+  type AboutItem,
+  type OtherRequest,
+  type Sentence,
+  type Shelf,
+} from './tasks.js';
 import { checkLine, checkShape } from './validate.js';
 import {
-  asksToKeep,
-  countsIn,
   declines,
-  everyCountIn,
-  hasIndefiniteAmount,
   hasTaskWords,
-  isQuestionOnly,
   itemWords,
-  mayBeRelative,
   mentionsIn,
-  negatesEveryAction,
   nounsOf,
   readWords,
-  saysNone,
-  speaksOfPrice,
-  takesNothingAway,
-  tasksIn,
-  tellsOfChange,
   type ItemWords,
   type Mentions,
   type Said,
@@ -92,9 +113,9 @@ export { CLARIFICATION_LIMIT } from './recovery.js';
  * intent provider for one proposal, and checks that proposal against the view as it is when the
  * reply comes back. The model only interprets: every item, count and fact the resolution carries
  * comes from the view and the application's checks, and an unclear target ends in a question,
- * never an action. A change is given only when the caller's own words take one of the closed
- * request or answer forms of `forms.ts` and the proposal is exactly what that form asks for; any
- * other words give no change, whatever the proposal. It never drafts, sends or changes anything; it
+ * never an action. A change is given only as it was proposed, for the line it was proposed for; the
+ * caller's own words can refuse it or have a question asked, and never alter it. No list of
+ * sentences or verbs is a condition for a change. It never drafts, sends or changes anything; it
  * only says what the utterance leads to. Nothing the caller or the model said is logged or spoken.
  */
 
@@ -114,11 +135,6 @@ const UNSUPPORTED: Resolution = Object.freeze({
 });
 /** What a caller who is done gets is the conversation's to say. */
 const FINISH: Resolution = Object.freeze({ kind: 'finish' });
-const ONE_THING_AT_A_TIME: Resolution = Object.freeze({
-  kind: 'refuse',
-  reason: 'oneThingAtATime',
-  item: null,
-});
 
 /** A reply as the resolver takes it: the provider's proposal, read defensively. */
 type Reply =
@@ -137,33 +153,22 @@ function readReply(value: unknown): Reply {
   return { ok: false, failure: failure ?? 'invalid' };
 }
 
-/** The product label a candidate is sent under: the catalog's name and size. */
+/** The product label an item is sent under: the catalog's name and size. */
 function labelOf(item: SpokenItem): string {
   return `${item.name} ${item.size}`;
 }
 
-/** The kinds that are about one item, or about items the words may name. */
-function aboutItems(intent: Intent): boolean {
-  switch (intent.kind) {
-    case 'query':
-      return (
-        intent.field !== 'total' &&
-        intent.field !== 'repeats' &&
-        intent.field !== 'changes' &&
-        intent.field !== 'status'
-      );
-    case 'watch':
-    case 'quantityDraft':
-    case 'relativeQuantityDraft':
-    case 'removeDraft':
-    case 'reviewDraft':
-    case 'clarify':
-    case 'finish':
-    case 'unsupported':
-      return true;
-    default:
-      return false;
-  }
+/**
+ * The kinds that end with "not on the bill" when the words name only items off it. Questions are
+ * answered about such items too, and a request is checked against the part of the words it is in.
+ */
+function endsOffBill(intent: Intent): boolean {
+  return (
+    intent.kind === 'watch' ||
+    intent.kind === 'finish' ||
+    intent.kind === 'unsupported' ||
+    (intent.kind === 'clarify' && intent.change === undefined)
+  );
 }
 
 /** An alerts resolution with exactly the settings the intent carries. */
@@ -176,14 +181,6 @@ function alertsOf(intent: Extract<Intent, { kind: 'alerts' }>): Resolution {
 }
 
 /**
- * True when the words may make a change by themselves: they carry a task of their own, and are
- * neither a question nor a negation of every task they name.
- */
-function mayChange(said: Said): boolean {
-  return !isQuestionOnly(said) && hasTaskWords(said) && !negatesEveryAction(said);
-}
-
-/**
  * A length past the limit of what the model receives. Up to it nothing is cut, so the utterance
  * redacted to it and to the limit differ only when the limit cut the words.
  */
@@ -192,11 +189,17 @@ const UNCUT_LENGTH = 2 * MAX_UTTERANCE_LENGTH;
 /** Everything one utterance is checked with, once the reply is back. */
 interface Turn {
   readonly said: Said;
-  /** False when the length limit cut what the caller said: see `Hearing.whole`. */
-  readonly whole: boolean;
-  readonly asker: Asker;
+  /** How much of what the caller said was read. */
+  readonly heard: 'all' | 'cut' | 'redacted';
+  /** The caller's words as they are kept for a later turn. */
+  readonly text: string;
+  /** `text` does not hold all the caller said: such words never complete a request. */
+  readonly partly: boolean;
   readonly bill: Bill;
+  readonly shelf: Shelf;
   readonly mentions: Mentions;
+  /** The words, as the tasks they hold. */
+  readonly sentence: Sentence;
   /** The memory for this utterance: without the pending question when it starts a new task. */
   readonly memory: Memory;
   /** The memory before this utterance. */
@@ -208,40 +211,44 @@ function catalogWords(bill: Bill): ItemWords[] {
   return [...bill.items.values()].map(itemWords);
 }
 
-/** The items the words name, as the bill shows them now. */
-function mentionsOn(said: Said, bill: Bill): Mentions {
-  return mentionsIn(said, catalogWords(bill), (id) => bill.lines.has(id));
+const shelfOf = (bill: Bill): Shelf => ({
+  items: catalogWords(bill),
+  isOnBill: (id) => bill.lines.has(id),
+});
+
+/** What the words mean when they name no item: the call's question, or the latest reference. */
+const NO_MENTIONS: Mentions = Object.freeze({ onBill: [], offBill: [] });
+const rememberedBy = (turn: Turn): Reference =>
+  referenceFor(turn.said, NO_MENTIONS, turn.memory, turn.bill);
+
+/**
+ * Words that ask for nothing to be done. Every item they name becomes the latest reference, and not
+ * only the one the refusal says: after "How much are the coffee and the rice?", "it" may be either.
+ */
+function noRequest(turn: Turn, ids: readonly ItemId[]): Outcome {
+  const outcome = refusing(turn, 'notARequest', ids);
+  return turn.mentions.onBill.length > 1
+    ? { ...outcome, memory: remember(turn.mentions.onBill, turn.text, null, turn.memory.recent) }
+    : outcome;
 }
 
 /** A resolution that ends the task. The items it is about become the latest reference. */
 function ending(turn: Turn, resolution: Resolution, items: readonly ItemId[] = []): Outcome {
   const about = items.length > 0 ? items : turn.mentions.onBill;
-  return { resolution, memory: remember(about, turn.asker.text, null, turn.memory.recent) };
+  return { resolution, memory: remember(about, turn.text, null, turn.memory.recent) };
 }
 
 /**
- * The recovery prompt. The task stays as it was: a pending question it continues stays pending.
- * Items on the bill that the words name still become the latest reference.
+ * The recovery prompt, for a reply that failed or cannot be used and for words that say nothing of
+ * what is wanted. Words that were understood get a refusal with its reason or a question back
+ * instead. The task stays as it was: a pending question it continues stays pending. Items on the
+ * bill that the words name still become the latest reference.
  */
 function recovering(turn: Turn, resolution: Resolution): Outcome {
   return {
     resolution,
-    memory: remember(
-      turn.mentions.onBill,
-      turn.asker.text,
-      turn.memory.pending,
-      turn.memory.recent,
-    ),
+    memory: remember(turn.mentions.onBill, turn.text, turn.memory.pending, turn.memory.recent),
   };
-}
-
-/**
- * An answer that declines the call's question or drops the task ("no", "never mind", "cancel"):
- * the recovery prompt, and the task and every assumption are forgotten. The prompt offers the
- * keypad options, or while a confirmation is pending, no key: its question is read again after it.
- */
-function declined(): Outcome {
-  return { resolution: UNUSABLE_REPLY, memory: EMPTY_MEMORY };
 }
 
 /** Help and repeat: nothing is remembered differently. */
@@ -249,10 +256,29 @@ function unchanged(turn: Turn, resolution: Resolution): Outcome {
   return { resolution, memory: turn.before };
 }
 
-function notOnBill(turn: Turn, ids: readonly ItemId[]): Outcome {
+/** A refusal that ends the task. It names the item when exactly one is given. */
+function refusing(turn: Turn, reason: ResolveRefusal, ids: readonly ItemId[] = []): Outcome {
   const [item] = ids.length === 1 ? spokenItems(turn.bill, ids) : [];
-  return ending(turn, { kind: 'refuse', reason: 'notOnBill', item: item ?? null }, ids);
+  return ending(turn, { kind: 'refuse', reason, item: item ?? null }, ids);
 }
+
+/**
+ * An answer that declines the call's question or drops the task ("no", "never mind", "cancel"):
+ * the task and every assumption are forgotten.
+ */
+function declined(): Outcome {
+  return {
+    resolution: { kind: 'refuse', reason: 'declined', item: null },
+    memory: EMPTY_MEMORY,
+  };
+}
+
+/** The utterance as the memory keeps it behind a question back. */
+const askerOf = (turn: Turn, forChange: boolean): Asker => ({
+  text: turn.text,
+  asking: !forChange || turn.partly,
+  ...(turn.partly ? { partly: true } : {}),
+});
 
 /**
  * "Which ... do you mean?". `forChange` says whether it belongs to a change, as the place that
@@ -263,7 +289,7 @@ function askWhich(turn: Turn, items: readonly ItemId[], forChange: boolean): Out
   return clarifyOrRecover(
     turn.memory,
     { kind: 'whichItem', items, question, questionText: clarifyText(question), forChange },
-    turn.asker,
+    askerOf(turn, forChange),
   );
 }
 
@@ -279,114 +305,136 @@ function askHowMany(turn: Turn, id: ItemId): Outcome {
   return clarifyOrRecover(
     turn.memory,
     { kind: 'howManyRemain', items: [id], question, questionText, forChange: true },
-    turn.asker,
+    askerOf(turn, true),
   );
 }
 
 /**
- * The model asked for a clarification: the application chooses what to ask about. "How many
- * should remain?" belongs to a change, and so does the question that takes its place when its
- * item cannot be said (see `askHowMany`). Any other "Which ... do you mean?" does exactly when the
- * words were all read and take one of the closed request forms (see `readRequest`), such as
- * "remove coffee". Words the length limit cut never have the mark, whatever is left after the cut:
- * only the whole of what the caller said can take a form here, and no answer completes a change
- * from words that were not all read. Other words keep their question, whatever verbs they use
- * ("add up the coffees", "remove the coffee I was tracking"), while a request is open too, and no
- * answer to it completes a change (see `wordsAskFor`).
+ * True when the words were all read and ask for a change, whatever the reply is. Only then does a
+ * question back belong to a change on the way to an answer about the bill, to a watch, or for a
+ * clarification with no request in it ("remove coffee"). Other words keep their question while a
+ * request is open too, whatever verbs they use ("add up the coffees", "put a watch on the coffee"),
+ * and no answer to it completes a change.
+ */
+const readsAsChange = (turn: Turn): boolean => turn.heard === 'all' && asksForChange(turn.sentence);
+
+/** True when the words ask for something by themselves, rather than only answer a question. */
+const asksItself = (turn: Turn): boolean =>
+  turn.sentence.parts.some((part) => part.kind === 'request');
+
+/**
+ * True when the words answer a question of the call and decline it. A request of their own is one,
+ * also with "no" before it, and so is a number after "How many should remain?". An item after "no"
+ * ("no, the filter one") is a refusal all the same: it may be the item that is not meant.
+ */
+function declinesQuestion(turn: Turn): boolean {
+  const pending = turn.before.pending;
+  if (pending === null || !declines(turn.said) || asksItself(turn)) return false;
+  return !(pending.kind === 'howManyRemain' && saysHowMany(turn.sentence));
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Questions, watches and clarifications
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The model asked for a clarification and named no request: the application chooses what to ask
+ * about. "How many should remain?" belongs to a change, and any other question exactly when the
+ * words ask for one (see `readsAsChange`).
  */
 function clarification(turn: Turn): Outcome {
   const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
-  if (reference.kind === 'notOnBill') return notOnBill(turn, reference.ids);
+  if (reference.kind === 'notOnBill') return refusing(turn, 'notOnBill', reference.ids);
   const items = itemsOf(reference);
   const [only] = items;
   const answeringAQuestion = turn.memory.pending?.asking === true && !hasTaskWords(turn.said);
   if (items.length === 1 && only !== undefined && wantsCount(turn.said) && !answeringAQuestion) {
     return askHowMany(turn, only);
   }
-  return askWhich(
+  return askWhich(turn, items, readsAsChange(turn));
+}
+
+/** A watch of one item: a line on the bill that the words, the memory and the reply agree on. */
+function watch(turn: Turn, target: ItemId): Outcome {
+  const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
+  if (reference.kind === 'notOnBill') return refusing(turn, 'notOnBill', reference.ids);
+  if (reference.kind === 'ask') return askWhich(turn, reference.items, readsAsChange(turn));
+  if (reference.id !== target) return recovering(turn, UNUSABLE_REPLY);
+  const line = turn.bill.lines.get(target);
+  if (line === undefined) return refusing(turn, 'notOnBill', [target]);
+  return ending(turn, { kind: 'watch', lineId: line.lineId }, [target]);
+}
+
+const questionWords = (turn: Turn): QuestionWords => ({
+  bill: turn.bill,
+  mentions: turn.mentions,
+  sentence: turn.sentence,
+  remembered: rememberedBy(turn),
+});
+
+/**
+ * A question that stands alone. One fact of one line on the bill is a `query`; every other question
+ * is an open one, also about an item that is not on the bill.
+ */
+function oneQuestion(turn: Turn, question: AskedQuestion): Outcome {
+  const found = needsItems(question)
+    ? itemsOfOne(question.ids, questionWords(turn))
+    : { kind: 'items' as const, ids: [] };
+  if (found.kind === 'which') return askWhich(turn, found.items, readsAsChange(turn));
+  const [only] = found.ids;
+  const line = found.ids.length === 1 && only !== undefined ? turn.bill.lines.get(only) : undefined;
+  const field = lineFactOf(question.ask);
+  if (line !== undefined && field !== null) {
+    const asked: Question = { field, lineId: line.lineId };
+    return ending(turn, { kind: 'query', question: asked }, found.ids);
+  }
+  return ending(
     turn,
-    items,
-    turn.whole && readRequest(turn.said, catalogWords(turn.bill)) !== null,
+    { kind: 'questions', questions: [openQuestion(question, found.ids, turn.bill)], more: false },
+    found.ids,
   );
 }
 
-/**
- * The line an intent about one item names, once the words and the memory agree on it: the item
- * the reference gives must be the one the reply names. Otherwise the outcome to give instead,
- * which may be "Which ... do you mean?": it belongs to a change when `forChange` is set, which the
- * place that calls it decides: always on the way to a change, and on the way to an answer about
- * the bill or a watch exactly when the words take a request form (see `aboutOneItem`).
- */
-function targetLine(
+/** Several questions of one sentence: the first three, in the order asked. */
+function severalQuestions(turn: Turn, asked: readonly AskedQuestion[]): Outcome {
+  const { questions, more, ids } = questionsAmong(asked, [], questionWords(turn));
+  return ending(turn, { kind: 'questions', questions, more }, ids);
+}
+
+/** A question about one fact: of the whole bill, of every discount, of the request or of an item. */
+function query(
   turn: Turn,
+  intent: Extract<Intent, { kind: 'query' }>,
   target: ItemId | null,
-  forChange: boolean,
-): { readonly ok: true; readonly id: ItemId } | { readonly ok: false; readonly outcome: Outcome } {
-  const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
-  switch (reference.kind) {
-    case 'notOnBill':
-      return { ok: false, outcome: notOnBill(turn, reference.ids) };
-    case 'ask':
-      return { ok: false, outcome: askWhich(turn, reference.items, forChange) };
-    case 'item':
-      return reference.id === target
-        ? { ok: true, id: reference.id }
-        : { ok: false, outcome: recovering(turn, UNUSABLE_REPLY) };
+): Outcome {
+  const { field } = intent;
+  if (field === 'status') return ending(turn, { kind: 'status' });
+  if (field === 'total' || field === 'repeats' || field === 'changes') {
+    return ending(turn, { kind: 'query', question: { field } });
   }
+  // A discount question without an item lists every discount, unless it names an item off the bill.
+  if (field === 'discount' && target === null && turn.mentions.offBill.length === 0) {
+    return ending(turn, { kind: 'query', question: { field } });
+  }
+  return oneQuestion(turn, {
+    ask: field,
+    of: 'named',
+    ids: target === null ? [] : [target],
+    number: 0,
+  });
 }
 
-/**
- * A question about one item, or a watch of one. "Which ... do you mean?" on the way belongs to a
- * change exactly when the words take one of the closed request forms (see `readRequest`), whether
- * the reply is a question or a watch: unless the words cannot make a change at all (see
- * `Asker.asking`), an answer to it could then lead to the change they ask for (see `wordsAskFor`),
- * as after "remove coffee" or "can they check the coffee price?". For any other words it does not,
- * whatever verbs they use ("check how many coffees are on the bill", "put a watch on the coffee").
- */
-function aboutOneItem(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
-  const found = targetLine(turn, target, readRequest(turn.said, catalogWords(turn.bill)) !== null);
-  if (!found.ok) return found.outcome;
-  const line = turn.bill.lines.get(found.id);
+/* ------------------------------------------------------------------------------------------ *
+ * Requests
+ * ------------------------------------------------------------------------------------------ */
+
+type Draft = Exclude<IntentRequest, { kind: 'clarify' }>;
+
+/** The change of a line, exactly as proposed, once nothing in the words speaks against it. */
+function proposedChange(turn: Turn, intent: Draft, line: LineFacts, id: ItemId): Outcome {
   const checked = checkLine(intent, line);
-  if (!checked.ok) {
-    const [item] = spokenItems(turn.bill, [found.id]);
-    return ending(turn, { kind: 'refuse', reason: checked.refusal, item: item ?? null }, [
-      found.id,
-    ]);
-  }
-  if (intent.kind === 'watch') {
-    return ending(turn, { kind: 'watch', lineId: checked.line.lineId }, [found.id]);
-  }
-  if (intent.kind !== 'query' || intent.field === 'status') return recovering(turn, UNUSABLE_REPLY);
-  const question: Question = { field: intent.field, lineId: checked.line.lineId };
-  return ending(turn, { kind: 'query', question }, [found.id]);
-}
-
-/** What the caller's words are checked with, for the closed forms of `wordsAskFor`. */
-function hearingOf(turn: Turn): Hearing {
-  return {
-    said: turn.said,
-    whole: turn.whole,
-    items: catalogWords(turn.bill),
-    isOnBill: (id) => turn.bill.lines.has(id),
-    pending: turn.memory.pending,
-  };
-}
-
-/**
- * The change of a line once every check of the words passed: what the line state allows, and only
- * when the caller's words take one of the closed request or answer forms that asks for exactly this
- * change (see `wordsAskFor`). Any other words give the recovery prompt, whatever the proposal.
- */
-function proposedChange(turn: Turn, intent: Intent, line: LineFacts, id: ItemId): Outcome {
-  const checked = checkLine(intent, line);
-  if (!checked.ok) {
-    return ending(turn, { kind: 'refuse', reason: checked.refusal, item: line.item }, [id]);
-  }
+  if (!checked.ok) return refusing(turn, checked.refusal, [id]);
   if (checked.proposal === null) return recovering(turn, UNUSABLE_REPLY);
-  if (!wordsAskFor(hearingOf(turn), { intent, target: id, current: line.quantity })) {
-    return recovering(turn, UNUSABLE_REPLY);
-  }
   return ending(
     turn,
     { kind: 'change', change: { lineId: checked.line.lineId, proposal: checked.proposal } },
@@ -394,89 +442,381 @@ function proposedChange(turn: Turn, intent: Intent, line: LineFacts, id: ItemId)
   );
 }
 
-/**
- * An answer to "How many should remain?": only a count it says can make a change, and the
- * proposal must be exactly that count as the quantity that should remain ("none" or zero is a
- * removal). Words of a change by an amount ("one fewer", "take one off"), a count said with a
- * verb of taking away in any form ("remove one", "drop one"), "none" or zero said with such a
- * verb ("take none off"), words that tell of a change ("they made it one"), or words about a
- * price make none: such a count is never the count to keep, and the question stays open. An
- * answer with no single count it asks for ("a few", "one or two", "one moment", "not two") is
- * asked again, as the next clarification of the task.
- */
-function countAnswer(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
-  const said = turn.said;
-  const noCount =
-    mayBeRelative(said) || speaksOfPrice(said) || takesNothingAway(said) || tellsOfChange(said);
-  if (noCount) return recovering(turn, UNUSABLE_REPLY);
-  const found = targetLine(turn, target, true);
-  if (!found.ok) return found.outcome;
-
-  // The count must be one the answer asks for, and the only number it says: "One." or "None.",
-  // never "one moment", "not two" or "from three to one".
-  const asked = new Set(countsIn(said));
-  const every = new Set(everyCountIn(said));
-  if (saysNone(said)) {
-    asked.add(MIN_QUANTITY);
-    every.add(MIN_QUANTITY);
-  }
-  const [count] = asked;
-  if (count === undefined || every.size > 1 || hasIndefiniteAmount(said)) {
-    return askHowMany(turn, found.id);
-  }
-  const proposed =
-    intent.kind === 'quantityDraft'
-      ? intent.absoluteQuantity
-      : intent.kind === 'removeDraft'
-        ? MIN_QUANTITY
-        : undefined;
-  if (proposed !== count) return recovering(turn, UNUSABLE_REPLY);
-
-  const line = turn.bill.lines.get(found.id);
-  if (line === undefined) return notOnBill(turn, [found.id]);
-  return proposedChange(turn, intent, line, found.id);
-}
-
-/** A change of one line: checked against the words, the memory and the line as it is now. */
-function change(turn: Turn, intent: Intent, target: ItemId | null): Outcome {
-  const said = turn.said;
-  // An utterance that follows the call's question and declines it never becomes a change; the
-  // task ends with it.
-  if (turn.before.pending !== null && declines(said)) return declined();
-  // A question never becomes a change, nor do words that ask for nothing to be done.
-  if (isQuestionOnly(said) || negatesEveryAction(said)) return recovering(turn, UNUSABLE_REPLY);
-
-  const pending = turn.memory.pending;
-  if (pending?.kind === 'howManyRemain') return countAnswer(turn, intent, target);
-  // Words with no task of their own ("two coffees", "the instant one") make a change only as the
-  // answer to the call's question on a task whose own words asked for one: "Remove coffee.",
-  // "Which coffee do you mean ...?", "The instant one.". An answer that tells of a change, asks
-  // for one to stop, or asks for an item to stay never names the item: "they removed the instant
-  // one", "hold off on removing the instant one", "leave the instant one".
-  const own = hasTaskWords(said);
-  if (!own && (pending === null || pending.asking)) return recovering(turn, UNUSABLE_REPLY);
-  if (!own && (tellsOfChange(said) || asksToKeep(said))) return recovering(turn, UNUSABLE_REPLY);
-
-  // A question back from here on belongs to a change, however long the words.
-  const found = targetLine(turn, target, true);
-  if (!found.ok) return found.outcome;
-  const line = turn.bill.lines.get(found.id);
-  if (line === undefined) return notOnBill(turn, [found.id]);
-
-  // The words the change must fit: the utterance's own, or the task's words with the answer.
-  const words =
-    own || pending === null ? said : readWords(`${pending.taskText}. ${said.text}`, said.nouns);
+/** A proposed change against the words that are about its item. */
+function draftFrom(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem): Outcome {
+  const line = turn.bill.lines.get(id);
+  if (line === undefined) return refusing(turn, 'notOnBill', [id]);
   switch (checkDraftWords(intent, words, line.quantity)) {
+    case 'ok':
+      return proposedChange(turn, intent, line, id);
+    case 'howManyRemain':
+      return askHowMany(turn, id);
     case 'price':
-      return ending(turn, UNSUPPORTED, [found.id]);
+      return refusing(turn, 'noOwnPrice', [id]);
+    case 'notARequest':
+      return noRequest(turn, [id]);
     case 'unusable':
       return recovering(turn, UNUSABLE_REPLY);
-    case 'howManyRemain':
-      return askHowMany(turn, found.id);
-    case 'ok':
-      return proposedChange(turn, intent, line, found.id);
   }
 }
+
+/** What stands in the way of a request about an item, once the words are read; null for nothing. */
+function againstItem(turn: Turn, about: AboutItem): Outcome | null {
+  switch (about.kind) {
+    case 'agreed':
+      return null;
+    case 'which':
+      return askWhich(turn, about.items, true);
+    case 'notOnBill':
+      return refusing(turn, 'notOnBill', about.ids);
+    case 'notARequest':
+      return noRequest(turn, about.item === null ? [] : [about.item]);
+    case 'nothing':
+      return recovering(turn, UNUSABLE_REPLY);
+  }
+}
+
+/**
+ * The items the asking words fit, for a request whose reply names none. `elsewhere` holds the items
+ * of the other requests of the same sentence, which are not asked about.
+ */
+function itemsWanted(
+  turn: Turn,
+  elsewhere: readonly ItemId[],
+): Reference | { readonly kind: 'notARequest' } | { readonly kind: 'nothing' } {
+  const asking = turn.sentence.tasks.filter((task) => task.asks);
+  if (asking.length === 0) return { kind: saysNothing(turn.sentence) ? 'nothing' : 'notARequest' };
+  const own = asking.filter(
+    ({ items }) => items.length === 0 || !items.every((id) => elsewhere.includes(id)),
+  );
+  const wanted = own.length > 0 ? own : asking;
+  const ids = [...new Set(wanted.flatMap((task) => task.items))];
+  if (ids.length === 0) return rememberedBy(turn);
+  const on = ids.filter((id) => turn.bill.lines.has(id));
+  return on.length === 0 ? { kind: 'notOnBill', ids } : { kind: 'ask', items: on };
+}
+
+/** A request that the reply says lacks its item, its count, or a count that a line can hold. */
+function lacking(
+  turn: Turn,
+  intent: Extract<IntentRequest, { kind: 'clarify' }>,
+  target: ItemId | null,
+  elsewhere: readonly ItemId[],
+): Outcome {
+  if (target !== null) {
+    const about = aboutItem(turn.sentence, turn.shelf, target, rememberedBy(turn), elsewhere);
+    const against = againstItem(turn, about);
+    if (against !== null) return against;
+    if (!turn.bill.lines.has(target)) return refusing(turn, 'notOnBill', [target]);
+    if (intent.change === 'range') return refusing(turn, 'quantityOutOfRange', [target]);
+    return askHowMany(turn, target);
+  }
+  const wanted = itemsWanted(turn, elsewhere);
+  if (wanted.kind === 'nothing') return recovering(turn, UNUSABLE_REPLY);
+  if (wanted.kind === 'notARequest') {
+    return noRequest(turn, turn.mentions.onBill);
+  }
+  if (wanted.kind === 'notOnBill') return refusing(turn, 'notOnBill', wanted.ids);
+  const items = itemsOf(wanted);
+  if (intent.change === 'range') return refusing(turn, 'quantityOutOfRange', items);
+  const [only] = items;
+  return intent.change === 'count' && items.length === 1 && only !== undefined
+    ? askHowMany(turn, only)
+    : askWhich(turn, items, true);
+}
+
+/**
+ * An answer to the call's question that asks for nothing by itself: "the instant one", "one". It
+ * completes the request the question belongs to, with the words that began it. After "How many
+ * should remain?" the answer's own words say the number, and a bare one is the quantity to keep.
+ */
+function answer(
+  turn: Turn,
+  pending: Pending,
+  intent: IntentRequest,
+  target: ItemId | null,
+): Outcome {
+  if (pending.partly === true) return refusing(turn, 'notAllHeard');
+  const reference = referenceFor(turn.said, turn.mentions, turn.memory, turn.bill);
+  const only = reference.kind === 'item' ? [reference.id] : [];
+  if (pending.asking) return refusing(turn, 'notARequest', only);
+  if (reference.kind === 'notOnBill') return refusing(turn, 'notOnBill', reference.ids);
+  // An answer that chooses none of the items ("that's not right", "one moment") is asked again.
+  if (reference.kind === 'ask') return askWhich(turn, reference.items, true);
+  const { id } = reference;
+  const yes = onlySaysYes(turn.said, turn.sentence);
+  if (pending.kind === 'howManyRemain' && (yes || saysNoNumber(turn.sentence))) {
+    return askHowMany(turn, id);
+  }
+  if (statesSomething(turn.sentence) && !yes) return refusing(turn, 'notARequest', only);
+  if (intent.kind === 'clarify') {
+    if (intent.change === 'range') return refusing(turn, 'quantityOutOfRange', [id]);
+    return intent.change === 'count' ? askHowMany(turn, id) : askWhich(turn, [id], true);
+  }
+  if (id !== target) return recovering(turn, UNUSABLE_REPLY);
+
+  return pending.kind === 'howManyRemain'
+    ? numberFrom(turn, intent, id, { parts: turn.sentence.parts, nouns: turn.sentence.nouns })
+    : draftFrom(turn, intent, id, wordsAbout(joined(turn, pending), id));
+}
+
+/**
+ * A proposed change from an answer to "How many should remain?". When the answer says one number
+ * and the reply another, the reply cannot be used, and the question stays open. Without that, the
+ * same question would be the second in a row, for a number the caller did say.
+ */
+function numberFrom(turn: Turn, intent: Draft, id: ItemId, words: WordsAboutItem): Outcome {
+  const outcome = draftFrom(turn, intent, id, words);
+  return outcome.resolution.kind === 'recover' && saysOneNumber(words)
+    ? recovering(turn, UNUSABLE_REPLY)
+    : outcome;
+}
+
+/** The words that began the task and the answer to the call's question, read as one sentence. */
+const joined = (turn: Turn, pending: Pending): Sentence =>
+  readSentence(readWords(`${pending.taskText}. ${turn.said.text}`, turn.said.nouns), turn.shelf);
+
+/** A proposed change that the utterance's own words ask for. */
+function drafted(turn: Turn, intent: Draft, target: ItemId, elsewhere: readonly ItemId[]): Outcome {
+  const remembered = rememberedBy(turn);
+  const about = aboutItem(turn.sentence, turn.shelf, target, remembered, elsewhere);
+  const against = againstItem(turn, about);
+  if (against !== null) return against;
+  if (about.kind !== 'agreed') return recovering(turn, UNUSABLE_REPLY);
+  if (turn.memory.pending?.kind === 'howManyRemain') {
+    return numberFrom(turn, intent, target, about.words);
+  }
+  const outcome = draftFrom(turn, intent, target, about.words);
+  // "Two coffees." is about how many, whatever the reply makes of it.
+  if (
+    turn.memory.pending === null &&
+    outcome.resolution.kind === 'recover' &&
+    sayOnlyHowMany(about.words)
+  ) {
+    return askHowMany(turn, target);
+  }
+  // "Remove coffee.", "Which coffee ...?", "Take the instant one.": the answer has a verb of its
+  // own, and the words that began the task say what is to be done.
+  const pending = turn.memory.pending;
+  if (pending?.kind !== 'whichItem' || pending.asking || outcome.resolution.kind !== 'recover') {
+    return outcome;
+  }
+  return draftFrom(turn, intent, target, wordsAbout(joined(turn, pending), target));
+}
+
+/**
+ * One request, checked against the words, the memory and the line as it is now. In this order:
+ * words that were not all heard make none; an answer that declines the call's question ends the
+ * task; then the words must ask for something, about this item, and in this amount.
+ */
+function request(
+  turn: Turn,
+  intent: IntentRequest,
+  target: ItemId | null,
+  elsewhere: readonly ItemId[] = [],
+): Outcome {
+  // A number out of range may be what was taken out of the words: it is refused as such.
+  const range = intent.kind === 'clarify' && intent.change === 'range';
+  if (turn.heard === 'cut' || (turn.heard === 'redacted' && !range)) {
+    return refusing(turn, 'notAllHeard');
+  }
+  if (declinesQuestion(turn)) return declined();
+  const pending = turn.memory.pending;
+  if (pending !== null && !asksItself(turn)) return answer(turn, pending, intent, target);
+  if (intent.kind === 'clarify') return lacking(turn, intent, target, elsewhere);
+  if (target === null) return recovering(turn, UNUSABLE_REPLY);
+  return drafted(turn, intent, target, elsewhere);
+}
+
+/** What a proposed request asks for, as the call names one that it leaves. */
+function whatOf(intent: IntentRequest): OtherRequest['what'] {
+  switch (intent.kind) {
+    case 'removeDraft':
+      return 'remove';
+    case 'reviewDraft':
+      return intent.subject;
+    case 'quantityDraft':
+    case 'relativeQuantityDraft':
+      return 'quantity';
+    case 'clarify':
+      return intent.change === 'item' ? null : 'quantity';
+  }
+}
+
+/** The outcome with what else the sentence held; as it was when it held nothing else. */
+function withBeside(outcome: Outcome, beside: Beside): Outcome {
+  const { resolution } = outcome;
+  if (beside.questions.length === 0 && beside.left.length === 0) return outcome;
+  switch (resolution.kind) {
+    case 'change':
+    case 'clarify':
+    case 'refuse':
+    case 'recover':
+      return { ...outcome, resolution: { ...resolution, beside } };
+    default:
+      return outcome;
+  }
+}
+
+const leftRequest = (
+  bill: Bill,
+  what: LeftRequest['what'],
+  ids: readonly ItemId[],
+): LeftRequest => {
+  const [item] = ids.length === 1 ? spokenItems(bill, ids) : [];
+  return { what, item: item ?? null };
+};
+
+/** The items that "Which ... do you mean?" offers; none for any other resolution. */
+const itemsOffered = (resolution: Resolution): readonly ItemId[] =>
+  resolution.kind === 'clarify' && resolution.question.kind === 'whichItem'
+    ? resolution.question.items.map(itemIdOf)
+    : [];
+
+/**
+ * True when the words only answer the call's question. They hold no request but the one it belongs
+ * to, and what else its sentence held was named when the question was asked.
+ */
+const onlyAnswers = (turn: Turn): boolean => turn.memory.pending !== null && !asksItself(turn);
+
+/**
+ * The requests that the words hold and the reply does not name, in the order said: none may be
+ * dropped without a word. `mentioned` holds the items of everything else in the reply. What the
+ * first request led to already speaks of some: a question of the items it offers, "not on the bill"
+ * of the item it names, and a refusal or the recovery prompt of all of them, when the words name
+ * other items than the first request does.
+ */
+function missedRequests(
+  turn: Turn,
+  { resolution }: Outcome,
+  intent: IntentRequest,
+  target: ItemId | null,
+  mentioned: readonly ItemId[] = [],
+): readonly OtherRequest[] {
+  const { tasks } = turn.sentence;
+  const named = target !== null && tasks.some(({ items }) => items.includes(target));
+  if (!named && (resolution.kind === 'refuse' || resolution.kind === 'recover')) return [];
+  const spokenOf = [...mentioned, ...itemsOffered(resolution)];
+  const isOff = resolution.kind === 'refuse' && resolution.reason === 'notOnBill';
+  if (isOff && target !== null) spokenOf.push(target);
+  return otherRequests(turn.sentence, target, whatOf(intent)).filter(
+    ({ items }) => !items.some((id) => spokenOf.includes(id)),
+  );
+}
+
+/** One request in the reply. Any other one that the words hold is named as left. */
+function oneRequest(turn: Turn, intent: IntentRequest, target: ItemId | null): Outcome {
+  const outcome = request(turn, intent, target);
+  if (onlyAnswers(turn)) return outcome;
+  const left = missedRequests(turn, outcome, intent, target).map(({ what, items }) =>
+    leftRequest(turn.bill, what, items),
+  );
+  return withBeside(outcome, { questions: [], more: false, left });
+}
+
+/** Another request of a sentence, with its place among the tasks of the words. */
+interface PlacedRequest {
+  readonly place: number;
+  readonly left: LeftRequest;
+}
+
+/** True when the words name an item only to ask, tell or deny something of it. */
+function onlySpeaksOf(turn: Turn, id: ItemId): boolean {
+  const about = turn.sentence.tasks.filter(({ items }) => items.includes(id));
+  const parts = about.flatMap((task) => task.parts);
+  return (
+    about.length > 0 &&
+    !about.some((task) => task.asks) &&
+    parts.some(({ kind }) => kind === 'question' || kind === 'told' || kind === 'negation')
+  );
+}
+
+/**
+ * The requests of a sentence after the first, in the order said: those of the reply, and those that
+ * only the words hold. A request of the reply that names no item is told of by the words when they
+ * hold one that the reply does not name; what neither says stays open.
+ */
+function leftOf(
+  turn: Turn,
+  outcome: Outcome,
+  requests: readonly [IntentRequest, ...IntentRequest[]],
+  targetOf: (one: IntentRequest) => ItemId | null,
+  asked: readonly ItemId[],
+): readonly LeftRequest[] {
+  const [first, ...rest] = requests;
+  const target = targetOf(first);
+  const mentioned = [...rest.map(targetOf).filter((id) => id !== null), ...asked];
+  const missed = [...missedRequests(turn, outcome, first, target, mentioned)];
+  const { tasks } = turn.sentence;
+  const placeOf = (ids: readonly ItemId[]): number =>
+    tasks.findIndex(({ items }) => items.some((id) => ids.includes(id)));
+  const placed: PlacedRequest[] = [];
+  const place = (what: LeftRequest['what'], ids: readonly ItemId[]): void => {
+    const at = placeOf(ids);
+    const before = placed.at(-1)?.place ?? 0;
+    placed.push({ place: at < 0 ? before : at, left: leftRequest(turn.bill, what, ids) });
+  };
+  for (const one of rest) {
+    const id = targetOf(one);
+    const what = whatOf(one);
+    if (id === null) {
+      const at = missed.findIndex(
+        (said) => what === null || said.what === null || isSameTask(said.what, what),
+      );
+      const [said] = at < 0 ? [] : missed.splice(at, 1);
+      place(what ?? said?.what ?? null, said?.items ?? []);
+    } else if (!(id === target && what === whatOf(first)) && !onlySpeaksOf(turn, id)) {
+      place(what, [id]);
+    }
+  }
+  for (const { what, items } of missed) place(what, items);
+  return placed.toSorted((one, other) => one.place - other.place).map(({ left }) => left);
+}
+
+/**
+ * Several tasks in one sentence, a request among them: the first request exactly as if it had been
+ * said alone, with the questions to answer before it and the other requests, which are only named.
+ */
+function several(
+  turn: Turn,
+  intent: Extract<Intent, { kind: 'several' }>,
+  itemOf: (ref: IntentRef | undefined) => ItemId | null,
+): Outcome {
+  const targetOf = (one: IntentRequest): ItemId | null => ('ref' in one ? itemOf(one.ref) : null);
+  const [first, ...rest] = intent.requests;
+  if (first === undefined) return recovering(turn, UNUSABLE_REPLY);
+  const target = targetOf(first);
+  const named = rest.map(targetOf).filter((id) => id !== null);
+  const others = named.filter((id) => id !== target);
+  const outcome = request(turn, first, target, others);
+  // An answer to the call's question may hold a question of its own, and no other request. Without
+  // one, the questions of the reply are those of the sentence that the call has answered before.
+  const answers = onlyAnswers(turn);
+  if (answers && !turn.sentence.parts.some(({ kind }) => kind === 'question')) return outcome;
+
+  const asked = askedQuestions(intent.questions, itemOf);
+  const requested = target === null ? others : [target, ...others];
+  const { questions, more } = questionsAmong(asked, requested, questionWords(turn));
+  const askedOf = asked.flatMap(({ ids }) => ids);
+  const left = answers ? [] : leftOf(turn, outcome, [first, ...rest], targetOf, askedOf);
+  return withBeside(outcome, { questions, more, left });
+}
+
+/** The questions of a reply, with their references looked up. */
+const askedQuestions = (
+  questions: readonly ProposedQuestion[],
+  itemOf: (ref: IntentRef | undefined) => ItemId | null,
+): AskedQuestion[] =>
+  questions.map(({ ask, of, refs, number }) => ({
+    ask,
+    of,
+    ids: refs.map(itemOf).filter((id) => id !== null),
+    number,
+  }));
+
+/* ------------------------------------------------------------------------------------------ *
+ * One reply
+ * ------------------------------------------------------------------------------------------ */
 
 /** The resolution of a reply, with the bill as it is now. */
 function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, turn: Turn): Outcome {
@@ -484,10 +824,16 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
   const shape = checkShape(reply.intent, keyFor);
   if (!shape.ok) return recovering(turn, UNUSABLE_REPLY);
   const { intent, target } = shape;
+  const itemOf = (ref: IntentRef | undefined): ItemId | null =>
+    ref === undefined ? null : (keyFor(ref) ?? null);
 
+  // An answer that declines the call's question declines it, however the reply reads it.
+  if ((intent.kind === 'clarify' || intent.kind === 'unsupported') && declinesQuestion(turn)) {
+    return declined();
+  }
   // Words that name only items off the bill are never turned into an item on it.
-  if (turn.mentions.offBill.length > 0 && aboutItems(intent)) {
-    return notOnBill(turn, turn.mentions.offBill);
+  if (turn.mentions.offBill.length > 0 && endsOffBill(intent)) {
+    return refusing(turn, 'notOnBill', turn.mentions.offBill);
   }
 
   switch (intent.kind) {
@@ -503,49 +849,36 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
     case 'unsupported':
       return ending(turn, UNSUPPORTED);
     case 'clarify':
-      return clarification(turn);
+      return intent.change === undefined ? clarification(turn) : oneRequest(turn, intent, target);
     case 'query':
       return query(turn, intent, target);
     case 'watch':
-      return aboutOneItem(turn, intent, target);
+      return target === null ? recovering(turn, UNUSABLE_REPLY) : watch(turn, target);
     case 'quantityDraft':
     case 'relativeQuantityDraft':
     case 'removeDraft':
     case 'reviewDraft':
-      return change(turn, intent, target);
-    case 'questions':
-      // Read, and not answered yet.
-      return recovering(turn, UNUSABLE_REPLY);
+      return oneRequest(turn, intent, target);
+    case 'questions': {
+      const asked = askedQuestions(intent.questions, itemOf);
+      const [only] = asked;
+      return asked.length === 1 && only !== undefined
+        ? oneQuestion(turn, only)
+        : severalQuestions(turn, asked);
+    }
     case 'several':
-      return ending(turn, ONE_THING_AT_A_TIME);
+      return several(turn, intent, itemOf);
   }
-}
-
-/** A question: about the whole bill, every discount, the request, or one item. */
-function query(
-  turn: Turn,
-  intent: Extract<Intent, { kind: 'query' }>,
-  target: ItemId | null,
-): Outcome {
-  const field = intent.field;
-  if (field === 'status') return ending(turn, { kind: 'status' });
-  if (field === 'total' || field === 'repeats' || field === 'changes') {
-    return ending(turn, { kind: 'query', question: { field } });
-  }
-  // A discount question without an item lists every discount.
-  if (field === 'discount' && intent.ref === undefined) {
-    return ending(turn, { kind: 'query', question: { field } });
-  }
-  return aboutOneItem(turn, intent, target);
 }
 
 /**
  * The resolution of a reply when the view cannot give facts: only what needs no fact about the
- * bill goes ahead. Everything else is "no facts now".
+ * bill goes ahead. Everything else is "no facts now". A reference is still one that was sent: a
+ * reply with any other cannot be used, whatever the view can give.
  */
-function withoutFacts(reply: Reply): Resolution {
+function withoutFacts(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined): Resolution {
   if (!reply.ok) return recoverFrom(reply.failure);
-  const shape = checkShape(reply.intent, () => undefined);
+  const shape = checkShape(reply.intent, keyFor);
   if (!shape.ok) return UNUSABLE_REPLY;
   const intent = shape.intent;
   switch (intent.kind) {
@@ -588,6 +921,10 @@ function memoryWithoutFacts(
   }
 }
 
+/* ------------------------------------------------------------------------------------------ *
+ * What the model is sent
+ * ------------------------------------------------------------------------------------------ */
+
 /**
  * Which earlier turns go to the model: as few as the question needs. The caller's kept words go
  * only when the cut to the length of an earlier turn did not shorten them (see
@@ -613,29 +950,47 @@ function turnsFor(
   return turns;
 }
 
+/** The items of `known`, most relevant first: those the words name, then those remembered. */
+function inOrder(
+  known: Iterable<ItemId>,
+  named: readonly ItemId[],
+  memory: Memory,
+): readonly ItemId[] {
+  const all = new Set(known);
+  const first = [...named, ...(memory.pending?.items ?? []), ...(memory.recent?.items ?? [])];
+  return [...new Set([...first.filter((id) => all.has(id)), ...all])];
+}
+
+const labelled = (bill: Bill, ids: readonly ItemId[]): IntentCandidateInput<ItemId>[] =>
+  ids.flatMap((id) => {
+    const item = bill.items.get(id);
+    return item === undefined ? [] : [{ key: id, label: labelOf(item) }];
+  });
+
 /**
  * The candidates: only lines on the bill, most relevant first: the items the words name, those
  * of the pending question, those of the latest reference, then the rest in register order.
  */
-function candidatesFor(
+const candidatesFor = (
   bill: Bill,
   mentions: Mentions,
   memory: Memory,
-): IntentCandidateInput<ItemId>[] {
-  const order: ItemId[] = [];
-  const add = (id: ItemId): void => {
-    if (bill.lines.has(id) && !order.includes(id)) order.push(id);
-  };
-  mentions.onBill.forEach(add);
-  memory.pending?.items.forEach(add);
-  memory.recent?.items.forEach(add);
-  [...bill.lines.keys()].forEach(add);
-  const candidates: IntentCandidateInput<ItemId>[] = [];
-  for (const id of order) {
-    const line = bill.lines.get(id);
-    if (line !== undefined) candidates.push({ key: id, label: labelOf(line.item) });
-  }
-  return candidates;
+): IntentCandidateInput<ItemId>[] =>
+  labelled(bill, inOrder(bill.lines.keys(), mentions.onBill, memory));
+
+/**
+ * The items the store sells that have no line on the bill, in the same order; undefined when the
+ * store's list could not be read. Only their labels go out: no price, and nothing of an offer.
+ */
+function storeItemsFor(
+  bill: Bill,
+  mentions: Mentions,
+  memory: Memory,
+): IntentCandidateInput<ItemId>[] | undefined {
+  const { store } = bill.facts;
+  if (store === null) return undefined;
+  const ids = store.map(({ item }) => itemIdOf(item)).filter((id) => !bill.lines.has(id));
+  return labelled(bill, inOrder(ids, mentions.offBill, memory));
 }
 
 /**
@@ -733,7 +1088,7 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     });
     const reply = await propose(built.context, input.signal);
     if (!stillWanted(ticket, input.signal)) return ABANDONED;
-    const resolution = withoutFacts(reply);
+    const resolution = withoutFacts(reply, (ref) => built.keyFor(ref));
     memory.commit(ticket, memoryWithoutFacts(before, view, resolution));
     return resolution;
   }
@@ -753,35 +1108,24 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     const whole =
       input.utterance.length <= UNCUT_LENGTH &&
       heard === redactForModel(input.utterance, UNCUT_LENGTH);
-    // Words the length limit cut, or words kept for a later turn that are not all the words read now
-    // (a long utterance is cut shorter for a later turn), cannot make a change: an answer never
-    // completes a task whose words were not all read and kept.
-    const taskText = turnText(input.utterance);
-    const asker: Asker = {
-      text: taskText,
-      asking: !whole || !mayChange(said) || taskText !== said.text,
-    };
+    const redacted = heard.includes(REDACTION_MARKER);
+    // The words as they are kept for a later turn. When they are not all that was said (a long
+    // utterance is cut shorter for a later turn), an answer never completes a request with them.
+    const text = turnText(input.utterance);
     // The kept words, when the cut to the length of an earlier turn shortened them: they never go
     // to the model again (see `turnsFor`). Kept words are whole when they are all the words read
     // now, and those are all the words said.
-    const shortened = whole && taskText === said.text ? undefined : taskText;
+    const shortened = whole && text === said.text ? undefined : text;
     const mentions = mentionsIn(said, items, (id) => bill.lines.has(id));
     // A new task drops the pending question and the assumption that came with it.
     const working = startsNewTask(before, mentions) ? EMPTY_MEMORY : before;
 
-    const tasks = tasksIn(said, items);
-    if (tasks !== null) {
-      // Two tasks: neither is done, whatever a model would say. The items named stay remembered
-      // together, so "it" afterwards is asked about.
-      const named = tasks.filter((id) => bill.lines.has(id));
-      memory.commit(ticket, remember(named, asker.text, null, working.recent), shortened);
-      return ONE_THING_AT_A_TIME;
-    }
-
+    const storeItems = storeItemsFor(bill, mentions, working);
     const built = buildIntentContext<ItemId>({
       utterance: input.utterance,
       candidates: candidatesFor(bill, mentions, working),
-      recentTurns: turnsFor(working, input.utterance, (text) => memory.wasShortened(text)),
+      ...(storeItems === undefined ? {} : { storeItems }),
+      recentTurns: turnsFor(working, input.utterance, (kept) => memory.wasShortened(kept)),
       pendingClarification:
         working.pending === null
           ? null
@@ -798,17 +1142,21 @@ export const createResolver: CreateResolver = (deps: DialogDeps) => {
     const kept = now.renewed ? EMPTY_MEMORY : before;
     const view = now.view;
     if (view === null || !view.available) {
-      const resolution = withoutFacts(reply);
+      const resolution = withoutFacts(reply, (ref) => built.keyFor(ref));
       memory.commit(ticket, memoryWithoutFacts(kept, view, resolution));
       return resolution;
     }
     const billNow = billOf(view);
+    const shelf = shelfOf(billNow);
     const turn: Turn = {
       said,
-      whole,
-      asker,
+      heard: !whole ? 'cut' : redacted ? 'redacted' : 'all',
+      text,
+      partly: !whole || redacted || text !== said.text,
       bill: billNow,
-      mentions: mentionsOn(said, billNow),
+      shelf,
+      mentions: mentionsIn(said, shelf.items, shelf.isOnBill),
+      sentence: readSentence(said, shelf),
       memory: now.renewed ? EMPTY_MEMORY : working,
       before: kept,
     };

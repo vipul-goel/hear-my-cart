@@ -274,8 +274,8 @@ import {
  *    4. the recovery prompt names no key, and the question is read again
  *    5. the line after two questions back names no key, and the question is read again with its keys
  *    6. the refusal of <reason> names no key, and the question is read again; one test for each: an
- *       unsupported request, two things at a time, an item not on the bill, a quantity out of range,
- *       the quantity already on the bill, and a question while the bill cannot be checked
+ *       unsupported request, words that are no request, an item not on the bill, a quantity out of
+ *       range, the quantity already on the bill, and a question while the bill cannot be checked
  *    7. the open-request line in place of a question back names no key, and the question is read
  *       again
  *    8. star gets the pause message, and the confirmation ends
@@ -999,7 +999,7 @@ const REFUSALS: readonly {
   readonly forItem: boolean;
 }[] = [
   { reason: 'unsupported', what: 'an unsupported request', forItem: false },
-  { reason: 'oneThingAtATime', what: 'two things at a time', forItem: false },
+  { reason: 'notARequest', what: 'words that are no request', forItem: false },
   { reason: 'notOnBill', what: 'an item not on the bill', forItem: true },
   { reason: 'quantityOutOfRange', what: 'a quantity out of range', forItem: true },
   { reason: 'noChange', what: 'the quantity already on the bill', forItem: true },

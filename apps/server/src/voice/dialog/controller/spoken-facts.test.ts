@@ -949,7 +949,7 @@ describe('[F08] every other refusal, a question back and the recovery prompt sta
     const cases: readonly (readonly [Resolution, string])[] = [
       [refused('unsupported', null), sayHelp],
       [refused('unsupported', coffee), sayHelp],
-      [refused('oneThingAtATime', coffee), 'Please ask for one thing at a time.'],
+      [refused('notARequest', coffee), `I did not take that as a request. ${NOTHING_SENT}`],
       [refused('notOnBill', filter), 'Filter coffee is not on the bill.'],
       [refused('notOnBill', coffee), NOTHING_SENT],
       [

@@ -22,6 +22,7 @@ import {
   aboutItem,
   callsSince,
   lineOf,
+  refsNaming,
   replyWith,
   scriptModel,
   type CallModel,
@@ -85,7 +86,6 @@ const OUT_OF_RANGE = 'A quantity must be from zero to ninety-nine. Nothing was s
 const NO_CHANGE_COFFEE = 'Nothing was sent. The bill shows two packets of instant coffee.';
 const FILTER_NOT_ON_BILL = 'Filter coffee is not on the bill.';
 const TEA_NOT_ON_BILL = 'Tea is not on the bill.';
-const ONE_THING = 'Please ask for one thing at a time.';
 /** While a confirmation waits. */
 const CANNOT_HELP = "I can't help with that.";
 /** While nothing waits, the first time, and from the second failure in a row on. */
@@ -110,6 +110,8 @@ const TAKE_THREE_OFF = 'Take three coffees off.';
 const MAKE_COFFEE_TWO = 'Make the coffee two.';
 const REMOVE_FILTER_COFFEE = 'Remove the filter coffee.';
 const TWO_THINGS = 'Remove the bread and make the coffee one.';
+/** Two things at once, the first of them about an item that is not on the bill. */
+const FILTER_AND_COFFEE = 'Remove the filter coffee and make the coffee one.';
 const SING = 'Sing me a song.';
 const TOTAL = 'What is the total?';
 const TAKE_SOME_OFF = 'Take some of the coffee off.';
@@ -136,6 +138,26 @@ const someCoffeeOff = aboutItem('instant coffee', (ref) => ({
   delta: -1,
 }));
 const teaRemoved = aboutItem('tea', (ref) => ({ kind: 'removeDraft', ref }));
+
+/** Both requests of a sentence: the removal of an item, on the bill or not, then the coffee to one. */
+const removedAndCoffeeToOne =
+  (item: string): ModelReply =>
+  (context) => {
+    const other = (context.storeItems ?? []).find(({ label }) =>
+      label.toLowerCase().startsWith(item),
+    );
+    const [ref = other?.ref] = refsNaming(context, item);
+    const [coffee] = refsNaming(context, 'instant coffee');
+    if (ref === undefined || coffee === undefined) throw new Error('Both items are sent.');
+    return replyWith({
+      kind: 'several',
+      questions: [],
+      requests: [
+        { kind: 'removeDraft', ref },
+        { kind: 'quantityDraft', ref: coffee, absoluteQuantity: 1 },
+      ],
+    })(context);
+  };
 const notUnderstood = replyWith({ kind: 'clarify' });
 const cannotDo = replyWith({ kind: 'unsupported' });
 const totalAsked = replyWith({ kind: 'query', field: 'total' });
@@ -146,8 +168,8 @@ interface Refusal {
   /** As the test names say it. */
   readonly name: string;
   readonly words: string;
-  /** The model's reply; null when the call refuses the words without asking the model. */
-  readonly reply: ModelReply | null;
+  /** The model's reply. */
+  readonly reply: ModelReply;
   readonly refusal: string;
 }
 
@@ -171,7 +193,12 @@ const RESOLVER_REFUSALS: readonly Refusal[] = [
     reply: notUnderstood,
     refusal: FILTER_NOT_ON_BILL,
   },
-  { name: 'two things at once', words: TWO_THINGS, reply: null, refusal: ONE_THING },
+  {
+    name: 'two things at once, the first about an item that is not on the bill',
+    words: FILTER_AND_COFFEE,
+    reply: removedAndCoffeeToOne('filter coffee'),
+    refusal: FILTER_NOT_ON_BILL,
+  },
 ];
 
 /** A request the call may send, as the test expects it. */
@@ -183,6 +210,7 @@ interface SentChange {
 
 const COFFEE_TO_ONE: SentChange = { sku: 'COF-I', kind: 'setQuantity', proposedQuantity: 1 };
 const TEA_OFF: SentChange = { sku: 'TEA', kind: 'remove', proposedQuantity: 0 };
+const BREAD_OFF: SentChange = { sku: 'BRD', kind: 'remove', proposedQuantity: 0 };
 
 /* ------------------------------------------------------------------------------------------ *
  * Scenes
@@ -436,7 +464,7 @@ describe('[T06] after a refusal while a draft waits for its answer, the draft is
       const model = scriptModel(h);
       const readback = await coffeeDraftArmed(h, model);
       const before = pendingNow(h);
-      if (reply !== null) model.answer(words, reply);
+      model.answer(words, reply);
       const mark = h.fakes.calls.length;
 
       expectHeard(await turn(h, words), refusal, readback);
@@ -627,6 +655,12 @@ describe('[T06] after a refusal while the offer to withdraw waits for its answer
       reply: someCoffeeOff,
       refusal: REQUEST_OPEN,
     },
+    {
+      name: 'two things at once',
+      words: TWO_THINGS,
+      reply: removedAndCoffeeToOne('bread'),
+      refusal: REQUEST_OPEN,
+    },
     ...RESOLVER_REFUSALS,
   ];
 
@@ -637,7 +671,7 @@ describe('[T06] after a refusal while the offer to withdraw waits for its answer
       const model = scriptModel(h);
       const { open, offer } = await breadOfferArmed(h);
       const before = pendingNow(h);
-      if (reply !== null) model.answer(words, reply);
+      model.answer(words, reply);
       const mark = h.fakes.calls.length;
 
       expectHeard(await turn(h, words), refusal, offer);
@@ -774,7 +808,7 @@ describe('[T06] while the request is still being read, or its reading was withhe
       const h = await staffedCall({ lines: BILL });
       const model = scriptModel(h);
       const readback = await draftReading(h, model, MAKE_COFFEE_ONE, coffeeToOne);
-      if (reply !== null) model.answer(words, reply);
+      model.answer(words, reply);
       const mark = h.fakes.calls.length;
 
       h.speak(words);
@@ -846,7 +880,7 @@ describe('[T06] while the request is still being read, or its reading was withhe
       expect(h.fresh(), 'what 7 gets while the bill cannot be checked').toEqual([WITHHELD]);
       expect(h.callSession.gate.pending()?.state, 'the confirmation').toBe('reading');
 
-      if (reply !== null) model.answer(words, reply);
+      model.answer(words, reply);
       h.speak(words);
       await h.settle();
       expect(h.fresh(), 'what the caller hears for the words').toEqual([refusal, WITHHELD]);
@@ -923,7 +957,12 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
       reply: notUnderstood,
       refusal: FILTER_NOT_ON_BILL,
     },
-    { name: 'two things at once', words: TWO_THINGS, reply: null, refusal: ONE_THING },
+    {
+      name: 'two things at once, the first about an item that is not on the bill',
+      words: FILTER_AND_COFFEE,
+      reply: removedAndCoffeeToOne('filter coffee'),
+      refusal: FILTER_NOT_ON_BILL,
+    },
     {
       name: 'something the call cannot do',
       words: SING,
@@ -962,7 +1001,7 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
       const model = scriptModel(h);
       if (prepare !== undefined) await prepare(h);
       expect(h.callSession.gate.pending(), 'a confirmation pending').toBeNull();
-      if (reply !== null) model.answer(words, reply);
+      model.answer(words, reply);
 
       expect(await turn(h, words), 'what the caller hears for the words').toEqual([refusal]);
     },
@@ -1052,6 +1091,21 @@ describe('[T06] no reading where nothing waits, where the request cannot be sent
       readback?.text,
     ]);
     expect(heard.join(' '), 'a reminder').not.toContain(STILL_WAITING);
+  });
+
+  it('[T06] the coffee readback heard to the end, then two things at once: the first of them alone takes its place; nothing is sent, also not by a 1 over its readback, and one fresh 1 after it sends exactly that one', async () => {
+    const h = await staffedCall({ lines: BILL });
+    const model = scriptModel(h);
+    await coffeeDraftArmed(h, model);
+    model.answer(TWO_THINGS, removedAndCoffeeToOne('bread'));
+    const mark = h.fakes.calls.length;
+
+    const heard = await turn(h, TWO_THINGS);
+    expect(heard[0], 'the coffee request ends').toBe(COFFEE_CANCELLED);
+    expect(heard[1], 'the new readback').toMatch(/^Bread\b/);
+    expect(heard, 'nothing else is read back').toHaveLength(2);
+    expect(draftAnswers(h, mark), 'one draft').toEqual(['made']);
+    await expectSentAfterReading(h, mark, BREAD_OFF);
   });
 });
 

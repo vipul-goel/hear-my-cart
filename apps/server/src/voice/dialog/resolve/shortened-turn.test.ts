@@ -87,6 +87,9 @@ const SAMPLE_CANDIDATES = [
   { ref: 'r4', label: 'Tea 250 g' },
 ];
 
+/** The item the store sells that is not on the sample bill. */
+const SAMPLE_STORE_ITEMS = [{ ref: 's1', label: 'Filter coffee 200 g' }];
+
 const id = (sku: string): ItemId => itemIdOf({ sku, variant: 'std' });
 const TEA = id('TEA');
 const RICE = id('RIC');
@@ -185,6 +188,7 @@ describe('[F04] a caller sentence whose redacted text is longer than 200 charact
     expect(lastSent(h)).toEqual({
       utterance: 'Remove it.',
       candidates: SAMPLE_CANDIDATES,
+      storeItems: SAMPLE_STORE_ITEMS,
       recentTurns: [],
       pendingClarification: null,
     });
@@ -208,6 +212,7 @@ describe('[F04] a caller sentence whose redacted text is longer than 200 charact
     expect(lastSent(h)).toEqual({
       utterance: 'Remove it.',
       candidates: SAMPLE_CANDIDATES,
+      storeItems: SAMPLE_STORE_ITEMS,
       recentTurns: [],
       pendingClarification: null,
     });
@@ -235,6 +240,7 @@ describe('[F04] a caller sentence whose redacted text is longer than 200 charact
     expect(lastSent(h)).toEqual({
       utterance: 'Remove it.',
       candidates: SAMPLE_CANDIDATES,
+      storeItems: SAMPLE_STORE_ITEMS,
       recentTurns: [],
       pendingClarification: null,
     });
