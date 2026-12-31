@@ -112,7 +112,7 @@ const CHECKOUT_CLOSED = 'The checkout is closed, so the bill cannot change now.'
 const NOT_CHANGED: Piece = { ...plain('The bill has not changed.'), closes: 'unchanged' };
 const EACH_ON_ITS_OWN = plain('Each of these is worked out on its own.');
 
-const about = (field: Question['field'], line: LineFacts): readonly Question[] => [
+export const about = (field: Question['field'], line: LineFacts): readonly Question[] => [
   { field, lineId: line.lineId },
 ];
 /** A fact that the words rest on without saying it. */
@@ -121,7 +121,7 @@ const unsaid = (fact: Question): Question => ({ ...fact, unnamed: true });
 const restingOn = (field: Question['field'], lines: readonly LineFacts[]): readonly Question[] =>
   lines.flatMap((line) => about(field, line)).map(unsaid);
 
-const totalPiece = (view: BasketFacts): Piece => ({
+export const totalPiece = (view: BasketFacts): Piece => ({
   text: totalAnswer(view),
   states: [{ field: 'total' }],
 });
@@ -151,7 +151,7 @@ function paged(
  * The phrase for one line, and the whole bill
  * ------------------------------------------------------------------------------------------ */
 
-function linePiece(view: BasketFacts, line: LineFacts): Piece {
+export function linePiece(view: BasketFacts, line: LineFacts): Piece {
   const name = startOf(line.item);
   if (line.quantity === 0) return removedPiece(line);
   const units = unitsOf(line.item, line.quantity);
@@ -188,7 +188,7 @@ export function billWords(view: BasketFacts, from = 0): ListedWords {
 
 const isLine = (subject: Subject): subject is Extract<Subject, { readonly kind: 'onBill' }> =>
   subject.kind === 'onBill';
-const isOff = (subject: Subject): subject is OffBill => subject.kind === 'offBill';
+export const isOff = (subject: Subject): subject is OffBill => subject.kind === 'offBill';
 
 const linesOf = (subjects: readonly Subject[]): readonly LineFacts[] =>
   subjects.filter(isLine).map(({ line }) => line);
@@ -218,7 +218,7 @@ function subjectsNamed(view: BasketFacts, key: ItemKey): readonly Subject[] {
   return item === undefined ? [] : [{ kind: 'offBill', item, removed, store }];
 }
 
-function subjectsOf(view: BasketFacts, { of, items }: OpenQuestion): readonly Subject[] {
+export function subjectsOf(view: BasketFacts, { of, items }: OpenQuestion): readonly Subject[] {
   const lines = linesOnBill(view);
   switch (of) {
     case 'named':
@@ -353,7 +353,7 @@ function removedPiece(line: LineFacts): Piece {
 }
 
 /** That the item is not on the bill, which is said before anything the store's list has of it. */
-function notOnBill({ item, removed }: OffBill): Piece {
+export function notOnBill({ item, removed }: OffBill): Piece {
   return removed === null ? plain(`${startOf(item)} is not on your bill.`) : removedPiece(removed);
 }
 
@@ -627,7 +627,7 @@ function unitsInAll(lines: readonly LineFacts[]): number | null {
 }
 
 /** "Four different items are on your bill, five units in all." */
-function countOnBill(lines: readonly LineFacts[]): Piece {
+export function countOnBill(lines: readonly LineFacts[]): Piece {
   const items = once(lines.map(({ item }) => item)).length;
   const units = unitsInAll(lines);
   const [only] = lines;
@@ -647,7 +647,11 @@ function countOnBill(lines: readonly LineFacts[]): Piece {
 }
 
 /** "Two items were taken off your bill, bread and tea.", and what is on it again. */
-function countRemoved(view: BasketFacts, subjects: readonly Subject[], from: number): OpenPieces {
+export function countRemoved(
+  view: BasketFacts,
+  subjects: readonly Subject[],
+  from: number,
+): OpenPieces {
   const off = subjects.filter(isOff);
   const count = sumInWords(off.length) ?? 'several';
   const names = namesOf(off.map(({ item }) => item));

@@ -382,7 +382,7 @@ export function fullPricePiece(view: BasketFacts): Piece {
 }
 
 /** What a discount change left on the line; null when discounts cannot be spoken. */
-function discountNow(view: BasketFacts, line: LineFacts): string | null {
+export function discountNow(view: BasketFacts, line: LineFacts): string | null {
   if (!view.discountsComplete) return null;
   const name = startOf(line.item);
   if (line.discountPaise === 0) return `${name} no longer has a discount.`;
