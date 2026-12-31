@@ -281,7 +281,7 @@ test("[T16] another offer's review card offers only keyboard controls that exist
   // A second review of the same line, now scanned in every state.
   await server.setReceiptFault(lane, { kind: 'delay', delayMs: RECEIPT_HOLD_MS });
   const queued = await server.createRequest(lane, { sku: NO_OFFER.item.sku }, NO_OFFER.proposal);
-  const second = reg.card(NO_OFFER.item).nth(1);
+  const second = reg.card(NO_OFFER.item);
   await expect(reg.cardStatus(second)).toHaveText(CARD_STATUS.queued);
   await expectCardAnnounced(reg, second, CARD_STATUS.queued);
   await expectAccessible(reg, `a QUEUED ${NO_OFFER.name} card`);
@@ -387,17 +387,22 @@ test('[T16] a card that expired because the call ended, and one that expired bec
   await expectControlsOff(second.card);
   await expectCardAnnounced(reg, second.card, cancelled);
   await expect(reg.announcer()).toContainText(/disabled/i);
-  await expect(reg.cards()).toHaveCount(2);
-  await expectAccessible(reg, 'a closed basket that still shows its cards');
+  await expect(reg.cards()).toHaveCount(1);
+  await expect(reg.earlierRequests()).toHaveText([
+    `${RICE.item.label}. Check for a discount: the catalog offers ₹40.00 off. ${callEnded}`,
+  ]);
+  await expectAccessible(reg, 'a closed basket that still shows its last card');
 });
 
-test('[T16] cards of all five types shown together: each control has its own name, Tab reaches only the open card, one unresolved marker stays and axe finds no violation', async ({
+test('[T16] an open card after earlier requests of the four other types: each control of the five has its own name, Tab reaches only the open card, one unresolved marker stays and axe finds no violation', async ({
   openRegister,
   server,
 }) => {
   const reg = await openRegister();
   const lane = await openLane(reg, NO_OFFER);
-  // A lane holds one open request at a time, so the earlier cards are closed and stay on screen.
+  // A lane holds one open request at a time. Each closed card becomes an earlier request, in words
+  // and without controls, when the next one arrives.
+  const names: string[] = [];
   for (const [type, ending] of [
     [QUANTITY, 'withdrawn'],
     [REMOVAL, 'declined'],
@@ -407,25 +412,30 @@ test('[T16] cards of all five types shown together: each control has its own nam
     const { created, card } = await newCard(reg, server, lane, type.item, type.proposal);
     const pattern = await close(reg, server, type, ending, created, card);
     await expect(reg.cardStatus(card)).toHaveText(pattern);
+    names.push(...(await card.getByRole('button').allTextContents()));
   }
   const { card: open } = await newCard(reg, server, lane, NO_OFFER.item, NO_OFFER.proposal);
 
-  await expect(reg.cards()).toHaveCount(5);
-  await expect(reg.cards().getByRole('heading', { level: 3 })).toHaveText(
-    [QUANTITY, REMOVAL, PRICE, RICE, NO_OFFER].map((type) => type.item.label),
-  );
+  await expect(reg.cards()).toHaveCount(1);
+  await expect(reg.cards().getByRole('heading', { level: 3 })).toHaveText([NO_OFFER.item.label]);
+  await expect(reg.earlierRequests()).toHaveText([
+    `${RICE.item.label}. Check for a discount: the catalog offers ₹40.00 off. Withdrawn by the shopper.`,
+    `${PRICE.item.label}. Review the price against the catalog. Reviewed, no change.`,
+    `${REMOVAL.item.label}. Remove the item: quantity from 1 to 0. Declined.`,
+    `${QUANTITY.item.label}. Change the quantity from 2 to 1. Withdrawn by the shopper.`,
+  ]);
   await expect(reg.unresolvedMarkers()).toHaveCount(1);
   await expect(reg.unresolvedMarkers()).toContainText(NO_OFFER.item.label);
   await expectCardAnnounced(reg, open, CARD_STATUS.delivered);
 
-  const names = await reg.cards().getByRole('button').allTextContents();
+  names.push(...(await open.getByRole('button').allTextContents()));
   expect(names.length, 'the cards keep every control').toBe(16);
   expect(new Set(names).size, `control names: ${names.join(' | ')}`).toBe(names.length);
 
   const enabled = open.getByRole('button');
   await expect(reg.cards().getByRole('button', { disabled: false })).toHaveCount(3);
-  // The thirteen switched-off controls of the closed cards, which come first, are passed over:
-  // the stop before the open card's first control is outside the Requests section.
+  await expect(reg.section('Requests').getByRole('button')).toHaveCount(3);
+  // The stop before the open card's first control is outside the Requests section.
   await reg.tabFromTopTo(enabled.nth(0));
   await reg.page.keyboard.press('Shift+Tab');
   expect(
@@ -439,7 +449,7 @@ test('[T16] cards of all five types shown together: each control has its own nam
     await expect(enabled.nth(index)).toBeFocused();
   }
   await reg.page.keyboard.press('Tab');
-  await expect(reg.chimeCheckbox()).toBeFocused();
+  await expect(reg.checkoutButton('Ready for review')).toBeFocused();
 
-  await expectAccessible(reg, 'cards of five types on one screen');
+  await expectAccessible(reg, 'an open card and four earlier requests on one screen');
 });

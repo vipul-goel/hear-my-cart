@@ -38,7 +38,7 @@ test('[T16] a card that closes while focus is on its button is announced with it
   await expectCardAnnounced(reg, card, (await reg.cardStatus(card).innerText()).trim());
   await expect(reg.announcer()).toContainText(/disabled/i);
   await expectFocusNotMoved(remove);
-  await expectNextTab(reg, reg.chimeCheckbox());
+  await expectNextTab(reg, reg.checkoutButton('Ready for review'));
 });
 
 test('[T16] Issue code, Reject caller, Issue new code and Accept caller vanish when pressed: focus is not moved to another control and Tab goes on from the same place', async ({

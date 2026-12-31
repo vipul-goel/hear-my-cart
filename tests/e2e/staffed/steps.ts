@@ -171,7 +171,8 @@ export async function sendRequest(
 /**
  * The caller confirms a request that has been read out to its end, with this answer: one card is
  * sent, which the page shows with the bill unchanged. The call says that the card is on the screen
- * only once the page's receipt has been processed.
+ * only once the page's receipt has been processed. The new card is the only one: a closed one that
+ * was there becomes one more earlier request.
  *
  * The receipt is held on the server's clock until the caller has heard "Sending your request.": the
  * page answers in its own time, and the call rightly drops that line once the card is on the screen.
@@ -187,7 +188,9 @@ export async function confirmRequest(
   const { reg, lane } = checkout;
   const { faults } = shop.app.services;
   if (faults === null) throw new Error('The register has no fault switch.');
-  const before = await reg.cards().count();
+  expect(shop.app.services.requests.openCards(lane), 'no other request is open').toEqual([]);
+  const closed = await reg.cards().count();
+  const earlier = await reg.earlierRequests().count();
   const { revision } = shop.bill(lane);
   faults.setReceiptFault(lane, { kind: 'delay', delayMs: 1 });
 
@@ -202,7 +205,8 @@ export async function confirmRequest(
   await shop.pass(1);
   expect(call.heard()).toEqual([ON_SCREEN]);
   await expect(reg.cardStatus(card)).toHaveText(CARD_STATUS.delivered);
-  await expect(reg.cards()).toHaveCount(before + 1);
+  await expect(reg.cards()).toHaveCount(1);
+  await expect(reg.earlierRequests()).toHaveCount(earlier + closed);
   expect(reg.frames.eventsOf('Card', since), 'the page was sent one card').toHaveLength(1);
   expect(shop.bill(lane).revision, 'a request changes nothing on the bill').toBe(revision);
   await call.hearOut();

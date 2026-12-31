@@ -37,7 +37,15 @@ export type CommandOf<K extends CashierCommand['type']> = Extract<CashierCommand
 
 /** The register's sections, by their level-two headings, in screen order. */
 export type SectionName =
-  'Lane' | 'Pairing' | 'Catalog' | 'Basket' | 'Discounts' | 'Total' | 'Requests' | 'Checkout';
+  | 'Lane'
+  | 'Pairing'
+  | 'Catalog'
+  | 'Basket'
+  | 'Discounts'
+  | 'Total'
+  | 'Requests'
+  | 'Checkout'
+  | 'Earlier requests';
 
 /** The connection phase as the Lane section words it. */
 export const PHASE_TEXT = Object.freeze({
@@ -532,12 +540,20 @@ export class RegisterPage {
    * Request cards
    */
 
-  /** Every card in the Requests section, in the order they arrived. */
+  /**
+   * Every card in the Requests section, in the order they arrived: the newest request, open or just
+   * closed, and before it any older one that is still open.
+   */
   cards(): Locator {
     return this.section('Requests').getByRole('listitem');
   }
 
-  /** The card of an item, by the item and size in its heading. */
+  /** The entries of the Earlier requests section, one for each request there, newest first. */
+  earlierRequests(): Locator {
+    return this.section('Earlier requests').getByRole('listitem');
+  }
+
+  /** The card of an item in the Requests section, by the item and size in its heading. */
   card(item: DemoItem | string): Locator {
     const label = typeof item === 'string' ? item : item.label;
     return this.cards().filter({
@@ -571,9 +587,9 @@ export class RegisterPage {
     return this.section('Requests').locator('p', { hasText: /^Unresolved request:/ });
   }
 
-  /** The chime setting. */
+  /** The chime setting, which stands in no section, between Checkout and Earlier requests. */
   chimeCheckbox(): Locator {
-    return this.section('Requests').getByRole('checkbox', {
+    return this.page.getByRole('checkbox', {
       name: 'Play a chime when a new request arrives',
     });
   }

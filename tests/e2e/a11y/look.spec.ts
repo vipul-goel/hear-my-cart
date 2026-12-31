@@ -74,7 +74,11 @@ const ORDER: readonly SectionName[] = [
   'Total',
   'Requests',
   'Checkout',
+  'Earlier requests',
 ];
+
+/** The chime setting, which is in no section: between Checkout and the earlier requests. */
+const CHIME = 'the chime setting';
 
 /** The widths the page is laid out for, from a wide desk to a phone and to 400% zoom. */
 const SIZES: readonly Size[] = [
@@ -753,12 +757,16 @@ test('[F09] yellow is the ground of a pending caller, an open card and its bill 
       { kind: 'line', words: [rice.name, 'Shopper asks for a discount review'] },
       { kind: 'card', words: [rice.label, CARD_STATUS.delivered] },
     ],
-    [/^Verified/],
-    'a verified change and an open review',
+    [],
+    'an earlier verified change and an open review',
   );
   await withdraw(server, created);
   await expect(reg.cardStatus(review)).toHaveText(/withdrawn/i);
-  await expectColours(reg, [], [/^Verified/], 'a withdrawn review');
+  await expectColours(reg, [], [], 'a withdrawn review');
+  const removal = await newCard(reg, server, lane, bread, { kind: 'remove' });
+  await reg.cardButton(removal.card, 'Remove').click();
+  await expect(reg.cardStatus(removal.card)).toHaveText(CARD_STATUS.verified);
+  await expectColours(reg, [], [/^Verified/], 'a second verified change');
   await reg.checkoutButton('Ready for review').click();
   await expect(reg.basketState()).toHaveText('Basket state: Ready for review');
   await expectColours(reg, [], [/^Verified/], 'a ready basket');
@@ -846,7 +854,15 @@ async function expectTotalAndCard(
   expect((await measured(reg.page)).overlapping).toEqual([]);
 }
 
-test('[F09] on a 1440 x 800 screen the whole total and the whole open card with its buttons are in view without scrolling, for the coffee request and for the rice review below the verified coffee', async ({
+/** The rice review is the only card, and the verified coffee change is an earlier request. */
+async function expectReviewAlone(reg: RegisterPage): Promise<void> {
+  await expect(reg.cards()).toHaveCount(1);
+  await expect(reg.earlierRequests()).toHaveText([
+    `${coffee.label}. Change the quantity from 2 to 1. ${CARD_STATUS.verified}`,
+  ]);
+}
+
+test('[F09] on a 1440 x 800 screen the whole total and the whole open card with its buttons are in view without scrolling, for the coffee request and for the rice review after the verified coffee', async ({
   openRegister,
   server,
 }) => {
@@ -857,14 +873,11 @@ test('[F09] on a 1440 x 800 screen the whole total and the whole open card with 
 
   await verifyCoffee(reg, card);
   const review = await newCard(reg, server, lane, rice, { kind: 'discountReview' });
-  const [first, second] = [await boxOf(card), await boxOf(review.card)];
-  expect(second.y, 'the open card is below the verified one').toBeGreaterThanOrEqual(
-    first.y + first.height,
-  );
+  await expectReviewAlone(reg);
   await expectTotalAndCard(reg, review.card, 4);
 });
 
-test('[F09] on a 1280 x 720 screen the whole total and the whole open card are in view without scrolling, for the coffee request and for the rice review below the verified coffee', async ({
+test('[F09] on a 1280 x 720 screen the whole total and the whole open card are in view without scrolling, for the coffee request and for the rice review after the verified coffee', async ({
   openRegister,
   server,
 }) => {
@@ -874,6 +887,7 @@ test('[F09] on a 1280 x 720 screen the whole total and the whole open card are i
 
   await verifyCoffee(reg, card);
   const review = await newCard(reg, server, lane, rice, { kind: 'discountReview' });
+  await expectReviewAlone(reg);
   await expectTotalAndCard(reg, review.card, 4);
 });
 
@@ -887,7 +901,7 @@ test('[F09] at 1440 pixels wide the sections stand in three columns, each read f
   const columns: readonly (readonly SectionName[])[] = [
     ['Lane', 'Pairing', 'Catalog'],
     ['Basket', 'Discounts', 'Total'],
-    ['Requests', 'Checkout'],
+    ['Requests', 'Checkout', 'Earlier requests'],
   ];
   let edge = 0;
   for (const names of columns) {
@@ -932,7 +946,7 @@ async function expectSound(reg: RegisterPage, state: string): Promise<void> {
 const named = ({ width }: Size, state: string): string =>
   `${state} at ${String(width)} pixels wide`;
 
-test('[T16] nothing scrolls sideways, is cut off or overlaps from 1440 to 320 pixels wide, with a code, a pending caller, an open request, and an open review below a verified change', async ({
+test('[T16] nothing scrolls sideways, is cut off or overlaps from 1440 to 320 pixels wide, with a code, a pending caller, an open request, and an open review after a verified change', async ({
   openRegister,
   server,
 }) => {
@@ -954,7 +968,10 @@ test('[T16] nothing scrolls sideways, is cut off or overlaps from 1440 to 320 pi
   await expect(reg.section('Pairing')).toContainText(PAIRING_TEXT.linked);
   const { card } = await newCard(reg, server, lane, coffee, ONE_COFFEE);
   await everywhere('an open request');
+  await resize(reg, DESK);
   await verifyCoffee(reg, card);
+  await everywhere('the closed card of a verified change');
+  await expect(card.getByRole('button', { disabled: true })).toHaveCount(3);
   await newCard(reg, server, lane, rice, { kind: 'discountReview' });
   await everywhere('a verified change and an open review');
 });
@@ -964,7 +981,7 @@ for (const size of [
   { width: 390, height: 844 },
   { width: 320, height: 640 },
 ]) {
-  test(`[T16] with text at twice its size at ${String(size.width)} pixels wide, nothing scrolls sideways, is cut off or overlaps, with a pending caller, an open request, and an open review below a verified change`, async ({
+  test(`[T16] with text at twice its size at ${String(size.width)} pixels wide, nothing scrolls sideways, is cut off or overlaps, with a pending caller, an open request, and an open review after a verified change`, async ({
     openRegister,
     server,
   }) => {
@@ -981,6 +998,8 @@ for (const size of [
     await expectStill(reg.page);
     await expectSound(reg, 'an open request');
     await verifyCoffee(reg, card);
+    await expect(card.getByRole('button', { disabled: true })).toHaveCount(3);
+    await expectSound(reg, 'the closed card of a verified change');
     await newCard(reg, server, lane, rice, { kind: 'discountReview' });
     await expectStill(reg.page);
     await expectSound(reg, 'a verified change and an open review');
@@ -1153,18 +1172,18 @@ test('[F09] a discount on the bill stands in the Discounts section as a list wit
   );
 });
 
-/** The sections Tab goes through from the top of the page to its last control, in order. */
+/** The sections, and the chime setting, that Tab goes through from the top of the page, in order. */
 async function tabbedSections(reg: RegisterPage): Promise<string[]> {
   const on = await reg.page.locator('main button:enabled, main input:enabled').count();
   await reg.page.getByRole('link', { name: 'Skip to main content' }).focus();
   const sections: string[] = [];
   for (let press = 0; press < on; press += 1) {
     await reg.page.keyboard.press('Tab');
-    const section = await reg.page.evaluate(
-      () =>
-        document.activeElement?.closest('section')?.querySelector('h2')?.textContent ??
-        'outside the sections',
-    );
+    const section = await reg.page.evaluate((chime) => {
+      const held = document.activeElement;
+      if (held instanceof HTMLInputElement && held.type === 'checkbox') return chime;
+      return held?.closest('section')?.querySelector('h2')?.textContent ?? 'outside the sections';
+    }, CHIME);
     if (section !== sections.at(-1)) sections.push(section);
   }
   return sections;
@@ -1176,7 +1195,7 @@ async function readSections(reg: RegisterPage): Promise<string[]> {
   return [...tree.matchAll(/^\s*- region "([^"]+)"/gm)].map((match) => match[1] ?? '');
 }
 
-test('[T16] at every width Tab and the tree of roles and names that the test tool works out from the page go through the sections in one order: lane, pairing, catalog, basket, discounts, total, requests, checkout', async ({
+test('[T16] at every width Tab and the tree of roles and names that the test tool works out from the page go through the sections in one order: lane, pairing, catalog, basket, discounts, total, requests, checkout, earlier requests', async ({
   openRegister,
   server,
 }) => {
@@ -1190,12 +1209,13 @@ test('[T16] at every width Tab and the tree of roles and names that the test too
       'Lane',
       'Pairing',
       'Catalog',
-      'Requests',
       'Checkout',
+      CHIME,
     ]);
   }
 
-  // With a bill, a pending caller and an open card, every section but Lane and Total has controls.
+  // With a bill, a pending caller and an open card, every section has controls but Lane, Total and
+  // Earlier requests.
   await laneButton(reg, 'Load sample').click();
   await expect(reg.lineQuantity(coffee)).toHaveText('2');
   const lane = await reg.laneLabel();
@@ -1205,9 +1225,10 @@ test('[T16] at every width Tab and the tree of roles and names that the test too
   for (const size of SIZES) {
     await resize(reg, size);
     expect(await readSections(reg), named(size, 'the tree of a busy lane')).toEqual(ORDER);
-    expect(await tabbedSections(reg), named(size, 'Tab on a busy lane')).toEqual(
-      ORDER.filter((name) => name !== 'Lane' && name !== 'Total'),
-    );
+    expect(await tabbedSections(reg), named(size, 'Tab on a busy lane')).toEqual([
+      ...ORDER.filter((name) => !['Lane', 'Total', 'Earlier requests'].includes(name)),
+      CHIME,
+    ]);
   }
 });
 

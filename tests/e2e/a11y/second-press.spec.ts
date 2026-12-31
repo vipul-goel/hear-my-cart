@@ -695,7 +695,7 @@ async function buttonsOf(reg: RegisterPage, card: Locator): Promise<PlacedButton
 for (const setting of SETTINGS) {
   for (const { what, item, proposal, approve, controls } of KINDS) {
     for (const above of [false, true]) {
-      const beside = above ? 'below a closed card' : 'alone';
+      const beside = above ? 'after a closed card' : 'alone';
       test(`[F09] at ${named(setting)}, after a press on any control of a card for ${what}, ${beside}, no other control that is on lies where it was, and ${CHECK} moves no button of the card`, async ({
         openRegister,
         server,
@@ -705,7 +705,8 @@ for (const setting of SETTINGS) {
         const nextCard = async (): Promise<Locator> => {
           if (above) await closeCardAbove(reg, server, lane);
           const { card } = await newCard(reg, server, lane, item, proposal);
-          await expect(reg.cards()).toHaveCount(above ? 2 : 1);
+          await expect(reg.cards()).toHaveCount(1);
+          if (above) await expect(reg.earlierRequests()).not.toHaveCount(0);
           // These are all of its controls, and every one is pressed below.
           await expect(card.getByRole('button')).toHaveText(
             controls.map((label) => new RegExp(`^${label}`)),

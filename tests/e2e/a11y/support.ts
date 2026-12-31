@@ -46,7 +46,11 @@ export async function widenSpacing(page: Page): Promise<void> {
   ).not.toBe('normal');
 }
 
-/** A request on an item's line, and its card once the page shows it waiting for a decision. */
+/**
+ * A request on an item's line, and its card once the page shows it waiting for a decision. The card
+ * is the item's newest in the Requests section: once another request arrives and this one has
+ * closed, it is no card any more but one of `reg.earlierRequests()`.
+ */
 export async function newCard(
   reg: RegisterPage,
   server: ServerSide,
@@ -54,9 +58,8 @@ export async function newCard(
   item: DemoItem,
   proposal: SeamProposal,
 ): Promise<{ readonly created: CreatedRequest; readonly card: Locator }> {
-  const index = await reg.card(item).count();
   const created = await server.createRequest(lane, { sku: item.sku }, proposal);
-  const card = reg.card(item).nth(index);
+  const card = reg.card(item).last();
   await expect(reg.cardStatus(card)).toHaveText(CARD_STATUS.delivered);
   return { created, card };
 }

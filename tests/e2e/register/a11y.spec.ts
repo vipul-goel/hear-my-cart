@@ -30,8 +30,14 @@ import {
  * the page, and whether a person can use it, stay human checks (docs/TEST_PLAN.md sections 2 and 12).
  */
 
-/** The register's sections in screen order (docs/FEATURES.md section 7.1, docs/TRD.md section 12). */
-const SCREEN_ORDER: readonly SectionName[] = [
+/** The label of the chime setting, which is in no section. */
+const CHIME = 'Play a chime when a new request arrives';
+
+/**
+ * The register's sections in screen order, with the chime setting between Checkout and the earlier
+ * requests (docs/FEATURES.md section 7.1, docs/TRD.md section 12).
+ */
+const SCREEN_ORDER: readonly (SectionName | typeof CHIME)[] = [
   'Lane',
   'Pairing',
   'Catalog',
@@ -40,6 +46,8 @@ const SCREEN_ORDER: readonly SectionName[] = [
   'Total',
   'Requests',
   'Checkout',
+  CHIME,
+  'Earlier requests',
 ];
 
 /**
@@ -187,10 +195,10 @@ async function deliveredCard(
   proposal: SeamProposal,
   whileQueued: (card: Locator) => Promise<void> = () => Promise.resolve(),
 ): Promise<ShownCard> {
-  const index = await reg.card(item).count();
   await server.setReceiptFault(lane, { kind: 'delay', delayMs: RECEIPT_HOLD_MS });
   const created = await server.createRequest(lane, { sku: item.sku }, proposal);
-  const card = reg.card(item).nth(index);
+  // A closed card of the same item has made room for the new one once the page has sent its receipt.
+  const card = reg.card(item).last();
   await expect(card).toBeVisible();
   await reg.frames.waitForCommand(
     'CardRendered',
@@ -816,8 +824,9 @@ test('[T16] Tab reaches every enabled control once, in screen order, each with a
 
   const stops = await reg.page.evaluate(readTabStops);
   expect(stops.names.length).toBeGreaterThan(0);
-  const order = stops.sections.map((name) => SCREEN_ORDER.findIndex((section) => section === name));
-  expect(order, `the sections of the tab stops: ${stops.sections.join(', ')}`).not.toContain(-1);
+  const places = stops.sections.map((name, index) => (stops.names[index] === CHIME ? CHIME : name));
+  const order = places.map((name) => SCREEN_ORDER.findIndex((place) => place === name));
+  expect(order, `the places of the tab stops: ${places.join(', ')}`).not.toContain(-1);
   expect(order, 'the tab stops follow the screen order').toEqual([...order].sort((a, b) => a - b));
 
   await reg.page.getByRole('link', { name: 'Skip to main content' }).focus();

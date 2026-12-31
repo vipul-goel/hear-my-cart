@@ -19,7 +19,7 @@ import {
 } from './support.js';
 
 /*
- * What axe does not check, on a register with a closed card, an open card and a pending caller
+ * What axe does not check, on a register with an earlier request, an open card and a pending caller
  * (docs/TEST_PLAN.md T16; docs/TRD.md section 12): reflow on a narrow screen, larger and more
  * widely spaced text, reduced motion, forced colours, target size, the heading outline and named
  * regions, and the browser's message on a quantity field that holds no whole number from 0 to 99.
@@ -30,23 +30,29 @@ test.describe.configure({ mode: 'parallel' });
 /** The smallest target WCAG 2.2 AA asks for, in CSS pixels. */
 const MIN_TARGET = 24;
 
-interface BusyRegister {
-  readonly closed: Locator;
-  readonly open: Locator;
-}
-
-/** A sample lane with a withdrawn removal card, an open rice card and a caller to accept. */
-async function busyRegister(reg: RegisterPage, server: ServerSide): Promise<BusyRegister> {
+/**
+ * A sample lane with an earlier request, a withdrawn removal, an open rice card and a caller to
+ * accept. `whileClosed` runs while the withdrawn removal is still a card. Returns the open card.
+ */
+async function busyRegister(
+  reg: RegisterPage,
+  server: ServerSide,
+  whileClosed: (closed: Locator) => Promise<void> = () => Promise.resolve(),
+): Promise<Locator> {
   const lane = await reg.startLane('sample');
   const removal = await newCard(reg, server, lane, ITEMS.bread, { kind: 'remove' });
   await withdraw(server, removal.created);
   await expect(reg.cardStatus(removal.card)).toHaveText(/withdrawn/i);
+  await whileClosed(removal.card);
   const review = await newCard(reg, server, lane, ITEMS.rice, { kind: 'discountReview' });
   server.pendingCaller(await reg.issueCode());
   await expect(
     reg.section('Pairing').getByRole('button', { name: 'Accept caller', exact: true }),
   ).toBeVisible();
-  return { closed: removal.card, open: review.card };
+  await expect(reg.earlierRequests()).toHaveText([
+    `${ITEMS.bread.label}. Remove the item: quantity from 1 to 0. Withdrawn by the shopper.`,
+  ]);
+  return review.card;
 }
 
 /** What the page shows cut off, on top of another control or past its sides. */
@@ -154,18 +160,23 @@ test('[T16] at 320 CSS pixels wide a busy register needs no sideways scrolling, 
   server,
 }) => {
   const reg = await openRegister({ contextOptions: { viewport: { width: 320, height: 640 } } });
-  const { open } = await busyRegister(reg, server);
-  expect(await reg.page.evaluate(() => document.documentElement.clientWidth)).toBe(320);
-
-  const layout = await layoutOf(reg.page);
-  expect(layout.controls).toBeGreaterThan(20);
-  expect(layout).toMatchObject({
-    sideways: 0,
-    clipped: [],
-    overlapping: [],
-    outside: [],
-    small: [],
+  const expectWhole = async (state: string): Promise<void> => {
+    const layout = await layoutOf(reg.page);
+    expect(layout.controls, `controls with ${state}`).toBeGreaterThan(20);
+    expect(layout, state).toMatchObject({
+      sideways: 0,
+      clipped: [],
+      overlapping: [],
+      outside: [],
+      small: [],
+    });
+  };
+  const open = await busyRegister(reg, server, async (closed) => {
+    await expect(closed.getByRole('button', { disabled: true })).toHaveCount(3);
+    await expectWhole('a closed card');
   });
+  expect(await reg.page.evaluate(() => document.documentElement.clientWidth)).toBe(320);
+  await expectWhole('an open card and an earlier request');
 
   // The table is drawn as blocks here, and assistive technology still has its rows and names.
   for (const item of SAMPLE_ITEMS) {
@@ -183,11 +194,28 @@ test('[T16] with text at twice its size, and again with wider text spacing, a bu
   server,
 }) => {
   const reg = await openRegister();
-  await busyRegister(reg, server);
-  const before = await bodyFontSize(reg.page);
+  const doubleText = async (): Promise<void> => {
+    const before = await bodyFontSize(reg.page);
+    await addReaderStyle(reg.page, 'html { font-size: 200% !important; }');
+    expect(await bodyFontSize(reg.page), 'the text is at twice its size').toBeCloseTo(2 * before);
+  };
+  // The closed card is measured with both styles too, and then the page has its own styles again.
+  await busyRegister(reg, server, async (closed) => {
+    await expect(closed.getByRole('button', { disabled: true })).toHaveCount(3);
+    const own = await reg.page.evaluateHandle(() => [...document.adoptedStyleSheets]);
+    const size = await bodyFontSize(reg.page);
+    await doubleText();
+    const sound = { clipped: [], overlapping: [], outside: [] };
+    expect(await layoutOf(reg.page), 'a closed card, large text').toMatchObject(sound);
+    await widenSpacing(reg.page);
+    expect(await layoutOf(reg.page), 'a closed card, wide text').toMatchObject(sound);
+    await own.evaluate((sheets) => {
+      document.adoptedStyleSheets = sheets;
+    });
+    expect(await bodyFontSize(reg.page), 'the text has its own size again').toBe(size);
+  });
 
-  await addReaderStyle(reg.page, 'html { font-size: 200% !important; }');
-  expect(await bodyFontSize(reg.page), 'the text is at twice its size').toBeCloseTo(2 * before);
+  await doubleText();
   expect(await layoutOf(reg.page)).toMatchObject({ clipped: [], overlapping: [], outside: [] });
   let tabbed = await tabThrough(reg);
   expect(tabbed.on).toBeGreaterThan(20);
@@ -232,22 +260,25 @@ test('[T16] with forced colours, open and closed cards, controls that are on and
   server,
 }) => {
   const reg = await openRegister({ contextOptions: { forcedColors: 'active' } });
-  const { open, closed } = await busyRegister(reg, server);
-  expect(await reg.page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
-
   const border = (target: Locator) =>
     target.evaluate((element) => {
       const style = getComputedStyle(element);
       return { style: style.borderTopStyle, width: Number.parseFloat(style.borderTopWidth) };
     });
+  // A closed card is a card until the next request arrives, so it is measured before that.
+  let closedWidth = 0;
+  const open = await busyRegister(reg, server, async (closed) => {
+    const closedBorder = await border(closed);
+    expect(closedBorder.style).toBe('dashed');
+    expect((await border(reg.cardButton(closed, 'Decline'))).style).toBe('dashed');
+    closedWidth = closedBorder.width;
+  });
+  expect(await reg.page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
   const openBorder = await border(open);
-  const closedBorder = await border(closed);
   expect(openBorder.style).toBe('solid');
-  expect(closedBorder.style).toBe('dashed');
-  expect(openBorder.width).toBeGreaterThan(closedBorder.width);
-
+  expect(closedWidth, 'a closed card has a border').toBeGreaterThan(0);
+  expect(openBorder.width).toBeGreaterThan(closedWidth);
   expect((await border(reg.cardButton(open, 'Decline'))).style).toBe('solid');
-  expect((await border(reg.cardButton(closed, 'Decline'))).style).toBe('dashed');
 
   for (const target of [
     reg.scanButton(ITEMS.tea),
@@ -265,7 +296,7 @@ test('[T16] with forced colours, open and closed cards, controls that are on and
   }
 });
 
-test('[T16] with cards shown, the headings give one outline with no level left out, each of the eight sections is a named region and the basket table has its name', async ({
+test('[T16] with a card and an earlier request shown, the headings give one outline with no level left out, each of the nine sections is a named region and the basket table has its name', async ({
   openRegister,
   server,
 }) => {
@@ -285,11 +316,11 @@ test('[T16] with cards shown, the headings give one outline with no level left o
     'h2 Discounts',
     'h2 Total',
     'h2 Requests',
-    `h3 ${ITEMS.bread.label}`,
     `h3 ${ITEMS.rice.label}`,
     'h2 Checkout',
+    'h2 Earlier requests',
   ]);
-  await expect(reg.page.getByRole('region')).toHaveCount(8);
+  await expect(reg.page.getByRole('region')).toHaveCount(9);
   await expect(reg.section('Basket').getByRole('table')).toHaveAccessibleName(
     'Items in the basket',
   );
