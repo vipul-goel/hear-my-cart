@@ -234,7 +234,15 @@ describe('query answers: the whole bill', () => {
   });
 
   it('[F02] "No item discount is listed" needs an available view and complete discount data', () => {
-    expect(ask('discount', sampleView())).toBe('No item discount is listed.');
+    // The store's offer for the rice is not on the sample bill: it is told, as not applied yet.
+    expect(ask('discount', sampleView())).toBe(
+      'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    );
+    const noOffer = view({ lines: [line(SKU.coffee, { quantity: 2 }), line(SKU.bread)] });
+    expect(ask('discount', noOffer)).toBe('No item discount is listed on your bill.');
+    expect(ask('discount', { ...noOffer, store: null })).not.toContain(
+      'No item discount is listed',
+    );
     expect(ask('discount', sampleView({ discountsComplete: false }))).not.toContain(
       'No item discount is listed',
     );

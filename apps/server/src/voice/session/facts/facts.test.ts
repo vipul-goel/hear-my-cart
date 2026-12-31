@@ -1,6 +1,7 @@
 import {
   EXPIRED_REASONS,
   FAILED_REASONS,
+  QUESTION_SCOPES,
   REQUEST_KINDS,
   REQUEST_STATUSES,
   type LineId,
@@ -19,6 +20,7 @@ import {
   type DraftRefusal,
   type LineChangeFacts,
   type LineFacts,
+  type OpenQuestion,
   type Question,
   type SpokenItem,
 } from '../../../services/facade.js';
@@ -40,12 +42,17 @@ import {
   type DialogDeps,
   type ResolveRefusal,
 } from '../../dialog/types.js';
-import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
+import { amountInWords } from '../../templates/amount.js';
+import { openAnswer, queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import {
+  AMOUNT_SAID,
+  OPEN_BILLS,
   SKU,
   UNAVAILABLE,
   change,
+  everyOpenQuestion,
   item,
+  keyOf,
   line,
   lineIdOf,
   request,
@@ -53,8 +60,10 @@ import {
   sizeLabel,
   view,
 } from '../../templates/query/test-support.js';
+import { sumInWords } from '../../templates/query/words.js';
 import {
   createSpokenFacts,
+  statedByOpen,
   statedByStatus,
   statedFrom,
   type FactsSession,
@@ -159,7 +168,14 @@ const ANSWERS: Readonly<Record<Field, readonly RegExp[]>> = {
   unitPrice: [/^The unit price of [a-z ]+ is [a-z ,-]+ (?:rupees?|paise|paisa), for one [a-z]+\.$/],
   linePrice: [/^The line price of [a-z ]+ is [a-z ,-]+ (?:rupees?|paise|paisa), for [a-z ,-]+\.$/],
   total: [/^Your current total is .+\.$/],
-  discount: [/^[A-Z][a-z ]+ has a discount of .+\.$/, /^No item discount is listed(?: for .+)?\.$/],
+  discount: [
+    /^[A-Z][a-z ]+ has a discount of .+\.$/,
+    /^No item discount is listed (?:on your bill|for .+)\.$/,
+    // The store's offer that is not on the line yet, and that the line has no discount.
+    /^[A-Z][a-z ]+ has an offer of .+ off, which is not on your bill(?: yet)?\.$/,
+    /^(?:Every item on your bill is at its full price now|[A-Z][a-z ]+ is at its full price on your bill)\.$/,
+    /^No items are on the bill\.$/,
+  ],
   repeats: [
     ON_REGISTER,
     /^Every item on the bill has a quantity of one\.$/,
@@ -189,6 +205,10 @@ const BESIDE_IT: readonly RegExp[] = [
   /^The item you asked about is not on the bill\.$/,
   /^[A-Z][a-z ]+ (?:is|are) unavailable, because the (?:price|discount) information is incomplete\.$/,
   /^[A-Z][a-z ]+ (?:is|are) unavailable right now\.$/,
+  // Of the store's offers, and what the caller can do: nothing that a later bill makes false.
+  /^You can ask the cashier for (?:it|them)\.$/,
+  /^The store's (?:other )?offers cannot be checked right now\.$/,
+  /^The store's offer for it cannot be applied\.$/,
 ];
 
 const sentencesOf = (words: string): string[] => words.split(/(?<=\.) /);
@@ -1037,6 +1057,427 @@ describe('[F08] what an answer states', () => {
       expect(queryAnswer(each, question)).toBe(words);
       expect(statedFrom(each, question), words).toEqual(stated);
     }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------ *
+ * The answers to open questions
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * Which facts a sentence of an open answer gives: the field, and of what.
+ * - `named`: the line on the bill of every item the sentence names. An item that is not on the bill
+ *   has none, so what the store's list has of it is no fact of the bill;
+ * - `before`: the same, of the item the sentence before names;
+ * - `off`: the line of every item it names, which was taken off the bill;
+ * - `every`, `discounted`: every line on the bill, or every line with a discount;
+ * - `bill`: the bill as a whole.
+ */
+type OfWhat = 'named' | 'before' | 'off' | 'every' | 'discounted' | 'bill';
+type Given = readonly [Field, OfWhat];
+
+/** A sentence that starts with the name of an item of these bills or of the store's list. */
+const ofItem = (rest: RegExp): RegExp =>
+  new RegExp(
+    `^(?:Instant coffee|Filter coffee|Rice|Bread|Tea|Sugar|Salt|Honey|Oats|Soap)${rest.source}`,
+  );
+
+/** Every sentence of an open answer, with the facts it gives, or null when it gives none. */
+const OPEN_SAID: readonly (readonly [
+  RegExp,
+  Given | null | ((question: OpenQuestion, words: string) => Given | null),
+])[] = [
+  // One line, in a list and alone.
+  [ofItem(/, (?!price |quantity )(?:[a-z]+ ){1,2}[a-z]+\.$/), ['quantity', 'named']],
+  [ofItem(/, [a-z ]+, price unavailable\.$/), ['quantity', 'named']],
+  [ofItem(/, (?:price|quantity|quantity and price) unavailable\.$/), null],
+  [ofItem(/ is on your bill, [a-z ]+\.$/), ['quantity', 'named']],
+  [/^(?!One item )[A-Z][a-z ]+ is on your bill\.$/, null],
+  [/^How many is unavailable right now\.$/, null],
+  [ON_REGISTER, ['quantity', 'before']],
+  [/^[A-Z][a-z ]+ was removed and added again\.$/, null],
+  [/^(?!No item )[A-Z][a-z ]+ was taken off your bill\.$/, ['quantity', 'off']],
+  [/^[A-Z][a-z ]+ comes in an? .+\.$/, ['size', 'named']],
+  [/^The unit price of [a-z ]+ is [a-z ]+, for one [a-z]+\.$/, ['unitPrice', 'named']],
+  [/^The line price of [a-z ]+ is [a-z ]+, for [a-z ,]+\.$/, ['linePrice', 'named']],
+  [
+    ofItem(
+      /, [a-z ]+ (?:rupees?|paise) for [a-z ]+(?:, (?:after a discount|before an offer) of [a-z ]+)?\.$/,
+    ),
+    // Which price it is was said once, before the list.
+    ({ ask }) => [ask === 'unitPrice' ? 'unitPrice' : 'linePrice', 'named'],
+  ],
+  [
+    ofItem(
+      /, (?:[a-z]+ ){1,2}[a-z]+, [a-z ]+ (?:rupees?|paise)(?:, after a discount of [a-z ]+)?\.$/,
+    ),
+    ['linePrice', 'named'],
+  ],
+  [/^These are (?:the (?:unit|line) prices|on your bill)\.$/, null],
+  // Discounts and offers.
+  [/^[A-Z][a-z ]+ has a discount of [a-z ]+\.$/, ['discount', 'named']],
+  [/^No item discount is listed for [a-z ]+\.$/, ['discount', 'named']],
+  [/^No item discount is listed on your bill\.$/, ['discount', 'bill']],
+  [
+    /^[A-Z][a-z ]+ has an offer of [a-z ]+ off, which is not on your bill(?: yet)?\.$/,
+    ['discount', 'named'],
+  ],
+  [/^[A-Z][a-z ]+ is at its full price on your bill\.$/, ['discount', 'named']],
+  [
+    /^The offer on [a-z ]+ is already on your bill, as a discount of [a-z ]+\.$/,
+    ['discount', 'named'],
+  ],
+  [/^Every item on your bill is at its full price now\.$/, ['discount', 'every']],
+  [/^Discounts take [a-z ]+ off your bill in all\.$/, ['discount', 'discounted']],
+  [/^Discounts take off [a-z ]+ in all\.$/, ['discount', 'discounted']],
+  [/^You can ask the cashier for (?:it|them)\.$/, null],
+  [/^The store's (?:other )?offers cannot be checked right now\.$/, null],
+  [/^The store's offer for it cannot be applied\.$/, null],
+  // Counts, sums and comparisons.
+  [/^One item is on your bill\.$/, null],
+  [
+    /^[A-Z][a-z ]+ different items are on your bill, (?:one of each|[a-z ]+ units in all)\.$/,
+    ['quantity', 'every'],
+  ],
+  [/^[A-Z][a-z ]+ different items are on your bill\.$/, null],
+  [/^The number of units in all is unavailable right now\.$/, null],
+  [/^[A-Z][a-z ]+ items? (?:was|were) taken off your bill, [a-z ,]+\.$/, ['quantity', 'off']],
+  // Of the entries said with it, each of which gives its own fact.
+  [
+    /^One item on your bill has (?:a discount|an offer that is not on it yet|a quantity above one)\.$/,
+    null,
+  ],
+  [
+    /^[A-Z][a-z ]+ items on your bill have (?:a discount|an offer that is not on it yet|a quantity above one)\.$/,
+    null,
+  ],
+  [/^That is [a-z ]+ (?:units in all|different items on your bill|item on your bill)\.$/, null],
+  [/^[A-Z][a-z ,]+ cost [a-z ]+ together(?:, after discounts)?\.$/, ['linePrice', 'named']],
+  [/^What [a-z ,]+ cost together is unavailable right now\.$/, null],
+  [
+    /^(?:The|Of [a-z' ]+, the) (?:highest|lowest) line price (?:on your bill )?is [a-z ]+, for [a-z ,]+\.$/,
+    ['linePrice', 'named'],
+  ],
+  [
+    /^(?:The|Of [a-z' ]+, the) (?:highest|lowest) unit price (?:on your bill )?is [a-z ]+, for [a-z ,]+\.$/,
+    ['unitPrice', 'named'],
+  ],
+  [/^The prices cannot be compared right now\.$/, null],
+  [
+    /^(?:Of [a-z' ]+, )?[A-Za-z][a-z ,]+ (?:has|have) the largest quantity(?: on your bill)?, [a-z ]+\.$/,
+    ['quantity', 'named'],
+  ],
+  // The whole bill. The total beside it says of an empty bill that it is empty.
+  [
+    /^No items are on the bill\.$/,
+    (_question, words) => (words.includes('Your current total is') ? null : ['repeats', 'bill']),
+  ],
+  [/^Every item on the bill has a quantity of one\.$/, ['repeats', 'bill']],
+  [/^Your current total is .+\.$/, ['total', 'bill']],
+  // The two sentences after it give the discounts and the total that it is the sum of.
+  [/^Before discounts, your bill comes to [a-z ]+\.$/, null],
+  [/^The total before discounts is unavailable right now\.$/, null],
+  ...ANSWERS.changes.map((pattern) => [pattern, ['changes', 'bill']] as const),
+  // What the total would be. The bill is as it was.
+  [/^With(?:out)? .+, your total would be [a-z ]+\.$/, null],
+  [/^The bill has not changed\.$/, null],
+  [/^The register already shows [a-z ]+\.$/, ['quantity', 'named']],
+  [/^A quantity must be from zero to ninety-nine\.$/, null],
+  [/^The checkout is closed, so the bill cannot change now\.$/, null],
+  [/^I can't work that out right now\.$/, null],
+  [/^I can't work that out, because the (?:price|discount) information is incomplete\.$/, null],
+  // What is not on the bill, and what cannot be said.
+  [/^(?!The store )[A-Z][a-z ]+ is not on your bill\.$/, null],
+  [/^No item was taken off your bill\.$/, null],
+  [/^Every item in the store's list is on your bill\.$/, null],
+  [/^The store also has (?:one item that is|[a-z ]+ items that are) not on your bill\.$/, null],
+  [/^The store has it in a \d+ k?g [a-z]+(?:, at .+)?\.$/, null],
+  [/^The store has (?:no offer|an offer of [a-z ]+ off) for [a-z ]+\.$/, null],
+  [/^The store's price is .+ for one .+\.$/, null],
+  [/^The store's prices? cannot be checked right now\.$/, null],
+  [/^One each of [a-z ,]+ costs [a-z ]+ at the store's prices(?:, without any offer)?\.$/, null],
+  [ofItem(/, a \d+ k?g [a-z]+, .+\.$/), null],
+  [/^I can't find (?:that item|one of those items) on your bill or in the store's list\.$/, null],
+  [/^I don't have that information\.$/, null],
+  [/^I can tell you what is on your bill(?:, | and ).+\.$/, null],
+  [
+    /^[A-Z][a-z' ]+ (?:is|are) unavailable, because the (?:price|discount) information is incomplete\.$/,
+    null,
+  ],
+  [
+    /^(?:The (?:quantity|unit price|line price) of [a-z ]+ is|Item quantities are|The total is|Discount information (?:for [a-z ]+ )?is) unavailable right now\.$/,
+    null,
+  ],
+];
+
+describe('[F02] what the answer to an open question states', () => {
+  const lineOn = (bill: BasketFacts, sku: string): LineFacts | undefined =>
+    bill.lines.find((each) => each.item.sku === sku && each.quantity !== 0);
+
+  /** The items the words name, in the order they name them. */
+  function namedIn(bill: BasketFacts, words: string): readonly SpokenItem[] {
+    const at = (each: SpokenItem): number =>
+      words.toLowerCase().search(new RegExp(`\\b${each.spokenName}\\b`));
+    return bill.catalog.filter((each) => at(each) >= 0).sort((a, b) => at(a) - at(b));
+  }
+
+  function lineFactsOf(bill: BasketFacts, what: OfWhat, sentence: string, before: string) {
+    const removed = [...bill.removed, ...bill.lines.filter(({ quantity }) => quantity === 0)];
+    const onBill = bill.lines.filter(({ quantity }) => quantity !== 0);
+    switch (what) {
+      case 'every':
+        return onBill;
+      case 'discounted':
+        return onBill.filter(({ discountPaise }) => discountPaise !== 0);
+      case 'off':
+        return namedIn(bill, sentence).flatMap(({ sku }) =>
+          removed.filter((each) => each.item.sku === sku),
+        );
+      default:
+        return namedIn(bill, what === 'before' ? before : sentence).flatMap(
+          ({ sku }) => lineOn(bill, sku) ?? [],
+        );
+    }
+  }
+
+  interface SaidSentence {
+    readonly sentence: string;
+    readonly gives: readonly Question[];
+  }
+
+  /** What each sentence of an answer gives. One that this file does not know fails the test. */
+  function readIn(bill: BasketFacts, question: OpenQuestion, words: string): SaidSentence[] {
+    const sentences = sentencesOf(words);
+    return sentences.map((sentence, at) => {
+      const [found, ...more] = OPEN_SAID.filter(([pattern]) => pattern.test(sentence));
+      if (found === undefined || more.length > 0) {
+        throw new Error(`not a sentence this test knows once: ${sentence}`);
+      }
+      const says = found[1];
+      const given = typeof says === 'function' ? says(question, words) : says;
+      if (given === null) return { sentence, gives: [] };
+      const [field, what] = given;
+      if (what === 'bill') return { sentence, gives: [{ field }] };
+      const lines = lineFactsOf(bill, what, sentence, sentences[at - 1] ?? '');
+      return { sentence, gives: lines.map(({ lineId }) => ({ field, lineId })) };
+    });
+  }
+
+  const once = (questions: readonly Question[]): Question[] =>
+    questions.filter(
+      ({ field, lineId }, at) =>
+        questions.findIndex((other) => other.field === field && other.lineId === lineId) === at,
+    );
+
+  /** Every answer of every bill that can give facts, each part of a list by itself. */
+  function forEveryAnswer(
+    check: (bill: BasketFacts, question: OpenQuestion, from: number, words: string) => void,
+  ): void {
+    for (const bill of Object.values(OPEN_BILLS)) {
+      if (!bill.available) continue;
+      for (const question of everyOpenQuestion()) {
+        if (question.ask === 'status') continue;
+        let from: number | null = 0;
+        while (from !== null) {
+          const { text, next } = openAnswer(bill, question, null, from);
+          check(bill, question, from, text);
+          from = next;
+        }
+      }
+    }
+  }
+
+  const about = (question: OpenQuestion, words: string): string =>
+    `${JSON.stringify(question)}: ${words}`;
+
+  it('[F02] every sentence of every open answer is one this test knows, by one pattern alone, and every pattern has a sentence', () => {
+    const matches = new Map<string, number>();
+    forEveryAnswer((_bill, _question, _from, words) => {
+      for (const sentence of sentencesOf(words)) {
+        if (matches.has(sentence)) continue;
+        const known = OPEN_SAID.filter(([pattern]) => pattern.test(sentence)).length;
+        matches.set(sentence, known);
+      }
+    });
+    expect([...matches].filter(([, known]) => known !== 1)).toEqual([]);
+    const unused = OPEN_SAID.filter(
+      ([pattern]) => ![...matches.keys()].some((sentence) => pattern.test(sentence)),
+    ).map(([pattern]) => String(pattern));
+    // The changes this answer tells are held against every history above.
+    const ofChanges = ANSWERS.changes.map(String);
+    expect(unused.filter((pattern) => !ofChanges.includes(pattern))).toEqual([]);
+  });
+
+  it('[F02] every ask over every scope: exactly the facts its sentences give, each once and in their order; a list only those of the part that was said', () => {
+    const seen = new Set<Field>();
+    let parts = 0;
+    forEveryAnswer((bill, question, from, words) => {
+      const given = once(readIn(bill, question, words).flatMap(({ gives }) => gives));
+      const stated = statedByOpen(bill, question, from);
+      const byKey = (all: readonly Question[]): string[] =>
+        all.map(({ field, lineId }) => `${field} ${lineId ?? ''}`).sort();
+      expect(byKey(stated), about(question, words)).toEqual(byKey(given));
+      // What the answer to the single question would not give either is never stated.
+      expect(statedFrom(bill, ...stated), about(question, words)).toEqual(stated);
+      for (const { field } of stated) seen.add(field);
+      if (from > 0) parts += 1;
+    });
+    expect([...seen].sort()).toEqual([...FIELDS].sort());
+    expect(parts, 'second parts of a list').toBeGreaterThan(5);
+  });
+
+  it('[F02] no amount and no count is said that is neither stated nor known to be none of the bill: a would-be total, the store’s list, or the total before the discounts beside both its parts', () => {
+    const COUNTED =
+      /\b([a-z]+(?: [a-z]+)?) (?:units|packets?|bags?|loaf|loaves|box|boxes|jars?|bars?|each)\b/g;
+    const words = (paise: number): string => (isPaise(paise) ? amountInWords(paise) : '');
+    const withSum = (values: readonly number[]): number[] => [
+      ...values,
+      values.reduce((sum, value) => sum + value, 0),
+    ];
+    let checked = 0;
+    forEveryAnswer((bill, question, _from, text) => {
+      for (const { sentence, gives } of readIn(bill, question, text)) {
+        const amounts = [...sentence.matchAll(AMOUNT_SAID)].map(([amount]) => amount);
+        const lines = gives.flatMap(({ field, lineId }) => {
+          const found = bill.lines.find((each) => each.lineId === lineId);
+          return found === undefined ? [] : [{ field, found }];
+        });
+        const valuesOf = (field: Field, value: (each: LineFacts) => number): number[] =>
+          withSum(lines.filter((each) => each.field === field).map(({ found }) => value(found)));
+        const offers = lines.map(
+          ({ found }) =>
+            bill.store?.find(({ item: { sku } }) => sku === found.item.sku)?.offerPaise ?? 0,
+        );
+        const total = gives.some(({ field }) => field === 'total') ? [bill.totalPaise] : [];
+        const stated = [
+          ...valuesOf('unitPrice', ({ unitPricePaise }) => unitPricePaise),
+          ...valuesOf('linePrice', ({ linePricePaise }) => linePricePaise),
+          ...valuesOf('linePrice', ({ discountPaise }) => discountPaise),
+          ...valuesOf('discount', ({ discountPaise }) => discountPaise),
+          ...(sentence.includes(' has an offer of ') ? offers : []),
+          ...total,
+        ].map(words);
+        const offBill = namedIn(bill, sentence).some(({ sku }) => lineOn(bill, sku) === undefined);
+        const notOfTheBill =
+          / your total would be |^The store|^One each of |^Before discounts, /.test(sentence) ||
+          offBill;
+        for (const amount of amounts) {
+          checked += 1;
+          expect(stated.includes(amount) || notOfTheBill, about(question, sentence)).toBe(true);
+        }
+        if (notOfTheBill || sentence.includes('unavailable')) continue;
+        const counts = [
+          ...valuesOf('quantity', ({ quantity }) => quantity),
+          ...valuesOf('linePrice', ({ quantity }) => quantity),
+          ...(gives.some(({ field }) => field === 'unitPrice') ? [1] : []),
+        ].map((count) => sumInWords(count) ?? '');
+        for (const [, count = ''] of sentence
+          .replace('one of each', 'one each')
+          .matchAll(COUNTED)) {
+          // The sentence that closes a list counts what its entries have stated.
+          if (/^(?:That is|One item)/.test(sentence)) continue;
+          const last = count.split(' ').at(-1) ?? '';
+          checked += 1;
+          expect(
+            counts.includes(count) || counts.includes(last) || /comes in/.test(sentence),
+            about(question, sentence),
+          ).toBe(true);
+        }
+      }
+    });
+    expect(checked).toBeGreaterThan(1_000);
+  });
+
+  it('[F02] what is stated is in the words: changing one stated fact alone in the bill changes them', () => {
+    /** The bill with one fact changed; an item that was taken off is put back. */
+    const changing = (bill: BasketFacts, fact: Question): BasketFacts => {
+      const { field, lineId } = fact;
+      if (lineId === undefined) return factChanged(bill, fact).changed;
+      const off = bill.removed.find((each) => each.lineId === lineId);
+      if (off !== undefined) {
+        const lines = [...bill.lines, altered(off, 'quantity')];
+        return { ...bill, lines, removed: bill.removed.filter((each) => each !== off) };
+      }
+      const lines = bill.lines.map((each) =>
+        each.lineId === lineId ? altered(each, field) : each,
+      );
+      return { ...bill, lines };
+    };
+    let compared = 0;
+    forEveryAnswer((bill, question, from, words) => {
+      for (const fact of statedByOpen(bill, question, from)) {
+        compared += 1;
+        const { text } = openAnswer(changing(bill, fact), question, null, from);
+        expect(text, `${about(question, words)} ${JSON.stringify(fact)}`).not.toBe(words);
+      }
+    });
+    expect(compared).toBeGreaterThan(1_000);
+  });
+
+  it('[F02] what the total would be is never stated: beside it only the total now, and why an item changes nothing', () => {
+    let would = 0;
+    forEveryAnswer((bill, question, from, words) => {
+      if (!words.includes(' would be ')) return;
+      would += 1;
+      const stated = statedByOpen(bill, question, from);
+      expect(stated.at(-1), about(question, words)).toEqual(TOTAL);
+      const others = stated.slice(0, -1).map(({ field }) => field);
+      expect(others.every((field) => field === 'quantity' || field === 'discount')).toBe(true);
+      if (question.of !== 'named') expect(stated).toEqual([TOTAL]);
+    });
+    expect(would).toBeGreaterThan(50);
+  });
+
+  it('[F02] the total and the latest changes state what their single questions do, on every bill; the status states nothing here, as it needs the request', () => {
+    for (const bill of Object.values(OPEN_BILLS)) {
+      for (const of of QUESTION_SCOPES) {
+        for (const field of ['total', 'changes'] as const) {
+          const question: OpenQuestion = { ask: field, of, items: [], number: 0 };
+          expect(statedByOpen(bill, question)).toEqual(statedFrom(bill, { field }));
+        }
+        expect(statedByOpen(bill, { ask: 'status', of, items: [], number: 0 })).toEqual([]);
+      }
+    }
+  });
+
+  it('[F02] from a view that is not available, and for a question that is none, nothing is stated', () => {
+    for (const unavailable of Object.values(UNAVAILABLE)) {
+      for (const question of everyOpenQuestion()) {
+        expect(statedByOpen(unavailable, question)).toEqual([]);
+      }
+    }
+    const none = null as unknown as OpenQuestion;
+    expect(openAnswer(sampleView(), none, null).text).toBe('I cannot answer that right now.');
+    expect(statedByOpen(sampleView(), none)).toEqual([]);
+  });
+
+  it('[F02] word for word: the bill read out in two parts, the offer that waits, a total that would be, an item taken off, and one that is not on the bill', () => {
+    const of = (field: Field, sku: string): Question => ({ field, lineId: lineIdOf(sku) });
+    const ask = (
+      each: OpenQuestion['ask'],
+      scope: OpenQuestion['of'],
+      ...skus: readonly string[]
+    ): OpenQuestion => ({ ask: each, of: scope, items: skus.map(keyOf), number: 0 });
+    const nine = OPEN_BILLS['nine lines'];
+    const read = nine.lines.map(({ lineId }): Question => ({ field: 'linePrice', lineId }));
+    expect(statedByOpen(nine, ask('line', 'all'))).toEqual(read.slice(0, 6));
+    expect(statedByOpen(nine, ask('line', 'all'), 6)).toEqual([...read.slice(6), TOTAL]);
+    const sample = sampleView();
+    expect(statedByOpen(sample, ask('discount', 'all'))).toEqual([of('discount', SKU.rice)]);
+    const both = OPEN_BILLS['a discount on the bread, the rice offer waiting'];
+    for (const scope of ['all', 'discounted'] as const) {
+      expect(statedByOpen(both, ask('discount', scope)), scope).toEqual([
+        of('discount', SKU.bread),
+        of('discount', SKU.rice),
+      ]);
+    }
+    expect(statedByOpen(both, ask('itemCount', 'discounted'))).toEqual([of('discount', SKU.bread)]);
+    expect(statedByOpen(sample, ask('totalIfRemoved', 'named', SKU.bread))).toEqual([TOTAL]);
+    expect(statedByOpen(sample, ask('unitPrice', 'named', SKU.filterCoffee))).toEqual([]);
+    expect(statedByOpen(sample, ask('dearest', 'all'))).toEqual([of('linePrice', SKU.coffee)]);
+    expect(statedByOpen(OPEN_BILLS['bread removed'], ask('onBill', 'named', SKU.bread))).toEqual([
+      of('quantity', SKU.bread),
+    ]);
   });
 });
 

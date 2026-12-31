@@ -8,22 +8,31 @@ import type {
   BasketNotice,
   BasketView,
   LineFacts,
+  OpenQuestion,
   Question,
 } from '../../../services/facade.js';
 import { estimatedSpeakingMs } from '../../dialog/welcome/index.js';
-import { queryAnswer } from '../../templates/query/index.js';
+import { openAnswer, queryAnswer } from '../../templates/query/index.js';
 import {
   SKU,
   UNAVAILABLE,
   change,
   item,
+  keyOf,
   line,
   lineIdOf,
+  nineLineView,
   sampleLines,
   view,
 } from '../../templates/query/test-support.js';
 import type { FlowSayOptions, SpeechPriority, Utterance, UtteranceId } from '../types.js';
-import { createSpokenFacts, statedFrom, type FactsSession, type SpokenFacts } from './index.js';
+import {
+  createSpokenFacts,
+  statedByOpen,
+  statedFrom,
+  type FactsSession,
+  type SpokenFacts,
+} from './index.js';
 
 /*
  * The record of one call's spoken facts, by itself, with a fake speech queue and a fake clock: when
@@ -121,6 +130,8 @@ interface Bench {
   becomes(next: BasketView): void;
   /** The call answers a question from the bill as it is now. Returns the words. */
   tell(question: Question, priority?: SpeechPriority): string;
+  /** The call answers an open question from the bill as it is now. */
+  tellOpen(question: OpenQuestion): void;
   /** The call says a line that states no fact of the bill. */
   tellWords(words: string, priority?: SpeechPriority): void;
   /** The queue sends what it held. */
@@ -279,6 +290,15 @@ function bench(options: { readonly bill?: BasketView } = {}): Bench {
         view: () => checked('saidView', () => self.bill),
       });
       return words;
+    },
+    tellOpen: (question) => {
+      record.said({
+        priority: 'answer',
+        words: openAnswer(self.bill, question, null).text,
+        states: statedByOpen(self.bill, question),
+        at: scheduler.now(),
+        view: () => checked('saidView', () => self.bill),
+      });
     },
     tellWords: (words, priority = 'answer') => {
       record.said({ priority, words, states: [], at: scheduler.now(), view: () => self.bill });
@@ -631,15 +651,49 @@ const FALSITY: readonly Falsity[] = [
     what: 'that an item has no discount, once it has one',
     question: { field: 'discount', lineId: RICE },
     after: { lines: sampleWith(line(SKU.rice, { discountPaise: 4_000, version: 2 })) },
-    said: 'No item discount is listed for rice.',
+    said: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
     correction: 'Rice has a discount of forty rupees.',
+  },
+  {
+    what: 'that an offer is not on the bill yet, once it is',
+    question: { field: 'discount' },
+    after: { lines: sampleWith(line(SKU.rice, { discountPaise: 4_000, version: 2 })) },
+    said: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    correction: 'Rice has a discount of forty rupees.',
+  },
+  {
+    what: 'that an offer is not on the bill yet, when another item gets a discount',
+    question: { field: 'discount' },
+    after: { lines: sampleWith(line(SKU.bread, { discountPaise: 1_000, version: 2 })) },
+    said: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    correction: null,
+  },
+  {
+    what: 'that an offer is not on the bill yet, when its item leaves the bill',
+    question: { field: 'discount' },
+    after: { lines: without(SKU.rice), removed: [gone(SKU.rice)] },
+    said: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    correction: null,
   },
   {
     what: 'that no discount is listed, once one is',
     question: { field: 'discount' },
-    after: { lines: sampleWith(line(SKU.rice, { discountPaise: 4_000, version: 2 })) },
-    said: 'No item discount is listed.',
-    correction: 'Rice has a discount of forty rupees.',
+    before: { lines: without(SKU.rice) },
+    after: {
+      lines: without(SKU.rice).map((each) =>
+        each.item.sku === SKU.bread ? line(SKU.bread, { discountPaise: 1_000, version: 2 }) : each,
+      ),
+    },
+    said: 'No item discount is listed on your bill.',
+    correction: 'Bread has a discount of ten rupees.',
+  },
+  {
+    what: 'that no item is on the bill, asked about discounts, once one is',
+    question: { field: 'discount' },
+    before: { lines: [] },
+    after: { lines: [line(SKU.bread)] },
+    said: 'No items are on the bill.',
+    correction: 'No item discount is listed on your bill.',
   },
   {
     what: 'a discount that is taken off',
@@ -647,7 +701,8 @@ const FALSITY: readonly Falsity[] = [
     before: { lines: sampleWith(line(SKU.rice, { discountPaise: 4_000 })) },
     after: { lines: sampleLines() },
     said: 'Rice has a discount of forty rupees.',
-    correction: 'No item discount is listed.',
+    correction:
+      'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
   },
   {
     what: 'that every item has a quantity of one, once one has two',
@@ -791,8 +846,52 @@ describe('[T13] only what the bill makes false is corrected', () => {
     }
     b.wait(60_000);
     expect(b.words()).toEqual([
-      'Rice was removed and added again. Two bags are on the register. Rice was removed and added again. No item discount is listed for rice.',
+      'Rice was removed and added again. Two bags are on the register. Rice was removed and added again. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
     ]);
+  });
+
+  it('[T13] an open answer is corrected as an answer about one fact is: the line and the total of a bill read out, nothing of what the total would be, and no line that was not said yet', () => {
+    const asking = (
+      ask: OpenQuestion['ask'],
+      of: OpenQuestion['of'] = 'all',
+      ...skus: readonly string[]
+    ): OpenQuestion => ({ ask, of, items: skus.map(keyOf), number: 0 });
+    const oneCoffee = { lines: sampleWith(coffees(1)) };
+    const breadReduced = {
+      lines: sampleWith(line(SKU.bread, { discountPaise: 1_000, version: 2 })),
+    };
+    const cases: readonly (readonly [OpenQuestion, Parameters<typeof view>[0], string[]])[] = [
+      [
+        asking('line'),
+        oneCoffee,
+        [
+          `The line price of instant coffee is two hundred forty rupees, for one packet. ${TOTAL_900}`,
+        ],
+      ],
+      [asking('itemCount'), oneCoffee, [ONE_PACKET]],
+      [asking('totalIfRemoved', 'named', SKU.bread), oneCoffee, [TOTAL_900]],
+      [asking('discountsTotal'), breadReduced, ['Bread has a discount of ten rupees.']],
+      [asking('discount'), breadReduced, []],
+      [asking('unitPrice', 'named', SKU.filterCoffee), oneCoffee, []],
+      [asking('noData'), oneCoffee, []],
+    ];
+    for (const [question, after, expected] of cases) {
+      const b = linked();
+      b.tellOpen(question);
+      b.wait(500);
+      b.change(after);
+      b.wait(60_000);
+      expect(b.words(), question.ask).toEqual(expected);
+    }
+    const nine = nineLineView();
+    const b = linked({ bill: nine });
+    b.tellOpen(asking('line'));
+    const soap = nine.lines.map((each) =>
+      each.item.sku === 'SOAP' ? { ...each, quantity: 5, linePricePaise: 20_000 } : each,
+    );
+    b.change({ lines: soap, store: nine.store });
+    b.wait(60_000);
+    expect(b.words(), 'the seventh line on was not read out yet').toEqual([]);
   });
 
   it('[T13] what an outcome, an alert or an answer has told since is left out, and with nothing left there is no correction', () => {
@@ -955,7 +1054,7 @@ describe('[T13] a correction while speech is paused', () => {
     const b = linked();
     expect(b.tell({ field: 'quantity', lineId: RICE })).toBe('Rice. One bag is on the register.');
     expect(b.tell({ field: 'discount', lineId: RICE })).toBe(
-      'No item discount is listed for rice.',
+      'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
     );
     // As an answer, which it is while speech is paused, the correction is what 7 says again.
     b.paused = true;

@@ -1,4 +1,5 @@
 import { EventIdSchema, type Event } from '@hear-my-cart/contracts';
+import type { Paise } from '@hear-my-cart/domain/money';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -506,7 +507,92 @@ describe('query facade: lines and latest changes', () => {
     expect(offers(query)).toEqual({ lines: [...left, ...removed], removed });
   });
 
-  it('[F07] a catalog whose offers cannot be read: no line has a known offer, and every other fact is given as before', () => {
+  /** What the catalog says of its items, short: the SKU, the price of one unit and the offer. */
+  const storeOf = (view: BasketFacts): (readonly [string, number, number | null])[] | null =>
+    view.store?.map(({ item, unitPricePaise, offerPaise }) => [
+      item.sku,
+      unitPricePaise,
+      offerPaise,
+    ]) ?? null;
+
+  const WHOLE_STORE = [
+    ['COF-I', 24_000, null],
+    ['RIC', 40_000, 4_000],
+    ['BRD', 10_000, null],
+    ['TEA', 16_000, null],
+    ['COF-F', 26_000, null],
+  ];
+
+  it('[F02] the view has the price and the offer of every item the store has, on the bill or not, and no change of the bill changes them', () => {
+    const { register, query } = linkedSample();
+    const before = facts(query.view());
+    expect(storeOf(before)).toEqual(WHOLE_STORE);
+    expect(before.store?.map(({ item }) => item)).toEqual(before.catalog);
+    expect(before.store?.map((each) => Object.keys(each).sort())).toEqual(
+      WHOLE_STORE.map(() => ['item', 'offerPaise', 'unitPricePaise']),
+    );
+
+    register.applyOffer(SKU.rice);
+    register.setQuantity(SKU.bread, 0);
+    register.scan(SKU.filterCoffee);
+    expect(storeOf(facts(query.view()))).toEqual(WHOLE_STORE);
+  });
+
+  it('[F02] one price or offer that cannot be read or is no amount makes the whole of the store’s list unknown, never without an offer; the bill is told as before', () => {
+    const { register, query } = linkedSample();
+    const { catalog, source } = register;
+    const whole = facts(query.view());
+    // Values that the types rule out, as a catalog from elsewhere could hold them.
+    const pricedAt = (value: number | undefined): typeof catalog.items =>
+      catalog.items.map((item) =>
+        item.sku === SKU.filterCoffee ? { ...item, unitPricePaise: value as Paise } : item,
+      );
+    const offering =
+      (value: number | undefined): typeof catalog.offerFor =>
+      (...asked) => {
+        const offer = catalog.offerFor(...asked);
+        return offer === null ? null : { ...offer, discountPaise: value as Paise };
+      };
+    const missing = undefined;
+    const broken = [
+      { ...catalog, items: pricedAt(Number.NaN) },
+      { ...catalog, items: pricedAt(-1) },
+      { ...catalog, items: pricedAt(missing) },
+      { ...catalog, offerFor: offering(0.5) },
+      { ...catalog, offerFor: offering(missing) },
+    ];
+    for (const each of broken) {
+      const view = facts(createQueryFacade({ catalog: each, source }).view());
+      expect(view).toEqual({ ...whole, store: null });
+    }
+  });
+
+  it('[F02] a store’s list that could not be read is read again for the next view, and is then the same for every later one', () => {
+    const { register } = linkedSample();
+    let failing = true;
+    let reads = 0;
+    const query = createQueryFacade({
+      catalog: {
+        ...register.catalog,
+        offerFor: (...asked) => {
+          if (failing) throw new Error('the offers cannot be read');
+          reads += 1;
+          return register.catalog.offerFor(...asked);
+        },
+      },
+      source: register.source,
+    });
+    expect(facts(query.view()).store).toBeNull();
+    failing = false;
+    register.setQuantity(SKU.coffee, 1);
+    const healed = facts(query.view());
+    expect(storeOf(healed)).toEqual(WHOLE_STORE);
+    expect(reads).toBeGreaterThan(0);
+    register.setQuantity(SKU.coffee, 3);
+    expect(facts(query.view()).store).toBe(healed.store);
+  });
+
+  it('[F07] a catalog whose offers cannot be read: no line has a known offer, what the store offers is unknown, and every other fact is given as before', () => {
     const { register, query } = linkedSample();
     let reads = 0;
     const failing = createQueryFacade({
@@ -537,6 +623,7 @@ describe('query facade: lines and latest changes', () => {
         before: change.before === null ? null : unknown(change.before),
         after: unknown(change.after),
       })),
+      store: null,
     });
     expect(notices.map(label)).toEqual(['applied lineChanged', 'applied lineChanged']);
   });

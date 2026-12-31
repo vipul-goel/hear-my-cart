@@ -110,6 +110,18 @@ export interface LineFacts {
   readonly hasOffer: boolean;
 }
 
+/**
+ * What the store's catalog says of one of its items, whether the item is on the bill or not. A line
+ * on the bill has its own price, and its own discount once an offer is applied.
+ */
+export interface StoreItemFacts {
+  readonly item: SpokenItem;
+  /** The price of one unit, without any offer. */
+  readonly unitPricePaise: Paise;
+  /** What the store's offer takes off a line of this item, once; null when it has no offer for it. */
+  readonly offerPaise: Paise | null;
+}
+
 /** One register write to a line of the call's basket, as the latest-changes answer tells it. */
 export interface LineChangeFacts {
   /** The basket revision the write produced. */
@@ -159,8 +171,8 @@ export interface BasketFacts {
    */
   readonly pricesComplete: boolean;
   /**
-   * The store declares its discount data complete. "No item discount is listed" is said only when
-   * this is true.
+   * The store declares its discount data complete. That the bill has no discount is said only when
+   * this is true, `store` could be read, and no item on the bill has an offer that is not applied.
    */
   readonly discountsComplete: boolean;
   /**
@@ -174,6 +186,12 @@ export interface BasketFacts {
    * the bill or not. Only `lines` are on the bill.
    */
   readonly catalog: readonly SpokenItem[];
+  /**
+   * The price and the offer of every item of the store's catalog, in catalog order; null when the
+   * catalog could not be read whole. Null says nothing about prices or offers: they are unknown, and
+   * never none. Only the words of an answer read it: it is not logged, and the model gets none of it.
+   */
+  readonly store: readonly StoreItemFacts[] | null;
 }
 
 /** A question about the bill, with its line already resolved. The request status is not one. */

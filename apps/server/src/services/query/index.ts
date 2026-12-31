@@ -69,7 +69,8 @@
  * - `view()` and the facade's creation never throw: a reader gets the view as it stands, even
  *   when a listener failed while hearing about the snapshot the read caused.
  * - A catalog whose offers cannot be read costs a line `hasOffer` alone, which is then false: every
- *   other fact of the line is given.
+ *   other fact of the line is given. The view's `store` is null then: what the store offers is not
+ *   known, which is not the same as nothing. The catalog is asked again for the next view built.
  */
 import type { Basket, Event, Line, LineChangeCause, Revision } from '@hear-my-cart/contracts';
 import type { CatalogItem } from '@hear-my-cart/domain/catalog';
@@ -80,6 +81,7 @@ import {
   resync,
   type Projection,
 } from '@hear-my-cart/domain/events';
+import { isPaise } from '@hear-my-cart/domain/money';
 
 import {
   MAX_LATEST_CHANGES,
@@ -93,6 +95,7 @@ import {
   type QueryFacade,
   type QueryFacadeDeps,
   type SpokenItem,
+  type StoreItemFacts,
   type Unsubscribe,
 } from '../facade.js';
 
@@ -165,6 +168,8 @@ export const createQueryFacade: CreateQueryFacade = (deps: QueryFacadeDeps): Que
   let closed = false;
   let following: Following | null = null;
   let cachedView: BasketView | null = null;
+  /** What the catalog says of the store's items; null until it could be read whole. */
+  let store: readonly StoreItemFacts[] | null = null;
   /** The availability the listeners last heard about. */
   let announced = availabilityOf(UNAVAILABLE.notLinked);
   const subscriptions: Subscription[] = [];
@@ -205,6 +210,26 @@ export const createQueryFacade: CreateQueryFacade = (deps: QueryFacadeDeps): Que
     } catch {
       // Every other fact of the line still stands, and no offer is claimed.
       return false;
+    }
+  }
+
+  /**
+   * The price and the offer of every item of the catalog. Null when one of them cannot be read or is
+   * no amount, so that an offer that is missing is never taken for none.
+   */
+  function readStore(): readonly StoreItemFacts[] | null {
+    try {
+      const facts: StoreItemFacts[] = [];
+      for (const item of catalog.items) {
+        const { unitPricePaise } = item;
+        const offer = catalog.offerFor(item.sku, item.variant);
+        const offerPaise = offer === null ? null : offer.discountPaise;
+        if (!isPaise(unitPricePaise) || (offerPaise !== null && !isPaise(offerPaise))) return null;
+        facts.push(Object.freeze({ item: items.of(item), unitPricePaise, offerPaise }));
+      }
+      return Object.freeze(facts);
+    } catch {
+      return null;
     }
   }
 
@@ -284,6 +309,7 @@ export const createQueryFacade: CreateQueryFacade = (deps: QueryFacadeDeps): Que
       if (line.quantity > 0) lines.push(facts);
       else removed.push(facts);
     }
+    store ??= readStore();
     const facts: BasketFacts = {
       available: true,
       mode: basket.mode,
@@ -296,6 +322,7 @@ export const createQueryFacade: CreateQueryFacade = (deps: QueryFacadeDeps): Que
       discountsComplete: catalog.completeness.discounts,
       changes: current.changes,
       catalog: catalogView,
+      store,
     };
     return Object.freeze(facts);
   }

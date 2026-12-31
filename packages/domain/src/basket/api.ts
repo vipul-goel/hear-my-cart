@@ -61,6 +61,7 @@ import type {
 import type { Catalog } from '../catalog/api.js';
 import type { EventDraft } from '../effects.js';
 import type { IdSource, Result } from '../kernel/index.js';
+import type { Paise } from '../money/index.js';
 
 /** What a new basket generation needs. `lane` is null exactly when the mode is `solo`. */
 export interface BasketInit {
@@ -167,6 +168,49 @@ export type CloseBasket = (
   basket: Basket,
   reason: CloseReason,
 ) => Result<BasketChange, BasketRefusal>;
+
+/** What a would-be total reads of a line. A `Line` of a basket is one. */
+export type WouldBeLine = Pick<Line, 'lineId' | 'quantity' | 'unitPricePaise' | 'discountPaise'>;
+
+/** The bill a would-be total starts from. It is only read, and a `Basket` is one. */
+export interface WouldBeBasket {
+  readonly state: BasketState;
+  readonly lines: readonly WouldBeLine[];
+}
+
+/**
+ * A change that is only thought of. Nothing is written, so it carries no line version.
+ * - `setQuantity`: as `setLineQuantity`. The discount stays, and quantity zero drops it.
+ * - `applyOffer`: as `applyLineOffer`, with the amount of the offer of the line's item.
+ * - `addItem`: as that many scans of an item that has no active line: a new line, no discount. More
+ *   of an item that has one is a `setQuantity` of its line.
+ */
+export type WouldBeChange =
+  | { readonly kind: 'setQuantity'; readonly lineId: LineId; readonly absoluteQuantity: Quantity }
+  | { readonly kind: 'applyOffer'; readonly lineId: LineId; readonly offerPaise: number }
+  | { readonly kind: 'addItem'; readonly unitPricePaise: number; readonly quantity: Quantity };
+
+/** Why there is no would-be total: the refusals of the operations that a change stands for. */
+export type WouldBeRefusal = Extract<
+  BasketRefusal,
+  | 'basketClosed'
+  | 'lineNotFound'
+  | 'lineRemoved'
+  | 'quantityOutOfRange'
+  | 'noChange'
+  | 'offerNotApplicable'
+  | 'amountUnsafe'
+>;
+
+/**
+ * The total the bill would have after these changes, made in this order on a copy. The first change
+ * that its operation would refuse refuses the whole, for the same reason; so does any value that is
+ * no valid amount. With no change it is the total of the lines as they stand.
+ */
+export type WouldBeTotal = (
+  basket: WouldBeBasket,
+  changes: readonly WouldBeChange[],
+) => Result<Paise, WouldBeRefusal>;
 
 /** The line with this ID, tombstone or not, or null. */
 export type FindLine = (basket: Basket, lineId: LineId) => Line | null;

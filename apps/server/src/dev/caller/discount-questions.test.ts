@@ -7,7 +7,7 @@ import { agentLine as agent, labelled } from './test-support.js';
 /*
  * Questions about discounts in a typed call through the full conversation: typed words, the local
  * intent provider's keyword rules, the resolver and the spoken answer, over the real server. The
- * bill of the solo demo has no discount on it.
+ * bill of the solo demo has no discount on it, and the store has an offer on its rice.
  */
 
 afterEach(closeAllTestApps);
@@ -15,7 +15,11 @@ afterEach(closeAllTestApps);
 const BREAD = 'How much is the bread?';
 const BREAD_ANSWER = 'The line price of bread is one hundred rupees, for one loaf.';
 const DISCOUNTS = 'Are there any discounts?';
-const NO_DISCOUNT = 'No item discount is listed.';
+/** The offer of the store on the rice, in its two sentences, each printed as it is said. */
+const RICE_OFFER = [
+  'Rice has an offer of forty rupees off, which is not on your bill yet. (more)',
+  'You can ask the cashier for it.',
+];
 const TOTAL = 'What is the total?';
 const TOTAL_ANSWER = 'Your current total is one thousand one hundred forty rupees.';
 
@@ -32,25 +36,25 @@ async function ask(...questions: readonly string[]): Promise<string[]> {
   return lines.slice(first, end);
 }
 
-/** One question and its one spoken answer, as printed. */
-const exchange = (question: string, answer: string): string[] => [
+/** One question and its one spoken answer, sentence by sentence, as printed. */
+const exchange = (question: string, ...answer: readonly string[]): string[] => [
   labelled(`You said: ${question}`),
-  agent(answer),
+  ...answer.map(agent),
 ];
 
 describe('questions about discounts in a typed call', () => {
   it('[F10] after a question about the bread, a question that names no item is about every discount', async () => {
     expect(await ask(BREAD, DISCOUNTS)).toEqual([
       ...exchange(BREAD, BREAD_ANSWER),
-      ...exchange(DISCOUNTS, NO_DISCOUNT),
+      ...exchange(DISCOUNTS, ...RICE_OFFER),
     ]);
   });
 
   it('[F10] asked twice in a row after the bread, it gets the same answer both times', async () => {
     expect(await ask(BREAD, DISCOUNTS, DISCOUNTS)).toEqual([
       ...exchange(BREAD, BREAD_ANSWER),
-      ...exchange(DISCOUNTS, NO_DISCOUNT),
-      ...exchange(DISCOUNTS, NO_DISCOUNT),
+      ...exchange(DISCOUNTS, ...RICE_OFFER),
+      ...exchange(DISCOUNTS, ...RICE_OFFER),
     ]);
   });
 
@@ -58,7 +62,7 @@ describe('questions about discounts in a typed call', () => {
     expect(await ask(BREAD, TOTAL, DISCOUNTS)).toEqual([
       ...exchange(BREAD, BREAD_ANSWER),
       ...exchange(TOTAL, TOTAL_ANSWER),
-      ...exchange(DISCOUNTS, NO_DISCOUNT),
+      ...exchange(DISCOUNTS, ...RICE_OFFER),
     ]);
   });
 

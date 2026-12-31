@@ -1,7 +1,14 @@
 import type { LineId, Request } from '@hear-my-cart/contracts';
 import { isPaise, toQuantity } from '@hear-my-cart/domain/money';
 
-import type { BasketFacts, BasketView, LineFacts, Question } from '../../../services/facade.js';
+import type {
+  BasketFacts,
+  BasketView,
+  LineFacts,
+  OpenQuestion,
+  Question,
+} from '../../../services/facade.js';
+import { openPieces } from '../../templates/query/open.js';
 
 /*
  * What a line tells the call's record of spoken facts about its own words (`Utterance.states`): the
@@ -49,10 +56,11 @@ export function lineIn(view: BasketFacts, lineId: LineId): LineFacts | undefined
 
 /**
  * The line the item of this line has on the bill now: the line itself, or the one its item was
- * scanned again as; undefined when the item is off the bill.
+ * scanned again as; undefined when the item is off the bill. A line whose quantity cannot be told is
+ * still on it: unknown is never zero.
  */
 export function lineOnBill(view: BasketFacts, line: LineFacts): LineFacts | undefined {
-  if (line.quantity > 0) return line;
+  if (line.quantity !== 0) return line;
   const { sku, variant } = line.item;
   return view.lines.find(
     ({ item, quantity }) => quantity > 0 && item.sku === sku && item.variant === variant,
@@ -102,8 +110,9 @@ function statedByAnswer(view: BasketFacts, question: Question): Question | null 
  * - `changes`: itself, always. With no change yet, that is what a correction would correct. With
  *   discounts incomplete, the words leave out the amount of a discount that changed, and still say
  *   which items changed last, which is what a correction would correct.
- * - `discount` with no line: itself, also when no discount is listed. Nothing while the discounts
- *   are incomplete.
+ * - `discount` with no line: itself, also when no discount is listed, when the words tell of an offer
+ *   that is not on the bill yet, and when no item is on the bill. Nothing while the discounts are
+ *   incomplete. That the store's offers cannot be checked is no fact of the bill.
  * - `quantity`, `size`, `unitPrice`, `linePrice`, and `discount` of a line: nothing when no line is
  *   given, as the words then ask which item is meant. Otherwise by where the line is:
  *   - on the bill: itself, and for `discount` also when none is listed. Nothing for `unitPrice`
@@ -128,6 +137,39 @@ export function statedFrom(
   return questions
     .map((question) => statedByAnswer(view, question))
     .filter((stated): stated is Question => stated !== null);
+}
+
+/**
+ * The single facts that the answer to an open question states, for words that the answer template
+ * (`openAnswer` in `templates/query`) gave from this view, this question and this `from`. The words
+ * and their facts are made together (`templates/query/open.ts`), and each fact is one that
+ * `statedFrom` would state too. Each is named once, in the order it is said:
+ * - a list names the facts of the entries that were said, not of those still to come;
+ * - a count, a sum or a comparison over lines names the values of the lines it was worked out from,
+ *   or of the line that won: when one of them changes, its own answer is the correction. An item
+ *   scanned afterwards changes such a count too, and no fact here shows it, as with `repeats`;
+ * - what the total would be is never named, nor what the store's list has of an item, as the bill
+ *   cannot make either false. The current total said beside it is named.
+ * Nothing for the status of a request, which needs the request: `statedByStatus` has it. Nothing from
+ * a view that is not available.
+ */
+export function statedByOpen(
+  view: BasketView,
+  question: OpenQuestion,
+  from = 0,
+): readonly Question[] {
+  if (!view.available) return NONE;
+  try {
+    const { pieces } = openPieces(view, question, from);
+    const named = statedFrom(view, ...pieces.flatMap(({ states }) => states));
+    return named.filter(
+      ({ field, lineId }, at) =>
+        named.findIndex((other) => other.field === field && other.lineId === lineId) === at,
+    );
+  } catch {
+    // The template then gives words that hold no fact.
+    return NONE;
+  }
 }
 
 /**

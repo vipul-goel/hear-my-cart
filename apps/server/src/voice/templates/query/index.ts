@@ -1,5 +1,8 @@
 /**
- * The words for questions about the bill and for the status of the caller's latest request.
+ * The words for questions about the bill and for the status of the caller's latest request. This
+ * file has the doors and the words of the status; `bill.ts` words one line and the whole bill,
+ * `open.ts` the questions about more than one fact, `offers.ts` finds the store's offers, and
+ * `words.ts` has the counts, amounts and names.
  *
  * Rules the templates keep:
  * - Every fact comes from the view they are given, and a request status also from the request
@@ -8,464 +11,98 @@
  * - A view that is not available gives words that say the facts are unavailable now and why,
  *   with no amount and no quantity.
  * - Unknown is never zero. No price and no total is spoken unless the store declares its prices
- *   complete. A discount amount, and "No item discount is listed", only when it declares its
+ *   complete. A discount or offer amount, and that no discount is listed, only when it declares its
  *   discounts complete. A line price and the total include the line discounts, so they need
- *   both. Anything else is spoken as unavailable.
+ *   both. Anything else is spoken as unavailable. A sum with a part that cannot be given is not said.
+ * - A discount is on the bill; an offer of the store that is not on it yet is told as one, and as not
+ *   on the bill. That no discount is listed is said only when there is neither, the discounts are
+ *   complete and the store's list could be read, and it is said of the bill, never of the store.
+ * - The price of an item that is not on the bill is told as the store's, after that the item is not
+ *   on the bill.
  * - Every amount goes through `amountInWords`; every count is said in words.
  * - Unit price and line price are separate answers, each saying what it prices.
  * - A quantity is stated as a fact ("Two packets are on the register"), never as a diagnosis of a
  *   duplicate or a mistake. A change is told from the lines before and after it; a difference
  *   between totals is never told as a saving.
+ * - What the total would be is told as "would be", with that the bill has not changed.
+ * - No answer asks something that a yes could be said to.
  * - A request status reports a quantity or an amount only from an available view. A count that is
  *   not the one a quantity request asked for is never told as its result. No words in any state say
  *   paid or payment.
- * - Both templates are total: they return words for any view, question or request, and never
- *   throw.
+ * - The templates are total: they return words for any view, question or request, and never throw.
+ *   Every sentence ends with a full stop, by which the record of spoken facts tells them apart.
  */
 import type { LineId, Request } from '@hear-my-cart/contracts';
-import { isPaise } from '@hear-my-cart/domain/money';
 
-import {
-  MAX_LATEST_CHANGES,
-  type BasketFacts,
-  type BasketView,
-  type FactsUnavailableReason,
-  type LineChangeFacts,
-  type LineFacts,
-  type Question,
-  type SpokenItem,
+import type {
+  BasketFacts,
+  BasketView,
+  LineFacts,
+  OpenQuestion,
+  SpokenItem,
 } from '../../../services/facade.js';
 import type { QueryAnswerText, RequestStatusText } from '../../dialog/types.js';
-import { amountInWords } from '../amount.js';
+import {
+  addedAgainAnswer,
+  answerTo,
+  targetOf,
+  textOf,
+  totalSentence,
+  unitPriceSentence,
+} from './bill.js';
+import { openPieces, openUnavailable } from './open.js';
+import {
+  QUERY_FALLBACK,
+  capitalized,
+  countInWords,
+  moneyInWords,
+  nameOf,
+  onRegister,
+  unitsOf,
+} from './words.js';
 
-type Field = Question['field'];
-
-/* ------------------------------------------------------------------------------------------ *
- * Words
- * ------------------------------------------------------------------------------------------ */
-
-const ONES = [
-  'zero',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-  'ten',
-  'eleven',
-  'twelve',
-  'thirteen',
-  'fourteen',
-  'fifteen',
-  'sixteen',
-  'seventeen',
-  'eighteen',
-  'nineteen',
-] as const;
-
-const TENS = [
-  '',
-  '',
-  'twenty',
-  'thirty',
-  'forty',
-  'fifty',
-  'sixty',
-  'seventy',
-  'eighty',
-  'ninety',
-] as const;
-
-const LAKH = 100_000;
-const CRORE = 10_000_000;
-
-/** A line quantity, 0 to 99, in words; null for anything else. */
-function countInWords(count: number): string | null {
-  if (!Number.isInteger(count) || count < 0 || count > 99) return null;
-  if (count < 20) return ONES[count] ?? null;
-  const tens = TENS[Math.floor(count / 10)] ?? '';
-  const ones = count % 10;
-  return ones === 0 ? tens : `${tens} ${ONES[ones] ?? ''}`;
-}
-
-/** An amount of paise in words; null when the value is not an amount, so it is never guessed. */
-function moneyInWords(paise: number): string | null {
-  return isPaise(paise) ? amountInWords(paise) : null;
-}
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/** The item's spoken name, as it stands inside a sentence. */
-function nameOf(item: SpokenItem): string {
-  const spoken = item.spokenName.trim();
-  return spoken === '' ? 'this item' : spoken;
-}
-
-/** "two packets", "one bag"; null when the count is not a line quantity. */
-function unitsOf(item: SpokenItem, count: number): string | null {
-  const words = countInWords(count);
-  if (words === null) return null;
-  return `${words} ${count === 1 ? item.unit : item.unitPlural}`;
-}
-
-/** "Two packets are on the register." Null when the count is not a line quantity. */
-function onRegister(item: SpokenItem, count: number): string | null {
-  const units = unitsOf(item, count);
-  if (units === null) return null;
-  return `${capitalized(units)} ${count === 1 ? 'is' : 'are'} on the register.`;
-}
-
-/** True when the leading word of a whole number, said in words, starts with a vowel sound. */
-function numberTakesAn(value: number): boolean {
-  const underHundred = (part: number): boolean =>
-    part === 8 || part === 11 || part === 18 || (part >= 80 && part <= 89);
-  if (value >= CRORE) return numberTakesAn(Math.floor(value / CRORE));
-  if (value >= LAKH) return underHundred(Math.floor(value / LAKH));
-  if (value >= 1000) return underHundred(Math.floor(value / 1000));
-  if (value >= 100) return Math.floor(value / 100) === 8;
-  return underHundred(value);
-}
-
-/** "a" or "an" before a size label: "a 5 kg bag", "an 8 kg bag". */
-function articleFor(phrase: string): 'a' | 'an' {
-  const digits = /^\d+/.exec(phrase);
-  if (digits !== null) return numberTakesAn(Number(digits[0])) ? 'an' : 'a';
-  if (/^(?:one\b|uni|use|usu|eu)/i.test(phrase)) return 'a';
-  return /^[aeiou]/i.test(phrase) ? 'an' : 'a';
-}
-
-/** The item's size from the catalog, with its unit: "a 5 kg bag". */
-function sizeOf(item: SpokenItem): string {
-  const size = item.size.trim();
-  return size === '' ? `a ${item.unit}` : `${articleFor(size)} ${size} ${item.unit}`;
-}
-
-/* ------------------------------------------------------------------------------------------ *
- * Unavailable facts
- * ------------------------------------------------------------------------------------------ */
-
-const PRICES_INCOMPLETE = 'the price information is incomplete';
-const DISCOUNTS_INCOMPLETE = 'the discount information is incomplete';
-/** Ends the status of a verified request when the bill cannot be read. */
-export const BILL_UNAVAILABLE = 'Current bill details are unavailable right now.';
-const QUERY_FALLBACK = 'I cannot answer that right now.';
-/** Said when the status of a request that was sent cannot be told. */
-export const STATUS_FALLBACK = 'The status of your request is unavailable right now.';
-
-/** What a question asks about, as the subject of a sentence. */
-function subjectOf(field: Field): { readonly text: string; readonly verb: 'is' | 'are' } {
-  switch (field) {
-    case 'quantity':
-      return { text: 'The quantity', verb: 'is' };
-    case 'size':
-      return { text: 'The size', verb: 'is' };
-    case 'unitPrice':
-      return { text: 'The unit price', verb: 'is' };
-    case 'linePrice':
-      return { text: 'The line price', verb: 'is' };
-    case 'total':
-      return { text: 'The total', verb: 'is' };
-    case 'discount':
-      return { text: 'Discount information', verb: 'is' };
-    case 'repeats':
-      return { text: 'Item quantities', verb: 'are' };
-    case 'changes':
-      return { text: 'The latest changes', verb: 'are' };
-    default:
-      return { text: 'Bill details', verb: 'are' };
-  }
-}
-
-function becauseOf(reason: FactsUnavailableReason): string {
-  switch (reason) {
-    case 'notLinked':
-      return 'this call is not connected to a bill';
-    case 'stale':
-      return 'the register has stopped sending updates';
-    case 'gap':
-      return 'some updates from the register were missed';
-    default:
-      return 'the bill cannot be checked';
-  }
-}
-
-function unavailableAnswer(field: Field, reason: FactsUnavailableReason): string {
-  const subject = subjectOf(field);
-  return `${subject.text} ${subject.verb} unavailable right now, because ${becauseOf(reason)}.`;
-}
-
-/* ------------------------------------------------------------------------------------------ *
- * One line
- * ------------------------------------------------------------------------------------------ */
-
-type LineTarget =
-  | { readonly kind: 'onBill'; readonly line: LineFacts }
-  /** The line was removed and its item scanned again: `line` is the item's line on the bill. */
-  | { readonly kind: 'addedAgain'; readonly removed: LineFacts; readonly line: LineFacts }
-  | { readonly kind: 'removed'; readonly line: LineFacts }
-  | { readonly kind: 'unknown' };
-
-function sameItem(a: SpokenItem, b: SpokenItem): boolean {
-  return a.sku === b.sku && a.variant === b.variant;
-}
-
-/** Where the line asked about stands in the view now. */
-function targetOf(view: BasketFacts, lineId: LineId): LineTarget {
-  const listed = view.lines.find((line) => line.lineId === lineId);
-  if (listed !== undefined && listed.quantity > 0) return { kind: 'onBill', line: listed };
-  const removed = listed ?? view.removed.find((line) => line.lineId === lineId);
-  if (removed === undefined) return { kind: 'unknown' };
-  const again = view.lines.find(
-    (line) =>
-      line.quantity > 0 && line.lineId !== removed.lineId && sameItem(line.item, removed.item),
-  );
-  return again === undefined
-    ? { kind: 'removed', line: removed }
-    : { kind: 'addedAgain', removed, line: again };
-}
-
-/**
- * "Instant coffee. Two packets are on the register." Without the name when the sentence before
- * has just said it.
- */
-function quantityAnswer(line: LineFacts, named = true): string {
-  const name = nameOf(line.item);
-  const sentence = onRegister(line.item, line.quantity);
-  if (sentence === null) return `The quantity of ${name} is unavailable right now.`;
-  return named ? `${capitalized(name)}. ${sentence}` : sentence;
-}
-
-function sizeAnswer(line: LineFacts): string {
-  return `${capitalized(nameOf(line.item))} comes in ${sizeOf(line.item)}.`;
-}
-
-/** The price of one unit, saying so; null when it cannot be given. */
-function unitPriceSentence(view: BasketFacts, line: LineFacts): string | null {
-  if (!view.pricesComplete) return null;
-  const amount = moneyInWords(line.unitPricePaise);
-  if (amount === null) return null;
-  return `The unit price of ${nameOf(line.item)} is ${amount}, for one ${line.item.unit}.`;
-}
-
-function unitPriceAnswer(view: BasketFacts, line: LineFacts): string {
-  const name = nameOf(line.item);
-  if (!view.pricesComplete) {
-    return `The unit price of ${name} is unavailable, because ${PRICES_INCOMPLETE}.`;
-  }
-  return unitPriceSentence(view, line) ?? `The unit price of ${name} is unavailable right now.`;
-}
-
-function linePriceAnswer(view: BasketFacts, line: LineFacts): string {
-  const name = nameOf(line.item);
-  if (!view.pricesComplete) {
-    return `The line price of ${name} is unavailable, because ${PRICES_INCOMPLETE}.`;
-  }
-  if (!view.discountsComplete) {
-    return `The line price of ${name} is unavailable, because ${DISCOUNTS_INCOMPLETE}.`;
-  }
-  const amount = moneyInWords(line.linePricePaise);
-  const units = unitsOf(line.item, line.quantity);
-  const discount = line.discountPaise === 0 ? '' : moneyInWords(line.discountPaise);
-  if (amount === null || units === null || discount === null) {
-    return `The line price of ${name} is unavailable right now.`;
-  }
-  const after = discount === '' ? '' : `, after a discount of ${discount}`;
-  return `The line price of ${name} is ${amount}, for ${units}${after}.`;
-}
-
-/** "Rice has a discount of forty rupees."; null when the amount is not an amount. */
-function discountSentence(line: LineFacts): string | null {
-  const amount = moneyInWords(line.discountPaise);
-  if (amount === null) return null;
-  return `${capitalized(nameOf(line.item))} has a discount of ${amount}.`;
-}
-
-function lineDiscountAnswer(view: BasketFacts, line: LineFacts): string {
-  const name = nameOf(line.item);
-  if (!view.discountsComplete) {
-    return `The discount on ${name} is unavailable, because ${DISCOUNTS_INCOMPLETE}.`;
-  }
-  if (line.discountPaise === 0) return `No item discount is listed for ${name}.`;
-  return discountSentence(line) ?? `Discount information for ${name} is unavailable right now.`;
-}
-
-/** The answer about one line on the bill. */
-function lineAnswer(view: BasketFacts, line: LineFacts, field: Field, named = true): string {
-  switch (field) {
-    case 'quantity':
-      return quantityAnswer(line, named);
-    case 'size':
-      return sizeAnswer(line);
-    case 'unitPrice':
-      return unitPriceAnswer(view, line);
-    case 'linePrice':
-      return linePriceAnswer(view, line);
-    case 'discount':
-      return lineDiscountAnswer(view, line);
-    default:
-      return QUERY_FALLBACK;
-  }
-}
-
-/** "Instant coffee was removed and added again.", then the answer about the item's line now. */
-function addedAgainAnswer(
-  view: BasketFacts,
-  target: Extract<LineTarget, { kind: 'addedAgain' }>,
-  field: Field,
-): string {
-  const removed = `${capitalized(nameOf(target.removed.item))} was removed and added again.`;
-  return `${removed} ${lineAnswer(view, target.line, field, false)}`;
-}
-
-function aboutLine(view: BasketFacts, lineId: LineId, field: Field): string {
-  const target = targetOf(view, lineId);
-  switch (target.kind) {
-    case 'onBill':
-      return lineAnswer(view, target.line, field);
-    case 'addedAgain':
-      return addedAgainAnswer(view, target, field);
-    case 'removed':
-      return `${capitalized(nameOf(target.line.item))} is no longer on the bill.`;
-    case 'unknown':
-      return 'The item you asked about is not on the bill.';
-  }
-}
-
-/* ------------------------------------------------------------------------------------------ *
- * The whole bill
- * ------------------------------------------------------------------------------------------ */
-
-/** "Your current total is …"; null when the total cannot be given. */
-function totalSentence(view: BasketFacts): string | null {
-  if (!view.pricesComplete || !view.discountsComplete) return null;
-  const amount = moneyInWords(view.totalPaise);
-  return amount === null ? null : `Your current total is ${amount}.`;
-}
-
-function totalAnswer(view: BasketFacts): string {
-  if (!view.pricesComplete) return `The total is unavailable, because ${PRICES_INCOMPLETE}.`;
-  if (!view.discountsComplete) {
-    return `The total is unavailable, because ${DISCOUNTS_INCOMPLETE}.`;
-  }
-  const total = totalSentence(view);
-  if (total === null) return 'The total is unavailable right now.';
-  return view.lines.length === 0 ? `No items are on the bill. ${total}` : total;
-}
-
-function repeatsAnswer(view: BasketFacts): string {
-  if (view.lines.length === 0) return 'No items are on the bill.';
-  if (view.lines.some((line) => countInWords(line.quantity) === null)) {
-    return 'Item quantities are unavailable right now.';
-  }
-  const repeated = view.lines.filter((line) => line.quantity > 1);
-  if (repeated.length === 0) return 'Every item on the bill has a quantity of one.';
-  return repeated.map((line) => quantityAnswer(line)).join(' ');
-}
-
-function discountsAnswer(view: BasketFacts): string {
-  if (!view.discountsComplete) return `Discounts are unavailable, because ${DISCOUNTS_INCOMPLETE}.`;
-  const sentences: string[] = [];
-  for (const line of view.lines) {
-    if (line.discountPaise === 0) continue;
-    const sentence = discountSentence(line);
-    if (sentence === null) return 'Discount information is unavailable right now.';
-    sentences.push(sentence);
-  }
-  return sentences.length === 0 ? 'No item discount is listed.' : sentences.join(' ');
-}
-
-/** What a discount change left on the line; null when discounts cannot be spoken. */
-function discountNow(view: BasketFacts, line: LineFacts): string | null {
-  if (!view.discountsComplete) return null;
-  const name = capitalized(nameOf(line.item));
-  if (line.discountPaise === 0) return `${name} no longer has a discount.`;
-  const amount = moneyInWords(line.discountPaise);
-  return amount === null ? null : `${name} now has a discount of ${amount}.`;
-}
-
-/** One register write, told from the line before and after it. */
-function changeSentence(view: BasketFacts, change: LineChangeFacts): string {
-  const { before, after } = change;
-  const name = nameOf(after.item);
-  const updated = `${capitalized(name)} was updated.`;
-  if (before === null) {
-    // A line added and removed again while updates were missed is listed once, by its net change.
-    if (after.quantity === 0)
-      return `${capitalized(name)} was added and then removed from the bill.`;
-    const units = unitsOf(after.item, after.quantity);
-    if (units === null) return `${capitalized(name)} was added.`;
-    return `${capitalized(units)} of ${name} ${after.quantity === 1 ? 'was' : 'were'} added.`;
-  }
-  if (after.quantity === 0 && before.quantity !== 0) {
-    return `${capitalized(name)} was removed from the bill.`;
-  }
-  const discountChanged = before.discountPaise !== after.discountPaise;
-  if (before.quantity !== after.quantity) {
-    const from = unitsOf(after.item, before.quantity);
-    const to = unitsOf(after.item, after.quantity);
-    const sentence =
-      from === null || to === null
-        ? updated
-        : `${capitalized(name)} changed from ${from} to ${to}.`;
-    const discount = discountChanged ? discountNow(view, after) : null;
-    return discount === null ? sentence : `${sentence} ${discount}`;
-  }
-  if (discountChanged) return discountNow(view, after) ?? updated;
-  return updated;
-}
-
-function changesAnswer(view: BasketFacts): string {
-  const latest = view.changes.slice(-MAX_LATEST_CHANGES);
-  if (latest.length === 0) return 'No item on the bill has changed since you connected.';
-  const intro =
-    latest.length === 1
-      ? 'Here is the latest change.'
-      : 'Here are the latest changes, oldest first.';
-  return [intro, ...latest.map((change) => changeSentence(view, change))].join(' ');
-}
-
-function answer(view: BasketView, question: Question): string {
-  const { field, lineId } = question;
-  if (!view.available) return unavailableAnswer(field, view.reason);
-  switch (field) {
-    case 'total':
-      return totalAnswer(view);
-    case 'repeats':
-      return repeatsAnswer(view);
-    case 'changes':
-      return changesAnswer(view);
-    case 'discount':
-      return lineId === undefined ? discountsAnswer(view) : aboutLine(view, lineId, field);
-    case 'quantity':
-    case 'size':
-    case 'unitPrice':
-    case 'linePrice':
-      return lineId === undefined
-        ? 'Please say which item you mean.'
-        : aboutLine(view, lineId, field);
-    default:
-      return QUERY_FALLBACK;
-  }
-}
+export { billWords, lineWords, type ListedWords } from './open.js';
 
 /** The words for one question about the bill, from the view as it is now. */
 export const queryAnswer: QueryAnswerText = (view, question) => {
   try {
-    return answer(view, question);
+    return answerTo(view, question);
   } catch {
     return QUERY_FALLBACK;
   }
 };
 
+/**
+ * The words for one open question, from the view as it is now, and for the status of a request also
+ * from the request. A list gives six entries at once: `next` is where it goes on, for a second call
+ * with it as `from`, and null when nothing is left. The words do not ask whether to go on.
+ */
+export function openAnswer(
+  view: BasketView,
+  question: OpenQuestion,
+  request: Request | null,
+  from = 0,
+): { readonly text: string; readonly next: number | null } {
+  try {
+    if (question.ask === 'status') return { text: requestStatusAnswer(request, view), next: null };
+    if (!view.available) return { text: openUnavailable(question.ask, view.reason), next: null };
+    const { pieces, next } = openPieces(view, question, from);
+    return pieces.length === 0
+      ? { text: QUERY_FALLBACK, next: null }
+      : { text: textOf(pieces), next };
+  } catch {
+    return { text: QUERY_FALLBACK, next: null };
+  }
+}
+
 /* ------------------------------------------------------------------------------------------ *
  * Request status
  * ------------------------------------------------------------------------------------------ */
+
+/** Ends the status of a verified request when the bill cannot be read. */
+export const BILL_UNAVAILABLE = 'Current bill details are unavailable right now.';
+/** Said when the status of a request that was sent cannot be told. */
+export const STATUS_FALLBACK = 'The status of your request is unavailable right now.';
 
 /** The words of docs/FEATURES.md, section 7.4, for the states that need no fact from the bill. */
 const SENDING = 'Sending your request.';

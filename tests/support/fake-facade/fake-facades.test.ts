@@ -97,6 +97,38 @@ describe('[F10] the fake facades for dialog tests', () => {
     expect(offers(unreadable)).toEqual(onlyRice.map(([sku]) => [sku, false]));
   });
 
+  it('[F02] the view has the price and the offer of every item of the store, as the real facade does, and says that they are unknown when the catalog cannot be read', () => {
+    const clock = manualClock();
+    const facades = createFakeFacades({ clock });
+    const store = (from: FakeFacades) => {
+      const view = from.query.view();
+      if (!view.available) throw new Error('expected an available view');
+      return view.store?.map((each) => [each.item.sku, each.unitPricePaise, each.offerPaise]);
+    };
+    const whole = [
+      ['COF-I', 24_000, null],
+      ['RIC', 40_000, 4_000],
+      ['BRD', 10_000, null],
+      ['TEA', 16_000, null],
+      ['COF-F', 26_000, null],
+    ];
+    expect(store(facades)).toEqual(whole);
+    facades.register.setDiscount('RIC', 4_000);
+    facades.register.setQuantity('BRD', 0);
+    expect(store(facades)).toEqual(whole);
+
+    const unreadable = createFakeFacades({
+      clock,
+      catalog: {
+        ...facades.catalog,
+        offerFor: () => {
+          throw new Error('the offers cannot be read');
+        },
+      },
+    });
+    expect(unreadable.query.view()).toMatchObject({ available: true, store: null });
+  });
+
   it('[F10] drafts are refused in order and a quantity of zero is a removal', () => {
     const clock = manualClock();
     const facades = createFakeFacades({ clock });

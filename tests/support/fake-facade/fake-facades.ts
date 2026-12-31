@@ -55,6 +55,7 @@ import {
   type SoloSignalRefusal,
   type SoloStartRefusal,
   type SpokenItem,
+  type StoreItemFacts,
   type SubmitRefusal,
   type Unsubscribe,
   type VoiceFacades,
@@ -296,6 +297,23 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
     }
   };
 
+  /** The price and the offer of every item of the catalog; null when it cannot be read whole. */
+  const storeFacts = (): readonly StoreItemFacts[] | null => {
+    try {
+      return Object.freeze(
+        catalog.items.map((item) =>
+          Object.freeze({
+            item: spoken(item),
+            unitPricePaise: item.unitPricePaise,
+            offerPaise: catalog.offerFor(item.sku, item.variant)?.discountPaise ?? null,
+          }),
+        ),
+      );
+    } catch {
+      return null;
+    }
+  };
+
   const factsOf = (line: Line): LineFacts =>
     Object.freeze({
       lineId: line.lineId,
@@ -340,6 +358,7 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       discountsComplete: completeness.discounts,
       changes: Object.freeze([...changes]),
       catalog: Object.freeze(catalog.items.map(spoken)),
+      store: storeFacts(),
     });
   };
 

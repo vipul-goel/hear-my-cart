@@ -266,7 +266,10 @@ describe('[T12] a model that fails', () => {
       ['0', HELP],
       ['3', TOTAL_900],
       ['4', LATEST_CHANGE],
-      ['5', 'No item discount is listed.'],
+      [
+        '5',
+        'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+      ],
       ['6', NO_REQUEST_SENT],
       ['7', NO_REQUEST_SENT],
       ['*', SPEECH_PAUSED],

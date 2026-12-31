@@ -5,6 +5,7 @@ import type {
   Question,
   SpokenItem,
 } from '../../../services/facade.js';
+import { offerOn } from '../../templates/query/offers.js';
 import { lineIn, lineOnBill, statedFrom } from './stated.js';
 
 /*
@@ -28,11 +29,13 @@ import { lineIn, lineOnBill, statedFrom } from './stated.js';
  * - `linePrice`: another price, quantity or discount of the item's line, and the item leaving the
  *   bill, which takes away the quantity it was the price of;
  * - `discount` of a line: another discount, and the item leaving the bill with the discount said.
- *   That no discount is listed for an item that left is still true;
+ *   That no discount is listed for an item that left is still true, and so is that the store has an
+ *   offer for it that was not on the bill;
  * - `repeats` and `discount` with no line: what was said of an item that was named, by the rules
- *   above; and when none was named, an item that now has what none had. One more item beside those
- *   named makes the answer shorter than the bill, not false, and it is a routine change, told by
- *   the alerts the caller turned on (docs/FEATURES.md, F03);
+ *   above; and when none was named, an item that now has what none had, and any item once the bill
+ *   was said to have none. One more item beside those named makes the answer shorter than the bill,
+ *   not false, and it is a routine change, told by the alerts the caller turned on
+ *   (docs/FEATURES.md, F03);
  * - `changes`: that nothing has changed, once something has. A change that was told did happen,
  *   whatever came after it.
  */
@@ -131,18 +134,26 @@ function repeatFacts({ lines }: BasketFacts): readonly ToldFact[] {
   ];
 }
 
-/** Of `discount` with no line: each discount on the bill, or that none is listed. */
-function discountFacts({ lines }: BasketFacts): readonly ToldFact[] {
-  const discounted = lines.filter(({ discountPaise }) => discountPaise !== 0);
-  if (discounted.length > 0) {
-    return discounted.map(({ item, discountPaise }) => discountFact(item, discountPaise));
+/**
+ * Of `discount` with no line: each discount on the bill and each item said to have an offer that is
+ * not on it yet, or that no discount is listed, or that no item is on the bill.
+ */
+function discountFacts(view: BasketFacts): readonly ToldFact[] {
+  const named = view.lines.filter(
+    (line) => line.discountPaise !== 0 || ['waiting', 'blocked'].includes(offerOn(view, line).kind),
+  );
+  if (named.length > 0) {
+    return named.map(({ item, discountPaise }) => discountFact(item, discountPaise));
   }
+  const empty = view.lines.length === 0;
   return [
     {
       key: 'discounts',
-      holds: (view, toldSince) =>
-        view.lines.every(
-          ({ item, discountPaise }) => discountPaise === 0 || toldSince(keyOf('discount', item)),
+      holds: (now, toldSince) =>
+        now.lines.every(({ item, discountPaise }) =>
+          empty
+            ? toldSince(keyOf('quantity', item)) || toldSince(keyOf('discount', item))
+            : discountPaise === 0 || toldSince(keyOf('discount', item)),
         ),
     },
   ];

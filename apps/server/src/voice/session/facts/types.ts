@@ -62,6 +62,10 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  *   about it;
  * - in an answer, that the item is not on the bill when the view does not hold it
  *   (`statedFrom` in `stated.ts`);
+ * - in the answer to an open question (`statedByOpen` in `stated.ts`): what the store's list has of an
+ *   item, its price, size and offer, that an item is not on the bill, and that no item was taken off;
+ *   what the total would be, which is said of a bill that has not changed; and that another item was
+ *   scanned since a count or a comparison was said;
  * - that an item was removed and added again, in an answer, an alert or the status of a request. It
  *   stays true whatever the bill shows later. The quantity, size, price or discount said after it
  *   is told under the line the words are about; when none can be said, nothing is told of the item.

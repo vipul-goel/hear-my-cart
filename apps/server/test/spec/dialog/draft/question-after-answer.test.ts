@@ -66,7 +66,7 @@ const ANSWERS: readonly Understood[] = [
     title: 'the discounts',
     words: 'Are there any discounts?',
     reply: () => answerWith({ kind: 'query', field: 'discount' }),
-    line: 'No item discount is listed.',
+    line: 'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
   },
   {
     title: 'help, from the closed list',

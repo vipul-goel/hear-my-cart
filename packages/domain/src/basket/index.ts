@@ -11,3 +11,4 @@ export {
   scanItem,
   setLineQuantity,
 } from './basket.js';
+export { wouldBeTotal } from './would-be.js';

@@ -80,6 +80,8 @@ const TOTAL_1940 = 'Your current total is one thousand nine hundred forty rupees
 
 const TWO_PACKETS = 'Instant coffee. Two packets are on the register.';
 const TWO_LOAVES = 'Two loaves of bread are on the register.';
+const RICE_OFFER =
+  'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.';
 const SENDING = 'Sending your request.';
 const ON_SCREEN = 'Your request is on the cashier’s screen.';
 const COFFEE_GONE = 'Instant coffee is no longer on your bill.';
@@ -693,8 +695,17 @@ describe('[T13] a value that turned out stale as it was said is corrected', () =
     {
       what: 'that no item discount is listed, and one is given: the discount',
       question: () => ({ field: 'discount' }),
+      // The store has an offer on the rice alone, which would be told as long as it is not applied.
+      before: (c) => c.h.fakes.register.setQuantity(RICE, 0),
+      happens: (c) => c.h.fakes.register.setDiscount(BREAD, 1_000),
+      said: 'No item discount is listed on your bill.',
+      follows: 'Bread has a discount of ten rupees.',
+    },
+    {
+      what: 'that an offer is not on the bill yet, and it is applied: the discount',
+      question: () => ({ field: 'discount' }),
       happens: (c) => c.h.fakes.register.setDiscount(RICE, 4_000),
-      said: 'No item discount is listed.',
+      said: RICE_OFFER,
       follows: 'Rice has a discount of forty rupees.',
     },
     {
@@ -1093,9 +1104,8 @@ describe('[T13] a correction and what the caller does', () => {
   );
 
   it('[T13][F03] 7 after a correction: the last answer, which while speech is paused is the correction itself', async () => {
-    const NO_DISCOUNT = 'No item discount is listed.';
     for (const [paused, again] of [
-      [false, NO_DISCOUNT],
+      [false, RICE_OFFER],
       [true, TOTAL_1240],
     ] as const) {
       const c = await linkedCall();
@@ -1109,7 +1119,7 @@ describe('[T13] a correction and what the caller does', () => {
       ]);
       expect(heard(), paused ? 'paused' : 'not paused').toEqual([
         [0, TOTAL_1140],
-        [500, NO_DISCOUNT],
+        [500, RICE_OFFER],
         [1_900, TOTAL_1240],
         [30_000, again],
       ]);

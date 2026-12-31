@@ -1840,7 +1840,8 @@ describe('[T06] a second no that cut off the line about the cancelling before an
   const DECLINED =
     'The cashier declined your request for instant coffee. Two packets are on the register.';
   /** What a 5 says on the sample basket. */
-  const NO_DISCOUNT = 'No item discount is listed.';
+  const RICE_OFFER =
+    'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.';
 
   it.each(CASES)(
     '[T06][F05] $what, after $by: that line again, for each such no, and nothing once it was heard; nothing is sent or withdrawn and no model is asked',
@@ -2055,10 +2056,10 @@ describe('[T06] a second no that cut off the line about the cancelling before an
     const h = await cancelled(await opened(DRAFT), DRAFT, (call) => call.utter('No.'));
     h.press('5');
     await h.settle();
-    expect(h.fresh()).toEqual([NO_DISCOUNT]);
+    expect(h.fresh()).toEqual([RICE_OFFER]);
     // The model is asked, and knows no such request. The answer to the key, which the no cut off
     // before any of it was heard, is said first, and not the line about the cancelling.
-    expect(await over(h, 'No.')).toEqual([NO_DISCOUNT, CANNOT_HELP_FIRST]);
+    expect(await over(h, 'No.')).toEqual([RICE_OFFER, CANNOT_HELP_FIRST]);
     expect(h.intents.calls).toBe(1);
   });
 

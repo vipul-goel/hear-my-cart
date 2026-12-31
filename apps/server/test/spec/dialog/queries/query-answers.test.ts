@@ -163,9 +163,32 @@ describe('[T03] the total', () => {
 
 describe('[T03] discounts', () => {
   it('[T03] with fresh and complete discount data and no discount on the bill, "No item discount is listed" is said', () => {
-    const facades = facadesWith();
+    // The store has an offer on the rice alone, and the rice is not on this bill.
+    const facades = facadesWith({
+      lines: [
+        { sku: 'COF-I', quantity: 2 },
+        { sku: 'BRD', quantity: 1 },
+        { sku: 'TEA', quantity: 1 },
+      ],
+    });
     expect(facts(facades.query.view()).discountsComplete).toBe(true);
     expect(answer(facades, { field: 'discount' })).toMatch(NO_ITEM_DISCOUNT);
+  });
+
+  it('[T03] with an offer of the store for an item on the bill that is not applied, "No item discount is listed" is never said: the offer is, and that it is not on the bill', () => {
+    const facades = facadesWith();
+    const rice = lineOf(facades, 'RIC');
+    expect(rice.discountPaise).toBe(0);
+    for (const question of [
+      { field: 'discount' },
+      { field: 'discount', lineId: rice.lineId },
+    ] as const) {
+      const words = answer(facades, question);
+      expect(words).not.toMatch(NO_ITEM_DISCOUNT);
+      expect(names(words, 'rice'), words).toBe(true);
+      expect(normalised(words)).toContain(inWords(4000));
+      expect(words).toMatch(/\bnot on your bill yet\b/i);
+    }
   });
 
   it('[T03] with incomplete discount data, "No item discount is listed" is never said and no zero is spoken', () => {

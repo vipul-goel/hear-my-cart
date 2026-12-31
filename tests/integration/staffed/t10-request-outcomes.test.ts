@@ -410,7 +410,10 @@ describe('[T10] an item without an offer', () => {
     expect(cashier.card().status).toBe('REVIEWED_NO_CHANGE');
 
     expect(cashier.bill()).toEqual(bill);
-    expect(await caller.press('5')).toEqual(['No item discount is listed.']);
+    // The one offer the store has is on the rice. The tea has none, and nothing is said of it.
+    expect(await caller.press('5')).toEqual([
+      'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+    ]);
     expect(caller.lines().filter((line) => /discount of|shows a discount/i.test(line))).toEqual([]);
     expectUntouched(bystander, a);
   });

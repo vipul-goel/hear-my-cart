@@ -325,7 +325,13 @@ describe('[F08] the record is told each line as it is rendered: its words, what 
     ]);
     await press(h, '5');
     expect(record.fresh()).toEqual([
-      line(h, 'answer', 'No item discount is listed.', [DISCOUNTS], 2),
+      line(
+        h,
+        'answer',
+        'Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+        [DISCOUNTS],
+        2,
+      ),
     ]);
     h.fakes.register.setDiscount(RICE, 4_000);
     await press(h, '5');
