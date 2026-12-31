@@ -17,7 +17,7 @@
    while the page is open, the fade can run again for lines verified since the last connect. */
 
 .section-basket {
-  padding: 1.25rem var(--sheet-pad) 0;
+  padding: var(--column-top) var(--sheet-pad) 0;
 }
 
 .basket-table {

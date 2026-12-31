@@ -134,6 +134,27 @@ export function openCards(cards: readonly RequestCard[]): readonly RequestCard[]
   return cards.filter(isOpen);
 }
 
+/** The cards as the screen divides them between its Requests and its Earlier requests sections. */
+export interface DividedCards {
+  /** The request the cashier deals with, and any other that is still open, in order of arrival. */
+  readonly current: readonly RequestCard[];
+  /** Every other request, the newest first. All of them are closed. */
+  readonly earlier: readonly RequestCard[];
+}
+
+/**
+ * Divides the cards, given in order of arrival. The newest is current, open or closed, so a request
+ * that closes stays in its place until the next one arrives. An open one is never among the earlier.
+ */
+export function divideCards(cards: readonly RequestCard[]): DividedCards {
+  const newest = cards.at(-1);
+  const isCurrent = (card: RequestCard) => card === newest || isOpen(card);
+  return {
+    current: cards.filter(isCurrent),
+    earlier: cards.filter((card) => !isCurrent(card)).reverse(),
+  };
+}
+
 /**
  * Whether the card is new to the cashier: it arrived and no decision was taken on it yet (QUEUED
  * or DELIVERED). Such a card carries a "New request" marker in text.

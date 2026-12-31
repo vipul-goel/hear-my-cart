@@ -1,6 +1,6 @@
 import type { CardAction, RequestCard } from '@hear-my-cart/contracts';
 
-import type { PanelProps, RegisterActions, SessionPhase } from '../../state/view.js';
+import type { Panel, RegisterActions, SessionPhase } from '../../state/view.js';
 import '../controls/register-controls.css';
 import { buttonClass, nextStep } from '../next-step.js';
 import { formatRupees } from '../total/money.js';
@@ -8,6 +8,7 @@ import {
   cardControls,
   cardLabel,
   closedWhileDisconnectedText,
+  divideCards,
   isNewRequest,
   isOpen,
   openCards,
@@ -17,12 +18,6 @@ import {
   unresolvedText,
 } from './cards.js';
 import './requests.css';
-
-/** What the request panel shows besides the view: whether the chime is on, and how to change it. */
-export interface RequestPanelContentProps extends PanelProps {
-  readonly chimeOn: boolean;
-  readonly onChimeChange: (on: boolean) => void;
-}
 
 /** Shown while no card has arrived. */
 export const NO_REQUESTS_TEXT =
@@ -35,13 +30,6 @@ export const NOT_LIVE_NOTE =
 /** What each line of the unresolved marker begins with, in bold. */
 const UNRESOLVED_LEAD = 'Unresolved request:';
 
-/** The chime checkbox's label. */
-export const CHIME_LABEL = 'Play a chime when a new request arrives';
-
-/** Said under the chime checkbox. */
-export const CHIME_NOTE =
-  'With or without the chime, each new request is shown here and announced.';
-
 interface RequestCardItemProps {
   readonly card: RequestCard;
   readonly phase: SessionPhase;
@@ -52,9 +40,9 @@ interface RequestCardItemProps {
 
 /**
  * The classes of a card's list item: open or closed; and for a closed one whether it closed as
- * verified, and whether it asked for a quantity or a removal. The stylesheet needs the last to know
- * how much room to keep below: such a card was higher while it was open than a review, because it
- * showed the change as large numbers.
+ * verified, and whether it asked for a quantity or a removal. In one column the stylesheet needs the
+ * last to know how much room to keep below: such a card was higher while it was open than a review,
+ * because it showed the change as large numbers.
  */
 function cardClass(card: RequestCard): string {
   if (isOpen(card)) return 'request-card request-card-open';
@@ -81,12 +69,13 @@ function changeOf(card: RequestCard): { readonly from: number; readonly to: numb
 /**
  * One line of the unresolved marker. While Check with shopper can change its status, the line's
  * other wording lies unseen in the same place, drawn by the stylesheet from the attributes, so that
- * the line has room for the longer of the two.
+ * the line has room for the longer of the two. The line of a change that is not confirmed is marked
+ * for the stylesheet, which sets it narrower, because its words are the longest.
  */
 function UnresolvedLine({ card }: { readonly card: RequestCard }) {
   const other = otherStatusText(card);
   return (
-    <div className="request-room">
+    <div className={card.status === 'UNCERTAIN' ? 'request-room request-unsure' : 'request-room'}>
       <p>
         <strong>{UNRESOLVED_LEAD}</strong> {unresolvedText(card, statusText(card))}
       </p>
@@ -168,17 +157,15 @@ function RequestCardItem({ card, phase, actions, nextAction }: RequestCardItemPr
 }
 
 /**
- * The request panel without its effects: the unresolved marker at the top while any request is
- * open, then the requests that closed while the register was disconnected, then one persistent card
- * per request in the order each first arrived, then the chime setting. It holds no state of its own
- * and moves no focus.
+ * The persistent request panel (docs/FEATURES.md sections 7.1 to 7.4): first the requests that closed
+ * while the register was disconnected, if any, then the current request in a block of its own. The
+ * block has the unresolved marker at its top while any request is open, then the newest request as a
+ * card with the controls of the card table, open or closed, below any older one that is still open.
+ * It is there with nothing in it too, because the stylesheet keeps the room for a card from its top
+ * on. The panel holds no state of its own and moves no focus; the register's live region announces
+ * the cards.
  */
-export function RequestPanelContent({
-  view,
-  actions,
-  chimeOn,
-  onChimeChange,
-}: RequestPanelContentProps) {
+export const RequestPanel: Panel = ({ view, actions }) => {
   const { cards, closedWhileDisconnected, phase } = view;
   const open = openCards(cards);
   const step = nextStep(view);
@@ -186,46 +173,41 @@ export function RequestPanelContent({
     step?.control === 'card' && step.requestId === card.requestId ? step.action : null;
   return (
     <>
-      {open.length > 0 && (
-        <div className="request-unresolved">
-          {open.map((card) => (
-            <UnresolvedLine key={card.requestId} card={card} />
-          ))}
-          <p>Scanning can continue.</p>
-        </div>
-      )}
       {closedWhileDisconnected.map((card) => (
         <p key={card.requestId} className="request-closed">
           {closedWhileDisconnectedText(card)}
         </p>
       ))}
-      {cards.length === 0 ? (
-        closedWhileDisconnected.length === 0 && <p className="request-empty">{NO_REQUESTS_TEXT}</p>
-      ) : (
-        <>
-          {phase !== 'live' && <p className="register-note">{NOT_LIVE_NOTE}</p>}
-          <ol className="request-list">
-            {cards.map((card) => (
-              <RequestCardItem
-                key={card.requestId}
-                card={card}
-                phase={phase}
-                actions={actions}
-                nextAction={nextActionOf(card)}
-              />
+      <div className="request-current">
+        {open.length > 0 && (
+          <div className="request-unresolved">
+            {open.map((card) => (
+              <UnresolvedLine key={card.requestId} card={card} />
             ))}
-          </ol>
-        </>
-      )}
-      <label className="request-chime">
-        <input
-          type="checkbox"
-          checked={chimeOn}
-          onChange={(event) => onChimeChange(event.currentTarget.checked)}
-        />
-        <span>{CHIME_LABEL}</span>
-      </label>
-      <p className="register-note">{CHIME_NOTE}</p>
+            <p>Scanning can continue.</p>
+          </div>
+        )}
+        {cards.length === 0 ? (
+          closedWhileDisconnected.length === 0 && (
+            <p className="request-empty">{NO_REQUESTS_TEXT}</p>
+          )
+        ) : (
+          <>
+            {phase !== 'live' && <p className="register-note">{NOT_LIVE_NOTE}</p>}
+            <ol className="request-list">
+              {divideCards(cards).current.map((card) => (
+                <RequestCardItem
+                  key={card.requestId}
+                  card={card}
+                  phase={phase}
+                  actions={actions}
+                  nextAction={nextActionOf(card)}
+                />
+              ))}
+            </ol>
+          </>
+        )}
+      </div>
     </>
   );
-}
+};

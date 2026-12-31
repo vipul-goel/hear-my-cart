@@ -24,7 +24,16 @@
    The layout answers to the width of the main region in rem, not to the window in pixels, so it
    also folds when the text is made larger: three columns from 78rem, the lane column across the top
    from 54rem, one column below that (WCAG 1.4.4, 1.4.10). No section changes its place in the
-   order of reading. */
+   order of reading.
+
+   In a low window the header, the tops of the columns and the request panel (requests.css) are set
+   closer, so that the current request and the checkout are in view together. A window is low up to
+   49.5rem in height, and up to 52rem where it is no wider than 89rem. All of this changes at once,
+   on one condition, which is written the same in both files:
+     (max-height: 49.5rem), (max-height: 52rem) and (max-width: 89rem)
+   The width has two reasons. The right column has its full width only from a page of 90rem, and in a
+   narrower one more of a card's text wraps. And the condition measures the window, of which a scroll
+   bar takes up to about 1rem off the page. */
 
 :root {
   --ink: #15181a;
@@ -44,6 +53,15 @@
 
   /* The space between the page's side and its text. */
   --gutter: clamp(1rem, 5vw, 1.5rem);
+
+  /* The space above the first section of a column. */
+  --column-top: 1.25rem;
+}
+
+@media (max-height: 49.5rem), (max-height: 52rem) and (max-width: 89rem) {
+  :root {
+    --column-top: 0.875rem;
+  }
 }
 
 *,
@@ -152,6 +170,12 @@ main:focus {
   border-bottom: 0.1875rem solid var(--ink);
 }
 
+@media (max-height: 49.5rem), (max-height: 52rem) and (max-width: 89rem) {
+  .site-header {
+    padding-block: 0.625rem 0.5rem;
+  }
+}
+
 .synthetic-label {
   font-weight: 600;
 }
@@ -180,7 +204,18 @@ main {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  padding: 1.25rem var(--gutter);
+  padding: var(--column-top) var(--gutter) 1.25rem;
+}
+
+.till-right {
+  --right-gap: 1.5rem;
+
+  gap: var(--right-gap);
+}
+
+/* The earlier requests keep 1.5rem above them, however close the checkout stands to the request. */
+.section-earlier {
+  margin-top: calc(1.5rem - var(--right-gap));
 }
 
 /* The bill is a white sheet on the counter. Its width decides how the basket and the total are
@@ -206,6 +241,18 @@ main {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
     gap: 1.5rem 2rem;
   }
+
+  /* The checkout follows close on the request, and closer still in a window of up to 52rem in
+     height. */
+  .till-right {
+    --right-gap: 1rem;
+  }
+
+  @media (max-height: 52rem) {
+    .till-right {
+      --right-gap: 0.75rem;
+    }
+  }
 }
 
 @container page (min-width: 78rem) {
@@ -227,11 +274,6 @@ main {
     --sheet-pad: 1.25rem;
 
     align-self: start;
-  }
-
-  /* The requests take the height that is left, so the checkout stands at the foot of the column. */
-  .section-requests {
-    flex: 1 0 auto;
   }
 }
 

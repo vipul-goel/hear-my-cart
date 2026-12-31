@@ -11,6 +11,7 @@ import {
   resetCommand,
 } from './checkout.js';
 import './register-controls.css';
+import './checkout.css';
 
 /**
  * Ready, End and Reset, each acting on the basket's current generation. End's text says what it

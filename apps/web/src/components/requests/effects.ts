@@ -6,7 +6,7 @@ import { createNewRequestChime, webAudioChime, type ChimePlayer } from './chime.
 import { browserFrames, createCardReceipts, type FrameScheduler } from './receipts.js';
 
 /**
- * What the request panel does after it paints: render receipts for newly painted QUEUED cards,
+ * What the register does after it paints its cards: render receipts for newly painted QUEUED cards,
  * then the chime for request IDs the page has not seen before. The chime runs after the receipts
  * and catches every failure of its own, so a chime that fails never stops a receipt.
  */
@@ -17,7 +17,7 @@ export interface RequestPanelEffects {
     chimeOn: boolean,
     actions: Pick<RegisterActions, 'send'>,
   ): void;
-  /** When the panel unmounts: cancels the receipts still waiting for paint. */
+  /** When the register's screen unmounts: cancels the receipts still waiting for paint. */
   stop(): void;
 }
 
@@ -39,9 +39,9 @@ export function createRequestPanelEffects(
 }
 
 /**
- * Runs the request panel's effects with the browser's animation frames and the Web Audio chime: a
- * thin wrapper that calls `show` after each commit that changes the cards or the chime setting,
- * and `stop` on unmount. It never moves focus.
+ * Runs these effects with the browser's animation frames and the Web Audio chime: a thin wrapper that
+ * calls `show` after each commit that changes the cards or the chime setting, and `stop` on unmount.
+ * The screen that shows the cards calls it once. It never moves focus.
  */
 export function useRequestPanelEffects(
   cards: readonly RequestCard[],

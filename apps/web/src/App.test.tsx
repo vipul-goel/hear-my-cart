@@ -178,6 +178,7 @@ describe('[F09] register screen', () => {
         'Total',
         'Requests',
         'Checkout',
+        'Earlier requests',
       ]);
     }
     expect(REGISTER_SECTIONS.map((section) => section.title)).toEqual([
@@ -189,7 +190,42 @@ describe('[F09] register screen', () => {
       'Total',
       'Requests',
       'Checkout',
+      'Earlier requests',
     ]);
+  });
+
+  it('[F09] puts the chime setting outside every section, between Checkout and the earlier requests', () => {
+    const ID = /^<section id="panel-([a-z]+)"/;
+    for (const [name, view] of Object.entries(VIEWS)) {
+      const html = render(view);
+      expect(html.match(/<input type="checkbox"/g), name).toHaveLength(1);
+      const [upToCheckout = '', after = ''] = html.split('<div class="chime-setting">');
+      expect(upToCheckout.endsWith('</section>'), name).toBe(true);
+      expect(ID.exec(upToCheckout.slice(upToCheckout.lastIndexOf('<section ')))?.[1], name).toBe(
+        'checkout',
+      );
+      const [setting = '', next = ''] = after.split(/(?=<section )/);
+      expect(setting, name).toContain('Play a chime when a new request arrives');
+      expect(setting, name).toContain(
+        'With or without the chime, each new request is shown on this page and announced.',
+      );
+      expect(ID.exec(next)?.[1], name).toBe('earlier');
+    }
+  });
+
+  it('[F09] shows the current request as a card in Requests alone, and the one before it as an entry in Earlier requests alone', () => {
+    const sections = render(LIVE_WITH_CODE).split(/(?=<section )/);
+    const sectionOf = (id: string) =>
+      sections.find((section) => section.startsWith(`<section id="panel-${id}"`)) ?? '';
+    expect(sectionOf('requests').match(/<h3 /g)).toHaveLength(1);
+    expect(sectionOf('requests')).toContain('Waiting for your decision.');
+    expect(sectionOf('requests')).not.toContain('Expired');
+    expect(sectionOf('earlier').match(/<li>/g)).toHaveLength(1);
+    expect(sectionOf('earlier')).toContain('Expired: not approved within 2 minutes.');
+    expect(sectionOf('earlier')).not.toContain('Waiting for your decision.');
+    for (const id of ['lane', 'pairing', 'catalog', 'basket', 'discounts', 'total', 'checkout']) {
+      expect(sectionOf(id), id).not.toContain('Expired: not approved');
+    }
   });
 
   it('[F09] labels each section with its own heading', () => {

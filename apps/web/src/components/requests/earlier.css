@@ -1,0 +1,29 @@
+/* The earlier requests: a quiet list on the counter, one short entry each, with thin rules between
+   them.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   entries --ink on --counter                              13.60:1
+   "None on this page." --muted on --counter               6.59:1
+   The rules (--rule) only separate the entries; no meaning rests on them. How a request ended is
+   said in words, in ink like the rest, Verified too. */
+
+.earlier-list {
+  /* Empty markers, for the reason given at the list in discounts.css. */
+  list-style-type: '';
+}
+
+.earlier-list > li {
+  padding-block: 0.5rem 0.4375rem;
+}
+
+.earlier-list > li + li {
+  border-top: 0.0625rem solid var(--rule);
+}
+
+.earlier-list strong {
+  font-weight: 700;
+}
+
+.earlier-outcome {
+  font-weight: 600;
+}

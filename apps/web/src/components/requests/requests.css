@@ -1,21 +1,21 @@
-/* The request panel: the unresolved marker in plain words, then one card per request.
+/* The request panel: the unresolved marker in plain words, then the current request as a card.
 
    Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
    marker and notices --ink on --counter                   13.60:1
    empty slot: text and dashed line --muted on --counter   6.59:1
    open card: text and button edges --ink on --signal      12.46:1
    open card: the number asked to change, --signal-dim     4.44:1 on --signal (a figure 5.75rem
-                                                           high and never under 1.5rem: large
-                                                           text, for which 3:1 is asked; the
-                                                           number asked for is in --ink)
+                                                           high, 5rem in a low window, and never
+                                                           under 1.5rem: large text, for which
+                                                           3:1 is asked; the number asked for is
+                                                           in --ink)
    open card: next step --on-ink on --ink                  17.84:1
    open card: the next step's --ink body on --signal       12.46:1
    open card: controls that are off, --muted on --signal   6.04:1
    closed card: text --ink on --sheet                      17.84:1
    closed card: controls that are off, --muted on --sheet  8.65:1
    verified: --ok on --sheet                               8.09:1
-   chime label --ink on --counter                          13.60:1
-   chime note --muted on --counter                         6.59:1
+   note while the lane is not live: --muted on --counter   6.59:1
 
    An open card is yellow; a closed one is a white sheet. Every card says its status in words, a
    new one also says "New request", and a verified one says "Verified" in words as well as in
@@ -26,12 +26,29 @@
    page never scrolls sideways (WCAG 1.4.10).
 
    A press on a card changes the page, and a second press at the same place must not meet another
-   control that is on. So what changes has its room beforehand: the marker and the status of an
-   open card have room for the longer of two wordings, and the panel keeps room at its foot after a
-   card has closed. The wording that does not apply is unseen and hidden from screen readers. */
+   control that is on. So what changes has its room beforehand. The marker and the status of an open
+   card have room for the longer of two wordings; the one that does not apply is unseen and hidden
+   from screen readers. In two and three columns the same room is kept with and without a card, so the
+   checkout under it keeps its place when a card arrives and when it closes. In one column the panel
+   keeps room at its foot once a card has closed. A line for a request that closed while the register
+   was disconnected stands above all this and counts in none of it: it moves the card and the
+   checkout alike.
+
+   What a low window is, and the condition for it, is said at the head of styles.css. */
+
+/* The current request: marker, note and card stand apart as the parts of a section do. */
+.request-current > * + * {
+  margin-top: 0.5rem;
+}
 
 .request-unresolved > * + * {
   margin-top: 0.125rem;
+}
+
+/* A change that is not confirmed has the longest words of all. Set narrower, its line of the marker
+   gives back the line or so that its status takes more on the card. */
+.request-unresolved > .request-unsure {
+  font-stretch: 78%;
 }
 
 /* One cell for two wordings in the same place, of which one is seen. The cell is as high as the
@@ -61,66 +78,92 @@
   content: attr(data-rest);
 }
 
-/* The status's other wording. "New request" takes one line of text (1.4em) and goes when the
-   cashier checks with the shopper. While it is there, the other wording counts one line less; once
-   it is gone, the other wording counts one line more. So the card is as high before as after. */
+/* The status's other wording. "New request" takes one line of text, as high as a line of the status
+   (1lh), and goes when the cashier checks with the shopper. While it is there, the other wording
+   counts one line less; once it is gone, the other wording counts one line more. So the card is as
+   high before as after. */
 .request-room[data-other]::after {
   content: attr(data-other);
   visibility: hidden;
-  padding-bottom: 1.4em;
+  padding-bottom: 1lh;
 }
 
 .request-new ~ .request-facts .request-room[data-other]::after {
-  margin-top: -1.4em;
+  margin-top: -1lh;
   padding-bottom: 0;
 }
 
-/* When a card closes, the marker goes and the card gets smaller. Until the next request opens, room
-   at the foot keeps the checkout below the place of the button that was pressed. The card that
-   closed last is the last of the list, and how it closed says which button that was:
-   --room-closed    any of its buttons, down to the lowest;
-   --room-verified  a quantity or a removal that is verified: the first button, the highest, so
-                    less room is enough. A verified review needs none, for it had no large numbers
-                    above its first button.
-   Both are larger on a narrower page, where more of an open card's text wraps, and in a low window,
-   where a closed card is set closer. */
-.section-requests {
-  --room-closed: 14.125rem;
-  --room-verified: 10rem;
-}
-
-@container page (min-width: 84rem) {
+/* Two and three columns: --room-requests is the least height of the panel, with no request, with an
+   open one and with a closed one, not counting the lines for requests closed while disconnected. It
+   is kept by a float without width, which starts where the current request does, under the heading
+   (1.35rem) and its gap (0.5rem). The section is as high as the float reaches, and a refusal at its
+   foot stands beside the float and uses the same room. The usual open cards fit in it, from the
+   heading over the marker to the foot of the card, so the checkout does not move when a card arrives
+   or closes: no button of it comes to lie where a button of the card was, and none of a card where
+   Ready was. A card with a line or two of text more goes past it. When that card closes the checkout
+   rises, but by less than the way from the card's lowest button down to Ready. The columns are
+   narrower up to 84rem, where more of the text wraps; in a low window everything is set closer. */
+@container page (width >= 54rem) {
   .section-requests {
-    --room-closed: 11.75rem;
-    --room-verified: 7.125rem;
+    --room-requests: 35.25rem;
+
+    display: flow-root;
   }
 
-  @media (max-height: 47.5rem) {
+  .request-current::before {
+    content: '';
+    float: left;
+    width: 0;
+    height: calc(var(--room-requests) - 1.85rem);
+  }
+}
+
+@container page (width >= 84rem) {
+  .section-requests {
+    --room-requests: 33.75rem;
+  }
+}
+
+@container page (width >= 54rem) {
+  @media (max-height: 49.5rem), (max-height: 52rem) and (max-width: 89rem) {
     .section-requests {
-      --room-closed: 12.875rem;
-      --room-verified: 8.25rem;
+      --room-requests: 28.875rem;
     }
   }
 }
 
-.section-requests:has(.request-card):not(:has(.request-card-open)) {
-  padding-bottom: var(--room-closed);
-}
+/* One column: when a card closes, the marker goes and the card gets smaller. Until the next request
+   opens, room at the foot keeps the checkout below the place of the button that was pressed. The
+   card that closed last is the last of the list, and how it closed says which button that was:
+   --room-closed    any of its buttons, down to the lowest;
+   --room-verified  a quantity or a removal that is verified: the first button, the highest, so
+                    less room is enough;
+   --room-applied   a review that is verified: the first button too, with no large numbers above it,
+                    so less again.
+   Each is a fixed room, and more on a page of less than about 19, 16 and 14rem, as on a phone with
+   text at twice its size: there an open card's text wraps into many more lines than a closed one's.
+   A verified removal is an exception: its line leaves the bill above, so the checkout comes up by
+   that line too and can reach the place of the button. */
+@container page (width < 54rem) {
+  .section-requests {
+    --room-closed: max(22.5rem, 56.5rem - 180cqi);
+    --room-verified: max(18.5rem, 31rem - 80cqi);
+    --room-applied: max(11rem, 47rem - 250cqi);
+  }
 
-.section-requests:has(.request-card-verified:last-child):not(:has(.request-card-open)) {
-  padding-bottom: 0;
-}
+  .section-requests:has(.request-card):not(:has(.request-card-open)) {
+    padding-bottom: var(--room-closed);
+  }
 
-.section-requests:has(.request-card-verified.request-card-quantity:last-child):not(
-    :has(.request-card-open)
-  ) {
-  padding-bottom: var(--room-verified);
-}
+  .section-requests:has(.request-card-verified:last-child):not(:has(.request-card-open)) {
+    padding-bottom: var(--room-applied);
+  }
 
-/* The chime setting stands closer to the closed cards, so that it stays above that place. */
-
-.section-requests:not(:has(.request-card-open)) > .request-list + .request-chime {
-  margin-top: 0.5rem;
+  .section-requests:has(.request-card-verified.request-card-quantity:last-child):not(
+      :has(.request-card-open)
+    ) {
+    padding-bottom: var(--room-verified);
+  }
 }
 
 .request-closed {
@@ -170,20 +213,23 @@
 }
 
 /* "2, arrow, 1": the quantity the request was made against, then the one asked for.
-   The figures are 5.75rem high wherever a card has room for "2, arrow, 1" in a row. That row is
-   1.81 times as wide as the figures are high, so the figures are never higher than the card's
-   room divided by 1.84. A card is only that narrow where it fills the page, as on a phone with
-   text at twice its size: its room is then the page's width less the two gutters and the card's
-   own edges and padding (2.25rem). The arrow and the gap are set in em, so they shrink with the
-   figures, which stay large text (1.5rem at least). A number never breaks into its digits; where
-   two numbers of two digits have no room in a row, the second goes below the first. */
+   The figures are 5.75rem high (--figure), 5rem in a low window, wherever a card has room for
+   "2, arrow, 1" in a row. That row is 1.81 times as wide as the figures are high, so the figures are
+   never higher than the card's room divided by 1.84. A card is only that narrow where it fills the
+   page, as on a phone with text at twice its size: its room is then the page's width less the two
+   gutters and the card's own edges and padding (2.25rem). The arrow and the gap are set in em, so
+   they shrink with the figures, which stay large text (1.5rem at least). A number never breaks into
+   its digits; where two numbers of two digits have no room in a row, the second goes below the
+   first. */
 .request-change {
+  --figure: 5.75rem;
+
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 calc(0.875em / 5.75);
   margin-top: 0.375rem;
-  font-size: clamp(1.5rem, (100cqi - 2 * var(--gutter) - 2.25rem) / 1.84, 5.75rem);
+  font-size: clamp(1.5rem, (100cqi - 2 * var(--gutter) - 2.25rem) / 1.84, var(--figure));
   font-weight: 800;
   font-stretch: 78%;
   line-height: 0.95;
@@ -240,6 +286,12 @@
 .request-facts dd {
   flex: 1 1 8rem;
   min-width: 0;
+}
+
+/* A removal's sentence is a little longer than that of a quantity. Set narrower, it takes one line
+   too in a card of the widest column, and the card is no higher. */
+.request-card-open:has(.request-change[data-to='0']) .request-facts > div {
+  font-stretch: 80%;
 }
 
 /* How a request ended stands out on its closed card. */
@@ -322,11 +374,17 @@
   font-stretch: 88%;
 }
 
-/* A low window: the cards stand closer, and an open card without the large figures is set
-   closer too, so that it stays in view under a closed one. Its buttons stay 2.5rem high, the first
-   one 3rem, filled in or not. The facts of a closed card stand closer as well, which makes up for
-   the line of room that the marker keeps. */
-@media (max-height: 47.5rem) {
+/* A low window: the marker and the cards are set closer, so that the whole open card and the checkout
+   under it are in view. The marker is set smaller and narrower, the text of an open card a little
+   smaller (1rem) and its large figures 5rem high. Its buttons are 2.5rem high, the first one 3rem,
+   filled in or not. */
+@media (max-height: 49.5rem), (max-height: 52rem) and (max-width: 89rem) {
+  .request-unresolved {
+    font-size: 0.9375rem;
+    font-stretch: 85%;
+    line-height: 1.35;
+  }
+
   .request-list {
     gap: 0.5rem;
   }
@@ -344,52 +402,52 @@
     min-height: 1.625rem;
   }
 
-  .request-card-open:not(:has(.request-change)) {
-    padding-block: 0.5rem 0.625rem;
+  /* "New request" and the facts share one size and one height of line, on which the room for the
+     status counts. */
+  .request-card-open {
+    padding-block: 0.5rem;
+    font-size: 1rem;
+    line-height: 1.3;
   }
 
-  .request-card-open:not(:has(.request-change)) .request-title {
+  .request-card-open .request-title {
     font-size: 1.375rem;
   }
 
-  .request-card-open:not(:has(.request-change)) .request-facts {
+  .request-change {
+    --figure: 5rem;
+
+    margin-top: 0.25rem;
+  }
+
+  .request-card-open .request-facts {
     margin-bottom: 0.625rem;
   }
 
-  .request-card-open:not(:has(.request-change)) .register-actions {
+  .request-card-open .request-facts > div {
+    column-gap: 0.5rem;
+  }
+
+  .request-card-open .request-facts dt {
+    min-width: 3.5rem;
+  }
+
+  .request-card-open .register-actions {
     gap: 0.375rem;
   }
 
-  .request-card-open:not(:has(.request-change)) .register-button {
+  .request-card-open .register-button {
     min-height: 2.5rem;
     padding-block: 0.3125rem 0.1875rem;
   }
 
-  .request-card-open:not(:has(.request-change)) .register-button:first-child {
+  .request-card-open .register-button:first-child {
     min-height: 3rem;
   }
 
   @media (forced-colors: active) {
-    .request-card-open:not(:has(.request-change)) .register-button-next {
+    .request-card-open .register-button-next {
       padding-block: 0.1875rem 0.0625rem;
     }
   }
-}
-
-/* The checkbox is 1.5rem square and its label is a 2.75rem high target (WCAG 2.5.8). */
-.request-chime {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-height: 2.75rem;
-  margin-top: 0.875rem;
-  cursor: pointer;
-}
-
-.request-chime input {
-  flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  margin: 0;
-  accent-color: var(--ink);
 }

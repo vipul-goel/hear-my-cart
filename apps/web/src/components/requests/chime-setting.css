@@ -1,0 +1,27 @@
+/* The chime setting: a checkbox with its label, and a note under it.
+
+   Contrast ratios of the pairs this file uses (WCAG 2.2 relative luminance):
+   label --ink on --counter                                13.60:1
+   note --muted on --counter                               6.59:1
+
+   The checkbox is 1.5rem square and its label is a 2.75rem high target (WCAG 2.5.8). */
+
+.chime-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.chime-choice input {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.chime-setting > .register-note {
+  margin-top: 0.25rem;
+}

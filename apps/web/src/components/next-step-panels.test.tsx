@@ -116,7 +116,7 @@ describe('the solid button on the screen', () => {
           requestCardOf({ requestId: 'request-open' }),
         ],
       }),
-      { section: 'requests', card: 1, name: 'Change to 1 for Instant coffee, 200 g' },
+      { section: 'requests', card: 0, name: 'Change to 1 for Instant coffee, 200 g' },
     ],
     [
       'Ready for review once a call is linked',

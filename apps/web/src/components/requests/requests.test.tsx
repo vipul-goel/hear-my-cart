@@ -12,6 +12,7 @@ import {
 } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { RegisterScreen } from '../../App.js';
 import {
   INITIAL_VIEW,
   type Panel,
@@ -51,29 +52,21 @@ import {
   requestText,
   statusText,
 } from './cards.js';
-import {
-  CHIME_LABEL,
-  CHIME_NOTE,
-  NOT_LIVE_NOTE,
-  NO_REQUESTS_TEXT,
-  RequestPanelContent,
-} from './content.js';
-import { RequestPanel } from './index.js';
+import { CHIME_LABEL, CHIME_NOTE } from './chime-setting.js';
+import { NOT_LIVE_NOTE, NO_REQUESTS_TEXT } from './content.js';
+import { ChimeSetting, RequestPanel } from './index.js';
 import { ACTIONS_BY_KIND, requestCardOf } from './test-support.js';
 
-/** The panel's content with the chime set as given, as a panel the test helpers can render. */
-function contentPanel(
-  chimeOn = true,
-  onChimeChange: (on: boolean) => void = () => undefined,
-): Panel {
-  return function Content(props) {
-    return <RequestPanelContent {...props} chimeOn={chimeOn} onChimeChange={onChimeChange} />;
+/** The chime setting as given, as a panel the test helpers can render. */
+function chimePanel(on = true, onChange: (on: boolean) => void = () => undefined): Panel {
+  return function Chime() {
+    return <ChimeSetting on={on} onChange={onChange} />;
   };
 }
 
-/** The rendered tree of the panel's content. */
+/** The rendered tree of the panel. */
 const treeOf = (view: RegisterView, actions = recorder().actions) =>
-  renderPanel(contentPanel(), view, actions);
+  renderPanel(RequestPanel, view, actions);
 
 /** Each card's list item, in order. */
 function cardItems(view: RegisterView, actions = recorder().actions): Rendered[] {
@@ -118,8 +111,16 @@ function markerText(view: RegisterView): string | null {
     (element) => element.props.className === 'request-unresolved',
   );
   if (marker === undefined) return null;
-  expect(tree[0], 'the marker is at the top of the panel').toBe(marker);
+  expect(currentIn(tree).children[0], 'the marker is at the top of its block').toBe(marker);
   return renderedText(marker);
+}
+
+/** The block of the current request, which is there in every state, last in the panel. */
+function currentIn(tree: ReturnType<typeof treeOf>): Rendered {
+  const last = tree.at(-1);
+  if (last === undefined || typeof last === 'string') throw new Error('no current request block');
+  expect(last.props.className).toBe('request-current');
+  return last;
 }
 
 /** A closed card of each terminal status, with every reason and origin. */
@@ -165,12 +166,12 @@ describe('requests that closed while the register was disconnected', () => {
     const view = liveView({ cards: [], closedWhileDisconnected: [coffee] });
     expect(notices(view)).toEqual([NOTICE('Instant coffee, 200 g')]);
     expect(cardItems(view)).toEqual([]);
-    const text = textOf(markup(contentPanel(), view));
+    const text = textOf(markup(RequestPanel, view));
     expect(text).not.toContain(NO_REQUESTS_TEXT);
     for (const words of Object.values(STATUS_WORDS)) expect(text).not.toContain(words);
-    expect(controlsIn(treeOf(view)).map((control) => control.name)).toEqual([CHIME_LABEL]);
+    expect(controlsIn(treeOf(view))).toEqual([]);
     // With nothing closed and no card, the panel says there are no requests.
-    expect(textOf(markup(contentPanel(), liveView()))).toContain(NO_REQUESTS_TEXT);
+    expect(textOf(markup(RequestPanel, liveView()))).toContain(NO_REQUESTS_TEXT);
   });
 
   it('[F09] says each of two, beside the cards that are still there, and stays while the lane is not live', () => {
@@ -187,6 +188,25 @@ describe('requests that closed while the register was disconnected', () => {
       ]);
       expect(cardItems(view).map(headingOf), phase).toEqual(['Rice, 5 kg']);
     }
+  });
+
+  it('[F09] stands above the current request and outside its block, with no request, an open one and a closed one', () => {
+    const classes = (nodes: Rendered['children']) =>
+      nodes.map((node) => (typeof node === 'string' ? node : node.props.className));
+    const states: readonly (readonly [readonly RequestCard[], readonly string[]])[] = [
+      [[], []],
+      [[requestCardOf({ status: 'DELIVERED' })], ['request-unresolved', 'request-list']],
+      [[requestCardOf({ status: 'DECLINED' })], ['request-list']],
+    ];
+    for (const [cards, parts] of states) {
+      const tree = treeOf(liveView({ cards, closedWhileDisconnected: [coffee, bread] }));
+      expect(classes(tree)).toEqual(['request-closed', 'request-closed', 'request-current']);
+      expect(classes(currentIn(tree).children)).toEqual(parts);
+    }
+    // Without such a line the block is all there is, and with no request it says so.
+    const empty = treeOf(liveView());
+    expect(classes(empty)).toEqual(['request-current']);
+    expect(classes(currentIn(empty).children)).toEqual(['request-empty']);
   });
 
   it('[T16] is plain text in the page, not a toast or a second live region', () => {
@@ -369,16 +389,12 @@ describe('RequestPanel', () => {
     for (const text of all) expect(text).toMatch(/^[A-Z].*\.$/);
   });
 
-  it('[T07] keeps one card per request in the order each first arrived, with its controls bound to it', () => {
-    const coffee = requestCardOf({ requestId: 'req-1', status: 'EXPIRED', generation: 2 });
+  it('[T07] shows the newest request, and above it an older one still open, each once and with its controls bound to it', () => {
+    const coffee = requestCardOf({ requestId: 'req-1', status: 'UNCERTAIN', generation: 2 });
     const rice = requestCardOf({ requestId: 'req-2', kind: 'discountReview', status: 'VERIFIED' });
     const bread = requestCardOf({ requestId: 'req-3', kind: 'remove', status: 'DELIVERED' });
     const view = liveView({ cards: [coffee, rice, bread] });
-    expect(cardItems(view).map(headingOf)).toEqual([
-      'Instant coffee, 200 g',
-      'Rice, 5 kg',
-      'Bread, 400 g',
-    ]);
+    expect(cardItems(view).map(headingOf)).toEqual(['Instant coffee, 200 g', 'Bread, 400 g']);
     const { actions, sent } = recorder();
     const items = cardItems(view, actions);
     for (const item of items) controlsIn([item]).forEach(click);
@@ -387,7 +403,7 @@ describe('RequestPanel', () => {
       commandOf(bread, 'Discuss'),
       commandOf(bread, 'Decline'),
     ]);
-    expect(markup(contentPanel(), view).match(/<ol class="request-list">/g)).toHaveLength(1);
+    expect(markup(RequestPanel, view).match(/<ol class="request-list">/g)).toHaveLength(1);
   });
 
   it("[T11][T16] turns a control on only while its command is among the card's actions and the lane is live", () => {
@@ -468,9 +484,9 @@ describe('RequestPanel', () => {
       ).toBe(true);
       controls.forEach(click);
       expect(sent, phase).toEqual([]);
-      expect(textOf(markup(contentPanel(), view)), phase).toContain(NOT_LIVE_NOTE);
+      expect(textOf(markup(RequestPanel, view)), phase).toContain(NOT_LIVE_NOTE);
     }
-    expect(textOf(markup(contentPanel(), liveView({ cards: [requestCardOf()] })))).not.toContain(
+    expect(textOf(markup(RequestPanel, liveView({ cards: [requestCardOf()] })))).not.toContain(
       NOT_LIVE_NOTE,
     );
   });
@@ -563,6 +579,20 @@ describe('RequestPanel', () => {
     }
   });
 
+  it('[F09] marks the line of a change that is not confirmed, and no other, to be set narrower', () => {
+    for (const kind of REQUEST_KINDS) {
+      for (const status of OPEN_REQUEST_STATUSES) {
+        const lines = elementsIn(treeOf(liveView({ cards: [requestCardOf({ kind, status })] })))
+          .filter((element) => element.type === 'div')
+          .map((element) => String(element.props.className))
+          .filter((name) => name.startsWith('request-room'));
+        expect(lines, `${kind} ${status}`).toEqual([
+          status === 'UNCERTAIN' ? 'request-room request-unsure' : 'request-room',
+        ]);
+      }
+    }
+  });
+
   it('[T16] keeps room in the status of a card for the same words, and its text stays the status alone', () => {
     for (const kind of REQUEST_KINDS) {
       for (const status of REQUEST_STATUSES) {
@@ -647,21 +677,20 @@ describe('RequestPanel', () => {
       size: '<i class="injected">400 g</i>',
     });
     const view = liveView({ cards: [card] });
-    for (const html of [markup(contentPanel(), view), markup(RequestPanel, view)]) {
-      expect(html).not.toContain('<img');
-      expect(html).not.toContain('<i ');
-      expect(html).not.toContain('class="injected"');
-      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;Bread');
-      expect(textOf(html)).toContain(
-        'Remove <img src=x onerror=alert(1)>Bread, <i class="injected">400 g</i>, as requested',
-      );
-      expect(textOf(html)).toContain(
-        'Unresolved request: <img src=x onerror=alert(1)>Bread, <i class="injected">400 g</i>.',
-      );
-    }
+    const html = markup(RequestPanel, view);
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('<i ');
+    expect(html).not.toContain('class="injected"');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;Bread');
+    expect(textOf(html)).toContain(
+      'Remove <img src=x onerror=alert(1)>Bread, <i class="injected">400 g</i>, as requested',
+    );
+    expect(textOf(html)).toContain(
+      'Unresolved request: <img src=x onerror=alert(1)>Bread, <i class="injected">400 g</i>.',
+    );
   });
 
-  it('[T16] uses native buttons and one native checkbox, with no tabindex, autofocus, inline style or heading above level three', () => {
+  it('[T16] uses native buttons and no field, with no tabindex, autofocus, inline style or heading above level three', () => {
     const views = [
       INITIAL_VIEW,
       liveView(),
@@ -677,14 +706,11 @@ describe('RequestPanel', () => {
       expect((html.match(/<button /g) ?? []).length).toBe(
         (html.match(/<button type="button"/g) ?? []).length,
       );
-      expect(html.match(/<input /g)).toHaveLength(1);
-      expect(html).toContain('<input type="checkbox"');
+      expect(html).not.toMatch(/<(?:input|label|select|textarea)[\s>]/);
       expect(html).not.toMatch(/tabindex|autofocus|<h[12][\s>]|style=|<script|role=/i);
       for (const element of elementsIn(treeOf(view))) {
         for (const handler of Object.keys(element.props).filter((prop) => /^on[A-Z]/.test(prop))) {
-          const allowed =
-            (element.type === 'button' && handler === 'onClick') ||
-            (element.type === 'input' && handler === 'onChange');
+          const allowed = element.type === 'button' && handler === 'onClick';
           expect(allowed, `${element.type} ${handler}`).toBe(true);
         }
         expect(element.props.tabIndex).toBeUndefined();
@@ -694,11 +720,11 @@ describe('RequestPanel', () => {
   });
 
   it('[T16][F09] offers the chime as a native checkbox, on at first, that reports each change', () => {
-    expect(markup(RequestPanel, INITIAL_VIEW)).toContain('<input type="checkbox" checked=""/>');
-    expect(markup(contentPanel(false), INITIAL_VIEW)).toContain('<input type="checkbox"/>');
+    expect(markup(RegisterScreen, INITIAL_VIEW)).toContain('<input type="checkbox" checked=""/>');
+    expect(markup(chimePanel(false), INITIAL_VIEW)).toContain('<input type="checkbox"/>');
     const changes: boolean[] = [];
     const tree = renderPanel(
-      contentPanel(true, (on) => changes.push(on)),
+      chimePanel(true, (on) => changes.push(on)),
       liveView(),
       recorder().actions,
     );
@@ -713,16 +739,18 @@ describe('RequestPanel', () => {
     onChange({ currentTarget: { checked: false } });
     onChange({ currentTarget: { checked: true } });
     expect(changes).toEqual([false, true]);
-    expect(textOf(markup(RequestPanel, INITIAL_VIEW))).toContain(CHIME_NOTE);
+    // The setting says what holds without the chime, in this order and with nothing else.
+    expect(textOf(markup(chimePanel(), INITIAL_VIEW))).toBe(`${CHIME_LABEL}${CHIME_NOTE}`);
+    expect(CHIME_NOTE).toBe(
+      'With or without the chime, each new request is shown on this page and announced.',
+    );
+    for (const element of elementsIn(tree)) {
+      expect(element.props.tabIndex).toBeUndefined();
+      expect(element.props.autoFocus).toBeUndefined();
+    }
   });
 
-  it('[F09] says when no request has arrived, and the panel is its content with the chime on', () => {
-    expect(textOf(markup(RequestPanel, INITIAL_VIEW))).toBe(
-      `${NO_REQUESTS_TEXT}${CHIME_LABEL}${CHIME_NOTE}`,
-    );
-    const view = liveView({
-      cards: [requestCardOf(), requestCardOf({ requestId: 'req-2', status: 'DECLINED' })],
-    });
-    expect(markup(RequestPanel, view)).toBe(markup(contentPanel(true), view));
+  it('[F09] says when no request has arrived, and nothing else', () => {
+    expect(textOf(markup(RequestPanel, INITIAL_VIEW))).toBe(NO_REQUESTS_TEXT);
   });
 });

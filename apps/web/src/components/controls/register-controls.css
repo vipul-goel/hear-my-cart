@@ -26,10 +26,10 @@
    no edge, so colour is never the only sign of it.
 
    Buttons are at least 2.75rem wide and 2.875rem high, and the text buttons of a bill line 2.5rem
-   high. The request cards set two kinds lower: the buttons of a closed card, which are off, are
-   1.75rem high, 1.625rem in a low window; and in a low window those of an open card without the
-   large figures are 2.5rem high, its first one 3rem. None is under the 24 pixels that WCAG 2.5.8
-   asks for. */
+   high. Some are set lower elsewhere: in two and three columns those of Checkout are 2.5rem high in
+   a window of up to 52rem in height; in a low window those of an open card are 2.5rem high, its
+   first one 3rem; and those of a closed card, which are off, are 1.75rem high, 1.625rem in a low
+   window. None is under the 24 pixels that WCAG 2.5.8 asks for. */
 
 /* What stands under a section's heading is set apart evenly. */
 .register-section > * + * {

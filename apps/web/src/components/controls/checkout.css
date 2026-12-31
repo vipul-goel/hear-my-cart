@@ -1,0 +1,45 @@
+/* Checkout: Ready, End and Reset under the current request.
+
+   Contrast ratios: those of the buttons and notes in register-controls.css.
+
+   In three columns the three buttons are in view under an open card without scrolling. So their
+   words are set a little narrower, which keeps those of Reset on one line; and in a window of up to
+   52rem in height the buttons are 2.5rem high instead of 2.875rem and stand closer. What the card
+   gives up in a low window is in requests.css, and the gap above this section in styles.css. */
+
+.section-checkout .register-button {
+  padding-inline: 0.5rem;
+  font-stretch: 85%;
+}
+
+/* With forced colours the next step has a heavier edge; its width comes off the padding here too.
+   Above and below the words its padding is the shared one, which is right for both heights. */
+@media (forced-colors: active) {
+  .section-checkout .register-button-next {
+    padding-inline: 0.375rem;
+  }
+}
+
+/* Two columns, and three in a narrower page: the column is at its narrowest. */
+@container page (54rem <= width < 84rem) {
+  .section-checkout .register-button {
+    font-size: 1rem;
+    font-stretch: 78%;
+  }
+}
+
+@container page (width >= 54rem) {
+  @media (max-height: 52rem) {
+    .section-checkout > h2 + * {
+      margin-top: 0.375rem;
+    }
+
+    .section-checkout .register-actions {
+      gap: 0.375rem;
+    }
+
+    .section-checkout .register-button {
+      min-height: 2.5rem;
+    }
+  }
+}
