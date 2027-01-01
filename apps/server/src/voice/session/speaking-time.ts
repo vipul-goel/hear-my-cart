@@ -14,8 +14,19 @@ export const ESTIMATED_MS_PER_WORD = 450;
 /** Milliseconds added to the estimate of every line: the time for it to reach the platform and start. */
 export const ESTIMATED_START_MS = 1_000;
 
+/**
+ * Milliseconds that each word takes at the least: four words a second, where quick speech has about
+ * three. It rests on that alone, and not on a measurement of the call's voice. It tells how soon a part
+ * of a line can have been reached at the earliest, so it errs short where the estimate errs long. The
+ * same pace is the fastest that the tests of a demo's closing quiet allow for.
+ */
+export const FASTEST_MS_PER_WORD = 250;
+
 /** A word: a run of characters between spaces with at least one letter or digit in it. */
 const WORD = /[\p{L}\p{N}]/u;
+
+const wordsIn = (text: string): number =>
+  text.split(/\s+/u).filter((part) => WORD.test(part)).length;
 
 /**
  * The estimated time it takes to say a line, in milliseconds, from its text alone:
@@ -24,6 +35,14 @@ const WORD = /[\p{L}\p{N}]/u;
  */
 export function estimatedSpeakingMs(text: string): number {
   if (typeof text !== 'string') return 0;
-  const words = text.split(/\s+/u).filter((part) => WORD.test(part)).length;
+  const words = wordsIn(text);
   return words === 0 ? 0 : ESTIMATED_START_MS + words * ESTIMATED_MS_PER_WORD;
+}
+
+/**
+ * The least time it takes to say these words once they have begun, in milliseconds:
+ * `FASTEST_MS_PER_WORD` for every word. What follows them in a line cannot have been reached before.
+ */
+export function fastestSpeakingMs(text: string): number {
+  return wordsIn(text) * FASTEST_MS_PER_WORD;
 }

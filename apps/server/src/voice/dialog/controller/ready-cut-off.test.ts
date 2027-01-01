@@ -18,7 +18,7 @@ import {
   type ReadingCallOptions,
 } from '../reading/in-a-call/test-support.js';
 import { estimatedSpeakingMs } from '../welcome/index.js';
-import { BREAD, TEA, draftRemoval } from './key-lines-support.js';
+import { BREAD, COFFEE, RICE, TEA, draftRemoval } from './key-lines-support.js';
 
 /*
  * The line at Ready, cut off before its end, in whole calls that read their bill (docs/FEATURES.md,
@@ -332,6 +332,148 @@ describe('[F03][T05] what ends it', () => {
       expect(await call.heardOut()).toEqual([]);
     },
   );
+});
+
+describe('[F03][T05] a no that cuts the line off before it can have made its offer', () => {
+  const ALL_RIGHT = 'All right.';
+  /** At four words a second: the line has 28 words before its offer. */
+  const OFFER_FROM_MS = 7_000;
+  const DURING_THE_OFFER_MS = 10_000;
+  /** "All right." is over by the estimate, and then comes the quiet window. */
+  const AGAIN_WITHIN_MS = estimatedSpeakingMs(ALL_RIGHT) + QUIET_MS;
+
+  /** The caller's "No." cuts the line off so long after it was sent. */
+  async function noAfter(call: CallThatReads, ms: number): Promise<void> {
+    await call.h.settle(ms - 1_000);
+    call.hear(...voice(prompt('No.')));
+    await call.h.settle();
+  }
+
+  it.each(TRACKERS.flatMap((tracker) => [1_000, OFFER_FROM_MS - 1].map((ms) => [tracker, ms])))(
+    '[F03][T05] %s tracker, %i ms after it was sent: "All right.", and the line comes again with its offer, once; the no to that offer ends it',
+    async (tracker, ms) => {
+      const call = await saying(tracker as Tracker);
+      await noAfter(call, ms as number);
+      expect(call.fresh()).toEqual([ALL_RIGHT]);
+      await call.h.settle(AGAIN_WITHIN_MS);
+      expect(call.fresh()).toEqual([LINE]);
+      call.hear(SPEECH_ON);
+      await call.h.settle(DURING_THE_OFFER_MS);
+      call.hear(...voice(prompt('No.')));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT]);
+    },
+  );
+
+  it.each(
+    TRACKERS.flatMap((tracker) => [OFFER_FROM_MS, DURING_THE_OFFER_MS].map((ms) => [tracker, ms])),
+  )(
+    '[F03][T05] %s tracker, %i ms after it was sent, when the offer may have been reached: it is the answer to it, and the line does not come again',
+    async (tracker, ms) => {
+      const call = await saying(tracker as Tracker);
+      await noAfter(call, ms as number);
+      expect(await call.heardOut()).toEqual([ALL_RIGHT]);
+    },
+  );
+
+  it.each(TRACKERS.flatMap((tracker) => [true, false].map((early) => ({ tracker, early }))))(
+    '[F03][T05] $tracker tracker, sent while another line is said: the time counts from the end of that one, by the estimate (before the offer: $early)',
+    async ({ tracker, early }) => {
+      const call = await callUnderWay({ tracker });
+      call.h.press('3');
+      await call.h.settle();
+      marksReady(call);
+      await call.h.settle();
+      expect(call.fresh()).toEqual([TOTAL, LINE]);
+      call.hear(SPEECH_ON);
+      await call.h.settle(estimatedSpeakingMs(TOTAL) + OFFER_FROM_MS - (early ? 1 : 0));
+      call.hear(...voice(prompt('No.')));
+      const said = await call.heardOut();
+      expect(said[0]).toBe(ALL_RIGHT);
+      expect(said.some((text) => text.startsWith(READY))).toBe(early);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T05] %s tracker, after a cough that cut it off early: what counts is when it was cut off, and not when the no came',
+    async (tracker) => {
+      const call = await saying(tracker);
+      call.hear(...COUGH);
+      await call.h.settle(1_000);
+      call.hear(CALLER_ON, CALLER_OFF, prompt('No.'));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT, LINE]);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T12] %s tracker, after the platform refused it, when nobody has heard its offer: the same',
+    async (tracker) => {
+      const call = await callUnderWay({ tracker });
+      marksReady(call);
+      await call.h.settle();
+      call.hear(PLATFORM_ERROR);
+      await call.h.settle();
+      expect(call.fresh()).toEqual([LINE, LINE]);
+      call.hear(PLATFORM_ERROR, CALLER_ON, CALLER_OFF, prompt('No.'));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT, LINE]);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T05] %s tracker, a yes in its first second reads the whole bill, and the line does not come again',
+    async (tracker) => {
+      const call = await saying(tracker);
+      call.hear(...voice(prompt('Yes.')));
+      expect(await call.heardOut()).toEqual([expect.stringMatching(FIRST_PART)]);
+    },
+  );
+
+  it.each(withEach('Stop.', 'No, stop.', "That's enough.", 'No more.'))(
+    '[F03][T05] %s tracker, "%s" in its first second ends it: it does not come again',
+    async (tracker, words) => {
+      const call = await saying(tracker);
+      call.hear(...voice(prompt(words)));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT]);
+    },
+  );
+
+  describe('with items that were not read yet', () => {
+    const REST = 'Rice, four hundred rupees, and tea, one hundred sixty rupees.';
+
+    /** Two items are scanned, and marked ready at once. A no comes a second into the line. */
+    async function earlyNo(tracker: Tracker): Promise<CallThatReads> {
+      const call = await callUnderWay({ tracker, lines: [{ sku: COFFEE, quantity: 2 }] });
+      for (const sku of [RICE, TEA]) call.h.fakes.register.scan(sku);
+      marksReady(call);
+      await played(call);
+      const [line = ''] = call.fresh();
+      expect(line).toMatch(/^Your basket is marked ready.*Shall I read every item\?$/u);
+      call.hear(...voice(prompt('No.')));
+      await call.h.settle(AGAIN_WITHIN_MS);
+      expect(call.fresh()).toEqual([ALL_RIGHT, line]);
+      return call;
+    }
+
+    it.each(TRACKERS)(
+      '[F03][T05] %s tracker: the early no declines none of them, so they are read when the offer gets no answer',
+      async (tracker) => {
+        const call = await earlyNo(tracker);
+        expect((await call.heardOut())[0]).toBe(REST);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T05] %s tracker: the no to the offer of the line that came again leaves them out',
+      async (tracker) => {
+        const call = await earlyNo(tracker);
+        call.hear(SPEECH_ON);
+        await call.h.settle(DURING_THE_OFFER_MS);
+        call.hear(...voice(prompt('No.')));
+        const said = await call.heardOut();
+        expect(said[0]).toBe(ALL_RIGHT);
+        expect(said).not.toContain(REST);
+      },
+    );
+  });
 });
 
 describe('[T12][T05] the platform refuses the line at Ready', () => {

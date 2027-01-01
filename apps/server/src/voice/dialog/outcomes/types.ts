@@ -146,14 +146,36 @@ export interface OutcomeWords {
   readonly then: 'stay' | 'end';
 }
 
+/** What the final bill goes by, when the checkout is completed and the line at Ready was not heard. */
+export interface ReadyUnheard {
+  /**
+   * Whether another line has told this sentence since the line at Ready had to wait or was cut off, word
+   * for word, and was not cut off before its end as far as that is known.
+   */
+  readonly told: (sentence: string) => boolean;
+  /**
+   * True on a call that reads its bill by itself: its line at Ready says how many items there are and
+   * what was taken off, and not the total alone.
+   */
+  readonly counts: boolean;
+}
+
 /** The outcomes dialog of one call. */
 export interface OutcomesDialog {
   /**
    * The words for one announcement, given as it arrives. Queues nothing. `asked` is true when a key or
    * words of the caller brought it, as 8 and "I'm finished" bring the review total in a solo demo: the
-   * line is then an answer, and waits for nothing (`OutcomeLine.byItself`).
+   * line is then an answer, and waits for nothing (`OutcomeLine.byItself`). `unheard` is given when the
+   * line at Ready that was queued last had to wait and was never sent, or was cut off and not said again,
+   * and the caller has not heard the whole bill instead: as the checkout is completed, the final bill
+   * then comes before the closing words. It is null or left out otherwise, and changes the words of no
+   * other announcement.
    */
-  heard(announcement: OutcomeAnnouncement, asked?: boolean): OutcomeWords;
+  heard(
+    announcement: OutcomeAnnouncement,
+    asked?: boolean,
+    unheard?: ReadyUnheard | null,
+  ): OutcomeWords;
 }
 
 /** Builds the outcomes dialog of one call. */

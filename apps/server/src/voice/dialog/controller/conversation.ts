@@ -13,6 +13,7 @@ import type {
 } from '../../../services/facade.js';
 import { statedByStatus, statedFrom, type SaidLine } from '../../session/facts/index.js';
 import { MAX_OUTCOME_REPLAYS } from '../../session/queue/index.js';
+import { fastestSpeakingMs } from '../../session/speaking-time.js';
 import {
   type CallFlow,
   type CollectedDigits,
@@ -62,6 +63,7 @@ import type {
   OutcomeLine,
   OutcomesDialog,
   OutcomeWords,
+  ReadyUnheard,
 } from '../outcomes/types.js';
 import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
@@ -594,6 +596,28 @@ import {
  * - Not at all once the caller has answered its offer with a yes or a no (`wentOn`), has said "stop", or
  *   has had it repeated, unless that one is cut off too, and not once another review total was said. It
  *   is said again `MAX_OUTCOME_REPLAYS` times at most, as the outcome of a request is.
+ * - A no is an answer to the offer only when that can have been reached as the line was cut off: when the
+ *   words before it have had the least time they take (`fastestSpeakingMs`) since the line can have
+ *   begun. An earlier no, or one after a refusal, gets "All right." and answers nothing else: the line
+ *   comes again with its offer, and the items that are left are still read. A yes has the whole bill read
+ *   at any time, and the line does not come again after it.
+ *
+ * The final bill (`reviewUnheard`). The cashier can complete the checkout before the shopper has heard
+ * the line at Ready: while it waits for the answer to a question, while it waits to be said again after a
+ * cut, or after the last of its repeats was cut off too. So that nobody is sent away without it, the
+ * outcomes dialog then says the final bill before the closing words (`ReadyUnheard`), and is told which of
+ * its sentences were told since.
+ * - The line counts as not heard once it had to wait, or was cut off or refused (`reviewCut`), until its
+ *   words are given again, for whatever reason.
+ * - A yes, a no or a "stop" shows that it was heard only once its offer can have been reached, since the
+ *   offer comes last in it. Before that a "stop" only ends it, and a yes only has the whole bill read.
+ * - When the whole bill that such an early yes had read was heard to its end, with its total, and the bill
+ *   is still the same, nothing is left to say (`billHeard`). What counts is the part that ends with the
+ *   total, also when the yes that asked for it cut off the part before. When that part is still being
+ *   said as the checkout is completed, it goes on to its end, so it counts too.
+ * - On a call that does not read its bill nothing is known of a cut, so only a line that had to wait
+ *   counts there. When the checkout is cancelled or reset, or the lane's session ends, the closing words
+ *   come alone.
  *
  * Two questions, one yes. The review total can follow right after the answer to a confirmation, and it
  * asks a question of its own. A yes never counts for both, and never for the wrong one:
@@ -1147,6 +1171,12 @@ const REQUEST_OUTCOMES: ReadonlySet<OutcomeAnnouncement['kind']> = new Set<
   OutcomeAnnouncement['kind']
 >(['requestStatus', 'receiptOutstanding', 'approvedWaiting']);
 
+/**
+ * Of the words that are a no to more of a list (`goOnReply`), those that want what is being said to end:
+ * "stop", "no, stop", "that's enough" and "no more". The others are a plain no.
+ */
+const WANTS_NO_MORE = /\b(?:stop|enough|more)\b/iu;
+
 /** The announcement of a checkout marked ready, for a review total that is said again. */
 const REVIEW_TOTAL: OutcomeAnnouncement = Object.freeze({ kind: 'basketReady' });
 
@@ -1169,6 +1199,13 @@ interface SaidReview {
   upTo: number;
   /** When it is over by the estimate (`heard-by.ts`); never, once it was cut off before that. */
   by: number;
+  /** When the offer that ends it can have been reached at the earliest (`fastestSpeakingMs`). */
+  offerFrom: number;
+  /**
+   * It was cut off before that, or refused. Nobody has heard its offer, so a no is no answer to it, and
+   * a yes does not show that the line was heard.
+   */
+  beforeOffer: boolean;
   /** It was said to its end at least once. */
   heard: boolean;
   /** The list that its last words asked about; null when they asked nothing. */
@@ -1749,6 +1786,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   let reviewSaid: SaidReview | null = null;
   /** What was said after it, for when it is said again. */
   let sinceReview: SaidSince[] = [];
+  /**
+   * What was said since the review total queued last had to wait or was cut off; null while it has done
+   * neither, and once its words were given after that or its offer was answered (see "The final bill").
+   */
+  let reviewUnheard: SaidSince[] | null = null;
+  /**
+   * The whole bill that the caller had read by a yes to that review total before its offer: the words of
+   * the part that ends with the total, and the bill they are from (`billVersion`). Both are empty until
+   * there is such a part; null when there was no such yes.
+   */
+  let billAfterYes: { readonly words: string; readonly bill: string } | null = null;
   /** True while the simulated cashier is asked for the review total for the caller (`soloSignal`). */
   let askedForTotal = false;
   /** The confirmation that was over last, until the caller's next input (`routeSpeech`). */
@@ -2439,6 +2487,34 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     forgetSaidSince(({ finished, by }) => !finished && by > now);
   };
 
+  /* The final bill (see the header). */
+
+  /** The review total queued last does not count as unheard: it is said, answered, or of no use now. */
+  const reviewHeard = (): void => {
+    if (reviewUnheard !== null) saidSince.delete(reviewUnheard);
+    reviewUnheard = null;
+    billAfterYes = null;
+  };
+
+  /** The review total queued last had to wait, or was cut off. `since`: what was said since. */
+  const reviewMissed = (since: readonly SaidSince[]): void => {
+    if (reviewUnheard !== null) return;
+    reviewUnheard = [...since];
+    saidSince.add(reviewUnheard);
+  };
+
+  /**
+   * True when the whole bill that an early yes had read was not cut off before its total, and the bill is
+   * still the one it was read from. Reads the view, so it is asked only as the checkout is completed.
+   */
+  const billHeard = (): boolean => {
+    const read = billAfterYes;
+    if (read === null || reviewUnheard?.some(({ words }) => words === read.words) !== true) {
+      return false;
+    }
+    return billVersion(viewNow()) === read.bill;
+  };
+
   /* The line at Ready that was cut off (see the header). */
 
   /** The review total said last is not said again by itself, whatever becomes of it. */
@@ -2449,11 +2525,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /** The review total was just said, for whatever reason: it is told, unless it is cut off. */
-  const noteReview = (review: SaidReview): void => {
+  const noteReview = (review: SaidReview, words: string): void => {
     reviewDone();
     if (review.by <= clock.now()) review.heard = true;
     review.upTo = saidMs;
     review.by = heardLines.at();
+    // The line can have begun once it was sent and the lines before it were over by the estimate.
+    const begun = review.by - estimatedSpeakingMs(words);
+    review.offerFrom = begun + fastestSpeakingMs(words.replace(READ_EVERY_ITEM, ''));
+    review.beforeOffer = false;
     reviewSaid = review;
     sinceReview = [];
     saidSince.add(sinceReview);
@@ -2467,9 +2547,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const review = reviewSaid;
     if (review === null || review.heard || !isCut(review.upTo)) return;
     if (by !== 'playback' && by !== 'refused' && review.by <= clock.now()) return;
+    // A second report of the same cut comes later, and tells nothing of how far the line had come.
+    if (Number.isFinite(review.by)) {
+      review.beforeOffer = by === 'refused' || clock.now() < review.offerFrom;
+    }
     review.by = Number.POSITIVE_INFINITY;
     // The closing quiet of a demo counts from the line that is said again, not from this one too.
     if (by !== 'refused') spokenBy = Math.min(spokenBy, heardLines.at());
+    reviewMissed(sinceReview);
     review.cutOff(by === 'refused');
   };
 
@@ -2710,6 +2795,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     wordlessSound.stop();
     reading?.stop();
     reviewDone();
+    reviewHeard();
     listLeft = null;
     stopSoloDialog();
     guard('alerts', () => {
@@ -4408,7 +4494,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * The caller's words after "Shall I go on?" (see "Shall I go on"): a clear yes gets the next part of
    * the list, worded as it is sent, and a clear no "All right.". To an offer of the whole bill "read
    * every item" is a yes, and not a setting. After a no to the whole bill the call does not read the
-   * rest of it by itself either. True when they were one of the two.
+   * rest of it by itself either, unless the no came before that offer can have been made (see "The line
+   * at Ready that was cut off"). What a yes before that has read is kept for the end of the checkout
+   * (`billAfterYes`). True when they were one of the two.
    * False leaves them to go the way of any other words: when they are anything else, when a
    * confirmation waits by now or that cannot be told, and when the caller's voice surely cut off the
    * line that asked before any of it was heard, since they are then no answer to it.
@@ -4420,14 +4508,25 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const last = watched.lastAnswer(target);
     if (last !== null && unheardStill(target, last.id)) return false;
     noFailure();
-    if (list === reviewSaid?.offered()) reviewDone();
+    const review = list === reviewSaid?.offered() ? reviewSaid : null;
+    const early = review?.beforeOffer === true;
+    /** A no to an offer that was not made yet: the line comes again with it, but not after a "stop". */
+    const answersNothing = early && reply === 'enough' && !WANTS_NO_MORE.test(words);
+    if (review !== null && !answersNothing) reviewDone();
+    if (review !== null && !early) reviewHeard();
     if (reply === 'enough') {
       say(target, () => ALL_RIGHT);
-      if (isWholeBill(list)) reading?.restDeclined();
+      if (isWholeBill(list) && !answersNothing) reading?.restDeclined();
     } else {
-      sayOpenAnswers(target, false, (view, request, asks, mayAsk) =>
-        nextPart(view, request, list, asks, mayAsk),
-      );
+      if (early) billAfterYes = { words: '', bill: '' };
+      sayOpenAnswers(target, false, (view, request, asks, mayAsk) => {
+        const part = nextPart(view, request, list, asks, mayAsk);
+        const ends = isWholeBill(list) && part.states.some(({ field }) => field === TOTAL.field);
+        if (billAfterYes !== null && ends) {
+          billAfterYes = { words: part.words, bill: billVersion(view) };
+        }
+        return part;
+      });
     }
     return true;
   };
@@ -4581,6 +4680,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     let namesKey = at === undefined ? null : keySentence(at);
     const mayAsk = reading === undefined ? undefined : (): boolean => mayAskToGoOn(target);
     const review = line.offersItems === true ? (reviewTotals += 1) : null;
+    if (review !== null) reviewHeard();
     /** What was said since the line had to wait first; null while it has not. */
     let since: SaidSince[] | null = null;
     /** The line had to wait since its place was last taken. */
@@ -4620,11 +4720,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         ? { question: WHOLE_BILL, from: 0, bill: billVersion(view) }
         : null;
       if (offered !== null) listLeft = offered;
-      // Nothing was left to say of it: the solo dialog does not wait for it any longer.
-      if (words === '' && review === reviewTotals) {
-        inSolo(() => {
-          solo.reviewTotalDropped?.();
-        });
+      if (review === reviewTotals) {
+        if (words !== '') reviewHeard();
+        // Nothing was left to say of it: the solo dialog does not wait for it any longer.
+        else {
+          inSolo(() => {
+            solo.reviewTotalDropped?.();
+          });
+        }
       }
       return words;
     };
@@ -4638,6 +4741,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       moved = true;
       since ??= [];
       saidSince.add(since);
+      if (review === reviewTotals) reviewMissed(since);
       if (unsaid && offered !== null && listLeft === offered) listLeft = null;
       offered = null;
       line.waits?.(unsaid);
@@ -4669,7 +4773,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     const said: SaidReview | null =
       review === null || reading === undefined
         ? null
-        : { upTo: 0, by: Number.POSITIVE_INFINITY, heard: false, offered: () => offered, cutOff };
+        : {
+            upTo: 0,
+            by: Number.POSITIVE_INFINITY,
+            offerFrom: 0,
+            beforeOffer: false,
+            heard: false,
+            offered: () => offered,
+            cutOff,
+          };
 
     if (ofRequest) requestOutcomes.add(worded);
     // Queued with a question waiting, it goes after what is said to the answer, however soon that
@@ -4698,7 +4810,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * An announcement for the outcomes dialog: its lines, queued in order, then the end of the call
    * when the words say so. A fault while the dialog gives its words is thrown on, to `heard`. `asked`
    * is true for the review total that the caller's own key or words brought: it is their answer, and
-   * waits for nothing.
+   * waits for nothing. As the checkout is completed the dialog is told when the line at Ready was not
+   * heard, and nor was the whole bill after it (see "The final bill").
    */
   const outcomeHeard = (
     target: FlowSession,
@@ -4706,7 +4819,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     asked = false,
   ): void => {
     const ofRequest = REQUEST_OUTCOMES.has(announcement.kind);
-    sayWords(target, outcomes.heard(announcement, asked), ofRequest);
+    const completed = announcement.kind === 'checkoutCompleted';
+    const since = completed && !billHeard() ? reviewUnheard : null;
+    const unheard: ReadyUnheard | null =
+      since === null
+        ? null
+        : {
+            told: (sentence) => since.some(({ words }) => words.includes(sentence)),
+            counts: reading !== undefined,
+          };
+    sayWords(target, outcomes.heard(announcement, asked, unheard), ofRequest);
   };
 
   /** The words of the outcomes dialog or the solo dialog: the lines, then the end if they say so. */
@@ -4911,7 +5033,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     const worded = lastWorded;
     lastWorded = null;
-    if (worded?.review != null && worded.words === words) noteReview(worded.review);
+    if (worded?.review != null && worded.words === words) noteReview(worded.review, words);
     reviewTotalSaid(worded, words);
     if (over) return;
     let asked: readonly Question[] | null = null;

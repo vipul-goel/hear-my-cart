@@ -36,6 +36,7 @@ import type {
   OutcomeLine,
   OutcomeWords,
   OutcomesDialog,
+  ReadyUnheard,
 } from './types.js';
 
 export type {
@@ -45,6 +46,7 @@ export type {
   OutcomePlace,
   OutcomeWords,
   OutcomesDialog,
+  ReadyUnheard,
 } from './types.js';
 
 /*
@@ -77,7 +79,13 @@ export type {
  *   ended, as nothing is said again or read out once the call ends. An edit after Ready: one
  *   `outcome` line, that the earlier review total no longer stands, with the total now, but for a
  *   total that the next line gives (below).
- * - End from READY: the closing words at the `answer` priority, then the call ends.
+ * - End from READY: the closing words at the `answer` priority, then the call ends. When the line at
+ *   Ready was not heard (`ReadyUnheard`), the final bill comes before them, one line at the same
+ *   priority: the words of the line at Ready without its first sentence and its last, so how many items
+ *   and units there are, what was taken off, and the total, without what was told since in the same
+ *   words. It is worded as the announcement is given, from the bill as it was completed, since the link
+ *   ends in the same step and the bill cannot be read any more as the line is sent. When it cannot be
+ *   read at the announcement either, or everything was told, the closing words come alone.
  * - The end of the lane: when the request open as the lane ends was approved and the register has
  *   not confirmed the change, first an `outcome` line that says so, naming its item; then the words
  *   to pair again, at the `answer` priority, and the call ends. At that priority they follow every
@@ -137,6 +145,7 @@ export type {
  *   leaves the total to that line, and is not said at all when the total is the one they heard, since
  *   that still stands. It leaves out a total that another line has told since;
  * - once the checkout or the lane has ended neither is said: the words that end the call are the last.
+ *   When the checkout was completed they begin with the final bill instead (see "End from READY").
  * Everything that a wording notes is undone when the line has to wait before those words went out
  * (`OutcomeLine.waits`): what the shopper knows, and the total that a status owes for it. So it is for a
  * review total that the platform refused, which nobody heard. One that the caller cut off, and that
@@ -169,10 +178,14 @@ function itemIn(view: BasketView, lineId: LineId): SpokenItem | null {
   return line === undefined ? null : line.item;
 }
 
-const CLOSING: OutcomeWords = words(
-  [{ priority: 'answer', render: () => CHECKOUT_COMPLETED }],
-  'end',
-);
+/** The words that end a completed checkout, after the final bill when there are words for it. */
+const closingWords = (finalBill: string): OutcomeWords =>
+  words(
+    [finalBill, CHECKOUT_COMPLETED]
+      .filter((text) => text !== '')
+      .map((text) => ({ priority: 'answer', render: () => text })),
+    'end',
+  );
 
 /** A request's status whose line was given and has not been rendered yet. */
 interface StatusToCome {
@@ -435,6 +448,27 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   }
 
   /**
+   * The final bill for a shopper who has not heard the line at Ready, from the bill as it is now: the
+   * words of that line between its first sentence and its last, without what was told since. Empty when
+   * the bill cannot be read, or when all of it was told. No fault here keeps the closing words back.
+   */
+  function finalBill({ told, counts }: ReadyUnheard): string {
+    try {
+      const now = facades.query.view();
+      if (!now.available) return '';
+      // Those words are for a ready basket, which this one was until the step that has just closed it.
+      const bill: BasketView = { ...now, state: 'READY' };
+      const whole = counts
+        ? readyWords(bill, 'none')
+        : { text: reviewTotalWords(bill, false), states: [] };
+      const { text } = withoutTold(whole, bill, told);
+      return text.slice(text.indexOf('.') + 1).trim();
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * The line that the earlier review total no longer stands. Its total is left out while a status
    * line given after it is still to come and would give the total from the view as this line is sent
    * (see the header); that status then owes the total, and this line states nothing. One that had to
@@ -523,7 +557,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   }
 
   const dialog: OutcomesDialog = {
-    heard(announcement: OutcomeAnnouncement, asked = false): OutcomeWords {
+    heard(announcement: OutcomeAnnouncement, asked = false, unheard = null): OutcomeWords {
       switch (announcement.kind) {
         case 'requestStatus':
           return statusWords(announcement.request);
@@ -572,7 +606,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
           return words([withdrawnLine()]);
         case 'checkoutCompleted':
           billEnded = true;
-          return CLOSING;
+          return closingWords(unheard === null ? '' : finalBill(unheard));
         case 'laneEnded':
           return laneEndWords(announcement.reason);
       }

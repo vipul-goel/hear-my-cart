@@ -898,7 +898,7 @@ describe('[T04][T06] the basket or the lane ends while the line waits', () => {
   ];
 
   it.each(CASES.flatMap((one) => ENDS.map((ending) => ({ ...one, ending }))))(
-    '[T04][T06][F05] $what, while $waits.question waits, and then $ending.how: the closing words are the last, and nothing of the line is said before or after them',
+    '[T04][T06][F05] $what, while $waits.question waits, and then $ending.how: the closing words are the last, and nothing of the line is said before or after them, but for the final bill when the line at Ready waited and the checkout is finished',
     async ({ waits, ending, ...news }) => {
       for (const level of [undefined, ...LEVELS]) {
         const call = await asked({ ...news, waits }, level);
@@ -908,7 +908,10 @@ describe('[T04][T06] the basket or the lane ends while the line waits', () => {
         await h.settle(A_WHILE_MS);
         ending.end(call);
         await h.settle(ALL_SAID_MS);
-        expect(h.fresh()).toEqual([ending.says]);
+        // Nobody is sent away from a finished checkout without the bill (final-bill.test.ts).
+        const unheard = news.what === MARKED_READY.what && ending.says === CLOSING;
+        const finalBill = level === undefined ? TOTAL : `${FIVE_UNITS} ${TOTAL}`;
+        expect(h.fresh()).toEqual(unheard ? [finalBill, CLOSING] : [ending.says]);
         expect(steps(call)).toHaveLength(before);
         expect(h.types().at(-1)).toBe('end');
       }
