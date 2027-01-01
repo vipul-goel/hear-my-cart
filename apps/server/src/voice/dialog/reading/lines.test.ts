@@ -25,7 +25,7 @@ import {
   tellingItems,
   type Told,
 } from './ledger.js';
-import { jobAgain, placeLeft, wordsOf, type Job } from './lines.js';
+import { jobAgain, wordsOf, type Job } from './lines.js';
 
 /*
  * The lines of the reading and their words (docs/FEATURES.md, F03). The words themselves are those of
@@ -162,27 +162,6 @@ describe('[F03] a line said again', () => {
 
   it('[F03] what followed the total is itself again', () => {
     expect(again(sampleView(), { kind: 'afterTotal' })).toBe(OPTIONS.afterTotal);
-  });
-});
-
-describe('[F03] where a yes goes on with the bill', () => {
-  it('[F03] the first line of the bill with something left to tell', () => {
-    const bill = nineLineView();
-    expect(placeLeft(bill, NOTHING_TOLD)).toBe(0);
-    const six = itemsOnBill(bill).slice(0, 6);
-    const told = tellingItems(
-      bill,
-      six.map(({ item }) => item),
-    )(NOTHING_TOLD);
-    expect(placeLeft(bill, told)).toBe(6);
-    expect(placeLeft(bill, tellingBill(bill)(told))).toBeNull();
-  });
-
-  it('[F03] nowhere for an item that is off the bill', () => {
-    const told = tellingItems(sampleView(), [line(coffee).item])(NOTHING_TOLD);
-    const rest = tellingItems(ALL_BUT_COFFEE, [line(rice).item, line(bread).item, line(tea).item]);
-    expect(leftIn(ALL_BUT_COFFEE, rest(told))).toEqual([coffee]);
-    expect(placeLeft(ALL_BUT_COFFEE, rest(told))).toBeNull();
   });
 });
 

@@ -21,6 +21,7 @@ import {
   leftToTell,
   naming,
   offersLeft,
+  placeToGoOn,
   tellingBill,
   tellingItems,
   tellingStated,
@@ -146,6 +147,34 @@ describe('[F03] what is left to tell of the bill', () => {
     });
     expect(left(twice, NOTHING_TOLD)).toEqual(['COF-I 1, told first', 'RIC 1, told first']);
     expect(left(twice, toldAll(twice))).toEqual([]);
+  });
+});
+
+describe('[F03] where a yes goes on with the bill', () => {
+  it('[F03] the first line of the bill with something left to tell', () => {
+    const bill = nineLineView();
+    expect(placeToGoOn(bill, NOTHING_TOLD)).toBe(0);
+    const six = itemsOnBill(bill).slice(0, 6);
+    const told = tellingItems(
+      bill,
+      six.map(({ item }) => item),
+    )(NOTHING_TOLD);
+    expect(placeToGoOn(bill, told)).toBe(6);
+    expect(placeToGoOn(bill, tellingBill(bill)(told))).toBeNull();
+  });
+
+  it('[F03] after the last line for an item that is off the bill, which has no line to go on from', () => {
+    const allButCoffee = view({
+      lines: [line(rice), line(bread), line(tea)],
+      removed: [line(coffee, { quantity: 0 })],
+    });
+    const told = tellingItems(sampleView(), [line(coffee).item])(NOTHING_TOLD);
+    const rest = tellingItems(allButCoffee, [line(rice).item, line(bread).item, line(tea).item]);
+    expect(left(allButCoffee, rest(told))).toEqual(['COF-I off, told 2']);
+    // There is something to go on with, so it is a place: that the item was taken off, and the total.
+    expect(placeToGoOn(allButCoffee, rest(told))).toBe(3);
+    const all = tellingItems(allButCoffee, [line(coffee).item])(rest(told));
+    expect(placeToGoOn(allButCoffee, all)).toBeNull();
   });
 });
 

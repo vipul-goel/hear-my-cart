@@ -1,5 +1,4 @@
 import type { BasketFacts, LineFacts } from '../../../services/facade.js';
-import { linesOnBill } from '../../templates/query/bill.js';
 import { sameItem } from '../../templates/query/offers.js';
 import {
   NOTHING_NEW,
@@ -13,7 +12,6 @@ import {
 import {
   TELLS_NOTHING,
   itemsOnBill,
-  keyOf,
   leftToTell,
   offersLeft,
   tellingItems,
@@ -158,14 +156,4 @@ export function jobAgain(view: BasketFacts, job: Job, so: Told, atOnce: number):
     default:
       return job;
   }
-}
-
-/**
- * The place among the bill's lines of the first with something left to tell, as the whole bill is
- * read out from it (`controller/open-answers.ts`); null when nothing on the bill is left to tell.
- */
-export function placeLeft(view: BasketFacts, so: Told): number | null {
-  const left = new Set(leftToTell(view, so).map(({ item }) => keyOf(item)));
-  const place = linesOnBill(view).findIndex(({ item }) => left.has(keyOf(item)));
-  return place === -1 ? null : place;
 }

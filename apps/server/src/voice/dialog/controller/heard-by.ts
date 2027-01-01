@@ -9,8 +9,9 @@ import { ON_ITS_WAY_MS, OVER_AFTER_KEY_MS } from '../reading/index.js';
  * It is the estimate of `SoloCall.spokenBy`, line after line by their words, counted from a report of
  * the playback tracker where one came (`conversation.ts`, "When the lines said have been spoken"). It
  * differs from it in what a cut means. There a line that was cut off counts whole, so that no call
- * ends too early. Here it is over at the cut, so that the next item is not kept waiting for a line
- * that nobody hears:
+ * ends too early. The line at Ready alone is over at the cut there too, since it is said again and
+ * counts anew then (`conversation.ts`, `reviewCut`). Here every line is over at the cut, so that the
+ * next item is not kept waiting for a line that nobody hears:
  * - A cut that the session reports ends the line it names, and every line said before it.
  * - A key cuts off whatever is being said, also where no report names it: what was said is over
  *   `OVER_AFTER_KEY_MS` after the key at the latest. A line said less than `ON_ITS_WAY_MS` before the
