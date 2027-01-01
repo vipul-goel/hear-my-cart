@@ -40,8 +40,10 @@ export interface ReadingCall {
   mayOffer(): boolean;
   /**
    * The reading has asked whether to go on: a yes goes on with the bill from this place among its
-   * lines, counted from 0. Told again when the place moves, as the reading goes on without an answer
-   * or the bill changes, and with null once nothing is left to go on with.
+   * lines, counted from 0. It is the first item that was not told yet, and never one that was told and
+   * has changed since, which the reading tells as a change; with such changes alone it is the end of
+   * the lines. Told again when the place moves, as the reading goes on without an answer or the bill
+   * changes, and with null once nothing is left to go on with.
    */
   goOnFrom(place: number | null): void;
 }
@@ -85,7 +87,8 @@ export interface ReadingDialog {
   /**
    * Answers what the shopper has not been told yet, at every level: what differs on the bill now from
    * what they heard, and the total; or that nothing is new, and the total. What does not go into one
-   * line follows as lines of the reading, also when nothing else is read. It counts as told. A rest
+   * line follows as lines of the reading, also when nothing else is read, and so does any part that was
+   * cut off, until the shopper says "stop" or sets how much is read. It counts as told. A rest
    * that the shopper declined (`restDeclined`, `stopped`) was not told, so it is part of the answer.
    * False when the call has no bill: then nothing was done.
    */
@@ -105,6 +108,14 @@ export interface ReadingDialog {
    * was done.
    */
   again(last: (() => string) | null, session: FlowSession): boolean;
+  /**
+   * Calls `say` once, as soon as a line that the call says by itself may be said again after the caller:
+   * once all holds that hold a line of the reading are over, whatever is read, but for the wait for an
+   * answer to a question that was cut off. What `say` queues goes before anything of the reading, which
+   * waits for it. It takes the place of one that still waits; null takes that one back. Nothing is
+   * called before `start` or after `stop`.
+   */
+  sayFirst(say: (() => void) | null): void;
   /** The call can hear about a bill now: what is on it is read, and what comes. */
   start(call: ReadingCall): void;
   /** A notice of the call's query facade, whose view already shows it. */

@@ -36,7 +36,8 @@ import {
  * - for a line of the reading of the bill (`reading`): the same but for pause mode. An alert that
  *   pause mode holds does not keep it back;
  * - for an alert, a line of the reading, a correction, also one queued as an answer, and an answer or an
- *   outcome that the call says by itself: a confirmation that is pending
+ *   outcome that the call says by itself: a confirmation that is pending, and after a consent, for a
+ *   few seconds at most, what it led to while that is still to come
  *   (`SpeechQueueDeps.confirmationWaits`);
  * - the call not having started yet.
  *
@@ -114,11 +115,12 @@ export interface SpeechQueueDeps {
   /** The quiet window after caller speech, in milliseconds. */
   readonly quietMs: number;
   /**
-   * Whether the consent gate has a confirmation pending now: no alert, no line of the reading, no
-   * correction of a value already said and no line that the call says by itself (`Utterance.byItself`) is
-   * sent while it has. Asked each time such a line could go, and as a line of the last kind is queued,
-   * for its place. One that throws cannot say: a correction and a line of the last kind are sent then,
-   * and the others wait. Left out, as on a queue without a gate, nothing is pending.
+   * Whether the consent gate has a confirmation pending now, or the call has yet to hear what the last
+   * consent led to: no alert, no line of the reading, no correction of a value already said and no line
+   * that the call says by itself (`Utterance.byItself`) is sent while that is so. Asked each time such a
+   * line could go, and as a line of the last kind is queued, for its place. One that throws cannot say:
+   * a correction and a line of the last kind are sent then, and the others wait. Left out, as on a
+   * queue without a gate, nothing is pending.
    */
   readonly confirmationWaits?: () => boolean;
   /**

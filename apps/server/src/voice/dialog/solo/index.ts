@@ -82,6 +82,9 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * never nearer than a whole quiet from the report. A report does nothing else: it starts no
  * countdown, also none that the caller cancelled, and does not end the call. On a phone call only the
  * event tracker gives such reports; with the fail-closed tracker, the default, the estimate stands.
+ * On a call that reads its bill a review total that the caller cut off is said again by itself
+ * (`controller/conversation.ts`, "The line at Ready that was cut off"), which starts a countdown as any
+ * other does, and the quiet counts from the end of that one.
  *
  * When the countdown runs out, the time by which the lines have been spoken is looked at again, and
  * if more was said meanwhile the countdown goes on until the quiet after that is over too. While the
@@ -120,10 +123,11 @@ export interface SoloCall {
    * from their words. Where the call's playback tracker reports a line as finished, that line and
    * those before it are over, and the estimate of the lines after it counts from the report.
    * With the fail-closed tracker, the default on phone calls, there is no such report. A line counts
-   * once it is sent, and one that the caller cuts off counts whole. The readback of a draft is not
-   * counted, and as it is reported it can only move this time on, unless it is the first utterance
-   * sent after a line whose send failed: it then stands for that line, which was never heard, and
-   * all before it is over.
+   * once it is sent, and one that the caller cuts off counts whole, but for a review total that is cut
+   * off on a call that reads its bill: that is over at the cut, with all that was sent before it, as it
+   * is said again. The readback of a draft is not counted, and as it is reported it can only move this
+   * time on, unless it is the first utterance sent after a line whose send failed: it then stands for
+   * that line, which was never heard, and all before it is over.
    */
   readonly spokenBy: () => number;
   /**

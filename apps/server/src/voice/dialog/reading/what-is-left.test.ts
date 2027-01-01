@@ -134,12 +134,30 @@ describe('[F03] what the shopper was not told yet', () => {
     const h = readingHarness({ lines: oneOfEach(8), catalog: longCatalog() });
     h.start();
     until(h, 'Shall I go on?');
-    h.advance(20_000);
+    // The line is over by then, and its question still waits.
+    h.advance(14_000);
+    expect(h.fresh().join(' ')).toMatch(/Sugar.*Shall I go on\?$/u);
     h.reading.restDeclined();
     const said = h.heardOut();
-    expect(said.join(' ')).not.toMatch(/soap|milk/iu);
+    expect(said.join(' ')).not.toMatch(/salt|honey/iu);
     ask(h);
-    expect(h.heardOut().join(' ')).toMatch(/^(?!Nothing is new).*Your current total/u);
+    expect(h.heardOut().join(' ')).toMatch(
+      /^(?!Nothing is new).*salt.*honey.*Your current total/iu,
+    );
+  });
+
+  it('[F03] the answer is cut off and another line tells the total: what was missed follows without it', () => {
+    const h = readingUnderWay({ lines: SAMPLE_LINES });
+    h.reading.setLevel('nothing', h.session);
+    h.heardOut();
+    h.facades.register.scan(TEA);
+    h.heardOut();
+    ask(h);
+    h.advance(1_000);
+    h.hear(INTERRUPT);
+    h.say('answer', TOTAL_1300, [{ field: 'total' }]);
+    expect(h.heardOut()).toEqual([`${TEA_AGAIN} ${TOTAL_1300}`, TOTAL_1300, TEA_AGAIN]);
+    expect(h.scheduler.pendingCount()).toBe(0);
   });
 
   it('[F03] an empty bill: that there are no items', () => {

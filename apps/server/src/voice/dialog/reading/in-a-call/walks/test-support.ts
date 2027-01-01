@@ -542,6 +542,8 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
   let callerAt: number | null = null;
   /** The shopper asked for what they were not told yet, and the total that ends it was not sent. */
   let askedFor = false;
+  /** The line that ended it: cut off, it has told nothing, and is still to be said. */
+  let endedBy: SentLine | null = null;
   let toldHow = 0;
   let fails = false;
   let failed = 0;
@@ -605,6 +607,7 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
           setLevel(next, session) {
             level = next;
             askedFor = false;
+            endedBy = null;
             note(`level ${next}`);
             reading.setLevel(next, session);
           },
@@ -627,6 +630,7 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
               clockNow(),
             );
             missed.push(...lines);
+            if (endedBy !== null && lines.includes(endedBy)) askedFor = true;
             note(`cut off by ${by}: ${lines.map(({ text }) => text).join(' | ')}`);
             reading.cut(places, by);
           },
@@ -635,6 +639,7 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
             if (bill.available) {
               shopper.declines(bill, clockNow());
               askedFor = false;
+              endedBy = null;
             }
             note('the shopper wants no more of it');
             reading.restDeclined();
@@ -660,7 +665,10 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
           note(`WRONG: ${fault}`);
         }
       }
-      if (askedFor && endsIt(line, bill)) askedFor = false;
+      if (askedFor && endsIt(line, bill)) {
+        askedFor = false;
+        endedBy = line;
+      }
       shopper.isTold(line, bill, stated);
       if (phone === null) early.push(line);
       else phone.sent(line);

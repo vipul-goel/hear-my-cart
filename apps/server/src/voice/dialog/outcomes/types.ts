@@ -108,13 +108,16 @@ export interface OutcomeLine {
   /**
    * True on a line that the call says by itself and that waits until a question to the caller is
    * answered (`Utterance.byItself`): the review total, unless the caller asked for it, and the line that
-   * the earlier review total no longer stands.
+   * the earlier review total no longer stands. A review total that is said again after it was cut off is
+   * one in any case, which the conversation sees to.
    */
   readonly byItself?: true;
   /**
-   * On such a line: it is told each time that it has to wait, as it is queued while a confirmation is
-   * pending, and as the speech queue passes it over for one (`Utterance.heldBack`). `unsaid` is true
-   * when it had its words by then, and they did not go out. It takes notes alone.
+   * On such a line, and on every review total: it is told each time that it has to wait, as it is queued
+   * while a confirmation is pending, and as the speech queue passes it over for one
+   * (`Utterance.heldBack`); and a review total as it was refused, and as it is queued again after it was
+   * cut off. `unsaid` is true when it had its words by then, and nobody heard any of them, as they did
+   * not go out or were refused. It takes notes alone.
    */
   readonly waits?: (unsaid: boolean) => void;
   /**

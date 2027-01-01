@@ -1,3 +1,4 @@
+import { VersionSchema } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { PlaybackTracker, SpeechPriority } from '../../session/index.js';
@@ -49,6 +50,8 @@ const EVERY_ITEM = 'Shall I read every item?';
 const TWO_LOAVES = 'Two loaves of bread are on the register.';
 const CANCELLED = 'Request cancelled. Nothing was sent.';
 const KEPT = 'Your request was not withdrawn and is still open.';
+const REQUEST_CHANGED =
+  'The status of your request changed, so it was not withdrawn. You can ask for its status.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
 
@@ -707,6 +710,11 @@ describe('[T06] two questions, one yes', () => {
   }
   const no = (h: ConversationHarness): Promise<void> => h.utter('No.');
   const yes = (h: ConversationHarness): Promise<void> => h.utter('Yes.');
+  /** The open request changes, and the call has not heard of it: the answer is the first to find out. */
+  const requestChanges = (h: ConversationHarness): void => {
+    const { requestId, version } = openRequest(h);
+    h.fakes.requests.update(requestId, { version: VersionSchema.parse(version + 1) });
+  };
   const ENDED: readonly Before[] = [
     { how: 'sent', waits: DRAFT, end: yes, says: statusNow, steps: 1 },
     { how: 'cancelled', waits: DRAFT, end: no, says: () => CANCELLED, steps: 0 },
@@ -721,6 +729,26 @@ describe('[T06] two questions, one yes', () => {
     },
     { how: 'withdrawn', waits: OFFER, end: yes, says: statusNow, steps: 2 },
     { how: 'kept', waits: OFFER, end: no, says: () => KEPT, steps: 1 },
+    {
+      how: 'over, as the request had changed before the yes',
+      waits: OFFER,
+      end: (h) => {
+        requestChanges(h);
+        return yes(h);
+      },
+      says: () => REQUEST_CHANGED,
+      steps: 1,
+    },
+    {
+      how: 'over, as the request had changed before the 1',
+      waits: OFFER,
+      end: (h) => {
+        requestChanges(h);
+        return Promise.resolve(h.press('1'));
+      },
+      says: () => REQUEST_CHANGED.replace('You can ask for', 'Press 6 for'),
+      steps: 1,
+    },
   ];
 
   /** A call whose question has just ended so, and whose line at Ready has just asked its own. */

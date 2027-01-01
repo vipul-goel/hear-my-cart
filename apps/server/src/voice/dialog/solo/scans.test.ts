@@ -386,14 +386,63 @@ describe('[T02][F06] noise near the phone cannot stop the scans for ever', () =>
     expect(a.scanned()).toEqual([30_000]);
   });
 
-  it('[T02][F06] what the call answers to each sound, the words being worked out and a reading that is never over do not hold it longer', async () => {
+  it('[T02][F06] words that are worked out without an end hold it for 10 seconds more, and what the call answers to each sound and a reading that is never over no longer than that', async () => {
     const a = begun({ workingOut: () => true, waiting: () => 1, readingOver: () => false });
+    a.world.spokenBy = () => a.scheduler.now() + 3_000;
+    a.scans.input(false);
+    await a.to(32_999);
+    expect(a.scanned()).toEqual([]);
+    await a.to(33_000);
+    expect(a.scanned()).toEqual([33_000]);
+  });
+
+  it('[T02][F06] with no words being worked out, what the call answers and a reading that is never over do not hold it longer', async () => {
+    const a = begun({ waiting: () => 1, readingOver: () => false });
     a.world.spokenBy = () => a.scheduler.now() + 3_000;
     a.scans.input(false);
     await a.to(22_999);
     expect(a.scanned()).toEqual([]);
     await a.to(23_000);
     expect(a.scanned()).toEqual([23_000]);
+  });
+
+  it('[T02][F06] words that are still worked out after those 20 seconds: no scan into them, and the answer to them is heard out', async () => {
+    const a = begun();
+    // 18 seconds of speech, and the model takes 3 for it.
+    await noise(a, 500, 18_500, true);
+    await a.to(18_500);
+    a.scans.input(false);
+    a.world.workingOut = () => true;
+    await a.to(21_500);
+    expect(a.scanned(), 'while they are worked out').toEqual([]);
+    a.world.workingOut = () => false;
+    a.world.spokenBy = () => after(25_000);
+    a.scans.takenUp();
+    await a.to(25_999);
+    expect(a.scanned(), 'while the answer is said').toEqual([]);
+    await a.to(26_000);
+    expect(a.scanned()).toEqual([26_000]);
+  });
+
+  it('[T02][F06] and such words that come to nothing: the scan follows once they are worked out', async () => {
+    const a = begun();
+    await noise(a, 500, 18_500, true);
+    await a.to(18_500);
+    a.scans.input(false);
+    a.world.workingOut = () => true;
+    await a.to(21_400);
+    expect(a.scanned()).toEqual([]);
+    a.world.workingOut = () => false;
+    await a.to(21_500);
+    expect(a.scanned()).toEqual([21_500]);
+  });
+
+  it('[T02][F06] noise whose words are worked out again and again, each in place of the one before: a scan 10 seconds after the 20 at the latest, and so each time', async () => {
+    const a = begun({ workingOut: () => true });
+    await noise(a, 500, 70_000, false);
+    // The first sound is at 500; the one that follows the first scan is at 31 100.
+    expect(a.scanned()).toEqual([30_500, 61_100]);
+    expect(a.warned).toEqual([]);
   });
 
   it('[T02][F06] an input that the call took up was no noise: a caller who asks one thing after the other is waited for each time', async () => {
@@ -559,6 +608,20 @@ describe('[T02][F06] a caller who is finished before the last scan', () => {
     }
     // The line that says so is over at 6 500, and the sound at 3 000 counts from there.
     expect(a.reviews()).toEqual([26_500]);
+  });
+
+  it('[T02][F06] but words that are still worked out after that are answered before it', async () => {
+    const a = await finished(500);
+    for (let at = 3_000; at <= 26_000; at += 1_000) {
+      await a.to(at);
+      a.scans.input(at < 26_000);
+    }
+    a.world.workingOut = () => true;
+    await a.to(28_900);
+    expect(a.reviews()).toEqual([]);
+    a.world.workingOut = () => false;
+    await a.to(HOUR);
+    expect(a.reviews()).toEqual([29_000]);
   });
 
   it('[T02][F06] but the review total waits for the reading of the bill also after that', async () => {

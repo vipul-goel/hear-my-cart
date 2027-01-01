@@ -150,6 +150,22 @@ export function leftToTell(view: BasketFacts, told: Told): readonly ReadingChang
   return [...here, ...gone];
 }
 
+/**
+ * Where a yes to "Shall I go on?" goes on, as a place among the bill's lines from which the whole bill
+ * is read out (`controller/open-answers.ts`): the first item that nothing was told of. To one that was
+ * told and has changed since it does not go back, as every line from there on would be said twice: that
+ * one is told as a change. With only such changes left it is the end of the lines, where the total is.
+ * Null when nothing is left to tell.
+ */
+export function placeToGoOn(view: BasketFacts, so: Told): number | null {
+  const left = leftToTell(view, so);
+  const isNew = new Set(left.filter(({ told }) => told === null).map(({ item }) => keyOf(item)));
+  const lines = linesOnBill(view);
+  const place = lines.findIndex(({ item }) => isNew.has(keyOf(item)));
+  if (place !== -1) return place;
+  return left.length === 0 ? null : lines.length;
+}
+
 export const totalNow = (view: BasketFacts): SayableTotal =>
   totalSentence(view) === null ? 'unavailable' : view.totalPaise;
 

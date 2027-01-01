@@ -138,8 +138,9 @@ export type {
  *   that still stands. It leaves out a total that another line has told since;
  * - once the checkout or the lane has ended neither is said: the words that end the call are the last.
  * Everything that a wording notes is undone when the line has to wait before those words went out
- * (`OutcomeLine.waits`): what the shopper knows, and the total that a status owes for it. A line that
- * was said and waits to be said once more, as after the caller cut it off, undoes nothing.
+ * (`OutcomeLine.waits`): what the shopper knows, and the total that a status owes for it. So it is for a
+ * review total that the platform refused, which nobody heard. One that the caller cut off, and that
+ * waits to be said once more, undoes nothing: they may have heard that the basket is ready.
  *
  * The announcement is read as the words are given, and so is the open request as the lane ends, so
  * a fault in either is thrown on; the lane is still taken as ended for every line sent after that.
@@ -409,7 +410,11 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
       render: (keyed, view, paused, mayAsk, everyItem, told) => {
         states = [];
         const now = view();
-        if (waited && (lastReview !== self || !self.follows(now))) return '';
+        if (waited && (lastReview !== self || !self.follows(now))) {
+          // Asked for again later, it is worded as any other answer is.
+          waited = false;
+          return '';
+        }
         // Nothing says it again once the call ends, so the last sentence is not said then.
         const ends = keyed && !billEnded;
         const offers = ends && mayAsk?.() === true;

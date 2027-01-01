@@ -27,8 +27,12 @@ import type { SoloCall } from './index.js';
  *
  * Noise near the phone cannot stop the scans for ever. A sound may come to nothing: no words follow it,
  * or none that the call can take up. `SCAN_AT_LATEST_MS` after the first such sound since the last
- * scan, or after the lines said by then are over, only the last of the points above still holds a
- * scan back: a confirmation, a request and the keypad menu are the caller's own steps. An input that
+ * scan, or after the lines said by then are over, only two of the points above still hold a scan back.
+ * One is the last: a confirmation, a request and the keypad menu are the caller's own steps. The other
+ * is words that are still being worked out, since nobody knows yet that they are noise: no item is
+ * scanned before the caller who spoke for so long has the answer. Noise whose words are worked out
+ * again and again, each in place of the one before, could hold the scans by that without an end, so
+ * it does so for `WORKED_OUT_AT_LATEST_MS` more at most, however often the words change. An input that
  * the call took up was no noise (`takenUp`), nor was any before one of those steps was over, and that
  * time is then counted afresh from the next one, so a caller who asks one thing after the other is
  * always waited for, and hears the outcome of a request to its end, however long the request was
@@ -66,6 +70,11 @@ export const SCAN_AFTER_MS = 1_000;
 export const SCAN_HELD_MS = 250;
 /** How long sounds that the call takes up as nothing can hold back a scan. */
 export const SCAN_AT_LATEST_MS = 20_000;
+/**
+ * How long after that words that are still being worked out hold it back at most. One utterance is
+ * worked out well before this, as the model has three seconds for it unless it is configured otherwise.
+ */
+export const WORKED_OUT_AT_LATEST_MS = 10_000;
 /** The time between two scans once the caller is finished. */
 export const SCAN_REST_MS = 250;
 
@@ -164,7 +173,11 @@ export function createScans(
     // The review total of a caller who is finished needs no moment of its own.
     const moment = allScanned ? 0 : SCAN_AFTER_MS;
     const untilLatest = scans.noiseUntil === null ? Infinity : scans.noiseUntil - now;
-    if (untilLatest <= 0) return scans.callerFreeSince + moment - now;
+    if (untilLatest <= 0) {
+      const wordsLeft = untilLatest + WORKED_OUT_AT_LATEST_MS;
+      if (wordsLeft > 0 && call.workingOut()) return Math.min(SCAN_HELD_MS, wordsLeft);
+      return scans.callerFreeSince + moment - now;
+    }
     if (callsStep(call)) {
       scans.callFreeSince = null;
       return Math.min(SCAN_HELD_MS, untilLatest);

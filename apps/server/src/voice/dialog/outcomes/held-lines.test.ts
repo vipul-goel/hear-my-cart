@@ -173,6 +173,16 @@ describe('[T05][T06] words that did not go out, since a question came to wait', 
     expect(withdrawn.states?.()).toEqual([STATES_TOTAL]);
   });
 
+  it('[T05][F03] of the review total that was cut off, on a basket that is edited before it is said again: nothing by itself, and words when the shopper asks for it', () => {
+    const b = bench();
+    const review = ready(b);
+    b.words(review);
+    review.waits?.(false);
+    b.words(edited(b, oneCoffee(b)));
+    expect(b.words(review), 'by itself').toBe('');
+    expect(b.words(review), 'asked for with 7').toContain(TOTAL_900);
+  });
+
   it('[T05][T06][F05][F06] of the line on the edit: it is said whole once the question is over, and the next one only after another review total', () => {
     const b = bench();
     b.words(ready(b));

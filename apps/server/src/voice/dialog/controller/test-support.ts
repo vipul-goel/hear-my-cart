@@ -161,7 +161,14 @@ export interface ConversationHarnessOptions {
    * in words-soon-after-link.test.ts and words-begun-before.test.ts. Default: false.
    */
   readonly spokenOnBasket?: boolean;
+  /**
+   * How the register takes a withdrawal: it is carried out when `now` is called, and the call has its
+   * answer when the promise settles. Default: at once.
+   */
+  readonly withdraws?: (now: () => Withdrawn) => Withdrawn;
 }
+
+type Withdrawn = ReturnType<RequestFacade['withdraw']>;
 
 interface FakePort extends RelaySocketPort {
   readonly sent: OutboundRelayMessage[];
@@ -475,7 +482,8 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
     },
     withdraw(consent) {
       trace.push('facade request.withdraw');
-      return fakes.request.withdraw(consent);
+      const now = (): Withdrawn => fakes.request.withdraw(consent);
+      return options.withdraws === undefined ? now() : options.withdraws(now);
     },
   };
   const session: SessionFacade = {
@@ -584,8 +592,8 @@ export function conversationHarness(options: ConversationHarnessOptions = {}): C
       turns.push(turn);
       inner.speech(turn, viewOf(target));
     },
-    consented(confirmation, target) {
-      inner.consented(confirmation, viewOf(target));
+    consented(confirmation, target, answerToCome) {
+      inner.consented(confirmation, viewOf(target), answerToCome);
     },
     confirmationEnded(confirmation, reason, target) {
       inner.confirmationEnded(confirmation, reason, viewOf(target));

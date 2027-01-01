@@ -1338,8 +1338,19 @@ export interface CallFlow {
    * the turn; the gate ignores that call.
    */
   speech(turn: SpeechTurn, session: FlowSession): void;
-  /** The one fresh consent for a confirmation this flow opened. */
-  consented(confirmation: Confirmation, session: FlowSession): void;
+  /**
+   * The one fresh consent for a confirmation this flow opened. A flow that learns only later what the
+   * consent led to, as from a register that has yet to answer, calls `answerToCome` before it returns,
+   * and calls what that gives back once it has queued what it says to the answer. Until then, and for
+   * a few seconds at most, the speech queue goes on holding what it holds for a pending confirmation,
+   * so that the caller hears first what became of their answer. It changes nothing else: the gate has
+   * nothing pending meanwhile. The session always gives it; a stand-in for it may leave it out.
+   */
+  consented(
+    confirmation: Confirmation,
+    session: FlowSession,
+    answerToCome?: () => () => void,
+  ): void;
   /** A confirmation this flow opened ended without consent. */
   confirmationEnded(
     confirmation: Confirmation,

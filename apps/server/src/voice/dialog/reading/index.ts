@@ -3,6 +3,7 @@ import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 import type { BasketFacts, BasketNotice, BasketView, Question } from '../../../services/facade.js';
 import { estimatedSpeakingMs } from '../../session/speaking-time.js';
 import type { FlowSession, LinesCutBy, SpeechPriority, UtteranceId } from '../../session/types.js';
+import { NO_ITEMS } from '../../templates/query/bill.js';
 import { BILL_UNAVAILABLE } from '../../templates/query/index.js';
 import { LISTED_AT_ONCE } from '../../templates/query/words.js';
 import { READING_ITEMS, READING_NOTHING, READING_TOTALS } from '../../templates/reading/index.js';
@@ -17,6 +18,7 @@ import {
   leftToTell,
   naming,
   offersLeft,
+  placeToGoOn,
   tellingBill,
   tellingStated,
   totalLeft,
@@ -24,7 +26,7 @@ import {
   type Telling,
   type Told,
 } from './ledger.js';
-import { jobAgain, leftJob, placeLeft, wordsOf, type Job, type Worded } from './lines.js';
+import { jobAgain, leftJob, wordsOf, type Job, type Worded } from './lines.js';
 import type {
   CallerSign,
   CreateReadingDialog,
@@ -71,8 +73,14 @@ export {
  * Asked what the caller was not told yet (`sayWhatIsLeft`), it answers from what they really heard
  * (`known`), at every level: the changes, up to four in the answer, with the total after the last. Any
  * others follow as lines of the reading, one at a time and under the same holds, until the total
- * (`catchingUp`). What the caller declined counts as told for what is read by itself (`told`), and is
- * still part of such an answer.
+ * (`catchingUp`). A part that was cut off, the last one included, is said again in the same way, until
+ * the caller says "stop" or sets how much is read. Of the last one only what no other line has told
+ * since, as an answer that reads the whole bill does. What the caller declined counts as told for what
+ * is read by itself (`told`), and is still part of such an answer.
+ *
+ * "Shall I go on?" in the opening. A yes goes on at the first item that was not told yet
+ * (`placeToGoOn`). An item that was told and has changed since is told as a change, once, by the
+ * reading itself, and nothing that was told is read out again.
  *
  * One line at a time. A line is queued only when every line before it is over and nothing holds the
  * reading (`holds.ts`), and it is worded as it is sent, from the bill as it is then. So it always fits
@@ -101,6 +109,11 @@ export {
  * presses something: a shopper who says nothing still has to hear the bill. A question of the consent
  * gate is waited on for as long as it is pending. While speech is paused only a key is a sign of the
  * caller.
+ *
+ * A line that is not of the reading, but waits for the same quiet, is the line at Ready that was cut off
+ * (`sayFirst`). It is the conversation's, which queues and words it; the reading only says when, and
+ * waits for it with its own. It does not wait for the answer to a question that was cut off: that is
+ * its own question, which nobody heard to its end.
  *
  * Noise. After `CUTS_IN_A_ROW` lines in a row that were cut off, refused or lost, with no words and no
  * key of the caller, what is left is said in one sentence at a time, and each try waits for
@@ -178,6 +191,8 @@ interface Flight extends ReadingPlace {
   telling: Telling;
   /** It ends with a question to which the caller has not said or pressed anything yet. */
   asks: boolean;
+  /** It is the last part of what the caller asked to hear (`catchingUp`), and they still want it. */
+  endsAnswer: boolean;
   /** When it is over by the estimate, behind the lines before it. */
   endsAt: number;
 }
@@ -213,6 +228,8 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
   let known: Told = NOTHING_TOLD;
   /** The shopper asked for what they were not told yet, and a part of it is still to be said. */
   let catchingUp = false;
+  /** That part is the last one, which was cut off: it is not said again once other lines told it. */
+  let endCutOff = false;
   /** The last line of the reading that the socket took, and what it told. */
   let lastOwn: { readonly job: Job; readonly telling: Telling } | null = null;
   /** The last line with the total, for a repeat after the line that follows the first one. */
@@ -248,6 +265,10 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
   /** How many lines of the reading in a row were cut off or refused without a word of the caller. */
   let cuts = 0;
   let questionUntil: number | null = null;
+  /** The same wait, when it is for a question that the caller's voice cut off. */
+  let askedOver: number | null = null;
+  /** Says a line of the call that goes before anything of the reading (`sayFirst`). */
+  let goesFirst: (() => void) | null = null;
 
   let timer: TimerHandle | null = null;
   let wakesAt = Number.POSITIVE_INFINITY;
@@ -313,6 +334,8 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     overAt = at;
     lastOver = line;
     if (line.asks) questionUntil = at + QUESTION_WAIT_MS;
+    // Whoever hears that the bill is empty has nothing more to hear of what they missed.
+    if (endCutOff && line.words.startsWith(NO_ITEMS)) askedNoMore();
     if (line.job === null) return;
     readAt = at;
     cuts = 0;
@@ -350,6 +373,13 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     flights = left;
   };
 
+  /** What the caller asked to hear is not said any further, nor again when its end is cut off. */
+  const askedNoMore = (): void => {
+    catchingUp = false;
+    endCutOff = false;
+    for (const line of flights) line.endsAnswer = false;
+  };
+
   /**
    * The caller wants no more now: this counts as told beside everything that was sent. Of a line that
    * is still being said nobody knows how much was heard.
@@ -362,7 +392,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     );
     told = rest(sent);
     for (const line of flights) line.telling = TELLS_NOTHING;
-    catchingUp = false;
+    askedNoMore();
   };
 
   /** The lines from this place on are said from this time on, behind those before it. */
@@ -395,7 +425,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     if (!goingOn || call === null) return;
     const view = viewNow();
     if (!view.available) return;
-    const place = placeLeft(view, toldSoFar());
+    const place = placeToGoOn(view, toldSoFar());
     if (place === null) goingOn = false;
     call.goOnFrom(place);
   };
@@ -433,10 +463,26 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     return { job: { kind: 'total', offers }, at: from + pauseMs };
   };
 
+  /**
+   * What is still to be said of what the caller asked to hear. Once its end was cut off, only what no
+   * other line has told since; null when that is nothing.
+   */
+  const askedJob = (view: BasketFacts): Job | null => {
+    const so = toldSoFar(known);
+    const job = leftJob(view, so, TOLD_AT_ONCE);
+    if (!endCutOff || job.more || job.offers.length > 0 || totalLeft(view, so)) return job;
+    return job.changes.length === 0 ? null : { kind: 'items', changes: job.changes };
+  };
+
   /** What is left to say of this bill, and from when; null when nothing is. */
   const nextJob = (view: BasketFacts, now: number): Due | null => {
-    if (readsNothing() || view.state === 'CLOSED') return null;
-    if (catchingUp) return { job: leftJob(view, toldSoFar(known), TOLD_AT_ONCE), at: now };
+    if (view.state === 'CLOSED') return null;
+    if (catchingUp) {
+      const job = askedJob(view);
+      if (job !== null) return { job, at: now };
+      askedNoMore();
+    }
+    if (readsNothing()) return null;
     const so = toldSoFar();
     if (afterTotal === 'due') {
       const fits = itemsOnBill(view).length > 0 && view.state !== 'READY';
@@ -604,8 +650,22 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     if (!view.available) {
       takeBack();
       // A gap is closed by whoever reads the bill; everything else comes with a notice.
-      if (view.reason === 'gap' && !readsNothing()) wakeAt(now + LOOK_AGAIN_MS);
+      const waits = goesFirst !== null || !readsNothing();
+      if (view.reason === 'gap' && waits) wakeAt(now + LOOK_AGAIN_MS);
       return;
+    }
+    if (goesFirst !== null) {
+      // The queue puts that line where it belongs among those that wait there, and the reading after it.
+      const until = questionUntil === askedOver ? null : questionUntil;
+      const hold = holdOf({ ...callNow(target, view, now), ahead: false, questionUntil: until });
+      if (hold !== null) {
+        takeBack();
+        if (hold.reason !== 'ended') wakeAt(hold.until ?? now + LOOK_AGAIN_MS);
+        return;
+      }
+      const say = goesFirst;
+      goesFirst = null;
+      say();
     }
     const due = nextJob(view, now);
     if (due === null) {
@@ -648,7 +708,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     const job = jobAgain(view, before, so, TOLD_AT_ONCE);
     const words = wording(target, view, job);
     jobs.set(render, job);
-    const goesOn = placeLeft(view, words.telling(toldSoFar())) !== null;
+    const goesOn = placeToGoOn(view, words.telling(toldSoFar())) !== null;
     return give(words, job, 'answer', mayAsk && goesOn && target.mayAsk());
   };
 
@@ -658,7 +718,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
     settle(clock.now());
     const view = viewNow();
     if (!view.available) {
-      catchingUp = false;
+      askedNoMore();
       return { text: BILL_UNAVAILABLE, states: [], telling: TELLS_NOTHING };
     }
     const job = leftJob(view, toldSoFar(known), TOLD_AT_ONCE);
@@ -677,7 +737,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
 
     setLevel(next: ReadingLevel, session: FlowSession): void {
       level = next;
-      catchingUp = false;
+      askedNoMore();
       // The caller knows by now how to set it.
       afterTotal = 'done';
       if (next !== 'items') opening = null;
@@ -711,6 +771,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
             return words?.text ?? '';
           };
           takeBack();
+          askedNoMore();
           catchingUp = true;
           session.speech.say({ priority: 'answer', render, states: () => states });
           soon();
@@ -726,7 +787,8 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
           if (call === null) return true;
           const now = clock.now();
           settle(now);
-          if (queued !== null || flights.some(({ job }) => job !== null)) return false;
+          if (queued !== null || goesFirst !== null) return false;
+          if (flights.some(({ job }) => job !== null)) return false;
           if (readsNothing()) return true;
           const view = viewNow();
           if (!view.available) return false;
@@ -764,11 +826,17 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
         false,
       ),
 
+    sayFirst(say: (() => void) | null): void {
+      if (call === null) return;
+      goesFirst = say;
+      soon();
+    },
+
     start(next: ReadingCall): void {
       call = next;
       told = NOTHING_TOLD;
       known = NOTHING_TOLD;
-      catchingUp = false;
+      askedNoMore();
       lastOwn = null;
       for (const line of flights) line.telling = TELLS_NOTHING;
       opening = { items: null, asked: false };
@@ -829,6 +897,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
         byItself,
         telling: line?.telling ?? guarded('draft', tellingOfGate, TELLS_NOTHING),
         asks: line?.asks ?? false,
+        endsAnswer: catchingUp && job?.kind === 'left' && !job.more,
         takes,
         sentAt: now,
         endsAt: Math.max(now, silentFrom() ?? now) + takes,
@@ -841,7 +910,10 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
       if (job !== null) {
         lastOwn = { job, telling: flight.telling };
         if (job.kind === 'total') lastTotal = job;
-        if (job.kind === 'left') catchingUp = job.more;
+        if (job.kind === 'left') {
+          catchingUp = job.more;
+          endCutOff = false;
+        }
         if (job.kind === 'afterTotal') afterTotal = 'done';
         if (job.kind === 'opening' && flight.asks) {
           goingOn = true;
@@ -889,11 +961,21 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
         if (by !== 'key' && own.every(({ sentAt }) => sentAt > keyAt)) cuts += 1;
         // The question was not heard, or not whole: the line that is said again asks it again.
         if (opening !== null && own.some(({ asks }) => asks)) opening.asked = false;
+        // Nor was the last part of an answer: it is still to be said, as an earlier one is, with the
+        // total, also when that is the one told before.
+        if (own.some(({ endsAnswer }) => endsAnswer)) {
+          catchingUp = true;
+          endCutOff = true;
+          known = { ...known, totalDoubtful: true };
+        }
         attempt('place', tellPlace);
       }
       // Whoever speaks over a question may be answering it.
       const spokenOver = by === 'voice' || by === 'playback';
-      if (spokenOver && gone.some(({ asks }) => asks)) questionUntil = now + QUESTION_WAIT_MS;
+      if (spokenOver && gone.some(({ asks }) => asks)) {
+        askedOver = now + QUESTION_WAIT_MS;
+        questionUntil = askedOver;
+      }
       soon();
     },
 
@@ -958,6 +1040,7 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
       attempt('stop', takeBack);
       call = null;
       queued = null;
+      goesFirst = null;
       opening = null;
       goingOn = false;
       timer?.cancel();

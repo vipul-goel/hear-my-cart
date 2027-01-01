@@ -42,6 +42,9 @@ import {
  * ends. The caller of the test then acts at the last moment at which that call was still up.
  */
 
+/** A review total that was cut off comes again once the caller is answered and quiet, by this time. */
+const AGAIN_WITHIN_MS = 5_000;
+
 /** Something a caller does in the quiet. */
 interface Sign {
   readonly what: string;
@@ -197,7 +200,7 @@ describe('[T02] the closing quiet of a solo call', () => {
     },
   );
 
-  it('[T02] a caller who speaks over the review total has not heard it, or the offer to repeat it, to its end: the call answers them and does not end until 8 gives the total once more', async () => {
+  it('[T02] a caller who speaks over the review total has not heard it, or the offer to read every item, to its end: the call answers them, says it once more by itself, and ends after the quiet that follows that one', async () => {
     const shop = await openShop();
     const { world } = shop;
     scriptCoffeeQuestion(world);
@@ -209,11 +212,13 @@ describe('[T02] the closing quiet of a solo call', () => {
     expect(await caller.interrupt()).toEqual([]);
     expect(await caller.say(HOW_MANY_COFFEES)).toEqual([TWO_COFFEES]);
     await caller.hearOut();
-    await expectNoEnd(world, caller, line);
-    expect(caller.heard()).toEqual([]);
-
-    const again = await pressForReview(caller, '8', SAMPLE);
-    await expectQuietEnd(world, caller, again);
+    const said = caller.heard();
+    for (let waited = 0; said.length === 0 && waited < AGAIN_WITHIN_MS; waited += STEP_MS) {
+      await world.pass(STEP_MS);
+      said.push(...caller.heard());
+    }
+    expect(said, 'the same line, whole, and nothing else').toEqual([line]);
+    await expectQuietEnd(world, caller, line);
     await expectClosingWords(world, caller);
   });
 

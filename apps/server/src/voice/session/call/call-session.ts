@@ -1,3 +1,5 @@
+import type { TimerHandle } from '@hear-my-cart/domain/kernel';
+
 import {
   CALL_END_SOURCES,
   DTMF_KEYS,
@@ -131,7 +133,9 @@ import { createUnheardSpeech } from './unheard.js';
  * pending. So none of them comes between a question and its yes, which would then not count. The queue
  * asks the gate for that itself, whatever else the flow does, and the session tells it when a
  * confirmation is over. The gate knows nothing of it: a yes after any other
- * line than the question still sends nothing, whoever said that line.
+ * line than the question still sends nothing, whoever said that line. When the flow learns only later
+ * what a consent led to (`CallFlow.consented`), the same lines wait until it has said so, and for
+ * `CONSENT_ANSWER_MS` at most, with nothing pending at the gate. Every other line goes as ever.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
  * reaches its basket. A caller utterance that ends after that is handed to the flow marked
@@ -171,6 +175,14 @@ export const ERRORS_FOR_FEED_LOSS = 3;
  * a call whose tracker never answers `finished` keeps no more than these.
  */
 export const SENDS_AWAITED = 32;
+
+/**
+ * How long, at most, what was held for a question waits after its consent for what that led to
+ * (`CallFlow.consented`). A register answers at once unless it is still at a step taken before. 5
+ * seconds is also how long the call leaves a request that no lane has received without a word: a caller
+ * who hears nothing for longer may take the call for dead.
+ */
+export const CONSENT_ANSWER_MS = 5_000;
 
 function isDtmfKey(value: unknown): value is DtmfKey {
   return typeof value === 'string' && (DTMF_KEYS as readonly string[]).includes(value);
@@ -376,6 +388,21 @@ export const createCallSession: CreateCallSession = (deps) => {
     observedShapes: (): readonly ObservedShape[] => tracker.observedShapes(),
   });
 
+  /** Runs while the flow has yet to say what the last consent led to (`CallFlow.consented`). */
+  let consentUnanswered: TimerHandle | null = null;
+  const answerToCome = (): (() => void) => {
+    consentUnanswered?.cancel();
+    const answered = (): void => {
+      if (consentUnanswered !== limit) return;
+      limit.cancel();
+      consentUnanswered = null;
+      queue.confirmationOver();
+    };
+    const limit = scheduler.schedule(CONSENT_ANSWER_MS, answered);
+    consentUnanswered = limit;
+    return answered;
+  };
+
   const queue = createSpeechQueue({
     port: deps.port,
     outbound: deps.messages.outbound,
@@ -386,7 +413,7 @@ export const createCallSession: CreateCallSession = (deps) => {
     coalesceMs: deps.timing.coalesceMs,
     quietMs: deps.timing.alertQuietMs,
     // Asked only as something is about to be sent, when the gate below has long been built.
-    confirmationWaits: () => gate.pending() !== null,
+    confirmationWaits: () => consentUnanswered !== null || gate.pending() !== null,
     refused: (id) => {
       reportCut('refused', (sent) => sent === id);
     },
@@ -488,7 +515,7 @@ export const createCallSession: CreateCallSession = (deps) => {
           const prompt = judging;
           toFlow('consented', (target) => {
             queue.inAnswerTo(prompt, () => {
-              flow.consented(confirmation, target);
+              flow.consented(confirmation, target, answerToCome);
             });
           });
           queue.confirmationOver();
@@ -1063,6 +1090,7 @@ export const createCallSession: CreateCallSession = (deps) => {
       turns.invalidate('callEnded');
       digits.close();
       queue.close();
+      consentUnanswered?.cancel();
       stopGate('over');
       silence?.stop();
       awaited.clear();
