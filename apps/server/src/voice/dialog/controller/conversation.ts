@@ -599,8 +599,10 @@ import {
  * - A no is an answer to the offer only when that can have been reached as the line was cut off: when the
  *   words before it have had the least time they take (`fastestSpeakingMs`) since the line can have
  *   begun. An earlier no, or one after a refusal, gets "All right." and answers nothing else: the line
- *   comes again with its offer, and the items that are left are still read. A yes has the whole bill read
- *   at any time, and the line does not come again after it.
+ *   comes again with its offer, and the items that are left are still read. They are read too after an
+ *   early no to a line that was heard before without a total, and so without an offer, though that line
+ *   does not come again. A yes has the whole bill read at any time, and the line does not come again
+ *   after it.
  *
  * The final bill (`reviewUnheard`). The cashier can complete the checkout before the shopper has heard
  * the line at Ready: while it waits for the answer to a question, while it waits to be said again after a
@@ -608,7 +610,9 @@ import {
  * outcomes dialog then says the final bill before the closing words (`ReadyUnheard`), and is told which of
  * its sentences were told since.
  * - The line counts as not heard once it had to wait, or was cut off or refused (`reviewCut`), until its
- *   words are given again, for whatever reason.
+ *   words are given again, for whatever reason. Words that give no total, because the bill cannot be
+ *   read as they are worded, do not count as that, whatever brought them: the final bill stays due after
+ *   them, and becomes due unless the total was heard before.
  * - A yes, a no or a "stop" shows that it was heard only when the words before its offer, which end with
  *   the total, were over by the estimate as it was cut off (`estimatedSpeakingMs`, from the same moment).
  *   That is a later limit than the one for what a no answers, since the two mistakes differ: a line that
@@ -1217,6 +1221,10 @@ interface SaidReview {
   untold: boolean;
   /** It was said to its end at least once. */
   heard: boolean;
+  /** Its last words were given while the bill could be read, so that they told of it. */
+  ofBill: boolean;
+  /** Such words were said to their end at least once (see "The final bill"). */
+  billHeard: boolean;
   /** The list that its last words asked about; null when they asked nothing. */
   readonly offered: () => ListPlace | null;
   /** It was cut off before its end. `refused`: by the platform, so that nobody heard any of it. */
@@ -1796,8 +1804,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   /** What was said after it, for when it is said again. */
   let sinceReview: SaidSince[] = [];
   /**
-   * What was said since the review total queued last had to wait or was cut off; null while it has done
-   * neither, and once its words were given after that or its offer was answered (see "The final bill").
+   * What was said since the review total queued last had to wait, was cut off or could tell nothing of the
+   * bill; null while it has done none of these, and once its words told of the bill after that or its
+   * offer was answered (see "The final bill").
    */
   let reviewUnheard: SaidSince[] | null = null;
   /**
@@ -2505,7 +2514,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     billAfterYes = null;
   };
 
-  /** The review total queued last had to wait, or was cut off. `since`: what was said since. */
+  /**
+   * The review total queued last had to wait, was cut off, or could tell nothing of the bill. `since`:
+   * what was said since.
+   */
   const reviewMissed = (since: readonly SaidSince[]): void => {
     if (reviewUnheard !== null) return;
     reviewUnheard = [...since];
@@ -2534,10 +2546,20 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     reading?.sayFirst(null);
   };
 
-  /** The review total was just said, for whatever reason: it is told, unless it is cut off. */
-  const noteReview = (review: SaidReview, words: string): void => {
+  /** This review total was said to its end, in the words that it was given last. */
+  const reviewSaidOut = (review: SaidReview): void => {
+    review.heard = true;
+    if (review.ofBill) review.billHeard = true;
+  };
+
+  /**
+   * The review total was just said, for whatever reason: it is told, unless it is cut off. `ofBill`: the
+   * bill could be read for these words.
+   */
+  const noteReview = (review: SaidReview, words: string, ofBill: boolean): void => {
     reviewDone();
-    if (review.by <= clock.now()) review.heard = true;
+    if (review.by <= clock.now()) reviewSaidOut(review);
+    review.ofBill = ofBill;
     review.upTo = saidMs;
     review.by = heardLines.at();
     // The line can have begun once it was sent and the lines before it were over by the estimate.
@@ -2554,11 +2576,14 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * The line at this place was cut off. Where no report says what was being played, a line that was
-   * over by the estimate was heard.
+   * over by the estimate was heard. One that was heard before does not come again, but when it could tell
+   * nothing of the bill then, and does so now, the final bill is due.
    */
   const reviewCut = (isCut: (upTo: number) => boolean, by: LinesCut['by']): void => {
     const review = reviewSaid;
-    if (review === null || review.heard || !isCut(review.upTo)) return;
+    if (review === null || !isCut(review.upTo)) return;
+    const { heard } = review;
+    if (heard && (review.billHeard || !review.ofBill)) return;
     if (by !== 'playback' && by !== 'refused' && review.by <= clock.now()) return;
     // A second report of the same cut comes later, and tells nothing of how far the line had come.
     if (Number.isFinite(review.by)) {
@@ -2567,6 +2592,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       review.untold = by === 'refused' || now < review.toldBy;
     }
     review.by = Number.POSITIVE_INFINITY;
+    if (heard) {
+      reviewMissed(sinceReview);
+      return;
+    }
     // The closing quiet of a demo counts from the line that is said again, not from this one too.
     if (by !== 'refused') spokenBy = Math.min(spokenBy, heardLines.at());
     reviewMissed(sinceReview);
@@ -4708,6 +4737,10 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     /** The list that they ask about; null when they ask nothing. */
     let offered: ListPlace | null = null;
 
+    /** Words of this review total that told of the bill were heard to their end, as far as is known. */
+    const billToldBefore = (): boolean =>
+      said !== null && (said.billHeard || (said.ofBill && said.by <= clock.now()));
+
     const worded = (): string => {
       let view = NO_VIEW;
       if (moved && at !== undefined) namesKey = keySentence(at);
@@ -4739,7 +4772,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         : null;
       if (offered !== null) listLeft = offered;
       if (review === reviewTotals) {
-        if (words !== '') reviewHeard();
+        if (words !== '') {
+          if (view.available) reviewHeard();
+          // Words without the bill tell nothing of it, and take back nothing that was heard before.
+          else if (!billToldBefore()) reviewMissed([]);
+        }
         // Nothing was left to say of it: the solo dialog does not wait for it any longer.
         else {
           inSolo(() => {
@@ -4799,6 +4836,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
             beforeOffer: false,
             untold: false,
             heard: false,
+            ofBill: false,
+            billHeard: false,
             offered: () => offered,
             cutOff,
           };
@@ -5053,7 +5092,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     }
     const worded = lastWorded;
     lastWorded = null;
-    if (worded?.review != null && worded.words === words) noteReview(worded.review, words);
+    if (worded?.review != null && worded.words === words) {
+      noteReview(worded.review, words, worded.view.available);
+    }
     reviewTotalSaid(worded, words);
     if (over) return;
     let asked: readonly Question[] | null = null;
@@ -5100,7 +5141,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   const lineFinished = (upTo: number, counted: boolean): void => {
     for (const said of [...saidSince].flat()) if (said.upTo <= upTo) said.finished = true;
     const review = reviewSaid;
-    if (review !== null && review.upTo <= upTo && Number.isFinite(review.by)) review.heard = true;
+    if (review !== null && review.upTo <= upTo && Number.isFinite(review.by)) reviewSaidOut(review);
     if (over || upTo < finishedMs) return;
     const by = clock.now() + saidMs - upTo;
     if (counted) finishedMs = upTo;

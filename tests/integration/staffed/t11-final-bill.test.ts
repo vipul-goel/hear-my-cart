@@ -6,6 +6,7 @@ import {
   LANE_CANCELLED,
   LANE_RESET,
   ONE_COFFEE,
+  READY_TOTAL_STALE,
   reviewTotal,
 } from './helpers/index.js';
 import { Ear, ITEMS, readOut, timeline, type Listening } from './reading-support.js';
@@ -136,6 +137,42 @@ describe('[T11][F03] the checkout is completed after the line at Ready was said'
       }
     },
   );
+
+  /** The register sends no updates, the basket is marked ready, and the line without a total is heard. */
+  async function readyWhileStale(open: Listening): Promise<void> {
+    const { ear, world, cashier } = open;
+    cashier.stopHeartbeats();
+    await ear.pass(world.config.timing.staleAfterMs);
+    await ear.quiet();
+    const from = ear.count;
+    expect(await ear.during(cashier.ready())).toEqual(APPLIED);
+    await ear.quiet();
+    expect(ear.since(from), timeline(ear)).toEqual([READY_TOTAL_STALE]);
+  }
+
+  it.each(READING)(
+    '[T11][T13][F03] the register sent no updates at Ready and does again, with $reading read: nothing comes by itself, and the final bill before the closing words (EC-FRESH-13)',
+    async ({ words }) => {
+      const open = await listening(words);
+      const { ear, cashier } = open;
+      await readyWhileStale(open);
+      const from = ear.count;
+      await ear.during(cashier.startHeartbeats());
+      await ear.quiet();
+      expect(ear.since(from), timeline(ear)).toEqual([]);
+      expect(await completed(open), timeline(ear)).toEqual([FINAL_BILL, CHECKOUT_COMPLETED]);
+    },
+  );
+
+  it('[T11][T13][F03] the same, and 7 then gives the line with the total, which is heard: the closing words alone (EC-FRESH-13)', async () => {
+    const open = await listening();
+    const { ear, cashier } = open;
+    await readyWhileStale(open);
+    await ear.during(cashier.startHeartbeats());
+    expect(await ear.press('7')).toEqual([READY_LINE]);
+    await ear.quiet();
+    expect(await completed(open), timeline(ear)).toEqual([CHECKOUT_COMPLETED]);
+  });
 
   it.each([
     ['cancelled', LANE_CANCELLED],

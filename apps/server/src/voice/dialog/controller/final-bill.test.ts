@@ -759,6 +759,420 @@ describe('[F03][T05] a yes that cuts the line at Ready off, and then the checkou
   });
 });
 
+/*
+ * While the register sends no updates the line at Ready can give no total (docs/EDGE_CASES.md,
+ * EC-FRESH-13). Whoever has heard it to its end has heard nothing of the bill, so the final bill is still
+ * due once the bill can be read again.
+ */
+describe('[F03][T13] the line at Ready could not give the total', () => {
+  const NO_TOTAL =
+    'Your basket was marked ready for checkout. The total is unavailable right now, because the register has stopped sending updates. Say repeat to hear it again.';
+  const SIX_UNITS = 'Four different items are on your bill, six units in all.';
+  const TOTAL_1240 = 'Your current total is one thousand two hundred forty rupees.';
+  const WITH_BREAD = `${READY} ${SIX_UNITS} ${TOTAL_1240} ${EVERY_ITEM}`;
+  const READY_LINES = /^Your basket (?:is|was) marked ready/u;
+
+  const stops = ({ h }: CallThatReads): void => {
+    h.fakes.register.setAvailability('stale');
+  };
+  const isBack = ({ h }: CallThatReads): void => {
+    h.fakes.register.setAvailability(null);
+  };
+
+  interface Stale {
+    /** What the caller says before, to set the reading. */
+    readonly words?: string | null;
+    /** One more bread is scanned while the register sends no updates. */
+    readonly scanned?: boolean;
+  }
+
+  /** The basket was marked ready while the register sent no updates, and the line was heard. */
+  async function readyWhileStale(
+    tracker: Tracker,
+    { words = null, scanned = false }: Stale = {},
+  ): Promise<CallThatReads> {
+    const call = await callUnderWay({ tracker });
+    if (words !== null) await call.h.utter(words);
+    stops(call);
+    if (scanned) call.h.fakes.register.scan(BREAD);
+    await call.heardOut();
+    marksReady(call);
+    expect(await call.heardOut()).toEqual([NO_TOTAL]);
+    return call;
+  }
+
+  it.each(withEach('items', 'totals', 'nothing'))(
+    '[F03][T13] %s tracker, %s read, and the bill can be read again: nothing comes by itself, and the final bill before the closing words',
+    async (tracker, level) => {
+      const call = await readyWhileStale(tracker, { words: SETTINGS[level] });
+      isBack(call);
+      expect(await call.heardOut()).toEqual([]);
+      completes(call);
+      expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+    },
+  );
+
+  it.each(withEach('items', 'totals', 'nothing'))(
+    '[F03][T13] %s tracker, %s read, and the total is asked for and heard once it can be read: the count alone, and the closing words',
+    async (tracker, level) => {
+      const call = await readyWhileStale(tracker, { words: SETTINGS[level] });
+      isBack(call);
+      await call.h.utter('What is the total?');
+      expect(await call.heardOut()).toEqual([TOTAL]);
+      completes(call);
+      expect(await lastWords(call)).toEqual([UNITS, CLOSING]);
+    },
+  );
+
+  it.each(withEach('items', 'totals', 'nothing'))(
+    '[F03][T13] %s tracker, %s read, and it still cannot be read as the checkout is completed: the closing words alone',
+    async (tracker, level) => {
+      const call = await readyWhileStale(tracker, { words: SETTINGS[level] });
+      completes(call);
+      expect(await lastWords(call)).toEqual([CLOSING]);
+    },
+  );
+
+  describe('[F03][T13] what the reading tells by itself once the bill can be read again', () => {
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, every item read, and one was scanned meanwhile: the item and the total, heard, so the count alone is left',
+      async (tracker) => {
+        const call = await readyWhileStale(tracker, { scanned: true });
+        isBack(call);
+        expect(await call.heardOut()).toEqual([
+          'Bread again. Two loaves now, two hundred rupees.',
+          TOTAL_1240,
+        ]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([SIX_UNITS, CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, only totals read, and an item was scanned meanwhile: the total, heard, so the count alone is left',
+      async (tracker) => {
+        const call = await readyWhileStale(tracker, { words: SETTINGS.totals, scanned: true });
+        isBack(call);
+        expect(await call.heardOut()).toEqual([TOTAL_1240]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([SIX_UNITS, CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, nothing read, and an item was scanned meanwhile: nothing, so the final bill is whole',
+      async (tracker) => {
+        const call = await readyWhileStale(tracker, { words: SETTINGS.nothing, scanned: true });
+        isBack(call);
+        expect(await call.heardOut()).toEqual([]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([`${SIX_UNITS} ${TOTAL_1240}`, CLOSING]);
+      },
+    );
+
+    it.each(withEach('items', 'totals'))(
+      '[F03][T13] %s tracker, %s read, and the checkout is completed a second later, before that total: the final bill is whole',
+      async (tracker, level) => {
+        const call = await readyWhileStale(tracker, { words: SETTINGS[level], scanned: true });
+        isBack(call);
+        await call.h.settle(1_000);
+        expect(call.fresh().join(' ')).not.toContain('total');
+        completes(call);
+        expect(await lastWords(call)).toEqual([`${SIX_UNITS} ${TOTAL_1240}`, CLOSING]);
+      },
+    );
+  });
+
+  it.each(withEach('a cough', '7 itself'))(
+    '[F03][T13] %s tracker, the line with the total is cut off by %s, and 7 gets one without it: the final bill',
+    async (tracker, by) => {
+      const call = await saying(tracker);
+      if (by === 'a cough') call.hear(...COUGH);
+      stops(call);
+      call.h.press('7');
+      if (by === '7 itself') call.hear(...cutOff());
+      const said = await call.heardOut();
+      expect(said.filter((text) => READY_LINES.test(text))).toEqual([NO_TOTAL]);
+      isBack(call);
+      expect(await call.heardOut()).toEqual([]);
+      completes(call);
+      expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T13][T06] %s tracker, it waited for the answer to a question, which ends while nothing can be read: the final bill',
+    async (tracker) => {
+      const call = await readyWhileAsked(tracker, { question: 'a request' });
+      stops(call);
+      await call.h.utter('No.');
+      expect(await call.heardOut()).toContain(NO_TOTAL);
+      isBack(call);
+      await call.heardOut();
+      completes(call);
+      expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+      expect(steps(call)).toEqual([]);
+    },
+  );
+
+  describe('[F03][T13] the line without a total is itself not heard to its end', () => {
+    /** That line is being said, and a second of it is played. */
+    async function sayingNoTotal(tracker: Tracker): Promise<CallThatReads> {
+      const call = await callUnderWay({ tracker });
+      stops(call);
+      await call.heardOut();
+      marksReady(call);
+      await played(call);
+      expect(call.fresh()).toEqual([NO_TOTAL]);
+      return call;
+    }
+
+    /** A cough cuts it off, or the platform refuses it and then its copy. */
+    async function isLost(call: CallThatReads, by: string): Promise<void> {
+      if (by === 'a cough') {
+        call.hear(...COUGH);
+        return;
+      }
+      call.hear(PLATFORM_ERROR);
+      await call.h.settle();
+      expect(call.fresh()).toEqual([NO_TOTAL]);
+      call.hear(PLATFORM_ERROR);
+    }
+
+    it.each(withEach('a cough', 'a platform error'))(
+      '[F03][T13] %s tracker, by %s, and the bill can be read again: it comes again by itself with the count and the total, and once that is heard the closing words come alone',
+      async (tracker, by) => {
+        const call = await sayingNoTotal(tracker);
+        await isLost(call, by);
+        isBack(call);
+        expect(await call.heardOut()).toEqual([LINE]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([CLOSING]);
+      },
+    );
+
+    it.each(withEach('a cough', 'a platform error'))(
+      '[F03][T13] %s tracker, by %s, and the checkout is completed before it came again: the final bill',
+      async (tracker, by) => {
+        const call = await sayingNoTotal(tracker);
+        await isLost(call, by);
+        isBack(call);
+        await call.h.settle(200);
+        expect(call.fresh()).toEqual([]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, by a cough, and the bill cannot be read for a minute more: nothing comes until it can, and then the line with the count and the total',
+      async (tracker) => {
+        const call = await sayingNoTotal(tracker);
+        call.hear(...COUGH);
+        expect(await call.heardOut()).toEqual([]);
+        isBack(call);
+        expect(await call.heardOut()).toEqual([LINE]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, by "Stop.", which gets no answer since the line asked nothing: it does not come again, and the final bill is due',
+      async (tracker) => {
+        const call = await sayingNoTotal(tracker);
+        call.hear(...voice(prompt('Stop.')));
+        expect(await call.heardOut()).toEqual([]);
+        isBack(call);
+        expect(await call.heardOut()).toEqual([]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+      },
+    );
+  });
+
+  describe('[F03][T13] it is asked for again once the bill can be read', () => {
+    it.each(withEach('7', 'Repeat.'))(
+      '[F03][T13] %s tracker, "%s", and it is heard: the closing words alone',
+      async (tracker, input) => {
+        const call = await readyWhileStale(tracker);
+        isBack(call);
+        if (input === '7') call.h.press('7');
+        else await call.h.utter(input);
+        expect(await call.heardOut()).toEqual([LINE]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([CLOSING]);
+      },
+    );
+
+    /** 7 brought the line with the total, and a second of it is played. */
+    async function again(tracker: Tracker, scanned = false): Promise<CallThatReads> {
+      const call = await readyWhileStale(tracker, { scanned });
+      isBack(call);
+      call.h.press('7');
+      await played(call);
+      expect(call.fresh()).toEqual([scanned ? WITH_BREAD : LINE]);
+      return call;
+    }
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, and a cough cuts it off: the final bill',
+      async (tracker) => {
+        const call = await again(tracker);
+        call.hear(...COUGH);
+        await call.heardOut();
+        completes(call);
+        expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+      },
+    );
+
+    it.each(
+      TRACKERS.flatMap((tracker) => [
+        { tracker, ms: 1_000, last: [FINAL_BILL, CLOSING] },
+        { tracker, ms: TOLD_FROM_MS - 1, last: [FINAL_BILL, CLOSING] },
+        { tracker, ms: TOLD_FROM_MS, last: [CLOSING] },
+      ]),
+    )(
+      '[F03][T13] $tracker tracker, and a no cuts it off $ms ms after it was sent: $last',
+      async ({ tracker, ms, last }) => {
+        const call = await again(tracker);
+        await call.h.settle(ms - 1_000);
+        call.hear(...voice(prompt('No.')));
+        expect(await call.heardOut()).toEqual(['All right.']);
+        completes(call);
+        expect(await lastWords(call)).toEqual(last);
+      },
+    );
+
+    const EVERY_LINE = new RegExp(`^Instant coffee, .* Tea, .* ${TOTAL}$`, 'u');
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, and an early yes cuts it off: the whole bill is read, the line does not come again, and the closing words come alone',
+      async (tracker) => {
+        const call = await again(tracker);
+        call.hear(...voice(prompt('Yes.')));
+        expect(await call.heardOut()).toEqual([expect.stringMatching(EVERY_LINE)]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, an early yes, and the whole bill is cut off before its total: the final bill',
+      async (tracker) => {
+        const call = await again(tracker);
+        call.hear(...voice(prompt('Yes.')));
+        await played(call);
+        expect(call.fresh()).toEqual([expect.stringMatching(EVERY_LINE)]);
+        call.hear(...COUGH);
+        completes(call);
+        expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+      },
+    );
+
+    // An item was scanned while the register sent no updates, and nothing has named it yet.
+    const ALL_RIGHT = 'All right.';
+    const BREAD_AGAIN = 'Bread again. Two loaves now, two hundred rupees.';
+    const SIX_WHOLE = `${SIX_UNITS} ${TOTAL_1240}`;
+
+    it.each(
+      TRACKERS.flatMap((tracker) => [
+        { tracker, ms: 1_000, then: [ALL_RIGHT, BREAD_AGAIN, TOTAL_1240], last: [SIX_UNITS] },
+        {
+          tracker,
+          ms: OFFER_FROM_MS - 1,
+          then: [ALL_RIGHT, BREAD_AGAIN, TOTAL_1240],
+          last: [SIX_UNITS],
+        },
+        { tracker, ms: OFFER_FROM_MS, then: [ALL_RIGHT, TOTAL_1240], last: [SIX_UNITS] },
+        { tracker, ms: TOLD_FROM_MS, then: [ALL_RIGHT, TOTAL_1240], last: [] },
+      ]),
+    )(
+      '[F03][T13] $tracker tracker, an item is unread, and a no cuts the line off $ms ms after it was sent: $then, and as the checkout is completed $last',
+      async ({ tracker, ms, then, last }) => {
+        const call = await again(tracker, true);
+        await call.h.settle(ms - 1_000);
+        call.hear(...voice(prompt('No.')));
+        expect(await call.heardOut()).toEqual(then);
+        completes(call);
+        expect(await lastWords(call)).toEqual([...last, CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, an item is unread, and the checkout is completed right after an early no: the final bill is whole',
+      async (tracker) => {
+        const call = await again(tracker, true);
+        call.hear(...voice(prompt('No.')));
+        await call.h.settle(200);
+        expect(call.fresh()).toEqual([ALL_RIGHT]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([SIX_WHOLE, CLOSING]);
+      },
+    );
+
+    it.each(withEach('with the no', 'after the no'))(
+      '[F03][T13] %s tracker, an item is unread, a cough cuts the line off before its offer, and the no comes once that can have been reached, with the cut reported once more %s: what counts is when it was cut off',
+      async (tracker, secondReport) => {
+        const call = await again(tracker, true);
+        await call.h.settle(OFFER_FROM_MS - 1_500);
+        call.hear(...COUGH);
+        await call.h.settle(700);
+        expect(call.fresh()).toEqual([]);
+        const withTheNo = secondReport === 'with the no' ? [INTERRUPT] : [];
+        call.hear(CALLER_ON, ...withTheNo, CALLER_OFF, prompt('No.'));
+        if (secondReport === 'after the no') call.hear(INTERRUPT);
+        expect(await call.heardOut()).toEqual([ALL_RIGHT, BREAD_AGAIN, TOTAL_1240]);
+        completes(call);
+        expect(await lastWords(call)).toEqual([SIX_UNITS, CLOSING]);
+      },
+    );
+
+    it.each(TRACKERS)(
+      '[F03][T13] %s tracker, an item is unread, and "Stop." comes early: it is no answer to the offer, but ends the line and leaves the item out, as at any time',
+      async (tracker) => {
+        const call = await again(tracker, true);
+        call.hear(...voice(prompt('Stop.')));
+        const said = await call.heardOut();
+        expect(said[0]).toBe(ALL_RIGHT);
+        expect(said.join(' ')).not.toContain('Bread');
+        completes(call);
+        expect((await lastWords(call)).join(' ')).toContain(SIX_UNITS);
+      },
+    );
+  });
+
+  it.each(TRACKERS)(
+    '[F03][T13] %s tracker, the basket is edited and marked ready again once the bill can be read, and that line is heard: the closing words alone',
+    async (tracker) => {
+      const call = await readyWhileStale(tracker);
+      isBack(call);
+      edits(call, () => call.h.fakes.register.scan(BREAD));
+      await call.heardOut();
+      marksReady(call);
+      expect(await call.heardOut()).toEqual([WITH_BREAD]);
+      completes(call);
+      expect(await lastWords(call)).toEqual([CLOSING]);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T13] %s tracker, the line with the total was heard before, and 7 gets one without it: the closing words alone',
+    async (tracker) => {
+      const call = await saying(tracker);
+      await call.heardOut();
+      stops(call);
+      await call.heardOut();
+      call.h.press('7');
+      expect(await call.heardOut()).toEqual([NO_TOTAL]);
+      isBack(call);
+      await call.heardOut();
+      completes(call);
+      expect(await lastWords(call)).toEqual([CLOSING]);
+    },
+  );
+});
+
 describe('[F03][T04] when the closing words come alone', () => {
   it.each(TRACKERS)('[F03][T05] %s tracker, the line at Ready was heard', async (tracker) => {
     const call = await saying(tracker);
