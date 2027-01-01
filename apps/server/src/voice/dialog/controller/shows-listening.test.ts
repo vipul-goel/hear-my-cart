@@ -10,7 +10,6 @@ import { requestStatusAnswer } from '../../templates/query/index.js';
 import type { Resolution } from '../types.js';
 import { conversationParts, createConversationFlow } from './index.js';
 import {
-  BREAD,
   COFFEE,
   askQuantity,
   draftRemoval,
@@ -581,13 +580,15 @@ describe('[T06] where "okay" goes the way of any other sentence', () => {
   });
 
   it('[T06][F05] a line that the call has said by itself since it asked back: the words are about what waits', async () => {
-    const place = await staffed();
-    place.resolver.next = { kind: 'alerts', repeats: true };
-    await answer(place.h, 'Tell me when an item is scanned twice.');
-    const { h, resolver } = await askedBack(DRAFT, place);
-    h.fakes.register.scan(BREAD);
+    const { h, resolver } = await askedBack(DRAFT);
+    // The register stops sending the bill, and then sends it again.
+    h.fakes.register.setAvailability('stale');
     await h.settle(3_000);
-    expect(h.fresh()).toEqual(['Two loaves of bread are on the register.']);
+    h.fakes.register.setAvailability(null);
+    await h.settle();
+    expect(h.fresh()).toEqual([
+      'There is a connection problem. I cannot give current bill details right now.',
+    ]);
     const before = resolver.calls();
     expect(await answer(h, 'Okay.')).toEqual([YES_OR_NO, DRAFT.question]);
     expect(resolver.calls()).toBe(before);

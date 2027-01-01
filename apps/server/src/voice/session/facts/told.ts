@@ -38,6 +38,11 @@ import { lineIn, lineOnBill, statedFrom } from './stated.js';
  *   (docs/FEATURES.md, F03);
  * - `changes`: that nothing has changed, once something has. A change that was told did happen,
  *   whatever came after it.
+ *
+ * A correction may have to wait for the caller's answer to a question (`record.ts`). What it is to put
+ * right is decided only as it is worded, by the bill as it is then and by what was told meanwhile. So
+ * a statement that it is owed for is `held` until then: it is kept though its line is over, also while
+ * the bill is back to what was said, and so is that later lines told one of its facts.
  */
 
 /** One fact that words have told. */
@@ -72,6 +77,11 @@ export interface Statement extends AnsweringLine {
   readonly said: boolean;
   /** True when the bill was found to say otherwise while the line may still have been playing. */
   readonly owed: boolean;
+  /**
+   * True while the correction that was owed for it waits for a confirmation to be over, until a later
+   * line has told every fact of it.
+   */
+  readonly held: boolean;
 }
 
 type ItemField = 'quantity' | 'discount' | 'unitPrice' | 'linePrice';
@@ -255,8 +265,14 @@ export function withStatement(
   const facts = factsTold(view, question);
   if (facts.length === 0) return others;
   const { revision } = view;
-  return [...others, { question, revision, facts, said, ...line, owed: false }];
+  return [...others, { question, revision, facts, said, ...line, owed: false, held: false }];
 }
+
+/** The statement with nothing that could be owed for it: whatever becomes of the bill, it was told. */
+const settled = (statement: Statement): Statement => ({
+  ...statement,
+  facts: statement.facts.map(({ key }) => ({ key, holds: () => true })),
+});
 
 /**
  * The statements after a line whose own facts need no correction: those that told the same, which it
@@ -275,21 +291,48 @@ export function withTold(
   );
   const after = withStatement(statements, view, question, { nth, until });
   if (after.every((one) => one.nth === nth)) return [];
-  // Whatever becomes of the bill, nothing is owed for this line.
-  const settled = (facts: readonly ToldFact[]): readonly ToldFact[] =>
-    facts.map(({ key }) => ({ key, holds: () => true }));
-  return after.map((one) => (one.nth === nth ? { ...one, facts: settled(one.facts) } : one));
+  return after.map((one) => (one.nth === nth ? settled(one) : one));
 }
+
+/**
+ * The statements that `watched` names, and those that are owed a correction or held for one. A line
+ * that came after a held statement may have told a fact of it, so it goes on counting as told, and
+ * nothing is owed for it any more.
+ */
+function kept(
+  statements: readonly Statement[],
+  watched: (statement: Statement) => boolean,
+): readonly Statement[] {
+  let afterHeld = false;
+  return statements.flatMap((statement) => {
+    const { owed, held } = statement;
+    if (owed || held || watched(statement)) {
+      afterHeld ||= held;
+      return [statement];
+    }
+    return afterHeld ? [settled(statement)] : [];
+  });
+}
+
+/** The statements that still count now: of a line that is over, only what is left to put right. */
+export const stillWatched = (statements: readonly Statement[], now: number): readonly Statement[] =>
+  kept(statements, ({ until }) => until >= now);
 
 /**
  * The statements once this line, and every line before it, has been heard to its end: only those that
  * are owed a correction by then are left of them, and these for as long as they are owed it.
  */
-export function heardUpTo(statements: readonly Statement[], nth: number): readonly Statement[] {
-  return statements.flatMap((statement) => {
-    if (statement.nth > nth) return [statement];
-    return statement.owed ? [{ ...statement, until: Number.NEGATIVE_INFINITY }] : [];
-  });
+export const heardUpTo = (statements: readonly Statement[], upTo: number): readonly Statement[] =>
+  kept(statements, ({ nth }) => nth > upTo).map((statement) =>
+    statement.nth > upTo ? statement : { ...statement, until: Number.NEGATIVE_INFINITY },
+  );
+
+/** The keys that a line after the statement at this place has told. */
+function toldAfter(statements: readonly Statement[], at: number): (key: string) => boolean {
+  const since = statements
+    .slice(at + 1)
+    .flatMap(({ facts, said }) => (said ? facts.map(({ key }) => key) : []));
+  return (key) => since.includes(key);
 }
 
 /** The keys of the facts told by the statement at this place, and by none after it, that are false. */
@@ -297,10 +340,7 @@ function falseKeys(statements: readonly Statement[], at: number, view: BasketFac
   const statement = statements[at];
   // At the revision the words came from, the bill is the one they were worded from.
   if (statement === undefined || statement.revision >= view.revision) return [];
-  const since = statements
-    .slice(at + 1)
-    .flatMap(({ facts, said }) => (said ? facts.map(({ key }) => key) : []));
-  const toldSince = (key: string): boolean => since.includes(key);
+  const toldSince = toldAfter(statements, at);
   return statement.facts
     .filter(({ key, holds }) => !toldSince(key) && !holds(view, toldSince))
     .map(({ key }) => key);
@@ -309,14 +349,54 @@ function falseKeys(statements: readonly Statement[], at: number, view: BasketFac
 /**
  * The statements, each owed a correction or not by this view: something it told is false, no later
  * line has told that, and the answer to its question states something now. An answer that states
- * nothing, as while the store's prices are incomplete, shows nothing about the earlier one.
+ * nothing, as while the store's prices are incomplete, shows nothing about the earlier one. One whose
+ * every fact a later line has told is held no more: nothing can be owed for it again.
  */
 export function judged(statements: readonly Statement[], view: BasketFacts): readonly Statement[] {
-  return statements.map((statement, at) => ({
-    ...statement,
-    owed:
-      falseKeys(statements, at, view).length > 0 && statedFrom(view, statement.question).length > 0,
-  }));
+  return statements.map((statement, at) => {
+    const toldSince = toldAfter(statements, at);
+    return {
+      ...statement,
+      owed:
+        falseKeys(statements, at, view).length > 0 &&
+        statedFrom(view, statement.question).length > 0,
+      held: statement.held && statement.facts.some(({ key }) => !toldSince(key)),
+    };
+  });
+}
+
+/** Whether a correction is to be worded for one of these: it is owed now, or may be by then. */
+export const correctionDue = (statements: readonly Statement[]): boolean =>
+  statements.some(({ owed, held }) => owed || held);
+
+/** The statements once the correction that is owed for some of them waits for a confirmation. */
+export const withHeld = (statements: readonly Statement[]): readonly Statement[] =>
+  statements.map((statement) => (statement.owed ? { ...statement, held: true } : statement));
+
+/** What the correction that is worded now puts right, and the statements that are left after it. */
+export function settledBy(statements: readonly Statement[]): {
+  readonly corrected: readonly Statement[];
+  readonly left: readonly Statement[];
+} {
+  return {
+    corrected: statements.filter(({ owed }) => owed),
+    left: statements
+      .filter(({ owed }) => !owed)
+      .map((statement) => (statement.held ? { ...statement, held: false } : statement)),
+  };
+}
+
+/**
+ * The statements when the line at the place `nth` was worded as a correction and nobody heard it: it
+ * has told nothing, and what it was to put right (`corrected`) is held for it again.
+ */
+export function unsaid(
+  statements: readonly Statement[],
+  corrected: readonly Statement[],
+  nth: number,
+): readonly Statement[] {
+  const others = statements.filter((statement) => statement.nth !== nth);
+  return withHeld([...corrected, ...others].toSorted((one, other) => one.nth - other.nth));
 }
 
 /**

@@ -438,18 +438,55 @@ async function followTheTea(call: QuestionCall): Promise<void> {
 }
 
 /**
- * An alert was sent just now: a line the call says by itself while the question waits. The shopper has
- * nothing else read by itself, since a call that reads every item has no alert to say and waits with
- * the item until the question was answered.
+ * A line of the call's own was sent just now, after a question that was heard to its end: one of those
+ * that are never held back while a question waits. On a staffed call it is the safety line, as the
+ * register stops sending the bill and sends it again. The bill of a solo demo is always live, so there
+ * it is an outcome that the caller had cut off and that is said again.
  */
-async function alertSaid(setting: Setting): Promise<QuestionCall> {
-  const call = await armed({ ...setting, readsNothing: true });
-  await followTheTea(call);
-  await call.untilArmed();
+async function ownLineSaid(setting: Setting): Promise<QuestionCall> {
+  const call = await armed(setting);
+  if (setting.mode === 'staffed') {
+    call.fakes.register.setAvailability('stale');
+    await call.pass(1_000);
+    call.fakes.register.setAvailability(null);
+    await call.pass(0);
+    expect(call.heard(), 'the safety line alone').toEqual([
+      'There is a connection problem. I cannot give current bill details right now.',
+    ]);
+    return call;
+  }
+  const draft = setting.kind === 'draft';
+  const outcome = draft
+    ? 'The cashier declined your request for instant coffee. Two packets are on the register.'
+    : 'The cashier would like to check the item with you.';
+  // The question gets its answer, and the cashier acts on the request that is open then.
+  await call.press(draft ? '1' : '2');
+  await call.hearOutcome();
+  await call.pass(3_000);
   call.heard();
-  call.fakes.register.setQuantity('TEA', 2);
+  const open = call.fakes.requests.sent().at(-1);
+  if (open === undefined) throw new Error('No request was sent.');
+  call.fakes.requests.update(
+    open.requestId,
+    draft ? { status: 'DECLINED', decision: 'declined' } : { status: 'DISCUSS' },
+  );
   await call.pass(1_000);
-  expect(call.heard(), 'the alert alone').toEqual([expect.stringMatching(/\btea\b/i)]);
+  expect(call.heard()[0], 'the outcome, the first time').toBe(outcome);
+  await call.player.startPlaying({ pass: call.pass });
+  // The caller cuts it off and has the next question asked, which is heard before it comes again.
+  if (draft) {
+    await call.player.cutBySound();
+    await call.draftRead();
+  } else {
+    await call.player.cutWithKey('6', { pass: call.pass });
+    expect(call.heard().at(-1), 'the offer again').toBe(call.question);
+  }
+  call.sentenceMs = 100;
+  await call.hearOut();
+  call.sentenceMs = Number.POSITIVE_INFINITY;
+  expect(call.heard(), 'nothing came while the question played').toEqual([]);
+  await call.pass(1_500);
+  expect(call.heard(), 'the outcome alone').toEqual([outcome]);
   return call;
 }
 
@@ -505,54 +542,141 @@ describe.each(titledSettings())('[T06] %s: after an answer to the caller', (_tit
 });
 
 describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, setting) => {
+  const staffed = setting.mode === 'staffed';
+  const scripted = setting.tracker === 'scripted';
+
+  /** One line that is never held back while the question waits. */
   interface Between {
     readonly title: string;
-    /** The shopper has nothing read by itself, so that the alert is told. */
-    readonly readsNothing?: true;
+    /** Whether the line can come there on these calls. Left out when it can on every call. */
+    readonly on?: boolean;
+    /** From a question heard to its end to the line. */
     readonly act: (call: QuestionCall) => Promise<void>;
-    readonly lines: (call: QuestionCall) => readonly unknown[];
+    readonly line: string;
+    /** The question before the line is a new one that is still playing: both are heard out together. */
+    readonly overTheQuestion?: true;
   }
+
+  const NO_BILL_DETAILS =
+    'There is a connection problem. I cannot give current bill details right now.';
+  /** What the cashier did with the request before, or with the one that is offered for withdrawal. */
+  const OUTCOME =
+    setting.kind === 'draft'
+      ? 'The cashier declined your request for instant coffee. Two packets are on the register.'
+      : 'The cashier would like to check the item with you.';
+
+  /** The cashier declines the open request, or, when it is to be withdrawn, asks for a check. */
+  function cashierActs(call: QuestionCall): void {
+    const open = call.fakes.requests.sent().at(-1);
+    if (open === undefined) throw new Error('No request was sent.');
+    call.fakes.requests.update(
+      open.requestId,
+      setting.kind === 'draft'
+        ? { status: 'DECLINED', decision: 'declined' }
+        : { status: 'DISCUSS' },
+    );
+  }
+
+  /** The question that waits gets its answer, after which a request is open and no question waits. */
+  async function requestOpen(call: QuestionCall): Promise<void> {
+    await call.press(setting.kind === 'draft' ? '1' : '2');
+    await call.hearOutcome();
+    await call.pass(3_000);
+    call.heard();
+  }
+
+  /** The cashier acts on a request that is open, and what came of it begins to play. */
+  async function outcomePlays(call: QuestionCall): Promise<void> {
+    await requestOpen(call);
+    cashierActs(call);
+    await call.pass(1_000);
+    expect(call.heard()[0], 'the outcome, the first time').toBe(OUTCOME);
+    await call.player.startPlaying({ pass: call.pass });
+  }
+
+  /**
+   * The caller cuts the outcome off and has the next question asked before it is said again: a request
+   * in speech, after a short sound that cut it off, or the offer with the key 6 that cuts it off.
+   */
+  async function cutByTheNextQuestion(call: QuestionCall): Promise<void> {
+    if (setting.kind === 'draft') {
+      await call.player.cutBySound();
+      await call.draftRead();
+    } else {
+      await call.player.cutWithKey('6', { pass: call.pass });
+      expect(call.heard().at(-1), 'the offer again').toBe(call.question);
+    }
+  }
+
   const BETWEEN: readonly Between[] = [
     {
-      title: 'an alert about an item the caller follows',
-      readsNothing: true,
+      title: 'the safety line, as the register stops sending the bill and sends it again',
+      // The bill of a solo demo is always live.
+      on: staffed,
       act: async (call) => {
-        await followTheTea(call);
-        await call.untilArmed();
-        call.heard();
-        call.fakes.register.setQuantity('TEA', 2);
+        call.fakes.register.setAvailability('stale');
+        await call.pass(1_000);
+        call.fakes.register.setAvailability(null);
       },
-      lines: (): readonly unknown[] => [expect.stringMatching(/\btea\b/i)],
+      line: NO_BILL_DETAILS,
     },
     {
-      title: 'the total and then its correction',
+      title: 'the safety line, after three errors of the platform in a row',
+      // After an error the tracker that judges the events no longer knows whether the question was
+      // heard to its end. A yes then gets the line for that, which has tests of its own.
+      on: scripted,
       act: async (call) => {
-        await call.answer(TOTAL_QUESTION);
-        await call.pass(0);
-        // The bill changes while the call says the total. The question was sent right after it.
-        await call.player.startPlaying({ pass: call.pass });
-        call.fakes.register.setQuantity('TEA', 2);
+        for (let error = 0; error < 3; error += 1) {
+          await call.frame('error', { description: 'made up' });
+        }
       },
-      lines: (call) => [
-        'Your current total is one thousand one hundred forty rupees.',
-        call.question,
-        'Your current total is one thousand three hundred rupees.',
-      ],
+      line: NO_BILL_DETAILS,
+    },
+    {
+      title: 'an outcome that the caller had cut off, said again',
+      act: async (call) => {
+        await outcomePlays(call);
+        await cutByTheNextQuestion(call);
+      },
+      line: OUTCOME,
+      overTheQuestion: true,
+    },
+    {
+      title: 'an outcome that the caller had cut off twice, said a third time',
+      // A solo demo with the tracker that judges the events has neither of the safety lines above.
+      on: !staffed,
+      act: async (call) => {
+        await outcomePlays(call);
+        // The key 3 cuts it off and gets the total, which is heard. The outcome follows and is cut.
+        await call.player.cutWithKey('3', { pass: call.pass });
+        await call.pass(2_000);
+        expect(call.heard().slice(0, 2), 'the outcome, the second time').toEqual([
+          expect.stringMatching(/^Your current total is/),
+          OUTCOME,
+        ]);
+        await call.player.startPlaying({ pass: call.pass, sentences: 1 });
+        await cutByTheNextQuestion(call);
+      },
+      line: OUTCOME,
+      overTheQuestion: true,
     },
   ];
+  const LINES = BETWEEN.filter(({ on }) => on !== false).map(
+    (between) => [between.title, between] as const,
+  );
 
   /** The line in between is said and heard, the guard window is over, and nothing else is said. */
   async function afterLine(between: Between): Promise<QuestionCall> {
-    const call = await armed({ ...setting, readsNothing: between.readsNothing });
+    const call = await armed(setting);
     await between.act(call);
     await call.pass(2_000);
     await call.untilArmed();
-    expect(call.heard(), 'what was said in between').toEqual(between.lines(call));
+    expect(call.heard(), 'what was said in between').toEqual([between.line]);
     call.expectNothing();
     return call;
   }
 
-  it.each(BETWEEN.map((between) => [between.title, between] as const))(
+  it.each(LINES)(
     '[T06] after %s it sends nothing and gets the question again, and a yes to that counts',
     async (_what, between) => {
       // A yes that comes late enough for the question gets the line for what was said since.
@@ -568,15 +692,15 @@ describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, s
     },
   );
 
-  it.each(BETWEEN.map((between) => [between.title, between] as const))(
+  it.each(LINES)(
     '[T06] after %s, begun as soon as that was heard, it sends nothing either, and a yes to the next reading counts',
     async (_what, between) => {
       const call = await afterLine(between);
       await call.speak('Yes.');
       call.expectNothing();
       // The tracker that has to be told learns of the end of the question together with that of the
-      // correction after it. So there the yes was begun too early as well, and that is what is said.
-      const early = setting.tracker === 'scripted' && between.lines(call).length > 1;
+      // line after it. So there the yes was begun too early as well, and that is what is said.
+      const early = scripted && between.overTheQuestion === true;
       expect(call.heard()).toEqual([
         (early ? TOO_EARLY : NOT_COUNTED)[setting.kind],
         call.question,
@@ -588,13 +712,78 @@ describe.each(titledSettings())('[T06] %s: a yes after another line', (_title, s
     },
   );
 
-  it.each(BETWEEN.map((between) => [between.title, between] as const))(
+  it.each(LINES)(
     '[T06] after %s a 1 still answers the question that waits: once',
     async (_what, between) => {
       const call = await afterLine(between);
       await call.press('1');
       await call.silence(2_000);
       call.expectOnce();
+    },
+  );
+
+  /** One line of the call's own that waits until the question has its answer. */
+  interface Held {
+    readonly title: string;
+    /** The shopper has nothing read by itself, so that the alert is told. */
+    readonly readsNothing?: true;
+    /** From a question heard to its end to the change of the bill. Takes note of all said before it. */
+    readonly act: (call: QuestionCall) => Promise<void>;
+    readonly line: RegExp;
+  }
+  const HELD: readonly Held[] = [
+    {
+      title: 'an alert about an item the caller follows',
+      readsNothing: true,
+      act: async (call) => {
+        await followTheTea(call);
+        await call.untilArmed();
+        call.heard();
+        call.fakes.register.setQuantity('TEA', 2);
+      },
+      line: /\btea\b/i,
+    },
+    {
+      title: 'the correction of a total that was still being said as the bill changed',
+      act: async (call) => {
+        await call.answer(TOTAL_QUESTION);
+        await call.pass(0);
+        // The bill changes while the call says the total. The question was sent right after it.
+        await call.player.startPlaying({ pass: call.pass });
+        expect(call.heard()).toEqual([
+          'Your current total is one thousand one hundred forty rupees.',
+          call.question,
+        ]);
+        call.fakes.register.setQuantity('TEA', 2);
+      },
+      line: /^Your current total is one thousand three hundred rupees\.$/,
+    },
+  ];
+
+  it.each(
+    HELD.flatMap((held) =>
+      (['yes', '1'] as const).map((answer) => [held.title, answer, held] as const),
+    ),
+  )(
+    '[T06] %s is not said while the question waits: the first %s counts, once, and it is told once, after the line that the answer brings',
+    async (_what, answer, held) => {
+      const call = await armed({ ...setting, readsNothing: held.readsNothing });
+      await held.act(call);
+      await call.pass(2_000);
+      await call.untilArmed();
+      expect(call.heard(), 'between the question and its answer').toEqual([]);
+      call.expectNothing();
+      if (answer === 'yes') await call.answer('Yes.');
+      else await call.press('1');
+      call.expectOnce();
+      await call.silence(12_000);
+      call.expectOnce();
+      const said = call.heard();
+      expect(said[0]).toBe(setting.kind === 'draft' ? 'Sending your request.' : WITHDRAWN);
+      expect(
+        said.filter((text) => held.line.test(text)),
+        'told once',
+      ).toHaveLength(1);
     },
   );
 
@@ -654,7 +843,7 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
   });
 
   it('[T06] silence after a line the call said by itself has the question itself read again once, then "Please say yes or no." once', async () => {
-    const call = await alertSaid(setting);
+    const call = await ownLineSaid(setting);
     await call.hearOut();
     await call.pass(3_500);
     expect(call.heard()).toEqual([]);
@@ -670,14 +859,14 @@ describe.each(titledSettings())('[T06] %s: silence and asking again', (_title, s
   });
 
   it('[T06] the silence after such a line begins when that line has ended: the question never comes while it still plays', async () => {
-    const call = await alertSaid(setting);
-    // Longer than the alert takes, and longer than the silence.
+    const call = await ownLineSaid(setting);
+    // Longer than the line takes, and longer than the silence.
     await call.player.startPlaying({ pass: call.pass });
     await call.pass(6_000);
-    expect(call.heard(), 'while the alert plays').toEqual([]);
+    expect(call.heard(), 'while the line plays').toEqual([]);
     await call.hearOut();
     await call.pass(3_500);
-    expect(call.heard(), 'soon after the alert').toEqual([]);
+    expect(call.heard(), 'soon after the line').toEqual([]);
     await call.pass(3_000);
     expect(call.heard()).toEqual([call.question]);
     call.expectNothing();

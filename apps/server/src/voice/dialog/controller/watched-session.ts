@@ -63,7 +63,10 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  *   queued before it. A render that throws or gives no words, and a send that fails, count the
  *   same: the line was rendered, and the queue drops it. Whether the socket took the words cannot
  *   be seen here, so a line the socket refused, which the queue keeps to send again, counts as
- *   left;
+ *   left. One answer is not sent in its order: the correction of a value already said, while speech
+ *   is paused (`Utterance.corrects`), goes after every other answer and waits while a confirmation is
+ *   pending. So it can count as left a little too early, as an answer queued after it is rendered;
+ *   with nothing pending it goes in the same step as that answer;
  * - said again: the last answer said again is rendered with the render function of the line it
  *   repeats, a later rendering of that line. At any later rendering of a line, the oldest last
  *   answer said again that still counts as waiting is taken to be the one rendered, and it and
@@ -155,8 +158,8 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  *
  * What is told of each rendering (`rendered`). Each time a line of any priority that counts as said
  * is rendered, the first time or a later one, `rendered` is told its priority, its words, whether it
- * was queued with a coalescing key, and the function the line was queued with that says what the
- * words state (`Utterance.states`), if any.
+ * was queued as the correction of a value already said (`Utterance.corrects`), and the function the
+ * line was queued with that says what the words state (`Utterance.states`), if any.
  * The telling comes last: the line's own render function has returned and the view has made its
  * notes, and nothing but those notes runs in between. Then the words go to the queue as the line
  * gave them, whatever `rendered` does: one that throws is passed by, so it never costs the caller
@@ -190,8 +193,8 @@ import { NOTHING_SENT } from '../draft/spoken.js';
 export interface RenderedLine {
   readonly priority: SpeechPriority;
   readonly words: string;
-  /** True for a line queued with a coalescing key. */
-  readonly keyed: boolean;
+  /** True for the correction of a value that the call has already said (`Utterance.corrects`). */
+  readonly corrects: boolean;
   /** Says what the words state; undefined for a line queued without it. */
   readonly states: Utterance['states'];
 }
@@ -553,12 +556,12 @@ export function watchSessions(
     };
     /** Tells `rendered` of a line that counts as said, once every note of it is made. */
     const tell = (
-      { priority, coalesceKey }: Utterance,
+      { priority, corrects }: Utterance,
       words: string,
       states: Utterance['states'],
     ): void => {
       try {
-        rendered({ priority, words, keyed: coalesceKey !== undefined, states });
+        rendered({ priority, words, corrects: corrects === true, states });
       } catch {
         // Whoever is told of a line never costs the caller the line.
       }

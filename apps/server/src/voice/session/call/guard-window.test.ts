@@ -352,14 +352,19 @@ describe('[T06] an unfinished prompt in the guard window of a readback that is o
     expect(told(h)).toEqual(Array.from({ length: 4 }, () => 'key discarded'));
   });
 
-  it('[T06] is a sign for the speech queue: an alert waits for the quiet window after it', () => {
+  it('[T06] is a sign for the speech queue: an alert waits for the quiet window after it, also when the question is over sooner, and is said once', () => {
     const h = inGuardWindow(200);
     h.hear(prompt('Yes', false));
     h.session.speech.say({ priority: 'alert', render: () => 'Tea was scanned.' });
-    h.scheduler.advanceBy(QUIET_MS - 1);
+    // An alert waits for the question as well. The flow ends it, which is no sign of the caller.
+    h.scheduler.advanceBy(500);
+    h.session.gate.end('cancelled');
+    h.scheduler.advanceBy(QUIET_MS - 501);
     expect(h.fresh()).toEqual([]);
     h.scheduler.advanceBy(1);
     expect(h.fresh()).toEqual(['Tea was scanned.']);
+    h.scheduler.advanceBy(60_000);
+    expect(h.fresh(), 'once').toEqual([]);
   });
 
   it('[T06] before the readback is over it cuts in as well, also between its last piece and its end, and then a yes is never about that readback', () => {

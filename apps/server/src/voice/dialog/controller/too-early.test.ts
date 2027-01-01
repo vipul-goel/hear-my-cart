@@ -16,7 +16,6 @@ import {
   type Wire,
 } from '../../session/playback/test-support.js';
 import {
-  BREAD,
   draftRemoval,
   hearToTheEnd,
   offerWithdrawal,
@@ -275,9 +274,14 @@ describe('[T06] a yes that did not count for another reason: the caller hears th
       result: 'not-last-said',
       yes: async (h) => {
         await hearToTheEnd(h);
-        h.fakes.register.scan(BREAD);
+        // The register stops sending the bill, and then sends it again.
+        h.fakes.register.setAvailability('stale');
         await h.settle(3_000);
-        expect(h.fresh()).toEqual(['Two loaves of bread are on the register.']);
+        h.fakes.register.setAvailability(null);
+        await h.settle();
+        expect(h.fresh()).toEqual([
+          'There is a connection problem. I cannot give current bill details right now.',
+        ]);
         return answer(h, 'Yes.');
       },
     },

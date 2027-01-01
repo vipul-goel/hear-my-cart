@@ -357,10 +357,10 @@ describe('[T06] a silent call with a question waiting', () => {
     const h = harness(eventTracker);
     heardToTheEnd(h);
     h.scheduler.advanceBy(QUIET_MS);
-    h.session.speech.say({ priority: 'alert', render: () => 'Tea was scanned.' });
+    h.session.speech.say({ priority: 'safety', render: () => 'The bill cannot be read.' });
     h.send();
-    expect(h.fresh()).toEqual(['Tea was scanned.']);
-    h.hear(SPEECH_ON, piece('Tea was scanned.'), SPEECH_OFF);
+    expect(h.fresh()).toEqual(['The bill cannot be read.']);
+    h.hear(SPEECH_ON, piece('The bill cannot be read.'), SPEECH_OFF);
     h.scheduler.advanceBy(SILENCE_MS - 1);
     expect(h.fresh()).toEqual([]);
     h.scheduler.advanceBy(1);
@@ -583,8 +583,8 @@ describe('[T06] a silent call whose question is still held by words that nobody 
     expect(h.fresh()).toEqual([NOT_COUNTED, READBACK]);
   });
 
-  it('[T06] without a sign of the caller after that: that one reading, then a yes or a no asked for once, and then it runs out, also when alerts go on', () => {
-    for (const alerts of [false, true]) {
+  it('[T06] without a sign of the caller after that: that one reading, then a yes or a no asked for once, and then it runs out, also when the call says the safety line after that', () => {
+    for (const safetyLine of [false, true]) {
       const h = harness(eventTracker);
       heardToTheEnd(h);
       askedSomething(h);
@@ -595,11 +595,11 @@ describe('[T06] a silent call whose question is still held by words that nobody 
       h.scheduler.advanceBy(SILENCE_MS);
       expect(h.fresh()).toEqual([YES_OR_NO]);
       played(h, YES_OR_NO);
-      if (alerts) {
-        h.session.speech.say({ priority: 'alert', render: () => 'Tea was scanned.' });
+      if (safetyLine) {
+        h.session.speech.say({ priority: 'safety', render: () => 'The bill cannot be read.' });
         h.send();
-        played(h, 'Tea was scanned.');
-        expect(h.fresh()).toEqual(['Tea was scanned.']);
+        played(h, 'The bill cannot be read.');
+        expect(h.fresh()).toEqual(['The bill cannot be read.']);
       }
       h.scheduler.advanceBy(60_000);
       expect(h.fresh()).toEqual([]);

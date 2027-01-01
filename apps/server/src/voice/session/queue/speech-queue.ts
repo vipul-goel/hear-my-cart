@@ -26,21 +26,35 @@ import {
  * What holds an utterance back:
  * - a higher-priority utterance ahead of it, or an older one of the same priority. One utterance
  *   takes the place of an older one: the copy of a question that the call asked back, queued again
- *   after a platform error, stands where that question stood (`platformError`);
+ *   after a platform error, stands where that question stood (`platformError`). And one stands
+ *   behind younger ones: the correction of a value already said (`Utterance.corrects`), when it is
+ *   queued as an answer, goes after every other answer that waits;
  * - its coalescing window, when it has a coalescing key;
  * - for an alert: caller speech, the quiet window after it, pause mode, and an interrupted
  *   outcome still waiting to be said again;
- * - for a line of the reading of the bill (`reading`): the same but for pause mode, and a
- *   confirmation that is pending, or a consent gate that cannot say whether one is
- *   (`SpeechQueueDeps.confirmationWaits`). An alert that pause mode holds does not keep it back;
+ * - for a line of the reading of the bill (`reading`): the same but for pause mode. An alert that
+ *   pause mode holds does not keep it back;
+ * - for an alert, a line of the reading and a correction, also one queued as an answer: a confirmation
+ *   that is pending (`SpeechQueueDeps.confirmationWaits`);
  * - the call not having started yet.
  *
- * The hold for a confirmation is what keeps the reading out of the time between a question and its
+ * The hold for a confirmation is what keeps those lines out of the time between a question and its
  * yes, so it rests on nothing that the flow does. The gate is asked as the line is about to be
  * worded, and once more when it has its words: no code of the flow runs between that and the socket.
- * A confirmation is pending from the moment its readback is queued, before that is sent, so a line
- * of the reading can go right before a question and never after it. A line held stays in the queue,
- * and goes, worded anew, once the session says that the confirmation is over (`confirmationOver`).
+ * A confirmation is pending from the moment its readback is queued, before that is sent, so such a
+ * line can go right before a question and never after it.
+ * - A line held stays in the queue, and holds up nothing: everything else goes past it, above all the
+ *   lines of the gate itself. Safety lines, outcomes and answers are never held.
+ * - Once the session says that the confirmation is over (`confirmationOver`), it goes as it would have
+ *   gone without one: after what the flow says to that, and after the quiet window for a line that
+ *   waits for it. It is worded anew then. With another confirmation pending by then it goes on
+ *   waiting.
+ * - Whoever queued it is told each time it is passed over (`Utterance.heldBack`), and can so leave out
+ *   what was told meanwhile. A line with nothing left to tell is dropped, and that is no fault, nor is
+ *   it one for a line queued in its place (`Utterance.heldBefore`).
+ * - When the gate cannot say whether a confirmation is pending, no yes can count either. A
+ *   correction is said then, since a false amount is worse than a question that is read again. An
+ *   alert and a line of the reading wait, and the gate is asked again a little later.
  *
  * Utterances with one coalescing key make one announcement. A newer one replaces the one still
  * waiting when its priority is the same or higher; when the waiting one has the higher priority,
@@ -64,6 +78,9 @@ export const MAX_OUTCOME_REPLAYS = 3;
 /** How many sent utterances are remembered for replays and for errors. */
 const SENT_HISTORY = 32;
 
+/** How soon a consent gate that could not be read is asked again, in milliseconds. */
+const GATE_UNREAD_MS = 1_000;
+
 const RANK: Readonly<Record<SpeechPriority, number>> = Object.freeze({
   safety: 0,
   outcome: 1,
@@ -71,6 +88,9 @@ const RANK: Readonly<Record<SpeechPriority, number>> = Object.freeze({
   alert: 3,
   reading: 4,
 });
+
+/** Where a correction stands that was queued as an answer: behind every answer, before any alert. */
+const CORRECTION_AS_ANSWER = 2.5;
 
 export interface SpeechQueueDeps {
   readonly port: RelaySocketPort;
@@ -85,9 +105,10 @@ export interface SpeechQueueDeps {
   /** The quiet window after caller speech, in milliseconds. */
   readonly quietMs: number;
   /**
-   * Whether the consent gate has a confirmation pending now: no line of the reading is sent while it
-   * has. Asked each time such a line could go, and one that throws counts as yes. Left out, as on a
-   * queue without a gate, nothing is pending.
+   * Whether the consent gate has a confirmation pending now: no alert, no line of the reading and no
+   * correction of a value already said is sent while it has. Asked each time such a line could go. One
+   * that throws cannot say: a correction is sent then, and the others wait. Left out, as on a queue
+   * without a gate, nothing is pending.
    */
   readonly confirmationWaits?: () => boolean;
   /**
@@ -184,9 +205,10 @@ export interface CallSpeechQueue extends SpeechQueue {
   /** What waits to be said before a line of the reading (`FlowSpeechQueue.aheadOfReading`). */
   aheadOfReading(): boolean;
   /**
-   * The pending confirmation was consented to or has ended: a line of the reading that waited for it
-   * may go now. It is sent no sooner than everything that the flow queues in answer to that. Asked
-   * without need it changes nothing, since the gate is asked again before such a line goes.
+   * The pending confirmation was consented to or has ended: an alert, a correction or a line of the
+   * reading that waited for it may go now. It is sent no sooner than everything that the flow queues
+   * in answer to that. Asked without need it changes nothing, since the gate is asked again before
+   * such a line goes.
    */
   confirmationOver(): void;
   /**
@@ -199,7 +221,8 @@ export interface CallSpeechQueue extends SpeechQueue {
    *
    * A line of the reading is not queued again, since it may say too much or too little by then:
    * `SpeechQueueDeps.refused` is told of it, as of every other utterance that is not the gate's, and
-   * the flow words it anew.
+   * the flow words it anew. The copy of an alert or a correction waits for a confirmation as the line
+   * itself does.
    *
    * The copy waits behind everything of its priority that waits already, with one exception: a
    * question that the call asked back (`Utterance.asksBack`) is queued again in its old place, ahead
@@ -221,7 +244,9 @@ export interface CallSpeechQueue extends SpeechQueue {
   sendControl(message: OutboundRelayMessage): boolean;
   /**
    * Sends the speech still waiting, alerts and lines of the reading excepted and coalescing windows
-   * cut short, then the platform's `end` message. Nothing is sent after that. Idempotent.
+   * cut short, then the platform's `end` message. A correction that waits as an answer goes ahead of
+   * the answers queued after it, so that nothing follows the words that end the call. Nothing is sent
+   * after the `end` message. Idempotent.
    */
   finish(): void;
   /** The call is over: everything waiting is dropped, every timer stops, nothing is sent. */
@@ -230,9 +255,19 @@ export interface CallSpeechQueue extends SpeechQueue {
 
 interface Entry {
   readonly id: UtteranceId;
+  /** Counts up with each utterance queued. */
   readonly seq: number;
   readonly priority: SpeechPriority;
   readonly render: () => string;
+  /** True for the correction of a value already said (`Utterance.corrects`), and for a copy of one. */
+  readonly corrects: boolean;
+  /** Told each time the line is passed over for a confirmation (`Utterance.heldBack`). */
+  readonly heldBack: (() => void) | undefined;
+  /**
+   * True once it, or the line it stands for (`Utterance.heldBefore`, a copy), was passed over for a
+   * confirmation: there may be nothing left to tell by then.
+   */
+  held: boolean;
   readonly coalesceKey: string | undefined;
   readonly replaceKey: string | undefined;
   readonly readyAt: number;
@@ -257,6 +292,9 @@ interface SentRecord {
   readonly id: UtteranceId;
   readonly priority: SpeechPriority;
   readonly render: () => string;
+  readonly corrects: boolean;
+  readonly heldBack: (() => void) | undefined;
+  readonly held: boolean;
   readonly replaceKey: string | undefined;
   readonly gate: boolean;
   readonly copy: boolean;
@@ -282,6 +320,13 @@ function isPriority(value: unknown): value is SpeechPriority {
 /** What nobody has to hear before a call ends: it is dropped as the call is being ended. */
 const isOptional = (entry: Entry): boolean =>
   entry.priority === 'alert' || entry.priority === 'reading';
+
+/** What a confirmation that is pending holds back: never a safety line, an outcome or an answer. */
+const waitsForGate = (entry: Entry): boolean => isOptional(entry) || entry.corrects;
+
+/** The place of a line among those that wait: the lowest goes first. */
+const rankOf = ({ priority, corrects }: Pick<Entry, 'priority' | 'corrects'>): number =>
+  corrects && priority === 'answer' ? CORRECTION_AS_ANSWER : RANK[priority];
 
 /** Throws a TypeError for anything that is not an utterance. Names no value. */
 function checkUtterance(utterance: Utterance): void {
@@ -359,10 +404,16 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     let index = entries.length;
     while (index > 0) {
       const before = entries[index - 1];
-      if (before === undefined || RANK[before.priority] <= RANK[entry.priority]) break;
+      if (before === undefined || rankOf(before) <= rankOf(entry)) break;
       index -= 1;
     }
     entries.splice(index, 0, entry);
+  };
+
+  /** Puts an entry ahead of the first waiting one that `follows` names, or behind all of them. */
+  const insertBefore = (entry: Entry, follows: (waiting: Entry) => boolean): void => {
+    const index = entries.findIndex(follows);
+    entries.splice(index === -1 ? entries.length : index, 0, entry);
   };
 
   /**
@@ -371,8 +422,17 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
    * queued after it, so each of those was queued after the line that is copied.
    */
   const insertAhead = (entry: Entry): void => {
-    const index = entries.findIndex((waiting) => RANK[waiting.priority] >= RANK[entry.priority]);
-    entries.splice(index === -1 ? entries.length : index, 0, entry);
+    insertBefore(entry, (waiting) => rankOf(waiting) >= rankOf(entry));
+  };
+
+  /** Puts a line that was worded and not sent back where it stood, whatever was queued meanwhile. */
+  const putBack = (entry: Entry): void => {
+    insertBefore(
+      entry,
+      (waiting) =>
+        rankOf(waiting) > rankOf(entry) ||
+        (rankOf(waiting) === rankOf(entry) && waiting.seq > entry.seq),
+    );
   };
 
   const enqueue = (
@@ -388,6 +448,9 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       readonly asksBack?: boolean;
       readonly replays?: number;
       readonly verifiedAt?: number;
+      readonly corrects?: boolean;
+      readonly heldBack?: () => void;
+      readonly held?: boolean;
       /** Queued ahead of what waits at its priority (`insertAhead`), and not behind it. */
       readonly ahead?: boolean;
     } = {},
@@ -400,6 +463,9 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       seq: nextSeq,
       priority,
       render,
+      corrects: extra.corrects === true,
+      heldBack: extra.heldBack,
+      held: extra.held === true,
       coalesceKey: extra.coalesceKey,
       replaceKey: extra.replaceKey,
       readyAt: extra.coalesceKey === undefined ? now : now + deps.coalesceMs,
@@ -449,32 +515,55 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   const findSent = (id: UtteranceId): SentRecord | undefined =>
     history.find((record) => record.id === id);
 
-  /** Whether a confirmation is pending, or cannot be told not to be: then nothing is read out. */
-  const confirmationWaits = (): boolean => {
+  /** True when the gate, as it was last asked, could not say whether a confirmation is pending. */
+  let gateUnread = false;
+
+  /**
+   * Asks the gate whether this line is held for a confirmation now. When it cannot say, a correction
+   * is not, and everything else that waits for the gate is (see the header). Once the call is being
+   * ended nothing is: no confirmation is opened any more.
+   */
+  const heldByGate = (entry: Entry): boolean => {
+    if (finishing || !waitsForGate(entry)) return false;
     try {
-      return deps.confirmationWaits?.() ?? false;
+      const waits = deps.confirmationWaits?.() ?? false;
+      gateUnread = false;
+      return waits;
     } catch {
-      return true;
+      gateUnread = true;
+      return !entry.corrects;
     }
   };
 
-  /** True for a line of the reading while a confirmation is pending. */
-  const heldByGate = (entry: Entry): boolean => entry.priority === 'reading' && confirmationWaits();
+  /** A line is passed over for a confirmation: whoever queued it is told. */
+  const passOver = (entry: Entry): void => {
+    entry.held = true;
+    try {
+      entry.heldBack?.();
+    } catch {
+      // A failing report never stops the call.
+    }
+  };
 
-  /** Holds that only time can lift, as the clock time they lift at; null when time cannot. */
+  /**
+   * Holds that only time can lift, as the clock time they lift at; null when time cannot. The hold
+   * for a confirmation is none of them (`heldByGate`).
+   */
   const eligibleAt = (entry: Entry): number | null => {
     if (finishing) return Number.NEGATIVE_INFINITY;
     if (!isOptional(entry)) return entry.readyAt;
-    if (kept.length > 0 || heldByGate(entry)) return null;
+    if (kept.length > 0) return null;
     return Math.max(entry.readyAt, quietFrom());
   };
 
   /**
-   * The entry to send next, which everything behind it waits for: the first one that pause mode does
-   * not hold. It holds alerts alone, and only a line of the reading can stand behind those.
+   * The entry to send next, which everything behind it waits for: the first one that neither pause
+   * mode holds nor the gate (`passed`). Pause mode holds alerts alone.
    */
-  const nextUp = (): Entry | undefined =>
-    entries.find((entry) => finishing || !paused || entry.priority !== 'alert');
+  const nextUp = (passed: ReadonlySet<Entry>): Entry | undefined =>
+    entries.find(
+      (entry) => !passed.has(entry) && (finishing || !paused || entry.priority !== 'alert'),
+    );
 
   type Transmitted = 'sent' | 'dropped' | 'refused' | 'held';
 
@@ -491,8 +580,10 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       return 'dropped';
     }
     if (typeof text !== 'string' || text.length === 0) {
-      // A line of the reading gives no words once nothing is left to tell: that is no fault.
-      if (text !== '' || entry.priority !== 'reading') {
+      // A line of the reading gives no words once nothing is left to tell, and so do a correction and
+      // a line that a confirmation held back: that is no fault.
+      const mayBeTold = entry.priority === 'reading' || entry.corrects || entry.held;
+      if (text !== '' || !mayBeTold) {
         log(
           'warn',
           { event: 'speechRenderEmpty', priority: entry.priority },
@@ -529,6 +620,9 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       id: entry.id,
       priority: entry.priority,
       render: entry.render,
+      corrects: entry.corrects,
+      heldBack: entry.heldBack,
+      held: entry.held,
       replaceKey: entry.replaceKey,
       gate: entry.gate,
       copy: entry.copy,
@@ -572,16 +666,21 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     }
   };
 
-  /** The earliest clock time at which a flush could send something more, or null. */
-  const nextWake = (now: number): number | null => {
+  /**
+   * The earliest clock time at which a flush could send something more, or null. What waits for a
+   * confirmation (`passed`) needs none: the session says when that is over. A gate that could not be
+   * read says nothing of the kind, so it is asked again.
+   */
+  const nextWake = (now: number, passed: ReadonlySet<Entry>): number | null => {
     let wake: number | null = null;
     const consider = (at: number | null): void => {
       if (at === null || at <= now) return;
       wake = wake === null ? at : Math.min(wake, at);
     };
     if (kept.length > 0) consider(quietFrom());
-    const head = nextUp();
+    const head = nextUp(passed);
     if (head !== undefined) consider(eligibleAt(head));
+    if (passed.size > 0 && gateUnread) consider(now + GATE_UNREAD_MS);
     return wake;
   };
 
@@ -608,9 +707,16 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     if (kept.length > 0 && (finishing || now >= quietFrom())) releaseKept();
     if (finishing) entries = entries.filter((entry) => !isOptional(entry));
 
-    for (let head = nextUp(); head !== undefined; head = nextUp()) {
+    /** What a confirmation holds back: it stays in the queue, and everything else goes past it. */
+    const passed = new Set<Entry>();
+    for (let head = nextUp(passed); head !== undefined; head = nextUp(passed)) {
       const at = eligibleAt(head);
       if (at === null || at > now) break;
+      if (heldByGate(head)) {
+        passed.add(head);
+        passOver(head);
+        continue;
+      }
       const place = entries.indexOf(head);
       entries.splice(place, 1);
       const transmitted = transmit(head);
@@ -619,19 +725,20 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
         entries.splice(place, 0, head);
         return;
       }
-      if (transmitted === 'held') {
-        // It is worded anew once the confirmation is over. Everything else goes before it.
-        insertAhead(head);
-        break;
-      }
       if (!canSend()) return;
+      if (transmitted === 'held') {
+        // It is worded anew once the confirmation is over.
+        putBack(head);
+        passed.add(head);
+        passOver(head);
+      }
     }
 
     if (finishing && entries.length === 0 && kept.length === 0) {
       sendEnd();
       return;
     }
-    const wake = nextWake(now);
+    const wake = nextWake(now, passed);
     if (wake !== null) requestFlush(wake);
   }
 
@@ -672,14 +779,20 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       if (replaceKey !== undefined) {
         entries = entries.filter((entry) => entry.replaceKey !== replaceKey);
       }
+      const gate = options.gate === true;
       const entry = enqueue(priority, utterance.render, {
         coalesceKey,
         replaceKey,
-        gate: options.gate === true,
+        gate,
         aside,
         asksFor: options.asksFor,
         asksBack: utterance.asksBack === true,
         verifiedAt: utterance.verifiedAt,
+        // Nothing makes a line of the gate, a safety line or an outcome one that can be held.
+        corrects:
+          utterance.corrects === true && !gate && (priority === 'alert' || priority === 'answer'),
+        heldBack: utterance.heldBack,
+        held: utterance.heldBefore,
       });
       requestFlush(entry.readyAt);
       return entry.id;
@@ -782,6 +895,9 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       // answer to a key, must stay the last thing said, and not that question. So the copy of a
       // question back goes where the question stood, and every other copy behind what waits.
       const entry = enqueue(record.priority, record.render, {
+        corrects: record.corrects,
+        heldBack: record.heldBack,
+        held: record.held,
         replaceKey: record.replaceKey,
         copy: true,
         asksBack: record.asksBack,
@@ -812,6 +928,15 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     finish(): void {
       if (finishing || closed) return;
       finishing = true;
+      // Nothing is to follow the words that end the call, which are queued by now. So a correction
+      // that waits as an answer goes ahead of the answers that were queued after it.
+      for (const entry of entries.filter((one) => rankOf(one) === CORRECTION_AS_ANSWER)) {
+        entries.splice(entries.indexOf(entry), 1);
+        insertBefore(
+          entry,
+          (waiting) => RANK[waiting.priority] >= RANK.answer && waiting.seq > entry.seq,
+        );
+      }
       requestFlush(clock.now());
     },
 

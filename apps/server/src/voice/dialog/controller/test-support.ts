@@ -314,16 +314,18 @@ export const partsWithoutReading = (deps: DialogDeps): ConversationParts =>
  * The seven dialog modules of a conversation, traced. The key places, shared with the pause dialog,
  * the pairing, outcomes and solo dialogs with what is known of the scans, the reading of the bill and
  * the notice listeners are passed on as they are, untraced: a trace lists the calls into the seven
- * modules only, and the others are followed by what the call says.
+ * modules only, and the others are followed by what the call says. So is what the alerts dialog is
+ * told of each line, which is no step that a turn is routed to.
  */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
+  const { said } = parts.alerts;
   return {
     ...(parts.reading === undefined ? {} : { reading: parts.reading }),
     welcome: traced('welcome', parts.welcome, trace),
     resolver: traced('resolver', parts.resolver, trace),
     draft: traced('draft', parts.draft, trace),
     guided: traced('guided', parts.guided, trace),
-    alerts: traced('alerts', parts.alerts, trace),
+    alerts: { ...traced('alerts', parts.alerts, trace), ...(said === undefined ? {} : { said }) },
     help: traced('help', parts.help, trace),
     pause: traced('pause', parts.pause, trace),
     keyPlaces: parts.keyPlaces,

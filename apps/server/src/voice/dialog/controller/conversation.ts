@@ -44,6 +44,7 @@ import {
   sessionPrompts,
 } from '../../templates/session-prompts.js';
 import type { DtmfKey } from '../../twilio/types.js';
+import type { AlertsTold } from '../alerts/index.js';
 import { NOTHING_SENT, draftRefusalText, statusSentence } from '../draft/spoken.js';
 import {
   stoppedChoices,
@@ -545,10 +546,12 @@ import {
  * with no reason, and the confirmation stays as it was. What the gate reads of its own accord comes
  * as ever: a reading that the caller's words cut into, when the wait after them ends, and the question
  * of an armed confirmation, after a silence.
- * A line that the call says by itself, such as an alert, a receipt or the outcome of a request, has
- * none read either: a silence after it does (`SessionPrompts`). A yes counts only while the question
- * is the last thing the call has said, which is the gate's to check; otherwise the caller hears the
- * question again.
+ * A line that the call says by itself, such as a receipt or the outcome of a request, has none read
+ * either: a silence after it does (`SessionPrompts`). A yes counts only while the question is the last
+ * thing the call has said, which is the gate's to check; otherwise the caller hears the question
+ * again. An alert, a correction of a value already said and a line of the reading do not come there:
+ * the speech queue holds them until nothing is pending any more, but for a correction while the gate
+ * cannot be read (`session/queue/speech-queue.ts`).
  * While the gate cannot be read, no words have the question read again: they go to the resolver, and
  * `workedOut` alone decides whether the turn is reported.
  *
@@ -789,8 +792,8 @@ import {
  * facade's delivery. The conversation is built with one listener (`conversationParts`), the call's
  * record of spoken facts (below), which queues the feed-loss notice when the register's source turns
  * stale, and one correction of a value that was stale as it was said: at the priority of an alert,
- * or of an answer while speech is paused. The draft dialog, the alerts dialog and the resolver
- * subscribe to the query facade themselves.
+ * or of an answer while speech is paused, and marked as what it is (`Utterance.corrects`). The draft
+ * dialog, the alerts dialog and the resolver subscribe to the query facade themselves.
  *
  * The record of spoken facts (`session/facts/types.ts`). A notice listener that has the methods is
  * also told of each line the call says, and that the call is over (`notice-listeners.ts`); the
@@ -799,13 +802,15 @@ import {
  *   in the same step, before the queue hands the words to the socket (`watched-session.ts`, "What
  *   is told of each rendering"; `tellSaid`). It is told with the call's clock, with what its words
  *   state when the line says so, and with a read of the view for that moment, which is made only if
- *   the listener asks. The lines that say what they state: the answer to a question about the bill
- *   (`answer`), the answers to open questions, alone or beside a request (`sayOpenAnswers`,
- *   `besideLine`), the request's status (`sayStatus`, `statedByStatus`), the resolver's refusals
- *   (`sayResolution`, `statedByRefusal`), the earlier answer said again in place of a line of the
- *   keypad menu, as it was first queued (`repeatLast`), and the lines of the outcomes, alerts,
- *   guided and draft dialogs and of the reading that are queued with it (`Utterance.states`). The
- *   words are never read for it.
+ *   the listener asks. The alerts dialog is told after the listeners what the line states, and asks
+ *   for that only while an announcement of its own waits (`AlertsTold`): one that a confirmation held
+ *   back leaves out what was told meanwhile. The lines that say what they state: the answer to a
+ *   question about the bill (`answer`), the answers to open questions, alone or beside a request
+ *   (`sayOpenAnswers`, `besideLine`), the request's status (`sayStatus`, `statedByStatus`), the
+ *   resolver's refusals (`sayResolution`, `statedByRefusal`), the earlier answer said again in place
+ *   of a line of the keypad menu, as it was first queued (`repeatLast`), and the lines of the
+ *   outcomes, alerts, guided and draft dialogs and of the reading that are queued with it
+ *   (`Utterance.states`). The words are never read for it.
  * - The end of such a line: what `said` gave back is called when the line is reported as finished,
  *   while the call reads every item (`tellHeard`). The shopper has heard the value then, and the
  *   reading tells the new one once it changes, so nothing is left to correct.
@@ -991,7 +996,8 @@ export interface ConversationParts {
   readonly resolver: Resolver;
   readonly draft: DraftDialog;
   readonly guided: GuidedMenu;
-  readonly alerts: AlertsDialog;
+  /** Also told of each line the call says, when it takes that (`tellSaid`). */
+  readonly alerts: AlertsDialog & Partial<AlertsTold>;
   readonly help: HelpDialog;
   readonly pause: PauseDialog;
   /**
@@ -4504,15 +4510,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * What a line just rendered means for an answer that nobody heard (see "The line nobody heard").
-   * The answer is overtaken by a correction, which is the one alert queued without a coalescing key
-   * (`session/facts/record.ts`), and by a line that states one of the questions it stated: the same
-   * field of the same line of the bill, or of the bill as a whole. What the words of either only rest
-   * on (`Question.unnamed`) does not count, since the one does not tell what the other did. An answer
-   * about a watch is so by any alert (`sayUnheard`). Outcomes and safety lines need no mark here: the
-   * session settles every earlier line as it sends one.
+   * The answer is overtaken by a correction (`Utterance.corrects`), and by a line that states one of
+   * the questions it stated: the same field of the same line of the bill, or of the bill as a whole.
+   * What the words of either only rest on (`Question.unnamed`) does not count, since the one does not
+   * tell what the other did. An answer about a watch is so by any alert (`sayUnheard`). Outcomes and
+   * safety lines need no mark here: the session settles every earlier line as it sends one.
    */
   const noteStated = (line: RenderedLine, stated: readonly Question[]): void => {
-    const correction = line.priority === 'alert' && !line.keyed;
     const says = ({ unnamed }: Question): boolean => unnamed !== true;
     for (const answered of [answerStated, unheardStated]) {
       if (answered === null) continue;
@@ -4523,7 +4527,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
             (other) => says(other) && other.field === one.field && other.lineId === one.lineId,
           ),
         );
-      if (correction || again) answered.overtaken = true;
+      if (line.corrects || again) answered.overtaken = true;
       if (line.priority === 'alert') answered.alerted = true;
     }
     if (line.priority === 'answer') {
@@ -4532,40 +4536,12 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
-   * A line just rendered to words. The time it takes to say is counted (`spokenBy`), the solo dialog
-   * is told when it is the review total (`reviewTotalSaid`), and then the line is told to the reading
-   * of the bill, which counts what it says of the bill (see "The reading of the bill"), and to every
-   * listener that takes lines, in their order (see "The record of spoken facts"). It runs inside the
-   * rendering, straight after the line's own render function. The view is read here only when a
-   * listener calls `SaidLine.view`, and by the reading for a line that states something. What the line
-   * states is asked once, for all of them; each listener gets an object of its own, whose view reads
-   * nothing more once its own `said` has returned or thrown, before the next one is told. What a
-   * listener gives back is kept for the end of the line (`tellHeard`). With no reading and no listener
-   * that takes lines, nothing is asked of the line. Nothing thrown here reaches the rendering
-   * (`watched-session.ts`).
+   * Tells the reading of the bill and every listener that takes lines, in their order, of a line just
+   * rendered at this time, with what it states. What a listener gives back is kept for the end of the
+   * line (`tellHeard`).
    */
-  const tellSaid = (line: RenderedLine): void => {
-    const { priority, words, states } = line;
-    const at = clock.now();
-    if (priority === 'safety') safetyLines += 1;
-    const takes = estimatedSpeakingMs(words);
-    spokenBy = Math.max(spokenBy, at) + takes;
-    heardLines.said(takes);
-    saidMs += takes;
-    saidUnsent = true;
-    unsentWords = words;
-    unsentEnds = [];
-    const worded = lastWorded;
-    lastWorded = null;
-    reviewTotalSaid(worded, words);
-    const told = reading !== undefined || listeners.some((listener) => listener.said !== undefined);
-    if (over || !told) return;
-    let stated: readonly Question[] = [];
-    try {
-      stated = states?.() ?? [];
-    } catch {
-      listenerFailed('states');
-    }
+  const tellTakers = (line: RenderedLine, stated: readonly Question[], at: number): void => {
+    const { priority, words } = line;
     noteStated(line, stated);
     reading?.said({ priority, words, states: stated });
     const ends: (() => void)[] = [];
@@ -4585,6 +4561,55 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       }
     }
     unsentEnds = ends;
+  };
+
+  /**
+   * A line just rendered to words. The time it takes to say is counted (`spokenBy`), the solo dialog
+   * is told when it is the review total (`reviewTotalSaid`), and then the line is told to the reading
+   * of the bill, which counts what it says of the bill (see "The reading of the bill"), to every
+   * listener that takes lines (see "The record of spoken facts"), and to the alerts dialog
+   * (`AlertsTold`). It runs inside the rendering, straight after the line's own render function. The
+   * view is read here only when a listener calls `SaidLine.view`, and by the reading, and the alerts
+   * while an announcement waits, for a line that states something. What the line states is asked
+   * once, for all of them; each listener gets an object of its own, whose view reads nothing more once
+   * its own `said` has returned or thrown, before the next one is told. With no reading, no listener
+   * that takes lines and no announcement that waits, nothing is asked of the line. Nothing thrown here
+   * reaches the rendering (`watched-session.ts`).
+   */
+  const tellSaid = (line: RenderedLine): void => {
+    const { priority, words, states } = line;
+    const at = clock.now();
+    if (priority === 'safety') safetyLines += 1;
+    const takes = estimatedSpeakingMs(words);
+    spokenBy = Math.max(spokenBy, at) + takes;
+    heardLines.said(takes);
+    saidMs += takes;
+    saidUnsent = true;
+    unsentWords = words;
+    unsentEnds = [];
+    const worded = lastWorded;
+    lastWorded = null;
+    reviewTotalSaid(worded, words);
+    if (over) return;
+    let asked: readonly Question[] | null = null;
+    const stated = (): readonly Question[] => {
+      if (asked !== null) return asked;
+      asked = [];
+      try {
+        asked = states?.() ?? [];
+      } catch {
+        listenerFailed('states');
+      }
+      return asked;
+    };
+    const taken =
+      reading !== undefined || listeners.some((listener) => listener.said !== undefined);
+    if (taken) tellTakers(line, stated(), at);
+    try {
+      alerts.said?.(stated);
+    } catch {
+      listenerFailed('said');
+    }
   };
 
   /**

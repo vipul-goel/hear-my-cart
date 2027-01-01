@@ -600,32 +600,69 @@ describe('[T06] what a clear yes needs on a call', () => {
   });
 
   describe('[T06] with something else said since the question', () => {
-    it.each<{ readonly priority: SpeechPriority }>([
-      { priority: 'answer' },
-      { priority: 'outcome' },
-      { priority: 'safety' },
-      { priority: 'alert' },
-    ])(
-      '[T06] a line of the flow at priority $priority: a yes gets the question again, a 1 counts as ever',
-      ({ priority }) => {
-        const line = { priority, render: () => 'Your total is ten rupees.' };
+    /** The question was heard to its end, and the line was said after it. */
+    const sinceTheQuestion = (priority: SpeechPriority, again: boolean): CallHarness => {
+      const LINE = 'Your total is ten rupees.';
+      if (!again) {
         const h = call();
-        h.session.speech.say(line);
+        h.session.speech.say({ priority, render: () => LINE });
         h.send();
-        expect(h.fresh()).toEqual(['Your total is ten rupees.']);
-        playedOut(h, 'Your total is ten rupees.');
+        expect(h.fresh()).toEqual([LINE]);
+        playedOut(h, LINE);
+        return h;
+      }
+      // A key cuts the line off, and the next question is heard before it is said again.
+      const h = harness(eventTracker);
+      h.say(priority, LINE);
+      h.send();
+      expect(h.fresh()).toEqual([LINE]);
+      h.hear(SPEECH_ON);
+      h.scheduler.advanceBy(700);
+      h.hear(keyPress('5'), SPEECH_OFF, piece('Your total'), INTERRUPT);
+      expect(told(h), 'the key answers nothing: no question waits yet').toEqual(['key']);
+      h.told.splice(0);
+      h.ask();
+      h.send();
+      expect(h.fresh()).toEqual([READBACK]);
+      h.hear(SPEECH_ON, piece(READBACK), SPEECH_OFF);
+      h.scheduler.advanceBy(QUIET_MS);
+      expect(h.fresh()).toEqual([LINE]);
+      playedOut(h, LINE);
+      return h;
+    };
+
+    it.each<readonly [what: string, SpeechPriority, again: boolean]>([
+      ['answer', 'answer', false],
+      ['outcome', 'outcome', false],
+      ['safety', 'safety', false],
+      ['outcome, cut off before the question and said again', 'outcome', true],
+    ])(
+      '[T06] a line of the flow at priority %s: a yes gets the question again, a 1 counts as ever',
+      (_what, priority, again) => {
+        const h = sinceTheQuestion(priority, again);
         says(h, 'yes');
         expect(told(h)).toEqual(['answer not-last-said']);
         askedAgain(h, NOT_COUNTED);
 
-        const byKey = call();
-        byKey.session.speech.say(line);
-        byKey.send();
-        playedOut(byKey, 'Your total is ten rupees.');
+        const byKey = sinceTheQuestion(priority, again);
         byKey.hear(keyPress('1'));
         expect(told(byKey)).toEqual(['consented', 'key consented']);
       },
     );
+
+    it('[T06] an alert is not said before the answer, so that a yes and a 1 count; it comes once after that', () => {
+      for (const answer of ['yes', '1'] as const) {
+        const h = call();
+        h.say('alert', 'Tea was scanned.');
+        h.scheduler.advanceBy(QUIET_MS);
+        expect(h.fresh()).toEqual([]);
+        if (answer === '1') h.hear(keyPress('1'));
+        else says(h, 'yes');
+        expect(told(h)[0]).toBe('consented');
+        h.scheduler.advanceBy(60_000);
+        expect(h.fresh()).toEqual(['Tea was scanned.']);
+      }
+    });
 
     it('[T06] a line beside the conversation, and one said again, count as well', () => {
       const aside = call();

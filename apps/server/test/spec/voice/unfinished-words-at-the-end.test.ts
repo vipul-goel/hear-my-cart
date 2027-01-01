@@ -255,7 +255,19 @@ describe.each(kinds)(
       });
     });
 
-    it.each(['outcome', 'answer', 'alert'] as const)(
+    it('[T06] an alert since the question is not said before the yes, which counts once; the alert comes once after it', () => {
+      const LINE = 'Something else is said here.';
+      const call = askCut(kind).to(WHOLE_MOMENT + 100);
+      call.say(LINE, 'alert');
+      call.to(AGAIN - 1);
+      expect(call.h.port.count(LINE)).toBe(0);
+      call.run(yes(AGAIN - 1)).expectOnce();
+      call.to(AGAIN + 20_000);
+      expect(call.h.port.count(LINE)).toBe(1);
+      call.expectOnce('after the alert');
+    });
+
+    it.each(['outcome', 'answer', 'safety'] as const)(
       '[T06] something else was said since the question (%s): nothing comes of the yes',
       (priority) => {
         const LINE = 'Something else is said here.';

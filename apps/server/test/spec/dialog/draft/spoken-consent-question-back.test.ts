@@ -639,8 +639,6 @@ interface NoAnswer {
    * that tracker can tell, and it still waits to be read again: the yes came too early for it.
    */
   readonly readAgainBefore?: true;
-  /** The shopper has nothing read by itself, so that an alert is told. */
-  readonly readsNothing?: true;
 }
 
 /** The question back is sent, and then this. */
@@ -652,6 +650,42 @@ const sentThen =
     expect(call.heard()).toEqual([DO_YOU_MEAN_TEA]);
     await act(call);
   };
+
+/**
+ * The caller cuts an outcome off and hears the next question about the coffee to its end, sooner than
+ * the outcome is said again. Every sentence is short until the test says otherwise. The result is the
+ * outcome that is still to come.
+ */
+async function outcomeCutOff(call: QuestionCall): Promise<string> {
+  const draft = call.kind === 'draft';
+  const outcome = draft
+    ? 'The cashier declined your request for instant coffee. Two packets are on the register.'
+    : 'The cashier would like to check the item with you.';
+  await call.press(draft ? '1' : '2');
+  await call.hearOutcome();
+  await call.pass(3_000);
+  call.heard();
+  const open = call.fakes.requests.sent().at(-1);
+  if (open === undefined) throw new Error('No request was sent.');
+  call.fakes.requests.update(
+    open.requestId,
+    draft ? { status: 'DECLINED', decision: 'declined' } : { status: 'DISCUSS' },
+  );
+  await call.pass(1_000);
+  expect(call.heard()[0], 'the outcome, the first time').toBe(outcome);
+  await call.player.startPlaying({ pass: call.pass });
+  if (draft) {
+    await call.player.cutBySound();
+    await call.draftRead();
+  } else {
+    await call.player.cutWithKey('6', { pass: call.pass });
+    expect(call.heard().at(-1), 'the offer again').toBe(call.question);
+  }
+  call.sentenceMs = 100;
+  await call.hearOut();
+  expect(call.heard(), 'nothing came while the question played').toEqual([]);
+  return outcome;
+}
 
 const NO_ANSWER: readonly NoAnswer[] = [
   {
@@ -710,28 +744,32 @@ const NO_ANSWER: readonly NoAnswer[] = [
     }),
   },
   {
-    title: 'after an alert that was sent since',
+    title: 'after a line of its own that was sent since',
     readAgainBefore: true,
-    readsNothing: true,
     act: async (call) => {
-      call.reply('Follow the rice.', ({ candidates }: IntentContext): FakeIntentStep => {
-        const rice = candidates.find(({ label }) => /\brice\b/i.test(label));
-        if (rice === undefined) throw new Error('No rice was among the items sent to the model.');
-        return answerWith({ kind: 'watch', ref: rice.ref });
-      });
-      await call.answer('Follow the rice.');
-      await call.hearOut();
-      call.heard();
+      // On a staffed call and with a tracker that never knows an end: the safety line. The bill of a
+      // solo demo is always live, so there three errors of the platform in a row bring that line, or
+      // an outcome that was cut off is said again.
+      const again = call.mode === 'solo' && !call.knowsNoEnd ? await outcomeCutOff(call) : null;
       await sentThen(async () => {
         await call.hearOut();
-        call.fakes.register.setQuantity('RIC', 2);
+        call.sentenceMs = Number.POSITIVE_INFINITY;
+        if (call.mode === 'staffed') call.fakes.register.setAvailability('stale');
+        else if (again === null) {
+          for (let error = 0; error < 3; error += 1) {
+            await call.frame('error', { description: 'made up' });
+          }
+        }
         await call.pass(2_000);
+        call.fakes.register.setAvailability(null);
         await call.hearOut();
-        // Where no end is ever known, the question about the coffee comes again by itself as well.
-        const alert: unknown = expect.stringMatching(/\brice\b/i);
-        expect(call.heard(), 'one alert').toEqual(
-          call.knowsNoEnd ? [call.question, alert] : [alert],
-        );
+        // Where no end is ever known, the question about the coffee comes again by itself as well,
+        // and once more after the errors, which may have hit it.
+        const readings = !call.knowsNoEnd ? 0 : call.mode === 'staffed' ? 1 : 2;
+        expect(call.heard(), 'one line').toEqual([
+          ...Array.from({ length: readings }, () => call.question),
+          again ?? FEED_LOST,
+        ]);
         await call.answer('Yes.');
       })(call);
     },
@@ -743,8 +781,8 @@ describe.each(titledSettings(EVERY_TRACKER))(
   (_title, setting) => {
     it.each(NO_ANSWER.map((way) => [way.title, way] as const))(
       '[T06] %s: nothing is sent, the model does not see it, and the question about the coffee comes again',
-      async (_what, { act, readAgainBefore = false, readsNothing }) => {
-        const call = await heardOut({ ...setting, readsNothing });
+      async (_what, { act, readAgainBefore = false }) => {
+        const call = await heardOut(setting);
         await act(call);
         call.expectNothing();
         expect(call.asked).not.toContain('Yes.');

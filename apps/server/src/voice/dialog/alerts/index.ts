@@ -25,7 +25,8 @@ import {
   type LineTells,
   type SettingChange,
 } from '../../templates/alerts/index.js';
-import { HEARD_ANYWAY } from '../../templates/reading/index.js';
+import { HEARD_ANYWAY, type ToldItem } from '../../templates/reading/index.js';
+import { NOTHING_TOLD, keyOf, tellingStated, type Telling } from '../reading/ledger.js';
 import { countInWords } from '../resolve/spoken.js';
 import {
   lineChangeKey,
@@ -74,6 +75,14 @@ import {
  *   for the quiet window after, and in pause mode.
  * - Turning a kind of alert off, stopping the watch or replacing it takes back what a waiting
  *   announcement had to tell for that reason; one with nothing left to tell is dropped.
+ * - Not between a question and its yes. The speech queue holds an announcement back while a
+ *   confirmation is pending, and says it once that is over (docs/FEATURES.md, section 6.5). That can
+ *   take long, so an announcement that was held back leaves out what the caller knows by then, and
+ *   says nothing when nothing is left (`whatIsLeft`). They know what the line showed before the
+ *   change, or before the first one when several were put into one announcement, and what any line of
+ *   the call has told of it since (`said`). So nothing is said either once the bill is back to what it
+ *   was. That the watch has ended is told all the same. An announcement that was not held back tells
+ *   the line as it stands, whatever was told meanwhile.
  *
  * The watch is one line, by line ID: a re-added item is a new line and is not watched. It ends
  * when the line is removed (said once), when it is stopped or replaced, and, without a word, when
@@ -117,6 +126,21 @@ interface Reasons {
   readonly watchEnded: boolean;
 }
 
+/** What the caller is taken to know of the item of a line; a part that is null is not known. */
+type Known = Pick<ToldItem, 'quantity' | 'discountPaise'>;
+
+/**
+ * What becomes of an announcement while it waits. It stays the same as the announcement is queued
+ * again, for a newer change of its line or with less to tell.
+ */
+interface Course {
+  known: Known;
+  /** True once a confirmation has held it back. */
+  held: boolean;
+  /** True once it has its words, until a confirmation holds it back with them. */
+  worded: boolean;
+}
+
 /** An announcement of this dialog that may still be waiting in the speech queue. */
 interface Waiting {
   readonly id: UtteranceId;
@@ -124,6 +148,7 @@ interface Waiting {
   /** The version of the write it is about: its coalescing key is that write's. */
   readonly version: Version;
   readonly reasons: Reasons;
+  readonly course: Course;
 }
 
 /** The watched line, as this dialog last knew it. */
@@ -239,7 +264,62 @@ function statedByAnnouncement(
   return stated;
 }
 
-export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
+/** The words of an announcement, and the questions about the bill that they answer. */
+interface Announced {
+  readonly text: string;
+  readonly states: readonly Question[];
+}
+
+const NO_WORDS: Announced = Object.freeze({ text: '', states: Object.freeze([]) });
+
+const announced = (view: BasketView, lineId: LineId, tells: LineTells): Announced => ({
+  text: lineAnnouncement(view, lineId, tells),
+  states: statedByAnnouncement(view, lineId, tells),
+});
+
+/**
+ * The words of an announcement that a confirmation held back: without the quantity and the discount
+ * that the caller knows, and none when nothing is left. An item that was taken off and scanned again
+ * is told by its new line, so with the quantity and the discount they know of it nothing has changed
+ * for them. That the watch ended is no fact of the bill, so it is always left.
+ */
+function whatIsLeft(view: BasketView, lineId: LineId, tells: LineTells, known: Known): Announced {
+  const line = view.available ? lineIn(view, lineId) : undefined;
+  if (!view.available || line === undefined) return announced(view, lineId, tells);
+  const now = scannedAgainAs(view, line) ?? line;
+  if (now.quantity === 0 && known.quantity === 0) {
+    return tells.watchEnded ? { text: stoppedWatching(line.item), states: [] } : NO_WORDS;
+  }
+  const left: LineTells = {
+    quantity: tells.quantity && now.quantity !== known.quantity,
+    discount: tells.discount && now.discountPaise !== known.discountPaise,
+    watchEnded: tells.watchEnded,
+  };
+  const nothing = !left.quantity && !left.discount && !left.watchEnded;
+  // An item that is off the bill is told as that, whatever the announcement was for.
+  return nothing && now.quantity !== 0 ? NO_WORDS : announced(view, lineId, left);
+}
+
+/** What the caller knows of an item once they have heard a line of the call that tells this. */
+function learnt(item: SpokenItem, known: Known, telling: Telling): Known {
+  const before = { item, ...known, linePricePaise: null, doubtful: [] };
+  const told = telling({ ...NOTHING_TOLD, items: new Map([[keyOf(item), before]]) });
+  return told.items.get(keyOf(item)) ?? known;
+}
+
+/** What the alerts dialog of a conversation is told beside its contract (`dialog/types.ts`). */
+export interface AlertsTold {
+  /**
+   * A line of the call was rendered to words, whoever queued it, this dialog included. `states` gives
+   * what the words state of the bill (`Utterance.states`); it is asked only while an announcement
+   * waits. Takes notes alone: nothing is queued or taken back.
+   */
+  said(states: () => readonly Question[]): void;
+}
+
+export const createAlertsDialog: (
+  ...given: Parameters<CreateAlertsDialog>
+) => AlertsDialog & AlertsTold = (deps, reading) => {
   const { facades } = deps;
 
   /** True while the call reads every change of the bill by itself. */
@@ -295,23 +375,32 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
     lineId: LineId,
     version: Version,
     reasons: Reasons,
+    course: Course,
   ): void => {
     if (isEmpty(reasons)) return;
     const tells = tellsOf(reasons);
-    /** The view the announcement was last worded from. */
-    let shown: BasketView | null = null;
+    /** As the announcement was last worded. */
+    let last = NO_WORDS;
     const id = session.speech.say({
       priority: 'alert',
       coalesceKey: lineChangeKey(lineId, version),
       render: () => {
         const view = facades.query.view();
-        shown = view;
-        const watchEnded = tells.watchEnded && !followedAgain(view, lineId);
-        return lineAnnouncement(view, lineId, { ...tells, watchEnded });
+        const now = { ...tells, watchEnded: tells.watchEnded && !followedAgain(view, lineId) };
+        last = course.held
+          ? whatIsLeft(view, lineId, now, course.known)
+          : announced(view, lineId, now);
+        course.worded = true;
+        return last.text;
       },
-      states: () => (shown === null ? [] : statedByAnnouncement(shown, lineId, tells)),
+      states: () => last.states,
+      heldBack: () => {
+        course.held = true;
+        course.worded = false;
+      },
+      ...(course.held ? { heldBefore: true } : {}),
     });
-    waiting.set(lineId, { id, lineId, version, reasons });
+    waiting.set(lineId, { id, lineId, version, reasons, course });
   };
 
   /**
@@ -334,7 +423,7 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
       const left = strip(entry.reasons);
       if (sameReasons(left, entry.reasons)) continue;
       if (takeBack(session, entry.lineId) === null) continue;
-      announce(session, entry.lineId, entry.version, left);
+      announce(session, entry.lineId, entry.version, left, entry.course);
     }
   };
 
@@ -373,12 +462,25 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
     return { tells, ended };
   };
 
-  /** Queues what a change of a line has to tell, after anything still waiting about it. */
-  const tell = (session: FlowSession, lineId: LineId, version: Version, reasons: Reasons): void => {
+  /**
+   * Queues what a change of a line has to tell, after anything still waiting about it. `before` is
+   * how the line stood before the change, none of the item when there was no line.
+   */
+  const tell = (
+    session: FlowSession,
+    { lineId, version }: Pick<LineFacts, 'lineId' | 'version'>,
+    reasons: Reasons,
+    before: Known | null,
+  ): void => {
     const prior = takeBack(session, lineId);
     // No optional alert is spoken in pause mode, and the waiting one would now tell this change.
     if (session.paused() || session.ended || readAloud()) return;
-    announce(session, lineId, version, prior === null ? reasons : merged(prior.reasons, reasons));
+    if (prior !== null) {
+      announce(session, lineId, version, merged(prior.reasons, reasons), prior.course);
+      return;
+    }
+    const known = { quantity: before?.quantity ?? 0, discountPaise: before?.discountPaise ?? 0 };
+    announce(session, lineId, version, reasons, { known, held: false, worded: false });
   };
 
   const lineChanged = (event: LineChangedEvent, session: FlowSession): void => {
@@ -387,12 +489,13 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
     const discountChanged = before !== null && before.discountPaise !== after.discountPaise;
     const watch =
       watched?.lineId === after.lineId ? followWatch(after) : { tells: null, ended: false };
-    tell(session, after.lineId, after.version, {
+    const reasons: Reasons = {
       watch: watch.tells,
       repeat: repeats && cause === 'scan' && after.quantity >= 2,
       discount: discounts && !removed && discountChanged,
       watchEnded: watch.ended,
-    });
+    };
+    tell(session, after, reasons, before);
   };
 
   const availabilityChanged = (view: BasketView, session: FlowSession): void => {
@@ -417,14 +520,16 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
       return;
     }
     // A change of the watched line missed while the view could not hear its events.
+    const before = current.known;
     const watch = followWatch(line);
     if (watch.tells === null) return;
-    tell(session, line.lineId, line.version, {
+    const reasons: Reasons = {
       watch: watch.tells,
       repeat: false,
       discount: false,
       watchEnded: watch.ended,
-    });
+    };
+    tell(session, line, reasons, before);
   };
 
   const hear = (notice: BasketNotice): void => {
@@ -449,7 +554,22 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
     if (readAloud() && following !== null) dropWaiting(following.session);
   });
 
-  const dialog: AlertsDialog = {
+  const dialog: AlertsDialog & AlertsTold = {
+    said(states: () => readonly Question[]): void {
+      // One that has its words goes by what was known then, also when it is this very line.
+      const open = [...waiting.values()].filter(({ course }) => !course.worded);
+      if (open.length === 0) return;
+      const stated = states();
+      if (stated.length === 0) return;
+      const view = facades.query.view();
+      if (!view.available) return;
+      const telling = tellingStated(view, stated, false);
+      for (const { lineId, course } of open) {
+        const line = lineIn(view, lineId);
+        if (line !== undefined) course.known = learnt(line.item, course.known, telling);
+      }
+    },
+
     start(session: FlowSession): void {
       if (following !== null) {
         // One subscription per call, however often the call starts following.

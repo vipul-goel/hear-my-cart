@@ -336,6 +336,54 @@ describe.each(onEvents)(
   },
 );
 
+/** The register stops sending the bill, the call says so by itself, and the bill is sent again. */
+async function safetyLineSaid(call: QuestionCall): Promise<void> {
+  call.fakes.register.setAvailability('stale');
+  await call.pass(1_000);
+  call.fakes.register.setAvailability(null);
+  await call.pass(0);
+  expect(call.heard(), 'the safety line alone').toEqual([
+    'There is a connection problem. I cannot give current bill details right now.',
+  ]);
+}
+
+/**
+ * The bill of a solo demo is always live, so that line is not said there. What came of a request is:
+ * the caller cuts it off, hears the next question to its end, and then the line is said again.
+ */
+async function outcomeSaidAgain(call: QuestionCall): Promise<void> {
+  const draft = call.kind === 'draft';
+  const outcome = draft
+    ? 'The cashier declined your request for instant coffee. Two packets are on the register.'
+    : 'The cashier would like to check the item with you.';
+  await call.press(draft ? '1' : '2');
+  await call.hearOutcome();
+  await call.pass(3_000);
+  call.heard();
+  const open = call.fakes.requests.sent().at(-1);
+  if (open === undefined) throw new Error('No request was sent.');
+  call.fakes.requests.update(
+    open.requestId,
+    draft ? { status: 'DECLINED', decision: 'declined' } : { status: 'DISCUSS' },
+  );
+  await call.pass(1_000);
+  expect(call.heard()[0], 'the outcome, the first time').toBe(outcome);
+  await call.player.startPlaying({ pass: call.pass });
+  if (draft) {
+    await call.player.cutBySound();
+    await call.draftRead();
+  } else {
+    await call.player.cutWithKey('6', { pass: call.pass });
+    expect(call.heard().at(-1), 'the offer again').toBe(call.question);
+  }
+  call.sentenceMs = 100;
+  await call.hearOut();
+  call.sentenceMs = Number.POSITIVE_INFINITY;
+  expect(call.heard(), 'nothing came while the question played').toEqual([]);
+  await call.pass(1_500);
+  expect(call.heard(), 'the outcome alone').toEqual([outcome]);
+}
+
 describe.each(settings)(
   '[T06][F05] %s: a yes that did not count for another reason',
   (_t, setting) => {
@@ -354,20 +402,9 @@ describe.each(settings)(
     });
 
     it('[T06][F05] after something else was said since the question: the line of before', async () => {
-      // An alert is told only to a shopper who does not have every item read.
-      const call = await heardOut({ ...setting, readsNothing: true });
-      call.reply('Follow the tea.', (context) => {
-        const tea = context.candidates.find(({ label }) => /\btea\b/i.test(label));
-        return answerWith(
-          tea === undefined ? { kind: 'clarify' } : { kind: 'watch', ref: tea.ref },
-        );
-      });
-      await call.answer('Follow the tea.');
+      const call = await heardOut(setting);
       await call.untilArmed();
-      call.heard();
-      call.fakes.register.setQuantity('TEA', 2);
-      await call.pass(1_000);
-      expect(call.heard(), 'an alert alone').toEqual([expect.stringMatching(/\btea\b/i)]);
+      await (setting.mode === 'staffed' ? safetyLineSaid : outcomeSaidAgain)(call);
       await call.hearOut();
       await call.pass(4_000);
       await call.words('Yes.');

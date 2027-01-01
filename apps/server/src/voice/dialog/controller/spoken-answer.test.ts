@@ -26,7 +26,6 @@ import type { DialogDeps, Resolution } from '../types.js';
 import { createConversationFlow } from './index.js';
 import { JUST_ANSWERED_MS } from './just-answered.js';
 import {
-  BREAD,
   CANNOT_HELP_REQUEST_OPEN,
   COFFEE,
   HELP_IN_OTHER_WORDS,
@@ -87,8 +86,9 @@ const HOW_MANY = 'How many should remain?';
 const SAY_AGAIN = 'I did not catch that. Please say it again.';
 const TIMED_OUT =
   'That request timed out. Nothing was sent. You can ask for it again to hear a fresh readback.';
-/** Said by itself when a second loaf is scanned, once repeat alerts are on. */
-const ALERT = 'Two loaves of bread are on the register.';
+/** Said by itself as the register stops sending the bill, and after three platform errors in a row. */
+const NO_BILL_DETAILS =
+  'There is a connection problem. I cannot give current bill details right now.';
 /** Said in place of a draft's reading while the bill cannot be checked. */
 const WITHHELD =
   'I cannot check the bill right now, so I cannot read your request back. Nothing was sent. Say repeat to try again, or say no to cancel it.';
@@ -221,12 +221,14 @@ async function openedWith(
   return { h, resolver };
 }
 
-/** A second loaf is scanned, and the call says so by itself. */
-async function alertSaid(h: ConversationHarness): Promise<readonly string[]> {
-  h.fakes.register.scan(BREAD);
+/** The register stops sending the bill, the call says so by itself, and the bill is sent again. */
+async function safetyLineSaid(h: ConversationHarness): Promise<readonly string[]> {
+  h.fakes.register.setAvailability('stale');
   await h.settle(3_000);
+  h.fakes.register.setAvailability(null);
+  await h.settle();
   const said = h.fresh();
-  expect(said).toEqual([ALERT]);
+  expect(said).toEqual([NO_BILL_DETAILS]);
   return said;
 }
 
@@ -524,17 +526,17 @@ interface Since {
 
 /** Said by the call itself: the question is not read again at once, and still stands. */
 const BY_ITSELF: readonly Since[] = [
-  { since: 'an alert', says: (h) => alertSaid(h) },
+  { since: 'the safety line', says: (h) => safetyLineSaid(h) },
   {
-    since: 'an answered total was corrected',
+    since: 'an answered total, and the safety line after three errors of the platform in a row,',
     says: async (h, resolver) => {
       resolver.next = TOTAL;
       expect((await answer(h, 'What is the total?')).at(-1)).toBe(REMOVAL);
       await hearToTheEnd(h);
-      h.fakes.register.setQuantity(RICE, 2);
+      for (let error = 0; error < 3; error += 1) h.callSession.onMessage(inbound(PLATFORM_ERROR));
       await h.settle(3_000);
       const said = h.fresh();
-      expect(said).toHaveLength(1);
+      expect(said).toEqual([NO_BILL_DETAILS]);
       return said;
     },
   },
@@ -914,7 +916,7 @@ describe('[T06] the caller answers a question that the call asked back', () => {
 
   it('[T06][F05] a line said since the question back: the yes is the gate’s, and does not count', async () => {
     const { h } = await askedBack(DRAFT);
-    await alertSaid(h);
+    await safetyLineSaid(h);
     expect(await answer(h, 'Yes.')).toEqual([DRAFT.notCounted, REMOVAL]);
     // The words that the call asked back about are not worked out yet, which the gate looks at first.
     expect(answersLogged(h).at(-1)).toEqual({ answer: 'yes', result: 'held' });
@@ -950,7 +952,7 @@ describe('[T06] the caller answers a question that the call asked back', () => {
 
   it('[T06][F05] a no when something else was said since names no request, and still cancels', async () => {
     const { h } = await askedBack(DRAFT);
-    await alertSaid(h);
+    await safetyLineSaid(h);
     expect(await answer(h, 'No.')).toEqual([DRAFT.cancelled]);
   });
 });
@@ -971,14 +973,13 @@ describe('[T06] a caller who says nothing after the question', () => {
   it('[T06][F05] hears the question again, with no line before it, when the call has said something by itself since', async () => {
     const { h } = await openedWith(DRAFT);
     await hearToTheEnd(h);
-    // An alert waits until the caller has been quiet, and then for others like it.
     await h.settle(quietMs(h));
-    h.fakes.register.scan(BREAD);
-    await h.settle(coalesceMs(h) - 1);
     expect(h.fresh()).toEqual([]);
-    await h.settle(1);
-    expect(h.fresh()).toEqual([ALERT]);
-    await h.settle(estimatedSpeakingMs(ALERT) + SILENCE_MS - 1);
+    h.fakes.register.setAvailability('stale');
+    await h.settle();
+    expect(h.fresh()).toEqual([NO_BILL_DETAILS]);
+    h.fakes.register.setAvailability(null);
+    await h.settle(estimatedSpeakingMs(NO_BILL_DETAILS) + SILENCE_MS - 1);
     expect(h.fresh()).toEqual([]);
     await h.settle(1);
     expect(h.fresh()).toEqual([REMOVAL]);

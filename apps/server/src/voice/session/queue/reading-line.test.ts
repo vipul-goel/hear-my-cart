@@ -89,7 +89,7 @@ describe('[F03][T05] a line of the reading in the speech queue: its place', () =
     expect(f.capture.textWithoutOwnedNumbers()).not.toContain('Bread');
   });
 
-  it('[F03][T05] is none of the priorities that can be said while a confirmation is pending', () => {
+  it('[F03][T05] is none of the four other priorities, but one of its own', () => {
     expect(SPEECH_PRIORITIES as readonly string[]).not.toContain('reading');
     expect(SPEECH_PRIORITIES).toHaveLength(4);
   });
@@ -213,18 +213,22 @@ describe('[F03][T05] a line of the reading in the speech queue: its place', () =
 });
 
 describe('[F05][T06] a line of the reading in the speech queue: never while a confirmation is pending', () => {
-  it('[F05][T06] every other priority is sent as ever, and the reading waits however long it takes, then goes once the confirmation is over', () => {
+  it('[F05][T06] the safety line, an outcome and an answer are sent as ever; an alert and the reading wait however long it takes, and once the confirmation is over each goes once, the alert first', () => {
     const f = fixture();
     f.waits = () => true;
     f.say('reading', 'Tea.');
     for (const priority of SPEECH_PRIORITIES) f.say(priority, priority);
     f.scheduler.advanceBy(60_000);
-    expect(f.tokens()).toEqual([...SPEECH_PRIORITIES]);
-    expect(f.queue.waiting()).toBe(1);
+    const meanwhile = ['safety', 'outcome', 'answer'];
+    expect(f.tokens()).toEqual(meanwhile);
+    expect(f.queue.waiting()).toBe(2);
     f.waits = () => false;
     f.queue.confirmationOver();
     f.say('outcome', 'Sent to the cashier.');
-    expect(f.sent()).toEqual([...SPEECH_PRIORITIES, 'Sent to the cashier.', 'Tea.']);
+    const all = [...meanwhile, 'Sent to the cashier.', 'alert', 'Tea.'];
+    expect(f.sent()).toEqual(all);
+    f.scheduler.advanceBy(60_000);
+    expect(f.tokens(), 'each once').toEqual(all);
   });
 
   it('[F05][T06] a confirmation that begins after the line was queued, in the same moment, holds it', () => {

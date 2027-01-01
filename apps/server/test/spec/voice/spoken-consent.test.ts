@@ -745,12 +745,25 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: what else must hold', (kind) =
     expectConfirmedOnce(call);
   });
 
-  it.each(SPEECH_PRIORITIES)(
+  const OTHER = 'A made-up line about something else.';
+
+  /** Every line that the call can say while the question waits. An alert is none, and comes below. */
+  const OTHERS: readonly (readonly [what: string, say: (call: Armed) => void])[] = [
+    ...SPEECH_PRIORITIES.filter((priority) => priority !== 'alert').map(
+      (priority) =>
+        [
+          priority,
+          (call: Armed) => call.h.session.speech.say({ priority, render: () => OTHER }),
+        ] as const,
+    ),
+    ['a line beside the conversation', (call) => call.h.session.speech.sayAside?.(() => OTHER)],
+  ];
+
+  it.each(OTHERS)(
     '[T06] a yes after another line of the call (%s) answers that line, not the question; a 1 still confirms',
-    (priority) => {
-      const OTHER = 'A made-up line about something else.';
+    (_what, sayOther) => {
       const spoken = armed(kind);
-      spoken.h.session.speech.say({ priority, render: () => OTHER });
+      sayOther(spoken);
       spoken.h.scheduler.advanceBy(QUIET_MS);
       expect(spoken.h.port.texts().at(-1)).toBe(OTHER);
       const from = spoken.h.port.messages.length;
@@ -758,12 +771,33 @@ describe.each(KINDS)('[T06] a spoken yes to a %s: what else must hold', (kind) =
       expectAskedAgain(spoken, 'not-last-said', from);
 
       const pressed = armed(kind);
-      pressed.h.session.speech.say({ priority, render: () => OTHER });
+      sayOther(pressed);
       pressed.h.scheduler.advanceBy(QUIET_MS);
       press(pressed.h, '1');
       expectConfirmedOnce(pressed);
     },
   );
+
+  it('[T06] an alert is not said before the answer, so a yes counts, and a 1 as well; it comes once after that', () => {
+    const answers: readonly ((call: Armed) => void)[] = [
+      (call) => {
+        sayInTime(call);
+      },
+      (call) => {
+        press(call.h, '1');
+      },
+    ];
+    for (const answer of answers) {
+      const call = armed(kind);
+      call.h.session.speech.say({ priority: 'alert', render: () => OTHER });
+      call.h.scheduler.advanceBy(QUIET_MS);
+      expect(call.h.port.count(OTHER), 'before the answer').toBe(0);
+      answer(call);
+      expectConfirmedOnce(call);
+      call.h.scheduler.advanceBy(60_000);
+      expect(call.h.port.count(OTHER), 'after it').toBe(1);
+    }
+  });
 
   it('[T06] a line that waits and was not said yet does not stand between the question and a yes', () => {
     const call = armed(kind);

@@ -4,9 +4,14 @@ import type { BasketFacts, BasketNotice, BasketView, Question } from '../../../s
 import type { Utterance, UtteranceId } from '../types.js';
 import { statedFrom } from './stated.js';
 import {
+  correctionDue,
   heardUpTo,
   judged,
   questionsOwed,
+  settledBy,
+  stillWatched,
+  unsaid,
+  withHeld,
   withStatement,
   withTold,
   type Statement,
@@ -47,10 +52,20 @@ import type { CreateSpokenFacts, FactsSession, SaidLine } from './types.js';
  *   the quiet window after, and while an interrupted outcome waits, and sends it after everything
  *   else. An alert about the same change is ahead of it, however long that one is held, and is told
  *   here first (`waitAgain`). It is no optional alert: no alert setting is asked, and in pause mode,
- *   where the queue holds alerts, it is an `answer`, also when speech is paused while it waits. The
- *   queue holds no answer, so it is then said before an interrupted outcome that waits. An alert
- *   about the same change that the pause finds waiting is said after it, once speech is on again,
- *   and tells the quantity a second time: a false amount does not wait for that.
+ *   where the queue holds alerts, it is an `answer`, also when speech is paused while it waits. An
+ *   answer does not wait for quiet, so it is then said before an interrupted outcome that waits. An
+ *   alert about the same change that the pause finds waiting is said after it, once speech is on
+ *   again, and tells the quantity a second time: a false amount does not wait for that. Only an
+ *   alert that a confirmation had held back by then leaves out what was told (`dialog/alerts`).
+ * - Not between a question and its yes: a yes after any other line than the question does not count.
+ *   So at either priority the line is marked (`Utterance.corrects`), and the queue holds it while a
+ *   confirmation is pending and says everything else before it, an answer as well. Once that is over
+ *   it goes as it would have gone. The values said stay owed meanwhile, however long ago their lines
+ *   ended, and what is put right is decided as the line is worded: nothing that any line has told
+ *   since, and nothing when the bill is back to what was said (`told.ts`). A correction with nothing
+ *   left to say gives no words, and the queue drops it. While it waits it is queued anew as ever: for
+ *   each change, and for each line that is told here unless speech is paused. The question and its
+ *   readings are not told here.
  * - Once it is sent it is not said again when the caller cuts it, which may be before it starts, as
  *   the line it corrects may be playing still: only a request's outcome is kept for that
  *   (docs/FEATURES.md, F08 and section 6.6; docs/TRD.md, section 9.2). A 7 then gives the last
@@ -90,7 +105,8 @@ const SETTLE_MS = 900;
 
 /**
  * The longest wait from the first change that calls for a correction, in milliseconds, when more
- * changes keep coming. With it, a correction that nothing holds back is sent within two seconds.
+ * changes keep coming. With it, a correction that nothing holds back is sent within two seconds. A
+ * question that waits for its yes is such a thing, as the caller's own speech is.
  */
 const LONGEST_WAIT_MS = 1500;
 
@@ -187,30 +203,35 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
   };
 
   /**
-   * Looks at what was told against the bill, and says whether a correction is owed; one that is no
-   * longer owed is taken back. Only what may still be playing is looked at, what is already owed a
-   * correction, and, the first time the facts are back, what was kept for them.
+   * Looks at what was told against the bill, and says whether a correction is owed, or waits for a
+   * confirmation; one that is no longer owed and does not wait is taken back. Only what may still be
+   * playing is looked at, what is already owed a correction, and, the first time the facts are back,
+   * what was kept for them.
    */
   const look = (view: BasketFacts): boolean => {
     const now = deps.clock.now();
-    const watched = ({ owed, until }: Statement): boolean => owed || until >= now;
-    const kept = withheld ? statements : statements.filter(watched);
+    const kept = withheld ? statements : stillWatched(statements, now);
     withheld = false;
     // A lower revision is another basket's, which says nothing about what was told of this one.
     const sameBasket = kept.every(({ revision }) => revision <= view.revision);
-    statements = sameBasket ? heardUpTo(judged(kept, view).filter(watched), heard) : [];
-    const correct = statements.some(({ owed }) => owed);
-    if (!correct) takeBack();
-    return correct;
+    statements = sameBasket ? heardUpTo(stillWatched(judged(kept, view), now), heard) : [];
+    const due = correctionDue(statements);
+    if (!due) takeBack();
+    return due;
   };
 
   /**
    * One correction. Which questions it answers is settled as it is first sent; said again, by 7 or
-   * after a platform error, it answers the same ones from the bill as it is then.
+   * after a platform error, it answers the same ones from the bill as it is then. When a confirmation
+   * holds it back, which it can also do once the line has its words, nobody heard it: then that is
+   * open until it is worded anew, and `waits` is told that the line is still in the queue.
    */
-  const correction = (priority: Utterance['priority']): Utterance => {
+  const correction = (priority: Utterance['priority'], waits: () => void): Utterance => {
     let questions: readonly Question[] | null = null;
     let stated: readonly Question[] = [];
+    /** What the last wording put right, and the place of this line among those that were told. */
+    let corrected: readonly Statement[] = [];
+    let nth = 0;
     const render = (): string => {
       stated = [];
       // The read may deliver a notice, so it comes before anything here is settled.
@@ -222,25 +243,48 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
         if (!view.available) return '';
         look(view);
         questions = questionsOwed(statements, view);
-        statements = statements.filter(({ owed }) => !owed);
+        ({ corrected, left: statements } = settledBy(statements));
       }
       const answers = questions.map((question) => deps.words.answer(view, question));
       const words = saidOnce(answers).join(' ');
       stated = statedFrom(view, ...questions);
       correcting = first && words.length > 0;
+      nth = lines + 1;
       return words;
     };
-    return { priority, render: () => guarded(render, ''), states: () => stated };
+    const heldBack = (): void => {
+      if (stopped) return;
+      if (questions === null) statements = withHeld(statements);
+      else {
+        questions = null;
+        statements = unsaid(statements, corrected, nth);
+      }
+      waits();
+    };
+    return {
+      priority,
+      corrects: true,
+      render: () => guarded(render, ''),
+      states: () => stated,
+      heldBack: () => {
+        guarded(heldBack, undefined);
+      },
+    };
   };
 
   const queueCorrection = (since: number): void => {
     pending = null;
     if (stopped || session === null || session.ended) return;
     const priority = session.paused() ? 'answer' : 'alert';
-    // Never with a coalescing key: the conversation tells the correction from every other alert by
-    // that (`noteStated` in `dialog/controller/conversation.ts`).
-    const id = session.speech.say(correction(priority));
-    pending = { since, timer: null, line: { id, priority } };
+    let line: Pending['line'] = null;
+    // Never with a coalescing key (see the header).
+    const id = session.speech.say(
+      correction(priority, () => {
+        pending ??= { since, timer: null, line };
+      }),
+    );
+    line = { id, priority };
+    pending = { since, timer: null, line };
   };
 
   /**
@@ -291,8 +335,7 @@ export const createSpokenFacts: CreateSpokenFacts = (deps) => {
 
   /** No fact can be given: what may be playing now is kept, and nothing is said of it. */
   const withhold = (): void => {
-    const now = deps.clock.now();
-    if (!withheld) statements = statements.filter(({ owed, until }) => owed || until >= now);
+    if (!withheld) statements = stillWatched(statements, deps.clock.now());
     withheld = true;
     takeBack();
   };

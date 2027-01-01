@@ -60,25 +60,30 @@ declare const utteranceIdBrand: unique symbol;
 export type UtteranceId = string & { readonly [utteranceIdBrand]: true };
 
 /**
- * Highest first: the priorities of the lines that can be said while a confirmation is pending. The
- * reading of the bill is none of them, since nothing of it is sent then (`SpeechPriority`).
+ * Highest first: the priorities of everything that the call says but the reading of the bill, which
+ * comes after all of them (`SpeechPriority`).
  */
 export const SPEECH_PRIORITIES = ['safety', 'outcome', 'answer', 'alert'] as const;
 /**
  * - `safety`: a safety or feed-loss notice;
  * - `outcome`: the outcome of a confirmed request;
- * - `answer`: a direct answer, a prompt, a menu or a readback;
- * - `alert`: an optional alert. Held while the caller speaks and for the quiet window after;
- *   not spoken in pause mode;
+ * - `answer`: a direct answer, a prompt, a menu or a readback. In pause mode, the correction of a
+ *   value already said as well (`Utterance.corrects`);
+ * - `alert`: an optional alert, or the correction of a value already said. Held while the caller
+ *   speaks and for the quiet window after; not spoken in pause mode;
  * - `reading`: a line in which the call reads the bill aloud by itself. It comes after every other
  *   priority, and an interrupted outcome that waits to be said again goes first. It is held while the
- *   caller speaks and for the quiet window after, as an alert is. The speech queue itself also holds
- *   it while the consent gate has a confirmation pending, or cannot say whether it has: nothing of the
- *   reading is ever sent between a question and its yes, whoever queued the line and whenever. Pause
- *   mode does not hold it, and an alert that pause mode holds does not either. The queue never says it
- *   again itself, after an interruption or a platform error: the flow is told of both
- *   (`CallFlow.linesCut`). It is dropped once the call is being ended. The `speechSent` log line names
- *   it by this word.
+ *   caller speaks and for the quiet window after, as an alert is. Pause mode does not hold it, and an
+ *   alert that pause mode holds does not either. The queue never says it again itself, after an
+ *   interruption or a platform error: the flow is told of both (`CallFlow.linesCut`). It is dropped
+ *   once the call is being ended. The `speechSent` log line names it by this word.
+ *
+ * A yes counts only while the question is the last thing said. So the speech queue itself holds an
+ * alert, a line of the reading and a correction, whatever its priority, while the consent gate has a
+ * confirmation pending, whoever queued the line and whenever. It holds nothing else for that: no safety
+ * line, no outcome, and no other line at the `answer` priority, which may be one that nobody asked for,
+ * as the review total is. When the gate cannot say whether it has one pending, a correction is said
+ * and the other two are held.
  */
 export type SpeechPriority = (typeof SPEECH_PRIORITIES)[number] | 'reading';
 
@@ -149,6 +154,31 @@ export interface Utterance {
    * line (`metrics/types.ts`). It changes nothing about when or whether the line is said.
    */
   readonly verifiedAt?: number;
+  /**
+   * True on the correction of a value that the call has already said (`facts/record.ts`), at either of
+   * its two priorities. The call says it by itself, so the speech queue holds it while a confirmation
+   * is pending. At the `answer` priority this mark alone tells it from an answer that the caller asked
+   * for, and it is sent after every such answer that waits. At `safety` and `outcome`, and on a line of
+   * the consent gate, it does nothing: none of those is ever held. It can only have a line held or sent
+   * later, and it is no consent.
+   */
+  readonly corrects?: boolean;
+  /**
+   * For an alert, a line of the reading and a correction: called by the speech queue, as it sends what
+   * it can, each time it passes this line over because a confirmation is pending, also when the line
+   * had its words already. None of them was heard then. The line stays in the queue, and is worded
+   * anew once the confirmation is over. What it was to tell may have been told by then, or the bill may
+   * be back to what it was; `render` may give no words for that, and the queue drops the line with no
+   * warning. Called for a copy of the line after a platform error too, and not for one that `repeat`
+   * says again. It takes notes and no other step. One that throws is passed by.
+   */
+  readonly heldBack?: () => void;
+  /**
+   * True for a line that is queued in the place of one that was held back (`heldBack`), as when the
+   * bill changed once more meanwhile. It may have nothing left to tell either: then it is dropped with
+   * no warning, as that one would have been. It changes nothing about when the line is sent.
+   */
+  readonly heldBefore?: boolean;
 }
 
 /** An utterance whose last text token has been handed to the socket. */
@@ -166,8 +196,8 @@ export interface SentUtterance {
  * oldest first within a priority. The queue never talks over the caller with an alert or a line of
  * the reading, keeps an outcome that was interrupted and says it again at the next pause in the
  * conversation before any of those, and queues unsent speech again after a platform error, a line of
- * the reading excepted. It sends no line of the reading while a confirmation is pending
- * (`SpeechPriority`).
+ * the reading excepted. While a confirmation is pending it sends no alert, no line of the reading and
+ * no correction of a value already said (`SpeechPriority`), and such a line holds up nothing behind it.
  */
 export interface SpeechQueue {
   /** Queues an utterance and returns the id it is sent under. */
@@ -247,7 +277,7 @@ export interface FlowSpeechQueue extends SpeechQueue {
    * Optional: without it, every line that `waiting` counts may be one. Whether something waits that
    * the queue says before a line of the reading: a line of another priority, also in its coalescing
    * window, or an interrupted outcome that it keeps. An alert that pause mode holds is none, since the
-   * reading does not wait for it.
+   * reading does not wait for it. One that waits for a confirmation is: the reading waits for the same.
    */
   readonly aheadOfReading?: () => boolean;
 }

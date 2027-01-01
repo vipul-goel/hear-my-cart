@@ -15,7 +15,8 @@ import type { FlowSpeechQueue, SpeechPriority } from '../types.js';
  *   priority, in the place of one still waiting;
  * - one correction for what the bill no longer backs of a line that may still have been playing as
  *   the bill changed, at the `alert` priority, or `answer` while speech is paused. A change that
- *   comes later is a routine one, and gets no words here.
+ *   comes later is a routine one, and gets no words here. The line is marked as a correction
+ *   (`Utterance.corrects`), so that the speech queue says it only once no question waits for its yes.
  *
  * The conversation is built with one record per call and tells it three things:
  * - `noticed`: every notice of the call's query facade, from the start of the call until it is
@@ -163,9 +164,9 @@ export interface SpokenFacts {
   /**
    * One line rendered to words (see the header). Called inside the speech queue's send, before the
    * socket takes the line: it reads and notes. It also withdraws the correction that waits in the
-   * queue when this line leaves nothing to correct, and otherwise may withdraw it and queue it
-   * again, behind what was queued since and at the priority for speech paused or not as it is then.
-   * A line it queues here is sent after this one.
+   * queue, for a confirmation as well, when this line leaves nothing to correct, and otherwise may
+   * withdraw it and queue it again, behind what was queued since and at the priority for speech
+   * paused or not as it is then. A line it queues here is sent after this one.
    *
    * What it gives back, if anything, is called once the line was reported as finished: the caller has
    * heard it, and every line before it is over too. What they told is corrected no more then, but for

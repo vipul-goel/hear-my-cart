@@ -1128,14 +1128,14 @@ describe('[T13] a correction and what the caller does', () => {
     }
   });
 
-  /** When the reading of the removal is heard to the end: before the correction is sent, or after. */
+  /** When the reading of the removal is heard to the end: before the correction is due, or after. */
   it.each([
-    ['is said as the readback may still be playing', 3_000, false],
-    ['is said as the readback waits for its 1', 2_000, false],
-    ['is said, with speech paused, as the readback may still be playing', 3_000, true],
-    ['is said, with speech paused, as the readback waits for its 1', 2_000, true],
+    ['is due as the readback may still be playing', 3_000, false],
+    ['is due as the readback waits for its 1', 2_000, false],
+    ['is due, with speech paused, as the readback may still be playing', 3_000, true],
+    ['is due, with speech paused, as the readback waits for its 1', 2_000, true],
   ])(
-    '[T13][T06] a correction that %s takes nothing from the confirmation: the caller’s fresh 1, which cuts it, sends the request exactly once, and 3 gives the current total (EC-PAUSE-12)',
+    '[T13][T06] a correction that %s takes nothing from the confirmation: it is said only after the caller’s fresh 1, which sends the request exactly once, and 3 gives the current total (EC-PAUSE-12)',
     async (_when, finished, paused) => {
       const c = await linkedCall();
       if (paused) await pause(c);
@@ -1190,9 +1190,11 @@ describe('[T13] a correction and what the caller does', () => {
             ? `${REMOVAL_QUESTION} Press 1 for yes, 2 for no.`
             : `${REMOVAL_QUESTION} Please say yes to send it, or no to cancel it.`,
         ],
-        [1_900 + SETTLED_MS, TOTAL_1300],
         [sendsAt, SENDING],
-        // The caller cut this outcome, so it is kept and said again.
+        // It has been due since the bill settled and waited only for the answer. A key is no speech,
+        // so no quiet window holds it after the 1.
+        [sendsAt, TOTAL_1300],
+        // The caller cut both. The outcome is kept and said again; the total is there for the asking.
         [sendsAt + 1_000 + QUIET_MS, SENDING],
         [20_000, TOTAL_1300],
       ]);

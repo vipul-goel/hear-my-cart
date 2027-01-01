@@ -47,7 +47,7 @@ describe.each(TRACKERS)('[F05][T06] $name: the reading while a question waits', 
     expect(after(h, 44_000)).not.toContain(TEA);
   });
 
-  it('[F05][T06] a line queued at any time while the question waits is not sent, while every other line is', () => {
+  it('[F05][T06] a line queued at any time while the question waits is not sent, and neither is an alert, while an answer and an outcome are; once the question is over each of the two comes once', () => {
     const h = harness(track);
     h.asking();
     h.say('reading', TEA);
@@ -56,11 +56,12 @@ describe.each(TRACKERS)('[F05][T06] $name: the reading while a question waits', 
     h.scheduler.advanceBy(5_000);
     h.say('outcome', 'An outcome.');
     const sent = after(h, 5_000);
-    expect(sent).toEqual(
-      expect.arrayContaining(['An answer.', 'Milk was scanned.', 'An outcome.']),
-    );
+    expect(sent).toEqual(expect.arrayContaining(['An answer.', 'An outcome.']));
+    expect(sent).not.toContain('Milk was scanned.');
     expect(sent).not.toContain(TEA);
     expect(h.session.gate.pending()).not.toBeNull();
+    h.session.gate.end('cancelled');
+    expect(after(h, 60_000)).toEqual(['Milk was scanned.', TEA]);
   });
 
   it('[F05][T06] an interrupted readback, words that are no answer, a platform error and a repeat, all with the question open: nothing of the reading', () => {

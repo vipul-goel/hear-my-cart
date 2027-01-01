@@ -120,8 +120,11 @@ import { createUnheardSpeech } from './unheard.js';
  * was sent last, asides and the gate's own left out. So a flow learns on every tracker that a line of
  * its own may not have been heard. It is told after everything else that the message does.
  *
- * A line of the reading of the bill is sent only while the gate has nothing pending. The queue asks
- * the gate for that itself, and the session tells it when a confirmation is over.
+ * A line of the reading of the bill, an alert and the correction of a value already said are sent only
+ * while the gate has nothing pending. So none of them comes between a question and its yes, which
+ * would then not count. The queue asks the gate for that itself, whatever the flow does, and the
+ * session tells it when a confirmation is over. The gate knows nothing of it: a yes after any other
+ * line than the question still sends nothing, whoever said that line.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
  * reaches its basket. A caller utterance that ends after that is handed to the flow marked
