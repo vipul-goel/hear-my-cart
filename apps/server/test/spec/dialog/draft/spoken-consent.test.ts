@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   ALREADY_SENT,
   DRAFTS,
@@ -1004,7 +1005,7 @@ describe.each(titledSettings(DRAFTS))('[T06] %s: a change of what is asked', (_t
     await call.answer('Yes.');
     call.expectOnce();
     const tea = call.fakes.register.line('TEA');
-    expect(call.fakes.requests.sent().at(-1)?.lineId).toBe(tea?.lineId);
+    expect(call.fakes.requests.sent().map(lineChange).at(-1)?.lineId).toBe(tea?.lineId);
   });
 
   it('[T06] the bill cannot be checked: a yes sends nothing, and no question is read from an old bill', async () => {

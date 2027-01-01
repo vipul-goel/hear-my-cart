@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { OpenQuestion } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { statedByOpen } from '../../session/facts/index.js';
 import { openAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import type { Beside, LeftRequest, Resolution } from '../types.js';
@@ -412,7 +413,8 @@ describe('[T06] what stands beside a request changes nothing about it', () => {
     await hearToTheEnd(h);
     await h.utter('Yes.');
     await h.settle();
-    expect(h.fakes.requests.sent().map(({ lineId }) => lineId)).toEqual([lineOf(h, TEA).lineId]);
+    const sentFor = h.fakes.requests.sent().map((sent) => lineChange(sent).lineId);
+    expect(sentFor).toEqual([lineOf(h, TEA).lineId]);
   });
 
   it('[T06][F05] a yes after the question back is its answer, and no yes to a request that waits', async () => {

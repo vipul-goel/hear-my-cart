@@ -1,6 +1,7 @@
-import { CommandIdSchema, type Request } from '@hear-my-cart/contracts';
+import { CommandIdSchema, type LineRequest, type Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../services/requests/test-support.js';
 import { welcome } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import {
@@ -135,15 +136,15 @@ async function readyCallWithRequest(): Promise<ConversationHarness> {
   return h;
 }
 
-/** The request the call sent, as it stands now. */
-function sentRequest(h: ConversationHarness): Request {
+/** The request the call sent, which changes or reviews a line, as it stands now. */
+function sentRequest(h: ConversationHarness): LineRequest {
   const [sent] = h.fakes.requests.sent();
   if (sent === undefined) throw new Error('expected a request');
-  return sent;
+  return lineChange(sent);
 }
 
 /** What a request takes on when the cashier approves it. */
-function approval(h: ConversationHarness, request: Request): Partial<Request> {
+function approval(h: ConversationHarness, request: Request): Partial<LineRequest> {
   const now = h.scheduler.now();
   return {
     decision: 'approved',
@@ -153,7 +154,7 @@ function approval(h: ConversationHarness, request: Request): Partial<Request> {
 }
 
 /** The register removes the coffee as the request asked, and the request is verified on it. */
-function verifiedOnTheWrite(h: ConversationHarness, request: Request): void {
+function verifiedOnTheWrite(h: ConversationHarness, request: LineRequest): void {
   h.fakes.register.setQuantity('COF-I', 0);
   const view = h.fakes.query.view();
   if (!view.available) throw new Error('expected the bill');
@@ -780,7 +781,7 @@ function platformError(h: ConversationHarness): void {
  * A staffed call whose request the cashier approved and which then became uncertain: the uncertain
  * line is the line sent last, and it is not known to have finished.
  */
-async function uncertainSentLast(): Promise<{ h: ConversationHarness; request: Request }> {
+async function uncertainSentLast(): Promise<{ h: ConversationHarness; request: LineRequest }> {
   const h = await callWithRequest();
   const request = sentRequest(h);
   h.fakes.requests.update(request.requestId, {
@@ -847,7 +848,7 @@ const LONG_AFTER_MS = 60_000;
 /** What the register writes to the coffee of a request, and the request as that write meets it. */
 interface Write {
   readonly write: (h: ConversationHarness) => void;
-  readonly met: (h: ConversationHarness, request: Request) => Partial<Request>;
+  readonly met: (h: ConversationHarness, request: Request) => Partial<LineRequest>;
 }
 
 /** The coffee removed, as the request asked, by the approved command. */
@@ -1262,7 +1263,7 @@ describe('[T11][F06] the total left out of the first line, and the bill changes 
       throw new Error('expected a second request');
     }
     const removed = h.fakes.register.setQuantity('RIC', 0);
-    expect(removed.lineId, 'the line of the second request').toBe(second.lineId);
+    expect(removed.lineId, 'the line of the second request').toBe(lineChange(second).lineId);
     h.fakes.requests.update(second.requestId, {
       status: 'VERIFIED',
       origin: 'MANUAL',

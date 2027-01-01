@@ -41,7 +41,7 @@ const SENT = requestOf(SENT_DRAFT);
 const UNSENT = RequestIdSchema.parse('request-unsent');
 
 const heldDraft = (id: DraftId, lineVersion: number): DraftFacts =>
-  ({ draft: { draftId: id, lineVersion } }) as DraftFacts;
+  ({ draft: { draftId: id, lineVersion }, targetVersion: lineVersion }) as DraftFacts;
 const request = (requestId: RequestId, version = 1, status = 'QUEUED'): Request =>
   ({ requestId, version, status }) as Request;
 

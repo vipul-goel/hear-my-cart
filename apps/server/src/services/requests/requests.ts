@@ -8,10 +8,13 @@
  *   approval emits comes back to the caller unperformed. This module has no path to the executor
  *   or to the commands module, and sees the store's lanes and generations read only: it stores
  *   request books and nothing else. Only the cashier adapter runs a command.
- * - A draft, a discard and a submit act on the current generation of an open lane, and read the
- *   target line and the basket state from the store in the same synchronous step. A withdrawal is a
- *   task of the generation's serial queue, the one the register writes and approvals use, so it
- *   races an approval fairly. The hang-up of a call acts on any generation the store holds.
+ * - A draft, a discard and a submit act on the current generation of an open lane, and read what
+ *   the register shows of the target and the basket state from the store in the same synchronous
+ *   step. The target is a line for a change, a review and a topic about a line. For an addition it
+ *   is the item (`itemNow`): its active line, or that it has none, and the basket revision. A topic
+ *   alone has none. A withdrawal is a task of the generation's serial queue, the one the register
+ *   writes and approvals use, so it races an approval fairly. The hang-up of a call acts on any
+ *   generation the store holds.
  * - No request changes inside a step of the core. A draft, a discard, a submit or a hang-up
  *   called while the core performs a step (by a bus listener) throws and changes nothing; the
  *   listener acts once the step has returned. A withdrawal waits for its turn in the queue.
@@ -19,23 +22,30 @@
  *   the request's command in its lane's ledger and the lane's source health, and settles a verdict,
  *   all in one synchronous step. It runs when a request turns UNCERTAIN, and whenever the cashier
  *   adapter or the store asks: after a register write is recorded, after a lane step, and when a
- *   source turns live again.
+ *   source turns live again. An addition has no line to look for: its evidence is the active line
+ *   the basket has of its item. A topic has nothing to settle, so every one of these leaves it as it
+ *   is.
  * - Deadlines arrive from the store's timers, never through the serial queue, so a slow write
  *   never holds one up.
  */
-import type {
-  CommandId,
-  Draft,
-  DraftId,
-  LaneLabel,
-  Line,
-  LineId,
-  Request,
-  RequestCard,
-  RequestId,
-  Version,
+import {
+  isAddition,
+  isLineBound,
+  type Basket,
+  type CommandId,
+  type Draft,
+  type DraftId,
+  type LaneLabel,
+  type Line,
+  type LineId,
+  type Request,
+  type RequestCard,
+  type RequestId,
+  type Sku,
+  type Variant,
+  type Version,
 } from '@hear-my-cart/contracts';
-import { findLine } from '@hear-my-cart/domain/basket';
+import { activeLineFor, findLine } from '@hear-my-cart/domain/basket';
 import type { Catalog } from '@hear-my-cart/domain/catalog';
 import type { BasketScope, DraftTimer, RequestTimer, Step } from '@hear-my-cart/domain/effects';
 import { err, ok, type Result } from '@hear-my-cart/domain/kernel';
@@ -44,8 +54,13 @@ import {
   cardFor,
   findRequest,
   reduceRequests,
+  type AddItemProposal,
   type CardFacts,
   type DraftDiscardReason,
+  type ItemFacts,
+  type ItemNow,
+  type LineTopicProposal,
+  type PlainTopicProposal,
   type Proposal,
   type RequestAction,
   type RequestBook,
@@ -109,6 +124,17 @@ export interface RequestsCore {
   reconcileLane(lane: LaneEntry): void;
   /** A request or draft deadline fired. */
   deadline(timer: RequestTimer | DraftTimer): void;
+}
+
+/** What the register shows now of the item an addition names. */
+export function itemNow(
+  basket: Basket,
+  item: { readonly sku: Sku; readonly variant: Variant },
+): ItemNow {
+  return {
+    activeLine: activeLineFor(basket, item.sku, item.variant),
+    revision: basket.revision,
+  };
 }
 
 function turnedUncertain(before: RequestBook, after: RequestBook): boolean {
@@ -194,6 +220,44 @@ export function createRequestsCore(deps: RequestsCoreDeps): RequestsCore {
     };
   }
 
+  /** What the card of an addition shows of its item; null when the catalog does not have it. */
+  function itemFactsFor({ sku, variant }: AddItemProposal): ItemFacts | null {
+    const item = catalog.item(sku, variant);
+    if (item === null) return null;
+    return { itemName: item.name, size: item.size, unitPricePaise: item.unitPricePaise };
+  }
+
+  /** The draft the book holds after it was asked for one, or why it took none. */
+  function draftedBy(
+    generation: GenerationEntry,
+    action: Extract<RequestAction, { readonly type: 'draft' }>,
+  ): Result<Draft, RequestServiceRefusal> {
+    const { step: drafted } = step(generation, action);
+    if (drafted.outcome === 'rejected') return err(drafted.reason);
+    const stored = generation.book.draft;
+    return stored === null ? err('draftNotFound') : ok(stored.draft);
+  }
+
+  /**
+   * The submit of a stored draft, with what the register shows of its target now; null when the
+   * line it is bound to is not in the basket.
+   */
+  function submitOf(
+    { basket }: GenerationEntry,
+    draft: Draft,
+  ): Extract<RequestAction, { readonly type: 'submit' }> | null {
+    const { draftId } = draft;
+    const basketState = basket.state;
+    if (isLineBound(draft)) {
+      const line = findLine(basket, draft.lineId);
+      return line === null ? null : { type: 'submit', draftId, line, basketState };
+    }
+    if (isAddition(draft)) {
+      return { type: 'submit', draftId, item: itemNow(basket, draft), basketState };
+    }
+    return { type: 'submit', draftId, basketState };
+  }
+
   /** A listener may not change a request inside a step of the core: it acts after the step. */
   function outsideSteps(change: string): void {
     if (store.performing()) {
@@ -229,23 +293,47 @@ export function createRequestsCore(deps: RequestsCoreDeps): RequestsCore {
     draft(
       scope: BasketScope,
       lineId: LineId,
-      proposal: Proposal,
+      proposal: Proposal | LineTopicProposal,
     ): Result<Draft, RequestServiceRefusal> {
       outsideSteps('a draft');
       const generation = currentOf(scope);
       if (generation === null) return err('unknownBasket');
       const line = findLine(generation.basket, lineId);
       if (line === null) return err('lineNotFound');
-      const { step: drafted } = step(generation, {
+      return draftedBy(generation, {
         type: 'draft',
         line,
         proposal,
         facts: factsFor(line),
         basketState: generation.basket.state,
       });
-      if (drafted.outcome === 'rejected') return err(drafted.reason);
-      const stored = generation.book.draft;
-      return stored === null ? err('draftNotFound') : ok(stored.draft);
+    },
+
+    draftItem(scope: BasketScope, proposal: AddItemProposal): Result<Draft, RequestServiceRefusal> {
+      outsideSteps('a draft');
+      const generation = currentOf(scope);
+      if (generation === null) return err('unknownBasket');
+      return draftedBy(generation, {
+        type: 'draft',
+        item: itemNow(generation.basket, proposal),
+        proposal,
+        facts: itemFactsFor(proposal),
+        basketState: generation.basket.state,
+      });
+    },
+
+    draftTopic(
+      scope: BasketScope,
+      proposal: PlainTopicProposal,
+    ): Result<Draft, RequestServiceRefusal> {
+      outsideSteps('a draft');
+      const generation = currentOf(scope);
+      if (generation === null) return err('unknownBasket');
+      return draftedBy(generation, {
+        type: 'draft',
+        proposal,
+        basketState: generation.basket.state,
+      });
     },
 
     discardDraft(
@@ -266,14 +354,9 @@ export function createRequestsCore(deps: RequestsCoreDeps): RequestsCore {
       if (generation === null) return err('unknownBasket');
       const stored = generation.book.draft;
       if (stored === null || stored.draft.draftId !== draftId) return err('draftNotFound');
-      const line = findLine(generation.basket, stored.draft.lineId);
-      if (line === null) return err('lineNotFound');
-      const { step: submitted } = step(generation, {
-        type: 'submit',
-        draftId,
-        line,
-        basketState: generation.basket.state,
-      });
+      const action = submitOf(generation, stored.draft);
+      if (action === null) return err('lineNotFound');
+      const { step: submitted } = step(generation, action);
       if (submitted.outcome === 'rejected') return err(submitted.reason);
       const open = generation.book.open;
       return open === null ? err('notFound') : ok(open.request);

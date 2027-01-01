@@ -3,6 +3,7 @@ import { err } from '@hear-my-cart/domain/kernel';
 import { describe, expect, it } from 'vitest';
 
 import type { RequestFacade } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { createFailClosedPlaybackTracker, type FlowSession } from '../../session/index.js';
 import { ANSWER_AWAITED_MS, SILENCE_MS } from '../../session/call/silence.js';
 import {
@@ -892,7 +893,8 @@ describe('[T06] the caller answers a question that the call asked back', () => {
     await hearToTheEnd(h);
     await answer(h, 'Yes.');
     actedOn(h, DRAFT, 1);
-    expect(h.fakes.requests.sent().map(({ lineId }) => lineId)).toEqual([lineOf(h, RICE).lineId]);
+    const sentFor = h.fakes.requests.sent().map((sent) => lineChange(sent).lineId);
+    expect(sentFor).toEqual([lineOf(h, RICE).lineId]);
   });
 
   it('[T06][F05] a yes begun before the question back was sent is the gate’s, and does not count', async () => {

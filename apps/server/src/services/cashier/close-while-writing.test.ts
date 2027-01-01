@@ -10,6 +10,7 @@ import type { CommandResult, LaneLabel, Request } from '@hear-my-cart/contracts'
 import { describe, expect, it } from 'vitest';
 
 import type { CommitFault } from '../ports.js';
+import { lineChange } from '../requests/test-support.js';
 import {
   COFFEE,
   LANE_A,
@@ -394,7 +395,8 @@ describe('[T11] what still waits its turn', () => {
       // The approved write went to the old basket only.
       const kept = bench.store.snapshot(old)?.basket;
       expect(kept?.state).toBe('CLOSED');
-      expect(kept?.lines.find(({ lineId }) => lineId === request.lineId)?.quantity).toBe(1);
+      const bound = lineChange(request).lineId;
+      expect(kept?.lines.find(({ lineId }) => lineId === bound)?.quantity).toBe(1);
       expect(bench.basket(LANE_A)).toMatchObject({ state: 'SCANNING', revision: 0, lines: [] });
     },
   );

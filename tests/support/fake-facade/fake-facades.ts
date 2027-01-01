@@ -1,4 +1,5 @@
 import {
+  AddQuantitySchema,
   BasketIdSchema,
   CallHandleSchema,
   CommandIdSchema,
@@ -8,18 +9,23 @@ import {
   LineIdSchema,
   QuantitySchema,
   RequestIdSchema,
+  isAddition,
+  isLineBound,
+  isLineChange,
+  isLineTopic,
   isOpenRequestStatus,
+  isPlainTopic,
   isTerminalRequestStatus,
   type BasketMode,
   type BasketState,
   type CallHandle,
-  type Draft,
   type DraftId,
   type Event,
   type LaneLabel,
   type Line,
   type LineChangeCause,
   type LineId,
+  type LineRequestKind,
   type Paise,
   type Quantity,
   type Request,
@@ -39,6 +45,8 @@ import {
 import { loadCatalog } from '@hear-my-cart/server/services';
 import {
   MAX_LATEST_CHANGES,
+  NO_LINE_TARGET_VERSION,
+  type AddItemDraftFacts,
   type BasketNotice,
   type BasketView,
   type CallMessage,
@@ -47,16 +55,21 @@ import {
   type DraftFacts,
   type DraftRefusal,
   type FactsUnavailableReason,
+  type ItemKey,
   type LaneReadback,
   type LineChangeFacts,
+  type LineDraftFacts,
   type LineFacts,
+  type LineTopicDraftFacts,
   type PairingStepRefusal,
+  type PlainTopicDraftFacts,
   type SoloSignal,
   type SoloSignalRefusal,
   type SoloStartRefusal,
   type SpokenItem,
   type StoreItemFacts,
   type SubmitRefusal,
+  type TopicToRaise,
   type Unsubscribe,
   type VoiceFacades,
   type WithdrawRefusal,
@@ -69,11 +82,12 @@ import {
  * They keep the parts of the facade contracts that a dialog can observe:
  * - a draft is refused in the order the request book refuses it, after the call's own checks
  *   (`notLinked`, `unavailable`, `requestOpen`, `basketClosed`, `notOnBill`,
- *   `quantityOutOfRange`, `noChange`); a quantity of zero is a removal; a new draft replaces the
+ *   `quantityOutOfRange`, `noChange`; for an addition `unknownItem`, `itemOnBill` and
+ *   `quantityOutOfRange` after the basket); a quantity of zero is a removal; a new draft replaces the
  *   old one; a draft expires `DRAFT_EXPIRY_MS` after it was made, by the given clock;
  * - a submit or a withdrawal needs a consumed consent of this call for that subject, and a consent
- *   is used once whatever the outcome; a submit is refused when the draft expired or its target
- *   line changed;
+ *   is used once whatever the outcome; a submit is refused when the draft expired, its target line
+ *   changed, or the item of an addition came on the bill;
  * - listeners run synchronously, before the method that caused the message returns, as the bus
  *   delivers them; a submit announces the new request, a status change announces the request;
  * - nothing about a basket is available before the call is linked or its solo demo starts;
@@ -135,7 +149,18 @@ export type FakeFacadeCall =
       readonly method: 'draft.create';
       readonly lineId: LineId;
       readonly proposal: Proposal;
-      readonly result: Result<DraftFacts, DraftRefusal>;
+      readonly result: Result<LineDraftFacts, DraftRefusal>;
+    }
+  | {
+      readonly method: 'draft.createAddition';
+      readonly item: ItemKey;
+      readonly quantity: Quantity;
+      readonly result: Result<AddItemDraftFacts, DraftRefusal>;
+    }
+  | {
+      readonly method: 'draft.createTopic';
+      readonly topic: TopicToRaise;
+      readonly result: Result<LineTopicDraftFacts | PlainTopicDraftFacts, DraftRefusal>;
     }
   | {
       readonly method: 'draft.discard';
@@ -309,18 +334,18 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
     }
   };
 
+  /** What the store has of one item: its price and its offer. */
+  const storeItemOf = (item: CatalogItem): StoreItemFacts =>
+    Object.freeze({
+      item: spoken(item),
+      unitPricePaise: item.unitPricePaise,
+      offerPaise: catalog.offerFor(item.sku, item.variant)?.discountPaise ?? null,
+    });
+
   /** The price and the offer of every item of the catalog; null when it cannot be read whole. */
   const storeFacts = (): readonly StoreItemFacts[] | null => {
     try {
-      return Object.freeze(
-        catalog.items.map((item) =>
-          Object.freeze({
-            item: spoken(item),
-            unitPricePaise: item.unitPricePaise,
-            offerPaise: catalog.offerFor(item.sku, item.variant)?.discountPaise ?? null,
-          }),
-        ),
-      );
+      return Object.freeze(catalog.items.map(storeItemOf));
     } catch {
       return null;
     }
@@ -483,6 +508,72 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
     return draft;
   };
 
+  /** Why the call can make no draft now, whatever it asks for; null when it can. */
+  const noDraftNow = (): DraftRefusal | null => {
+    if (!hasBasket) return 'notLinked';
+    if (availability !== null) return 'unavailable';
+    if (openRequest() !== null) return 'requestOpen';
+    return state === 'CLOSED' ? 'basketClosed' : null;
+  };
+
+  /** The fields every new draft has. */
+  const draftFields = () => ({
+    draftId: DraftIdSchema.parse(nextId('fake-draft')),
+    expiresAt: clock.now() + DRAFT_EXPIRY_MS,
+    readback: 'reading' as const,
+  });
+
+  /** The line on the bill a draft can be about, or null. */
+  const lineOnBill = (lineId: LineId): Line | null =>
+    lines.find((line) => line.lineId === lineId && line.quantity > 0) ?? null;
+
+  /** The number a consent for a draft must name now, or null when there is none. */
+  const targetNow = ({ draft: of }: DraftFacts): Version | null => {
+    if (isLineBound(of)) return lines.find((line) => line.lineId === of.lineId)?.version ?? null;
+    if (isPlainTopic(of)) return NO_LINE_TARGET_VERSION;
+    return activeLine(of.sku) === null ? NO_LINE_TARGET_VERSION : null;
+  };
+
+  /** The line a request is bound to, and what was expected of it. */
+  const boundTo = ({ draft: of }: DraftFacts) => {
+    const line = isLineBound(of) ? lineOnBill(of.lineId) : null;
+    if (line === null) throw new Error('The fake draft is bound to no line on the bill.');
+    const { lineId, version: lineVersion, quantity, unitPricePaise, discountPaise } = line;
+    return { lineId, expected: { lineVersion, quantity, unitPricePaise, discountPaise } };
+  };
+
+  /** The request a sent draft becomes: QUEUED, and bound to what the draft is bound to. */
+  const requestOf = (facts: DraftFacts): Request => {
+    const { draft: of } = facts;
+    const now = clock.now();
+    const fields = {
+      requestId: RequestIdSchema.parse(nextId('fake-request')),
+      version: 1,
+      basketId,
+      generation: FAKE_GENERATION,
+      status: 'QUEUED',
+      decision: null,
+      commandId: null,
+      origin: null,
+      expiredReason: null,
+      failedReason: null,
+      observed: null,
+      timestamps: { queuedAt: now, approvedAt: null, closedAt: null, updatedAt: now },
+    } as const;
+    if (isLineChange(of)) {
+      const { kind, proposedQuantity } = of;
+      return Object.freeze({ ...fields, ...boundTo(facts), kind, proposedQuantity });
+    }
+    if (isAddition(of)) {
+      const { kind, sku, variant, quantity } = of;
+      return Object.freeze({ ...fields, kind, sku, variant, quantity, sentAtRevision: revision });
+    }
+    if (isLineTopic(of)) {
+      return Object.freeze({ ...fields, ...boundTo(facts), kind: of.kind, topic: of.topic });
+    }
+    return Object.freeze({ ...fields, kind: of.kind, topic: of.topic });
+  };
+
   /**
    * True when a consent is refused before anything else: not consumed, of another call, for
    * another kind of subject, or already used. A consent that passes is used up here.
@@ -555,7 +646,9 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
       const status: RequestStatus = change.status ?? current.status;
       const moved = status !== current.status;
       const now = clock.now();
-      const next: Request = Object.freeze({
+      // The compiler has checked that the changes fit one kind of request. That it is the kind of
+      // this request, and that the two together are a valid one, is the test's to see to.
+      const next = Object.freeze({
         ...current,
         ...change,
         version: change.version ?? (moved ? current.version + 1 : current.version),
@@ -564,7 +657,7 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
           updatedAt: moved ? now : current.timestamps.updatedAt,
           closedAt: moved && isTerminalRequestStatus(status) ? now : current.timestamps.closedAt,
         },
-      });
+      }) as Request;
       requests[index] = next;
       if (moved) announce({ kind: 'requestStatus', request: next });
       return next;
@@ -634,14 +727,12 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
 
     draft: {
       create(lineId, proposal) {
-        const result = ((): Result<DraftFacts, DraftRefusal> => {
-          if (!hasBasket) return err('notLinked');
-          if (availability !== null) return err('unavailable');
-          if (openRequest() !== null) return err('requestOpen');
-          if (state === 'CLOSED') return err('basketClosed');
-          const line = lines.find((candidate) => candidate.lineId === lineId);
-          if (line === undefined || line.quantity === 0) return err('notOnBill');
-          let kind: Draft['kind'];
+        const result = ((): Result<LineDraftFacts, DraftRefusal> => {
+          const refusal = noDraftNow();
+          if (refusal !== null) return err(refusal);
+          const line = lineOnBill(lineId);
+          if (line === null) return err('notOnBill');
+          let kind: LineRequestKind;
           let proposedQuantity: Quantity | null;
           switch (proposal.kind) {
             case 'setQuantity':
@@ -662,17 +753,16 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
               proposedQuantity = null;
               break;
           }
-          const made: DraftFacts = Object.freeze({
+          const made: LineDraftFacts = Object.freeze({
             draft: Object.freeze({
-              draftId: DraftIdSchema.parse(nextId('fake-draft')),
+              ...draftFields(),
               lineId: line.lineId,
               lineVersion: line.version,
               kind,
               proposedQuantity,
-              expiresAt: clock.now() + DRAFT_EXPIRY_MS,
-              readback: 'reading',
             }),
             line: factsOf(line),
+            targetVersion: line.version,
           });
           draft = made;
           return ok(made);
@@ -680,11 +770,63 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
         calls.push({ method: 'draft.create', lineId, proposal, result });
         return result;
       },
+      createAddition(item, quantity) {
+        const result = ((): Result<AddItemDraftFacts, DraftRefusal> => {
+          const refusal = noDraftNow();
+          if (refusal !== null) return err(refusal);
+          const { sku, variant } = item;
+          const found = catalog.item(sku, variant);
+          if (found === null) return err('unknownItem');
+          if (activeLine(sku) !== null) return err('itemOnBill');
+          if (!AddQuantitySchema.safeParse(quantity).success) return err('quantityOutOfRange');
+          const made: AddItemDraftFacts = Object.freeze({
+            draft: Object.freeze({ ...draftFields(), kind: 'addItem', sku, variant, quantity }),
+            storeItem: storeItemOf(found),
+            targetVersion: NO_LINE_TARGET_VERSION,
+          });
+          draft = made;
+          return ok(made);
+        })();
+        calls.push({ method: 'draft.createAddition', item, quantity, result });
+        return result;
+      },
+      createTopic(topic) {
+        const result = ((): Result<LineTopicDraftFacts | PlainTopicDraftFacts, DraftRefusal> => {
+          const refusal = noDraftNow();
+          if (refusal !== null) return err(refusal);
+          if (topic.lineId === null) {
+            const made: PlainTopicDraftFacts = Object.freeze({
+              draft: Object.freeze({ ...draftFields(), kind: 'topic', topic: topic.topic }),
+              targetVersion: NO_LINE_TARGET_VERSION,
+            });
+            draft = made;
+            return ok(made);
+          }
+          const line = lineOnBill(topic.lineId);
+          if (line === null) return err('notOnBill');
+          const { lineId, version: lineVersion } = line;
+          const made: LineTopicDraftFacts = Object.freeze({
+            draft: Object.freeze({
+              ...draftFields(),
+              lineId,
+              lineVersion,
+              kind: 'topic',
+              topic: topic.topic,
+            }),
+            line: factsOf(line),
+            targetVersion: lineVersion,
+          });
+          draft = made;
+          return ok(made);
+        })();
+        calls.push({ method: 'draft.createTopic', topic, result });
+        return result;
+      },
       current: currentDraft,
       targetVersion(draftId): Version | null {
         const current = currentDraft();
         if (current === null || current.draft.draftId !== draftId) return null;
-        return lines.find((line) => line.lineId === current.draft.lineId)?.version ?? null;
+        return targetNow(current);
       },
       discard(draftId, reason) {
         const discarded = currentDraft()?.draft.draftId === draftId;
@@ -714,38 +856,13 @@ export function createFakeFacades(options: FakeFacadeOptions): FakeFacades {
           }
           if (openRequest() !== null) return err('requestOpen');
           if (state === 'CLOSED') return err('basketClosed');
-          const line = lines.find((candidate) => candidate.lineId === pending.draft.lineId);
           if (
-            line === undefined ||
-            line.version !== pending.draft.lineVersion ||
-            consent.targetVersion !== pending.draft.lineVersion
+            targetNow(pending) !== pending.targetVersion ||
+            consent.targetVersion !== pending.targetVersion
           ) {
             return err('targetChanged');
           }
-          const now = clock.now();
-          const request: Request = Object.freeze({
-            requestId: RequestIdSchema.parse(nextId('fake-request')),
-            version: 1,
-            basketId,
-            generation: FAKE_GENERATION,
-            lineId: line.lineId,
-            kind: pending.draft.kind,
-            expected: {
-              lineVersion: line.version,
-              quantity: line.quantity,
-              unitPricePaise: line.unitPricePaise,
-              discountPaise: line.discountPaise,
-            },
-            proposedQuantity: pending.draft.proposedQuantity,
-            status: 'QUEUED',
-            decision: null,
-            commandId: null,
-            origin: null,
-            expiredReason: null,
-            failedReason: null,
-            observed: null,
-            timestamps: { queuedAt: now, approvedAt: null, closedAt: null, updatedAt: now },
-          });
+          const request = requestOf(pending);
           draft = null;
           requests.push(request);
           return ok(request);

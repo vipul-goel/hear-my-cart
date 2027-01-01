@@ -26,6 +26,7 @@ type Asked = readonly [side: string, method: string, ...args: unknown[]];
 type Group = 'query' | 'draft' | 'request' | 'session';
 
 const LINE = 'line-1' as LineId;
+const ITEM = Object.freeze({ sku: 'COF-F', variant: 'standard' });
 const DRAFT = 'draft-1' as DraftId;
 const CONSENT = Object.freeze({
   id: 'confirmation-1',
@@ -44,6 +45,8 @@ const METHODS: readonly (readonly [
   ['query', 'view', { args: [], answers: true }],
   ['query', 'close', { args: [], answers: false }],
   ['draft', 'create', { args: [LINE, { kind: 'remove' }], answers: true }],
+  ['draft', 'createAddition', { args: [ITEM, 2], answers: true }],
+  ['draft', 'createTopic', { args: [{ topic: 'bag', lineId: null }], answers: true }],
   ['draft', 'current', { args: [], answers: true }],
   ['draft', 'targetVersion', { args: [DRAFT], answers: true }],
   ['draft', 'discard', { args: [DRAFT, 'cancelled'], answers: false }],

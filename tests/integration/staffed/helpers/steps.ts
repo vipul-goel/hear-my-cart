@@ -1,4 +1,4 @@
-import { isTerminalRequestStatus, type RequestCard } from '@hear-my-cart/contracts';
+import { isLineBound, isTerminalRequestStatus, type RequestCard } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
 import { READS_NOTHING } from '../../../../apps/server/test/spec/dialog/reading-support.js';
@@ -184,7 +184,7 @@ export function watchTheReading(world: World, { cashier, caller }: Party): void 
     }
     if (event.kind !== 'requestChanged') return;
     const { previousStatus, request } = event.payload;
-    const sku = skuOf.get(request.lineId);
+    const sku = isLineBound(request) ? skuOf.get(request.lineId) : undefined;
     if (sku === undefined) return;
     if (previousStatus === null) note({ kind: 'requested', sku });
     if (isTerminalRequestStatus(request.status)) {

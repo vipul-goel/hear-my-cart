@@ -27,8 +27,8 @@ import {
 } from '../../../logging/index.js';
 import type {
   Consent,
-  DraftFacts,
   DraftRefusal,
+  LineDraftFacts,
   SubmitRefusal,
   VoiceFacades,
 } from '../../../services/facade.js';
@@ -200,7 +200,7 @@ interface Rig {
   /** Runs an action as the controller does: inside a turn of the session. */
   act<T>(action: (session: FlowSession) => T): T;
   /** Proposes a change of an item's line on the bill, as the controller does. */
-  propose(sku: Sku, proposal: Proposal): Result<DraftFacts, DraftRefusal>;
+  propose(sku: Sku, proposal: Proposal): Result<LineDraftFacts, DraftRefusal>;
   offer(request: Request): void;
   /** Declares that the line sent last with this text finished playing. */
   finish(text: string): void;
@@ -370,7 +370,7 @@ function rig(options: RigOptions = {}): Rig {
   return r;
 }
 
-function draftOf(result: Result<DraftFacts, DraftRefusal>): DraftFacts {
+function draftOf(result: Result<LineDraftFacts, DraftRefusal>): LineDraftFacts {
   if (!result.ok) throw new Error(`expected a draft, not ${result.error}`);
   return result.value;
 }
@@ -1036,7 +1036,7 @@ describe('[F05] drafts the dialog refuses', () => {
     const bread = r.fakes.register.line('BRD');
     if (bread === null) throw new Error('expected bread on the bill');
     r.fakes.register.setQuantity('BRD', 0);
-    const refusals: [() => Result<DraftFacts, DraftRefusal>, DraftRefusal, string][] = [
+    const refusals: [() => Result<LineDraftFacts, DraftRefusal>, DraftRefusal, string][] = [
       [
         () => r.act((s) => r.dialog.propose({ lineId: bread.lineId, proposal: toOne }, s)),
         'notOnBill',
@@ -1056,7 +1056,7 @@ describe('[F05] drafts the dialog refuses', () => {
 
     const coffee = r.fakes.register.line('COF-I');
     if (coffee === null) throw new Error('expected coffee on the bill');
-    const proposeCoffee = (): Result<DraftFacts, DraftRefusal> =>
+    const proposeCoffee = (): Result<LineDraftFacts, DraftRefusal> =>
       r.act((s) => r.dialog.propose({ lineId: coffee.lineId, proposal: toOne }, s));
 
     r.fakes.register.setAvailability('stale');

@@ -1,6 +1,7 @@
 import type { Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   sendRemovalOfFirstItem,
   staffedCall,
@@ -157,7 +158,7 @@ function expectCoffeeSentOnce(h: ConversationHarness, mark: number): void {
   expect(callsOf(h, mark, 'request.submit'), 'requests sent').toEqual(['request.submit']);
   const sent = h.fakes.requests.sent();
   expect(sent, 'requests the call has sent').toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   expect({
     lineId: request?.lineId,
     kind: request?.kind,

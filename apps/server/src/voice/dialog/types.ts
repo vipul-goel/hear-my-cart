@@ -11,8 +11,8 @@ import type { Proposal } from '@hear-my-cart/domain/requests';
 
 import type {
   BasketView,
-  DraftFacts,
   DraftRefusal,
+  LineDraftFacts,
   OpenQuestion,
   Question,
   SoloSignal,
@@ -449,7 +449,7 @@ export interface DraftDialog {
    * after the line is for the conversation to decide, by the reason, and to report
    * (`QuestionAsking`).
    */
-  propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal>;
+  propose(change: ProposedChange, session: FlowSession): Result<LineDraftFacts, DraftRefusal>;
   /** Opens the confirmation that offers to withdraw a request that is still unapproved. */
   offerWithdrawal(request: Request, session: FlowSession): void;
   /**

@@ -1,4 +1,6 @@
 import {
+  isLineBound,
+  isLineChange,
   isOpenRequestStatus,
   type LineId,
   type Request,
@@ -56,7 +58,9 @@ export type {
  * - A request's status: one line at the `outcome` priority, worded by the status template
  *   (`requestStatusAnswer`). It gives the `status` place, but no request status names a key now, so
  *   its words are the same in every place. A request that records the line it observed (verified,
- *   or closed as stale) is said under the coalescing key of that write. APPROVED_PENDING gives no
+ *   or closed as stale) is said under the coalescing key of that write. An addition is not: its words
+ *   say nothing of the new line, so they never take the place of a line that does. An addition and a
+ *   topic without a line name no item here. APPROVED_PENDING gives no
  *   line: an approval is said only by the notice two seconds later, and not at all when the
  *   register confirms within those two seconds (EC-APPR-01); the domain never announces it as a
  *   status.
@@ -176,6 +180,12 @@ function itemIn(view: BasketView, lineId: LineId): SpokenItem | null {
     view.lines.find((found) => found.lineId === lineId) ??
     view.removed.find((found) => found.lineId === lineId);
   return line === undefined ? null : line.item;
+}
+
+/** The key of the write a request observed on its line; undefined when its words tell of none. */
+function observedWrite(request: Request): string | undefined {
+  if (!isLineChange(request) || request.observed === null) return undefined;
+  return lineChangeKey(request.lineId, request.observed.lineVersion);
 }
 
 /** The words that end a completed checkout, after the final bill when there are words for it. */
@@ -327,10 +337,10 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   }
 
   function statusWords(request: Request): OutcomeWords {
-    const { requestId, lineId, status, observed } = request;
+    const { requestId, status } = request;
     if (status === 'APPROVED_PENDING') return NOTHING;
     const open = isOpenRequestStatus(status);
-    const coalesceKey = observed === null ? undefined : lineChangeKey(lineId, observed.lineVersion);
+    const coalesceKey = observedWrite(request);
     const verifiedAt = status === 'VERIFIED' ? request.timestamps.closedAt : null;
     statusesGiven += 1;
     // Under one key the queue keeps the later line alone, which then owes what the other owed.
@@ -549,7 +559,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
     const open = facades.request.open();
     const lines: OutcomeLine[] = [];
     if (open !== null && (open.status === 'APPROVED_PENDING' || open.status === 'UNCERTAIN')) {
-      const item = itemNow(open.lineId);
+      const item = isLineBound(open) ? itemNow(open.lineId) : null;
       lines.push({ priority: 'outcome', render: () => unconfirmedAtLaneEndWords(item) });
     }
     lines.push({ priority: 'answer', render: () => laneEndedWords(reason) });
@@ -593,7 +603,8 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
                 const request = standing(requestId, isOpenRequestStatus);
                 if (request === false) return '';
                 const now = view();
-                const item = request === null ? null : itemIn(now, request.lineId);
+                const bound = request !== null && isLineBound(request) ? request : null;
+                const item = bound === null ? null : itemIn(now, bound.lineId);
                 // The call says this by itself: what to say, and the key only while speech is paused.
                 return closeBlockedWords(action, now, item, keyed, !paused);
               },

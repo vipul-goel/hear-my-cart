@@ -4,12 +4,20 @@
  * production code.
  */
 import {
+  EXPIRED_REASONS,
+  FAILED_REASONS,
+  LINE_TOPICS,
   LineIdSchema,
+  LineRequestSchema,
   OPEN_ASKS,
   QUESTION_SCOPES,
+  REQUEST_STATUSES,
+  REQUEST_TOPICS,
   RequestSchema,
   SizeLabelSchema,
   SkuSchema,
+  TOPIC_REQUEST_STATUSES,
+  VERIFIED_ORIGINS,
   VariantSchema,
   isTerminalRequestStatus,
   type BasketMode,
@@ -17,9 +25,11 @@ import {
   type ExpiredReason,
   type FailedReason,
   type LineId,
+  type LineRequest,
+  type LineRequestKind,
   type Request,
-  type RequestKind,
   type RequestStatus,
+  type RequestTopic,
   type VerifiedOrigin,
 } from '@hear-my-cart/contracts';
 
@@ -409,7 +419,7 @@ export const AMOUNT_SAID =
 
 const AT = Date.UTC(2026, 0, 5, 9, 30);
 
-function decisionOf(status: RequestStatus, origin: VerifiedOrigin): Request['decision'] {
+function decisionOf(status: RequestStatus, origin: VerifiedOrigin): LineRequest['decision'] {
   switch (status) {
     case 'DISCUSS':
       return 'discuss';
@@ -428,11 +438,11 @@ function decisionOf(status: RequestStatus, origin: VerifiedOrigin): Request['dec
   }
 }
 
-/** A request record in a status, valid by the contracts schema. */
+/** A record of a request to change or review a line, in a status, valid by the contracts schema. */
 export function request(
   status: RequestStatus,
   options: {
-    readonly kind?: RequestKind;
+    readonly kind?: LineRequestKind;
     readonly lineId?: LineId;
     readonly origin?: VerifiedOrigin;
     readonly expiredReason?: ExpiredReason;
@@ -440,7 +450,7 @@ export function request(
     readonly expectedQuantity?: number;
     readonly proposedQuantity?: number;
   } = {},
-): Request {
+): LineRequest {
   const kind = options.kind ?? 'setQuantity';
   const origin = options.origin ?? 'COMMAND';
   const decision = decisionOf(status, origin);
@@ -448,7 +458,7 @@ export function request(
   const expectedQuantity = options.expectedQuantity ?? 2;
   const proposedQuantity =
     kind === 'setQuantity' ? (options.proposedQuantity ?? 1) : kind === 'remove' ? 0 : null;
-  return RequestSchema.parse({
+  return LineRequestSchema.parse({
     requestId: `req-${'r'.repeat(16)}`,
     version: 1,
     basketId: `basket-${'b'.repeat(16)}`,
@@ -478,5 +488,124 @@ export function request(
       closedAt: isTerminalRequestStatus(status) ? AT + 2000 : null,
       updatedAt: AT + 2000,
     },
+  });
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Requests that change or review no line
+ * ------------------------------------------------------------------------------------------ */
+
+/** The shapes a request has beside the four kinds that change or review a line. */
+export const MORE_SHAPES = ['an addition', 'a topic about a line', 'a topic alone'] as const;
+export type MoreShape = (typeof MORE_SHAPES)[number];
+
+/** The statuses each of these shapes can have, by the contracts schema. */
+export const MORE_STATUSES: Readonly<Record<MoreShape, readonly RequestStatus[]>> = {
+  'an addition': REQUEST_STATUSES.filter((status) => status !== 'REVIEWED_NO_CHANGE'),
+  'a topic about a line': TOPIC_REQUEST_STATUSES,
+  'a topic alone': TOPIC_REQUEST_STATUSES,
+};
+
+/** What a status leaves open: how a request was verified, and why it expired or failed. */
+interface Outcome {
+  readonly origin?: VerifiedOrigin;
+  readonly expiredReason?: ExpiredReason;
+  readonly failedReason?: FailedReason;
+}
+
+/** The fields that tell a request and its status, whatever it is bound to, as `request` has them. */
+function statusFields(status: RequestStatus, outcome: Outcome) {
+  const kind = status === 'REVIEWED_NO_CHANGE' ? 'priceReview' : 'setQuantity';
+  const of = request(status, { ...outcome, kind });
+  return {
+    requestId: of.requestId,
+    version: of.version,
+    basketId: of.basketId,
+    generation: of.generation,
+    status: of.status,
+    decision: of.decision,
+    commandId: of.commandId,
+    origin: of.origin,
+    expiredReason: of.expiredReason,
+    failedReason: of.failedReason,
+    timestamps: of.timestamps,
+  };
+}
+
+/**
+ * A record of a request to add two packets of instant coffee, in a status, valid by the contracts
+ * schema. Verified, the register showed a line of it with two packets; stale, with three.
+ */
+export function additionRequest(status: RequestStatus, outcome: Outcome = {}): Request {
+  const { sku, variant } = item(SKU.coffee);
+  const quantity = 2;
+  const shown = status === 'VERIFIED' ? quantity : status === 'STALE' ? quantity + 1 : null;
+  const line = { lineId: lineIdOf(SKU.coffee), lineVersion: 1, discountPaise: 0 };
+  return RequestSchema.parse({
+    ...statusFields(status, outcome),
+    kind: 'addItem',
+    sku,
+    variant,
+    quantity,
+    sentAtRevision: 1,
+    observed: shown === null ? null : { revision: 2, activeLine: { ...line, quantity: shown } },
+  });
+}
+
+/**
+ * A record of a topic for the cashier, in a status, valid by the contracts schema: alone, or about
+ * a line that had this discount when the shopper confirmed it.
+ */
+export function topicRequest(
+  status: RequestStatus,
+  options: Outcome & {
+    readonly topic?: RequestTopic;
+    readonly lineId?: LineId;
+    readonly discountPaise?: number;
+  } = {},
+): Request {
+  const { topic = 'itemQuestion', lineId, discountPaise = 0, ...outcome } = options;
+  const expected = { ...request('QUEUED').expected, discountPaise };
+  return RequestSchema.parse({
+    ...statusFields(status, outcome),
+    kind: 'topic',
+    topic,
+    observed: null,
+    ...(lineId === undefined ? {} : { lineId, expected }),
+  });
+}
+
+/**
+ * Every request of a shape in a status: by command and by hand when verified, for each reason when
+ * expired or failed, and for each topic. A topic about a line is about the line of instant coffee,
+ * confirmed with and without a discount on it. Throws for a status the contracts refuse the shape.
+ */
+export function moreRequests(shape: MoreShape, status: RequestStatus): readonly Request[] {
+  const outcomes: readonly Outcome[] =
+    status === 'VERIFIED'
+      ? VERIFIED_ORIGINS.map((origin) => ({ origin }))
+      : status === 'EXPIRED'
+        ? EXPIRED_REASONS.map((expiredReason) => ({ expiredReason }))
+        : status === 'FAILED'
+          ? FAILED_REASONS.map((failedReason) => ({ failedReason }))
+          : [{}];
+  return outcomes.flatMap((outcome) => {
+    switch (shape) {
+      case 'an addition':
+        return [additionRequest(status, outcome)];
+      case 'a topic about a line':
+        return LINE_TOPICS.flatMap((topic) =>
+          [0, 4_000].map((discountPaise) =>
+            topicRequest(status, {
+              ...outcome,
+              topic,
+              lineId: lineIdOf(SKU.coffee),
+              discountPaise,
+            }),
+          ),
+        );
+      case 'a topic alone':
+        return REQUEST_TOPICS.map((topic) => topicRequest(status, { ...outcome, topic }));
+    }
   });
 }

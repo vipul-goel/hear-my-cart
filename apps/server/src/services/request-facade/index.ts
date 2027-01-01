@@ -99,12 +99,13 @@ export function createRequestFacade(deps: RequestFacadeDeps): RequestFacade {
       try {
         const scope = currentScope();
         if (scope === null) return err('notLinked');
-        // The consent holds for the draft as it was read back, at the line version it is bound to.
+        // The consent holds for the draft as it was read back, at the number it is bound to: the
+        // version of its line, or the one number of every draft that is about no line.
         const held = draft.current();
         if (
           held !== null &&
           held.draft.draftId === subject.draftId &&
-          held.draft.lineVersion !== consent.targetVersion
+          held.targetVersion !== consent.targetVersion
         ) {
           return err('targetChanged');
         }

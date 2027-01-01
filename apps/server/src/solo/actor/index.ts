@@ -33,8 +33,8 @@ import type { CreateSimulatedCashier, SimulatedCashierRefusal, SoloAction } from
  *   When the register cannot say whether it took a scan, the bill says so: a revision after the one
  *   before the scan means that the item is on it, since nothing else writes there without a request.
  * - Its inbox is the card the register showed last. The card says what can be decided: the change,
- *   where the card offers it, otherwise the review closed with no change. A request whose card it
- *   does not hold is not waiting for it.
+ *   where the card offers it, otherwise the close of a review with no change, which is also how it
+ *   marks a topic as seen. A request whose card it does not hold is not waiting for it.
  * - By itself it only acknowledges a new card, `RECEIPT_DELAY_MS` after the delivery. Any card that
  *   comes before that ends the wait. A full wait begins for a card that shows a QUEUED request, when
  *   the card is new or is a change of the one whose wait it has just ended; for no other card.

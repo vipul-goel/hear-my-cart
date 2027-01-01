@@ -41,8 +41,9 @@ export const SOLO_ACTION_TYPES = [
  * - `Scan`: one unit of an item of the fixed list (`scan-list.ts`), and of no other item.
  * - `CardRendered`: the card reached its own inbox.
  * - `ApplyRequest`: it approves the exact change bound to the card; for a discount review, the
- *   store's offer, when the card offers it.
- * - `CloseReview`: "Reviewed, no change."
+ *   store's offer, when the card offers it; for an addition, the item and the quantity asked for,
+ *   also when the item is not on its list. That is no `Scan`: the shopper asked for it.
+ * - `CloseReview`: "Reviewed, no change.", and for a topic that it has seen it.
  * - `Ready`: the synthetic checkout is marked ready.
  * It never loads the sample in one step, declines, edits a line, ends, resets or pairs.
  */
@@ -109,9 +110,9 @@ export type SimulatedCashierRefusal = Exclude<SoloSignalRefusal, 'notSolo'>;
  *   does without a signal.
  * - `advance` (key 9, or the call by itself some seconds after the receipt): it decides the request
  *   that waits for it, and acknowledges the card first when it has not yet. It approves a valid
- *   quantity or removal, and a discount review for which the card offers the store's discount; it
- *   closes any other review with no change; it never declines. `nothingWaiting` when no request
- *   waits.
+ *   quantity, removal or addition, and a discount review for which the card offers the store's
+ *   discount; it closes any other review with no change, and marks a topic as seen in the same way;
+ *   it never declines. `nothingWaiting` when no request waits.
  * - `scanNext` (the call by itself, when the caller can hear about the next item): it scans the next
  *   item of its list (`scan-list.ts`), one unit. `allScanned` when none is left or the checkout is
  *   marked ready, and `requestOpen` while a request is open, so that no scan changes a line that the

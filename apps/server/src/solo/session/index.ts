@@ -12,7 +12,7 @@ import type {
   SoloSignal,
   Unsubscribe,
 } from '../../services/facade.js';
-import type { RequestService } from '../../services/ports.js';
+import type { DraftService } from '../../services/ports.js';
 import { createQueryFacade } from '../../services/query/index.js';
 import { createRequestFacade } from '../../services/request-facade/index.js';
 import { loadCatalog } from '../../services/register-services.js';
@@ -176,10 +176,13 @@ function startDemo(call: CallHandle, deps: SoloModeDeps): Result<SoloDemo, 'unav
         }),
     });
 
-    const drafts: Pick<RequestService, 'draft' | 'discardDraft'> = Object.freeze({
-      draft: (...args: Parameters<RequestService['draft']>) =>
-        within(() => requests.draft(...args)),
-      discardDraft: (...args: Parameters<RequestService['discardDraft']>) =>
+    const drafts: DraftService = Object.freeze({
+      draft: (...args: Parameters<DraftService['draft']>) => within(() => requests.draft(...args)),
+      draftItem: (...args: Parameters<DraftService['draftItem']>) =>
+        within(() => requests.draftItem(...args)),
+      draftTopic: (...args: Parameters<DraftService['draftTopic']>) =>
+        within(() => requests.draftTopic(...args)),
+      discardDraft: (...args: Parameters<DraftService['discardDraft']>) =>
         within(() => requests.discardDraft(...args)),
     });
     const draft = createDraftFacade({ catalog, source, query, requests: drafts, scheduler });

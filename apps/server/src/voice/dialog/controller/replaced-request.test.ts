@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createLineCapture, createLogger } from '../../../logging/index.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import {
   createEventPlaybackTracker,
   type FlowSession,
@@ -121,7 +122,8 @@ const goneLines = (h: ConversationHarness): string[] =>
 /** One request was sent, and it is the removal of the rice. */
 function onlyTheRiceWasSent(h: ConversationHarness): void {
   expect(sends(h)).toBe(1);
-  expect(h.fakes.requests.sent().map(({ kind, lineId }) => ({ kind, lineId }))).toEqual([
+  const sent = h.fakes.requests.sent().map(lineChange);
+  expect(sent.map(({ kind, lineId }) => ({ kind, lineId }))).toEqual([
     { kind: 'remove', lineId: lineOf(h, RICE).lineId },
   ]);
 }
@@ -292,7 +294,8 @@ describe('[T06][F05] when nothing is said of the request that waited', () => {
     await hearToTheEnd(h);
     await h.utter('Yes.');
     await h.settle();
-    expect(h.fakes.requests.sent().map(({ lineId }) => lineId)).toEqual([lineOf(h, COFFEE).lineId]);
+    const sentFor = h.fakes.requests.sent().map((sent) => lineChange(sent).lineId);
+    expect(sentFor).toEqual([lineOf(h, COFFEE).lineId]);
     expect(goneLines(h)).toEqual([]);
   });
 

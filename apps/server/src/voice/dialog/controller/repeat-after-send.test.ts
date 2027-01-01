@@ -2,6 +2,7 @@ import { CommandIdSchema, type Request } from '@hear-my-cart/contracts';
 import { expect, it } from 'vitest';
 
 import type { RequestFacade } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { draftReadback } from '../../templates/readback/index.js';
 import { BILL_UNAVAILABLE, MENU_LEFT } from '../guided/index.js';
 import type { CallMode, DialogDeps, Resolution } from '../types.js';
@@ -288,7 +289,8 @@ async function verifiedUnsaid(h: ConversationHarness): Promise<void> {
   h.fakes.register.setQuantity(COFFEE, 0);
   const view = h.fakes.query.view();
   if (!view.available) throw new Error('expected the bill to be readable');
-  const removed = view.removed.find((line) => line.lineId === request.lineId);
+  const { lineId } = lineChange(request);
+  const removed = view.removed.find((line) => line.lineId === lineId);
   if (removed === undefined) throw new Error('expected the coffee removed');
   h.fakes.requests.update(request.requestId, {
     status: 'VERIFIED',

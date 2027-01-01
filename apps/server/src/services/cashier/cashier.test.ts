@@ -13,6 +13,7 @@ import { countingRandom, serviceDeps, testCatalog } from '../bus/test-support.js
 import { createEventBus } from '../bus/index.js';
 import type { CashierAction } from '../ports.js';
 import { createRequestsCore } from '../requests/index.js';
+import { lineChange } from '../requests/test-support.js';
 import { createStoreCore } from '../store/index.js';
 import { createRegisterCore } from './index.js';
 import { createRegisterPort } from './register-port.js';
@@ -633,7 +634,8 @@ describe('[T11] cashier actions take effect in the order they arrive', () => {
     );
     const blocked = events.filter((event) => event.kind === 'closeBlocked');
     const written = events.find(
-      (event) => event.kind === 'lineChanged' && event.payload.after.lineId === request.lineId,
+      (event) =>
+        event.kind === 'lineChanged' && event.payload.after.lineId === lineChange(request).lineId,
     );
     expect(blocked).toHaveLength(1);
     expect(blocked[0]).toMatchObject({ requestId: request.requestId, payload: { action: 'end' } });

@@ -5,6 +5,7 @@ import { toPaise } from '@hear-my-cart/domain/money';
 import { expect } from 'vitest';
 
 import type { LineFacts } from '../../../../src/services/facade.js';
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   soloCall,
   staffedCall,
@@ -189,7 +190,7 @@ export function expectSentAlone(call: OpenCall, bill: Bill, proposed: Proposed):
   expect(call.done().sent, 'requests sent').toBe(1);
   const sent = h.fakes.requests.sent();
   expect(sent).toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   const kind: Request['kind'] =
     typeof to === 'string' ? KIND_OF[to] : to === 0 ? 'remove' : 'setQuantity';
   expect({

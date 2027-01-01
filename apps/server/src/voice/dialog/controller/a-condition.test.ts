@@ -2,6 +2,7 @@ import type { Sku } from '@hear-my-cart/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { OpenQuestion } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { openAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import type { Beside, ProposedChange, Resolution } from '../types.js';
 import {
@@ -381,7 +382,7 @@ describe('[T06] the condition changes nothing about the request', () => {
       expect(h.fresh()[0]).toBe(
         requestStatusAnswer(h.fakes.request.latest(), h.fakes.query.view()),
       );
-      const sent = h.fakes.requests.sent();
+      const sent = h.fakes.requests.sent().map(lineChange);
       expect(sent.map(({ kind, lineId }) => [kind, lineId])).toEqual([
         ['remove', lineOf(h, TEA).lineId],
       ]);
@@ -406,7 +407,7 @@ describe('[T06] the condition changes nothing about the request', () => {
     await hearToTheEnd(c.h);
     await c.h.utter('Yes.');
     await c.h.settle();
-    expect(c.h.fakes.requests.sent().map(({ lineId }) => lineId)).toEqual([
+    expect(c.h.fakes.requests.sent().map((sent) => lineChange(sent).lineId)).toEqual([
       lineOf(c.h, TEA).lineId,
     ]);
   });

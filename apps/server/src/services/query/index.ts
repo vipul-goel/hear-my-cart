@@ -37,14 +37,16 @@
  *
  * The latest changes
  * - Every applied `lineChanged` event adds one entry, with its revision, cause and lines.
- * - A sample load after the link adds one entry per line it created, as an addition: the line
- *   before is null and the cause is `scan`, the cause the contracts give a write that creates a
- *   line.
+ * - A line that a write created has no line before it: the cause of such an entry is `scan`, or
+ *   `addItem` when an approved request added the item.
+ * - A sample load after the link adds one entry per line it created, as if each had been scanned: the
+ *   line before is null and the cause is `scan`.
  * - A snapshot that makes a gap whole holds no history, so the writes the view missed cannot be
  *   listed one by one. Each line the gap changed (a new line ID, or a new version) adds one entry
  *   instead: its net change, from the line as the view last held it to the line in the snapshot,
- *   at the snapshot's revision. The cause is `scan` for a new line, `riceOffer` when only the
- *   discount changed, and `setQuantity` otherwise; no spoken template uses the cause. Without
+ *   at the snapshot's revision. The cause is `scan` for a new line, however it came on the bill,
+ *   `riceOffer` when only the discount changed, and `setQuantity` otherwise; no spoken template uses
+ *   the cause. Without
  *   these entries the answer would claim that nothing changed when the register did change.
  * - At most `MAX_LATEST_CHANGES`, oldest first; a new scope starts with none.
  *

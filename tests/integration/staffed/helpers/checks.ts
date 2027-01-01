@@ -308,8 +308,11 @@ function billFactsOf(cashier: Cashier): { amounts: Set<number>; items: Set<strin
   for (const tab of cashier.tabs()) {
     for (const { frame } of tab.received()) {
       if (frame.type === 'Card' || frame.type === 'CardUpdate') {
-        items.add(frame.card.itemName);
-        amounts.add(frame.card.unitPricePaise).add(frame.card.offerDiscountPaise ?? 0);
+        // A card states only what its kind has: an item, its price, and the discount of its line.
+        const { card } = frame;
+        if ('itemName' in card) items.add(card.itemName);
+        if ('unitPricePaise' in card) amounts.add(card.unitPricePaise);
+        if ('offerDiscountPaise' in card) amounts.add(card.offerDiscountPaise ?? 0);
         continue;
       }
       if (frame.type !== 'Snapshot' && frame.type !== 'Delta') continue;

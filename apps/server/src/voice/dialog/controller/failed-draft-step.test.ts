@@ -8,6 +8,7 @@ import type {
   SpokenItem,
   VoiceFacades,
 } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import type {
   CallFlow,
   Confirmation,
@@ -447,7 +448,8 @@ function requests(h: ConversationHarness): string[] {
   const view = h.fakes.query.view();
   const lines = view.available ? [...view.lines, ...view.removed] : [];
   return h.fakes.requests.sent().map((request) => {
-    const item = lines.find((line) => line.lineId === request.lineId)?.item.spokenName;
+    const { lineId } = lineChange(request);
+    const item = lines.find((line) => line.lineId === lineId)?.item.spokenName;
     return `${item ?? 'an item'}: ${request.kind}, ${request.status}`;
   });
 }

@@ -1,10 +1,11 @@
-import type {
-  DraftId,
-  LineId,
-  Request,
-  RequestId,
-  RequestStatus,
-  Version,
+import {
+  isLineChange,
+  type DraftId,
+  type LineId,
+  type Request,
+  type RequestId,
+  type RequestStatus,
+  type Version,
 } from '@hear-my-cart/contracts';
 import { err, type Result } from '@hear-my-cart/domain/kernel';
 import type { DraftDiscardReason } from '@hear-my-cart/domain/requests';
@@ -13,8 +14,8 @@ import type {
   BasketNotice,
   BasketView,
   CallMessage,
-  DraftFacts,
   DraftRefusal,
+  LineDraftFacts,
   SpokenItem,
   SubmitRefusal,
   WithdrawRefusal,
@@ -995,7 +996,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const draftReadbackNow = (
     session: FlowSession,
     record: DraftRecord,
-    facts: DraftFacts,
+    facts: LineDraftFacts,
   ): string => {
     readbackSent(record);
     const view = viewNow();
@@ -1062,8 +1063,8 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   const propose = (
     change: ProposedChange,
     session: FlowSession,
-  ): Result<DraftFacts, DraftRefusal> => {
-    let made: Result<DraftFacts, DraftRefusal>;
+  ): Result<LineDraftFacts, DraftRefusal> => {
+    let made: Result<LineDraftFacts, DraftRefusal>;
     try {
       made = facades.draft.create(change.lineId, change.proposal);
     } catch {
@@ -1145,30 +1146,36 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
     const now = openRequest();
     if (now?.requestId !== request.requestId || !UNAPPROVED.has(now.status)) return;
     const { requestId, version } = now;
+    // The offer has words for a request that changes or reviews a line. For an addition and a topic
+    // it has none yet, so no confirmation is opened for one.
+    const line = isLineChange(now) ? now.lineId : null;
     const record: WithdrawalRecord = {
       kind: 'withdrawal',
       requestId,
       version,
-      item: itemOf(now.lineId),
+      item: line === null ? null : itemOf(line),
       asking: nothingAnswered(),
     };
-    const confirmation = open(session, record, {
-      subject: { kind: 'withdrawal', requestId },
-      targetVersion: version,
-      currentTargetVersion: () => {
-        const current = openRequest();
-        return current?.requestId === requestId ? current.version : null;
-      },
-      // Rendered as each reading is sent: an offer for a request approved since is never read, even
-      // before the call hears of the approval. A key or an answer meanwhile ends the offer
-      // (`endIfOfferGone`).
-      readback: () => {
-        readbackSent(record);
-        if (!standsAsOffered(record)) return '';
-        return withdrawOffer(record.item, endingOf(session, record, ANSWER_TO_WITHDRAW));
-      },
-      expiresAt: clock.now() + WITHDRAW_OFFER_MS,
-    });
+    const confirmation =
+      line === null
+        ? null
+        : open(session, record, {
+            subject: { kind: 'withdrawal', requestId },
+            targetVersion: version,
+            currentTargetVersion: () => {
+              const current = openRequest();
+              return current?.requestId === requestId ? current.version : null;
+            },
+            // Rendered as each reading is sent: an offer for a request approved since is never read,
+            // even before the call hears of the approval. A key or an answer meanwhile ends the offer
+            // (`endIfOfferGone`).
+            readback: () => {
+              readbackSent(record);
+              if (!standsAsOffered(record)) return '';
+              return withdrawOffer(record.item, endingOf(session, record, ANSWER_TO_WITHDRAW));
+            },
+            expiresAt: clock.now() + WITHDRAW_OFFER_MS,
+          });
     if (confirmation !== null) {
       if (confirmation.state === 'reading') {
         log({ event: 'withdrawalOffered' }, 'a withdrawal is offered');
@@ -1213,7 +1220,7 @@ export const createDraftDialog: CreateDraftDialog = (deps: DialogDeps): DraftDia
   };
 
   return Object.freeze({
-    propose(change: ProposedChange, session: FlowSession): Result<DraftFacts, DraftRefusal> {
+    propose(change: ProposedChange, session: FlowSession): Result<LineDraftFacts, DraftRefusal> {
       last = session;
       try {
         return propose(change, session);

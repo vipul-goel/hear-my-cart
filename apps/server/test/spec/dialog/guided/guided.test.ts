@@ -1,6 +1,7 @@
 import type { RequestKind, Sku } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import type { DtmfKey } from '../../../../src/voice/twilio/types.js';
 import {
   SPEECH_DRAIN_MS,
@@ -255,7 +256,7 @@ describe('[F04] the four request kinds by keypad', () => {
       if (review !== null) expect(readback, 'the readback names the review type').toMatch(review);
       arm(h);
       press(h, '1');
-      const [request] = h.fake.requests.sent();
+      const [request] = h.fake.requests.sent().map(lineChange);
       expect(h.fake.requests.sent()).toHaveLength(1);
       expect([request?.lineId, request?.kind]).toEqual([line.lineId, kind]);
       expect(h.intents.calls, 'no model call').toBe(0);

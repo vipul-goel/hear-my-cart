@@ -1,6 +1,7 @@
 import { FakeScheduler } from '@hear-my-cart/domain/testing';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../../apps/server/src/services/requests/test-support.js';
 import { KEY_PART_LENGTH } from '../pairing/staffed-call.js';
 import {
   APPLIED,
@@ -57,7 +58,7 @@ describe('[T01] the end checks of a staffed test fail when they should', () => {
       itemName: a.caller.number,
     });
     await world.settle();
-    expect(a.cashier.card().itemName).toBe(a.caller.number);
+    expect(lineChange(a.cashier.card()).itemName).toBe(a.caller.number);
     await expect(endStaffedTest()).rejects.toThrow(/names of callers on the register/);
   });
 });

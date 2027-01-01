@@ -34,6 +34,8 @@ const ALONE: Readonly<Record<DraftRefusal, string>> = {
   requestOpen: 'A request is already open. Press 6 for its status.',
   basketClosed: 'The checkout is closed. Nothing was sent.',
   notOnBill: 'Nothing was sent.',
+  itemOnBill: 'Nothing was sent.',
+  unknownItem: 'Nothing was sent.',
   quantityOutOfRange: 'A quantity must be from zero to ninety-nine. Nothing was sent.',
   noChange: 'Nothing was sent. The bill shows two packets of instant coffee.',
 };

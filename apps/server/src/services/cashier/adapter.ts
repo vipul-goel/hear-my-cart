@@ -40,9 +40,13 @@
  * - A register write is minted a new command ID and run once through the executor of its lane;
  *   the register port checks its guards inside the write. Its answer is the write's one ledger
  *   record.
- * - ApplyRequest reads the bound line and approves in one step, then hands the one command the
- *   approval emits to the executor of the lane whose generation emitted it, without awaiting it:
- *   the write joins the queue only then, behind every task already waiting there.
+ * - ApplyRequest reads what the request is bound to and approves in one step, then hands the one
+ *   command the approval emits to the executor of the lane whose generation emitted it, without
+ *   awaiting it: the write joins the queue only then, behind every task already waiting there. What
+ *   it reads is the line, or for an addition the active line of its item, if there is one. A topic
+ *   asks for nothing that an approval could carry out, so the book refuses it.
+ * - An approved addition is refused again inside its write when its item has come on the bill since,
+ *   by a scan that was waiting in the queue before it: the item keeps its one line.
  * - A receipt's fault is read once per receipt: a delayed one is answered when it is processed, a
  *   dropped one `unknown`.
  * - Ready and End take the open request of the current generation's book in the step that reduces
@@ -55,14 +59,19 @@
  *   generation, after every lane step that changed a basket, when a request turns UNCERTAIN (the
  *   request service) and when a source turns live again (the store).
  */
-import type { CommandResult } from '@hear-my-cart/contracts';
+import { isAddition, isLineBound, type CommandResult, type Request } from '@hear-my-cart/contracts';
 import { findLine } from '@hear-my-cart/domain/basket';
 import type { RegisterCommand } from '@hear-my-cart/domain/commands';
 import type { BasketScope, Step } from '@hear-my-cart/domain/effects';
 import type { LedgerRecord, SerialQueue } from '@hear-my-cart/domain/executor';
 import type { IdSource, Result, Scheduler } from '@hear-my-cart/domain/kernel';
 import { reduceLane, type LaneAction, type LaneRefusal } from '@hear-my-cart/domain/lane';
-import { checkCodeIssue, findRequest, type RequestRefusal } from '@hear-my-cart/domain/requests';
+import {
+  checkCodeIssue,
+  findRequest,
+  type RequestAction,
+  type RequestRefusal,
+} from '@hear-my-cart/domain/requests';
 
 import type { AppLogger } from '../../logging/index.js';
 import type {
@@ -74,8 +83,8 @@ import type {
   PairingServiceRefusal,
   ReceiptFault,
 } from '../ports.js';
-import type { RequestsCore } from '../requests/index.js';
-import type { LaneEntry, StoreCore } from '../store/index.js';
+import { itemNow, type RequestsCore } from '../requests/index.js';
+import type { GenerationEntry, LaneEntry, StoreCore } from '../store/index.js';
 import type { LaneCommands } from './lane-commands.js';
 import {
   ALREADY_APPLIED,
@@ -236,22 +245,37 @@ export function createCashierAdapter(deps: CashierAdapterDeps): CashierAdapter {
    * Card decisions
    */
 
+  /**
+   * The approval of a request, with what the register shows now of what it is bound to; null when
+   * the line it is bound to is not in the basket.
+   */
+  function approvalOf(
+    { basket }: GenerationEntry,
+    request: Request,
+    { requestId, requestVersion: expectedVersion }: ActionOf<'ApplyRequest'>,
+  ): Extract<RequestAction, { readonly type: 'approve' }> | null {
+    if (isLineBound(request)) {
+      const line = findLine(basket, request.lineId);
+      return line === null ? null : { type: 'approve', requestId, expectedVersion, line };
+    }
+    if (isAddition(request)) {
+      return { type: 'approve', requestId, expectedVersion, item: itemNow(basket, request) };
+    }
+    return { type: 'approve', requestId, expectedVersion };
+  }
+
   function applyRequest(lane: LaneEntry, action: ActionOf<'ApplyRequest'>): Promise<CommandResult> {
     const generation = store.generationOf(lane, action.generation);
     if (generation === null) return Promise.resolve(STALE_GENERATION);
     return queued(lane, generation.scope, () => {
       const entry = findRequest(generation.book, action.requestId);
       if (entry === null) return rejected('notFound');
-      const line = findLine(generation.basket, entry.request.lineId);
-      if (line === null) return rejected('notFound');
-      const { step, commands: approved } = requests.step(generation, {
-        type: 'approve',
-        requestId: action.requestId,
-        expectedVersion: action.requestVersion,
-        line,
-      });
+      const approval = approvalOf(generation, entry.request, action);
+      if (approval === null) return rejected('notFound');
+      const { step, commands: approved } = requests.step(generation, approval);
       if (step.outcome === 'rejected' && step.reason === 'lineChanged') {
-        // The bound line changed before the approval: a request it already meets is settled.
+        // The bound line changed, or the item of an addition came on the bill, before the approval:
+        // a request that the bill already meets is settled.
         requests.reconcile(generation);
       }
       for (const command of approved) {

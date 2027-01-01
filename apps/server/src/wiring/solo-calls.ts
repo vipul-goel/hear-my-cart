@@ -271,6 +271,8 @@ function createSoloCall(
   };
   const draft: VoiceFacades['draft'] = {
     create: (lineId, proposal) => now().draft.create(lineId, proposal),
+    createAddition: (item, quantity) => now().draft.createAddition(item, quantity),
+    createTopic: (topic) => now().draft.createTopic(topic),
     current: () => now().draft.current(),
     targetVersion: (draftId) => now().draft.targetVersion(draftId),
     discard: (draftId, reason) => {

@@ -4,6 +4,7 @@ import {
   type CallHandle,
   type Intent,
   type IntentRef,
+  type LineRequest,
   type Request,
   type Sku,
 } from '@hear-my-cart/contracts';
@@ -17,11 +18,12 @@ import {
   type IntentContext,
 } from '@hear-my-cart/server/ai';
 import type { AppConfig } from '@hear-my-cart/server/config';
-import type { DraftFacts, LineFacts } from '@hear-my-cart/server/voice/dialog';
+import type { DraftFacts, LineDraftFacts, LineFacts } from '@hear-my-cart/server/voice/dialog';
 import type { ScriptedPlaybackTracker, SentUtterance } from '@hear-my-cart/server/voice/session';
 import { amountInWords } from '@hear-my-cart/server/voice/templates';
 import { afterEach, expect } from 'vitest';
 
+import { lineChange } from '../../../../apps/server/src/services/requests/test-support.js';
 import {
   apartFromTheReading,
   linesOfTheReading,
@@ -845,7 +847,7 @@ export function lineOf(fake: FakeFacades, sku: Sku): LineFacts {
 }
 
 /** The drafts made, oldest first. */
-export function draftsMade(fake: FakeFacades): DraftFacts[] {
+export function draftsMade(fake: FakeFacades): LineDraftFacts[] {
   return callsOf(fake, 'draft.create').flatMap((call) =>
     call.result.ok ? [call.result.value] : [],
   );
@@ -893,11 +895,11 @@ export function expectOneCard(
     readonly kind: Request['kind'];
     readonly proposedQuantity: number | null;
   },
-): Request {
+): LineRequest {
   expect(cardsSent(conversation.fake), 'exactly one card is sent').toHaveLength(1);
   const sent = conversation.fake.requests.sent();
   expect(sent, 'exactly one request exists').toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   if (request === undefined) throw new Error('No request was sent.');
   expect({
     lineId: request.lineId,
@@ -912,7 +914,7 @@ export function expectOneCard(
 }
 
 /** Fails unless exactly one card was sent: the coffee from two to one. */
-export function expectCoffeeCard(conversation: Conversation): Request {
+export function expectCoffeeCard(conversation: Conversation): LineRequest {
   const request = expectOneCard(conversation, {
     sku: 'COF-I',
     kind: 'setQuantity',

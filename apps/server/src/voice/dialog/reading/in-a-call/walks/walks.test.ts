@@ -7,6 +7,7 @@ import {
   type FakeLineSeed,
 } from '../../../../../../../../tests/support/fake-facade/index.js';
 import type { BasketNotice, Question } from '../../../../../services/facade.js';
+import { lineChange } from '../../../../../services/requests/test-support.js';
 import { estimatedSpeakingMs } from '../../../../session/speaking-time.js';
 import { SHALL_I_GO_ON } from '../../../controller/open-answers.js';
 import { BREAD, COFFEE, RICE, TEA } from '../../../controller/key-lines-support.js';
@@ -129,7 +130,7 @@ async function walk(seed: number, count: (what: Happening, times?: number) => vo
     const request = h.fakes.request.open();
     const view = query.view();
     if (request === null || !view.available) return;
-    const { requestId, lineId, proposedQuantity } = request;
+    const { requestId, lineId, proposedQuantity } = lineChange(request);
     const line = view.lines.find((one) => one.lineId === lineId);
     const changes = line !== undefined && line.quantity !== proposedQuantity;
     if (!approves || proposedQuantity === null || !changes) {

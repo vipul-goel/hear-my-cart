@@ -22,7 +22,7 @@ import type {
   BasketNotice,
   CallMessage,
   Consent,
-  DraftFacts,
+  LineDraftFacts,
   LineFacts,
   SoloDemo,
   SubmitRefusal,
@@ -82,7 +82,7 @@ export function consentOf(
 /** The consent for a draft that was read back, for the call and at the line version of the draft. */
 export const consentToDraft = (
   call: CallHandle,
-  { draft }: DraftFacts,
+  { draft }: LineDraftFacts,
   state?: Consent['state'],
 ): Consent => consentOf(call, { kind: 'draft', draftId: draft.draftId }, draft.lineVersion, state);
 
@@ -114,14 +114,16 @@ function watch(
     if (found === undefined) throw new Error(`expected ${sku} on the bill`);
     return found;
   };
-  const draft = (sku: Sku, proposal: Proposal): DraftFacts => {
+  const draft = (sku: Sku, proposal: Proposal): LineDraftFacts => {
     const made = demo.draft.create(line(sku).lineId, proposal);
     if (!made.ok) throw new Error(`expected a draft, not ${made.error}`);
     draftIds.push(made.value.draft.draftId);
     return made.value;
   };
-  const confirm = (facts: DraftFacts, state?: Consent['state']): Result<Request, SubmitRefusal> =>
-    demo.request.submit(consentToDraft(call, facts, state));
+  const confirm = (
+    facts: LineDraftFacts,
+    state?: Consent['state'],
+  ): Result<Request, SubmitRefusal> => demo.request.submit(consentToDraft(call, facts, state));
   /** The numbered events of the basket that the call's view applied, in order. */
   const events = (): Event[] =>
     notices.flatMap((notice) => (notice.kind === 'applied' ? [notice.event] : []));

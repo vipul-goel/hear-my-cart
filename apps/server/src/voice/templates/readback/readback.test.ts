@@ -7,7 +7,7 @@ import {
   createFakeFacades,
   type FakeFacades,
 } from '../../../../../../tests/support/fake-facade/index.js';
-import type { DraftFacts } from '../../../services/facade.js';
+import type { LineDraftFacts } from '../../../services/facade.js';
 import {
   ANSWER_KEYS,
   ANSWER_KEYS_ALONE,
@@ -35,7 +35,7 @@ function facades(): FakeFacades {
   return createFakeFacades({ clock: createFakeScheduler(1_000_000) });
 }
 
-function draftOf(f: FakeFacades, sku: Sku, proposal: Proposal): DraftFacts {
+function draftOf(f: FakeFacades, sku: Sku, proposal: Proposal): LineDraftFacts {
   const line = f.register.line(sku);
   if (line === null) throw new Error(`expected ${sku} on the bill`);
   const made = f.draft.create(line.lineId, proposal);
@@ -189,7 +189,7 @@ describe('[F05] the readback of a draft', () => {
 
   it('[F05] a fact that cannot be said exactly gives no readback at all', () => {
     const facts = draftOf(facades(), 'COF-I', { kind: 'setQuantity', quantity: 1 });
-    const broken: DraftFacts[] = [
+    const broken: LineDraftFacts[] = [
       { ...facts, draft: { ...facts.draft, proposedQuantity: 120 } },
       { ...facts, draft: { ...facts.draft, proposedQuantity: null } },
       { ...facts, draft: { ...facts.draft, proposedQuantity: 2 } },

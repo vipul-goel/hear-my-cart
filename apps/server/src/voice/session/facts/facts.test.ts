@@ -1,12 +1,13 @@
 import {
   EXPIRED_REASONS,
   FAILED_REASONS,
+  LINE_REQUEST_KINDS,
   QUESTION_SCOPES,
-  REQUEST_KINDS,
   REQUEST_STATUSES,
   type LineId,
+  type LineRequest,
+  type LineRequestKind,
   type Request,
-  type RequestKind,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
 import { isPaise } from '@hear-my-cart/domain/money';
@@ -46,18 +47,23 @@ import { amountInWords } from '../../templates/amount.js';
 import { openAnswer, queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import {
   AMOUNT_SAID,
+  MORE_SHAPES,
+  MORE_STATUSES,
   OPEN_BILLS,
   SKU,
   UNAVAILABLE,
+  additionRequest,
   change,
   everyOpenQuestion,
   item,
   keyOf,
   line,
   lineIdOf,
+  moreRequests,
   request,
   sampleView,
   sizeLabel,
+  topicRequest,
   view,
 } from '../../templates/query/test-support.js';
 import { sumInWords } from '../../templates/query/words.js';
@@ -115,6 +121,7 @@ const NO_FACT: readonly RegExp[] = [
   /^The simulated cashier received your request and is checking it\.$/,
   /^Your request was delivered\.$/,
   /^The cashier would like to check the item with you\.$/,
+  /^The cashier would like to check with you\.$/,
   /^Approved\.$/,
   /^I’m waiting for the register\.$/,
   /^I can’t confirm the change yet\.$/,
@@ -126,6 +133,7 @@ const NO_FACT: readonly RegExp[] = [
   /^No change was made\.$/,
   /^The cashier reviewed the price(?: of [a-z ]+)? and made no change\.$/,
   /^The cashier reviewed your request and made no change\.$/,
+  /^The cashier marked your request as done\.$/,
   /^The cashier declined your request(?: for [a-z ]+)?\.$/,
   /^You withdrew your request(?: for [a-z ]+)?\.$/,
   // The item scanned again as another line: no later change makes the first untrue, and the second
@@ -297,18 +305,18 @@ const questionOf = (field: Field): Question =>
  * ------------------------------------------------------------------------------------------ */
 
 /** The kinds a request can have in each status, by the contracts schema. */
-const VALID: Readonly<Record<RequestStatus, readonly RequestKind[]>> = {
-  QUEUED: REQUEST_KINDS,
-  DELIVERED: REQUEST_KINDS,
-  DISCUSS: REQUEST_KINDS,
+const VALID: Readonly<Record<RequestStatus, readonly LineRequestKind[]>> = {
+  QUEUED: LINE_REQUEST_KINDS,
+  DELIVERED: LINE_REQUEST_KINDS,
+  DISCUSS: LINE_REQUEST_KINDS,
   APPROVED_PENDING: ['setQuantity', 'remove', 'discountReview'],
   UNCERTAIN: ['setQuantity', 'remove', 'discountReview'],
   VERIFIED: ['setQuantity', 'remove', 'discountReview'],
   REVIEWED_NO_CHANGE: ['priceReview', 'discountReview'],
-  DECLINED: REQUEST_KINDS,
-  WITHDRAWN: REQUEST_KINDS,
-  STALE: REQUEST_KINDS,
-  EXPIRED: REQUEST_KINDS,
+  DECLINED: LINE_REQUEST_KINDS,
+  WITHDRAWN: LINE_REQUEST_KINDS,
+  STALE: LINE_REQUEST_KINDS,
+  EXPIRED: LINE_REQUEST_KINDS,
   FAILED: ['setQuantity', 'remove', 'discountReview'],
 };
 
@@ -318,13 +326,13 @@ const VALID: Readonly<Record<RequestStatus, readonly RequestKind[]>> = {
  * pair of kind and status that the schema refuses is made from one it takes, as both functions
  * give words and facts for any request.
  */
-function requestsOf(kind: RequestKind, status: RequestStatus): Request[] {
+function requestsOf(kind: LineRequestKind, status: RequestStatus): LineRequest[] {
   const valid = VALID[status].includes(kind);
-  const made = (options: Parameters<typeof request>[1] = {}): Request =>
+  const made = (options: Parameters<typeof request>[1] = {}): LineRequest =>
     valid
       ? request(status, { ...options, kind })
       : { ...request(status, { ...options, kind: VALID[status][0] }), kind };
-  const base: Request[] =
+  const base: LineRequest[] =
     status === 'VERIFIED'
       ? [made({ origin: 'COMMAND' }), made({ origin: 'MANUAL' })]
       : status === 'EXPIRED'
@@ -338,6 +346,20 @@ function requestsOf(kind: RequestKind, status: RequestStatus): Request[] {
       expected: { ...each.expected, discountPaise },
     })),
   );
+}
+
+/**
+ * Every request in a status, by what it asks for: about instant coffee, each of the four kinds as
+ * `requestsOf` makes it, an addition of it and a topic about its line; and a topic alone. The last
+ * three only in the statuses that the schema allows them.
+ */
+function everyIn(status: RequestStatus): readonly (readonly [string, readonly Request[]])[] {
+  return [
+    ...LINE_REQUEST_KINDS.map((kind) => [kind, requestsOf(kind, status)] as const),
+    ...MORE_SHAPES.filter((shape) => MORE_STATUSES[shape].includes(status)).map(
+      (shape) => [shape, moreRequests(shape, status)] as const,
+    ),
+  ];
 }
 
 const OTHERS: readonly LineFacts[] = [line(SKU.rice, { discountPaise: 3_000 }), line(SKU.tea)];
@@ -428,9 +450,9 @@ const OUT_OF_RANGE: readonly (readonly [string, BasketFacts])[] = (() => {
 
 describe('[F08] what the status of a request states is what its words give', () => {
   for (const status of REQUEST_STATUSES) {
-    for (const kind of REQUEST_KINDS) {
+    for (const [kind, requests] of everyIn(status)) {
       it(`[F08] ${kind}, ${status}: each fact of the bill in the words is stated and no other, in their order, with the line on the bill and off it, with and without complete prices and discounts`, () => {
-        for (const each of requestsOf(kind, status)) {
+        for (const each of requests) {
           for (const [name, bill] of BILLS) {
             const words = requestStatusAnswer(each, bill);
             expect(statedByStatus(each, bill), `${name}: ${words}`).toEqual(
@@ -445,8 +467,8 @@ describe('[F08] what the status of a request states is what its words give', () 
   it('[F08] each kind of fact is given by some status of these, and some statuses give none', () => {
     const seen = new Map<string, number>();
     for (const status of REQUEST_STATUSES) {
-      for (const kind of REQUEST_KINDS) {
-        for (const each of requestsOf(kind, status)) {
+      for (const [, requests] of everyIn(status)) {
+        for (const each of requests) {
           for (const [, bill] of BILLS) {
             const key = givenBy(requestStatusAnswer(each, bill)).join(' and ') || 'nothing';
             seen.set(key, (seen.get(key) ?? 0) + 1);
@@ -461,6 +483,24 @@ describe('[F08] what the status of a request states is what its words give', () 
       'quantity',
       'quantity and total',
       'unitPrice',
+    ]);
+  });
+
+  it('[F08] of the requests that change or review no line, only a topic about a line gives a fact: the quantity of its line, once it was declined or withdrawn', () => {
+    const seen = new Set<string>();
+    for (const shape of MORE_SHAPES) {
+      for (const status of MORE_STATUSES[shape]) {
+        for (const each of moreRequests(shape, status)) {
+          for (const [, bill] of [...BILLS, ...OUT_OF_RANGE]) {
+            const given = givenBy(requestStatusAnswer(each, bill)).join(' and ');
+            if (given !== '') seen.add(`${shape}, ${status}: ${given}`);
+          }
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual([
+      'a topic about a line, DECLINED: quantity',
+      'a topic about a line, WITHDRAWN: quantity',
     ]);
   });
 
@@ -485,9 +525,9 @@ describe('[F08] what the status of a request states is what its words give', () 
     const againReduced = scanned({ discountPaise: DISCOUNT });
     const uncounted = scanned({ quantity: 100 });
     const twice = 'Instant coffee was removed and added again.';
-    const verified = (kind: RequestKind, origin: 'COMMAND' | 'MANUAL'): Request =>
+    const verified = (kind: LineRequestKind, origin: 'COMMAND' | 'MANUAL'): Request =>
       request('VERIFIED', { kind, origin });
-    const reviewed = (kind: RequestKind): Request => request('REVIEWED_NO_CHANGE', { kind });
+    const reviewed = (kind: LineRequestKind): Request => request('REVIEWED_NO_CHANGE', { kind });
     const cases: readonly (readonly [Request | null, BasketView, string, readonly Question[]])[] = [
       [
         verified('setQuantity', 'COMMAND'),
@@ -667,6 +707,56 @@ describe('[F08] what the status of a request states is what its words give', () 
       ],
       [request('DECLINED'), view(), 'The cashier declined your request.', []],
       [null, bill, 'You have not sent a request on this call.', []],
+      // A topic about a line, declined or withdrawn, says how that line stands, as the four kinds do.
+      [
+        topicRequest('DECLINED', { lineId: COFFEE }),
+        bill,
+        'The cashier declined your request for instant coffee. One packet is on the register.',
+        [quantity],
+      ],
+      [
+        topicRequest('WITHDRAWN', { lineId: COFFEE }),
+        gone,
+        'You withdrew your request for instant coffee. Instant coffee is no longer on the bill.',
+        [quantity],
+      ],
+      [
+        topicRequest('DECLINED', { lineId: COFFEE }),
+        again,
+        `The cashier declined your request for instant coffee. ${twice} One packet is on the register.`,
+        [quantity],
+      ],
+      [
+        topicRequest('WITHDRAWN', { lineId: COFFEE }),
+        uncounted,
+        `You withdrew your request for instant coffee. ${twice} The quantity of instant coffee is unavailable right now.`,
+        [],
+      ],
+      [
+        topicRequest('DECLINED', { lineId: COFFEE }),
+        view(),
+        'The cashier declined your request.',
+        [],
+      ],
+      [
+        topicRequest('REVIEWED_NO_CHANGE', { lineId: COFFEE }),
+        bill,
+        'The cashier marked your request as done.',
+        [],
+      ],
+      // A topic alone and an addition are bound to no line, also with the item on the bill.
+      [topicRequest('DECLINED'), bill, 'The cashier declined your request.', []],
+      [topicRequest('WITHDRAWN'), bill, 'You withdrew your request.', []],
+      [additionRequest('DECLINED'), bill, 'The cashier declined your request.', []],
+      [additionRequest('WITHDRAWN'), gone, 'You withdrew your request.', []],
+      ...(['COMMAND', 'MANUAL'] as const).map(
+        (origin): readonly [Request, BasketView, string, readonly Question[]] => [
+          additionRequest('VERIFIED', { origin }),
+          bill,
+          'The register confirmed your request.',
+          [],
+        ],
+      ),
     ];
     for (const [each, bills, words, stated] of cases) {
       expect(requestStatusAnswer(each, bills)).toBe(words);
@@ -761,7 +851,7 @@ describe('[F08] what the status of a request states is what its words give', () 
       for (const discountsComplete of [true, false]) {
         const bill = view({ lines: [coffee, ...OTHERS], pricesComplete, discountsComplete });
         for (const status of REQUEST_STATUSES) {
-          for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+          for (const each of everyIn(status).flatMap(([, requests]) => requests)) {
             const words = requestStatusAnswer(each, bill);
             const given = CHANGED.filter(
               ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
@@ -806,7 +896,7 @@ describe('[F08] what the status of a request states is what its words give', () 
         for (const discountsComplete of [true, false]) {
           const bill = view({ ...place, pricesComplete, discountsComplete });
           for (const status of REQUEST_STATUSES) {
-            for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+            for (const each of everyIn(status).flatMap(([, requests]) => requests)) {
               const words = requestStatusAnswer(each, bill);
               const given = CHANGED.filter(
                 ([, change]) => requestStatusAnswer(each, change(bill)) !== words,
@@ -826,7 +916,7 @@ describe('[F08] what the status of a request states is what its words give', () 
   it('[F08] an amount or a quantity out of range, which the words leave out, is not stated; the largest amount is', () => {
     const seen = new Set<string>();
     for (const status of REQUEST_STATUSES) {
-      for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+      for (const each of everyIn(status).flatMap(([, requests]) => requests)) {
         for (const [name, bill] of OUT_OF_RANGE) {
           const words = requestStatusAnswer(each, bill);
           const given = givenBy(words);
@@ -842,7 +932,7 @@ describe('[F08] what the status of a request states is what its words give', () 
   it('[F08] from a view that is not available, and with no request, nothing is stated, and the words give nothing', () => {
     for (const unavailable of Object.values(UNAVAILABLE)) {
       for (const status of REQUEST_STATUSES) {
-        for (const each of REQUEST_KINDS.flatMap((kind) => requestsOf(kind, status))) {
+        for (const each of everyIn(status).flatMap(([, requests]) => requests)) {
           expect(statedByStatus(each, unavailable)).toEqual([]);
           expect(givenBy(requestStatusAnswer(each, unavailable))).toEqual([]);
         }

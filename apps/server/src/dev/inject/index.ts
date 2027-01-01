@@ -1,5 +1,7 @@
-import type { LaneLabel, Line, LineId } from '@hear-my-cart/contracts';
+import type { Basket, Draft, LaneLabel, Line, LineId } from '@hear-my-cart/contracts';
+import { STANDARD_VARIANT } from '@hear-my-cart/domain/catalog';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
+import { err, type Result } from '@hear-my-cart/domain/kernel';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodType } from 'zod';
 
@@ -8,6 +10,7 @@ import type {
   EventBus,
   FaultSwitch,
   RegisterServices,
+  RequestService,
   RequestServiceRefusal,
 } from '../../services/index.js';
 import type { DevRoutePlugin } from '../types.js';
@@ -16,6 +19,7 @@ import {
   CreateRequestBodySchema,
   LaneParamsSchema,
   ReceiptFaultBodySchema,
+  type CreateRequestBody,
 } from './bodies.js';
 import {
   TEST_SEAM_COMMIT_FAULT_PATH,
@@ -74,12 +78,33 @@ function activeLineId(lines: readonly Line[], sku: string): LineId | null {
 }
 
 /**
+ * Drafts what the body asks for on the lane's current basket: an addition of an item of the store, a
+ * topic alone, or a change, a review or a topic of the line the body names.
+ */
+function draftFor(
+  requests: RequestService,
+  basket: Basket,
+  scope: BasketScope,
+  body: CreateRequestBody,
+): Result<Draft, RequestServiceRefusal> {
+  if ('lineId' in body) return requests.draft(scope, body.lineId, body.proposal);
+  if (!('sku' in body)) return requests.draftTopic(scope, body.proposal);
+  const { sku, proposal } = body;
+  if (proposal.kind === 'addItem') {
+    const { kind, quantity } = proposal;
+    return requests.draftItem(scope, { kind, sku, variant: STANDARD_VARIANT, quantity });
+  }
+  const lineId = activeLineId(basket.lines, sku);
+  return lineId === null ? err('lineNotFound') : requests.draft(scope, lineId, proposal);
+}
+
+/**
  * `POST /api/dev/lanes/:lane/requests`: drafts the request on the lane's current basket and
  * submits that draft at once, standing in for the shopper's confirmed keypress. The request is
  * QUEUED and its card goes to the lane's register, as for a request a shopper confirmed. A draft
  * the basket already had is replaced, as the request service replaces it for any new draft. A
  * refusal of the draft or the submit is answered 409 with the request service's reason, and
- * leaves no draft behind.
+ * leaves no draft behind. Every kind of request can be created so (`CreateRequestBodySchema`).
  */
 function addRequestRoute(fastify: FastifyInstance, services: RegisterServices): void {
   const { store, requests } = services;
@@ -92,10 +117,7 @@ function addRequestRoute(fastify: FastifyInstance, services: RegisterServices): 
 
     const { basket } = current;
     const scope: BasketScope = { basketId: basket.id, generation: basket.generation };
-    const target = body.data;
-    const lineId = 'lineId' in target ? target.lineId : activeLineId(basket.lines, target.sku);
-    if (lineId === null) return refused(reply, 'lineNotFound');
-    const drafted = requests.draft(scope, lineId, target.proposal);
+    const drafted = draftFor(requests, basket, scope, body.data);
     if (!drafted.ok) return refused(reply, drafted.error);
     const { draftId } = drafted.value;
     const submitted = requests.submit(scope, draftId);

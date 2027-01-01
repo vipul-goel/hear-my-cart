@@ -1,7 +1,12 @@
-import type { InputMode, Request, Sku } from '@hear-my-cart/contracts';
+import { isLineChange, type InputMode, type Request, type Sku } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
-import type { CallMessage, LineFacts, SpokenItem } from '../../../services/facade.js';
+import {
+  isLineDraftFacts,
+  type CallMessage,
+  type LineFacts,
+  type SpokenItem,
+} from '../../../services/facade.js';
 import type {
   CallFlow,
   FlowConsentGate,
@@ -240,14 +245,16 @@ export function isReadback(h: MenuCall, said: readonly string[]): void {
  * the draft the call holds now, and that draft is for the line of instant coffee and removes it.
  */
 export function coffeeRemovalWaits(h: MenuCall): void {
-  const facts = h.fakes.draft.current();
-  if (facts === null) throw new Error('expected the removal of instant coffee drafted');
+  const draft = h.fakes.draft.current()?.draft;
+  if (draft === undefined || !isLineChange(draft)) {
+    throw new Error('expected the removal of instant coffee drafted');
+  }
   expect(pendingOf(h).subject, 'what waits for its key').toEqual({
     kind: 'draft',
-    draftId: facts.draft.draftId,
+    draftId: draft.draftId,
   });
-  expect(facts.draft.lineId, 'the line the draft is for').toBe(lineOf(h, COFFEE).lineId);
-  expect(facts.draft.kind, 'what the draft asks for').toBe('remove');
+  expect(draft.lineId, 'the line the draft is for').toBe(lineOf(h, COFFEE).lineId);
+  expect(draft.kind, 'what the draft asks for').toBe('remove');
 }
 
 /** A request prepared in the keypad menu, from the linked call to its readback being read. */
@@ -479,7 +486,7 @@ export function statusNow(h: MenuCall): string {
  */
 export async function readyRefused(h: MenuCall): Promise<string> {
   const open = h.fakes.request.open();
-  if (open === null) throw new Error('expected the request open');
+  if (open === null || !isLineChange(open)) throw new Error('expected the request open');
   const view = h.fakes.query.view();
   if (!view.available) throw new Error('expected the bill to be readable');
   const line = view.lines.find((candidate) => candidate.lineId === open.lineId);
@@ -817,7 +824,9 @@ export async function riceRemovalArmedUnread(c: GateCall): Promise<LineFacts> {
     onOpen: null,
   });
   const draft = c.h.fakes.draft.current();
-  if (draft === null) throw new Error('expected the removal of rice drafted');
+  if (draft === null || !isLineDraftFacts(draft)) {
+    throw new Error('expected the removal of rice drafted');
+  }
   expect(draft.draft.lineId, 'the line the draft is for').toBe(rice.lineId);
   expect(heard, 'what is said for the words').toEqual([draftReadback(draft)]);
   expect(failedSteps(c.h).slice(failed), 'the steps that failed for the words').toContain('gate');

@@ -68,8 +68,8 @@ async function linkedCall() {
     handed,
     draft: (sku = COFFEE) => world.draft(call, LANE_A, sku, { kind: 'remove' }),
     /** A submit of a draft with a right consent of the call. */
-    submit: ({ draft: { draftId, lineVersion } }: DraftFacts) =>
-      request.submit(world.consent(CALL_A, { kind: 'draft', draftId }, lineVersion)),
+    submit: ({ draft: { draftId }, targetVersion }: DraftFacts) =>
+      request.submit(world.consent(CALL_A, { kind: 'draft', draftId }, targetVersion)),
     /** A withdrawal of a request with a right consent of the call. */
     withdraw: ({ requestId, version }: Request) =>
       request.withdraw(world.consent(CALL_A, { kind: 'withdrawal', requestId }, version)),

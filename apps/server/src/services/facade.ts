@@ -29,29 +29,36 @@
  *   cached beyond the call's own view of its basket, which the query facade keeps fresh or reports
  *   as unavailable.
  */
-import type {
-  BasketMode,
-  BasketState,
-  CallHandle,
-  Draft,
-  DraftId,
-  Event,
-  LaneLabel,
-  LineChangeCause,
-  LineId,
-  OpenAsk,
-  Paise,
-  Quantity,
-  QueryField,
-  QuestionScope,
-  ReadbackState,
-  Request,
-  RequestId,
-  Revision,
-  SizeLabel,
-  Sku,
-  Variant,
-  Version,
+import {
+  VersionSchema,
+  isLineChange,
+  type AddItemDraft,
+  type BasketMode,
+  type BasketState,
+  type CallHandle,
+  type DraftId,
+  type Event,
+  type LaneLabel,
+  type LineChangeCause,
+  type LineDraft,
+  type LineId,
+  type LineTopic,
+  type LineTopicDraft,
+  type OpenAsk,
+  type Paise,
+  type PlainTopicDraft,
+  type Quantity,
+  type QueryField,
+  type QuestionScope,
+  type ReadbackState,
+  type Request,
+  type RequestId,
+  type RequestTopic,
+  type Revision,
+  type SizeLabel,
+  type Sku,
+  type Variant,
+  type Version,
 } from '@hear-my-cart/contracts';
 import type { Catalog } from '@hear-my-cart/domain/catalog';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
@@ -61,8 +68,8 @@ import type { DraftDiscardReason, Proposal } from '@hear-my-cart/domain/requests
 
 import type {
   CallMessage,
+  DraftService,
   PairingServiceRefusal,
-  RequestService,
   RequestServiceRefusal,
   Unsubscribe,
 } from './ports.js';
@@ -127,7 +134,7 @@ export interface LineChangeFacts {
   /** The basket revision the write produced. */
   readonly revision: Revision;
   readonly cause: LineChangeCause;
-  /** The line before the write; null when a scan created it. */
+  /** The line before the write; null when a scan or an approved addition created it. */
   readonly before: LineFacts | null;
   readonly after: LineFacts;
 }
@@ -273,11 +280,58 @@ export interface QueryFacade {
  * Drafts
  * ------------------------------------------------------------------------------------------ */
 
-/** A draft and its target line as the line stood when the draft was made. */
-export interface DraftFacts {
-  readonly draft: Draft;
+/**
+ * The target version of every draft that is bound to no line of the bill. Such a draft has nothing
+ * whose version could change, and a consent is always bound to a number, so it is always this one.
+ * That an addition's item has come on the bill is not told by another number: `targetVersion` is then
+ * null.
+ */
+export const NO_LINE_TARGET_VERSION: Version = VersionSchema.parse(1);
+
+/** What every draft's facts hold: the draft, and the number its consent is bound to. */
+interface FactsOf<D> {
+  readonly draft: D;
+  /**
+   * The line's version for a draft bound to a line, and `NO_LINE_TARGET_VERSION` for every other. A
+   * consent for the draft names it (`Consent.targetVersion`).
+   */
+  readonly targetVersion: Version;
+}
+
+/** A draft that changes or reviews a line, and that line as it stood when the draft was made. */
+export interface LineDraftFacts extends FactsOf<LineDraft> {
   readonly line: LineFacts;
 }
+
+/** A draft of a topic about a line, and that line as it stood when the draft was made. */
+export interface LineTopicDraftFacts extends FactsOf<LineTopicDraft> {
+  readonly line: LineFacts;
+}
+
+/** A draft of an addition, and what the store's catalog says of its item. It has no line. */
+export interface AddItemDraftFacts extends FactsOf<AddItemDraft> {
+  readonly storeItem: StoreItemFacts;
+}
+
+/** A draft of a topic alone. It holds nothing of the bill. */
+export type PlainTopicDraftFacts = FactsOf<PlainTopicDraft>;
+
+/**
+ * A draft with the facts it was made from: one member for each thing a draft can be bound to. Only
+ * the first two have a `line`, and only an addition has a `storeItem`.
+ */
+export type DraftFacts =
+  LineDraftFacts | LineTopicDraftFacts | AddItemDraftFacts | PlainTopicDraftFacts;
+
+/** True for a draft of one of the four kinds that change or review a line. */
+export function isLineDraftFacts(facts: DraftFacts): facts is LineDraftFacts {
+  return isLineChange(facts.draft);
+}
+
+/** A topic for the cashier: about a line of the bill, which two topics may be, or about none. */
+export type TopicToRaise =
+  | { readonly topic: LineTopic; readonly lineId: LineId }
+  | { readonly topic: RequestTopic; readonly lineId: null };
 
 export const DRAFT_REFUSALS = [
   'notLinked',
@@ -285,6 +339,8 @@ export const DRAFT_REFUSALS = [
   'requestOpen',
   'basketClosed',
   'notOnBill',
+  'itemOnBill',
+  'unknownItem',
   'quantityOutOfRange',
   'noChange',
 ] as const;
@@ -296,7 +352,9 @@ export const DRAFT_REFUSALS = [
  * - `requestOpen`: a request is already open; 6 gives its status.
  * - `basketClosed`: the basket is closed.
  * - `notOnBill`: the line is not on the bill: removed, or not in the basket.
- * - `quantityOutOfRange`: the quantity is outside 0 to 99.
+ * - `itemOnBill`: an addition, and its item is on the bill.
+ * - `unknownItem`: an addition, and the store's catalog does not have the item.
+ * - `quantityOutOfRange`: the quantity is outside 0 to 99, or for an addition outside 1 to 99.
  * - `noChange`: the line already has that quantity: no draft and no card.
  */
 export type DraftRefusal = (typeof DRAFT_REFUSALS)[number];
@@ -308,12 +366,33 @@ export interface DraftFacade {
    * the register shows it now. It replaces an earlier draft of the call. An absolute quantity of
    * zero is a removal. The draft expires `DRAFT_EXPIRY_MS` after it is made.
    */
-  create(lineId: LineId, proposal: Proposal): Result<DraftFacts, DraftRefusal>;
+  create(lineId: LineId, proposal: Proposal): Result<LineDraftFacts, DraftRefusal>;
+  /**
+   * Prepares a draft that asks for an item of the store, 1 to 99 of it, to be added to the bill. The
+   * item has no line on the bill now. It replaces an earlier draft of the call, and expires like any
+   * other. What is not in the catalog cannot be asked for, and an item that is on the bill cannot be
+   * added: that is a change of its line.
+   */
+  createAddition(item: ItemKey, quantity: Quantity): Result<AddItemDraftFacts, DraftRefusal>;
+  /**
+   * Prepares a draft of a topic for the cashier, about a line of the bill or about none. It never asks
+   * for a change of the bill. It replaces an earlier draft of the call, and expires like any other.
+   */
+  createTopic(
+    topic: TopicToRaise,
+  ): Result<LineTopicDraftFacts | PlainTopicDraftFacts, DraftRefusal>;
   /** The call's draft, or null when it has none: never made, sent, discarded or expired. */
   current(): DraftFacts | null;
   /**
-   * The version of the draft's target line now, or null when the draft or its line no longer
-   * exists. The consent gate asks at the moment of consent.
+   * The number a consent for this draft must name now (`DraftFacts.targetVersion`), or null when there
+   * is nothing left to consent to. The consent gate asks at the moment of consent. Null for every draft
+   * while the register cannot be read.
+   * - For a draft bound to a line: the line's version now, or null when the draft or its line no
+   *   longer exists.
+   * - For an addition: `NO_LINE_TARGET_VERSION`, or null when the draft no longer exists or the item
+   *   has come on the bill.
+   * - For a topic alone: `NO_LINE_TARGET_VERSION` while the draft exists and the register can be read,
+   *   otherwise null.
    */
   targetVersion(draftId: DraftId): Version | null;
   /**
@@ -340,7 +419,10 @@ export interface Consent {
   readonly subject:
     | { readonly kind: 'draft'; readonly draftId: DraftId }
     | { readonly kind: 'withdrawal'; readonly requestId: RequestId };
-  /** The target line's version for a draft; the request's version for a withdrawal. */
+  /**
+   * For a draft, the number its facts state (`DraftFacts.targetVersion`): the target line's version,
+   * or `NO_LINE_TARGET_VERSION` for a draft bound to no line. The request's version for a withdrawal.
+   */
   readonly targetVersion: Version;
   /** Only `consumed`, the gate's state after the one fresh consent, is accepted. */
   readonly state: ReadbackState;
@@ -577,7 +659,7 @@ export interface DraftFacadeDeps {
   readonly source: CallBasketSource;
   /** The call's view of its basket: no draft is made from a view that cannot give facts. */
   readonly query: Pick<QueryFacade, 'view'>;
-  readonly requests: Pick<RequestService, 'draft' | 'discardDraft'>;
+  readonly requests: DraftService;
   /** Puts off a discard that the request book cannot take yet. */
   readonly scheduler: Scheduler;
 }

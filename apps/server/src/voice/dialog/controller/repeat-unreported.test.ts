@@ -2,6 +2,7 @@ import type { Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { BasketView, LineFacts, SpokenItem } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import type {
   CallFlow,
   Confirmation,
@@ -575,7 +576,7 @@ async function riceRemovalArmed(c: GateCall): Promise<LineFacts> {
   });
   const draft = c.h.fakes.draft.current();
   if (draft === null) throw new Error('expected the removal of rice drafted');
-  expect(draft.draft.lineId, 'the line the draft is for').toBe(rice.lineId);
+  expect(lineChange(draft.draft).lineId, 'the line the draft is for').toBe(rice.lineId);
   expect(heard, 'what the caller heard for the words of step 2').toEqual([draftReadback(draft)]);
   expect(failedSteps(c.h).slice(failed), 'the steps that failed for the words of step 2').toContain(
     'gate',
@@ -649,7 +650,7 @@ async function heldOneThenFreshOne(
   expect(sendsAndWithdrawals(c.h, mark), 'sent or withdrawn by the next fresh 1').toEqual([
     'request.submit',
   ]);
-  const sent = latestRequest(c.h);
+  const sent = lineChange(latestRequest(c.h));
   expect(sent.lineId, 'the line the request is for').toBe(rice.lineId);
   expect(sent.kind, 'what the request asks for').toBe('remove');
   expect(statuses(c.h), 'the requests after the next fresh 1').toEqual([...before, 'QUEUED']);

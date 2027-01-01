@@ -106,7 +106,8 @@ export {
  * may have heard all that matters, so what it held is said also when the bill is back to what was
  * told before that line (`doubting`). That holds for the lines of the reading and for every other
  * line that states a fact of the bill: an answer, the outcome of a request, a correction. The question
- * of a request tells no more than that its item is on the bill.
+ * of a request about a line tells no more than that its item is on the bill. The question of any other
+ * request, to add an item or to raise a topic alone, tells nothing of the bill.
  *
  * After the caller, the reading waits for the quiet window (`ALERT_QUIET_MS`) from the last sign of
  * them and from the end of what the call said to them. While the platform says that the caller is
@@ -318,11 +319,16 @@ export const createReadingDialog: CreateReadingDialog = (deps, options = {}): Re
    * What was said
    * ---------------------------------------------------------------------------------------- */
 
-  /** What a line tells that the flow did not word: with a draft pending, it is the gate's question. */
+  /**
+   * What a line tells that the flow did not word: with a draft pending, it is the gate's question. It
+   * tells that an item is on the bill only when the draft is about a line of the bill. The item of an
+   * addition is not on the bill, and a topic alone names none: whoever hears such a question and does
+   * not send it has nothing to be told of that item afterwards, and never that it is off the bill.
+   */
   const tellingOfGate = (): Telling => {
     if (call === null || !confirmationPending(call)) return TELLS_NOTHING;
     const draft = facades.draft.current();
-    return draft === null ? TELLS_NOTHING : naming(draft.line.item);
+    return draft !== null && 'line' in draft ? naming(draft.line.item) : TELLS_NOTHING;
   };
 
   /** What was told once this line has been heard too. */

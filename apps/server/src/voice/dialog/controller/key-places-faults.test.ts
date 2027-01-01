@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { RequestFacade } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import type { FlowSession, Utterance, UtteranceId } from '../../session/index.js';
 import { closeBlockedWords, reviewTotalWords } from '../../templates/outcomes/index.js';
 import { withdrawOffer } from '../../templates/readback/index.js';
@@ -559,7 +560,8 @@ describe("[T12][F04][F08] a step of the open keypad menu whose line got no id st
       expect(c.h.inputMode(), 'the input mode: the menu stays open').toBe('menu');
       // 2 in the action menu drafts the removal of the item chosen, which is rice.
       isReadback(c.h, await pressKey(c.h, '2'));
-      expect(c.h.fakes.draft.current()?.draft.lineId, 'the line of the draft').toBe(
+      const drafted = c.h.fakes.draft.current();
+      expect(drafted && lineChange(drafted.draft).lineId, 'the line of the draft').toBe(
         lineOf(c.h, RICE).lineId,
       );
     });

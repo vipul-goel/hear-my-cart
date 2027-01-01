@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 
 import type { FakeLineSeed } from '../../../../../../tests/support/fake-facade/index.js';
 import type { FakeIntentStep } from '../../../../src/ai/index.js';
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   QUIET_MS,
   sendRemovalOfFirstItem,
@@ -338,7 +339,8 @@ export async function breadRequestOpen(h: ConversationHarness): Promise<Request>
   await h.settle(TURN_MS);
   const open = h.fakes.request.open();
   if (open === null) throw new Error('No request is open.');
-  expect(open.lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
+  const { lineId } = lineChange(open);
+  expect(lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
   expect(open.status, 'the open request is unapproved').toBe('QUEUED');
   h.fresh();
   return open;
@@ -489,7 +491,7 @@ export function expectSentOnce(h: ConversationHarness, mark: number, expected: S
   expect(sendsSince(h, mark), 'requests sent').toEqual(['request.submit']);
   const sent = h.fakes.requests.sent();
   expect(sent, 'requests the call has sent').toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   expect(
     {
       lineId: request?.lineId,

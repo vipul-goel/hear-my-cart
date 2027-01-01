@@ -1,4 +1,4 @@
-import type { LineId, Request } from '@hear-my-cart/contracts';
+import { isLineBound, type LineId, type Request } from '@hear-my-cart/contracts';
 import { isPaise, toQuantity } from '@hear-my-cart/domain/money';
 
 import type {
@@ -199,10 +199,11 @@ export function statedByOpen(
  * again as another line, the quantity said is the new line's, stated under the request's own line;
  * when it cannot be said, only the total is stated, where the words give it. None for every other
  * status, for a line the view does not hold, and for an amount the store's data does not back,
- * which the words leave out.
+ * which the words leave out. None for a request that is bound to no line, an addition or a topic
+ * alone: its words state nothing of the bill.
  */
 export function statedByStatus(request: Request | null, view: BasketView): readonly Question[] {
-  if (request === null || !view.available) return NONE;
+  if (request === null || !view.available || !isLineBound(request)) return NONE;
   const { lineId, kind, status } = request;
   const line = lineIn(view, lineId);
   if (line === undefined) return NONE;

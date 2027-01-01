@@ -22,6 +22,7 @@ import {
 import { createFakeIntentProvider } from '../../../ai/index.js';
 import { createLineCapture, createLogger } from '../../../logging/index.js';
 import type { BasketView, LineFacts, VoiceFacades } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { configFor } from '../controller/test-support.js';
 import { lineChangeKey } from '../types.js';
 import {
@@ -811,11 +812,11 @@ describe('[T08][T09][T10][F06] the outcome of a settled request', () => {
       const said = b.dialog.heard({ kind: 'requestStatus', request });
       expect(said.then).toBe('stay');
       const line = only(said);
-      const observed = request.observed;
+      const { lineId, observed } = lineChange(request);
       if (observed === null) throw new Error('A verified request records the observed line.');
       expect(shapeOf(line)).toEqual({
         priority: 'outcome',
-        coalesceKey: lineChangeKey(request.lineId, observed.lineVersion),
+        coalesceKey: lineChangeKey(lineId, observed.lineVersion),
         place: 'status',
       });
       sameEverywhere(line, [billNow(b)], words);

@@ -1,4 +1,9 @@
-import type { DraftFacts, LineFacts, SpokenItem } from '../../../services/facade.js';
+import {
+  isLineDraftFacts,
+  type DraftFacts,
+  type LineFacts,
+  type SpokenItem,
+} from '../../../services/facade.js';
 
 /**
  * The words the consent gate reads before a yes or a key 1 can count: a draft's readback, and the
@@ -24,7 +29,8 @@ import type { DraftFacts, LineFacts, SpokenItem } from '../../../services/facade
  *   is known (`ConfirmationRequest.readback` in `../../session/types.ts`).
  * - Counts are said in words. A fact that cannot be said exactly (a count outside 0 to 99, a line
  *   that is not the draft's, an item with no name) gives no readback at all: the empty text is
- *   never sent, so nothing invites a yes or a key 1.
+ *   never sent, so nothing invites a yes or a key 1. Nor does a draft that changes or reviews no
+ *   line: an addition and a topic have no readback here.
  * - Both templates are total: they return text for any input and never throw.
  */
 
@@ -118,7 +124,10 @@ function removal(label: string, line: LineFacts): string {
   return `${label} The bill shows ${shown}. Ask the cashier to remove this item from the bill?`;
 }
 
-function readbackOf({ draft, line }: DraftFacts): string {
+function readbackOf(facts: DraftFacts): string {
+  // There is no question yet for an addition or a topic.
+  if (!isLineDraftFacts(facts)) return '';
+  const { draft, line } = facts;
   if (line.lineId !== draft.lineId || line.version !== draft.lineVersion) return '';
   const label = labelOf(line.item);
   if (label === null) return '';

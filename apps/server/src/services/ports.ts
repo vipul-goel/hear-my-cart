@@ -59,8 +59,11 @@ import type { Snapshot } from '@hear-my-cart/domain/events';
 import type { Clock, RandomSource, Result, Scheduler } from '@hear-my-cart/domain/kernel';
 import type { CallPairing, PairingRefusal } from '@hear-my-cart/domain/pairing';
 import type {
+  AddItemProposal,
   CodeIssueCheck,
   DraftDiscardReason,
+  LineTopicProposal,
+  PlainTopicProposal,
   Proposal,
   RequestRefusal,
 } from '@hear-my-cart/domain/requests';
@@ -224,7 +227,11 @@ export interface BasketStore {
  *   possibly applied write is never sent again.
  * - Card decisions (`ApplyRequest`, `Discuss`, `Decline`, `CloseReview`) and receipts
  *   (`CardRendered`) name a request of any generation the lane still holds, at the version shown.
- *   `ApplyRequest` checks the bound line inside the same serial queue as the write it then runs.
+ *   `ApplyRequest` checks what the request is bound to inside the same serial queue as the write it
+ *   then runs: the line, or for an addition that its item has no active line. An addition approved
+ *   so runs the one write no cashier command names, `AddItem`. `CloseReview` closes a price or
+ *   discount review and a topic. An `ApplyRequest` of a topic and a `CloseReview` of an addition are
+ *   `notAllowed`.
  * - `Ready` and `End` read the open request of the current generation's request book in the same
  *   step. While it is APPROVED_PENDING or UNCERTAIN, `Ready`, and an `End` that names READY on a
  *   READY basket, are refused at once, without waiting for its write. An `End` that names another
@@ -252,11 +259,12 @@ export interface BasketStore {
  *   Check with shopper, a receipt for a request already delivered or closed) is `alreadyApplied`.
  * - Rejection reasons, from the domain's refusals: `staleGeneration`, `basketClosed`,
  *   `requestOpen`, `requestSettling`, `callLinked` and `unknownItem` as named; `lineChanged`,
- *   `lineRemoved`, `staleVersion` and `staleOffer` give `staleVersion`; `lineNotFound`,
- *   `notFound`, `wrongScope` and `unknownLane` give `notFound`; `quantityOutOfRange` and
- *   `amountUnsafe` give `outOfRange`; `noChange` and `codeOpen` give `alreadyApplied`; every
- *   other refusal (`notAtRevisionZero`, `emptySample`, `offerNotApplicable`, `notAllowed` among
- *   them) gives `notAllowed`. A lane that is not open gives `sessionExpired`.
+ *   `lineRemoved`, `itemOnBill`, `staleVersion` and `staleOffer` give `staleVersion`;
+ *   `lineNotFound`, `notFound`, `wrongScope` and `unknownLane` give `notFound`;
+ *   `quantityOutOfRange` and `amountUnsafe` give `outOfRange`; `noChange` and `codeOpen` give
+ *   `alreadyApplied`; every other refusal (`notAtRevisionZero`, `emptySample`,
+ *   `offerNotApplicable`, `notAllowed` among them) gives `notAllowed`. A lane that is not open
+ *   gives `sessionExpired`.
  */
 export interface CashierAdapter {
   act(capability: CashierCapability, action: CashierAction): Promise<CommandResult>;
@@ -280,9 +288,12 @@ export type RequestServiceRefusal =
  * the register socket, the development seam and the voice facades call.
  *
  * Rules the implementation keeps:
- * - One request book per basket generation. A draft or a submit reads the target line and the
- *   basket state from the store in the same serial step, after every action already given to
- *   that book.
+ * - One request book per basket generation. A draft or a submit reads its target and the basket
+ *   state from the store in the same serial step, after every action already given to that book.
+ *   The target is the line, for a change, a review or a topic about a line; for an addition, the
+ *   item's active line, if it has one, and the basket revision; for a topic alone, nothing.
+ * - A topic never settles by what the bill shows: only the cashier, the shopper, its deadline or the
+ *   end of the call or the basket closes it.
  * - Every card effect goes to the lane's register through the bus, with the same request ID for
  *   the request's whole life. Deadlines run on the scheduler and each fires once.
  * - A terminal request never changes again: a late receipt, deadline or verdict is ignored.
@@ -294,11 +305,21 @@ export interface RequestService {
   request(scope: BasketScope, requestId: RequestId): Request | null;
   /** The card of every open request of the lane, of every generation it holds, oldest first. */
   openCards(lane: LaneLabel): readonly RequestCard[];
-  /** Prepares a draft on a line of the lane's current generation. */
+  /** Prepares a draft on a line of the lane's current generation, or of a topic about that line. */
   draft(
     scope: BasketScope,
     lineId: LineId,
-    proposal: Proposal,
+    proposal: Proposal | LineTopicProposal,
+  ): Result<Draft, RequestServiceRefusal>;
+  /**
+   * Prepares a draft of an addition to the lane's current generation. `unknownItem` for an item the
+   * catalog does not have, `itemOnBill` for one that has an active line.
+   */
+  draftItem(scope: BasketScope, proposal: AddItemProposal): Result<Draft, RequestServiceRefusal>;
+  /** Prepares a draft of a topic alone in the lane's current generation. */
+  draftTopic(
+    scope: BasketScope,
+    proposal: PlainTopicProposal,
   ): Result<Draft, RequestServiceRefusal>;
   discardDraft(
     scope: BasketScope,
@@ -319,6 +340,12 @@ export interface RequestService {
    */
   callEnded(scope: BasketScope): void;
 }
+
+/** What makes and discards drafts, and nothing that sends one: what a call's draft facade is given. */
+export type DraftService = Pick<
+  RequestService,
+  'draft' | 'draftItem' | 'draftTopic' | 'discardDraft'
+>;
 
 /*
  * Pairing service

@@ -16,6 +16,7 @@ import type { EventBus, RequestService, Unsubscribe } from '../../services/ports
 import type * as QueryModule from '../../services/query/index.js';
 import type * as ServicesModule from '../../services/register-services.js';
 import type * as RequestModule from '../../services/request-facade/index.js';
+import { lineChange } from '../../services/requests/test-support.js';
 import type * as RegisterModule from '../register.js';
 import type { SoloRegister } from '../register.js';
 import { SOLO_SCANS } from '../scan-list.js';
@@ -227,10 +228,11 @@ function expectNothingLeft(world: World): void {
 
 /** Every step of a demo that is over, or whose call has ended, is refused. */
 async function expectNoStep({ demo, call }: StartedDemo, draft: Draft): Promise<void> {
-  const { draftId, lineId, lineVersion } = draft;
+  const { draftId, lineId, lineVersion } = lineChange(draft);
   expect(demo.draft.create(lineId, { kind: 'remove' })).toEqual(refused('notLinked'));
   expect(demo.draft.current()).toBeNull();
-  const consent = consentTo(call, { draft } as Parameters<typeof consentTo>[1]);
+  const given = { draft, targetVersion: lineVersion };
+  const consent = consentTo(call, given as Parameters<typeof consentTo>[1]);
   expect(demo.request.submit(consent)).toEqual(refused('notLinked'));
   const requestId = draftId as unknown as Parameters<typeof consentToWithdraw>[1];
   expect(await demo.request.withdraw(consentToWithdraw(call, requestId, lineVersion))).toEqual(

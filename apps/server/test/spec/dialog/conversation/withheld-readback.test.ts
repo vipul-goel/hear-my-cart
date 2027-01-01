@@ -1,6 +1,7 @@
 import type { RequestKind } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   GUARD_MS,
   QUIET_MS,
@@ -280,7 +281,7 @@ function expectSentOnce(h: ConversationHarness, mark: number, expected: Sent): v
   ]);
   const sent = h.fakes.requests.sent();
   expect(sent, 'requests the call has sent').toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   expect({
     lineId: request?.lineId,
     kind: request?.kind,

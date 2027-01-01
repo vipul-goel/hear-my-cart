@@ -16,12 +16,7 @@ import type {
   Unsubscribe,
   VoiceFacades,
 } from '../services/facade.js';
-import type {
-  CallerKey,
-  RegisterServices,
-  RequestService,
-  ServiceDeps,
-} from '../services/ports.js';
+import type { CallerKey, DraftService, RegisterServices, ServiceDeps } from '../services/ports.js';
 import { createQueryFacade } from '../services/query/index.js';
 import { createRequestFacade } from '../services/request-facade/index.js';
 
@@ -245,29 +240,38 @@ function buildCall(deps: CallWiringDeps, subscriptions: Set<Unsubscribe>): CallW
    */
   let own: { readonly scope: BasketScope; readonly draftId: DraftId } | null = null;
 
+  /** A new draft of the call: refused once the call has ended, otherwise its own draft if taken. */
+  const owned = (
+    { basketId, generation }: BasketScope,
+    draft: () => ReturnType<DraftService['draft']>,
+  ): ReturnType<DraftService['draft']> => {
+    if (muted) return err('unknownBasket');
+    const drafted = within(draft);
+    if (drafted.ok) {
+      own = Object.freeze({
+        scope: Object.freeze({ basketId, generation }),
+        draftId: drafted.value.draftId,
+      });
+    }
+    return drafted;
+  };
+
   /**
    * The request service's side of drafts. A new draft is refused once the call has ended, and a
-   * draft the book takes becomes the call's own draft. A discard still goes through. The draft
-   * facade's names a draft the book took for this call: the one that facade holds, or a new one
-   * it never held because its second check failed after the book took it. The wiring's names the
-   * call's own draft.
+   * draft the book takes becomes the call's own draft, whatever it is about. A discard still goes
+   * through. The draft facade's names a draft the book took for this call: the one that facade
+   * holds, or a new one it never held because its second check failed after the book took it. The
+   * wiring's names the call's own draft.
    */
-  const drafts: Pick<RequestService, 'draft' | 'discardDraft'> = Object.freeze({
-    draft(...args: Parameters<RequestService['draft']>): ReturnType<RequestService['draft']> {
-      if (muted) return err('unknownBasket');
-      const drafted = within(() => requests.draft(...args));
-      if (drafted.ok) {
-        const [scope] = args;
-        own = Object.freeze({
-          scope: Object.freeze({ basketId: scope.basketId, generation: scope.generation }),
-          draftId: drafted.value.draftId,
-        });
-      }
-      return drafted;
-    },
-    discardDraft: (
-      ...args: Parameters<RequestService['discardDraft']>
-    ): ReturnType<RequestService['discardDraft']> => within(() => requests.discardDraft(...args)),
+  const drafts: DraftService = Object.freeze({
+    draft: (...args: Parameters<DraftService['draft']>) =>
+      owned(args[0], () => requests.draft(...args)),
+    draftItem: (...args: Parameters<DraftService['draftItem']>) =>
+      owned(args[0], () => requests.draftItem(...args)),
+    draftTopic: (...args: Parameters<DraftService['draftTopic']>) =>
+      owned(args[0], () => requests.draftTopic(...args)),
+    discardDraft: (...args: Parameters<DraftService['discardDraft']>) =>
+      within(() => requests.discardDraft(...args)),
   });
 
   /**

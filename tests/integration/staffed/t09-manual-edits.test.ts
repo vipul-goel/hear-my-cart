@@ -1,6 +1,7 @@
 import type { RequestCard } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../apps/server/src/services/requests/test-support.js';
 import {
   ALREADY_ONE,
   APPLIED,
@@ -253,7 +254,7 @@ describe('[T09] the item is removed and scanned again', () => {
 
     const fresh = await askAndSend(world, a, NO_BREAD);
     expect(fresh.requestId).not.toBe(card.requestId);
-    expect(fresh.lineId).toBe(line.lineId);
+    expect(lineChange(fresh).lineId).toBe(line.lineId);
     await a.caller.hearOut();
     expect(await a.cashier.approve(fresh)).toEqual(APPLIED);
     await expectOutcomeOnce(world, a, removedFromBill('Bread', 104_000));

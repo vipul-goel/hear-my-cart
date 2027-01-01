@@ -34,7 +34,7 @@ import { expect } from 'vitest';
 
 import { registerServicesOf } from '../register/plugin.js';
 import { callHandle, laneLabel, serviceDeps } from '../services/bus/test-support.js';
-import type { CallMessage, Consent, DraftFacts, VoiceFacades } from '../services/facade.js';
+import type { CallMessage, Consent, LineDraftFacts, VoiceFacades } from '../services/facade.js';
 import { createFaultSwitch } from '../services/faults.js';
 import type {
   CashierAction,
@@ -337,7 +337,12 @@ export function createWiringWorld(seed = 21) {
   }
 
   /** The call drafts a proposal on an item's active line through its own draft facade. */
-  function draft(call: ConnectedCall, lane: LaneLabel, sku: Sku, proposal: Proposal): DraftFacts {
+  function draft(
+    call: ConnectedCall,
+    lane: LaneLabel,
+    sku: Sku,
+    proposal: Proposal,
+  ): LineDraftFacts {
     const made = call.facades.draft.create(line(lane, sku).lineId, proposal);
     if (!made.ok) throw new Error(`expected a draft, not ${made.error}`);
     return made.value;

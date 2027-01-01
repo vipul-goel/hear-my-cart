@@ -1,4 +1,17 @@
-import type { Draft, DraftId, Event, LineId, Version } from '@hear-my-cart/contracts';
+import {
+  isAddition,
+  isLineBound,
+  isLineChange,
+  isLineTopic,
+  isPlainTopic,
+  type Draft,
+  type DraftId,
+  type Event,
+  type LineId,
+  type Quantity,
+  type Version,
+} from '@hear-my-cart/contracts';
+import { activeLineFor } from '@hear-my-cart/domain/basket';
 import type { BasketScope } from '@hear-my-cart/domain/effects';
 import { err, ok, type Result, type TimerHandle } from '@hear-my-cart/domain/kernel';
 import {
@@ -7,16 +20,24 @@ import {
   type Proposal,
 } from '@hear-my-cart/domain/requests';
 
-import type {
-  BasketFacts,
-  BasketView,
-  CreateDraftFacade,
-  DraftFacade,
-  DraftFacadeDeps,
-  DraftFacts,
-  DraftRefusal,
-  LineFacts,
-  Unsubscribe,
+import {
+  NO_LINE_TARGET_VERSION,
+  type AddItemDraftFacts,
+  type BasketFacts,
+  type BasketView,
+  type CreateDraftFacade,
+  type DraftFacade,
+  type DraftFacadeDeps,
+  type DraftFacts,
+  type DraftRefusal,
+  type ItemKey,
+  type LineDraftFacts,
+  type LineFacts,
+  type LineTopicDraftFacts,
+  type PlainTopicDraftFacts,
+  type StoreItemFacts,
+  type TopicToRaise,
+  type Unsubscribe,
 } from '../facade.js';
 import type { RequestServiceRefusal } from '../ports.js';
 
@@ -24,27 +45,43 @@ import type { RequestServiceRefusal } from '../ports.js';
  * The draft facade of one call: the shopper's proposal kept in the request book, which nothing on
  * the register reads. The rules it keeps are on `DraftFacade` in ../facade.ts; these notes say how.
  *
+ * A draft is about a line (`create`, and `createTopic` with a line), about an item of the store that is
+ * not on the bill (`createAddition`), or about nothing of the bill (`createTopic` without a line).
+ *
  * Making a draft
  * - Refusals come in this order: `notLinked` when the call has no basket scope; `unavailable` when
  *   the call's view cannot give facts (`notLinked` when the view says the call has no basket), or
- *   when the view and the register's snapshot of the scope disagree about the line (one shows it
- *   on the bill and the other does not, or both do at different versions, or the register cannot
- *   be read); then the request service's own refusals, in its own order, mapped onto
- *   `DraftRefusal`: `requestOpen`, `basketClosed`, `lineNotActive` and `lineNotFound` as
- *   `notOnBill`, `quantityOutOfRange`, `noChange`, and `unknownBasket` as `notLinked`. Anything
+ *   when the view and the register's snapshot of the scope disagree about what the draft is about;
+ *   then the request service's own refusals, in its own order, mapped onto `DraftRefusal`:
+ *   `requestOpen`, `basketClosed`, `lineNotActive` and `lineNotFound` as `notOnBill`, `itemOnBill`,
+ *   `unknownItem`, `quantityOutOfRange`, `noChange`, and `unknownBasket` as `notLinked`. Anything
  *   else, a throw included, fails closed as `unavailable`.
+ * - The view and the register disagree about a line when one shows it on the bill and the other does
+ *   not, when both do at different versions, or when the register cannot be read. They disagree about
+ *   an item in the same way, by the line it has on the bill. About a topic alone there is nothing to
+ *   compare; the call must still have a view that can give facts.
+ * - An addition is `unavailable` too while the view cannot say what the store's items cost: its draft
+ *   has to state the item's price.
  * - Every one of those refusals is given before the book takes a draft, so a refusal changes
  *   nothing: an earlier draft stays current, in the book and here.
- * - An absolute quantity of zero is asked for as a removal.
- * - The draft's line facts come from the call's view. A new draft replaces the call's earlier one,
- *   here as in the book.
+ * - An absolute quantity of zero is asked for as a removal. An addition of zero is out of range.
+ * - The draft's facts come from the call's view: the line, or what the store has of the item. A new
+ *   draft replaces the call's earlier one, here as in the book.
  * - After the book has taken the draft, its facts are checked once more: the view must show the
- *   line at the version the book bound the draft to. The comparison before the book makes this
- *   fail only if the register changed in between. Should it ever fail, the book has already
- *   replaced the earlier draft with the new one, so neither is current any more: the new draft is
- *   discarded on the scheduler's next turn, `current()` is null and the answer is `unavailable`.
- *   The draft dialog then ends a confirmation still pending for the earlier draft, which no key
- *   could send.
+ *   line at the version the book bound the draft to, or for an addition the item in the store and no
+ *   line of it on the bill. The comparison before the book makes this fail only if the register
+ *   changed in between. Should it ever fail, the book has already replaced the earlier draft with the
+ *   new one, so neither is current any more: the new draft is discarded on the scheduler's next turn,
+ *   `current()` is null and the answer is `unavailable`. The draft dialog then ends a confirmation
+ *   still pending for the earlier draft, which no key could send.
+ *
+ * What a consent is bound to
+ * - Every draft's facts state one number, which the consent for it must name: the version of its line,
+ *   or `NO_LINE_TARGET_VERSION` for a draft about no line.
+ * - `targetVersion` gives that number as it is now, from the register: another one once the line
+ *   changed, and none once there is nothing left to consent to, as when the item of an addition has
+ *   come on the bill. While the register cannot be read there is none for any draft, a topic alone
+ *   included, so no consent counts then.
  *
  * When a draft stops being current
  * - It was discarded, or replaced by a new draft.
@@ -90,6 +127,10 @@ function refusalOf(reason: RequestServiceRefusal): DraftRefusal {
     case 'lineNotActive':
     case 'lineNotFound':
       return 'notOnBill';
+    case 'itemOnBill':
+      return 'itemOnBill';
+    case 'unknownItem':
+      return 'unknownItem';
     case 'quantityOutOfRange':
       return 'quantityOutOfRange';
     case 'noChange':
@@ -101,14 +142,59 @@ function refusalOf(reason: RequestServiceRefusal): DraftRefusal {
   }
 }
 
-/** The view's line the draft is bound to: its line, at the draft's version, on the bill. */
-function boundLine(view: BasketFacts, draft: Draft): LineFacts | null {
+/** The view's line a draft is bound to: its line, at the draft's version, on the bill. */
+function boundLine(
+  view: BasketFacts,
+  draft: { readonly lineId: LineId; readonly lineVersion: Version },
+): LineFacts | null {
   return (
     view.lines.find(
       (line) =>
         line.lineId === draft.lineId && line.version === draft.lineVersion && line.quantity > 0,
     ) ?? null
   );
+}
+
+const isOfItem = (item: ItemKey, { sku, variant }: ItemKey): boolean =>
+  item.sku === sku && item.variant === variant;
+
+/** The line an item has on the bill by the view, or null when it has none. */
+function lineOfItem(view: BasketFacts, item: ItemKey): LineFacts | null {
+  return view.lines.find((line) => line.quantity > 0 && isOfItem(line.item, item)) ?? null;
+}
+
+/** What the view says the store has of an item, or null when it has none of it. */
+function storeItemIn(store: readonly StoreItemFacts[], item: ItemKey): StoreItemFacts | null {
+  return store.find((facts) => isOfItem(facts.item, item)) ?? null;
+}
+
+/*
+ * The facts of a draft the book has taken, from the view it was made from. Null when the view does
+ * not show what the draft is bound to, and for a draft of another kind than was asked for.
+ */
+
+function lineDraftFacts(view: BasketFacts, draft: Draft): LineDraftFacts | null {
+  if (!isLineChange(draft)) return null;
+  const line = boundLine(view, draft);
+  return line === null ? null : Object.freeze({ draft, line, targetVersion: draft.lineVersion });
+}
+
+function lineTopicDraftFacts(view: BasketFacts, draft: Draft): LineTopicDraftFacts | null {
+  if (!isLineTopic(draft)) return null;
+  const line = boundLine(view, draft);
+  return line === null ? null : Object.freeze({ draft, line, targetVersion: draft.lineVersion });
+}
+
+function additionFacts(view: BasketFacts, draft: Draft): AddItemDraftFacts | null {
+  if (!isAddition(draft) || view.store === null) return null;
+  const storeItem = storeItemIn(view.store, draft);
+  if (storeItem === null || lineOfItem(view, draft) !== null) return null;
+  return Object.freeze({ draft, storeItem, targetVersion: NO_LINE_TARGET_VERSION });
+}
+
+function plainTopicFacts(draft: Draft): PlainTopicDraftFacts | null {
+  if (!isPlainTopic(draft)) return null;
+  return Object.freeze({ draft, targetVersion: NO_LINE_TARGET_VERSION });
 }
 
 /** The version of a line on the bill, or null when it is not there: removed, or not held. */
@@ -241,18 +327,51 @@ export const createDraftFacade: CreateDraftFacade = (deps: DraftFacadeDeps): Dra
     return versionOnBill(view.lines, lineId) === held;
   };
 
-  const create = (lineId: LineId, proposal: Proposal): Result<DraftFacts, DraftRefusal> => {
+  /**
+   * True when the call's view and the register agree about an item: both show the same line of it on
+   * the bill at the same version, or neither shows one. A register that cannot be read agrees with
+   * nothing.
+   */
+  const agreesOnItem = (scope: BasketScope, view: BasketFacts, item: ItemKey): boolean => {
+    try {
+      const snapshot = source.snapshot(scope);
+      if (snapshot === null) return false;
+      const held = activeLineFor(snapshot.basket, item.sku, item.variant);
+      const shown = lineOfItem(view, item);
+      if (held === null || shown === null) return held === null && shown === null;
+      return held.lineId === shown.lineId && held.version === shown.version;
+    } catch {
+      return false;
+    }
+  };
+
+  /** What a draft is made from: the basket the call has now, and the view of it. */
+  interface Ground {
+    readonly scope: BasketScope;
+    readonly view: BasketFacts;
+  }
+
+  const groundNow = (): Result<Ground, DraftRefusal> => {
     const scope = scopeNow();
     if (scope === null) return err('notLinked');
     const view = viewNow();
     if (view === null) return err('unavailable');
     if (!view.available) return err(view.reason === 'notLinked' ? 'notLinked' : 'unavailable');
-    // Checked before the book is asked, since the book replaces the earlier draft once it takes one.
-    if (!agrees(scope, view, lineId)) return err('unavailable');
+    return ok({ scope, view });
+  };
 
+  /**
+   * Asks the book for a draft and holds it with its facts. `facts` is given the draft the book took,
+   * and gives null when the view does not show what it is bound to.
+   */
+  const made = <F extends DraftFacts>(
+    scope: BasketScope,
+    ask: () => Result<Draft, RequestServiceRefusal>,
+    facts: (draft: Draft) => F | null,
+  ): Result<F, DraftRefusal> => {
     let drafted: Result<Draft, RequestServiceRefusal>;
     try {
-      drafted = requests.draft(scope, lineId, proposalFor(proposal));
+      drafted = ask();
     } catch {
       return err('unavailable');
     }
@@ -261,25 +380,100 @@ export const createDraftFacade: CreateDraftFacade = (deps: DraftFacadeDeps): Dra
     // The book now holds the new draft in place of any earlier one.
     const draft = drafted.value;
     forget();
-    const line = boundLine(view, draft);
-    if (line === null) {
-      // The defence after the check above: the register changed in between. No draft is current.
+    const given = facts(draft);
+    if (given === null) {
+      // The defence after the check before the book: the register changed in between. No draft is
+      // current.
       discardLater(scope, draft.draftId, 'cancelled');
       return err('unavailable');
     }
-    const facts: DraftFacts = Object.freeze({ draft, line });
-    hold(facts, scope);
-    return ok(facts);
+    hold(given, scope);
+    return ok(given);
+  };
+
+  // In each of these the view and the register are compared before the book is asked, since the book
+  // replaces the earlier draft once it takes one.
+
+  const create = (lineId: LineId, proposal: Proposal): Result<LineDraftFacts, DraftRefusal> => {
+    const ground = groundNow();
+    if (!ground.ok) return ground;
+    const { scope, view } = ground.value;
+    if (!agrees(scope, view, lineId)) return err('unavailable');
+    return made(
+      scope,
+      () => requests.draft(scope, lineId, proposalFor(proposal)),
+      (draft) => lineDraftFacts(view, draft),
+    );
+  };
+
+  const createAddition = (
+    { sku, variant }: ItemKey,
+    quantity: Quantity,
+  ): Result<AddItemDraftFacts, DraftRefusal> => {
+    const ground = groundNow();
+    if (!ground.ok) return ground;
+    const { scope, view } = ground.value;
+    if (view.store === null) return err('unavailable');
+    if (!agreesOnItem(scope, view, { sku, variant })) return err('unavailable');
+    return made(
+      scope,
+      () => requests.draftItem(scope, { kind: 'addItem', sku, variant, quantity }),
+      (draft) => additionFacts(view, draft),
+    );
+  };
+
+  const createTopic = (
+    raised: TopicToRaise,
+  ): Result<LineTopicDraftFacts | PlainTopicDraftFacts, DraftRefusal> => {
+    const ground = groundNow();
+    if (!ground.ok) return ground;
+    const { scope, view } = ground.value;
+    if (raised.lineId === null) {
+      const { topic } = raised;
+      return made(
+        scope,
+        () => requests.draftTopic(scope, { kind: 'topic', topic }),
+        plainTopicFacts,
+      );
+    }
+    const { topic, lineId } = raised;
+    if (!agrees(scope, view, lineId)) return err('unavailable');
+    return made(
+      scope,
+      () => requests.draft(scope, lineId, { kind: 'topic', topic }),
+      (draft) => lineTopicDraftFacts(view, draft),
+    );
+  };
+
+  /** Gives the answer of a way to make a draft; one that throws made none. */
+  const guarded = <F>(make: () => Result<F, DraftRefusal>): Result<F, DraftRefusal> => {
+    try {
+      return make();
+    } catch {
+      return err('unavailable');
+    }
+  };
+
+  /**
+   * The number a consent for the held draft must name now; null when there is none. The register is
+   * read first, whatever the draft is about: while it cannot be read, no draft has a target.
+   */
+  const targetNow = ({ facts: { draft }, scope }: Held): Version | null => {
+    const snapshot = source.snapshot(scope);
+    if (snapshot === null) return null;
+    if (isPlainTopic(draft)) return NO_LINE_TARGET_VERSION;
+    if (isLineBound(draft)) return versionOnBill(snapshot.basket.lines, draft.lineId);
+    const line = activeLineFor(snapshot.basket, draft.sku, draft.variant);
+    return line === null ? NO_LINE_TARGET_VERSION : null;
   };
 
   return Object.freeze({
-    create(lineId: LineId, proposal: Proposal): Result<DraftFacts, DraftRefusal> {
-      try {
-        return create(lineId, proposal);
-      } catch {
-        return err('unavailable');
-      }
-    },
+    create: (lineId: LineId, proposal: Proposal) => guarded(() => create(lineId, proposal)),
+
+    createAddition: (item: ItemKey, quantity: Quantity) =>
+      guarded(() => createAddition(item, quantity)),
+
+    createTopic: (topic: TopicToRaise) => guarded(() => createTopic(topic)),
 
     current(): DraftFacts | null {
       try {
@@ -293,12 +487,7 @@ export const createDraftFacade: CreateDraftFacade = (deps: DraftFacadeDeps): Dra
       try {
         const was = current();
         if (was === null || was.facts.draft.draftId !== draftId) return null;
-        const snapshot = source.snapshot(was.scope);
-        const line = snapshot?.basket.lines.find(
-          (candidate) => candidate.lineId === was.facts.draft.lineId,
-        );
-        if (line === undefined || line.quantity === 0) return null;
-        return line.version;
+        return targetNow(was);
       } catch {
         return null;
       }

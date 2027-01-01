@@ -1,11 +1,15 @@
 import {
   EXPIRED_REASONS,
   FAILED_REASONS,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
+  LINE_TOPICS,
   REQUEST_STATUSES,
+  REQUEST_TOPICS,
+  RequestSchema,
   VariantSchema,
+  isLineChange,
+  type LineRequestKind,
   type Request,
-  type RequestKind,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,14 +18,19 @@ import type { BasketFacts, BasketView, LineFacts, Question } from '../../../serv
 import { harness } from '../../dialog/resolve/test-support.js';
 import { queryAnswer, requestStatusAnswer } from './index.js';
 import {
+  MORE_SHAPES,
+  MORE_STATUSES,
   SKU,
   UNAVAILABLE,
+  additionRequest,
   item,
   line,
   lineIdOf,
+  moreRequests,
   request,
   sampleLines,
   sampleView,
+  topicRequest,
   view,
 } from './test-support.js';
 
@@ -46,18 +55,18 @@ const riceOffer = sampleWith(line(SKU.rice, { discountPaise: 4000, version: 2 })
 /** Every request the contracts allow, by status, kind and outcome. */
 function everyRequest(): Request[] {
   const requests: Request[] = [];
-  const kinds: Record<RequestStatus, readonly RequestKind[]> = {
-    QUEUED: REQUEST_KINDS,
-    DELIVERED: REQUEST_KINDS,
-    DISCUSS: REQUEST_KINDS,
+  const kinds: Record<RequestStatus, readonly LineRequestKind[]> = {
+    QUEUED: LINE_REQUEST_KINDS,
+    DELIVERED: LINE_REQUEST_KINDS,
+    DISCUSS: LINE_REQUEST_KINDS,
     APPROVED_PENDING: ['setQuantity', 'remove', 'discountReview'],
     UNCERTAIN: ['setQuantity', 'remove', 'discountReview'],
     VERIFIED: ['setQuantity', 'remove', 'discountReview'],
     REVIEWED_NO_CHANGE: ['priceReview', 'discountReview'],
-    DECLINED: REQUEST_KINDS,
-    WITHDRAWN: REQUEST_KINDS,
-    STALE: REQUEST_KINDS,
-    EXPIRED: REQUEST_KINDS,
+    DECLINED: LINE_REQUEST_KINDS,
+    WITHDRAWN: LINE_REQUEST_KINDS,
+    STALE: LINE_REQUEST_KINDS,
+    EXPIRED: LINE_REQUEST_KINDS,
     FAILED: ['setQuantity', 'remove', 'discountReview'],
   };
   for (const status of REQUEST_STATUSES) {
@@ -71,6 +80,9 @@ function everyRequest(): Request[] {
   }
   for (const failedReason of FAILED_REASONS) {
     requests.push(request('FAILED', { failedReason }));
+  }
+  for (const shape of MORE_SHAPES) {
+    for (const status of MORE_STATUSES[shape]) requests.push(...moreRequests(shape, status));
   }
   return requests;
 }
@@ -626,7 +638,7 @@ describe('request status: the item of the request removed and scanned again as a
     });
   }
 
-  for (const kind of REQUEST_KINDS) {
+  for (const kind of LINE_REQUEST_KINDS) {
     it(`[F06] ${kind} declined or withdrawn, then the item scanned again: which happened, then what the answer about the item's quantity says`, () => {
       const declined = 'The cashier declined your request for instant coffee.';
       const withdrew = 'You withdrew your request for instant coffee.';
@@ -639,6 +651,35 @@ describe('request status: the item of the request removed and scanned again as a
       }
     });
   }
+
+  for (const topic of LINE_TOPICS) {
+    it(`[F06] the topic ${topic} about the line, declined or withdrawn, then the item scanned again: the same words as for the kinds that change or review a line`, () => {
+      const declined = 'The cashier declined your request for instant coffee.';
+      const withdrew = 'You withdrew your request for instant coffee.';
+      const about = { topic, lineId: coffee } as const;
+      says(topicRequest('DECLINED', about), scannedAgain(1), `${declined} ${ONE}`);
+      says(topicRequest('DECLINED', about), scannedAgain(3), `${declined} ${THREE}`);
+      says(topicRequest('WITHDRAWN', about), scannedAgain(1), `${withdrew} ${ONE}`);
+      says(topicRequest('WITHDRAWN', about), scannedAgain(3), `${withdrew} ${THREE}`);
+    });
+  }
+
+  it('[F06] an addition of the item or a topic alone, declined or withdrawn, then the item scanned again: which happened, and nothing of the item', () => {
+    for (const bills of [scannedAgain(1), scannedAgain(3)]) {
+      for (const each of [
+        additionRequest('DECLINED'),
+        ...REQUEST_TOPICS.map((topic) => topicRequest('DECLINED', { topic })),
+      ]) {
+        says(each, bills, 'The cashier declined your request.');
+      }
+      for (const each of [
+        additionRequest('WITHDRAWN'),
+        ...REQUEST_TOPICS.map((topic) => topicRequest('WITHDRAWN', { topic })),
+      ]) {
+        says(each, bills, 'You withdrew your request.');
+      }
+    }
+  });
 
   it('[T10] a discount review closed with no change, then the item scanned again: the quantity, and nothing of a discount on the new line, whatever the request was confirmed with', () => {
     const review = request('REVIEWED_NO_CHANGE', { kind: 'discountReview' });
@@ -741,7 +782,7 @@ describe('request status: the item of the request removed and scanned again as a
       bills,
       `The register confirmed your request. ${gone}`,
     );
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       says(
         request('DECLINED', { kind }),
         bills,
@@ -749,6 +790,18 @@ describe('request status: the item of the request removed and scanned again as a
       );
       says(
         request('WITHDRAWN', { kind }),
+        bills,
+        `You withdrew your request for instant coffee. ${gone}`,
+      );
+    }
+    for (const topic of LINE_TOPICS) {
+      says(
+        topicRequest('DECLINED', { topic, lineId: coffee }),
+        bills,
+        `The cashier declined your request for instant coffee. ${gone}`,
+      );
+      says(
+        topicRequest('WITHDRAWN', { topic, lineId: coffee }),
         bills,
         `You withdrew your request for instant coffee. ${gone}`,
       );
@@ -791,13 +844,13 @@ describe('request status: the item of the request removed and scanned again as a
 
   it('[T09] for every status, kind and origin, with the item on the bill as another line, no words say that it is gone or tie the request to the new line', () => {
     const untrue = /no longer on|already removed|your bill now shows|your bill already shows/i;
-    // Every request the contracts allow, then each of them as every kind and origin, also the pairs
-    // the contracts refuse: the status has words for any request.
+    // Every request the contracts allow, then each that changes or reviews a line as every such kind
+    // and every origin, also the pairs the contracts refuse: the status has words for any request.
     const allowed = everyRequest();
     const requests = [
       ...allowed,
-      ...allowed.flatMap((each) =>
-        REQUEST_KINDS.flatMap((kind) =>
+      ...allowed.filter(isLineChange).flatMap((each) =>
+        LINE_REQUEST_KINDS.flatMap((kind) =>
           ([null, 'COMMAND', 'MANUAL'] as const).map((origin): Request => ({
             ...each,
             kind,
@@ -890,6 +943,25 @@ describe('request status: stale, expired and failed', () => {
 });
 
 describe('request status and answers: every state', () => {
+  it('[F06] an addition and a topic are among these requests in every status that the contracts allow them: they refuse the rest', () => {
+    const among = everyRequest();
+    for (const shape of MORE_SHAPES) {
+      const [queued] = moreRequests(shape, 'QUEUED');
+      for (const status of REQUEST_STATUSES) {
+        if (MORE_STATUSES[shape].includes(status)) {
+          const made = moreRequests(shape, status);
+          expect(made.length, `${shape}, ${status}`).toBeGreaterThan(0);
+          for (const each of made) expect(among).toContainEqual(each);
+        } else {
+          // Refused for the status itself: with no approval in it, and the decision of that status.
+          const decision = status === 'REVIEWED_NO_CHANGE' ? 'reviewedNoChange' : null;
+          const { error } = RequestSchema.safeParse({ ...queued, status, decision });
+          expect(JSON.stringify(error?.issues), `${shape}, ${status}`).toMatch(/never/);
+        }
+      }
+    }
+  });
+
   it('[T11] no status line and no answer says paid or payment', () => {
     const forbidden = /\bpaid\b|payment/i;
     for (const subject of VIEWS) {

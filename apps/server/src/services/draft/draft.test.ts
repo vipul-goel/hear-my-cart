@@ -289,6 +289,7 @@ describe('[F05] draft refusals, in order', () => {
       source: { ...r.source, snapshot: () => snapshot },
       query: { view: () => view },
       requests: {
+        ...r.bench.requests,
         draft: (scope, lineId, proposal) => {
           const made = r.bench.requests.draft(scope, lineId, proposal);
           if (made.ok) drafts.push(made.value.draftId);
@@ -483,15 +484,15 @@ describe('[F05] the facade never throws', () => {
       throw new Error('broken');
     };
     let asked = 0;
+    const askedAndBroken = (): never => {
+      asked += 1;
+      throw new Error('broken');
+    };
     const book: DraftFacadeDeps['requests'] = {
-      draft: () => {
-        asked += 1;
-        throw new Error('broken');
-      },
-      discardDraft: () => {
-        asked += 1;
-        throw new Error('broken');
-      },
+      draft: askedAndBroken,
+      draftItem: askedAndBroken,
+      draftTopic: askedAndBroken,
+      discardDraft: askedAndBroken,
     };
     const broken = createDraftFacade({
       ...r.deps,
@@ -536,6 +537,7 @@ describe('[F05] the facade never throws', () => {
     const facade = createDraftFacade({
       ...r.deps,
       requests: {
+        ...r.bench.requests,
         draft: (scope, lineId, proposal) => {
           if (throwing) throw new Error('broken');
           return r.bench.requests.draft(scope, lineId, proposal);
@@ -572,7 +574,7 @@ describe('[F05] the facade never throws', () => {
     const facade = createDraftFacade({
       ...r.deps,
       requests: {
-        draft: (scope, lineId, proposal) => r.bench.requests.draft(scope, lineId, proposal),
+        ...r.bench.requests,
         discardDraft: () => {
           discards += 1;
           throw new Error('broken');

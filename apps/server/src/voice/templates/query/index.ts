@@ -34,7 +34,12 @@
  * - The templates are total: they return words for any view, question or request, and never throw.
  *   Every sentence ends with a full stop, by which the record of spoken facts tells them apart.
  */
-import { isOpenRequestStatus, type LineId, type Request } from '@hear-my-cart/contracts';
+import {
+  isLineBound,
+  isOpenRequestStatus,
+  type LineId,
+  type Request,
+} from '@hear-my-cart/contracts';
 
 import type {
   BasketFacts,
@@ -168,6 +173,13 @@ const APPROVED_WAITING = 'Approved. I’m waiting for the register.';
 const UNCERTAIN = 'I can’t confirm the change yet. Please check with the cashier.';
 const CONFIRMED = 'The register confirmed your request.';
 const NEW_REQUEST = 'You can make a new request.';
+/**
+ * A topic asks for no change and may be about no item, so two states have words of their own, the
+ * same with a line and without one. They say what the cashier did on the register, and never that
+ * somebody came or that anything was given, exchanged or paid.
+ */
+const TOPIC_DISCUSS = 'The cashier would like to check with you.';
+const TOPIC_DONE = 'The cashier marked your request as done.';
 
 function forItem(item: SpokenItem | null): string {
   return item === null ? '' : ` for ${nameOf(item)}`;
@@ -329,6 +341,8 @@ function reviewedWords(
           : unitPriceSentence(view, line);
       return joined(reviewed, price);
     }
+    case 'topic':
+      return TOPIC_DONE;
     default:
       return 'The cashier reviewed your request and made no change.';
   }
@@ -369,16 +383,18 @@ function failedWords(request: Request, item: SpokenItem | null): string {
 function statusWords(request: Request | null, view: BasketView): string {
   if (request === null) return 'You have not sent a request on this call.';
   const facts = view.available ? view : null;
-  const line = boundLine(facts, request.lineId);
+  // A request bound to no line, an addition or a topic alone, names no item and no fact of the bill.
+  const lineId = isLineBound(request) ? request.lineId : null;
+  const line = lineId === null ? null : boundLine(facts, lineId);
   const item = line === null ? null : line.item;
-  const again = scannedAgain(facts, request.lineId);
+  const again = lineId === null ? null : scannedAgain(facts, lineId);
   switch (request.status) {
     case 'QUEUED':
       return SENDING;
     case 'DELIVERED':
       return deliveredWords(view);
     case 'DISCUSS':
-      return DISCUSS;
+      return request.kind === 'topic' ? TOPIC_DISCUSS : DISCUSS;
     case 'APPROVED_PENDING':
       return APPROVED_WAITING;
     case 'UNCERTAIN':

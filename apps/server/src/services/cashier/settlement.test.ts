@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createFaultSwitch } from '../faults.js';
 import type { CommitFault } from '../ports.js';
+import { lineChange } from '../requests/test-support.js';
 import { COFFEE, LANE_A, TEA, callHandle, createBench, type Bench } from './test-support.js';
 
 const APPLIED: CommandResult = { outcome: 'applied' };
@@ -353,7 +354,7 @@ describe('[T09] races between the cashier, the shopper and the register', () => 
     expect(await byHand).toEqual(APPLIED);
     expect(await approval).toEqual(rejected('staleVersion'));
     expect(bench.statusesOf(LANE_A, request.requestId)).toEqual(['QUEUED', 'STALE']);
-    expect(bench.request(LANE_A, request.requestId).observed?.quantity).toBe(5);
+    expect(lineChange(bench.request(LANE_A, request.requestId)).observed?.quantity).toBe(5);
   });
 
   it('[T09] an approval of a line changed while the source was stale is refused, and the request settles when the source is live', async () => {
@@ -381,6 +382,6 @@ describe('[T09] races between the cashier, the shopper and the register', () => 
 
     expect(await bench.act(LANE_A, { type: 'Heartbeat' })).toEqual(APPLIED);
     expect(bench.statusesOf(LANE_A, request.requestId)).toEqual(['QUEUED', 'STALE']);
-    expect(bench.request(LANE_A, request.requestId).observed?.quantity).toBe(5);
+    expect(lineChange(bench.request(LANE_A, request.requestId)).observed?.quantity).toBe(5);
   });
 });

@@ -2,6 +2,7 @@ import { CommandIdSchema, type OpenRequestStatus, type Request } from '@hear-my-
 import { describe, expect, it } from 'vitest';
 
 import type { FakeLineSeed } from '../../../../../../tests/support/fake-facade/index.js';
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   sendRemovalOfFirstItem,
   staffedCall,
@@ -184,7 +185,8 @@ async function openBreadRequest(
   await sendRemovalOfFirstItem(h);
   const [sent] = h.fakes.requests.sent();
   if (sent === undefined) throw new Error('The bread request was not sent.');
-  expect(sent.lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
+  const { lineId } = lineChange(sent);
+  expect(lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
   moveTo(h, sent, status);
   await h.settle(TURN_MS);
   const open = h.fakes.request.open();

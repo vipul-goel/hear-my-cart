@@ -21,11 +21,12 @@ import {
   type LineCapture,
 } from '../../../../src/logging/index.js';
 import type {
-  DraftFacts,
   DraftRefusal,
+  LineDraftFacts,
   LineFacts,
   VoiceFacades,
 } from '../../../../src/services/facade.js';
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import { createAlertsDialog } from '../../../../src/voice/dialog/alerts/index.js';
 import { createDraftDialog } from '../../../../src/voice/dialog/draft/index.js';
 import { createGuidedMenu } from '../../../../src/voice/dialog/guided/index.js';
@@ -263,7 +264,7 @@ export class DialogFlow implements CallFlow {
   /** Every step the guided menu returned, in order. */
   readonly steps: GuidedStep[] = [];
   /** What the draft dialog's `propose` returned, in order. */
-  readonly proposals: Result<DraftFacts, DraftRefusal>[] = [];
+  readonly proposals: Result<LineDraftFacts, DraftRefusal>[] = [];
   readonly consents: Confirmation[] = [];
   readonly endings: Ending[] = [];
   readonly gateKeys: GateKeyReport[] = [];
@@ -916,7 +917,7 @@ export function createCalls(fake: FakeFacades): CallOf<'draft.create'>[] {
 }
 
 /** The drafts made, oldest first. */
-export function draftsMade(fake: FakeFacades): DraftFacts[] {
+export function draftsMade(fake: FakeFacades): LineDraftFacts[] {
   return createCalls(fake).flatMap((call) => (call.result.ok ? [call.result.value] : []));
 }
 
@@ -966,11 +967,8 @@ export function expectOneRequest(
   expect(requestsSent(h.fake), 'exactly one submit should be accepted').toHaveLength(1);
   const [request] = sent;
   if (request === undefined) throw new Error('No request was sent.');
-  expect({
-    lineId: request.lineId,
-    kind: request.kind,
-    proposedQuantity: request.proposedQuantity,
-  }).toEqual(expected);
+  const { lineId, kind, proposedQuantity } = lineChange(request);
+  expect({ lineId, kind, proposedQuantity }).toEqual(expected);
   return request;
 }
 

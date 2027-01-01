@@ -2,6 +2,7 @@ import type { LineId, Request, Sku } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { FakeLineSeed } from '../../../../../../tests/support/fake-facade/index.js';
+import { lineChange } from '../../../../src/services/requests/test-support.js';
 import {
   QUIET_MS,
   scriptedResolver,
@@ -274,7 +275,8 @@ async function breadRequestOpen(h: ConversationHarness): Promise<Request> {
   await h.settle(TURN_MS);
   const open = h.fakes.request.open();
   if (open === null) throw new Error('No request is open.');
-  expect(open.lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
+  const { lineId } = lineChange(open);
+  expect(lineId, 'the open request is about the bread').toBe(lineOf(h, 'BRD').lineId);
   expect(open.status, 'the request is open and unapproved').toBe('QUEUED');
   h.fresh();
   return open;
@@ -401,7 +403,7 @@ function expectSentOnce(h: ConversationHarness, mark: number, change: SentChange
   expect(callsOf(h, mark, 'request.submit'), 'requests sent').toEqual(['request.submit']);
   const sent = h.fakes.requests.sent();
   expect(sent, 'requests the call has sent').toHaveLength(1);
-  const [request] = sent;
+  const [request] = sent.map(lineChange);
   expect(
     { lineId: request?.lineId, kind: request?.kind, proposedQuantity: request?.proposedQuantity },
     'the request sent',

@@ -1,9 +1,10 @@
 import {
   CommandIdSchema,
+  isLineChange,
   type BasketState,
   type LineId,
+  type LineRequest,
   type Quantity,
-  type Request,
   type Sku,
 } from '@hear-my-cart/contracts';
 
@@ -140,10 +141,10 @@ export function platformError(h: FactsCall): void {
  * The cashier
  * ------------------------------------------------------------------------------------------ */
 
-/** The request open now. */
-export function openRequest(h: FactsCall): Request {
+/** The request open now, which changes or reviews a line. */
+export function openRequest(h: FactsCall): LineRequest {
   const open = h.fakes.request.open();
-  if (open === null) throw new Error('expected a request open');
+  if (open === null || !isLineChange(open)) throw new Error('expected a request open');
   return open;
 }
 

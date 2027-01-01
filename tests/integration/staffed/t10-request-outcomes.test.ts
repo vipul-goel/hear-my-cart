@@ -1,6 +1,7 @@
 import type { RequestCard } from '@hear-my-cart/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../apps/server/src/services/requests/test-support.js';
 import {
   APPLIED,
   BREAD_PRICE,
@@ -288,7 +289,7 @@ describe('[T10] a discount review of the rice', () => {
     const writes = cashier.writes().length;
 
     const card = await send(world, a, RICE_DISCOUNT);
-    expect(card.offerDiscountPaise).toBeNull();
+    expect(lineChange(card).offerDiscountPaise).toBeNull();
     expect(controls(card)).toEqual(REVIEW_ONLY);
     expect((await cashier.approve(card)).outcome).toBe('rejected');
     expect((await cashier.applyRiceOffer()).outcome).toBe('rejected');

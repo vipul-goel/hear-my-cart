@@ -119,14 +119,14 @@ export function standInCashiers() {
 }
 
 let consents = 0;
-/** A consumed confirmation of a call for a draft, as the consent gate reports it. */
-export function consentTo(call: CallHandle, { draft }: DraftFacts): Consent {
+/** A consumed confirmation of a call for a draft, of any kind, as the consent gate reports it. */
+export function consentTo(call: CallHandle, { draft, targetVersion }: DraftFacts): Consent {
   consents += 1;
   return {
     id: `consent-${String(consents)}`,
     call,
     subject: { kind: 'draft', draftId: draft.draftId },
-    targetVersion: draft.lineVersion,
+    targetVersion,
     state: 'consumed',
   };
 }

@@ -2,6 +2,7 @@ import { CommandIdSchema, type Request } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { RequestFacade } from '../../../services/facade.js';
+import { lineChange } from '../../../services/requests/test-support.js';
 import { onRegister } from '../../templates/alerts/index.js';
 import { withdrawOffer } from '../../templates/readback/index.js';
 import { draftEndedText } from '../draft/spoken.js';
@@ -232,7 +233,8 @@ function verifyOnTheWrite(h: ConversationHarness): void {
   h.fakes.register.setQuantity(COFFEE, 0);
   const view = h.fakes.query.view();
   if (!view.available) throw new Error('expected the bill to be readable');
-  const removed = view.removed.find((line) => line.lineId === request.lineId);
+  const { lineId } = lineChange(request);
+  const removed = view.removed.find((line) => line.lineId === lineId);
   if (removed === undefined) throw new Error('expected the coffee removed');
   h.fakes.requests.update(request.requestId, {
     status: 'VERIFIED',
@@ -568,7 +570,7 @@ for (const repeat of REPEATS) {
  */
 async function coffeeScannedAgain(mode: CallMode): Promise<HarnessCall> {
   const c = await sentCall(mode);
-  const { lineId } = openNow(c.h);
+  const { lineId } = lineChange(openNow(c.h));
   verifyOnTheWrite(c.h);
   await outcomeSaid(c.h, COFFEE_GONE, WRITE_HOLD_MS, afterClosed(mode));
   await allHeardOut(c.h);

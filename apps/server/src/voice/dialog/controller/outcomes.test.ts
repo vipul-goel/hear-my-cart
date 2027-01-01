@@ -1,6 +1,7 @@
-import { CommandIdSchema, type Request } from '@hear-my-cart/contracts';
+import { CommandIdSchema, type LineRequest } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
+import { lineChange } from '../../../services/requests/test-support.js';
 import { queryAnswer, requestStatusAnswer } from '../../templates/query/index.js';
 import { lineChangeKey } from '../types.js';
 import type { ConversationParts } from './index.js';
@@ -26,11 +27,11 @@ function heardAll(h: ConversationHarness): void {
   for (const sent of h.tracker.sent()) h.tracker.finish(sent.id);
 }
 
-/** The request the call sent, as it stands now. */
-function sentRequest(h: ConversationHarness): Request {
+/** The request the call sent, which changes or reviews a line, as it stands now. */
+function sentRequest(h: ConversationHarness): LineRequest {
   const [sent] = h.fakes.requests.sent();
   if (sent === undefined) throw new Error('expected a request');
-  return sent;
+  return lineChange(sent);
 }
 
 /** The words the status template gives for the request as it stands now. */

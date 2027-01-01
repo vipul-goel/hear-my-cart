@@ -339,6 +339,8 @@ function createWorld(given?: SoloMode | null) {
       query: { view: () => DEMO_VIEW, onNotice: NO_SUBSCRIPTION, close: () => undefined },
       draft: {
         create: () => ({ ok: false, error: 'unavailable' }),
+        createAddition: () => ({ ok: false, error: 'unavailable' }),
+        createTopic: () => ({ ok: false, error: 'unavailable' }),
         current: NONE,
         targetVersion: NONE,
         discard: () => undefined,
@@ -655,7 +657,7 @@ describe('[F01] neither a demo nor the solo mode is ever given to the voice side
     const { given } = await everythingGiven();
     const FACADES = {
       query: ['close', 'onNotice', 'view'],
-      draft: ['create', 'current', 'discard', 'targetVersion'],
+      draft: ['create', 'createAddition', 'createTopic', 'current', 'discard', 'targetVersion'],
       request: ['latest', 'open', 'submit', 'withdraw'],
       session: [
         ...['confirmLane', 'enterCode', 'onMessage', 'rejectLane', 'soloSignal', 'standing'],
