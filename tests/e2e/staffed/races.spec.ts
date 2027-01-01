@@ -66,7 +66,8 @@ test('[T09] the cashier sets coffee to one by hand while the card is open: the c
   await expect(reg.cardStatus(card)).toHaveText(CARD_STATUS.verifiedByHand);
   await expectBill(shop, checkout, coffee, 1, TOTALS.coffeeOne);
   expect(shop.bill(lane).revision).toBe(revision + 1);
-  await expectOutcomeOnce(shop, call, ALREADY_ONE);
+  // The outcome of a change made by hand gives no total, so the call reads the new one by itself.
+  await expectOutcomeOnce(shop, call, ALREADY_ONE, [totalLine(TOTALS.coffeeOne)]);
 
   // No control of the card is left, and an approval already on its way changes nothing.
   await expect(card.getByRole('button', { disabled: false })).toHaveCount(0);

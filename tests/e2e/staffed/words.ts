@@ -31,7 +31,18 @@ export const WELCOME =
   'To try the demo, say demo. If you have a code from the cashier, say code.';
 export const CODE_PROMPT = 'Please say the six-digit code from the cashier.';
 export const WAITING_FOR_CASHIER = 'Waiting for the cashier to accept.';
-export const CONNECTED = 'Connected. Ask about your bill, for example, what is my total.';
+export const CONNECTED = 'Connected.';
+
+/**
+ * The sample bill as a call reads it by itself after the link (F03): every item, the total with the
+ * store's one offer, and, once in a call, how to hear less.
+ */
+export const SAMPLE_READ: readonly string[] = [
+  'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
+  'Tea, one box, one hundred sixty rupees.',
+  'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+  'You can ask me anything about it, or say only totals, or stop reading.',
+];
 
 /** The store and lane read back after a correct code. */
 export function laneReadback(lane: string): string {

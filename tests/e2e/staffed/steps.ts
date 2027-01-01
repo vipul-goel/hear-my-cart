@@ -9,6 +9,7 @@ import {
   ITEMS,
   ON_SCREEN,
   PAIRING_TEXT,
+  SAMPLE_READ,
   SAMPLE_TOTAL_PAISE,
   SENDING,
   TOO_EARLY,
@@ -90,6 +91,7 @@ export async function pair(shop: Shop, checkout: Checkout, number: string): Prom
  * The caller types the code the page shows and confirms the lane, and the cashier accepts in the
  * page. Until both have confirmed, the call says the pairing lines and nothing else, so no
  * product and no amount; a question about the bill between the two confirmations is not answered.
+ * After the link the call reads the sample bill by itself, which the caller hears to its end.
  */
 export async function link(
   shop: Shop,
@@ -114,8 +116,28 @@ export async function link(
   await expect(pairing.getByText(PAIRING_TEXT.linked, { exact: true })).toBeVisible();
   await shop.settle();
   expect(call.heard()).toEqual([CONNECTED]);
-  await call.hearOut();
+  await hearUntilSilent(shop, call);
+  expect(call.read(), 'the bill, read by itself').toEqual(SAMPLE_READ);
+  expect(call.heard(), 'nothing else is said by itself after the link').toEqual([]);
   return call;
+}
+
+/** More turns than any reading here takes. */
+const MOST_TURNS = 20;
+
+/**
+ * The caller hears out what is playing and what the call says by itself after it, until no line has
+ * come for as long as one can be held back: an alert, or the total after the last change.
+ */
+async function hearUntilSilent(shop: Shop, call: PhoneCall): Promise<void> {
+  const { coalesceMs, alertQuietMs, billTotalPauseMs } = shop.app.config.timing;
+  for (let turn = 0; turn < MOST_TURNS; turn += 1) {
+    await call.hearOut();
+    if (call.playing()) continue;
+    await shop.pass(Math.max(coalesceMs + alertQuietMs, billTotalPauseMs));
+    if (!call.playing()) return;
+  }
+  throw new Error('The call does not stop talking.');
 }
 
 /** The caller presses a key of the keypad menu and hears this line, to its end. */
@@ -249,16 +271,23 @@ export async function press(checkout: Checkout, card: Locator, label: string): P
 
 /**
  * The call says the outcome once: nothing until the coalescing window of the change has passed, then
- * this line alone, and nothing more after it has played.
+ * this line alone, and nothing more after it has played. What the call then reads of the bill by
+ * itself is `thenRead`: nothing after an outcome that gives the new total, and else that total.
  */
-export async function expectOutcomeOnce(shop: Shop, call: PhoneCall, line: string): Promise<void> {
-  const { coalesceMs, alertQuietMs } = shop.app.config.timing;
+export async function expectOutcomeOnce(
+  shop: Shop,
+  call: PhoneCall,
+  line: string,
+  thenRead: readonly string[] = [],
+): Promise<void> {
+  const { coalesceMs } = shop.app.config.timing;
   await shop.settle();
   expect(call.heard()).toEqual([]);
   await shop.pass(coalesceMs);
   expect(call.heard()).toEqual([line]);
-  await call.hearOut();
-  await shop.pass(coalesceMs + alertQuietMs);
+  expect(call.read(), 'nothing is read before the outcome').toEqual([]);
+  await hearUntilSilent(shop, call);
   expect(call.heard()).toEqual([]);
+  expect(call.read(), 'what is read after the outcome').toEqual(thenRead);
   expect(call.lines().filter((said) => said === line)).toHaveLength(1);
 }

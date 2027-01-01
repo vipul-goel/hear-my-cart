@@ -5,6 +5,11 @@ import { defaultWebRoot } from '@hear-my-cart/server/app';
 import type { ScriptedPlaybackTracker } from '@hear-my-cart/server/voice/session';
 import type { BrowserContext, BrowserContextOptions, Browser } from '@playwright/test';
 
+import {
+  apartFromTheReading,
+  linesOfTheReading,
+  type SaidApart,
+} from '../../../apps/server/src/voice/dialog/reading/in-log/test-support.js';
 import { expect, test as base } from '../../support/browser.js';
 import {
   createMockRelayCaller,
@@ -35,6 +40,11 @@ export { expect };
  *
  * What a call says is checked as a whole: `heard` gives every line since it was last asked, so an
  * exact list leaves no room for another line, and a test that passes has observed every line.
+ *
+ * A linked call also reads its bill by itself (docs/FEATURES.md, F03). Those lines are told apart by
+ * the log of the call, not by their words, and `read` gives them, under the same rule: a line that
+ * the call read and no check asked for fails the test. So does one that it read between a question
+ * and its yes (docs/TEST_PLAN.md, T06).
  */
 
 const PUBLIC_BASE_URL = 'https://example.com';
@@ -62,26 +72,66 @@ export class PhoneCall {
   readonly call: RelayCall;
   readonly #shop: Shop;
   readonly #tracker: ScriptedPlaybackTracker;
+  /** The name of the call in the server's log. */
+  readonly #handle: string;
   #observed = 0;
+  #observedRead = 0;
   /** How many lines the call had said when the caller last said something. */
   #linesAtSpeech = 0;
 
-  constructor(shop: Shop, call: RelayCall, tracker: ScriptedPlaybackTracker) {
+  constructor(shop: Shop, call: RelayCall, tracker: ScriptedPlaybackTracker, handle: string) {
     this.#shop = shop;
     this.call = call;
     this.#tracker = tracker;
+    this.#handle = handle;
   }
 
-  /** Every line the call said since this was last asked. */
+  /**
+   * Every line the call said since this was last asked, but for what it read of its bill by itself.
+   * Like `read`, it fails when the call read a line between a question and its answer.
+   */
   heard(): string[] {
-    const lines = this.call.utterances().slice(this.#observed);
+    const lines = this.#apart().said.slice(this.#observed);
     this.#observed += lines.length;
     return lines;
   }
 
-  /** Every line the call has said. */
+  /** Every line of its bill that the call read by itself since this was last asked. */
+  read(): string[] {
+    const lines = this.#apart().read.slice(this.#observedRead);
+    this.#observedRead += lines.length;
+    return lines;
+  }
+
+  #apart(): SaidApart {
+    return apartFromTheReading(this.#shop.app.capture.records(), this.#handle, this.lines());
+  }
+
+  /** Every line the call has said, also what it read of its bill by itself. It observes none. */
   lines(): readonly string[] {
     return this.call.utterances();
+  }
+
+  /** True while a line sent to the caller has not been heard to its end. */
+  playing(): boolean {
+    return this.#tracker.sent().some(({ id }) => this.#tracker.answer(id) === 'not-finished');
+  }
+
+  /**
+   * Nothing of the bill was read between a question and its yes. The log is known to show it: for
+   * every yes that it holds, it holds a question before it.
+   */
+  expectNoReadingInAQuestion(): void {
+    const records = this.#shop.app.capture.records();
+    linesOfTheReading(records, this.#handle);
+    let asked = false;
+    for (const { call, event, gate } of records) {
+      if (call !== this.#handle) continue;
+      if (event === 'speechSent' && gate === true) asked = true;
+      if (event !== 'consentGiven') continue;
+      expect(asked, 'the log holds the question that a yes answered').toBe(true);
+      asked = false;
+    }
   }
 
   /** The caller presses keys, and hears what the call says to them. */
@@ -252,7 +302,12 @@ export class Shop {
     await relay.sync();
     const tracker = this.app.trackers()[index];
     if (tracker === undefined) throw new Error('The connected call has no playback tracker.');
-    const call = new PhoneCall(this, relay, tracker);
+    const connected = this.app.capture
+      .records()
+      .filter(({ msg }) => msg === 'relay call connected')
+      .at(index);
+    if (typeof connected?.call !== 'string') throw new Error('The log does not name the call.');
+    const call = new PhoneCall(this, relay, tracker, connected.call);
     this.#calls.push(call);
     await this.settle();
     return call;
@@ -339,6 +394,8 @@ export class Shop {
   expectNothingMissed(): void {
     for (const call of this.#calls) {
       expect(call.heard(), 'lines of a call that no check observed').toEqual([]);
+      expect(call.read(), 'lines read of the bill that no check observed').toEqual([]);
+      call.expectNoReadingInAQuestion();
     }
     const failures = this.app.capture.records().filter(({ level }) => Number(level) >= 50);
     expect(failures, 'errors in the server log').toEqual([]);
