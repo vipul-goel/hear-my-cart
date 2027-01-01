@@ -158,7 +158,8 @@ import { createUnheardSpeech } from './unheard.js';
  * (`FlowSpeechQueue.cutUnheard`, unheard.ts), and whether the caller is speaking now, by the
  * platform's events (`InputModes.callerSpeaking`, playback/caller-speech.ts). Each answer is a report
  * only, like the ones above. The speech queue asks the second one too, unless speech is paused, and is
- * told of those events, so that an outcome that was cut off is not said again over the caller.
+ * told of those events, so that no alert begins over the caller, and no outcome that was cut off is said
+ * again over them.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and

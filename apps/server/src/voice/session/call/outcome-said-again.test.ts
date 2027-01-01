@@ -169,12 +169,20 @@ describe.each(TRACKERS)('[T12] with $name: an outcome that was cut off', ({ trac
 });
 
 describe.each(TRACKERS)('[F03] with $name: the speech of the caller alone', ({ track }) => {
-  it('[F03] holds neither an alert nor a line of the reading in the queue, as before', () => {
+  it('[F03] holds an alert in the queue, and a line of the reading only behind one', () => {
     const h = harness(track);
     h.hear(CALLER_ON);
+    h.say('reading', 'Rice, one bag, four hundred rupees.');
+    h.send();
+    expect(h.fresh()).toEqual(['Rice, one bag, four hundred rupees.']);
     h.say('alert', 'Tea was scanned.');
     h.say('reading', 'Tea, one box, one hundred sixty rupees.');
-    h.send();
-    expect(h.fresh()).toEqual(['Tea was scanned.', 'Tea, one box, one hundred sixty rupees.']);
+    h.scheduler.advanceBy(6_000);
+    expect(h.fresh()).toEqual([]);
+    h.hear(CALLER_OFF);
+    expect(inThe(h, QUIET_MS)).toEqual({
+      before: [],
+      then: ['Tea was scanned.', 'Tea, one box, one hundred sixty rupees.'],
+    });
   });
 });

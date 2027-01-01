@@ -1271,7 +1271,8 @@ export interface InputModes {
 /**
  * How long the caller is taken to go on speaking after the last sign of it, in milliseconds, while the
  * platform reports that they speak: its report that they have stopped can be lost. The reading of the
- * bill waits for no longer than this, and neither does the speech queue with an outcome that was cut off.
+ * bill waits for no longer than this, and neither does the speech queue with an alert or an outcome that
+ * was cut off. Each counts from the last sign, so that the waits run together and do not add up.
  */
 export const SPEAKING_AT_MOST_MS = 10_000;
 

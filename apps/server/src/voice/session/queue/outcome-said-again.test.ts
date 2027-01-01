@@ -141,15 +141,18 @@ describe('[T12] the speech queue says an outcome again that was cut off', () => 
 });
 
 describe('[F03] the report that the caller began or stopped to speak, for everything else', () => {
-  it('[F03] holds nothing and moves no quiet window', () => {
+  it('[F03] holds an alert until they have stopped and for the quiet window after, and no first outcome and no answer', () => {
     const f = outcomeCut(no);
     expect(f.within(QUIET_MS)).toEqual([OUTCOME]);
     f.queue.callerSpoke(true);
     f.say('alert', 'Tea was scanned.');
     f.scheduler.advanceBy(1_000);
     f.reported(true);
-    expect(f.within(QUIET_MS - 1_001)).toEqual([]);
+    expect(f.within(SPEAKING_AT_MOST_MS - 1)).toEqual([]);
+    f.reported(false);
+    expect(f.within(QUIET_MS - 1)).toEqual([]);
     expect(f.within(1)).toEqual(['Tea was scanned.']);
+    f.reported(true);
     f.say('outcome', 'The cashier declined your request.');
     f.say('answer', 'One box of tea.');
     expect(f.within(0)).toEqual(['The cashier declined your request.', 'One box of tea.']);

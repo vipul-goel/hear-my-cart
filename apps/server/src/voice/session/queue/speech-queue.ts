@@ -45,9 +45,13 @@ import {
  * An outcome that was cut off is kept, and is queued again at the next pause in the conversation. While
  * the platform reports that the caller speaks there is none (`SpeechQueueDeps.callerSpeaks`): it waits
  * until they have stopped and for the quiet window after that, and no longer than `SPEAKING_AT_MOST_MS`
- * after the last sign of them, since the report that they have stopped can be lost. That is so for the
- * saying again alone. An outcome that is said for the first time, and everything else, goes by the rules
- * above, where the quiet window is that after words or an interruption.
+ * after the last sign of them, since the report that they have stopped can be lost. An alert waits for
+ * the same pause, a correction at the priority of an alert included.
+ *
+ * Nothing else waits for that report here. So these still go while the caller is reported to speak: a
+ * safety line, an outcome that is said for the first time, every answer, a correction queued as an
+ * answer, and a line that the call says by itself. A line of the reading goes by the quiet window after
+ * words or an interruption: the reading itself waits for the caller before it queues one.
  *
  * The hold for a confirmation is what keeps those lines out of the time between a question and its
  * yes, so it rests on nothing that the flow does but the mark on the line. The gate is asked as the
@@ -133,8 +137,8 @@ export interface SpeechQueueDeps {
   readonly confirmationWaits?: () => boolean;
   /**
    * Whether the caller is speaking now, as far as the platform reports it, so that this is no pause in
-   * which an outcome that was cut off is said again. Nothing else is asked of it. One that throws, or is
-   * left out, reports nothing.
+   * which an alert goes or an outcome that was cut off is said again. Nothing else waits for it. One that
+   * throws, or is left out, reports nothing.
    */
   readonly callerSpeaks?: () => boolean;
   /**
@@ -212,8 +216,8 @@ export interface CallSpeechQueue extends SpeechQueue {
   callerSpoke(final: boolean): void;
   /**
    * The platform reported that the caller began or stopped to speak. It is a sign of the caller for an
-   * outcome that waits to be said again, and for nothing else: an alert and a line of the reading wait
-   * after the caller's words and interruptions alone.
+   * alert and for an outcome that waits to be said again, and for nothing else: a line of the reading
+   * waits here after the caller's words and interruptions alone.
    */
   callerSounded(): void;
   /**
@@ -415,7 +419,10 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   let closed = false;
   /** The last words or interruption of the caller. */
   let lastCallerSpeechAt: number | null = null;
-  /** The last sign of the caller: one of those, or the platform's report that they began or stopped. */
+  /**
+   * The last sign of the caller: one of those, the platform's report that they began or stopped, or that
+   * they were speaking as speech was resumed.
+   */
   let lastSignAt: number | null = null;
   /** The final prompt being answered now (`inAnswerTo`). */
   let answering: FinalPrompt | null = null;
@@ -462,12 +469,13 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   };
 
   /**
-   * The next pause in the conversation, for an outcome that was cut off: the quiet window after the last
-   * sign of the caller is over, or a caller who is reported to speak is taken to have stopped.
+   * The next pause in the conversation, for an outcome that was cut off and for an alert: the quiet window
+   * after the last sign of the caller is over, or a caller who is reported to speak is taken to have
+   * stopped. A quiet window that is set longer than that limit counts in full.
    */
   const pauseFrom = (): number => {
     if (lastSignAt === null) return Number.NEGATIVE_INFINITY;
-    return lastSignAt + (callerSpeaks() ? SPEAKING_AT_MOST_MS : deps.quietMs);
+    return lastSignAt + Math.max(deps.quietMs, callerSpeaks() ? SPEAKING_AT_MOST_MS : 0);
   };
 
   const insert = (entry: Entry): void => {
@@ -643,7 +651,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     if (finishing) return Number.NEGATIVE_INFINITY;
     if (!isOptional(entry)) return entry.readyAt;
     if (kept.length > 0) return null;
-    return Math.max(entry.readyAt, quietFrom());
+    const quiet = Math.max(entry.readyAt, quietFrom());
+    return entry.priority === 'alert' ? Math.max(quiet, pauseFrom()) : quiet;
   };
 
   /**
@@ -950,7 +959,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     callerSounded(): void {
       if (closed) return;
       lastSignAt = clock.now();
-      if (kept.length > 0) requestFlush(pauseFrom());
+      requestFlush(pauseFrom());
     },
 
     inAnswerTo<Given>(prompt: FinalPrompt | null, work: () => Given): Given {
@@ -986,6 +995,8 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
     setPaused(next: boolean): void {
       if (paused === next) return;
       paused = next;
+      // Nothing was told of their voice meanwhile. That they speak as speech is resumed is a sign.
+      if (!next && callerSpeaks()) lastSignAt = clock.now();
       requestFlush(clock.now());
     },
 

@@ -24,6 +24,7 @@ import {
 } from '../playback/index.js';
 import {
   REPLAY_HOLD_LIMIT_MS,
+  SPEAKING_AT_MOST_MS,
   type CallFlow,
   type CallSession,
   type FlowSession,
@@ -41,7 +42,8 @@ import { createCallSession } from './call-session.js';
  * prompt, a final prompt dropped while speech interpretation is paused, an `interrupt` message, a
  * key that a digit entry took without completing, a key the consent gate failed on, and an `info`
  * message named `clientSpeaking`. It carries nothing but the flow's view of the session, and it
- * changes nothing else: not the gate, not the turns, not the queue, not the log.
+ * changes nothing else: not the gate, not the turns, not the log. In the queue `clientSpeaking` changes
+ * nothing but the time of an alert, and of an outcome that was cut off.
  */
 
 const GUARD_MS = 300;
@@ -1075,7 +1077,7 @@ describe('[F06] call session: while paused, prompts change nothing but the fact'
  * The event that the caller is speaking
  * ------------------------------------------------------------------------------------------ */
 
-describe('[T06] call session: a clientSpeaking event changes nothing but the fact', () => {
+describe('[T06] call session: a clientSpeaking event changes nothing but the fact, and when a line goes that waits for the caller', () => {
   it('[T06] it reaches the tracker unchanged, and before the flow', () => {
     const order: string[] = [];
     const shown: RelayCallMessage[] = [];
@@ -1239,28 +1241,47 @@ describe('[T06] call session: a clientSpeaking event changes nothing but the fac
     },
   );
 
-  it('[F06] the queue does not take it for speech: an alert does not wait for it, and keeps the wait that a partial prompt set', () => {
-    const run = (event: boolean): Harness => {
+  it('[F06][F03] the queue takes it for a sign of the caller: an alert waits until they have stopped and for the quiet window, 10 seconds at most when that is not reported, and the wait that a partial prompt set gets no shorter; nothing but the time of the alerts changes', () => {
+    /** The alert goes so long from now, and not a millisecond sooner. */
+    const goesAfter = (h: Harness, ms: number): void => {
+      const said = h.tokens().length;
+      if (ms > 0) h.scheduler.advanceBy(ms - 1);
+      expect(h.tokens()).toHaveLength(said);
+      h.scheduler.advanceBy(ms > 0 ? 1 : 0);
+      expect(h.tokens()).toHaveLength(said + 1);
+    };
+    const run = (event: boolean, stops: boolean): Harness => {
       const h = harness();
-      const tell = (): void => {
-        if (event) h.clientSpeaking();
+      const tell = (value: string): void => {
+        if (event) h.clientSpeaking(value);
       };
-      tell();
+      const speakingMs = stops ? QUIET_MS : SPEAKING_AT_MOST_MS;
+      tell('on');
       h.session.speech.say({ priority: 'alert', render: () => 'Tea was scanned.' });
-      h.scheduler.advanceBy(0);
-      expect(h.tokens()).toEqual(['Tea was scanned.']);
+      if (stops && event) {
+        h.scheduler.advanceBy(4_000);
+        expect(h.tokens()).toEqual([]);
+        tell('off');
+      }
+      goesAfter(h, event ? speakingMs : 0);
       h.partial();
       h.session.speech.say({ priority: 'alert', render: () => 'Rice was scanned.' });
       h.scheduler.advanceBy(QUIET_MS - 1);
-      tell();
-      expect(h.tokens()).toHaveLength(1);
-      h.scheduler.advanceBy(1);
+      tell(stops ? 'off' : 'on');
+      goesAfter(h, event ? speakingMs : 1);
       expect(h.tokens()).toEqual(['Tea was scanned.', 'Rice was scanned.']);
       return h;
     };
-    const told = run(true);
-    expect(told.facts()).toBe(3);
-    expect(outcomeOf(told)).toEqual(outcomeOf(run(false)));
+    /** All but when each message was sent. */
+    const untimed = (h: Harness): unknown =>
+      outcomeOf({ ...h, sent: h.sent.map(({ message }) => ({ at: 0, message })) });
+    const without = untimed(run(false, false));
+    const lost = run(true, false);
+    expect(lost.facts()).toBe(3);
+    expect(untimed(lost)).toEqual(without);
+    const stopped = run(true, true);
+    expect(stopped.facts()).toBe(4);
+    expect(untimed(stopped)).toEqual(without);
   });
 
   it('[F06] it leaves a pause as it is, and speech interpretation that is on stays on; nothing is sent and the session logs nothing', () => {
