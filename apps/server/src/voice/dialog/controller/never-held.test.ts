@@ -2,11 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { Confirmation } from '../../session/index.js';
 import type { OutcomeAnnouncement } from '../outcomes/types.js';
-import type { ReadingDialog, ReadingLevel } from '../reading/index.js';
 import {
   AFTER_MS,
   BREAD,
-  TEA,
   draftRemoval,
   offerWithdrawal,
   quietMs,
@@ -18,14 +16,16 @@ import { staffedCall, type ConversationHarness } from './test-support.js';
 
 /*
  * What a question that waits for its yes never holds back, in whole calls (docs/FEATURES.md, sections
- * 6.5 and 6.6; docs/TEST_PLAN.md, T06): the safety line, every outcome and what the call is told of
- * the checkout, and the lines of the consent gate. Each is said at once, past an alert or a line of the
- * reading that waits for the answer (held-by-a-question.test.ts). A yes after any of them but the
- * gate's own sends nothing: the question is read again, and the next yes counts.
+ * 6.5 and 6.6; docs/TEST_PLAN.md, T06): the safety line, every outcome of a request, the notices that
+ * one was not received yet or keeps the basket from being marked ready, and the lines of the consent
+ * gate. Each is said at once, past an alert that waits for the answer (held-by-a-question.test.ts). A
+ * yes after any of them but the gate's own sends nothing: the question is read again, and the next yes
+ * counts. What the call says as the basket is marked ready, or edited after that, waits
+ * (held-ready.test.ts).
  *
  * The sample bill has two packets of instant coffee, and one each of rice, bread and tea. Repeat
  * alerts are on, and a second loaf is scanned while the question waits. A call reads nothing of its
- * bill by itself here, unless the test says so.
+ * bill by itself here.
  */
 
 const TWO_LOAVES = 'Two loaves of bread are on the register.';
@@ -63,34 +63,7 @@ interface Line {
   readonly over?: (h: ConversationHarness) => void;
 }
 
-const MARKED_READY: Line = {
-  what: 'the review total, as the cashier marks the basket ready',
-  waits: 'a request',
-  happens: (h) => {
-    h.fakes.register.setState('READY');
-    announce(h, { kind: 'basketReady' });
-  },
-  says: 'Your basket is marked ready for checkout. Your current total is one thousand two hundred forty rupees.',
-};
-const EDITED_AFTER_READY: Line = {
-  what: 'that the review total no longer stands, as a basket marked ready is edited',
-  waits: 'a request',
-  before: async (h) => {
-    h.fakes.register.setState('READY');
-    announce(h, { kind: 'basketReady' });
-    await h.settle(AFTER_MS);
-  },
-  happens: (h) => {
-    h.fakes.register.setState('SCANNING');
-    h.fakes.register.setQuantity(TEA, 0);
-    announce(h, { kind: 'reviewWithdrawn' });
-  },
-  says: 'Your basket changed after it was marked ready, so the earlier review total no longer stands. Your current total is one thousand eighty rupees.',
-};
-
 const LINES: readonly Line[] = [
-  MARKED_READY,
-  EDITED_AFTER_READY,
   {
     what: 'the safety line, as the register stops sending the bill',
     waits: 'a request',
@@ -152,28 +125,13 @@ const steps = (h: ConversationHarness): string[] =>
 
 const pending = (h: ConversationHarness): Confirmation | null => h.callSession.gate.pending();
 
-/**
- * A call with repeat alerts on, and its question heard to the end. Gives the question. With a level,
- * the call reads so much of its bill by itself, and has read what it had to before that.
- */
-async function asked(
-  { waits, before }: Pick<Line, 'waits' | 'before'>,
-  level?: ReadingLevel,
-): Promise<{ h: ConversationHarness; question: string }> {
+/** A call with repeat alerts on, and its question heard to the end. Gives the question. */
+async function asked({
+  waits,
+  before,
+}: Pick<Line, 'waits' | 'before'>): Promise<{ h: ConversationHarness; question: string }> {
   const resolver = wordsResolver();
-  let reading: ReadingDialog | undefined;
-  const h = await staffedCall({
-    reads: level !== undefined,
-    parts: (real) => {
-      ({ reading } = real);
-      return { ...real, resolver };
-    },
-  });
-  if (level !== undefined) {
-    await h.settle(60_000);
-    reading?.setLevel(level, h.view());
-    await h.settle(60_000);
-  }
+  const h = await staffedCall({ parts: (real) => ({ ...real, resolver }) });
   resolver.next = { kind: 'alerts', repeats: true };
   await h.utter('Tell me about repeats.');
   await h.settle(AFTER_MS);
@@ -215,42 +173,6 @@ describe('[T06] what is never held while a question waits for its yes', () => {
       const after = h.fresh();
       expect(after).toHaveLength(2);
       expect(after[1]).toBe(TWO_LOAVES);
-    },
-  );
-
-  it.each(
-    [
-      {
-        ...MARKED_READY,
-        says: 'Your basket is marked ready for checkout. Four different items are on your bill, six units in all. Your current total is one thousand two hundred forty rupees.',
-      },
-      EDITED_AFTER_READY,
-    ].flatMap((line) =>
-      (['items', 'totals', 'nothing'] as const).map((level) => ({ ...line, level })),
-    ),
-  )(
-    '[T06][F05][F03] in a call with $level read, $what, while $waits waits: that alone is said, and it asks nothing of its own; the yes after it sends nothing, the question is read again, and the next yes counts, once',
-    async ({ happens, says, level, ...line }) => {
-      const { h, question } = await asked(line, level);
-      const before = steps(h).length;
-      h.fakes.register.scan(BREAD);
-      happens?.(h);
-      await h.settle(A_WHILE_MS);
-      expect(h.fresh(), 'between the question and the yes').toEqual([says]);
-
-      await h.utter('Yes.');
-      await h.settle(quietMs(h));
-      expect(steps(h)).toHaveLength(before);
-      expect(h.fresh()).toEqual([expect.stringMatching(/Let me ask again\.$/u), question]);
-
-      await h.armReadback();
-      await h.utter('Yes.');
-      await h.settle(60_000);
-      expect(steps(h)).toHaveLength(before + 1);
-      // What the scan brings comes after what the yes led to, and once.
-      const after = h.fresh();
-      expect(after[0]).toBe('Sending your request.');
-      expect(after.slice(1).filter((text) => /bread/iu.test(text))).toHaveLength(1);
     },
   );
 

@@ -80,10 +80,11 @@ export const SPEECH_PRIORITIES = ['safety', 'outcome', 'answer', 'alert'] as con
  *
  * A yes counts only while the question is the last thing said. So the speech queue itself holds an
  * alert, a line of the reading and a correction, whatever its priority, while the consent gate has a
- * confirmation pending, whoever queued the line and whenever. It holds nothing else for that: no safety
- * line, no outcome, and no other line at the `answer` priority, which may be one that nobody asked for,
- * as the review total is. When the gate cannot say whether it has one pending, a correction is said
- * and the other two are held.
+ * confirmation pending, whoever queued the line and whenever. So it does an answer or an outcome that is
+ * marked as one that the call says by itself (`Utterance.byItself`), as the review total of a basket
+ * marked ready is. It holds nothing else for that: no safety line, and no other outcome or answer. When
+ * the gate cannot say whether it has one pending, a correction and a line marked so are said, and the
+ * other two are held.
  */
 export type SpeechPriority = (typeof SPEECH_PRIORITIES)[number] | 'reading';
 
@@ -138,8 +139,14 @@ export interface Utterance {
    * longer: with it or without it, no yes counts there once another line than the readback was the
    * last one said (`SpokenReply.questionLast`), and it never ends a hold, arms a confirmation or
    * consents. It changes nothing about when or whether the line is said.
+   *
+   * A function, where only the words show whether the line asks anything, as when it is worded long
+   * after it was queued. The speech queue asks it once for each wording that gave words, right after it
+   * and before the line goes, and the line counts as a question of the call's own if it gives true. One
+   * that throws counts as none. Every copy of the line is asked anew. The gate is told nothing as such a
+   * line is queued: what it asks is asked only while no confirmation waits.
    */
-  readonly asksBack?: boolean;
+  readonly asksBack?: boolean | (() => boolean);
   /**
    * On a line that is not to be said again once what it told is over, such as "Your request was not
    * withdrawn.": whether it may still be said, as things stand now. Always true until the line has
@@ -164,13 +171,26 @@ export interface Utterance {
    */
   readonly corrects?: boolean;
   /**
-   * For an alert, a line of the reading and a correction: called by the speech queue, as it sends what
-   * it can, each time it passes this line over because a confirmation is pending, also when the line
-   * had its words already. None of them was heard then. The line stays in the queue, and is worded
-   * anew once the confirmation is over. What it was to tell may have been told by then, or the bill may
-   * be back to what it was; `render` may give no words for that, and the queue drops the line with no
-   * warning. Called for a copy of the line after a platform error too, and not for one that `repeat`
-   * says again. It takes notes and no other step. One that throws is passed by.
+   * True on a line at the `answer` or the `outcome` priority that the call says by itself and that can
+   * wait until a question has its answer: the review total of a basket that the cashier marked ready,
+   * and the line that an edit withdrew it. The speech queue holds it while a confirmation is pending,
+   * as it holds a correction. It is no correction: nothing that was said before is wrong for it.
+   * With nothing pending it goes at its priority and in its place, as it would without this mark. Once
+   * it had to wait, it goes after every answer, and before any alert, so that it follows what the call
+   * says to the end of the question. At every other priority, and on a line of the consent gate, the
+   * mark does nothing. A copy of the line after a platform error has it too; one that the caller asks
+   * to hear again (`SpeechQueue.repeat`) is an answer, and has not. It can only have a line held or
+   * sent later, and it is no consent.
+   */
+  readonly byItself?: boolean;
+  /**
+   * For every line that a confirmation can hold (`SpeechPriority`): called by the speech queue, as it
+   * sends what it can, each time it passes this line over because a confirmation is pending, also when
+   * the line had its words already. None of them was heard then. The line stays in the queue, and is
+   * worded anew once the confirmation is over. What it was to tell may have been told by then, or the
+   * bill may be back to what it was; `render` may give no words for that, and the queue drops the line
+   * with no warning. Called for a copy of the line after a platform error too, and not for one that
+   * `repeat` says again. It takes notes and no other step. One that throws is passed by.
    */
   readonly heldBack?: () => void;
   /**
@@ -196,8 +216,9 @@ export interface SentUtterance {
  * oldest first within a priority. The queue never talks over the caller with an alert or a line of
  * the reading, keeps an outcome that was interrupted and says it again at the next pause in the
  * conversation before any of those, and queues unsent speech again after a platform error, a line of
- * the reading excepted. While a confirmation is pending it sends no alert, no line of the reading and
- * no correction of a value already said (`SpeechPriority`), and such a line holds up nothing behind it.
+ * the reading excepted. While a confirmation is pending it sends no alert, no line of the reading, no
+ * correction of a value already said and no line marked as one that the call says by itself
+ * (`SpeechPriority`), and such a line holds up nothing behind it.
  */
 export interface SpeechQueue {
   /** Queues an utterance and returns the id it is sent under. */
@@ -1169,6 +1190,14 @@ export interface SpeechTurn {
    * in now. More than one utterance in a row can be marked (`InputModes.speechStartsAfresh`).
    */
   readonly begunBefore?: boolean;
+  /**
+   * Optional. Given only when the last line the call had sent, as the words came, is a question of the
+   * call's own (`Utterance.asksBack`): whether the caller certainly began this utterance after that line
+   * was sent, by the rule of `call/certainly-after.ts`. False in every doubt. A flow that asks several
+   * questions can tell by it whether a yes is meant for that one, or may have been begun for the one
+   * before it. It is no consent, and the consent gate is not told of it.
+   */
+  readonly begunAfterQuestion?: boolean;
 }
 
 /** A run of digits to collect before any key is read as a hotkey. */

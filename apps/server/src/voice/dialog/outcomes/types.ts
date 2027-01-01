@@ -22,6 +22,9 @@ import type { DialogDeps } from '../types.js';
  *   These lines are said by the call itself, so the sentence names what to say, and the key only
  *   while speech is paused. Such a line is never withdrawn: every other sentence of it is said in
  *   order, word for word;
+ * - marked as one that the call says by itself when it is (`OutcomeLine.byItself`), so that it does not
+ *   come between a question and its yes. The line is told that it has to wait (`OutcomeLine.waits`), and
+ *   then asks, as it is worded, what was told meanwhile;
  * then ends the call when the words say so. For `laneEnded` the conversation then has alerts stop
  * following the basket and the resolver forget it, as it does when the link ends.
  *
@@ -84,6 +87,9 @@ export interface OutcomeLine {
    *
    * `everyItem` is true while the call reads every item and every change of the bill by itself
    * (`ReadingDialog.readsItems`). It changes no words, only what they rest on (`states`).
+   *
+   * `told` is given for a line that had to wait (`waits`): whether another line has told this sentence
+   * since, word for word, and was not cut off before its end as far as that is known.
    */
   readonly render: (
     keyed: boolean,
@@ -91,12 +97,26 @@ export interface OutcomeLine {
     paused: boolean,
     mayAsk?: () => boolean,
     everyItem?: boolean,
+    told?: (sentence: string) => boolean,
   ) => string;
   /**
    * True on the review total: with `mayAsk` it can end by offering to read every item. The line is
-   * then a question of the call's own (`Utterance.asksBack`), and a yes to it reads the bill.
+   * then a question of the call's own (`Utterance.asksBack`), and a yes to it reads the bill. Whether
+   * it is one is known from the words alone, each time they are given.
    */
   readonly offersItems?: true;
+  /**
+   * True on a line that the call says by itself and that waits until a question to the caller is
+   * answered (`Utterance.byItself`): the review total, unless the caller asked for it, and the line that
+   * the earlier review total no longer stands.
+   */
+  readonly byItself?: true;
+  /**
+   * On such a line: it is told each time that it has to wait, as it is queued while a confirmation is
+   * pending, and as the speech queue passes it over for one (`Utterance.heldBack`). `unsaid` is true
+   * when it had its words by then, and they did not go out. It takes notes alone.
+   */
+  readonly waits?: (unsaid: boolean) => void;
   /**
    * What the words last rendered state of the bill (`Utterance.states`), from the view that
    * rendering read: for a request's status, the review total, and the notice that the review total
@@ -125,8 +145,12 @@ export interface OutcomeWords {
 
 /** The outcomes dialog of one call. */
 export interface OutcomesDialog {
-  /** The words for one announcement, given as it arrives. Queues nothing. */
-  heard(announcement: OutcomeAnnouncement): OutcomeWords;
+  /**
+   * The words for one announcement, given as it arrives. Queues nothing. `asked` is true when a key or
+   * words of the caller brought it, as 8 and "I'm finished" bring the review total in a solo demo: the
+   * line is then an answer, and waits for nothing (`OutcomeLine.byItself`).
+   */
+  heard(announcement: OutcomeAnnouncement, asked?: boolean): OutcomeWords;
 }
 
 /** Builds the outcomes dialog of one call. */

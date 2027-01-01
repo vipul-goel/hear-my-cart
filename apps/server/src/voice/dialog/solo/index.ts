@@ -69,7 +69,10 @@ import { ASK_ANOTHER, ASK_ANOTHER_PAUSED, SOLO_FINISHED } from './words.js';
  * stays in the queue, so when nothing waits there none is to come. But when another line waits behind
  * this one as it is about to be sent, such a review total still counts as to come, and the outcome is
  * said without this line. That lasts until a review total is next told as said, and holds only for a
- * line that was queued before the review total was announced.
+ * line that was queued before the review total was announced. A review total that waited for the answer
+ * to a question stays in the queue until then, and is to come as long. When nothing was left to say of
+ * it by then, as of a checkout that is not ready any more, that is told (`reviewTotalDropped`), and
+ * none is to come from then on.
  *
  * The closing quiet. Each time the review total was said with its offer on a checkout marked
  * ready, a countdown starts, in place of one still running: `SOLO_END_QUIET_MS` from the time by
@@ -182,6 +185,13 @@ export interface SoloDialog {
    */
   reviewTotalSaid(): void;
   /**
+   * Optional. The review total announced last had no words as it was to be said, since it had waited
+   * for the answer to a question and nothing was left to say of it by then: none is to come any more.
+   * It starts no countdown, and says nothing. Without it, such a review total counts as to come while
+   * anything waits in the speech queue.
+   */
+  reviewTotalDropped?(): void;
+  /**
    * Optional. The call's playback tracker reported an utterance as finished, and `SoloCall.spokenBy`
    * counts from that report by now. It sets a countdown that is running, and the wait before a
    * review or a scan, to that time again, and does nothing when none is: it is no input of the
@@ -259,7 +269,10 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
   let countdown: TimerHandle | null = null;
   /** How many review totals have been announced. */
   let announced = 0;
-  /** How many had been announced when one was last told as said (`reviewTotalSaid`). */
+  /**
+   * How many had been announced when one was last told as said (`reviewTotalSaid`), or the last of them
+   * as never to be said (`reviewTotalDropped`).
+   */
   let announcedAsSaid = 0;
   /** The request whose review is still to begin by itself. */
   let received: Received | null = null;
@@ -520,6 +533,10 @@ export const createSoloDialog: CreateSoloDialog = (deps) => {
       cancelCountdown();
       if (call === null) return;
       countdown = scheduler.schedule(Math.max(quietMs, quietLeft(call)), ranOut);
+    },
+
+    reviewTotalDropped(): void {
+      announcedAsSaid = announced;
     },
 
     lineFinished(): void {

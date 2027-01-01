@@ -102,7 +102,13 @@ import { createUnheardSpeech } from './unheard.js';
  * platform error, or says again as the last answer. The copy after an error needs no hold of its own:
  * the queue sends it ahead of every answer and every line of the gate that was queued after the
  * question (`CallSpeechQueue.platformError`), so whatever ended a hold since is still the last thing
- * said.
+ * said. Nor is it told of a line whose words decide whether it asks anything: such a line asks only once
+ * nothing is pending, and the speech queue finds out as it words the line (`LastLine.asksBack`).
+ *
+ * The flow hears of any words that come while a question of its own is the last line sent whether the
+ * caller certainly began them after it (`SpeechTurn.begunAfterQuestion`). So it can tell a yes to that
+ * question from one that may still have been meant for what was asked before, such as a confirmation
+ * that has just had its answer.
  *
  * On a call that has a judge the session also notices when nobody has spoken for a while with a
  * confirmation pending, and tells the gate (silence.ts).
@@ -120,10 +126,11 @@ import { createUnheardSpeech } from './unheard.js';
  * was sent last, asides and the gate's own left out. So a flow learns on every tracker that a line of
  * its own may not have been heard. It is told after everything else that the message does.
  *
- * A line of the reading of the bill, an alert and the correction of a value already said are sent only
- * while the gate has nothing pending. So none of them comes between a question and its yes, which
- * would then not count. The queue asks the gate for that itself, whatever the flow does, and the
- * session tells it when a confirmation is over. The gate knows nothing of it: a yes after any other
+ * A line of the reading of the bill, an alert, the correction of a value already said and a line marked
+ * as one that the call says by itself (`Utterance.byItself`) are sent only while the gate has nothing
+ * pending. So none of them comes between a question and its yes, which would then not count. The queue
+ * asks the gate for that itself, whatever else the flow does, and the session tells it when a
+ * confirmation is over. The gate knows nothing of it: a yes after any other
  * line than the question still sends nothing, whoever said that line.
  *
  * A flow can say that speech starts afresh (`InputModes.speechStartsAfresh`), as when the call
@@ -175,7 +182,8 @@ function isAnswer(value: unknown): value is YesNoAnswer {
 
 /**
  * Whether a flow marked this line as a question that the call asks back, read as the speech queue
- * reads it. Whatever is no line at all is none, and is left for the queue to refuse.
+ * reads it. A line whose words decide that is none here (`Utterance.asksBack`). Whatever is no line at
+ * all is none either, and is left for the queue to refuse.
  */
 function asksBack(utterance: Utterance): boolean {
   const line: unknown = utterance;
@@ -739,15 +747,21 @@ export const createCallSession: CreateCallSession = (deps) => {
   };
 
   /**
-   * Whether a clear yes is one to a question that the flow has asked back, and not to the pending
-   * confirmation: that question is the last line sent, and the caller certainly began after it was
-   * sent, by the same rule by which a yes to a readback is judged. Nothing is asked of whether the
-   * question was heard to its end, since the caller may well speak over it.
+   * Whether the caller certainly began to speak after a question that the flow has asked back, by the
+   * same rule by which a yes to a readback is judged; null when the last line sent is no such question.
+   * Nothing is asked of whether the question was heard to its end, since the caller may well speak over
+   * it.
    */
-  const answersQuestionBack = (speech: EndedSpeech): boolean => {
+  const begunAfterQuestion = (speech: EndedSpeech): boolean | null => {
     const last = queue.lastLine();
-    return last !== null && last.asksBack && speech.began(last.sentAt) === 'after';
+    return last?.asksBack === true ? speech.began(last.sentAt) === 'after' : null;
   };
+
+  /**
+   * Whether a clear yes is one to a question that the flow has asked back, and not to the pending
+   * confirmation.
+   */
+  const answersQuestionBack = (speech: EndedSpeech): boolean => begunAfterQuestion(speech) === true;
 
   /**
    * Offers a final prompt to the gate, before anything else is made of it, while a confirmation is
@@ -835,11 +849,13 @@ export const createCallSession: CreateCallSession = (deps) => {
     // The flow has not worked out these words yet: a pending confirmation is held by this turn
     // until the flow says it has, so a 1 pressed meanwhile sends nothing.
     gate.heard(turn);
+    const afterQuestion = begunAfterQuestion(speech);
     const spoken: SpeechTurn = Object.freeze({
       turn,
       text: prompt.text,
       mode: digits.mode(),
       ...(speech.begunBefore ? { begunBefore: true } : {}),
+      ...(afterQuestion === null ? {} : { begunAfterQuestion: afterQuestion }),
     });
     toFlow('speech', (target) => {
       queue.inAnswerTo(answered, () => {

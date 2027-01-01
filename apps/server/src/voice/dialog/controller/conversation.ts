@@ -77,6 +77,7 @@ import {
   saysStop,
   showsListening,
   welcomeChoice,
+  yesNo,
   type CallCommand,
 } from '../spoken/index.js';
 import {
@@ -100,7 +101,12 @@ import {
 } from '../types.js';
 import { estimatedSpeakingMs, type WelcomeMenu } from '../welcome/index.js';
 import { createHeardBy } from './heard-by.js';
-import { cameOfSending, createJustAnswered, type AfterAnswer } from './just-answered.js';
+import {
+  JUST_ANSWERED_MS,
+  cameOfSending,
+  createJustAnswered,
+  type AfterAnswer,
+} from './just-answered.js';
 import {
   createKeyPlaces,
   statusSayingView,
@@ -298,8 +304,9 @@ import {
  * whether to read every item (`sayOutcome`).
  * - Where the list goes on is kept as the line is sent: the question, the place in the list, and which
  *   lines the bill had, in which versions. It is gone with the next thing the caller says or presses,
- *   with a confirmation that comes to wait, and with the end of the link or of the call. A repeat of
- *   the line words it anew, and what is kept is then that line's.
+ *   but for a yes or a no that is still about a confirmation and gets no words (see "Two questions,
+ *   one yes"), with a confirmation that comes to wait, and with the end of the link or of the call. A
+ *   repeat of the line words it anew, and what is kept is then that line's.
  * - The caller's next words are read from a closed list (`goOnReply`), and only with nothing waiting: a
  *   clear yes gets the next part, and a clear no gets "All right.". Of the whole bill, "read every
  *   item" and "keep reading" are a yes too, and set nothing then. After a no to the whole bill, the
@@ -500,9 +507,10 @@ import {
  * A question back that the call asks is marked as one as it is queued (`Utterance.asksBack`). While it
  * is the last line sent, a clear yes that the caller certainly began after it is the answer to it:
  * that yes is never offered to the gate and comes here as speech, for the resolver. "Shall I go on?"
- * is marked the same way, though it is asked only with nothing waiting. The words that a question
- * back answers are not reported, so their hold stands as it is asked. Only a reading of the readback
- * in a silence can have ended that hold by then, when the model took so long that the call
+ * is marked the same way, though it is asked only with nothing waiting. The review total says of each
+ * wording whether it asks (`sayOutcome`), since that is not known as it is queued. The words that a
+ * question back answers are not reported, so their hold stands as it is asked. Only a reading of the
+ * readback in a silence can have ended that hold by then, when the model took so long that the call
  * read the question again while it was still at the words; the session then has the confirmation held
  * by the turn again as the question back is queued. Either way the confirmation is held as the
  * question back is asked: until that hold ends, a 1 sends and withdraws nothing. The gate then says so
@@ -549,11 +557,36 @@ import {
  * A line that the call says by itself, such as a receipt or the outcome of a request, has none read
  * either: a silence after it does (`SessionPrompts`). A yes counts only while the question is the last
  * thing the call has said, which is the gate's to check; otherwise the caller hears the question
- * again. An alert, a correction of a value already said and a line of the reading do not come there:
- * the speech queue holds them until nothing is pending any more, but for a correction while the gate
- * cannot be read (`session/queue/speech-queue.ts`).
+ * again. Some lines do not come there, since the speech queue holds them until nothing is pending any
+ * more (`session/queue/speech-queue.ts`): an alert, a correction of a value already said, a line of the
+ * reading, and the two lines of the next section. While the gate cannot be read, a correction and
+ * those two lines are said.
  * While the gate cannot be read, no words have the question read again: they go to the resolver, and
  * `workedOut` alone decides whether the turn is reported.
+ *
+ * Lines that wait for an answer. Two lines of the outcomes dialog are said by the call itself and can
+ * wait: the review total, unless the caller's own key or words brought it (`askedForTotal`), and the
+ * line that an edit withdrew it (`OutcomeLine.byItself`). `sayOutcome` hands them to the queue with that
+ * mark, and the queue holds them while a confirmation is pending and sends them after what is said to
+ * its end. The dialog is told that its line waits, and decides as the line is worded what is left to
+ * say of it. So that nothing is said twice, the conversation keeps what every other line said from
+ * then on (`saidSince`), and tells the dialog which of its sentences were among that. A line counts
+ * only when it was not cut off: when it was reported as finished, or a line after it was, or when the
+ * caller did nothing until it was over by the estimate. In any doubt it does not count, and the
+ * sentence is said.
+ *
+ * Two questions, one yes. The review total can follow right after the answer to a confirmation, and it
+ * asks a question of its own. A yes never counts for both, and never for the wrong one:
+ * - nothing is asked while a confirmation waits, and a confirmation that comes to wait ends the
+ *   question of the list (`followGate`), so a yes that reaches the gate is the confirmation's alone;
+ * - the session says whether the caller certainly began to speak after the question that was sent last
+ *   (`SpeechTurn.begunAfterQuestion`). If so, a yes answers that question, also right after another
+ *   answer, and so does a no after a no (`answersList`). A no after a consent still hears how the
+ *   request stands;
+ * - otherwise a bare yes or no within `JUST_ANSWERED_MS` of the end of a confirmation, whatever ended
+ *   it, may have been meant for that one (`mayBeForConfirmation`), and reads no bill. It goes the way of
+ *   any words after a confirmation (see "Right after an answer"). When that leaves it without words,
+ *   the question of the list still waits, and the next yes answers it.
  *
  * Okay to a question that waits (`askForYesOrNo`). People say "okay", "sure" or "right" to show that
  * they listen, so none of them is a yes. While a confirmation waits, a whole sentence of that closed
@@ -566,16 +599,17 @@ import {
  *
  * Right after an answer (`just-answered.ts`). For a short time after the answer that settled a
  * confirmation, given by key or in speech, with nothing pending and nothing else from the caller in
- * between, a bare yes or no is about that answer, and the resolver is not asked
- * (`rightAfterAnswer`). The same answer once more gets no words, but for a no whose line was never
- * heard (below). A no after a consent hears how the request stands, worded as the line is sent
- * (`sayAfterAnswer`): that it can still be withdrawn only while that is so. After a send that was
- * refused, either hears that nothing was sent, and after a consent to withdraw that was refused or
- * failed, either hears how the request stands, or that this cannot be told: the caller's own words may
- * have cut off the line that said so. What came of a consent to withdraw is told by the draft dialog
- * (`DraftDialog.consented`). Until then a yes gets no words, since the line that says it is still to
- * come. A bare yes after a no is speech as any other, and so is a bare no when it cannot be told
- * whether the consent sent a request. Nothing is sent, withdrawn or cancelled for any of them.
+ * between, a bare yes or no is about that answer, unless it answers a question that the call has
+ * asked since (see "Two questions, one yes"), and the resolver is not asked (`rightAfterAnswer`). The
+ * same answer once more gets no words, but for a no whose line was never heard (below). A no after a
+ * consent hears how the request stands, worded as the line is sent (`sayAfterAnswer`): that it can
+ * still be withdrawn only while that is so. After a send that was refused, either hears that nothing
+ * was sent, and after a consent to withdraw that was refused or failed, either hears how the request
+ * stands, or that this cannot be told: the caller's own words may have cut off the line that said so.
+ * What came of a consent to withdraw is told by the draft dialog (`DraftDialog.consented`). Until then
+ * a yes gets no words, since the line that says it is still to come. A bare yes after a no is speech
+ * as any other, and so is a bare no when it cannot be told whether the consent sent a request. Nothing
+ * is sent, withdrawn or cancelled for any of them.
  * A no after a no, or after a 2, gets the line that told of the cancelling again (`sayCancelAgain`)
  * when the session is certain that nobody heard any of it, nothing is pending, and it is still the
  * last answer sent. It is the same line, worded as it is sent. That of an offer to withdraw is said
@@ -907,12 +941,13 @@ import {
  * (`notFinished`). Whether the reading of the bill has nothing left to say (`SoloCall.readingOver`) it
  * asks before the next scan and before the call ends. It is also told each time the review total was
  * just said with its last sentence, the offer to read every item or to say the total again, on a
- * checkout marked ready, its total stated (`reviewTotalSaid`), and counts from there the
- * quiet that ends the call. That is decided from the words rendered and the view they were worked
- * out from, whatever asked for them, and told in the same step, once the time they take to say
- * counts (`spokenBy`). Telling it changes nothing of the line, and a dialog that throws there is a
- * failed step, as at its other steps. It is stopped once, as the basket goes or the call ends, and
- * is then told nothing more.
+ * checkout marked ready, its total stated by it or by a line said while it waited for an answer
+ * (`reviewTotalSaid`), and counts from there the quiet that ends the call. That is decided from the
+ * words rendered and the view they were worked out from, whatever asked for them, and told in the same
+ * step, once the time they take to say counts (`spokenBy`). When the review total queued last has no
+ * words as it is sent, the dialog is told that none is to come (`reviewTotalDropped`). Telling it
+ * changes nothing of the line, and a dialog that throws there is a failed step, as at its other
+ * steps. It is stopped once, as the basket goes or the call ends, and is then told nothing more.
  *
  * When the lines said have been spoken (`spokenBy`). It is an estimate from their words, one line
  * after the other, until the call's playback tracker reports one of them as finished
@@ -1101,6 +1136,24 @@ const REVIEW_TOTAL: OutcomeAnnouncement = Object.freeze({ kind: 'basketReady' })
 interface SaidOutcome {
   readonly words: string;
   readonly view: BasketView;
+  /** The sentences that it left out, since another line had told them while it waited (`SaidSince`). */
+  readonly leftOut: readonly string[];
+}
+
+/** A line said while a line of the outcomes dialog waited for the answer to a question. */
+interface SaidSince {
+  readonly words: string;
+  /** Its place among the lines said: how long they take to say up to its end (`saidMs`). */
+  readonly upTo: number;
+  /** When it is over by the estimate (`spokenBy`), unless it is reported as finished before. */
+  readonly by: number;
+  finished: boolean;
+}
+
+/** The confirmation that was over last: when that was, and what it was for. */
+interface ConfirmationOver {
+  readonly at: number;
+  readonly kind: ConfirmationSubject['kind'];
 }
 
 /** The view when it cannot be read: words from it state no fact about the bill. */
@@ -1254,8 +1307,10 @@ function nothingToTakeUp(resolution: Resolution): boolean {
 
 /** What a line has beside its words and what they state, for the queue to go by (`Utterance`). */
 type LineExtras = {
-  readonly [Extra in 'priority' | 'coalesceKey' | 'verifiedAt' | 'asksBack' | 'stillTrue']?:
-    Utterance[Extra] | undefined;
+  readonly [
+    Extra in
+      'priority' | 'coalesceKey' | 'verifiedAt' | 'asksBack' | 'stillTrue' | 'byItself' | 'heldBack'
+  ]?: Utterance[Extra] | undefined;
 };
 
 /** What the controller learnt as a speech turn arrived. Set once the arrival is over. */
@@ -1419,6 +1474,8 @@ interface SentUtterance {
   readonly place: ReadingPlace;
   /** Its place among the lines said (`HeardBy.place`). */
   readonly heardTo: number;
+  /** The same by their times (`SaidSince.upTo`); null for an utterance that is none of these lines. */
+  readonly upTo: number | null;
 }
 
 /** Builds the call flow of one call over its dialog modules. */
@@ -1641,6 +1698,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * the next line is said, and matches no words.
    */
   let lastWorded: SaidOutcome | null = null;
+  /**
+   * For each line of the outcomes dialog that waits for the answer to a question, what was said since
+   * and was not cut off before its end (see "Lines that wait for an answer").
+   */
+  const saidSince = new Set<SaidSince[]>();
+  /** How many review totals were queued: the last of them is the one that is still to come. */
+  let reviewTotals = 0;
+  /** True while the simulated cashier is asked for the review total for the caller (`soloSignal`). */
+  let askedForTotal = false;
+  /** The confirmation that was over last, until the caller's next input (`routeSpeech`). */
+  let confirmationOver: ConfirmationOver | null = null;
 
   /* Logging: fixed words only. */
 
@@ -1951,7 +2019,15 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     target: FlowSession,
     render: () => string,
     states?: Utterance['states'],
-    { priority = 'answer', coalesceKey, verifiedAt, asksBack, stillTrue }: LineExtras = {},
+    {
+      priority = 'answer',
+      coalesceKey,
+      verifiedAt,
+      asksBack = false,
+      stillTrue,
+      byItself,
+      heldBack,
+    }: LineExtras = {},
   ): UtteranceId | null => {
     try {
       const id = target.speech.say({
@@ -1959,9 +2035,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         render,
         ...(coalesceKey === undefined ? {} : { coalesceKey }),
         ...(states === undefined ? {} : { states }),
-        ...(asksBack === true ? { asksBack } : {}),
+        ...(asksBack === false ? {} : { asksBack }),
         ...(stillTrue === undefined ? {} : { stillTrue }),
         ...(verifiedAt === undefined ? {} : { verifiedAt }),
+        ...(byItself === true ? { byItself } : {}),
+        ...(heldBack === undefined ? {} : { heldBack }),
       });
       return typeof id === 'string' ? id : null;
     } catch {
@@ -2301,6 +2379,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     return understood(target, turn, reason);
   };
 
+  /* Lines that wait for an answer (see the header). */
+
+  /** Takes these out of what was said since, for every line that waits. */
+  const forgetSaidSince = (cut: (said: SaidSince) => boolean): void => {
+    for (const lines of saidSince) {
+      const left = lines.filter((said) => !cut(said));
+      lines.splice(0, lines.length, ...left);
+    }
+  };
+
+  /** The caller did something: whatever was being said may not have been heard to its end. */
+  const cutByCaller = (): void => {
+    const now = clock.now();
+    forgetSaidSince(({ finished, by }) => !finished && by > now);
+  };
+
   /* The basket. */
 
   const startAlerts = (target: FlowSession): void => {
@@ -2320,6 +2414,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * caller is active, which words may still follow.
    */
   const callerActed = (wordsToCome: boolean): void => {
+    cutByCaller();
     guard('pairing', () => {
       pairing.callerActive();
     });
@@ -2345,6 +2440,11 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (withResolver?.isCurrent() === false) withResolver = null;
   };
 
+  /** A confirmation has just been consented to or has ended, whatever ended it. */
+  const confirmationIsOver = ({ subject }: Confirmation): void => {
+    confirmationOver = { at: clock.now(), kind: subject.kind };
+  };
+
   /**
    * What the gate made of an answer to a confirmation, by key or in speech, for a bare yes or no
    * right after it (see "Right after an answer"). A consent was kept as it was acted on
@@ -2354,7 +2454,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (result === 'consented') return;
     if (result === 'cancelled' && endedLast !== null) {
       justAnswered.settled(endedLast, { kind: 'cancelled' });
-    } else justAnswered.forget();
+    } else forgetAnswer();
+  };
+
+  /** The caller did something else: what they do next is not about the confirmation that is over. */
+  const forgetAnswer = (): void => {
+    justAnswered.forget();
+    confirmationOver = null;
   };
 
   /**
@@ -2485,15 +2591,18 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * `words` were just said. When they are the review total with its offer, to read every item or to
    * say it again, on a checkout marked ready and with the total stated, the solo dialog is told
    * (`SoloDialog.reviewTotalSaid`). Decided from those words and the view they came from: nothing
-   * is read again.
+   * is read again. One that had to wait, and left out what another line had told since, counts too: the
+   * shopper has heard it all.
    */
   const reviewTotalSaid = (worded: SaidOutcome | null, words: string): void => {
     inSolo(() => {
       if (worded === null || worded.words !== words) return;
-      const { view } = worded;
+      const { view, leftOut } = worded;
       if (!view.available || view.state !== 'READY') return;
       if (statedFrom(view, TOTAL).length === 0) return;
-      if (reviewTotalsFrom(view).includes(words)) solo.reviewTotalSaid();
+      const without = (whole: string): string =>
+        leftOut.reduce((so, sentence) => so.replace(` ${sentence}`, ''), whole);
+      if (reviewTotalsFrom(view).some((whole) => without(whole) === words)) solo.reviewTotalSaid();
     });
   };
 
@@ -2940,12 +3049,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    */
   const soloSignal = (target: FlowSession, signal: SoloSignal): void => {
     let refusal: SoloSignalRefusal | null;
+    // The checkout is marked ready inside the signal, and the review total is then the caller's.
+    askedForTotal = signal === 'reviewTotal';
     try {
       const result = facades.session.soloSignal(signal);
       refusal = result.ok ? null : result.error;
     } catch {
       failed('soloSignal');
       return;
+    } finally {
+      askedForTotal = false;
     }
     // What the simulated cashier does next is announced, and said from the announcement.
     if (refusal === null) {
@@ -2960,7 +3073,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     if (refusal === 'alreadyReady') {
       // Nothing is announced for it, so the review total is said again here.
       guard('soloSignal', () => {
-        outcomeHeard(target, REVIEW_TOTAL);
+        outcomeHeard(target, REVIEW_TOTAL, true);
         soloHeard(REVIEW_TOTAL);
       });
       return;
@@ -4021,21 +4134,22 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * answer that nobody heard (`unheard`), and nothing otherwise. The other lines are worded as they
    * are sent, by how the request stands then. A request that cannot be read is told as sent, after a
    * consent to send it, and never as one that was not. After a consent to withdraw, the line says how
-   * the request stands, or that this cannot be told.
+   * the request stands, or that this cannot be told. True when there was something to say.
    */
   const sayAfterAnswer = (
     target: FlowSession,
     after: AfterAnswer,
     unheard: SentAnswer | null,
-  ): void => {
-    if (after.kind === 'silent') return;
+  ): boolean => {
+    if (after.kind === 'silent') return false;
     if (after.kind === 'cancelled') {
-      if (unheard !== null && unheard.id === cancelLine) sayCancelAgain(target, unheard);
-      return;
+      if (unheard === null || unheard.id !== cancelLine) return false;
+      sayCancelAgain(target, unheard);
+      return true;
     }
     if (after.kind === 'notSent') {
       say(target, () => NOTHING_SENT);
-      return;
+      return true;
     }
     const { kind, requestId } = after;
     let shown: { readonly request: Request; readonly view: BasketView } | null = null;
@@ -4052,6 +4166,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     };
     statusLines.add(worded);
     say(target, worded, () => (shown === null ? [] : statedByStatus(shown.request, shown.view)));
+    return true;
   };
 
   /**
@@ -4230,6 +4345,29 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * Whether these words may still be the yes or the no to the confirmation that was over last, as the
+   * call hears them (see "Two questions, one yes"): a bare yes or no that comes within
+   * `JUST_ANSWERED_MS` of its end, and that the caller did not certainly begin after the question that
+   * the call has asked since. They are then no answer to that question. Asked once for each turn: the
+   * words after these are not about that confirmation.
+   */
+  const mayBeForConfirmation = ({ text, begunAfterQuestion }: SpeechTurn): boolean => {
+    const ended = confirmationOver;
+    confirmationOver = null;
+    if (ended === null || clock.now() - ended.at > JUST_ANSWERED_MS) return false;
+    return begunAfterQuestion !== true && yesNo(text, ended.kind) !== 'unclear';
+  };
+
+  /**
+   * Whether a bare yes or no right after the answer that settled a confirmation is the answer to the
+   * question that the call has asked since, whether to go on with a list (see "Two questions, one yes"):
+   * the caller certainly began it after that question, and it is a yes, or a no after a no. A no after
+   * a consent may be second thoughts, so it goes on being told how the request stands.
+   */
+  const answersList = ({ text, begunAfterQuestion }: SpeechTurn, after: AfterAnswer): boolean =>
+    begunAfterQuestion === true && (after.kind === 'cancelled' || goOnReply(text) === 'more');
+
+  /**
    * Routes one final utterance. True when nothing is left to report of it: the resolver took it, and
    * whether the gate is told is decided when its answer comes (`finishTurn`), or the gate was told
    * here (`askAgain`). False when the turn was answered here, at once, or the resolver did not take
@@ -4288,12 +4426,21 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       if (nothingPending(target)) noFailure();
       return false;
     }
+    const mayBeLate = mayBeForConfirmation(turn);
     const after = rightAfterAnswer(target, turn.text);
     if (after !== null) {
+      // The answer to the list, and not to the confirmation that had its own shortly before.
+      if (list !== null && answersList(turn, after) && !noBasket()) {
+        if (wentOn(target, list, turn.text)) {
+          justAnswered.forget();
+          return false;
+        }
+      }
       // About the answer just given: the model is not asked, and an answer that nobody heard is left
       // behind, but for the line that told of a cancelled confirmation, which a no gets again.
+      // With nothing said to it, a question that the call has asked since still waits for its answer.
       noFailure();
-      sayAfterAnswer(target, after, takeUnheard(target));
+      if (!sayAfterAnswer(target, after, takeUnheard(target))) listLeft = list;
       return false;
     }
     if (noBasket()) {
@@ -4302,7 +4449,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       say(target, () => refusalText(viewNow(), 'unavailable', null));
       return false;
     }
-    if (list !== null && wentOn(target, list, turn.text)) return false;
+    if (list !== null && !mayBeLate && wentOn(target, list, turn.text)) return false;
     // With a list, the last line asked whether to go on, and the caller cut it off before that.
     const toQuestion = list === null && askedBackLast(target);
     if (saysStop(turn.text) && nothingPending(target) && !toQuestion) {
@@ -4333,15 +4480,39 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * On a call that reads its bill the review total ends by offering to read every item, when a yes
    * said next would be taken up (`mayAskToGoOn`). It is then a question of the call's own, and a yes
    * reads the whole bill from its start, as one to "Shall I go on?" does (`listLeft`). When it does
-   * not ask, it offers no list. Each rendering is told whether every item is read then, as the count
-   * in the review total rests on more while it is (`OutcomeLine.render`).
+   * not ask, it offers no list. So whether it is a question is told of each wording, and not as the
+   * line is queued: one that had to wait for the answer to another question could not ask then. Each
+   * rendering is told whether every item is read then, as the count in the review total rests on more
+   * while it is (`OutcomeLine.render`).
+   * A line that the call says by itself may have to wait (see "Lines that wait for an answer"). Its
+   * place is then taken anew as it is worded, and it is told what was said since.
    */
   const sayOutcome = (target: FlowSession, line: OutcomeLine, ofRequest: boolean): void => {
-    const namesKey = line.place === undefined ? null : keySentence(line.place);
-    const { render } = line;
+    const { render, place: at } = line;
+    let namesKey = at === undefined ? null : keySentence(at);
     const mayAsk = reading === undefined ? undefined : (): boolean => mayAskToGoOn(target);
+    const review = line.offersItems === true ? (reviewTotals += 1) : null;
+    /** What was said since the line had to wait first; null while it has not. */
+    let since: SaidSince[] | null = null;
+    /** The line had to wait since its place was last taken. */
+    let moved = false;
+    /** The words last given; null until there were any. */
+    let given: string | null = null;
+    /** The list that they ask about; null when they ask nothing. */
+    let offered: ListPlace | null = null;
+
     const worded = (): string => {
       let view = NO_VIEW;
+      if (moved && at !== undefined) namesKey = keySentence(at);
+      moved = false;
+      const leftOut: string[] = [];
+      const lines = since;
+      if (lines !== null) saidSince.delete(lines);
+      const told = (sentence: string): boolean => {
+        const was = lines?.some((said) => said.words.includes(sentence)) === true;
+        if (was) leftOut.push(sentence);
+        return was;
+      };
       const words = render(
         namesKey === null || namesKey(),
         () => {
@@ -4351,18 +4522,47 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         pausedNow(target),
         mayAsk,
         reading?.readsItems() === true,
+        lines === null ? undefined : told,
       );
-      lastWorded = { words, view };
+      given = words;
+      lastWorded = { words, view, leftOut };
       if (ofRequest) outcomesSince?.push(lastWorded);
-      if (words.endsWith(READ_EVERY_ITEM)) {
-        listLeft = { question: WHOLE_BILL, from: 0, bill: billVersion(view) };
+      offered = words.endsWith(READ_EVERY_ITEM)
+        ? { question: WHOLE_BILL, from: 0, bill: billVersion(view) }
+        : null;
+      if (offered !== null) listLeft = offered;
+      // Nothing was left to say of it: the solo dialog does not wait for it any longer.
+      if (words === '' && review === reviewTotals) {
+        inSolo(() => {
+          solo.reviewTotalDropped?.();
+        });
       }
       return words;
     };
+
+    /**
+     * The line has to wait. Words that it may have had by then did not go out, unless an utterance was
+     * sent since, so nobody was asked what they ask.
+     */
+    const waits = (): void => {
+      const unsaid = given !== null && unsentWords === given;
+      moved = true;
+      since ??= [];
+      saidSince.add(since);
+      if (unsaid && offered !== null && listLeft === offered) listLeft = null;
+      offered = null;
+      line.waits?.(unsaid);
+    };
+
     if (ofRequest) requestOutcomes.add(worded);
-    const { states, priority, coalesceKey, verifiedAt } = line;
-    const asksBack = line.offersItems === true && mayAsk?.() === true;
-    const id = say(target, worded, states, { priority, coalesceKey, verifiedAt, asksBack });
+    const { states, priority, coalesceKey, verifiedAt, byItself } = line;
+    const asksBack = review === null ? undefined : (): boolean => offered !== null;
+    const heldBack = byItself === true ? waits : undefined;
+    // Queued with a question waiting, it goes after what is said to the answer, however soon that
+    // comes: it waits also when the speech queue never has to pass it over.
+    if (byItself === true && confirmationPending(target)) waits();
+    const extras = { priority, coalesceKey, verifiedAt, asksBack, byItself, heldBack };
+    const id = say(target, worded, states, extras);
     if (id !== null && line.priority === 'answer') watched.markClosingLines(target, [id]);
   };
 
@@ -4384,10 +4584,17 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * An announcement for the outcomes dialog: its lines, queued in order, then the end of the call
-   * when the words say so. A fault while the dialog gives its words is thrown on, to `heard`.
+   * when the words say so. A fault while the dialog gives its words is thrown on, to `heard`. `asked`
+   * is true for the review total that the caller's own key or words brought: it is their answer, and
+   * waits for nothing.
    */
-  const outcomeHeard = (target: FlowSession, announcement: OutcomeAnnouncement): void => {
-    sayWords(target, outcomes.heard(announcement), REQUEST_OUTCOMES.has(announcement.kind));
+  const outcomeHeard = (
+    target: FlowSession,
+    announcement: OutcomeAnnouncement,
+    asked = false,
+  ): void => {
+    const ofRequest = REQUEST_OUTCOMES.has(announcement.kind);
+    sayWords(target, outcomes.heard(announcement, asked), ofRequest);
   };
 
   /** The words of the outcomes dialog or the solo dialog: the lines, then the end if they say so. */
@@ -4425,7 +4632,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         return;
       }
       if (announcement.kind !== 'laneEnded') {
-        outcomeHeard(target, announcement);
+        outcomeHeard(target, announcement, askedForTotal);
         soloHeard(announcement);
         return;
       }
@@ -4587,6 +4794,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     saidUnsent = true;
     unsentWords = words;
     unsentEnds = [];
+    for (const lines of saidSince) {
+      lines.push({ words, upTo: saidMs, by: spokenBy, finished: false });
+    }
     const worded = lastWorded;
     lastWorded = null;
     reviewTotalSaid(worded, words);
@@ -4633,6 +4843,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    * when the lines said took `upTo` (`saidMs`), which was one of them when `counted`.
    */
   const lineFinished = (upTo: number, counted: boolean): void => {
+    for (const said of [...saidSince].flat()) if (said.upTo <= upTo) said.finished = true;
     if (over || upTo < finishedMs) return;
     const by = clock.now() + saidMs - upTo;
     if (counted) finishedMs = upTo;
@@ -4709,7 +4920,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     key(key: DtmfKey, session: FlowSession): void {
       if (over) return;
       inputCame('key');
-      justAnswered.forget();
+      forgetAnswer();
       try {
         const target = watched.viewOf(session);
         forgetSent(target);
@@ -4732,7 +4943,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     digitsCollected(entry: CollectedDigits, session: FlowSession): void {
       if (over) return;
       inputCame('key');
-      justAnswered.forget();
+      forgetAnswer();
       try {
         const target = watched.viewOf(session);
         forgetSent(target);
@@ -4816,6 +5027,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       const target = watched.viewOf(session);
       // The confirmation is over: the call's own count of failures starts at none.
       noFailure();
+      confirmationIsOver(confirmation);
       const holder: OriginHolder = { by: null };
       settledBy = holder;
       const forStatus = statusSession(target, holder);
@@ -4850,6 +5062,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     ): void {
       if (over) return;
       endedLast = confirmation.subject.kind;
+      confirmationIsOver(confirmation);
       const target = watched.viewOf(session);
       // The confirmation is over: the call's own count of failures starts at none.
       noFailure();
@@ -5069,7 +5282,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
           finished();
         });
       };
-      if (place !== undefined) sentUtterances.set(isOver, { place, heardTo });
+      if (place !== undefined) {
+        sentUtterances.set(isOver, { place, heardTo, upTo: itself ? upTo : null });
+      }
       return isOver;
     },
 
@@ -5082,6 +5297,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     linesCut({ by, lines }: LinesCut): void {
       if (over || reading === undefined) return;
       const cut = lines.flatMap((line) => sentUtterances.get(line) ?? []);
+      forgetSaidSince((said) => cut.some(({ upTo }) => upTo === said.upTo));
       // A line that the platform refused was never said, and what was sent before it goes on.
       if (by !== 'refused') for (const { heardTo } of cut) heardLines.cut(heardTo);
       reading.cut(

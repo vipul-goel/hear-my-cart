@@ -90,7 +90,11 @@ const TOTAL = 'Your current total is one thousand five hundred forty rupees.';
 
 interface Kind {
   readonly name: string;
-  readonly line: { readonly priority: SpeechPriority; readonly corrects?: boolean };
+  readonly line: {
+    readonly priority: SpeechPriority;
+    readonly corrects?: boolean;
+    readonly byItself?: boolean;
+  };
 }
 
 const ALERT: Kind = { name: 'an alert', line: { priority: 'alert' } };
@@ -102,8 +106,20 @@ const IN_PAUSE: Kind = {
 const READING: Kind = { name: 'a line of the reading', line: { priority: 'reading' } };
 const BY_ITSELF: readonly Kind[] = [ALERT, CORRECTION, IN_PAUSE, READING];
 
+/** An answer and an outcome that the call says by itself (`Utterance.byItself`), and no correction. */
+const ITS_ANSWER: Kind = {
+  name: 'an answer that the call says by itself',
+  line: { priority: 'answer', byItself: true },
+};
+const ITS_OUTCOME: Kind = {
+  name: 'an outcome that the call says by itself',
+  line: { priority: 'outcome', byItself: true },
+};
+const MARKED: readonly Kind[] = [ITS_ANSWER, ITS_OUTCOME];
+const ALL_THAT_WAIT: readonly Kind[] = [...BY_ITSELF, ...MARKED];
+
 describe('[T05][T06][F05] what the call says by itself waits while a confirmation is pending', () => {
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T05][T06][F05] $name waits as long as the question does, with no timer of its own, and goes once that is over, after what is said to the answer',
     ({ line }) => {
       const f = fixture();
@@ -129,7 +145,7 @@ describe('[T05][T06][F05] what the call says by itself waits while a confirmatio
     },
   );
 
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T05][T06][F05] $name goes on waiting when the confirmation is replaced by another at once',
     ({ line }) => {
       const f = fixture();
@@ -211,7 +227,7 @@ describe('[T05][T06][F05] what the call says by itself waits while a confirmatio
 });
 
 describe('[T06][F05] a line that waits for a confirmation holds up nothing behind it', () => {
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T06][F05] $name, queued first: a reading of the question, an answer to a key, an outcome and a safety line go past it',
     ({ line }) => {
       const f = fixture();
@@ -286,7 +302,7 @@ describe('[T06][F05] a line that waits for a confirmation holds up nothing behin
 });
 
 describe('[T06][T13][F05] a gate that cannot say whether a confirmation is pending', () => {
-  it.each([CORRECTION, IN_PAUSE])(
+  it.each([CORRECTION, IN_PAUSE, ...MARKED])(
     '[T13][F05] $name is said, also past an alert and a line of the reading that wait',
     ({ line }) => {
       const f = fixture();
@@ -343,7 +359,7 @@ describe('[T06][T13][F05] a gate that cannot say whether a confirmation is pendi
 });
 
 describe('[T05][T06][F05] a confirmation that begins while a line is being worded', () => {
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T05][T06][F05] $name is not sent with the words it has: it stays in its place, and is worded anew later',
     ({ line }) => {
       const f = fixture();
@@ -370,7 +386,7 @@ describe('[T05][T06][F05] a confirmation that begins while a line is being worde
 });
 
 describe('[T05][T06][F05] whoever queued a line is told that it is held back', () => {
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T05][T06][F05] $name: each time it is passed over, before and after it had words, and never for a line that goes',
     ({ line }) => {
       const f = fixture();
@@ -473,7 +489,7 @@ describe('[T05][T06][F05] whoever queued a line is told that it is held back', (
 });
 
 describe('[T05][F03] a held line with nothing left to tell', () => {
-  it.each([ALERT, CORRECTION, IN_PAUSE])(
+  it.each([ALERT, CORRECTION, IN_PAUSE, ...MARKED])(
     '[T05][F03] $name that was held and gives no words is dropped with no warning, and the next line goes',
     ({ line }) => {
       const f = fixture();
@@ -542,7 +558,7 @@ describe('[T05][F03] a held line with nothing left to tell', () => {
 });
 
 describe('[T05][T06][F05] what else happens to a line while it is held', () => {
-  it.each(BY_ITSELF)(
+  it.each(ALL_THAT_WAIT)(
     '[T05][T06][F05] $name taken back then never goes, and nothing is left behind',
     ({ line }) => {
       const f = fixture();
@@ -587,7 +603,7 @@ describe('[T05][T06][F05] what else happens to a line while it is held', () => {
     expect(f.sent()).toEqual(['Coffee changed.']);
   });
 
-  it.each([ALERT, CORRECTION, IN_PAUSE])(
+  it.each([ALERT, CORRECTION, IN_PAUSE, ...MARKED])(
     '[T06][T12][F05] the copy of $name after a platform error waits for the confirmation too, and whoever queued the line is told',
     ({ line }) => {
       const f = fixture();
@@ -650,7 +666,7 @@ describe('[T05][T06][F05] what else happens to a line while it is held', () => {
   });
 
   it('[T05][F03] what goes before a line of the reading: an alert and a correction that are held, as any that wait', () => {
-    for (const { name, line } of [ALERT, CORRECTION, IN_PAUSE]) {
+    for (const { name, line } of [ALERT, CORRECTION, IN_PAUSE, ...MARKED]) {
       const f = fixture();
       f.waits = pending;
       f.say({ ...line, text: TOTAL });
@@ -659,6 +675,184 @@ describe('[T05][T06][F05] what else happens to a line while it is held', () => {
       f.over();
       f.sent();
       expect(f.queue.aheadOfReading(), name).toBe(false);
+    }
+  });
+});
+
+describe('[T06][F05] an answer and an outcome that the call says by itself', () => {
+  it('[T06][F05] with nothing pending each goes in the place of its priority, and is told nothing', () => {
+    const f = fixture();
+    let held = 0;
+    const heldBack = (): void => {
+      held += 1;
+    };
+    f.say({ text: 'an answer' });
+    f.say({ ...ITS_ANSWER.line, text: 'its answer', heldBack });
+    f.say({ text: 'a later answer' });
+    f.say({ ...ITS_OUTCOME.line, text: 'its outcome', heldBack });
+    f.say({ priority: 'outcome', text: 'a later outcome' });
+    expect(f.sent()).toEqual([
+      'its outcome',
+      'a later outcome',
+      'an answer',
+      'its answer',
+      'a later answer',
+    ]);
+    expect(held).toBe(0);
+  });
+
+  it.each(MARKED)(
+    '[T06][F05] $name, queued while a question waits that is over before anything is sent: it goes after what is said to that all the same',
+    ({ line }) => {
+      const f = fixture();
+      f.waits = pending;
+      f.say({ ...line, text: TOTAL });
+      f.over();
+      f.say({ text: 'Request cancelled. Nothing was sent.' });
+      f.say({ priority: 'alert', text: 'Tea changed.' });
+      expect(f.sent()).toEqual(['Request cancelled. Nothing was sent.', TOTAL, 'Tea changed.']);
+    },
+  );
+
+  it('[T06][F05] held together with a correction, an alert and the reading: in the order in which they were queued, behind the answers and before the alert', () => {
+    const f = fixture();
+    f.waits = pending;
+    f.say({ priority: 'reading', text: 'reading' });
+    f.say({ priority: 'alert', text: 'alert' });
+    f.say({ ...ITS_ANSWER.line, text: 'its answer' });
+    f.say({ ...IN_PAUSE.line, text: 'correction as an answer' });
+    f.say({ ...ITS_OUTCOME.line, text: 'its outcome' });
+    f.sent();
+    f.over();
+    f.say({ text: 'an answer' });
+    expect(f.sent()).toEqual([
+      'an answer',
+      'its answer',
+      'correction as an answer',
+      'its outcome',
+      'alert',
+      'reading',
+    ]);
+  });
+
+  it('[T06][F05] the mark does nothing at any other priority, nor on a line of the gate', () => {
+    const f = fixture();
+    f.waits = pending;
+    f.say({ priority: 'safety', byItself: true, text: 'safety' });
+    f.say({ priority: 'answer', byItself: true, text: QUESTION }, { gate: true });
+    expect(f.sent()).toEqual(['safety', QUESTION]);
+    f.waits = unread;
+    f.say({ priority: 'alert', byItself: true, text: 'Tea changed.' });
+    expect(f.sent()).not.toContain('Tea changed.');
+  });
+
+  it('[T06][F05] as the call ends each that waits is worded, before the words that end it: whoever queued it gives it no words when it is not to be said', () => {
+    const f = fixture();
+    let over = false;
+    f.waits = pending;
+    f.say({ ...ITS_OUTCOME.line, render: () => (over ? '' : 'its outcome') });
+    f.say({ ...ITS_ANSWER.line, text: 'its answer' });
+    f.sent();
+    f.say({ text: 'Goodbye.' });
+    over = true;
+    f.queue.finish();
+    expect(f.sent()).toEqual(['its answer', 'Goodbye.']);
+    expect(f.warned()).toEqual([]);
+  });
+
+  it('[T06][T12][F05] an outcome that was cut off and is due again waits too, and goes after the answer', () => {
+    const f = fixture();
+    f.say({ ...ITS_OUTCOME.line, text: TOTAL });
+    f.sent();
+    f.queue.callerInterrupted();
+    f.waits = pending;
+    f.scheduler.advanceBy(LONG_MS);
+    expect(f.tokens()).toEqual([TOTAL]);
+    f.over();
+    f.say({ text: 'Request cancelled. Nothing was sent.' });
+    expect(f.sent()).toEqual([TOTAL, 'Request cancelled. Nothing was sent.', TOTAL]);
+  });
+
+  it('[T12][F05] an answer of this kind that the caller asks to hear again is theirs, and is not held', () => {
+    const f = fixture();
+    f.say({ ...ITS_ANSWER.line, text: TOTAL });
+    f.sent();
+    f.waits = pending;
+    expect(f.queue.repeat()).not.toBeNull();
+    expect(f.sent()).toEqual([TOTAL, TOTAL]);
+  });
+});
+
+describe('[T06][F05] a line that is a question of the call’s own by the words it is given', () => {
+  it('[T06][F05] it is asked once for each wording, after the words and before they go; the last line then is a question or none, and no wording without words asks', () => {
+    const f = fixture();
+    const order: string[] = [];
+    let words = 'Shall I read every item?';
+    const line: Partial<Utterance> = {
+      ...ITS_ANSWER.line,
+      render: () => {
+        order.push('worded');
+        return words;
+      },
+      asksBack: () => {
+        order.push(`asked with ${String(f.tokens().length)} sent`);
+        return words.endsWith('?');
+      },
+    };
+    f.say(line);
+    f.sent();
+    expect(f.queue.lastLine()?.asksBack).toBe(true);
+    words = 'Press 7 to hear it again.';
+    f.say(line);
+    f.sent();
+    expect(f.queue.lastLine()?.asksBack).toBe(false);
+    words = '';
+    f.say(line);
+    f.sent();
+    expect(order).toEqual(['worded', 'asked with 0 sent', 'worded', 'asked with 1 sent', 'worded']);
+  });
+
+  it('[T06][F05] one that throws, or gives anything but true, is none', () => {
+    const answers = [
+      () => {
+        throw new Error('the mark failed');
+      },
+      () => 'yes' as unknown as boolean,
+    ];
+    for (const asksBack of answers) {
+      const f = fixture();
+      f.say({ text: TOTAL, asksBack });
+      expect(f.sent()).toEqual([TOTAL]);
+      expect(f.queue.lastLine()?.asksBack).toBe(false);
+    }
+  });
+
+  it('[T06][F05] held while it could not ask, and worded when it can: it is a question then', () => {
+    const f = fixture();
+    f.waits = pending;
+    let asks = false;
+    f.say({ ...ITS_ANSWER.line, text: 'Shall I read every item?', asksBack: () => asks });
+    f.sent();
+    asks = true;
+    f.over();
+    f.sent();
+    expect(f.queue.lastLine()?.asksBack).toBe(true);
+  });
+
+  it('[T06][T12][F05] the copy after a platform error stands where the question stood, and the line said again asks again; one that did not ask goes behind what waits', () => {
+    for (const asks of [true, false]) {
+      const f = fixture();
+      f.say({ text: TOTAL, asksBack: () => asks });
+      f.sent();
+      f.say({ text: 'an answer' });
+      f.queue.platformError();
+      const after = asks ? [TOTAL, 'an answer'] : ['an answer', TOTAL];
+      expect(f.sent().slice(1)).toEqual(after);
+      f.say({ text: TOTAL, asksBack: () => asks });
+      f.sent();
+      f.queue.repeat();
+      f.sent();
+      expect(f.queue.lastLine()?.asksBack).toBe(asks);
     }
   });
 });

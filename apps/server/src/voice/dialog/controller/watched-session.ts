@@ -63,10 +63,13 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  *   queued before it. A render that throws or gives no words, and a send that fails, count the
  *   same: the line was rendered, and the queue drops it. Whether the socket took the words cannot
  *   be seen here, so a line the socket refused, which the queue keeps to send again, counts as
- *   left. One answer is not sent in its order: the correction of a value already said, while speech
- *   is paused (`Utterance.corrects`), goes after every other answer and waits while a confirmation is
- *   pending. So it can count as left a little too early, as an answer queued after it is rendered;
- *   with nothing pending it goes in the same step as that answer;
+ *   left. Two answers are not sent in their order, since they wait while a confirmation is pending:
+ *   - one that the call says by itself (`Utterance.byItself`), as the review total. It counts as
+ *     waiting until it is rendered itself, whatever answer is rendered before it. When the queue has to
+ *     pass it over with its words made (`Utterance.heldBack`), it was not sent, and waits again;
+ *   - the correction of a value already said, while speech is paused (`Utterance.corrects`), which
+ *     goes after every other answer. It can count as left a little too early, as an answer queued
+ *     after it is rendered; with nothing pending it goes in the same step as that answer;
  * - said again: the last answer said again is rendered with the render function of the line it
  *   repeats, a later rendering of that line. At any later rendering of a line, the oldest last
  *   answer said again that still counts as waiting is taken to be the one rendered, and it and
@@ -122,7 +125,8 @@ import { NOTHING_SENT } from '../draft/spoken.js';
  * The view keeps the line's own render function, so that the conversation can queue the line again
  * through the view, to be worded as it is sent, and with it what the line states (`states`), so
  * that the line said again states it too, whether it still holds (`stillTrue`), and whether it is a
- * question asked back (`asksBack`), so that it is asked back again.
+ * question asked back (`asksBack`), so that it is asked back again. Where that is asked of each
+ * wording, the line said again is asked too.
  *
  * What the last answer was sent as (`lastAnswer`). With the last answer sent, when it is from outside
  * the menu, the view gives the id the queue sent it under: its own for the first rendering, and for
@@ -342,8 +346,8 @@ interface Line {
   readonly states?: Utterance['states'];
   /** What the line was queued with to say whether it still holds, if anything. */
   readonly stillTrue?: Utterance['stillTrue'];
-  /** True for a question that the call asked back (`Utterance.asksBack`). */
-  readonly asksBack: boolean;
+  /** Whether it is a question that the call asked back, or what says so of each wording. */
+  readonly asksBack: NonNullable<Utterance['asksBack']>;
   /** The id it was last sent under; null while that is not known. */
   sentAs: UtteranceId | null;
   /** True for a line marked as one of the keypad menu (`markMenuLines`). */
@@ -364,6 +368,8 @@ interface Answer {
   readonly key: string | undefined;
   /** The line of an answer queued with `say`; null for the last answer said again. */
   readonly line: Line | null;
+  /** True for one that the call says by itself: answers queued after it can go before it. */
+  readonly byItself: boolean;
   /** True once the queue has rendered it. */
   rendered: boolean;
 }
@@ -521,10 +527,15 @@ export function watchSessions(
       return id;
     };
 
-    /** `answer` has left the queue: so has every answer queued before it. */
+    /**
+     * `answer` has left the queue: so has every answer queued before it, but for one that the call
+     * says by itself and that has not been rendered.
+     */
     const leftThrough = (answer: Answer): void => {
       const at = track.waiting.indexOf(answer);
-      if (at !== -1) track.waiting.splice(0, at + 1);
+      track.waiting = track.waiting.filter(
+        (other, place) => place > at || (other !== answer && other.byItself && !other.rendered),
+      );
     };
     /**
      * A later rendering of a line: the oldest last answer said again still waiting was rendered.
@@ -616,7 +627,7 @@ export function watchSessions(
         render,
         states,
         stillTrue,
-        asksBack: utterance.asksBack === true,
+        asksBack: utterance.asksBack ?? false,
         sentAs: null,
         menuLine: false,
         inMenu: menuOpenNow(),
@@ -624,7 +635,17 @@ export function watchSessions(
         firstSaidAfter: null,
         nothingSent: false,
       };
-      const answer: Answer = { id: null, key, line, rendered: false };
+      const byItself = utterance.byItself === true;
+      const answer: Answer = { id: null, key, line, byItself, rendered: false };
+      /** The line has to wait: words that it had by then were not sent, and it waits as before. */
+      const heldBack = (): void => {
+        if (answer.rendered) {
+          answer.rendered = false;
+          line.sentAs = null;
+          track.waiting.push(answer);
+        }
+        utterance.heldBack?.();
+      };
       let id: UtteranceId;
       let named = false;
       try {
@@ -646,6 +667,7 @@ export function watchSessions(
               if (noteRendering(line, said.words)) tell(utterance, said.words, said.states);
               return said.words;
             },
+            ...(byItself ? { heldBack } : {}),
           },
           options,
         );
@@ -696,7 +718,13 @@ export function watchSessions(
         if (afterEnd('answer')) return null;
         const id = session.speech.repeat();
         if (isId(id)) {
-          track.waiting.push({ id, key: undefined, line: null, rendered: false });
+          track.waiting.push({
+            id,
+            key: undefined,
+            line: null,
+            byItself: false,
+            rendered: false,
+          });
           if (noting !== null) noting.repeated.push(id);
         }
         return id;

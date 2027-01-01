@@ -20,8 +20,14 @@ import {
   withTotalNow,
   type LaneEndReason,
 } from '../../templates/outcomes/index.js';
-import { SOLO_RECEIVED_BEFORE, requestStatusAnswer } from '../../templates/query/index.js';
-import { READ_EVERY_ITEM, readyWords } from '../../templates/reading/index.js';
+import { linesOnBill } from '../../templates/query/bill.js';
+import {
+  SOLO_RECEIVED_BEFORE,
+  queryAnswer,
+  requestStatusAnswer,
+} from '../../templates/query/index.js';
+import { countOnBill } from '../../templates/query/open.js';
+import { READ_EVERY_ITEM, readyWords, type ReadingWords } from '../../templates/reading/index.js';
 import { APPROVED_WAITING } from '../controller/words.js';
 import { lineChangeKey } from '../types.js';
 import type {
@@ -116,6 +122,25 @@ export type {
  * nothing; once it has been rendered, what it owes stays. Each line states the total only when it
  * said it.
  *
+ * While a question waits for its yes (F05, F06). The review total that the caller did not ask for and
+ * the line that it no longer stands are said by the call itself (`OutcomeLine.byItself`), so the
+ * speech queue keeps them until the question is over. Each is worded then, from the bill as it is, for
+ * a shopper who only listens and has heard neither. So of a line that had to wait:
+ * - the review total is said only while the basket is ready, or from a view that is not available when
+ *   no edit has withdrawn it since. When the basket was marked ready again meanwhile, the last of its
+ *   lines is said and no other. Whatever another line has told since, word for word, is left out: the
+ *   count, what was taken off, the total. That the basket is marked ready, and the offer, are always
+ *   said. Said again on request it is whole;
+ * - the line on the edit is said once, and only to a shopper who has heard that the basket was marked
+ *   ready (`Known`): to anybody else it would speak of a review total that they never heard, and the
+ *   change itself is told by the reading. When the basket is ready again and its line follows, this one
+ *   leaves the total to that line, and is not said at all when the total is the one they heard, since
+ *   that still stands. It leaves out a total that another line has told since;
+ * - once the checkout or the lane has ended neither is said: the words that end the call are the last.
+ * Everything that a wording notes is undone when the line has to wait before those words went out
+ * (`OutcomeLine.waits`): what the shopper knows, and the total that a status owes for it. A line that
+ * was said and waits to be said once more, as after the caller cut it off, undoes nothing.
+ *
  * The announcement is read as the words are given, and so is the open request as the lane ends, so
  * a fault in either is thrown on; the lane is still taken as ended for every line sent after that.
  * The item named as the lane ends is read then too, from the view, since the link ends in the same
@@ -158,6 +183,70 @@ interface StatusToCome {
   readonly owedTo: Set<symbol>;
 }
 
+/** What the shopper has heard of the basket being marked ready, as the lines of this dialog told it. */
+interface Known {
+  /**
+   * - `nothing`: no line of this dialog has said anything of it;
+   * - `ready`: that it is marked ready;
+   * - `withdrawn`: that the review total no longer stands;
+   * - `untold`: a review total had to wait and has not been said since, so they do not know of it.
+   */
+  readonly ready: 'nothing' | 'ready' | 'withdrawn' | 'untold';
+  /** The sentence with the total that they heard as the review total; null when it does not stand. */
+  readonly total: string | null;
+}
+
+/** The review total given last. */
+interface LastReview {
+  /** Where it comes among the review totals given on this call, from 1. */
+  readonly order: number;
+  /** Whether it is still to be said of this bill. */
+  readonly follows: (view: BasketView) => boolean;
+  said: boolean;
+}
+
+/** The sentence with the total of this bill, or why it cannot be given. */
+const totalOf = (view: BasketView): string => queryAnswer(view, TOTAL);
+
+/**
+ * The words at Ready without the sentences that were told already (`told`), and what the rest states of
+ * the bill. The first sentence, that the basket is marked ready, always stays, and so does whatever
+ * follows the total.
+ */
+function withoutTold(
+  { text, states }: ReadingWords,
+  view: BasketView,
+  told: (sentence: string) => boolean,
+): ReadingWords {
+  if (!view.available) return { text, states };
+  const total = totalOf(view);
+  const first = text.indexOf('.') + 1;
+  const at = text.indexOf(total, first);
+  if (at === -1) return { text, states };
+  const lines = linesOnBill(view);
+  const onBill = new Set<unknown>(lines.map(({ lineId }) => lineId));
+  const between = text.slice(first, at).trim();
+  const counted = lines.length === 0 ? '' : countOnBill(lines).text;
+  const count = counted !== '' && between.startsWith(counted) ? counted : '';
+  const takenOff = between.slice(count.length).trim();
+  const leave = (sentence: string): boolean => sentence !== '' && told(sentence);
+  const left = { count: leave(count), takenOff: leave(takenOff), total: leave(total) };
+  const kept = [
+    text.slice(0, first),
+    left.count ? '' : count,
+    left.takenOff ? '' : takenOff,
+    left.total ? '' : total,
+    text.slice(at + total.length).trim(),
+  ];
+  return {
+    text: kept.filter((part) => part !== '').join(' '),
+    states: states.filter(({ field, lineId }) => {
+      if (field === 'total') return !left.total;
+      return lineId === undefined || !(onBill.has(lineId) ? left.count : left.takenOff);
+    }),
+  };
+}
+
 /** Whether the line for this status, worded from this view, gives the total. */
 function givesTotal(request: Request, view: BasketView): boolean {
   try {
@@ -176,6 +265,10 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   let statusesGiven = 0;
   /** The status lines given and not rendered yet. */
   let statusesToCome: readonly StatusToCome[] = [];
+  let known: Known = { ready: 'nothing', total: null };
+  let lastReview: LastReview | null = null;
+  /** How many times an edit has withdrawn the review total. */
+  let withdrawals = 0;
 
   /**
    * The request a line about an open state is about, as the line is sent:
@@ -281,25 +374,55 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
    * give of the bill: the total alone, on a call that does not read the bill and when there is no item
    * to read out, when the answer to the total states it (`statedFrom`), so not while the store's
    * prices or discounts are incomplete. While every item is read as it is sent, its count rests on the
-   * line prices too (`readyWords`).
+   * line prices too (`readyWords`). `asked` when the caller brought it. One that had to wait is not
+   * said of a basket that is not ready any more, and leaves out what was told since (see the header).
    */
-  function reviewTotalLine(): OutcomeLine {
+  function reviewTotalLine(asked: boolean): OutcomeLine {
+    const withdrawnBefore = withdrawals;
+    const self: LastReview = {
+      order: (lastReview?.order ?? 0) + 1,
+      follows: (view) =>
+        !billEnded && (view.available ? view.state === 'READY' : withdrawals === withdrawnBefore),
+      said: false,
+    };
+    lastReview = self;
     let states: readonly Question[] = [];
+    /** It had to wait, and has not been said since. */
+    let waited = false;
+    /** What was known before the words last given; null until there were any. */
+    let before: Known | null = null;
+
     return {
       priority: 'answer',
       place: 'linked',
       offersItems: true,
-      render: (keyed, view, paused, mayAsk, everyItem) => {
+      ...(asked ? {} : { byItself: true }),
+      waits: (unsaid) => {
+        waited = true;
+        if (unsaid && before !== null) {
+          known = before;
+          before = null;
+          self.said = false;
+        }
+        if (!self.said && known.ready !== 'ready') known = { ready: 'untold', total: null };
+      },
+      render: (keyed, view, paused, mayAsk, everyItem, told) => {
+        states = [];
         const now = view();
+        if (waited && (lastReview !== self || !self.follows(now))) return '';
         // Nothing says it again once the call ends, so the last sentence is not said then.
         const ends = keyed && !billEnded;
         const offers = ends && mayAsk?.() === true;
-        const said = readyWords(now, offers ? 'readItems' : ends ? 'key7' : 'none', everyItem);
+        let said = readyWords(now, offers ? 'readItems' : ends ? 'key7' : 'none', everyItem);
         if (mayAsk === undefined || (offers && !said.text.endsWith(READ_EVERY_ITEM))) {
-          states = statedFrom(now, TOTAL);
-          return reviewTotalWords(now, ends, !paused);
+          said = { text: reviewTotalWords(now, ends, !paused), states: statedFrom(now, TOTAL) };
         }
+        if (waited && told !== undefined) said = withoutTold(said, now, told);
         ({ states } = said);
+        waited = false;
+        self.said = true;
+        before = known;
+        if (self.follows(now)) known = { ready: 'ready', total: totalOf(now) };
         return said.text;
       },
       states: () => states,
@@ -309,26 +432,73 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   /**
    * The line that the earlier review total no longer stands. Its total is left out while a status
    * line given after it is still to come and would give the total from the view as this line is sent
-   * (see the header); that status then owes the total, and this line states nothing.
+   * (see the header); that status then owes the total, and this line states nothing. One that had to
+   * wait is said only to a shopper who knows of the review total, and it leaves the total out also when
+   * the review total of the basket, ready again, follows, or when it was told since.
    */
   function withdrawnLine(): OutcomeLine {
+    withdrawals += 1;
     const givenBefore = statusesGiven;
+    const reviewsBefore = lastReview?.order ?? 0;
     const self = Symbol('withdrawnLine');
     /** The view the total was last said from; that of a call with no bill when it was left out. */
     let shown = NO_BILL;
+    /** It had to wait, and has not been said since. */
+    let waited = false;
+    /** What was known before this line was said; null until it is. */
+    let before: Known | null = null;
+
+    const oweNothing = (): void => {
+      for (const { owedTo } of statusesToCome) owedTo.delete(self);
+    };
+
+    /** The review total of the basket that was marked ready again after this edit; null when none was. */
+    const nextReview = (): LastReview | null =>
+      lastReview !== null && lastReview.order > reviewsBefore ? lastReview : null;
+
+    /** Whether the shopper needs this line no more, or never did (see the header). */
+    const needless = (now: BasketView): boolean => {
+      const next = nextReview();
+      if (waited && (billEnded || next?.said === true)) return true;
+      // Said before, and now said again.
+      if (before !== null) return false;
+      if (known.ready === 'untold') return true;
+      if (!waited) return false;
+      return (
+        known.ready === 'withdrawn' || (next?.follows(now) === true && known.total === totalOf(now))
+      );
+    };
+
     return {
       priority: 'outcome',
-      render: (_keyed, view) => {
+      byItself: true,
+      waits: (unsaid) => {
+        waited = true;
+        if (!unsaid || before === null) return;
+        known = before;
+        before = null;
+        oweNothing();
+      },
+      render: (_keyed, view, _paused, _mayAsk, _everyItem, told) => {
         const now = view();
-        for (const { owedTo } of statusesToCome) owedTo.delete(self);
-        const follows = billEnded
+        oweNothing();
+        shown = NO_BILL;
+        if (needless(now)) return '';
+        const status = billEnded
           ? undefined
           : statusesToCome.find(
               ({ request, order }) => order > givenBefore && givesTotal(request, now),
             );
-        follows?.owedTo.add(self);
-        shown = follows === undefined ? now : NO_BILL;
-        return follows === undefined ? reviewWithdrawnWords(now) : REVIEW_WITHDRAWN;
+        status?.owedTo.add(self);
+        const toldElsewhere =
+          waited && (nextReview()?.follows(now) === true || told?.(totalOf(now)) === true);
+        const alone = status !== undefined || toldElsewhere;
+        if (before === null) {
+          before = known;
+          known = { ready: 'withdrawn', total: null };
+        }
+        if (!alone) shown = now;
+        return alone ? REVIEW_WITHDRAWN : reviewWithdrawnWords(now);
       },
       states: () => statedFrom(shown, TOTAL),
     };
@@ -348,7 +518,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
   }
 
   const dialog: OutcomesDialog = {
-    heard(announcement: OutcomeAnnouncement): OutcomeWords {
+    heard(announcement: OutcomeAnnouncement, asked = false): OutcomeWords {
       switch (announcement.kind) {
         case 'requestStatus':
           return statusWords(announcement.request);
@@ -392,7 +562,7 @@ export const createOutcomesDialog: CreateOutcomesDialog = ({ facades }) => {
           ]);
         }
         case 'basketReady':
-          return words([reviewTotalLine()]);
+          return words([reviewTotalLine(asked)]);
         case 'reviewWithdrawn':
           return words([withdrawnLine()]);
         case 'checkoutCompleted':
