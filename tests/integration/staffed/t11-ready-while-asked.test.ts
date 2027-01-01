@@ -47,6 +47,11 @@ const aboutReady = (lines: readonly string[]): string[] =>
 /** The total of the sample bill, and with one more tea, in paise. */
 const SAMPLE = 114_000;
 const ONE_MORE_TEA = 130_000;
+/** With one more tea and one more bread. */
+const TEA_AND_BREAD = 140_000;
+/** The final bill of a checkout that is completed before the line at Ready was heard. */
+const FINAL_BILL =
+  'Four different items are on your bill, five units in all. Your current total is one thousand one hundred forty rupees.';
 
 /** The question is asked and heard to its end. Gives its place among all that was said. */
 async function asked(listening: Listening, kind: Kind): Promise<number> {
@@ -241,6 +246,12 @@ describe('[T06][T11][F03] two questions, and a yes for each', () => {
     expect(factsOf(ear.since(from).join(' ')).items.size, timeline(ear)).toBe(0);
     expect(ear.since(from).filter((line) => line === SENDING).length).toBeLessThanOrEqual(1);
     expect(statuses(listening)).toEqual(['DELIVERED']);
+    // It cut the line at Ready off, which so has told nothing: it comes again, and is heard.
+    const ready = ear.said.slice(from).filter(({ text }) => text === reviewTotal(SAMPLE));
+    expect(
+      ready.map(({ cut }) => cut),
+      timeline(ear),
+    ).toEqual([true, false]);
   });
 
   it.each(['Yes.', 'No.'] as const)(
@@ -272,7 +283,7 @@ describe('[T11][T06][F03] the checkout ends while one of the two lines waits for
     ['cancelled', 'the line on an edit', LANE_CANCELLED],
     ['reset', 'the line on an edit', LANE_RESET],
   ] as const)(
-    '[T11][T06][F03] %s while %s waits: the closing words are the last, nothing of the line is said, and no request is sent (EC-READY-16)',
+    '[T11][T06][F03] %s while %s waits: the closing words are the last, nothing of the line is said but the final bill of a checkout that is completed, and no request is sent (EC-READY-16)',
     async (how, what, closing) => {
       const listening = await (what === 'the line at Ready' ? readOut('sample') : onReady('draft'));
       const { ear, cashier, caller } = listening;
@@ -286,7 +297,70 @@ describe('[T11][T06][F03] the checkout ends while one of the two lines waits for
       await ear.pass(20_000);
       expect(ear.since(place).at(-1), timeline(ear)).toBe(closing);
       expect(aboutReady(ear.since(place))).toEqual([]);
+      const last = how === 'completed' ? [FINAL_BILL, closing] : [closing];
+      expect(ear.since(place), timeline(ear)).toEqual([QUESTIONS.draft, ...last]);
       expect(cashier.cards()).toEqual([]);
     },
   );
+});
+
+describe('[T06][T11][F03] a yes to an offer to withdraw while the register is still busy', () => {
+  /**
+   * A ready basket was edited while the offer waited, and one more scan is being written as the yes
+   * comes, which the withdrawal waits behind for so long. Gives what was said from the yes on.
+   */
+  async function busyFor(ms: number): Promise<{ listening: Listening; from: number; at: number }> {
+    const listening = await onReady('withdrawal');
+    const { ear, cashier, world } = listening;
+    const place = await asked(listening, 'withdrawal');
+    expect(await ear.during(cashier.scan(tea))).toEqual(APPLIED);
+    await ear.pass(3_200);
+    expect(ear.since(place), 'while the offer waits').toEqual([QUESTIONS.withdrawal]);
+    const from = ear.count;
+    world.setCommitFault(cashier, { kind: 'delay', delayMs: ms });
+    const slow = cashier.post(cashier.commands.scan(bread));
+    await world.settle();
+    world.clearFaults(cashier);
+    expect(await ear.say('Yes.'), 'nothing before the register has answered').toEqual([]);
+    expect(slow.result(), 'the scan is still being written').toBeNull();
+    return { listening, from, at: world.now() };
+  }
+
+  it('[T06][T11][F03] first what came of the withdrawal, then that the review total no longer stands, and then the two scans, each once (EC-READY-16)', async () => {
+    const { listening, from } = await busyFor(3_000);
+    const { ear, cashier } = listening;
+    await ear.pass(1_500);
+    expect(ear.since(from), timeline(ear)).toEqual([]);
+    await ear.quiet();
+    const said = ear.since(from);
+    expect(said[0], timeline(ear)).toBe(WITHDRAWN);
+    expect(said.filter((line) => line === WITHDRAWN)).toHaveLength(1);
+    expect(said[1]?.startsWith(REVIEW_WITHDRAWN), timeline(ear)).toBe(true);
+    expect(aboutReady(said)).toHaveLength(1);
+    expect(tellingsOf(said, tea)).toHaveLength(1);
+    expect(tellingsOf(said, bread)).toHaveLength(1);
+    expect(said.flatMap((line) => factsOf(line).totals)).toEqual([TEA_AND_BREAD]);
+    expect(statuses(listening)).toEqual(['WITHDRAWN']);
+    expect(cashier.bill()).toMatchObject({ state: 'SCANNING', totalPaise: TEA_AND_BREAD });
+  });
+
+  it('[T06][T11][F03] the register takes longer than 5 seconds: the held lines wait no longer than that, and what came of the withdrawal is said once, after them', async () => {
+    const { listening, from, at } = await busyFor(9_000);
+    const { ear } = listening;
+    await ear.pass(4_500);
+    expect(ear.since(from), timeline(ear)).toEqual([]);
+    await ear.pass(1_500);
+    expect(ear.said[from]?.text.startsWith(REVIEW_WITHDRAWN), timeline(ear)).toBe(true);
+    expect((ear.said[from]?.at ?? 0) - at).toBeLessThanOrEqual(5_500);
+    await ear.quiet();
+    const said = ear.since(from);
+    expect(
+      said.filter((line) => line === WITHDRAWN),
+      timeline(ear),
+    ).toHaveLength(1);
+    expect(aboutReady(said)).toHaveLength(1);
+    expect(tellingsOf(said, tea)).toHaveLength(1);
+    expect(tellingsOf(said, bread)).toHaveLength(1);
+    expect(statuses(listening)).toEqual(['WITHDRAWN']);
+  });
 });

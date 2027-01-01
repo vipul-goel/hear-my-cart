@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import basketFixture from '../../../fixtures/basket.json' with { type: 'json' };
+import { relayFrame } from '../../support/mock-relay-caller/index.js';
 import { speak } from '../staffed/spoken-support.js';
 import { SAY_YES_OR_NO } from '../staffed/t06-spoken-support.js';
 import {
@@ -168,6 +169,53 @@ describe('[T02] the scans of a solo demo', () => {
     await caller.hearOut();
     expect(demo.scans).toHaveLength(scans + 1);
     await untilScanned(on.shop, caller);
+  });
+
+  it('[T02][F06] words that take long to work out, after a long sentence: nothing is scanned until they are answered, and the next item comes a moment after the answer was heard (EC-SOLO-27)', async () => {
+    const LONG = 'So tell me then, what does all of that come to, with everything that is on it?';
+    const SENTENCE_MS = 18_000;
+    const WORK_OUT_MS = 8_000;
+    const on = await begin(await openShop({ MODEL_TIMEOUT_MS: '9000' }));
+    const { world, caller, demo } = on;
+    world.model.whenAsked(TOTAL, plainAnswer({ kind: 'query', field: 'total' }));
+    world.model.whenAsked(
+      LONG,
+      plainAnswer({ kind: 'query', field: 'total' }, { delayMs: WORK_OUT_MS }),
+    );
+    await quietUntil(on, 1);
+    await caller.hearOut();
+    await speak(world, caller, TOTAL);
+    await caller.hearOut();
+    const scans = demo.scans.length;
+    expect(scans).toBeLessThan(3);
+
+    // One sentence without a pause, of which the platform sends unfinished words all the while.
+    caller.relay.sendFrame(relayFrame('callerSpeaking', { state: 'on' }));
+    for (let ms = 0; ms < SENTENCE_MS; ms += 2_000) {
+      await world.pass(2_000);
+      expect(await caller.sayUnfinished('So tell me then')).toEqual([]);
+      expect(demo.scans, 'while the caller speaks').toHaveLength(scans);
+    }
+    caller.relay.sendFrame(relayFrame('callerSpeaking', { state: 'off' }));
+    const said = [...(await speak(world, caller, LONG))];
+    for (let ms = 0; ms < WORK_OUT_MS; ms += STEP_MS) {
+      expect(demo.scans, `${String(ms)} ms after the words`).toHaveLength(scans);
+      // What is said meanwhile, such as "One moment.", is heard out: it must not be what holds the scan.
+      if (caller.playing().length > 0) {
+        const before = world.now();
+        await caller.hearOut();
+        ms += world.now() - before;
+      }
+      await world.pass(STEP_MS);
+      said.push(...caller.heard());
+    }
+    expect(said.at(-1), 'the answer').toBe(totalLine(TOTALS[scans - 1] ?? 0));
+    expect(demo.scans, 'nothing is scanned before the answer').toHaveLength(scans);
+    await caller.hearOut();
+    expect(demo.scans, 'nor under it').toHaveLength(scans);
+    expect(await quietUntil(on, scans + 1)).toBeGreaterThanOrEqual(MOMENT_MS);
+    await untilScanned(on.shop, caller);
+    expectOnlyScanned(demo);
   });
 
   it('[T02][F06] while the keypad menu is open nothing is scanned, and after it is left the scans go on', async () => {

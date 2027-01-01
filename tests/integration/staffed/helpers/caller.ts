@@ -92,6 +92,23 @@ const DEMO_STARTED = /\bcashier is simulated\b/i;
 /** True for the line that says the call is linked to a lane, and for the one that starts a demo. */
 const opensABill = (line: string): boolean => line === CONNECTED || DEMO_STARTED.test(line);
 
+/** One line of a call with its place in the log, and whether the call read it of its bill by itself. */
+export interface PlacedLine {
+  /** How many lines the log held before the one that records that this was sent. */
+  readonly place: number;
+  readonly line: string;
+  readonly read: boolean;
+}
+
+/** What played, or waited to, as the caller did something over it, and how long the log was then. */
+export interface Cut {
+  readonly place: number;
+  readonly lines: readonly string[];
+}
+
+/** Looks at everything a call has said so far, and throws when a line of it should not have been. */
+export type Watch = (said: readonly PlacedLine[], cuts: readonly Cut[]) => void;
+
 /** One phone call, from the caller's side. */
 export class Caller {
   readonly number: string;
@@ -127,6 +144,8 @@ export class Caller {
   /** Without a tracker: how many lines have had their time to play. */
   #played = 0;
   #hungUp = false;
+  #watch: Watch | null = null;
+  readonly #cuts: Cut[] = [];
 
   private constructor(
     host: PhoneHost,
@@ -141,7 +160,10 @@ export class Caller {
   ) {
     this.#host = host;
     this.#platform = platform;
-    this.relay = openOnly(relay, (keys) => this.#keys.push(keys));
+    this.relay = openOnly(relay, (keys) => {
+      this.#noteCut();
+      this.#keys.push(keys);
+    });
     this.number = parts.number;
     this.handle = parts.handle;
     this.callSid = platform.callSid;
@@ -208,9 +230,40 @@ export class Caller {
   #apart(): SaidApart {
     const lines = this.relay.utterances();
     if (lines.length !== this.#lines.said.length + this.#lines.read.length) {
-      this.#lines = apartFromTheReading(this.#host.capture.records(), this.handle, lines);
+      const records = this.#host.capture.records();
+      this.#lines = apartFromTheReading(records, this.handle, lines);
+      const sent = records.flatMap(({ call, event, priority }, place) =>
+        call === this.handle && event === 'speechSent'
+          ? [{ place, read: priority === 'reading' }]
+          : [],
+      );
+      this.#watch?.(
+        lines.flatMap((line, at) => {
+          const entry = sent[at];
+          return entry === undefined ? [] : [{ ...entry, line }];
+        }),
+        this.#cuts,
+      );
     }
     return this.#lines;
+  }
+
+  /**
+   * From now on this looks at all that the call has said whenever there are new lines: each time that
+   * lines are asked for, and at the end of the test. It replaces the one before it.
+   */
+  watchLines(watch: Watch): void {
+    this.#watch = watch;
+  }
+
+  get watched(): boolean {
+    return this.#watch !== null;
+  }
+
+  /** The caller does something over what plays: none of it counts as told any more. */
+  #noteCut(): void {
+    const lines = this.playing();
+    if (lines.length > 0) this.#cuts.push({ place: this.#host.capture.lines.length, lines });
   }
 
   /** Every line the call has said, also what it read of its bill by itself. It observes none. */
@@ -305,6 +358,7 @@ export class Caller {
    */
   async #send(messages: number, send: () => Promise<void> | void): Promise<string[]> {
     const before = this.#received();
+    this.#noteCut();
     await send();
     if (messages > 1) await this.relay.sync();
     await this.#host.settle();

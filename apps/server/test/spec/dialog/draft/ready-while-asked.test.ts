@@ -587,6 +587,64 @@ describe.each(titledSettings(STAFFED))('[T06][T11][F03] %s: two questions', (_t,
     call.expectOnce();
   });
 
+  it('[T06][T11][F03] a second yes in the same breath cuts the line at Ready off: it reads nothing and does nothing, and the line comes again after the quiet, once (EC-READY-04)', async () => {
+    const [yes] = ENDINGS;
+    if (yes === undefined) throw new Error('No yes is among the endings.');
+    const call = await offered(yes);
+    await call.player.startPlaying({ pass: call.pass });
+    await call.pass(200);
+    await call.player.cutByVoice('Yes.', { pass: call.pass });
+    await call.pass(600);
+    expect(call.heard(), 'not before the quiet').toEqual([]);
+    // The line for the first yes was cut off with it, so it is said again as well, before it.
+    expect(await rest(call)).toEqual([DONE[s.kind], READY_LINE]);
+    call.expectOnce();
+  });
+
+  it.each([false, true])(
+    '[T06][T11][F03] the register has changed the item, so the yes does not count, and a second yes comes in the same breath: no bill is read, and nothing is sent or withdrawn (the basket was marked ready meanwhile: %s)',
+    async (ready) => {
+      const call = await armed(s);
+      if (ready) markReady(call);
+      const { request, register, requests } = call.fakes;
+      const open = requests.sent().length;
+      const results: boolean[] = [];
+      // The register is changed in the instant of the yes: the call learns it only by the refusal.
+      const submit = request.submit.bind(request);
+      request.submit = (consent) => {
+        if (results.length === 0) register.setQuantity('COF-I', 3);
+        const result = submit(consent);
+        results.push(result.ok);
+        return result;
+      };
+      const withdraw = request.withdraw.bind(request);
+      request.withdraw = async (consent) => {
+        const last = requests.sent().at(-1);
+        if (last === undefined) throw new Error('No request is open.');
+        if (results.length === 0) {
+          requests.update(last.requestId, { status: 'DECLINED', decision: 'declined' });
+        }
+        const result = await withdraw(consent);
+        results.push(result.ok);
+        return result;
+      };
+      await call.answer('Yes.');
+      expect(results, 'the register refused the yes').toEqual([false]);
+      const before = call.heard();
+      if (call.player.unheard().length > 0) {
+        await call.player.startPlaying({ pass: call.pass });
+        await call.pass(200);
+        await call.player.cutByVoice('Yes.', { pass: call.pass });
+      } else await call.words('Yes.');
+      const said = [...before, ...(await rest(call))];
+      expect(said.length, 'the yes is answered').toBeGreaterThan(0);
+      expect(readsBill(said), said.join('\n')).toBe(false);
+      expect(results, 'the second yes does nothing').toHaveLength(1);
+      expect(requests.sent()).toHaveLength(open);
+      expect(requests.sent().map(({ status }) => status)).not.toContain('WITHDRAWN');
+    },
+  );
+
   it.each(endings.filter(([, { counts }]) => !counts))(
     '[T06][T11][F03] after %s a no to the offer gets "All right.", and nothing is read',
     async (_title, ending) => {
@@ -692,24 +750,35 @@ const COMPLETED: LaneEnd = {
 };
 const byTitle = (ends: readonly LaneEnd[]) => ends.map((end) => [end.title, end] as const);
 
-/** The closing words come, with nothing of Ready before them and nothing at all after them. */
-async function expectClosed(call: QuestionCall, { closing }: LaneEnd): Promise<void> {
+/** The final bill, when the line at Ready was never heard: no offer, and no word of Ready. */
+const FINAL_BILL = `${COUNT.sample} ${TOTAL.sample}`;
+
+/**
+ * The closing words come, with nothing of Ready before them and nothing at all after them. Only a
+ * checkout that was completed has the final bill before them.
+ */
+async function expectClosed(call: QuestionCall, end: LaneEnd): Promise<void> {
   const sent = call.sent();
   await call.pass(1_000);
   const said = call.heard();
-  expect(said.at(-1)).toBe(closing);
+  expect(said.slice(-2)).toEqual(
+    [...(end === COMPLETED ? [FINAL_BILL] : []), end.closing].slice(-2),
+  );
+  expect(said.filter((line) => line === FINAL_BILL)).toHaveLength(end === COMPLETED ? 1 : 0);
   expect(said.filter(isAboutReady)).toEqual([]);
+  // A yes during the last words.
+  if (call.player.unheard().length > 0) {
+    await call.player.startPlaying({ pass: call.pass });
+    await call.player.cutByVoice('Yes.', { pass: call.pass });
+  }
   expect(await rest(call), 'after the closing words').toEqual([]);
   expect(call.sent()).toBe(sent);
   call.expectNothing();
 }
 
 describe.each(titledSettings(STAFFED))('[T11][T06][F03] %s: the checkout ends', (_t, s) => {
-  // A request that is open keeps the checkout from being completed, so an offer never meets that.
-  const ends = s.kind === 'draft' ? [COMPLETED, ...CANCELLED_OR_RESET] : CANCELLED_OR_RESET;
-
-  it.each(byTitle(ends))(
-    '[T11][T06][F03] %s while the line at Ready waits: the closing words, nothing after them, and nothing is sent or withdrawn (EC-READY-16)',
+  it.each(byTitle([COMPLETED, ...CANCELLED_OR_RESET]))(
+    '[T11][T06][F03] %s while the line at Ready waits: the closing words, after the final bill when it is completed, nothing after them, and nothing is sent or withdrawn, also by a yes then (EC-READY-16)',
     async (_title, end) => {
       const call = await armed(s);
       markReady(call);
@@ -718,6 +787,33 @@ describe.each(titledSettings(STAFFED))('[T11][T06][F03] %s: the checkout ends', 
       await expectClosed(call, end);
     },
   );
+
+  it.each(READING)(
+    '[T11][F03] completed while the line at Ready waits, with $setting read: the final bill and the closing words (EC-READY-16)',
+    async ({ words }) => {
+      const call = await armed(s);
+      await setReading(call, words);
+      markReady(call);
+      await call.pass(1_000);
+      COMPLETED.happen(call);
+      await expectClosed(call, COMPLETED);
+    },
+  );
+
+  it('[T11][F03] completed while the line at Ready waits and speech is paused: the same', async () => {
+    const call = await armed(s);
+    await call.press('*');
+    await call.hearOut();
+    await call.pass(3_000);
+    await call.press(s.kind === 'draft' ? '#111#' : '6');
+    await call.untilArmed();
+    call.heard();
+    markReady(call);
+    await call.pass(1_000);
+    expect(call.heard(), 'while the question waits').toEqual([]);
+    COMPLETED.happen(call);
+    await expectClosed(call, COMPLETED);
+  });
 
   it.each(byTitle(CANCELLED_OR_RESET))(
     '[T11][T06][F03] %s while the line on an edit after Ready waits: the same (EC-READY-16)',

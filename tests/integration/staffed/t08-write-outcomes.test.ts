@@ -20,12 +20,14 @@ import {
   readyBlocked,
   registerRejected,
   removedFromBill,
+  totalLine,
   type LaneMark,
   type Party,
   type RegisterCommand,
   type SpokenRequest,
   type World,
 } from './helpers/index.js';
+import { strayReadings, type LaneMoment } from './helpers/steps.js';
 
 /*
  * Write outcomes (docs/TEST_PLAN.md, T08; docs/EDGE_CASES.md, EC-APPR): the cashier approves, and
@@ -63,6 +65,119 @@ async function openCard(world: World, party: Party, request: SpokenRequest): Pro
   return party.cashier.card();
 }
 
+/*
+ * Every line that a call reads of its bill by itself is held against the register in each of these
+ * tests and of the others that open their lanes in the same way (`watchTheReading`). That the check
+ * sees what it is for is shown with lines made up here.
+ */
+describe('[T08][T09][F03] the check of what is read beside an outcome fails when it should', () => {
+  const { sku: coffee } = ITEMS.coffee;
+  const { sku: tea } = ITEMS.tea;
+  const READ_COFFEE = 'Instant coffee. One packet now, two hundred forty rupees.';
+  const READ_TEA = 'Tea again. Two boxes now, three hundred twenty rupees.';
+  const OUTCOME = billNowShows('one packet', 90_000);
+  const read = (line: string): LaneMoment => ({ kind: 'read', line });
+  const said = (line: string): LaneMoment => ({ kind: 'said', line });
+  const written = (sku: string, totalPaise: number): LaneMoment => ({
+    kind: 'written',
+    sku,
+    totalPaise,
+  });
+  /** The sample bill was read out, and the request for one coffee was sent. */
+  const SENT: readonly LaneMoment[] = [
+    { kind: 'opened', skus: [coffee, tea], totalPaise: TOTAL_A },
+    read('Instant coffee, two packets, four hundred eighty rupees.'),
+    read('Tea, one box, one hundred sixty rupees.'),
+    read(totalLine(TOTAL_A)),
+    { kind: 'requested', sku: coffee },
+  ];
+  const CHANGED: readonly LaneMoment[] = [
+    written(coffee, 90_000),
+    { kind: 'closed', sku: coffee, verified: true },
+  ];
+  const REFUSED: LaneMoment = { kind: 'closed', sku: coffee, verified: false };
+
+  it.each<[string, readonly LaneMoment[], RegExp]>([
+    [
+      'the change is read before the register has made it',
+      [read(READ_COFFEE)],
+      /nothing of the item/,
+    ],
+    ['its total is read before that', [read(totalLine(90_000))], /did not hold this total/],
+    [
+      'it is read after the register has refused it',
+      [REFUSED, said(registerRejected('instant coffee')), read(READ_COFFEE)],
+      /nothing of the item/,
+    ],
+    ['it is read between the change and the outcome', [...CHANGED, read(READ_COFFEE)], /nothing/],
+    ['it is read after the outcome', [...CHANGED, said(OUTCOME), read(READ_COFFEE)], /nothing/],
+    [
+      'the total is read after an outcome that gave it',
+      [...CHANGED, said(OUTCOME), read(totalLine(90_000))],
+      /the total had been told/,
+    ],
+    [
+      'a change by hand is read twice',
+      [written(coffee, 90_000), read(READ_COFFEE), read(READ_COFFEE)],
+      /nothing of the item/,
+    ],
+  ])('[T08][T09][F03] %s', (_what, moments, finding) => {
+    expect(strayReadings([...SENT, ...moments]).join('\n')).toMatch(finding);
+  });
+
+  it.each<[string, readonly LaneMoment[]]>([
+    [
+      'another item and the new total',
+      [written(tea, 130_000), read(READ_TEA), read(totalLine(130_000))],
+    ],
+    [
+      'a change that is on the bill while the request is still open, and then its outcome',
+      [written(coffee, 90_000), read(READ_COFFEE), ...CHANGED.slice(1), said(OUTCOME)],
+    ],
+    [
+      'a change after the outcome',
+      [
+        ...CHANGED,
+        said(OUTCOME),
+        written(coffee, TOTAL_A),
+        read(READ_COFFEE),
+        read(totalLine(TOTAL_A)),
+      ],
+    ],
+    [
+      'a line that the caller cut off, again',
+      [
+        written(tea, 130_000),
+        read(READ_TEA),
+        read(totalLine(130_000)),
+        { kind: 'cut', lines: [READ_TEA, totalLine(130_000)] },
+        read(READ_TEA),
+        read(totalLine(130_000)),
+      ],
+    ],
+  ])('[T08][T09][F03] but not for %s', (_what, moments) => {
+    expect(strayReadings([...SENT, ...moments])).toEqual([]);
+  });
+
+  it('[T08][F03] on a call: an outcome that the log gives as a line of the reading fails the next step of the test', async () => {
+    const { world, a } = await openTwoLanes();
+    await askAndSend(world, a, NO_BREAD);
+    await a.caller.hearOut();
+    expect(await a.cashier.approve()).toEqual(APPLIED);
+    await expectOutcomeOnce(world, a, removedFromBill('Bread', 104_000));
+    // By hand: the last line sent is made one of the reading in the log, by which the two are told apart.
+    const log = world.capture.lines as string[];
+    const isOutcome = (line: string): boolean =>
+      line.includes('"speechSent"') && line.includes(a.caller.handle);
+    const at = log.findLastIndex(isOutcome);
+    log[at] = (log[at] ?? '').replace('"priority":"outcome"', '"priority":"reading"');
+    expect(log[at]).toContain('"priority":"reading"');
+    await expect(a.caller.press('3')).rejects.toThrow(
+      /should not have:\nnothing of the item had changed since it was told: "Bread is no longer/,
+    );
+  });
+});
+
 /** An approval that was taken, and the moment it was. */
 interface Approval {
   readonly at: number;
@@ -90,6 +205,8 @@ async function approve(
       since.filter((line) => CLAIM.test(line)),
       'lines that claim a change the register has not made',
     ).toEqual([]);
+    // Lines that the call read by itself claim it in words of their own: this has them looked at.
+    caller.unobserved();
   };
   return { at, expectNoChange };
 }

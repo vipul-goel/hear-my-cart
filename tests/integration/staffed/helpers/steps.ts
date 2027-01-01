@@ -1,7 +1,8 @@
-import type { RequestCard } from '@hear-my-cart/contracts';
+import { isTerminalRequestStatus, type RequestCard } from '@hear-my-cart/contracts';
 import { expect } from 'vitest';
 
 import { READS_NOTHING } from '../../../../apps/server/test/spec/dialog/reading-support.js';
+import { CATALOG } from '../../../e2e/register/demo-data.js';
 import type { Caller } from './caller.js';
 import { aboutItem, type ModelAnswer } from './model.js';
 import { openWorld } from './checks.js';
@@ -16,6 +17,7 @@ import {
   RICE_READBACK,
   SAMPLE_READ,
   SENDING,
+  SPOKEN_AMOUNTS,
   totalLine,
 } from './words.js';
 import {
@@ -32,6 +34,184 @@ import {
  * The steps nearly every staffed test starts with. Each checks what it passes through exactly, so
  * the test that uses it begins where the step ends.
  */
+
+/* ------------------------------------------------------------------------------------------ *
+ * What a call reads of its bill by itself, beside the outcomes of its requests (T08, T09)
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * What happened at a lane and on its call, one after another. `cut` holds the lines that were playing,
+ * or waiting to, as the caller did something: none of them has told anything.
+ */
+export type LaneMoment =
+  | { readonly kind: 'opened'; readonly skus: readonly string[]; readonly totalPaise: number }
+  | { readonly kind: 'written'; readonly sku: string; readonly totalPaise: number }
+  | { readonly kind: 'requested'; readonly sku: string }
+  | { readonly kind: 'closed'; readonly sku: string; readonly verified: boolean }
+  | { readonly kind: 'said' | 'read'; readonly line: string }
+  | { readonly kind: 'cut'; readonly lines: readonly string[] };
+
+/** An outcome that says what the bill holds of the item of the request. */
+const TELLS_THE_ITEM =
+  /\b(?:on the register|bill (?:now|already) shows|no longer on your bill|already removed from your bill)\b/;
+/** An outcome told while the bill could not be read: what it holds is still to be told. */
+const TELLS_NO_BILL = /\bbill details are unavailable\b/;
+const TOTAL_IN_A_LINE = /\btotal is ((?:[a-z]+ )+rupees)\b/i;
+const totalIn = (line: string): number | null => {
+  const words = TOTAL_IN_A_LINE.exec(line)?.[1];
+  return [...SPOKEN_AMOUNTS].find(([, said]) => said === words)?.[0] ?? null;
+};
+
+/** An offer of the store that is not on the bill is no change of it, so it is left out here. */
+const names = (line: string, sku: string): boolean => {
+  const item = CATALOG.find((known) => known.sku === sku)?.name ?? sku;
+  const said = line
+    .split(/(?<=[.?!])\s+/u)
+    .filter((sentence) => !/ has an offer of /.test(sentence));
+  return said.some((sentence) => new RegExp(`\\b${item}\\b`, 'i').test(sentence));
+};
+
+/**
+ * The lines that the call read by itself and should not have, each with the reason (docs/FEATURES.md,
+ * F03, F06 and F07):
+ * - the item of a request is read although nothing of it has changed since the caller was last told of
+ *   it: a change that the register has not made, or one that the outcome or the reading has told. A
+ *   status that the caller asks for later is no outcome: what it leaves out may still be read;
+ * - a total is read that is not the one on the register;
+ * - a total is read again that was told and has not changed, with no offer beside it.
+ * It goes by what the lines say and by what the register wrote, never by what the call meant.
+ */
+export function strayReadings(moments: readonly LaneMoment[]): string[] {
+  const findings: string[] = [];
+  /** For each item, how often it was written, and how often it had been when it was last told. */
+  const written = new Map<string, number>();
+  const told = new Map<string, number>();
+  let total: number | null = null;
+  let toldTotal: number | null = null;
+  let requested: string | null = null;
+  /** A request was closed, and its outcome is still to be said. */
+  let outcomeDue = false;
+  /** What each line has told, newest last, with what undoes it. */
+  let tellings: { readonly line: string; readonly undo: () => void }[] = [];
+
+  const times = (sku: string): number => written.get(sku) ?? 0;
+  const tellItem = (line: string, sku: string, upTo = times(sku)): void => {
+    const before = told.get(sku) ?? 0;
+    told.set(sku, upTo);
+    tellings.push({ line, undo: () => told.set(sku, before) });
+  };
+
+  for (const moment of moments) {
+    switch (moment.kind) {
+      case 'opened':
+        for (const sku of moment.skus) written.set(sku, 1);
+        total = moment.totalPaise;
+        break;
+      case 'written':
+        written.set(moment.sku, times(moment.sku) + 1);
+        if (moment.totalPaise !== total) toldTotal = null;
+        total = moment.totalPaise;
+        break;
+      case 'requested':
+        requested = moment.sku;
+        break;
+      case 'closed':
+        outcomeDue = true;
+        // The outcome is about to tell what the register has made of it.
+        if (moment.verified) told.set(moment.sku, times(moment.sku));
+        break;
+      case 'cut':
+        for (const { line, undo } of tellings.toReversed()) if (moment.lines.includes(line)) undo();
+        tellings = tellings.filter(({ line }) => !moment.lines.includes(line));
+        break;
+      case 'said':
+      case 'read': {
+        const { kind, line } = moment;
+        if (kind === 'said' && requested !== null && outcomeDue) {
+          const withoutBill = TELLS_NO_BILL.test(line);
+          if (withoutBill) tellItem(line, requested, times(requested) - 1);
+          else if (TELLS_THE_ITEM.test(line)) tellItem(line, requested);
+          if (withoutBill || TELLS_THE_ITEM.test(line)) outcomeDue = false;
+        }
+        if (kind === 'read') {
+          if (requested !== null && names(line, requested)) {
+            if ((told.get(requested) ?? 0) >= times(requested)) {
+              findings.push(`nothing of the item had changed since it was told: "${line}"`);
+            }
+          }
+          for (const sku of written.keys()) if (names(line, sku)) tellItem(line, sku);
+        }
+        const amount = totalIn(line);
+        if (amount === null) break;
+        if (kind === 'read' && total !== null && amount !== total) {
+          findings.push(`the register did not hold this total: "${line}"`);
+        }
+        if (kind === 'read' && amount === toldTotal && !/ has an offer of /.test(line)) {
+          findings.push(`the total had been told and had not changed: "${line}"`);
+        }
+        toldTotal = amount;
+        tellings.push({
+          line,
+          undo: () => {
+            toldTotal = null;
+          },
+        });
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
+/**
+ * From now on every line that this call reads of its bill by itself is held against what its register
+ * has written and what the call has told (`strayReadings`): whenever lines are asked for, and at the
+ * end of the test. Started before the link, it knows of each write before the call does.
+ */
+export function watchTheReading(world: World, { cashier, caller }: Party): void {
+  const placed: { readonly place: number; readonly moment: LaneMoment }[] = [];
+  const note = (moment: LaneMoment): void => {
+    placed.push({ place: world.capture.lines.length, moment });
+  };
+  const { id, generation, lines, totalPaise } = cashier.bill();
+  const skuOf = new Map(lines.map(({ lineId, sku }) => [lineId, sku]));
+  note({ kind: 'opened', skus: lines.map(({ sku }) => sku), totalPaise });
+  world.services.bus.subscribeBasket({ basketId: id, generation }, (event) => {
+    if (event.kind === 'lineChanged') {
+      const { after, totalPaise: now } = event.payload;
+      skuOf.set(after.lineId, after.sku);
+      note({ kind: 'written', sku: after.sku, totalPaise: now });
+    }
+    if (event.kind !== 'requestChanged') return;
+    const { previousStatus, request } = event.payload;
+    const sku = skuOf.get(request.lineId);
+    if (sku === undefined) return;
+    if (previousStatus === null) note({ kind: 'requested', sku });
+    if (isTerminalRequestStatus(request.status)) {
+      note({ kind: 'closed', sku, verified: request.status === 'VERIFIED' });
+    }
+  });
+  caller.watchLines((said, cuts) => {
+    // What the register did comes before a line in the same place: the line was sent after it.
+    const all = [
+      ...placed,
+      ...cuts.map(({ place, lines: playing }) => ({
+        place,
+        moment: { kind: 'cut', lines: playing } as const,
+      })),
+      ...said.map(({ place, line, read }) => ({
+        place,
+        moment: { kind: read ? 'read' : 'said', line } as const,
+      })),
+    ].sort((one, other) => one.place - other.place);
+    const findings = strayReadings(all.map(({ moment }) => moment));
+    if (findings.length > 0) {
+      throw new Error(
+        `The call read of its bill by itself what it should not have:\n${findings.join('\n')}`,
+      );
+    }
+  });
+}
 
 /** Two lanes, two calls, each linked to its own lane. */
 export interface TwoLanes {
@@ -72,6 +252,7 @@ export async function openParty(
 ): Promise<Party> {
   const cashier = await world.openLane(bill);
   const caller = await world.dial(number);
+  watchTheReading(world, { cashier, caller });
   const party = await world.pair(cashier, caller);
   const read = await hearBillOut(world, party);
   if (bill === 'sample') expect(read, 'the bill, read by itself').toEqual(SAMPLE_READ);
@@ -192,6 +373,8 @@ export async function askAndSend(
   request: SpokenRequest,
 ): Promise<RequestCard> {
   const { cashier, caller } = party;
+  // A call that was not opened by a step of this file is watched from its first request on.
+  if (!caller.watched) watchTheReading(world, party);
   const before = new Set(cashier.cards().map(({ requestId }) => requestId));
   await askFor(world, party, request);
   await caller.hearReadbackOut();
@@ -208,7 +391,8 @@ export async function askAndSend(
 
 /**
  * The call says an outcome once: nothing until the coalescing window after the change has passed,
- * then this line alone, and nothing after it has played.
+ * then this line alone, and nothing after it has played. What the call reads of its bill by itself in
+ * that time is checked by `watchTheReading`: no line of it may tell the change as well.
  */
 export async function expectOutcomeOnce(world: World, party: Party, line: string): Promise<void> {
   const { caller } = party;
