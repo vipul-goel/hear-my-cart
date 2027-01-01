@@ -137,9 +137,9 @@ Check: the console shows only the host's origin, and the next call appears in th
 Use a phone outside your development setup. Note the time of each call, so that you can find its lines.
 
 1. **Signature and socket.** The log shows `incoming call admitted` and `relay call connected`, and on the first call after a server start also `relay handshake signature form`, which is written once, with `form` `wss-url`. A refusal shows as `voice webhook refused` or `relay handshake refused`. Never turn signature checking off; no setting does.
-2. **Simulation labels.** The welcome says that this store is a simulation. After 1, the call says that the cashier is simulated.
-3. **The language model.** Press 1 and ask "How many coffees?". The log shows `intent proposal` with `outcome` `ok`. A failure class there points at the key, model or budget.
-4. **Fresh, separate calls.** Call twice. Each starts its own sample bill of ₹1,140. To check that two lanes stay apart, get two lanes in two browser profiles, scan an item on one only, and pair a call with each: each call hears its own total.
+2. **Simulation labels.** The welcome says that this store is a simulation. After 1, the call says that the cashier is simulated, and then reads five items as they are scanned, and the total of ₹1,140.
+3. **The language model.** Press 1, listen until you have heard the total, and ask "How many coffees?". The log shows `intent proposal` with `outcome` `ok`. A failure class there points at the key, model or budget.
+4. **Fresh, separate calls.** Call twice. Each starts with an empty bill of its own, which reaches ₹1,140 when you change nothing. To check that two lanes stay apart, get two lanes in two browser profiles, pair a call with each, and scan an item on one only: only that call reads it.
 5. **What cannot work yet.** With `PLAYBACK_TRACKER` unset, a "yes" or a 1 after a readback sends nothing, and the call says so. That is expected. Do not report a request as sent or a bill as changed by phone.
 
 ## 8. Read and keep the logs

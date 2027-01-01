@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { keypad } from '../../../../src/voice/dialog/keypad/index.js';
-import { callCommand } from '../../../../src/voice/dialog/spoken/index.js';
+import { callCommand, saysStop } from '../../../../src/voice/dialog/spoken/index.js';
 import {
   KEYPAD_CONTEXTS,
   NO_ACTION_PROMPT_INTERVAL_MS,
@@ -92,7 +92,44 @@ const SENTENCES: ReadonlyMap<string, readonly (readonly [string, string])[]> = n
     ],
   ],
   ['“Stop listening”', [['Stop listening', 'stopListening']]],
+  [
+    '“Only totals”, “just the total”',
+    [
+      ['Only totals', 'readTotals'],
+      ['just the total', 'readTotals'],
+    ],
+  ],
+  [
+    '“Stop reading”, “be quiet”',
+    [
+      ['Stop reading', 'readNothing'],
+      ['be quiet', 'readNothing'],
+    ],
+  ],
+  [
+    '“Read every item”, “keep reading”',
+    [
+      ['Read every item', 'readItems'],
+      ['keep reading', 'readItems'],
+    ],
+  ],
+  ['“What did I miss?”', [['What did I miss?', 'whatIsLeft']]],
+  [
+    "“Stop”, “that's enough”",
+    [
+      ['Stop', 'stop'],
+      ["that's enough", 'stop'],
+    ],
+  ],
 ]);
+
+/**
+ * What the call takes a sentence for: one of its commands, or `stop`, which is none of them, since it
+ * only ends the line that is being said, and is a no while a question waits.
+ */
+function understood(said: string): string | null {
+  return callCommand(said) ?? (saysStop(said) ? 'stop' : null);
+}
 
 const rowKey = (row: Pick<KeyMapRow, 'context' | 'key'>): string => `${row.context} | ${row.key}`;
 
@@ -332,7 +369,7 @@ describe('[T12] the key tables hold every row of the key map in docs/FEATURES.md
     const documented = (SENTENCE_TABLE?.body ?? []).map(([said = '']) => said);
     expect(documented).toEqual([...SENTENCES.keys()]);
     for (const [said, command] of [...SENTENCES.values()].flat()) {
-      expect(callCommand(said), said).toBe(command);
+      expect(understood(said), said).toBe(command);
     }
   });
 

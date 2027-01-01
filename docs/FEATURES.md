@@ -19,9 +19,10 @@ This document states what Hear My Cart does for the people who use it. Related d
 
 ### Outcome
 
-The shopper uses an ordinary phone to:
+First of all, the shopper knows the bill without having to ask, as a sighted shopper sees it on the screen: which items and how many, their prices, the discounts and the total, while the cashier scans. With an ordinary phone the shopper can:
 
-- find out what the register shows;
+- hear each item, each change, each discount and the total as the register shows them;
+- ask about any of it;
 - request a correction;
 - hear whether the bill actually changed.
 
@@ -29,7 +30,7 @@ The cashier keeps scanning and approves the exact change from the register. The 
 
 ### Core test
 
-1. Hear that two packets of coffee are on the bill.
+1. Hear, without asking, that two packets of coffee are on the bill.
 2. Request one.
 3. Receive an acknowledgement while the quantity is still two.
 4. Hear that it became one after the cashier acts.
@@ -67,7 +68,7 @@ The price rules apply to this demo only. They are not a general model of real re
 
 | Actor | Can do | Cannot do |
 |---|---|---|
-| Shopper | Query their own bill; set alerts; prepare requests and confirm them with a clear spoken yes or by keypad; withdraw a request that is not yet approved | Change the register; approve prices; pay; access another basket |
+| Shopper | Hear and query their own bill; say how much of it is read aloud; set alerts; prepare requests and confirm them with a clear spoken yes or by keypad; withdraw a request that is not yet approved | Change the register; approve prices; pay; access another basket |
 | Cashier | Edit the synthetic bill; review, decline or apply an exact change; mark the basket ready; end the session | Mark a change verified without a matching register update |
 | AI (the language model) | Interpret spoken requests, context and preferences; propose a structured intent | State facts on its own; write to the bill; confirm a request; choose a session; send any action to a cashier |
 | Application | Validate; authorise; query the current register; route confirmed cards; compare the resulting state; speak templated facts | Infer a shelf price, product eligibility, a shopper's purchases or a separate payment-terminal amount |
@@ -76,7 +77,7 @@ The price rules apply to this demo only. They are not a general model of real re
 Consequences of this table:
 
 - Every fact the caller hears is a fixed template filled from the current register state. Model text is never streamed to the caller.
-- Exact keys, totals, request status, alert events and all confirmations work without the language model.
+- The reading of the bill, exact keys, totals, request status, alert events and all confirmations work without the language model.
 - Only the cashier, or the simulated cashier in solo mode, can approve, decline, apply or close a request. Voice input cannot.
 - Authority comes from the authenticated channel. A role, lane or price claimed by a browser is never trusted.
 - The simulated cashier uses the same approval and commit path as a human cashier. It cannot bypass authorisation.
@@ -94,14 +95,14 @@ On a phone call with the default settings, this journey stops at step 10: the re
 5. The shopper says “code” or presses 2, then says the six-digit code or types it on the keypad.
 6. The call reads the store and lane back and asks whether to connect. The shopper says yes or presses 1 to connect, or says no or presses 2 to reject.
 7. The register shows a pending caller. The cashier accepts it on the matching lane. The link goes live only after both confirmations. Refusal, timeout or failed pairing reveals nothing.
-8. The call says “Connected. Ask about your bill, for example, what is my total.” It stays quiet during routine scans. It offers opt-in repeat and discount alerts and watches. On opt-in it briefly mentions any matching quantities already present.
+8. The call says “Connected.” and reads what is already on the bill, three items to a line, then the total. On an empty bill it says “Nothing is scanned yet. I will read each item as it is scanned.” As the cashier goes on, it reads each scan, change, removal and discount, and the new total after a pause. Once, after the first total, it says “You can ask me anything about it, or say only totals, or stop reading.” A shopper who has turned the reading down can turn on repeat and discount alerts, or follow one item.
 9. The shopper asks “How many coffees?” and hears the quantity on the register.
 10. The shopper says “Ask them to make it one.” The call reads back the exact item, unit and change, and says how to answer.
 11. The shopper waits until the call has finished speaking and says “yes”, or presses 1. Only this confirmation sends the request.
 12. The cashier sees a persistent card without losing keyboard focus. The caller hears “Sending your request.” and then, once the register confirms it rendered the card, “Your request is on the cashier’s screen.”
 13. The cashier chooses Change to 1, Check with shopper or Decline.
-14. Only a matching register update produces “Your bill now shows one.” The correction is announced even if alerts are otherwise off.
-15. The cashier marks the basket Ready. The call reads the review total and allows a repeat.
+14. Only a matching register update produces “Your bill now shows one.” The correction is announced even if the shopper has turned the reading and all alerts off.
+15. The cashier marks the basket Ready. The call says how many items are on the bill, what was taken off it and the review total, and asks “Shall I read every item?” A yes reads the whole bill.
 16. If the cashier edits a ready basket, it returns to scanning, the previous review total is withdrawn, and the update is announced.
 17. The cashier presses End. The call speaks closing words and then ends, before payment. The call never says paid or payment verified.
 
@@ -110,17 +111,17 @@ On a phone call with the default settings, this journey stops at step 10: the re
 There is no sign-in, pairing, second player or website. On a phone call with the default settings, this journey stops at the readback of step 4, as in section 3.1. The typed caller can follow all of it.
 
 1. The judge calls and says “demo”, or presses 1, at the welcome.
-2. A fresh fixture basket at ₹1,140 starts for this call only. The call says explicitly that the cashier is simulated and offers a sample question.
+2. An empty basket starts for this call only. The call says “This is a solo demo, and the cashier is simulated.” and “Nothing is scanned yet. I will read each item as it is scanned.” The simulated cashier scans instant coffee, rice, instant coffee again, bread and tea, one by one. The call reads each, then the total of ₹1,140. The judge has to do nothing for this.
 3. The judge asks about coffee and hears that two packets are on the register.
 4. The judge asks for one. The call reads the request back. The judge waits until the call has finished speaking and says “yes”, or presses 1.
 5. The call says “The simulated cashier received your request and is checking it.”
 6. The judge waits. About 5 seconds later the simulated cashier approves by itself, through the normal approval and commit path. The call reports the verified result with the new total, ₹900.
 7. The call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead.
 8. The judge requests a rice discount review, says yes or presses 1 after the readback as in step 4, hears the receipt line and waits. The simulated cashier applies the ₹40 offer if it is eligible and not already present. The total becomes ₹860.
-9. The judge says “I'm finished”, or presses 8. The synthetic checkout is marked ready, the review total is read and a repeat is offered.
+9. The judge says “I'm finished”, or presses 8. The synthetic checkout is marked ready, and the review total is read with the offer to read every item.
 10. The call ends after about 10 seconds of quiet.
 
-The expected path is: say “demo”, ask about coffee, request one, say “yes”, wait for the outcome, request a rice discount review, say “yes”, wait for the outcome, say “I'm finished”. Each step of this path can be done by speech. Neither a spoken “yes” nor a 1 has sent a request on a phone call yet ([TRD.md](TRD.md), section 20). 1 at the welcome and after each readback, 9 for the review at once and 8 for the review total work too. Wait until the call has finished speaking before answering, and say a plain “yes”. A “yes” said over the readback, or one that comes so soon that it may have been begun too early, sends nothing, and the question is read again. That can also happen to one said straight after the readback ([section 6.5](#65-confirmation-discipline)). In a typed call, count to four after the readback before you begin to type a “yes” ([DEMO_PLAN.md](DEMO_PLAN.md)). A 1 pressed before the readback has finished is discarded; after it, a 1 needs no such wait.
+The expected path is: say “demo”, listen to the scans and the total, ask about coffee, request one, say “yes”, wait for the outcome, request a rice discount review, say “yes”, wait for the outcome, say “I'm finished”. Each step of this path can be done by speech. Neither a spoken “yes” nor a 1 has sent a request on a phone call yet ([TRD.md](TRD.md), section 20). 1 at the welcome and after each readback, 9 for the review at once and 8 for the review total work too. Wait until the call has finished speaking before answering, and say a plain “yes”. A “yes” said over the readback, or one that comes so soon that it may have been begun too early, sends nothing, and the question is read again. That can also happen to one said straight after the readback ([section 6.5](#65-confirmation-discipline)). In a typed call, count to four after the readback before you begin to type a “yes” ([DEMO_PLAN.md](DEMO_PLAN.md)). A 1 pressed before the readback has finished is discarded; after it, a 1 needs no such wait.
 
 Unscripted questions, clarification, declines and corrections are supported. Solo rules are in [F06](#f06-request-outcomes).
 
@@ -153,8 +154,8 @@ The data comes from [../fixtures/basket.json](../fixtures/basket.json). Item nam
 - Load sample creates four lines: instant coffee ×2, rice ×1, bread ×1, tea ×1. The total is 114000 paise (₹1,140).
 - Start empty creates a basket with no lines and a running total of zero.
 - A fresh basket is revision 0 of the current generation. Load sample is offered only then.
-- Each solo call starts its own fresh sample basket.
-- To demonstrate a new repeat while scanning: start empty, scan an item once, enable alerts, then scan it again.
+- Each solo call starts with its own empty basket. The simulated cashier scans the sample items into it one by one: instant coffee, rice, instant coffee, bread, tea. After the last scan the basket is the sample basket, and the checkpoint totals count from there.
+- To demonstrate a repeat while scanning: start empty and scan an item twice. The call reads the second scan as, for example, “Instant coffee again. Two packets now, four hundred eighty rupees.” To demonstrate a repeat alert: say “only totals”, scan an item once, enable alerts, then scan it again.
 - The fixture declares its currency (INR) and whether its data is complete. Unsupported currency or incomplete data is spoken as unavailable, never as zero.
 
 ### Arithmetic rules
@@ -193,7 +194,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 ### F01 Pairing and isolated baskets
 
-**Requirement.** A call pairs with exactly one isolated basket, or creates a fresh solo demo basket.
+**Requirement.** A call pairs with exactly one isolated basket, or creates a fresh, empty solo demo basket.
 
 **Behaviour**
 
@@ -212,7 +213,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Code rules, attempt limits, rate limits and code reissue are in [section 8](#8-privacy-and-safety).
 - Each basket has one active call at most. Many baskets can run at once, each isolated from the others.
 - Relay tokens, pairing reservations, cards and action versions belong to one basket generation. After Reset none of them works.
-- Solo mode creates a fresh sample basket for each call. The simulated cashier exists only in solo mode and only for that basket.
+- Solo mode creates a fresh, empty basket for each call, and the simulated cashier scans the sample items into it. The simulated cashier exists only in solo mode and only for that basket.
 - On a staffed call 8 and 9 are ignored silently, except where digits are typed. At the welcome they get the fixed prompt, like any other key with no action.
 
 **Acceptance criteria**
@@ -228,7 +229,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 9. With two lanes and two staffed calls in progress, neither call hears or changes the other lane's basket.
 10. A pairing reservation held by one call cannot be used by a second call.
 11. After Reset on a paired lane, the previous call cannot reconnect to the new generation and its old cards and actions are refused.
-12. Two solo calls placed at the same time each start at ₹1,140 and changes on one do not affect the other.
+12. Two solo calls placed at the same time each start with an empty bill and are scanned independently. A bill that its caller does not change reaches ₹1,140, and changes on one do not affect the other.
 13. Pressing 9 or 8 on a staffed call creates no simulated cashier and no command.
 14. A key other than 0, 1 or 2 at the welcome gets the fixed prompt for a key with no action and selects no mode.
 15. With no choice at the welcome, the choices are repeated after 8 seconds of silence, the second time with the keys 1 and 2; after two unanswered repeats the call says goodbye and ends.
@@ -306,13 +307,55 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 
 **Verified by:** T03, T04.
 
-### F03 Watches, alerts, pause and repeat
+### F03 Bill read aloud, watches, alerts, pause and repeat
 
-**Requirement.** The shopper can follow one item, turn repeat and discount alerts on or off, stop a watch, pause speech interpretation and repeat an answer.
+**Requirement.** The shopper hears the bill by itself, as it is scanned, and decides how much of it is read. The shopper can also follow one item, turn repeat and discount alerts on or off, stop a watch, pause speech interpretation and repeat an answer.
 
-**Behaviour**
+**Behaviour: the bill is read aloud**
 
-- The call stays quiet during routine scans unless the shopper has opted in.
+- From the link on, and in a solo demo from its start, the call reads the bill without being asked. This is the default.
+- It reads the items that are already on the bill, then each scan, each quantity that changes, each item that is taken off, and each discount that is put on or taken off. It reads the total when nothing has changed for a moment: about 2 seconds (`BILL_TOTAL_PAUSE_MS`) after the last change and after the last line. A total that has not changed is not said again.
+- An item scanned for the first time is read with its name, size and price: “Rice, five kilos, four hundred rupees.” With more than one, the quantity and the price of the line are said: “Instant coffee again. Two packets now, four hundred eighty rupees.” A removal is “Bread was taken off your bill.” A discount is “Rice now has a discount of forty rupees. It costs three hundred sixty rupees now.” The size is left out when several items are told in one line, and when the items already on the bill are read at the start.
+- An offer of the store that is not on the bill yet is told once, with a total: “Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.” The last sentence is left out while a request is open.
+- The words are neutral. A second packet is stated as a fact, never as a mistake. The sentences are templates filled from the register. The language model has no part in the reading.
+- It keeps up. What is said is worded from the bill as it stands at that moment. When scans come faster than speech, up to four changes are told in one sentence and more in the next: “Bread, one hundred rupees, and tea, one hundred sixty rupees.” Nothing is left out. An item that came and went before anything was said of it is not named. The same event delivered twice changes nothing.
+- The items already on the bill are read three to a line. When there are more than six, the call asks “Shall I go on?” after the sixth. With no answer it goes on by itself after 8 seconds. A clear no leaves out the rest of the items; the total follows.
+- After the first total the call says, once in a call, “You can ask me anything about it, or say only totals, or stop reading.” It is not said to a shopper who has already set the reading.
+
+**Behaviour: the shopper comes first**
+
+- Speech or a key stops the line that is being said. The answer comes first. What was not told follows after it. The reading waits while the caller is speaking and for 1.5 seconds (configurable) after.
+- A line that was cut off counts as not told, and what it was about is said again, as the bill is then. A line counts as told when it is over and nothing cut it off. When the platform does not report the end of a line, as with the default settings, the call goes by the estimated time of its words. So “told” never proves that the shopper heard it.
+- After three lines in a row that were cut off without a word or a key, for example by noise, each further try waits for 5 seconds of quiet and says one sentence. Nothing is given up.
+- Nothing of the bill is read between the question of a request, or an offer to withdraw, and its answer ([section 6.5](#65-confirmation-discipline)). The reading has the lowest place in the queue ([section 6.6](#66-announcement-queue)). A notice, an outcome or an answer waits at most for the one line that is being said.
+- When the register's feed is lost, that is said first, and nothing is read from an old bill. Once the bill can be read again, the call tells what has changed.
+- Each change is told once. When the outcome of a request, an answer or a correction has told it, the reading does not tell it again.
+
+**Behaviour: how much is read**
+
+- The shopper says it, at any time outside the keypad menu and a pause, also while a request waits for its yes. The question is then read again, and nothing is sent or cancelled. Common wordings need no language model ([section 6.2](#62-key-map)). No key does it.
+
+| Setting | Said, for example, as | The call answers |
+|---|---|---|
+| Every item (the default) | “Read every item”, “keep reading” | “From now on I will read every item as it is scanned.” |
+| Only the total, when it changes | “Only totals” | “From now on I will read only the total, when it changes. To hear every item again, say read every item.” |
+| Nothing by itself | “Stop reading”, “be quiet” | “From now on I will read the bill only when you ask. To hear every item again, say read every item.” |
+
+- When the shopper goes back to every item, what has changed in between is told in one go, not change by change.
+- While every item is read anyway, “read every item” or “read the items” reads the whole bill now and sets nothing. “Keep reading”, and words about what is to come, such as “from now on, read every item”, stay the setting. So does any of them on an empty bill.
+- “What did I miss?” tells, at every setting, what of the bill the shopper was not told, then the total. It goes by the call's record of what was told, so it includes what was cut off, turned down or left out. With nothing left it says “Nothing is new on your bill.” and the total.
+- “Stop” alone ends the line that is being said, and sets nothing. After a line with items, also within 5 seconds after its end, the items that were unread by then are left out of the reading. This is the shopper's own choice. The total and every later scan are still read. “What did I miss?” and the offer when the basket is marked ready still tell what was left out. To a question that waits, “stop” is a no.
+- Pausing the listening does not stop the reading ([section 6.7](#67-pause-mode)).
+
+**Behaviour: when the basket is marked ready**
+
+- The call says how many items are on the bill, what was taken off and the review total, and asks “Shall I read every item?” A clear yes reads the whole bill, six items at a time. A clear no gets “All right.” The offer is made only when a yes would be taken and an item is there to read. Otherwise the line ends with how to hear it again ([section 6.8](#68-fixed-lines)).
+- When items were not read by then, the line comes first. With no answer, the rest is read after 8 seconds. After a yes nothing is read twice. After a no the rest is left out.
+- When an item changes while that line is still being said, the call first says that the earlier review total no longer stands. While every item is read, it then tells the change once: how many there are, the price of the line and any discount, or that the item is no longer on the bill. At the two other settings it corrects the quantity alone.
+
+**Behaviour: alerts, watches, pause and repeat**
+
+- Repeat alerts, discount alerts and the watch are for a shopper who has turned the reading down. While every item is read they can be set, but say nothing of their own, because the reading tells each change. The reply to such a setting then ends “For now I read every item and every change anyway.” The points below on what alerts and the watch say hold once only the totals, or nothing, is read.
 - Repeat alerts and discount alerts are opt-in and can be turned off.
 - On opt-in, the call briefly mentions matching quantities already present.
 - The shopper can follow (watch) one item at a time and stop the watch. Following a second item replaces the first.
@@ -320,20 +363,20 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Alerts are neutral and are spoken only for genuine changes the shopper opted into. Duplicate events produce no alert.
 - Alerts are switched on and off by speech only, so they cannot be changed while speech is paused.
 - Fast updates are coalesced: updates within 750 milliseconds (configurable) produce one announcement. One logical change produces one announcement, even when a watch and a request both match it. When the change also makes false a value the call is still saying, and the announcement does not give the new value itself, the call corrects that value in a line of its own. That line leaves out the answers that the announcement has already given; a corrected line price still names the quantity, and any discount, it is for. After a count, a sum or a comparison, a change of any line it was worked out from is corrected.
-- A request outcome is announced even when alerts are off.
+- A request outcome is announced also when alerts are off and nothing is read.
 - Optional alerts are held while the caller is speaking. They wait for a quiet window of 1.5 seconds (configurable) after the caller stops speaking.
-- In pause mode optional alerts are not spoken; request outcomes still are.
+- In pause mode optional alerts are not spoken; the reading, as it is set, and request outcomes still are.
 - Once a call is connected to a bill, staffed or solo, `*` pauses or resumes speech interpretation, except in the keypad menu. “Stop listening” pauses it too. Pause rules are in [section 6.7](#67-pause-mode).
 - 7 repeats the last answer with amounts refreshed from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer. They also say it in place of an answer that said a request was not withdrawn, once that request has been withdrawn, approved or closed, or another request has been sent. 7 and a spoken repeat pass over the keypad menu's lines, “You have left the keypad menu.” among them, and say the last answer that is not one of them; a line that closes the menu for another reason, such as that the bill cannot be read, is repeated.
 - Help and repeat work without the language model, by key (0 and 7) and by voice. 0 and “which keys” say the keys. “Help” and “What can I say?” give examples of what to say ([section 6.2](#62-key-map)).
 
 **Acceptance criteria**
 
-1. With alerts off, scanning an item produces no speech.
-2. With repeat alerts on and a basket started empty, scanning bread a second time produces exactly one alert.
-3. Redelivering the same register event produces no second alert.
+1. At the default setting, with alerts off, scanning an item is read aloud once, with its name, size and price, and then the new total. With only totals read, a scan produces the new total alone. With nothing read and alerts off, it produces no speech.
+2. With repeat alerts on and a basket started empty, scanning bread a second time produces exactly one announcement: the line of the reading while every item is read, the alert once the reading was turned down.
+3. Redelivering the same register event produces no second alert and no second reading.
 4. Turning on repeat alerts on the sample basket produces a brief mention that two packets of instant coffee are present.
-5. While coffee is watched, scanning other goods produces no alert and a change to coffee produces one.
+5. While coffee is watched and nothing is read, scanning other goods produces no alert and a change to coffee produces one.
 6. When a watched item is also the target of a verified request, exactly one announcement is spoken.
 7. After the watch is stopped, a change to that item produces no alert.
 8. With alerts off, a verified request outcome is still announced.
@@ -343,8 +386,21 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 12. After `*`, spoken input is not acted on and keypad keys still work; pressing `*` again restores speech.
 13. Following a second item replaces the watch on the first; a change to the first item then produces no alert.
 14. Removing the watched line produces one announcement and ends the watch; re-adding that item produces no watch alert.
-15. While paused, a matching scan produces no optional alert, and a request outcome is still announced.
-16. An optional alert is not spoken until 1.5 seconds after the caller stops speaking.
+15. While paused, a matching scan produces no optional alert. What the setting of the reading has read is still read, and a request outcome is still announced.
+16. An optional alert or a line of the reading is not spoken until 1.5 seconds after the caller stops speaking.
+17. Without anything being asked or set, the call tells every item, its quantity when there is more than one, its price, every quantity that changes, every removal, every discount put on or taken off, and the total after a pause. An offer that is not on the bill is told once.
+18. When several items are scanned while the call speaks, each is told once in the lines after it, alone or together with others, from the bill as it stands then. None is left out.
+19. An item scanned and removed before anything was said of it is not named.
+20. Speech or a key stops the line that is being said. The caller is answered first, and what was not told follows.
+21. Nothing of the bill is read between the question of a request, or an offer to withdraw, and its answer. A change made in that time is told after it.
+22. A lost feed is said before anything else of the bill. No line is read from an old bill, and what has changed is told once the bill can be read again.
+23. “Only totals”, “stop reading” and “read every item” change what is read, without the language model. None of them sends, cancels or withdraws a request.
+24. After a change from nothing, or only totals, back to every item, the difference is told once.
+25. “What did I miss?” tells what was not told and the total. Asked again at once, it says that nothing is new.
+26. “Stop” over a line of the reading ends it and sets nothing. The next scan is read.
+27. After three lines in a row that were cut off without a word or a key, the next try comes only after 5 seconds of quiet, and nothing is given up.
+28. At Ready the call says how many items are on the bill, what was taken off and the total, and offers to read every item. A yes reads each item once, and a no reads none.
+29. The reading makes no request to the language model and never calls a repeated quantity a mistake.
 
 **Verified by:** T05, T12.
 
@@ -477,10 +533,16 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Ready, and an End that names READY on a READY basket ([section 7.3](#73-cashier-action-rules)), are refused at the moment they are pressed while an approved change is being written to the register or is not confirmed. A press refused this way has no effect later: the cashier presses again once the request has closed.
 - Editing a ready basket, including applying a requested change, returns it to scanning, withdraws the previous review total and announces the update.
 - A request that ends without a cashier decision becomes EXPIRED with the reason recorded (see [section 7.6](#76-state-rules)).
+- When the basket is marked Ready, the call says how many items are on the bill, what was taken off and the review total, and offers to read every item ([F03](#f03-bill-read-aloud-watches-alerts-pause-and-repeat)).
 - Nothing ever says paid or payment verified.
 
 **Solo mode**
 
+- The bill begins empty. The simulated cashier scans five items from a fixed list, one by one, through the same register commands as a person: instant coffee, rice, instant coffee, bread, tea. When the caller changes nothing, the total is then ₹1,140. The call reads each scan as on a staffed call ([F03](#f03-bill-read-aloud-watches-alerts-pause-and-repeat)).
+- The next item is scanned about 1 second after the last line is over, while the caller is quiet. The scans wait while the caller speaks and until they are answered. They also wait for as long as the keypad menu is open, a readback or an offer to withdraw waits, or a request is open. Sounds and words that come to nothing hold a scan for about 20 seconds at most. While speech is paused, sounds hold nothing.
+- An item that the register refuses is tried three times in all and then left out. The caller hears nothing of it, and the demo goes on with the next item.
+- An item that the caller had taken off, and that is still to come on the list, is scanned in its turn.
+- “I'm finished”, or 8, before the last scan and with no request open gets “The simulated cashier scans the rest first. Then you will hear the review total.” The rest is scanned quickly and read together. Then the basket is marked ready by itself, once, and the review total follows. A question in between is answered first. A request for a change ends the wish to finish, and the caller says it again later.
 - After a confirmed submission the simulated cashier acknowledges delivery into its own inbox, and the call says “The simulated cashier received your request and is checking it.”
 - The simulated cashier then begins its review by itself, about 5 seconds after that line and anything said after it are over. Anything the caller does in that time starts the 5 seconds again. The review does not begin while the call is still working out what the caller said, nor while an offer to withdraw waits. From 30 seconds after the receipt only a waiting offer holds it back. A request is reviewed once.
 - While the request is delivered, 6, and asking for the status in speech, say “The simulated cashier received your request and is checking it.” and then offer to withdraw it. When the caller ends that offer with a clear no or 2, the call says “Your request was not withdrawn and is still open.”, and the review can then begin.
@@ -489,8 +551,8 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - In a rice discount review it applies the fixture's ₹40 offer if eligible and not already present. Any other review ends as reviewed with no change, and the caller hears that in a sentence about the item.
 - It never declines. In solo mode a decline is the shopper's own cancel or withdrawal.
 - After a resolved request the call says “Ask about another item, or say, I'm finished.” While speech is paused it says “Speech is paused. Press star to resume, or 8 for the review total.” instead. Neither is said where finishing would not give the review total at that moment.
-- Key 8, or “I'm finished” in speech, marks the synthetic checkout ready only when no request is open. “I'm finished” and a few phrases like it are read from a closed list, so they work without the language model. They never mean payment. While a readback or an offer to withdraw waits for its answer, these words do not finish, and they send, cancel and withdraw nothing. The call says “I can't help with that.” and reads its question again, with the one exception in [section 6.5](#65-confirmation-discipline).
-- After the review total and a repeat offer, the call ends after about 10 seconds of quiet. Any speech or keypress during that quiet cancels the countdown and returns to the conversation.
+- Key 8, or “I'm finished” in speech, marks the synthetic checkout ready only when no request is open and every item of the list is scanned. “I'm finished” and a few phrases like it are read from a closed list, so they work without the language model. They never mean payment. While a readback or an offer to withdraw waits for its answer, these words do not finish, and they send, cancel and withdraw nothing. The call says “I can't help with that.” and reads its question again, with the one exception in [section 6.5](#65-confirmation-discipline).
+- After the review total, which ends with the offer to read every item, the call ends after about 10 seconds of quiet. It does not end while something of the bill is left to read. Any speech or keypress during that quiet cancels the countdown and returns to the conversation. So does a yes to the offer: the bill is read, and the call then does not end by itself.
 
 **Acceptance criteria**
 
@@ -519,6 +581,11 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 23. A request sent while the basket is READY leaves the basket READY, and End is refused while that request is open.
 24. If the cashier applies that request, the basket returns to scanning, the review total is withdrawn and the update is announced.
 25. In solo mode, speech or a keypress during the closing quiet cancels the countdown and the call continues.
+26. In solo mode the bill begins empty, and the simulated cashier scans instant coffee, rice, instant coffee, bread and tea, one by one. When the caller changes nothing, the total after the last scan is ₹1,140.
+27. In solo mode nothing is scanned while the caller is being answered, while a readback or an offer to withdraw waits, or while a request is open. The scans go on afterwards.
+28. In solo mode, “I'm finished” or 8 before the last scan, with no request open, leads to the review total by itself once every item is scanned and read.
+29. In solo mode, an item that the register refuses three times is left out, and the next one is scanned.
+30. In solo mode the call does not end by itself while something of the bill is left to read.
 
 **Verified by:** T07, T08, T09, T10, T11.
 
@@ -566,7 +633,7 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 **Behaviour**
 
 - Background speech and the cashier's own speech do not count as consent, with one accepted exception. The call cannot tell who spoke, so a clear yes from someone nearby, said after the question has ended, can count as the caller's ([section 6.5](#65-confirmation-discipline)).
-- An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
+- An interruption stops the current message. An interrupted request outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert or line of the reading, and on 6 or 7. A line about an open state is not replayed once the request has left that state; the newer status is said instead.
 - Earlier model turns are discarded on interruption, pause, new input or reset.
 - On model timeout, invalid output or repeated ambiguity, the call gives a short recovery prompt. [F04](#f04-clarification-and-request-types) says when it gives the keypad options too. The whole correction can be finished by keypad. An answer of the model that arrives after that prompt is dropped.
 - On hang-up, reset or cancellation of the lane: the pairing is revoked, drafts are cleared, and a request that is QUEUED, DELIVERED or DISCUSS becomes EXPIRED with the reason recorded and its card disabled. A draft is also cleared when the cashier completes the checkout (End from READY).
@@ -656,11 +723,11 @@ Each feature lists the requirement, its behaviour, acceptance criteria and the t
 - Normal replies are one or two short sentences. A list, or the answers to several questions, can be longer ([F02](#f02-bill-queries)).
 - Rupees and paise are spoken in words, using Indian numbering, including amounts of one lakh and above.
 - Unit price and line price are always distinguished.
-- Repeats are stated as facts: “Two packets are on the register”, not a diagnosis of a duplicate mistake.
+- Repeats are stated as facts: “Two packets are on the register” or “Instant coffee again. Two packets now, four hundred eighty rupees.”, not a diagnosis of a duplicate mistake.
 - “No item discount is listed” is spoken only with fresh and complete discount data, when the store's offers can be read and none waits. The words are “No item discount is listed on your bill.” or, for one item, “No item discount is listed for bread.” Unknown data and zero are different.
 - Totals are read from the current snapshot, never hardcoded.
 - Every spoken fact comes from a template filled after validation.
-- The call asks for speech first. Every step can be done by speech, with three exceptions. Only `*` turns speech back on after a pause. The keypad menu takes only keys. While the language model is not available, questions about the bill and new requests need keys. Alerts and following an item have no key, so they cannot be changed until the model is back. Whether a line names a key depends on what it follows:
+- The call asks for speech first. Every step can be done by speech, with three exceptions. Only `*` turns speech back on after a pause. The keypad menu takes only keys. While the language model is not available, questions about the bill and new requests need keys. Alerts and following an item have no key, so they cannot be changed until the model is back. How much of the bill is read has no key either, but the sentences in [section 6.2](#62-key-map) set it without the model. Whether a line names a key depends on what it follows:
   - In answer to speech, and in what the call says by itself, no key is named until the call has failed to understand the caller twice in a row, or the caller asks for the keys.
   - In answer to a key, the line can name the keys of that part of the call. The keypad menu always says its keys aloud, also in answer to speech.
   - While speech is paused, lines name keys, since nothing said is acted on then.
@@ -720,6 +787,11 @@ Once the call is connected to a bill, it also takes these short sentences, and a
 | “Repeat” | Does what 7 does | Reads the question again, as 7 does |
 | “The status”, “What is the status of my request?” | Does what 6 does | Says the status, then reads the question again. While the request can still be withdrawn, an offer to withdraw it is made afresh instead, as after 6 |
 | “Stop listening” | Pauses speech, as `*` does | Pauses speech, as `*` does: a request that waits is cancelled, and an offer to withdraw ends with the request kept |
+| “Only totals”, “just the total” | Reads only the total from then on, when it changes ([F03](#f03-bill-read-aloud-watches-alerts-pause-and-repeat)) | Changes the setting, then reads the question again |
+| “Stop reading”, “be quiet” | Reads the bill only when asked from then on | Changes the setting, then reads the question again |
+| “Read every item”, “keep reading” | Reads every item from then on. While every item is read anyway, “read every item” reads the whole bill now | Changes the setting, then reads the question again |
+| “What did I miss?” | Says what of the bill was not told yet, and the total | Says it, then reads the question again |
+| “Stop”, “that's enough” | Ends the line that is being said, and sets nothing. To “Shall I go on?” it is a no | It is a no |
 
 A key with no action in the current context gets one short fixed prompt that points to what 0 does there, where 0 does anything, at most once in 10 seconds. The exceptions are 8 and 9 on a staffed call, which are ignored silently; star while a quantity is typed, which clears the digits without a word; and digits other than 1, 2 and 7 while a request waits, which do not get this prompt.
 
@@ -759,11 +831,11 @@ A request is sent, and an open one is withdrawn, only by a clear spoken yes or a
 - The consent gate arms only after the readback has finished playing plus a guard window (default 300 ms, configurable). Digits other than 2 that arrive before the gate arms are discarded. A 2 or a clear spoken no cancels the draft at any time, before the gate arms as well as after. Cancelling sends nothing.
 - A consent is single-use and bound to this call, this draft and the target version.
 - Partial transcripts, unclear answers, and stale or pre-entered keys are never consent.
-- A fresh 1 after a finished readback sends, also when the call has said something by itself since, such as an alert. There is one exception: the call is still working out what the caller said since the readback began. A 1 pressed in that wait is treated like a yes that did not count. It sends and withdraws nothing, the call says “Nothing was sent yet. Let me ask again.” or, for an offer to withdraw, “Your request was not withdrawn yet. Let me ask again.”, and it reads the question again. Only an answer after the new reading counts. Until that reading has begun, every key but 2 and `*` does nothing, and the call says nothing more for it. So a quick double press in that wait sends nothing.
+- A fresh 1 after a finished readback sends, also when the call has said something by itself since, such as the connection notice. There is one exception: the call is still working out what the caller said since the readback began. A 1 pressed in that wait is treated like a yes that did not count. It sends and withdraws nothing, the call says “Nothing was sent yet. Let me ask again.” or, for an offer to withdraw, “Your request was not withdrawn yet. Let me ask again.”, and it reads the question again. Only an answer after the new reading counts. Until that reading has begun, every key but 2 and `*` does nothing, and the call says nothing more for it. So a quick double press in that wait sends nothing.
 - Words that the call answers with a question back count as not worked out, so the wait goes on after them. The wait ends when the readback is read again for any reason but an interruption, or when the call works out the words that the caller says next. A 1 that came too early, as in the point above on the gate, ends it too, but not once the call has asked a question back. If a silence has had the question read again and the call only then answers the earlier words with a question back, the wait starts again.
 - An interruption cancels the readback and the pending confirmation, and the readback is replayed. Words that the platform reports as begun, but not finished, in the guard window after the message count as one too, and a 1 then counts only after the new readback. A yes that comes before the new readback is still judged against the question that was heard, by the conditions below ([TRD.md](TRD.md), section 9.4).
 - Playback completion is judged from ConversationRelay playback events and serialised turns. Sending the last text of a message does not prove it finished playing.
-- If completion is uncertain, the gate stays closed and the question is read again, at most twice in a row unless a key asks for it. With the default setting, `PLAYBACK_TRACKER=fail-closed`, completion is always treated as uncertain on a phone call, so no request can be sent or withdrawn on it, by voice or by key. Pairing, questions and alerts still work. The other value, `event`, judges completion from the platform's playback events and would let a request through. Live calls have shown what those events say, and the observations are recorded in [first-live-call.md](evidence/first-live-call.md), so `event` may be set ([TRD.md](TRD.md), sections 17 and 20). It is not the default, and no phone call has sent or withdrawn a request with it. The keypad test flow (`VOICE_FLOW=probe`) sends no request with either value.
+- If completion is uncertain, the gate stays closed and the question is read again, at most twice in a row unless a key asks for it. With the default setting, `PLAYBACK_TRACKER=fail-closed`, completion is always treated as uncertain on a phone call, so no request can be sent or withdrawn on it, by voice or by key. Pairing, the reading of the bill, questions and alerts still work. The other value, `event`, judges completion from the platform's playback events and would let a request through. Live calls have shown what those events say, and the observations are recorded in [first-live-call.md](evidence/first-live-call.md), so `event` may be set ([TRD.md](TRD.md), sections 17 and 20). It is not the default, and no phone call has sent or withdrawn a request with it. The keypad test flow (`VOICE_FLOW=probe`) sends no request with either value.
 - In a call typed at a terminal for local development, the terminal reports when a line has been shown to its end, so a request can be sent there, by a typed yes or a 1. That proves nothing about a phone call.
 - Speech that interrupts a readback, other than a clear no, cancels the pending confirmation, and the readback is replayed. The draft itself stays. If the speech is a new request, it replaces the draft and the new request is read back, as said below under “An unclear answer”.
 - After three interrupted readbacks of the same draft, the call stops replaying, says that nothing was sent (for an offer to withdraw, that the request was not withdrawn), and offers “repeat” or 7 to hear the request again, “no” or 2 to cancel it, or the keypad menu. While factual replies are withheld, the offer for “repeat” and 7 is to try again. Words that the call answers, refuses, cannot help with or did not catch have the question read again all the same, as said below under “An unclear answer”, within the same 45 seconds. A sound without words, such as a cough, does not.
@@ -776,7 +848,7 @@ A request is sent, and an open one is withdrawn, only by a clear spoken yes or a
 1. The platform handed the words over as a final transcript.
 2. The whole answer is a yes from a closed list, such as “yes”, “yes please”, “okay yes” or “go ahead”. “Send it” is on the list for a request, and “withdraw it” for an offer to withdraw. “Okay”, “sure” or “right” alone is unclear (what follows is under “An unclear answer”). A yes with other words, apart from a few polite ones such as “please” or “thank you”, does not count. Neither does one that trails off, such as “yes, um”, or a question.
 3. The whole message had finished playing without an interruption, the guard window after it had passed, and the words came late enough after the question to have been begun after it. With the defaults the word “yes” has to reach the call 3.42 seconds or more after the end of the question, and each further word, as in “yes please”, adds 0.6 seconds. When the platform reports the end of the question by itself, the time runs from there, so the sentence that follows the question is part of it. Otherwise it runs from the end of the whole message. A first sign of the answer is against the yes when it comes before the guard window after that end has passed, or in the first 0.3 seconds after the window. So is another final transcript less than 2.52 seconds before the answer. These times are provisional, and the rule rests on two assumptions: about how fast the platform hands words over, and about when it reports that the question has been played. It also takes the guard window to be enough for the time that sound needs to reach the caller and to come back, which has not been measured. [TRD.md](TRD.md#91-input-modes-and-turns), section 9.1, gives the rule in full, both assumptions and what was measured.
-4. The call has said nothing else since the question, except “Please say yes or no.” An answer, an alert, a status or help in between is enough for a yes not to count.
+4. The call has said nothing else since the question, except “Please say yes or no.” An answer, the connection notice, the outcome of a request or help in between is enough for a yes not to count. Alerts, corrections and the reading of the bill wait until the question is answered ([section 6.6](#66-announcement-queue)).
 5. The call is not still working out something that the caller said before.
 6. The item on the bill, or the request to be withdrawn, is as it was when the question was read.
 7. The 45 seconds are not up.
@@ -853,14 +925,21 @@ Priority, highest first:
 2. Confirmed request outcome.
 3. Direct answer.
 4. Optional alerts.
+5. The reading of the bill.
 
 Rules:
 
-- The call never talks over the customer. Optional alerts are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
+- The call never talks over the customer. Optional alerts and lines of the reading are held while the caller is speaking and wait for a quiet window of 1.5 seconds (configurable) after the caller stops.
+- The reading is said one line at a time. Each line is put together from the bill as it is sent, and only once the line before it is over and nothing else waits. So whatever comes before it in this order waits at most for the one line that is being said.
+- While a request or an offer to withdraw waits for its answer, the call holds back every line of the reading, every optional alert, each announcement about the item that is followed, and the correction of a value that it has already said. It does so while speech is paused too. A line that is held back keeps nothing else waiting. Once no question waits any more, it is put together from the bill as it is then, and comes after what the call says to the answer. It is left out when another line has told the value meanwhile, or when the bill is back to what the shopper knows. That following an item has ended is told all the same. Should the call be unable to tell whether a question waits, it says a correction and holds back the rest ([TRD.md](TRD.md), section 9.2).
+- Some lines can still come between the question and the answer: the connection notice, the outcome of a request, what the call says when the basket is marked ready or is edited after that, and the notices that a request was not received yet or keeps the basket from being marked ready. A spoken yes after one of them does not count, and the question is read again. A fresh 1 still counts ([section 6.5](#65-confirmation-discipline)).
+- What a line said counts as told once the line is over and nothing cut it off. The platform can report the end of a line. Where it reports nothing, as with the default settings, the line is over when the estimated time of its words has passed. A key ends a line at once. A line that was cut off, or that the platform refused, has told nothing, and what it was about is said again.
 - Fast updates are coalesced: updates within 750 milliseconds (configurable) yield one announcement. One logical change yields one announcement, even when a watch and a request both match. When the change also makes false a value the call is still saying, and the announcement does not give the new value itself, the call corrects that value in a line of its own. That line leaves out the answers that the announcement has already given; a corrected line price still names the quantity, and any discount, it is for.
-- That correction takes an optional alert's place in this order and waits like one, but no alert setting turns it off. While speech is paused it is said as a direct answer, so it comes before an interrupted outcome that waits to be said again. An optional alert about the same change that the pause holds back is said once speech is on again; a quantity or a discount that the correction has already given is then heard a second time.
+- While every item is read, a value whose line was heard to its end, by the platform's report, is not corrected in such a line: the reading tells the new one. A value that is still being said is corrected, and then not read as well.
+- That correction takes an optional alert's place in this order and waits like one, but no alert setting turns it off. While speech is paused it is said as a direct answer, after every other answer that waits, so it comes before an interrupted outcome that waits to be said again. An optional alert about the same change that the pause holds back is said once speech is on again. A quantity or a discount that the correction has already given is then heard a second time, unless a question that waited for its answer had held that alert back as well.
 - Repeat refreshes amounts from the latest state. When a request's outcome is the last thing the call said, leaving out the keypad menu's lines, 7 and a spoken repeat say the latest request's status as it stands then, without the offer to withdraw it. They say it too in place of an answer that said “Nothing was sent.” when a request was sent after that answer. They also say it in place of an answer that said a request was not withdrawn, once that request has been withdrawn, approved or closed, or another request has been sent.
-- An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert, and on 6 or 7.
+- An interrupted outcome is kept for replay. It is replayed at the next pause in the conversation, before any optional alert or line of the reading, and on 6 or 7.
+- After a line of the reading, 7 and a spoken repeat say what that line was about again, from the bill as it is now.
 - Help and repeat work without the language model.
 - The welcome is ordinary tracked speech, like every other message. When a key or spoken words are handled before a waiting line has been sent, the call can say that line without a sentence that names a key or words to say, or not say it, where they would no longer do what the sentence says. The first time the welcome and the solo start line are said, the welcome's first three sentences, and the sentence that the cashier is simulated, are never left out for this reason.
 - The line after a dropped connection ([F08](#f08-recovery)) is not tracked speech: the platform says it in its own voice.
@@ -870,9 +949,10 @@ Rules:
 - Once a call is connected to a bill, staffed or solo, `*` pauses or resumes speech interpretation, except in the keypad menu. “Stop listening” pauses it as `*` does. Only `*` turns it back on.
 - In pause mode the application discards new speech, and the call asks the platform to let only keys, not speech, interrupt its messages. On the live calls, made with the keypad test flow, the platform did so: words spoken over the paused call did not cut it off, and keys did.
 - Request outcomes and keypad controls keep working. Optional alerts are not spoken.
+- Pausing the listening does not stop the reading: the bill is read on as the shopper has set it. It asks no “Shall I go on?” then, since no yes would be taken. To stop the reading, the shopper says “stop reading” before the pause or after it.
 - Entering pause cancels any unsent draft.
 - The pause message explains that the microphone may still send audio to the speech providers.
-- Alerts are switched by speech only, so they cannot be changed while speech is paused. The pause message says so.
+- Alerts are switched by speech only, so they cannot be changed while speech is paused. The pause message says so. The same holds for how much of the bill is read, which the message does not mention.
 
 ### 6.8 Fixed lines
 
@@ -884,8 +964,25 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | Second repeat of the choices after silence | “To try the demo, say demo. If you have a code from the cashier, say code. You can also press 1 for the demo, or 2 if you have a code.” |
 | Speech at the welcome that was not understood | “Please say demo to try the demo, or code if you have a code from the cashier.” From the second time in a row also: “You can also press 1 for the demo, or 2 if you have a code.” |
 | Two unanswered repeats of the welcome | “No choice was made, so this call will end now. Goodbye.” |
-| Start of a solo demo, with the sample question | “This is a solo demo, and the cashier is simulated. Ask about your bill, for example, how many coffees.” The first sentence alone when speech is paused, or the call has moved on, by the time it is said. |
-| The cashier has accepted the caller | “Connected. Ask about your bill, for example, what is my total.” The first sentence alone in the same cases. |
+| Start of a solo demo | “This is a solo demo, and the cashier is simulated.” |
+| The cashier has accepted the caller | “Connected.” |
+| After either of these, with nothing on the bill | “Nothing is scanned yet. I will read each item as it is scanned.” |
+| What is on the bill already, after either of them | On the sample bill: “Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.”, then “Tea, one box, one hundred sixty rupees.” |
+| An item scanned for the first time | “Instant coffee, two hundred grams, two hundred forty rupees.” With more than one: “Instant coffee, two packets of two hundred grams, four hundred eighty rupees.” With a discount: “Rice, five kilos, three hundred sixty rupees, after a discount of forty rupees.” |
+| A quantity that changed | “Instant coffee again. Two packets now, four hundred eighty rupees.” By more than one at once: “Instant coffee. Four packets now, nine hundred sixty rupees.” Fewer: “Instant coffee. One packet left on your bill, two hundred forty rupees.” |
+| An item taken off | “Bread was taken off your bill.” When it is scanned again after that: “Bread again. One loaf now, one hundred rupees.” |
+| A discount put on or taken off | “Rice now has a discount of forty rupees. It costs three hundred sixty rupees now.” “Rice no longer has a discount. It costs four hundred rupees now.” |
+| Several changes in one line | “Bread, one hundred rupees, and tea, one hundred sixty rupees.” |
+| A price that cannot be given | “Rice, five kilos, price unavailable.” |
+| The total, when the bill has changed | “Your current total is one thousand one hundred forty rupees.” The first time with an offer that is not on the bill: “Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.” While a request is open, the last sentence is left out. |
+| Once in a call, after the first total | “You can ask me anything about it, or say only totals, or stop reading.” |
+| “Read every item” as a setting | “From now on I will read every item as it is scanned.” |
+| “Only totals” | “From now on I will read only the total, when it changes. To hear every item again, say read every item.” |
+| “Stop reading” | “From now on I will read the bill only when you ask. To hear every item again, say read every item.” |
+| “What did I miss?”, nothing left to tell | “Nothing is new on your bill.”, then the total |
+| A reply about alerts or a followed item, while every item is read | Ends with “For now I read every item and every change anyway.” |
+| The bill was lost while a question was being worked out | “I cannot check your bill right now. Please ask me again in a little while.” When the bill can be read again as the line is sent: “I did not catch that. Please say it again.” Neither is said when the feed-loss notice came after the question, or while a request waits, whose question is then read again. |
+| A clear no to “Shall I go on?” or “Shall I read every item?” | “All right.” |
 | Code entry | “Please say the six-digit code from the cashier.” From the second failure on: “Please say the six-digit code from the cashier, or type it on the keypad.” |
 | Part of a code said, then quiet | “I heard three digits so far.” |
 | Spoken digits dropped | “Please say all six digits of the code.” From the second failure on: “Please say all six digits of the code, or type them on the keypad.” After a correction or star, “Let us start again.” comes first. |
@@ -898,7 +995,7 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | Wrong code, spoken | “That code was not accepted. I heard four, eight, two, one, five, six.”, then the prompt for the code |
 | Third wrong code | “That code was not accepted. Pairing is not available on this call.”, then the choices of the welcome. After a spoken code the digits that the call heard come between the two sentences. |
 | Words after the link that may have been begun before it, that came too soon after it, or whose beginning the call cannot tell; or a sound of the caller that ended a question still being worked out, with no words and no key for about 5 seconds after it ([F04](#f04-clarification-and-request-types)) | “I did not catch that. Please say it again.” From the second failure in a row on: “I did not catch that. Press the hash key for the keypad menu, or 0 for help.” |
-| “Help” or “What can I say?”, no question waiting | On the sample bill, staffed, no request open: “You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.” The examples are two items that are on the bill, or the same one twice when it is the only one. In a solo demo with no request open, “When you are done, say, I'm finished.” comes before the last sentence. While a request is open, “You can also ask how your request stands.” takes the place of the sentence on a change. While prices or discounts are incomplete, the first example is “is the rice on my bill”. With no items: “No items are on your bill yet. Once one is scanned, you can ask about it or ask for a change.”, then the last sentence. While the bill cannot be checked: “I cannot check the bill right now. Please ask again in a little while.” or, with a request open, “I cannot check the bill right now. You can still ask how your request stands.”, then the last sentence. |
+| “Help” or “What can I say?”, no question waiting | On the sample bill, staffed, no request open: “You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.” The examples are two items that are on the bill, or the same one twice when it is the only one. Before the last sentence there is room for one sentence on the reading or on the end of a solo demo. The sentence on the reading is “To hear less, say, only totals, or, stop reading.”, or “To hear every item again, say, read every item.” once the caller has turned the reading down. It is left out when the basket is marked ready. In a solo demo with no request open, it is said while the simulated cashier still has items to scan. Once its list is done, “When you are done, say, I'm finished.” takes its place. The call learns that the list is done from the simulated cashier's next answer, about 1 second after the last line is over. Where the platform does not report the end of a line, that is about 1 second after the estimated end. Until then help has the sentence on the reading. While a request is open, “You can also ask how your request stands.” takes the place of the sentence on a change, and the sentence on the reading follows it, in a solo demo too. While prices or discounts are incomplete, the first example is “is the rice on my bill”. With no items: “No items are on your bill yet. Once one is scanned, you can ask about it or ask for a change.”, then the sentence on the reading, or on the end of a solo demo, as above, and the last sentence. While the bill cannot be checked: “I cannot check the bill right now. Please ask again in a little while.” or, with a request open, “I cannot check the bill right now. You can still ask how your request stands.”, then the last sentence. |
 | “Help” or “What can I say?” while a request or an offer to withdraw waits for its answer | “You can say yes or no, or ask about your bill. To hear the keys, say, which keys.”, then its question again |
 | The same, once the call has said that it still cannot tell whether the caller heard the whole question ([section 6.5](#65-confirmation-discipline)) | For a request: “You can say no to cancel your request, or ask about your bill. To hear the keys, say, which keys.” For an offer to withdraw: “You can say no to keep your request, or ask about your bill. To hear the keys, say, which keys.” No question follows. |
 | “Help” or “What can I say?” while a request waits for its answer and the bill cannot be checked | “You can say no to cancel your request. To hear the keys, say, which keys.” The line in place of the readback, below, follows, or nothing once the call has said that it still cannot tell whether the caller heard the whole question. |
@@ -948,7 +1045,8 @@ The words the call says at these moments, as built. Item names, counts and amoun
 | FAILED | “The register could not make the change, because the checkout is closed.”; “The register could not make the change to instant coffee, because the quantity was out of range.”; “The offer could not be applied to rice.”; “The register rejected the change to instant coffee.” While the call is paired and the checkout is open: “You can make a new request.” |
 | Ready refused, a request is open | “Your basket cannot be marked ready yet, because your request for rice is still open. You can ask for its status.” While speech is paused, the last sentence is “Press 6 for its status.” |
 | End refused, or Ready on a basket already ready | “The checkout cannot be finished yet, because your request for rice is still open. You can ask for its status.” While speech is paused, the last sentence is “Press 6 for its status.” |
-| Review total | “Your basket is marked ready for checkout. Your current total is eight hundred sixty rupees. Say repeat to hear it again.” While speech is paused, the last sentence is “Press 7 to hear it again.” |
+| Review total | “Your basket is marked ready for checkout. Four different items are on your bill, one of each. Your current total is eight hundred sixty rupees. Shall I read every item?” With something taken off: “Two different items are on your bill, one of each. One item was taken off your bill, bread.” While speech is paused, or when a yes would not be taken, the last sentence is “Press 7 to hear it again.” In the keypad menu there is none. When a yes would be taken but the bill is empty or cannot be read, the older form is said, which gives no count and ends “Say repeat to hear it again.” After an edit, 7 says “Your basket is no longer marked ready.”, the total and the same last sentence. |
+| Solo, 8 or “I'm finished” before the last scan | “The simulated cashier scans the rest first. Then you will hear the review total.” |
 | Solo, 8 or “I'm finished” while a request is open | After “I'm finished”: “A request is still open, so the review total cannot start yet. You can ask for its status.” After 8, or while speech is paused: “A request is still open, so the review total cannot start yet. Press 6 for its status.” |
 | Solo, 9 with nothing waiting | “Nothing is waiting for the simulated cashier.” |
 | Solo, after a resolved request | “Ask about another item, or say, I'm finished.” While speech is paused: “Speech is paused. Press star to resume, or 8 for the review total.” |
@@ -1060,10 +1158,14 @@ The request deadlines and the pairing code validity are fixed by this specificat
 | Source stale | 15 s without heartbeat | Configurable | Last heartbeat | Factual replies withheld |
 | Idle cashier session | 30 min, warning 2 min before | Configurable | Last cashier action; does not run while a call is linked to the lane | Session expires |
 | Model timeout | 3 s starting value | Configurable | Request to the language model | Recovery prompt, with keypad options from the second failure in a row on |
-| Alert quiet window | 1.5 s | Configurable | Caller stops speaking | A held optional alert may be spoken |
+| Alert quiet window | 1.5 s | Configurable | Caller stops speaking | A held optional alert or line of the reading may be spoken |
+| Total of the reading | 2 s | Configurable | The last change of the bill, or the end of the last line of the reading if that is later | The total is read, if it has changed |
+| Question of the reading | 8 s | Fixed | “Shall I go on?” or “Shall I read every item?” is over, with no answer | The call reads on |
+| Quiet after three cuts | 5 s | Fixed | Last sign of sound, after three lines in a row were cut off without a word or a key | The next sentence is tried |
+| Next solo scan | about 1 s | Fixed | The last line is over and the caller is quiet | The simulated cashier scans the next item |
 | Coalescing window | 750 ms | Configurable | A register update | Updates within the window produce one announcement |
 | Solo review | about 5 s in which the caller does nothing | Fixed | Receipt line and anything after it spoken | The simulated cashier reviews the request; from 30 s after the receipt only a waiting offer to withdraw holds it back |
-| Solo call end | about 10 s of quiet | Configurable | Review total and repeat offer spoken | Call ends; any speech or keypress cancels the countdown |
+| Solo call end | about 10 s of quiet | Configurable | Review total spoken | Call ends, unless something of the bill is left to read; any speech or keypress cancels the countdown |
 
 ### 7.6 State rules
 
@@ -1190,6 +1292,6 @@ Not part of Hear My Cart:
 1. Live playback signals. The platform does not document the shape of its speaker and tokens-played events, any "playback finished" message, whether a keypress interruption emits an interrupt event, or whether digits pressed during playback are buffered. Seven live calls have shown the order of the events, that a key pressed over the call's speech cuts it off and brings an interrupt event, and that such keys are not held back. The four later ones have shown what the events say ([TRD.md](TRD.md#20-unverified-items-and-first-live-call-observations)). These observations are recorded in [first-live-call.md](evidence/first-live-call.md), so `PLAYBACK_TRACKER=event` may be set. The default stays `fail-closed`, which lets no live call send or withdraw a request, by voice or by key. How long after the platform's report a caller hears the end of a message was not measured. Still to be shown on a call: whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain “yes” is then taken. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 2. Pause mode on live calls. The platform kept speech from interrupting messages while speech was paused on the live calls made with the keypad test flow. Pause has not been tried on a live call with the conversation.
 3. Platform limits. Whether trial accounts can use ConversationRelay, and the maximum call duration, are unverified.
-4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet.
+4. Wording. Every line is built. [Section 6.8](#68-fixed-lines) and [section 7.4](#74-request-states) quote the main fixed ones. The live calls so far ran only the keypad test flow, so the conversation with these lines has not been heard on a phone yet. That holds for the reading of the bill too: whether its lines are easy to follow beside a real till, and how often noise cuts them off, is not known.
 5. Alerts during pause. Alerts are switched by speech only, so they cannot be changed while speech is paused, and the pause message says so. There is no key for alerts.
 6. Reading a request back again. An interrupted readback is read again 1.5 seconds after the caller's words are complete, or 5 seconds after the last sign of speech if their end is not reported. The 5 seconds were chosen without a live call.

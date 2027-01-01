@@ -1,14 +1,14 @@
 # Hear My Cart
 
-Hear My Cart is a phone voice agent that lets blind and low-vision shoppers hear, question and correct a grocery bill at a staffed checkout. The shopper calls from an ordinary phone, asks what the register shows, and can ask the cashier for a correction. The cashier decides, and the call says that the bill has changed only after the register shows the change.
+Hear My Cart is a phone voice agent that lets blind and low-vision shoppers hear, question and correct a grocery bill at a staffed checkout. The shopper calls from an ordinary phone and hears the bill as the cashier scans it: each item with its price, each change, each discount and the total, without asking. They can also ask about the bill, and can ask the cashier for a correction. The cashier decides, and the call says that the bill has changed only after the register shows the change.
 
 It is an entry for the Twilio Voice AI Hackathon. It uses synthetic data and a simulated register.
 
 ## Status
 
-- **It runs on your own computer today**, without a phone, a key or an account. A typed caller stands in for the phone, and the whole path works: pair with a lane, ask, request a change, have the cashier apply it, hear the new total.
+- **It runs on your own computer today**, without a phone, a key or an account. A typed caller stands in for the phone, and the whole path works: pair with a lane, hear the bill as it is scanned, ask, request a change, have the cashier apply it, hear the new total.
 - **The conversation has not been heard on a phone yet.** Seven live calls were made from 28 to 30 December 2026, all with the short keypad test call (`VOICE_FLOW=probe`), which sends no request. On the first three the one question asked got no answer in time. On the four later ones the language model answered in 1.0 to 1.3 seconds, and the 1 at the end of the keypad test was accepted. The other phone parts have been run only with scripted callers in automated tests.
-- **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a spoken yes or a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one, by voice or by key. It has run on phone calls only with the keypad test call. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
+- **By default no phone call can send a request to a cashier**, nor to the simulated cashier of a solo demo. With `PLAYBACK_TRACKER=fail-closed`, the default, the server never takes its own speech on a phone as finished, so it does not take a spoken yes or a 1 as consent. It says "I could not confirm that the message finished playing, so nothing was sent. I will read it again." Pairing, the reading of the bill, questions and alerts do not depend on this. With the other value, `event`, a phone call can send one, by voice or by key. It has run on phone calls only with the keypad test call. Neither a spoken yes nor a 1 has sent a request on a phone call yet.
 - **No check with a screen reader has been made yet.** Automated accessibility checks run in a browser.
 
 ## Quickstart
@@ -42,7 +42,9 @@ You read the welcome, one sentence at a time. Then type:
 
 You can say these too: `demo`, or `code`, then the six digits, then `yes` at the lane and `yes` or `no` after a readback.
 
-After that, wait about three seconds and try `How many coffees?`, then `Ask them to make it one.` When the whole readback has been shown, type `/1` to send the request, or count to four and type `yes`. In a solo demo, the simulated cashier then reviews it by itself, about 5 seconds after the call says that it was received; `/9` starts the review at once. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
+After that, type nothing for a while and watch the call read the bill. In a solo demo the bill begins empty, and the simulated cashier scans five items one by one. The call reads each, then the total of ₹1,140 and a last line on what you can say. That takes about 25 seconds, worked out from the speed at which the terminal shows the words. In a staffed call the items that you loaded are read at once. Scan another item on the register page, and the call reads it by itself.
+
+About three seconds after the last line, try `How many coffees?`, then `Ask them to make it one.` If you ask earlier in a solo demo, the answer is for what is scanned so far, and the scans go on after it. When the whole readback has been shown, type `/1` to send the request, or count to four and type `yes`. In a solo demo, the simulated cashier then reviews it by itself, about 5 seconds after the call says that it was received; `/9` starts the review at once. [Section 4 of the demo plan](docs/DEMO_PLAN.md#4-local-demo-without-a-phone) goes through both calls, from ₹1,140 to ₹860.
 
 ### The typed caller
 
@@ -51,7 +53,7 @@ After that, wait about three seconds and try `How many coffees?`, then `Ask them
 - **Hang up** with `/hangup`, Ctrl-C or the end of the input.
 - Every line it prints starts with `[mock call]`. `(more)` at the end of a sentence means that the call has not finished the line.
 - A 1 counts only after the whole readback has been shown, and a moment more (0.3 seconds by default). A 1 typed before that sends nothing, and the call says so. A `yes` needs a longer wait: count to four after the readback, then type it and press Enter. It does not count if you begin to type it before the readback has ended or in the first 0.6 seconds after it, if you press Enter less than about 3.5 seconds after it, or if the call has said anything since the question but "Please say yes or no." The call then asks again.
-- Typed lines from a file or a pipe wait until the call is quiet, which is about one second after its last line. A sentence waits longer, with the default settings about 3 seconds and 0.6 seconds more for each word (a digit counts as two), so that a `yes` after a readback and the first sentence of a demo count. To see what an early 1 does, type it at the keyboard.
+- Typed lines from a file or a pipe wait until the call is quiet, which is about one second after its last line. A sentence waits longer, with the default settings about 3 seconds and 0.6 seconds more for each word (a digit counts as two), so that a `yes` after a readback and the first sentence of a demo count. In a solo demo the call is also quiet between two scans, so a line from a pipe can be taken before the bill is complete. To see what an early 1 does, type it at the keyboard.
 - If no server is running, it says so and exits. It refuses to start when `APP_MODE` is `production`, or when a setting in its environment is not valid.
 
 A typed call is not a phone call. The server runs it in the same call session, but the terminal reports when a line has been shown to its end. On a phone call the server would have to work that out from the platform's messages, and by default it does not. So it does not show that a phone call can send a request.
@@ -69,6 +71,8 @@ It follows keyword rules:
 - a price or discount review: `Ask them to check the rice discount.`;
 - several of these in one sentence.
 
+How much of the bill is read needs no language model, so it works here too: `Only totals.`, `Stop reading.`, `Read every item.` and `What did I miss?`
+
 To most other sentences the call answers, on the sample bill, "I can't help with that. I can tell you what is on your bill, the prices and the discounts, and ask the cashier for a change. Say help for examples.", and from the second time in a row "I can't help with that. Press 0 for help." It cannot turn on alerts or follow an item, and no key does.
 
 ### The built page
@@ -84,11 +88,12 @@ The first command builds the register page into `apps/web/dist`. The second star
 
 - **Welcome.** It says that the caller is talking to an automated AI assistant and that the store is a simulation, asks them not to say personal or payment details, and asks for a choice: "demo" for a solo demo, or "code" for a staffed checkout. 1 and 2 do the same.
 - **Pairing.** The caller says or types the six-digit code that the cashier reads out, hears the lane and the store, and says "yes" or presses 1. The cashier then accepts. Until then the call says nothing about the bill.
-- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts and the offers that are not on the bill yet. Up to three questions in one spoken sentence are answered. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers can also turn on alerts and follow an item, by speech only.
+- **The bill, read aloud.** The call reads what is on the bill already, and then each item as it is scanned, each change, each discount and, after a short pause, the total. When scans come faster than it can speak, it puts them together and leaves none out. It is silent while the caller speaks, and reads nothing while a request waits for its yes. Callers say "only totals", "stop reading" or "read every item" to change how much is read, and "what did I miss" for what they did not hear.
+- **Questions.** By speech, or with 3 for the total, 4 for the latest changes and 5 for the discounts and the offers that are not on the bill yet. Up to three questions in one spoken sentence are answered. 7 repeats, 0 gives help, star pauses speech (but not in the keypad menu) and the hash key opens a keypad menu. Callers who have turned the reading down can turn on alerts or follow one item instead, by speech only.
 - **Requests.** A new quantity, a removal, a price review or a discount review. The call reads the request back as a question and says how to answer it. Only a clear "yes" or a fresh press of 1 after that sends it, and a clear "no" or 2 cancels it. The server decides whether a "yes" counts, never the language model: it must be the whole answer, and it must come late enough to have been begun after the question had ended. So wait until the call has finished speaking, then say a plain "yes". One said over the message, or one that comes so soon that it may have been begun too early, is asked for again. That can also happen to one said straight after the message. The 1 key has no such limit once the message has finished. [Section 6.5 of the features](docs/FEATURES.md#65-confirmation-discipline) has the whole rule, and [section 9.1 of the technical requirements](docs/TRD.md#91-input-modes-and-turns) says what it rests on. The call cannot tell who spoke, so a clear "yes" from someone nearby at that moment can count too; the cashier still decides. 6 gives its status and offers to withdraw it until the cashier approves it. On a phone call with the default settings nothing is sent; a typed call sends it.
 - **The outcome.** The cashier applies the change, checks with the shopper or declines. The call says that the bill has changed only after the register shows it.
-- **The end.** The cashier marks the basket ready, the call reads the total, and the cashier ends the call. Nothing is ever paid.
-- **Solo demo.** The caller gets a sample bill of their own. Once a request has been sent, the simulated cashier begins its review without being asked, about 5 seconds after the call says that the request was received. Anything the caller says or presses in that time starts the 5 seconds again, but 9 can start the review at once. "I'm finished" or 8 gives the review total. About 10 seconds of quiet after it end the call.
+- **The end.** The cashier marks the basket ready. The call says how many items are on the bill, what was taken off and the total, and offers to read every item. Then the cashier ends the call. Nothing is ever paid.
+- **Solo demo.** The caller gets an empty bill of their own, and the simulated cashier scans the sample items one by one, up to ₹1,140. Once a request has been sent, the simulated cashier begins its review without being asked, about 5 seconds after the call says that the request was received. Anything the caller says or presses in that time starts the 5 seconds again, but 9 can start the review at once. "I'm finished" or 8 gives the review total; before the last scan, the rest is scanned first. About 10 seconds of quiet after it end the call.
 
 Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge-guide.md) goes through the solo demo.
 
@@ -106,7 +111,7 @@ Every key is in the [keypad guide](docs/keypad.md). The [judge guide](docs/judge
 
 ## What the AI does
 
-The language model has one job: it turns a caller's sentence into a proposed list of questions and requests of fixed kinds, such as a question about the total or a request to make the coffee one. The server checks that proposal against a strict schema, the caller's own words and the current bill, and drops what does not fit. The server takes up one request at a time.
+The language model has one job: it turns a caller's sentence into a proposed list of questions and requests of fixed kinds, such as a question about the total or a request to make the coffee one. Or it says that the caller wants more or less of the bill read aloud. The server checks that proposal against a strict schema, the caller's own words and the current bill, and drops what does not fit. The server takes up one request at a time.
 
 The model never:
 
@@ -115,7 +120,7 @@ The model never:
 - chooses a lane or a call;
 - receives the code when the caller says or types it to pair, or the caller's number. At the welcome and during pairing the server reads speech itself, from fixed lists of words. It also removes long runs of digits from what the caller says before the model gets it.
 
-Keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call asks the caller to say it again, and names the keypad from the second failure in a row on. A correction can be prepared by keys alone.
+The reading of the bill, keys, totals, request status, confirmations and alerts that are already on work without it. If it is slow or fails, the call asks the caller to say it again, and names the keypad from the second failure in a row on. A correction can be prepared by keys alone.
 
 The chosen model is `claude-opus-5-5`. In one comparison run it read all 97 scripted sentences it was given as meant, with a median of 1106 ms. [Section 11.4 of the technical requirements](docs/TRD.md#114-model-choice) has the figures for the three models compared. They are times for typed text, not for a phone call. That run was made before a sentence could hold several questions and requests. The present form of the model's reply has not been tried on a live model yet.
 
@@ -140,15 +145,16 @@ State: one copy was deployed by hand on Railway on 22 December 2026, with `VOICE
 ## Limitations
 
 - **Requests from a phone.** With `PLAYBACK_TRACKER=fail-closed`, the default, a phone call never takes a readback as finished, so it sends no request, by voice or by key. The other value, `event`, judges that from the platform's speech events, in the order that live calls have shown. With it a phone call can send a request, but none has yet. It may be set for such calls only after the first live-call observations are recorded and the log of a live call has shown the platform's speaking events to say `on` and `off`. Both are done: [the record](docs/evidence/first-live-call.md) is filled in, and the logs of four calls have shown those values. Nothing sets `event` by itself, and the default stays `fail-closed`. How long after the platform's report a caller hears the end of a message was not measured. A call also still has to show whether the platform reports the end of a question by itself when another sentence follows it, and whether a plain "yes" is then taken. The keypad test flow (`VOICE_FLOW=probe`) sends no request with either value. Outside automated tests, every request so far came from a typed call or a development route, in local mode.
-- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to correct a value that changes while it is being said, to time the simulated cashier's review, to notice that nobody has answered a readback whose end it cannot tell, and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
+- **Timing by estimate.** The server estimates from the number of words how long a sentence plays. It uses this to read the bill one line after the other when the platform does not report the end of a line, to correct a value that changes while it is being said, to time the simulated cashier's review, to notice that nobody has answered a readback whose end it cannot tell, and to count the quiet at the end of a solo demo. After an interrupted readback it waits at most 5 seconds for the caller to finish. None of this has been compared with a real call.
 - **A repeated readback.** If the phone platform reports an error, the call may read a request twice. A yes or a 1 after the first reading then sends nothing.
-- **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the call does not say it again by itself; asking again gives it.
+- **The reading of the bill has not been tried on a phone call.** A line counts as told when it is over and nothing cut it off. With the default settings no end is reported, so the call goes by its estimate: it cannot know that the caller heard the line. "What did I miss" goes by the same record. Whether the lines are easy to follow at a real checkout, and how often shop noise cuts them off, is not known.
+- **A corrected value.** When a value changes while the call is saying it, the call then says the current one. If the caller cuts that off, the reading of the bill tells the new value. When the caller has turned the reading down, the call may not say it again by itself; asking again gives it.
 - **Limit on codes.** After three wrong codes a call goes back to the welcome. A caller can enter five codes in 10 minutes by default, and a correct one counts too. All typed calls of one server share those five.
 - **Memory only.** One process holds everything. A restart or deploy ends every call and lane.
 - **Quiet register.** If the page sends no signal for 15 seconds, the call says that there is a connection problem and gives no bill details until the signal is back. A browser may delay the signal of a hidden page that long, for example a page with another tab in front or in a minimised window, so keep the register page visible during a call. This has not been tried in a browser with this page.
 - **Shared limit on new lanes.** An address may open 10 new lanes in 10 minutes. Behind a host's proxy all visitors share that limit while `TRUSTED_PROXY_COUNT` is 0. The right value for the host is not known and has to be measured first.
 - **Response time.** No call has been measured.
-- **Alerts** can be changed only by speech, so not while speech is paused.
+- **Alerts, and how much of the bill is read,** can be changed only by speech, so not while speech is paused.
 - **English only**, one store, whole units, rupees. No voice is set. Twilio's reference says that the speech provider's default voice is then used.
 - **What others receive.** The speech and model providers may process and keep audio and text under their own terms, also while speech is paused. The server keeps no recording or transcript.
 

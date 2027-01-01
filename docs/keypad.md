@@ -2,7 +2,7 @@
 
 This page says what each key does in each part of a call, in the order a caller meets them. It describes the call as it is built now. You can speak instead at the welcome, when you give the code, when the call checks the lane, while you ask about the bill, and when the call asks whether to send or withdraw a request.
 
-A call is one of two kinds. In a solo demo the bill is a sample and the cashier is simulated. In a staffed call a person is the cashier, at a simulated register. The [judge guide](judge-guide.md) goes through the solo demo step by step.
+A call is one of two kinds. In a solo demo the bill begins empty and a simulated cashier scans a few sample items. In a staffed call a person is the cashier, at a simulated register. The [judge guide](judge-guide.md) goes through the solo demo step by step.
 
 ## What works on a phone call today
 
@@ -67,29 +67,33 @@ The call says "Waiting for the cashier to accept." No key does anything until th
 
 - **8 and 9**: The call says nothing.
 
-When the cashier accepts, you hear: "Connected. Ask about your bill, for example, what is my total." If the cashier rejects the call, or does not accept within 30 seconds, the call says that pairing did not complete and goes back to the welcome.
+When the cashier accepts, you hear "Connected.", and then what is on your bill. If the cashier rejects the call, or does not accept within 30 seconds, the call says that pairing did not complete and goes back to the welcome.
 
 ## Asking about the bill
 
 <!-- keypad: linked -->
 
-This is the main part of both kinds of call. You can speak or use these keys. If you may have begun to speak before the call was connected or the demo started, the call does not use those words and says: "I did not catch that. Please say it again." This can also happen to a sentence that was new: one that comes soon after the call was connected or the demo started, or one that you began within 2.52 seconds after other words. Hearing the first line out before you speak is mostly enough. If the call then fails to understand you a second time in a row, it names the keypad: "Press the hash key for the keypad menu, or 0 for help."
+This is the main part of both kinds of call. You do not have to do anything to hear your bill: the call reads each item as it is scanned, each change, and the total. Any key stops the line that is being said. The key is answered first, and what you missed comes after it. No key changes how much is read. Say "only totals", "stop reading" or "read every item" for that.
+
+You can speak or use these keys. If you may have begun to speak before the call was connected or the demo started, the call does not use those words and says: "I did not catch that. Please say it again." This can also happen to a sentence that was new: one that comes soon after the call was connected or the demo started, or one that you began within 2.52 seconds after other words. Hearing the first line out before you speak is mostly enough. If the call then fails to understand you a second time in a row, it names the keypad: "Press the hash key for the keypad menu, or 0 for help."
 
 - **0**: Help. Says the keys of this part of the call. Saying "which keys" does the same.
 - **3**: Says the total.
 - **4**: Says the latest changes to the bill, up to three.
 - **5**: Says the discounts on the bill, and the store's offers for items on the bill that are not on it yet.
 - **6**: Says the status of your last request. If that request is open and not approved, the call then offers to withdraw it. With no request sent, as on every phone call with the default settings, it says: "You have not sent a request on this call." In a solo demo, while the simulated cashier has your request and has not reviewed it, the status is "The simulated cashier received your request and is checking it." Asking for the status in speech does the same.
-- **7**: Says the last answer again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since. And it does that if the last answer said that your request was not withdrawn, and that request has since been withdrawn, approved or closed, or you have sent another.
-- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8, but while a request is open the last sentence is then "You can ask for its status."
+- **7**: Says the last answer, or the last line that read your bill, again, with amounts and quantities as they are now. If the last thing you heard was news of your request, it says the status of that request, without the offer to withdraw it. It also does that if the last answer said that nothing was sent and you have sent a request since. And it does that if the last answer said that your request was not withdrawn, and that request has since been withdrawn, approved or closed, or you have sent another.
+- **8** (solo demo): Has the simulated cashier mark the sample checkout ready, and says the review total. Before the last item is scanned it says "The simulated cashier scans the rest first. Then you will hear the review total.", and the review total follows by itself. While a request is open it only says: "A request is still open, so the review total cannot start yet. Press 6 for its status." Saying "I'm finished" does the same as 8, but while a request is open the last sentence is then "You can ask for its status."
 - **9** (solo demo): Has the simulated cashier review the request you sent at once. You do not need it: the review begins by itself about 5 seconds after the call has said that the request was received, if you do nothing in that time. With nothing waiting it says: "Nothing is waiting for the simulated cashier." On a phone call with the default settings it always says that.
 - **8 and 9** (staffed call): The call says nothing. Only the cashier can do these things.
-- **Star (\*)**: Pauses speech, so that what you say is not acted on. The microphone may still send audio to the speech providers. Keys still work. Press it again to turn speech back on.
+- **Star (\*)**: Pauses speech, so that what you say is not acted on. The microphone may still send audio to the speech providers. Keys still work, and the call goes on reading your bill. Press it again to turn speech back on.
 - **Hash (#)**: Opens the keypad menu, where you can ask for a change without speaking.
 
 You can say "repeat" for 7, "the status" for 6 and "stop listening" to pause speech. "Help" or "What can I say?" gives examples of what to say. All of these work without the language model. [Section 6.2 of the features](FEATURES.md#62-key-map) has the list.
 
 1 and 2 have no use here. A 1 in this part of the call never sends a request. In a staffed call, "I'm finished" changes nothing, and the call says: "The cashier finishes the checkout."
+
+The review total ends with "Shall I read every item?" Say yes to hear the whole bill. No key does that. While speech is paused, the last sentence is "Press 7 to hear it again." instead.
 
 In a solo demo, about 10 seconds of quiet after the review total end the call. Any key keeps it going. 8 says the review total again, and the 10 seconds then start again. So does 7, if the review total was the last answer you heard.
 
@@ -104,7 +108,7 @@ The menu names one item at a time, for example: "Keypad menu. Instant coffee, tw
 - **2**: Goes to the next item. After the last item it goes back to the first, and says so.
 - **8 and 9** (staffed call): The call says nothing.
 
-In a solo demo 8 and 9 have no use in the menu. Star does not pause speech here. The menu does not take speech: if you speak, the call asks you to use the keys and says what they are.
+In a solo demo 8 and 9 have no use in the menu. Star does not pause speech here. While the menu is open the call does not read your bill, and in a solo demo nothing is scanned. What you missed is read after you leave it. The menu does not take speech: if you speak, the call asks you to use the keys and says what they are.
 
 ## Keypad menu: what to ask for
 
@@ -142,6 +146,8 @@ If the number is the quantity already on the bill, nothing is read back, and the
 The call reads every request back before it can be sent. For example: "Instant coffee, 200 g packet. Ask the cashier to change two packets to one? Please say yes to send it, or no to cancel it."
 
 Say yes to send it or no to cancel it, or use a key. The message does not name the keys at first. Say "which keys", and the call reads the question again and ends with this in place of the last sentence: "Say yes or no, or press 1 for yes, 2 for no." After two failed answers in a row it does the same by itself. While speech is paused, only keys can answer, and the message ends with: "Press 1 for yes, 2 for no."
+
+While a request waits for your answer, nothing of your bill is read. What is scanned in that time is read afterwards.
 
 Wait for the end of the message. These are the keys once the call knows that the message has finished:
 
