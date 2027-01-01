@@ -1,13 +1,18 @@
 /*
  * How long it takes to say a line, estimated from its words alone. The platform does not say when a
- * line has been heard unless its playback events show it, so every silence that the call measures
- * after a line of its own starts from this estimate where nothing better is known.
+ * line has been heard unless its playback events show it, so the call goes by these times where nothing
+ * better is known. There are two, for two kinds of question. Neither is a measurement of the call's
+ * voice.
+ * - `estimatedSpeakingMs` errs long. Every silence that the call measures after a line of its own starts
+ *   from it. It also says whether the words at the beginning of a line that was cut off count as heard.
+ * - `fastestSpeakingMs` errs short. It says whether what comes after those words can have been reached at
+ *   all, so that the caller's words can be an answer to it.
  */
 
 /**
  * Milliseconds allowed for each word when the time a line takes to say is estimated: about 133
  * words a minute, pauses at commas and full stops included. The call's voice is expected to speak
- * faster than that, so the estimate errs long.
+ * faster than that, so the estimate errs long. That was not measured.
  */
 export const ESTIMATED_MS_PER_WORD = 450;
 
@@ -16,9 +21,9 @@ export const ESTIMATED_START_MS = 1_000;
 
 /**
  * Milliseconds that each word takes at the least: four words a second, where quick speech has about
- * three. It rests on that alone, and not on a measurement of the call's voice. It tells how soon a part
- * of a line can have been reached at the earliest, so it errs short where the estimate errs long. The
- * same pace is the fastest that the tests of a demo's closing quiet allow for.
+ * three. It rests on that alone. It tells how soon a part of a line can have been reached at the
+ * earliest, and never that it was heard. The same pace is the fastest that the tests of a demo's closing
+ * quiet allow for.
  */
 export const FASTEST_MS_PER_WORD = 250;
 

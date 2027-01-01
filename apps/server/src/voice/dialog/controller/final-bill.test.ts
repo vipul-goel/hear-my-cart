@@ -4,10 +4,12 @@ import { MAX_OUTCOME_REPLAYS } from '../../session/queue/index.js';
 import {
   CALLER_OFF,
   CALLER_ON,
+  INTERRUPT,
   PLATFORM_ERROR,
   SPEECH_OFF,
   SPEECH_ON,
   cutOff,
+  playedOut,
   prompt,
   type Wire,
 } from '../../session/playback/test-support.js';
@@ -423,15 +425,25 @@ describe('[F03][T05] the checkout is completed after the line at Ready was cut o
   );
 });
 
+/*
+ * The line at Ready has 28 words before its offer, and its total is the last thing in them. From the
+ * first time on, the offer can have been reached, so a no is the answer to it. From the second on, the
+ * total counts as heard.
+ */
+/** At the fastest pace, four words a second. */
+const OFFER_FROM_MS = 7_000;
+/** By the estimate: 450 ms for each word, and a second until the line begins. */
+const TOLD_FROM_MS = 13_600;
+
 describe('[F03][T05] a no to the line at Ready, and then the checkout is completed', () => {
   const ALL_RIGHT = 'All right.';
-  /** At four words a second: the line has 28 words before its offer. */
-  const OFFER_FROM_MS = 7_000;
   const ENDS: readonly (readonly [ms: number, last: readonly string[]])[] = [
     [1_000, [FINAL_BILL, CLOSING]],
     [OFFER_FROM_MS - 1, [FINAL_BILL, CLOSING]],
-    [OFFER_FROM_MS, [CLOSING]],
-    [10_000, [CLOSING]],
+    [OFFER_FROM_MS, [FINAL_BILL, CLOSING]],
+    [10_000, [FINAL_BILL, CLOSING]],
+    [TOLD_FROM_MS - 1, [FINAL_BILL, CLOSING]],
+    [TOLD_FROM_MS, [CLOSING]],
   ];
 
   it.each(TRACKERS.flatMap((tracker) => ENDS.map(([ms, last]) => ({ tracker, ms, last }))))(
@@ -485,12 +497,47 @@ describe('[F03][T05] a no to the line at Ready, and then the checkout is complet
       expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
     },
   );
+
+  const AFTER_THE_OFFER: readonly (readonly [ms: number, last: readonly string[]])[] = [
+    [OFFER_FROM_MS, [FINAL_BILL, CLOSING]],
+    [10_000, [FINAL_BILL, CLOSING]],
+    [TOLD_FROM_MS - 1, [FINAL_BILL, CLOSING]],
+    [TOLD_FROM_MS, [CLOSING]],
+  ];
+
+  it.each(
+    withEach('No.', 'Stop.', "That's enough.").flatMap(([tracker, words]) =>
+      AFTER_THE_OFFER.map(([ms, last]) => ({ tracker, words, ms, last })),
+    ),
+  )(
+    '[F03][T05] $tracker tracker, "$words" $ms ms after the line was sent, which does not come again: $last',
+    async ({ tracker, words, ms, last }) => {
+      const call = await saying(tracker);
+      await call.h.settle(ms - 1_000);
+      call.hear(...voice(prompt(words)));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT]);
+      completes(call);
+      expect(await lastWords(call)).toEqual(last);
+    },
+  );
+
+  it.each(TRACKERS)(
+    '[F03][T05] %s tracker, a cough cut the line off before its total counts as heard, and the no comes after that: what counts is when it was cut off',
+    async (tracker) => {
+      const call = await saying(tracker);
+      await call.h.settle(TOLD_FROM_MS - 1_001);
+      call.hear(...COUGH);
+      await call.h.settle(1_000);
+      call.hear(CALLER_ON, CALLER_OFF, prompt('No.'));
+      expect(await call.heardOut()).toEqual([ALL_RIGHT]);
+      completes(call);
+      expect(await lastWords(call)).toEqual([FINAL_BILL, CLOSING]);
+    },
+  );
 });
 
-describe('[F03][T05] a yes to the line at Ready before its offer, and then the checkout is completed', () => {
+describe('[F03][T05] a yes that cuts the line at Ready off, and then the checkout is completed', () => {
   const WHOLE_BILL = `Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees. Tea, one box, one hundred sixty rupees. ${TOTAL}`;
-  /** Before this the offer cannot have been reached, at four words a second. */
-  const OFFER_FROM_MS = 7_000;
 
   /** The line is being said, and these words of the caller have cut it off in its first second. */
   async function saidEarly(tracker: Tracker, words = 'Yes.'): Promise<CallThatReads> {
@@ -536,7 +583,9 @@ describe('[F03][T05] a yes to the line at Ready before its offer, and then the c
   it.each(
     TRACKERS.flatMap((tracker) => [
       { tracker, ms: OFFER_FROM_MS - 1, last: [FINAL_BILL, CLOSING] },
-      { tracker, ms: OFFER_FROM_MS, last: [CLOSING] },
+      { tracker, ms: OFFER_FROM_MS, last: [FINAL_BILL, CLOSING] },
+      { tracker, ms: TOLD_FROM_MS - 1, last: [FINAL_BILL, CLOSING] },
+      { tracker, ms: TOLD_FROM_MS, last: [CLOSING] },
     ]),
   )(
     '[F03][T05] $tracker tracker, a yes $ms ms after the line was sent, and the whole bill is cut off: $last',
@@ -740,13 +789,58 @@ describe('[F03][T04] when the closing words come alone', () => {
     },
   );
 
-  it.each(withEach('Yes.', 'No.'))(
-    '[F03][T05] %s tracker, "%s" to its offer, which comes last in it',
-    async (tracker, words) => {
+  it.each(TRACKERS)(
+    '[F03][T05] %s tracker, "Yes." once its offer can have been reached, and the whole bill was heard',
+    async (tracker) => {
       const call = await saying(tracker);
       await call.h.settle(9_000);
-      call.hear(...voice(prompt(words)));
+      call.hear(...voice(prompt('Yes.')));
       await call.heardOut();
+      completes(call);
+      expect(await lastWords(call)).toEqual([CLOSING]);
+    },
+  );
+
+  // The voice is quicker here than either limit allows for, and the platform reports every sentence of the
+  // line as played and then its end. The answer comes half a second later, still before that limit.
+  const PLAYED_BY = [
+    [OFFER_FROM_MS - 1_000, 'the offer can have been reached'],
+    [TOLD_FROM_MS - 1_000, 'the total counts as heard'],
+  ] as const;
+
+  it.each(
+    PLAYED_BY.flatMap(([ms, limit]) =>
+      (['No.', 'Stop.'] as const).flatMap((words) =>
+        [false, true].map((late) => ({ ms, limit, words, late })),
+      ),
+    ),
+  )(
+    '[F03][T05] event tracker, the line was played to its end $ms ms after it was sent, before $limit by the times assumed, and then "$words" (with the report of a cut after that: $late)',
+    async ({ ms, words, late }) => {
+      const call = await callUnderWay({ tracker: 'event' });
+      // The platform reports the end of a line only for what it has played, so what came before was played
+      // too. The first line is the welcome, which the key cut off.
+      call.hear(...playedOut(...call.lines.slice(1).map(({ text }) => text)));
+      marksReady(call);
+      await played(call);
+      expect(call.fresh()).toEqual([LINE]);
+      await call.h.settle(ms - 1_000);
+      call.hear(...playedOut(LINE).slice(1));
+      await call.h.settle(500);
+      call.hear(CALLER_ON, ...(late ? [INTERRUPT] : []), CALLER_OFF, prompt(words));
+      expect(await call.heardOut()).toEqual(['All right.']);
+      completes(call);
+      expect(await lastWords(call)).toEqual([CLOSING]);
+    },
+  );
+
+  it.each(withEach('No.', 'Stop.'))(
+    '[F03][T05] %s tracker, the line is over by the estimate, and then "%s" comes',
+    async (tracker, words) => {
+      const call = await saying(tracker);
+      await call.h.settle(16_000);
+      call.hear(CALLER_ON, CALLER_OFF, prompt(words));
+      expect(await call.heardOut()).toEqual(['All right.']);
       completes(call);
       expect(await lastWords(call)).toEqual([CLOSING]);
     },
