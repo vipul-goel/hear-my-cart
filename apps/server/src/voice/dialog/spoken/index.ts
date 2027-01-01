@@ -19,6 +19,7 @@ export { callCommand } from './commands.js';
 export { spokenDigits } from './digits.js';
 export { goOnReply } from './going-on.js';
 export { showsListening } from './listening.js';
+export { readsItemsAlone, saysStop } from './readings.js';
 export { codeReply, laneReply } from './replies.js';
 export { welcomeChoice } from './welcome.js';
 export { yesNo } from './yes-no.js';

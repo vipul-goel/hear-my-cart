@@ -584,7 +584,7 @@ The model is configuration (`AI_MODEL`). A phone conversation needs a low-latenc
 
 This was one run of typed text, not speech from a phone call. It measures the model alone, not the time a caller waits. The intent `finish`, its line in the prompt and the utterances added with it came later: they have not been compared with a live model.
 
-The run also used an earlier reply format, in which a reply held one task. The present form with several questions and requests, its prompt and the list of 190 utterances have not been tried on a live model yet. So how well the model reads open questions, how long it takes for them, and whether the provider accepts the form at all are not known. A test holds the form against the provider's stated limits, but none is stated in numbers for the compiled size, so only a real request can show that.
+The run also used an earlier reply format, in which a reply held one task. The present form with several questions and requests, its prompt and the list of 199 utterances have not been tried on a live model yet. So how well the model reads open questions, how long it takes for them, and whether the provider accepts the form at all are not known. A test holds the form against the provider's stated limits, but none is stated in numbers for the compiled size, so only a real request can show that.
 
 ### 11.5 Time limit on live calls
 

@@ -312,9 +312,9 @@ export const partsWithoutReading = (deps: DialogDeps): ConversationParts =>
 
 /**
  * The seven dialog modules of a conversation, traced. The key places, shared with the pause dialog,
- * the pairing and outcomes dialogs, the reading of the bill and the notice listeners are passed on as
- * they are, untraced: a trace lists the calls into the seven modules only, and the others are followed
- * by what the call says.
+ * the pairing, outcomes and solo dialogs with what is known of the scans, the reading of the bill and
+ * the notice listeners are passed on as they are, untraced: a trace lists the calls into the seven
+ * modules only, and the others are followed by what the call says.
  */
 export function tracedParts(parts: ConversationParts, trace: string[]): ConversationParts {
   return {
@@ -330,6 +330,7 @@ export function tracedParts(parts: ConversationParts, trace: string[]): Conversa
     pairing: parts.pairing,
     outcomes: parts.outcomes,
     solo: parts.solo,
+    soloScans: parts.soloScans,
     noticeListeners: parts.noticeListeners,
   };
 }

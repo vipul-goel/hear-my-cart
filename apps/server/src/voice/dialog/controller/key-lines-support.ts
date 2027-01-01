@@ -82,6 +82,10 @@ export const HELP_ON_THE_BILL = {
     'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
 } as const;
 
+/** The same in a staffed call that reads every item of its bill aloud, as every real call begins. */
+export const HELP_WHILE_READING =
+  'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.';
+
 /**
  * The first refusal in a row of a request the call does not support, with nothing waiting, on the
  * sample basket: with no request open, and while one is.

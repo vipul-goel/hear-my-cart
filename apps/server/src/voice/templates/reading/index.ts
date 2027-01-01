@@ -69,6 +69,14 @@ export const NOTHING_SCANNED = 'Nothing is scanned yet. I will read each item as
 export const HOW_TO_CHANGE =
   'You can ask me anything about it, or say only totals, or stop reading.';
 
+/** To a shopper who asks what they were not told yet, before the total, when that is nothing. */
+export const NOTHING_NEW = 'Nothing is new on your bill.';
+
+/**
+ * After a reply about the alerts while every item is read: turned on or off, they change nothing then.
+ */
+export const HEARD_ANYWAY = 'For now I read every item and every change anyway.';
+
 /** The offer at Ready to read the whole bill. The only question of the reading. */
 export const READ_EVERY_ITEM = 'Shall I read every item?';
 

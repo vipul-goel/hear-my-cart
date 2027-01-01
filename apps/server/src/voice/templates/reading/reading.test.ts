@@ -26,7 +26,9 @@ import {
 import { countInWords, sumInWords } from '../query/words.js';
 import {
   BILL_LOST_WHILE_ASKED,
+  HEARD_ANYWAY,
   HOW_TO_CHANGE,
+  NOTHING_NEW,
   NOTHING_SCANNED,
   READING_ITEMS,
   READING_NOTHING,
@@ -572,6 +574,8 @@ describe('[F03] what holds for the words of any bill', () => {
       READING_ITEMS,
       READING_TOTALS,
       READING_NOTHING,
+      NOTHING_NEW,
+      HEARD_ANYWAY,
     ];
     for (const words of fixed) {
       expectSentences(words);

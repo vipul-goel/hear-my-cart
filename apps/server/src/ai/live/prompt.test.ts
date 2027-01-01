@@ -64,6 +64,10 @@ describe('the system prompt', () => {
     ['what would be is a question', 'They are never requests.'],
     ['every task of a sentence is listed', 'List every question and every request on its own'],
     ['the order is the order said', 'in the order said'],
+    [
+      'how much is read from now on is no question',
+      'To be told the items or the total once, now, is asks.',
+    ],
     ['a price of the shopper is a check', 'A price that the shopper wants set is checkPrice too'],
     ['a wish for an offer is a check', 'A wish to get or apply an offer is checkDiscount too'],
     ['words that fit several items', 'When the words could mean several items'],

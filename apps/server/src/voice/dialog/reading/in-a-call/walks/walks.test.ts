@@ -69,6 +69,8 @@ const HAS_TO_HAPPEN = [
   'the feed lost',
   'the feed back',
   'a level',
+  'a level by voice',
+  'what was not told is asked',
   'a question answered',
   'the keypad menu',
   'a platform error',
@@ -290,6 +292,21 @@ async function walk(seed: number, count: (what: Happening, times?: number) => vo
       () => {
         count('a level');
         reading.setLevel(pick([...READING_LEVELS, 'items', 'items']), h.view());
+      },
+    ],
+    [
+      2,
+      async () => {
+        const before = reading.level();
+        await speak(pick(['Read every item.', 'Only totals.', 'Can you stop reading?']));
+        if (reading.level() !== before) count('a level by voice');
+      },
+    ],
+    [
+      2,
+      async () => {
+        count('what was not told is asked');
+        await speak('What did I miss?');
       },
     ],
     [

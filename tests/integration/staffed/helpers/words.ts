@@ -88,16 +88,24 @@ export function totalLine(paise: number): string {
 
 /** The first line once a call is linked to a lane. What is on the bill follows, read by itself. */
 export const CONNECTED = 'Connected.';
-/** The sample bill at the link: every item, the total, and the store's one offer. */
+/** Once in a call, after the first total: how a caller says that they want to hear less. */
+export const HOW_TO_CHANGE =
+  'You can ask me anything about it, or say only totals, or stop reading.';
+/** The total of the sample bill with the store's one offer. */
+export const SAMPLE_TOTAL_READ =
+  'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.';
+/** The sample bill at the link: every item, the total, and how to hear less. */
 export const SAMPLE_READ: readonly string[] = [
   'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
   'Tea, one box, one hundred sixty rupees.',
-  'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+  SAMPLE_TOTAL_READ,
+  HOW_TO_CHANGE,
 ];
 /** Two filter coffees at the link, the bill of lane B in `openTwoLanes`. */
 export const BILL_B_READ: readonly string[] = [
   'Filter coffee, two packets, five hundred twenty rupees.',
   'Your current total is five hundred twenty rupees.',
+  HOW_TO_CHANGE,
 ];
 /** An empty bill at the link. */
 export const NOTHING_SCANNED = 'Nothing is scanned yet. I will read each item as it is scanned.';

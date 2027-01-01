@@ -4,6 +4,7 @@ import type { Caller } from '../../staffed/helpers/caller.js';
 import { aboutItem } from '../../staffed/helpers/model.js';
 import type { SpokenRequest } from '../../staffed/helpers/steps.js';
 import {
+  SAMPLE_TOTAL_READ,
   SENDING,
   TEA_DISCOUNT_READBACK,
   reviewTotal,
@@ -92,12 +93,13 @@ export async function untilScanned(
 ): Promise<string[]> {
   const until = world.now() + SCANNED_BY_MS;
   const read = caller.read();
-  while (read.at(-1)?.startsWith(totalLine(SAMPLE)) !== true) {
+  while (!read.some((line) => line.startsWith(totalLine(SAMPLE)))) {
     if (world.now() > until) throw new Error('The items were not scanned and read in time.');
     await listen(world, caller);
     read.push(...caller.read());
   }
   await caller.hearEverythingOut();
+  read.push(...caller.read());
   if (demoOf !== undefined) {
     const demo = demoOf(caller);
     expect(demo.bill()?.totalPaise, 'the bill').toBe(SAMPLE);
@@ -145,7 +147,7 @@ const UNANSWERED_MS = 8_000;
  * itself, once: the store's one offer, with the total. Gives that line, which is playing.
  */
 export async function untilOfferRead(world: World, caller: Caller): Promise<string> {
-  const [offer = ''] = DEMO_READ.slice(-1);
+  const offer = SAMPLE_TOTAL_READ;
   caller.read();
   await caller.hearOut();
   for (let passed = 0; passed <= UNANSWERED_MS + 5_000; passed += SCAN_STEP_MS) {

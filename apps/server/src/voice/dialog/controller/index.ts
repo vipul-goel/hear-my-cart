@@ -1,6 +1,7 @@
 import type { BasketView, Question } from '../../../services/facade.js';
 import { createSpokenFacts } from '../../session/facts/index.js';
 import { queryAnswer } from '../../templates/query/index.js';
+import { HOW_TO_CHANGE } from '../../templates/reading/index.js';
 import { sessionPrompts } from '../../templates/session-prompts.js';
 import { createAlertsDialog } from '../alerts/index.js';
 import { createDraftDialog } from '../draft/index.js';
@@ -28,6 +29,7 @@ import {
 } from './conversation.js';
 import { createKeyPlaces } from './key-places.js';
 import { recordListener, type NoticeListener } from './notice-listeners.js';
+import { watchScans } from './solo-scans.js';
 
 export { createConversationFlow, type ConversationParts } from './conversation.js';
 export type { NoticeListener } from './notice-listeners.js';
@@ -110,6 +112,7 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
  * conversation and the pause dialog. The pairing dialog takes the staffed path until the link, and
  * the outcomes dialog gives the words for every other announcement (`conversation.ts`, "Modes"
  * and "Messages"). The solo dialog is told of nothing unless the call enters a solo demo. The
+ * answers to its signals also tell help whether more items are to come (`solo-scans.ts`). The
  * reading of the bill (`reading/`) begins as the call gets its basket. The alerts dialog asks it how
  * much is read, since it says nothing of its own while every item is. The call's record of spoken
  * facts is the one part that hears the query facade's notices through the conversation as a listener,
@@ -119,8 +122,9 @@ function listenersFor(deps: DialogDeps): readonly NoticeListener[] {
  */
 export function conversationParts(deps: DialogDeps): ConversationParts {
   const keyPlaces = createKeyPlaces();
-  // Nothing is said after its first total: that would be given here (`ReadingOptions.afterFirstTotal`).
-  const reading = createReadingDialog(deps);
+  // After its first total the caller is told once that they can ask, and how to hear less.
+  const reading = createReadingDialog(deps, { afterFirstTotal: HOW_TO_CHANGE });
+  const soloScans = watchScans(deps.facades);
   return Object.freeze({
     welcome: createWelcomeMenu(deps),
     resolver: resolverFor(deps),
@@ -132,7 +136,8 @@ export function conversationParts(deps: DialogDeps): ConversationParts {
     keyPlaces,
     pairing: createPairingDialog(deps),
     outcomes: createOutcomesDialog(deps),
-    solo: createSoloDialog(deps),
+    solo: createSoloDialog({ ...deps, facades: soloScans.facades }),
+    soloScans,
     reading,
     noticeListeners: listenersFor(deps),
   });

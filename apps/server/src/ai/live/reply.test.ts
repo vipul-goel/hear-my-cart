@@ -1,7 +1,13 @@
 import { INTENT_KINDS, IntentSchema, OPEN_ASKS, QUESTION_SCOPES } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { PLAIN_REPLIES, REPLY_REQUESTS, REPLY_SETTINGS, intentOfReply } from './index.js';
+import {
+  PLAIN_REPLIES,
+  READING_REPLIES,
+  REPLY_REQUESTS,
+  REPLY_SETTINGS,
+  intentOfReply,
+} from './index.js';
 
 /*
  * From the reply form to an intent: the one table, the words with other capitals, and that no value
@@ -312,6 +318,22 @@ describe('the other replies', () => {
       expect(INTENT_KINDS).toContain(kind);
       expect(intentOfReply({ intent: { kind } })).toEqual({ kind });
     }
+  });
+
+  it('[F03] how much is read: one word for each setting, and nothing beside it', () => {
+    expect(READING_REPLIES.map((kind) => intentOfReply({ intent: { kind } }))).toEqual([
+      { kind: 'reading', level: 'items' },
+      { kind: 'reading', level: 'totals' },
+      { kind: 'reading', level: 'nothing' },
+    ]);
+    expect(intentOfReply({ intent: { kind: 'READTOTALS' } })).toEqual({
+      kind: 'reading',
+      level: 'totals',
+    });
+    for (const more of [{ level: 'totals' }, { items: [] }, { items: ['r1'] }]) {
+      expect(intentOfReply({ intent: { kind: 'readItems', ...more } })).toBe('invalid');
+    }
+    expect(intentOfReply({ intent: { kind: 'reading', level: 'items' } })).toBe('invalid');
   });
 
   it('[F05] a watch of one item is a watch, and of any other number a question back', () => {

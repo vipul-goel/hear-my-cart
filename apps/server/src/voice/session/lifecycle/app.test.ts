@@ -236,6 +236,7 @@ describe('[F10] a call of the real app gets the composition root’s facades', (
       BREAD_READ,
       TEA_READ,
       expect.stringMatching(/^Your current total is one thousand one hundred forty rupees\. /u),
+      'You can ask me anything about it, or say only totals, or stop reading.',
     ]);
     call.press('3');
     await flush(call, testApp.scheduler);

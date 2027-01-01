@@ -3,6 +3,7 @@ import {
   IntentSchema,
   OPEN_ASKS,
   QUESTION_SCOPES,
+  READING_LEVELS,
   type Intent,
   type IntentRequest,
   type OpenQuestion,
@@ -21,6 +22,7 @@ import {
   type ReplyRequest,
 } from '../live/reply.js';
 import { validateIntent } from '../proposal/index.js';
+import { defaultFakeIntent } from './index.js';
 
 /*
  * The list of sentences that the comparison script sends to a live model. A run costs money, so a
@@ -157,6 +159,10 @@ function replyFor(intent: Intent): IntentReply['intent'] {
         (['repeats', 'discounts'] as const).filter((setting) => intent[setting] === wanted);
       return { kind: 'alerts', turnOn: settings(true), turnOff: settings(false) };
     }
+    case 'reading': {
+      const words = { items: 'readItems', totals: 'readTotals', nothing: 'readNothing' } as const;
+      return { kind: words[intent.level] };
+    }
     default:
       return { kind: intent.kind };
   }
@@ -272,6 +278,19 @@ describe('the sentences for a comparison of models', () => {
     expect(
       count(({ intent }) => intent?.kind === 'clarify' && intent.change === change),
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each(READING_LEVELS)('[F03] set how much is read to "%s" in three wordings', (level) => {
+    const set = count(({ intent }) => intent?.kind === 'reading' && intent.level === level);
+    expect(set).toBeGreaterThanOrEqual(3);
+  });
+
+  it('[F03] that set how much is read are read so by the built-in rules too', () => {
+    const settings = ENTRIES.filter(({ id }) => id.startsWith('reading-'));
+    expect(settings).toHaveLength(9);
+    for (const entry of settings) {
+      expect(defaultFakeIntent(sentFor(entry).context), entry.utterance).toEqual(entry.expected);
+    }
   });
 
   it('[F04] hold several tasks in one sentence, in every mixture', () => {

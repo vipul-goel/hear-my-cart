@@ -18,6 +18,7 @@ import {
   type MockRelayCaller,
   type RelayCall,
 } from '../../support/mock-relay-caller/index.js';
+import { HOW_TO_CHANGE } from '../staffed/helpers/words.js';
 import { KEY_PART_LENGTH, keyFormsOf } from '../staffed/pairing/staffed-call.js';
 import {
   DIGIT_CALL_SID,
@@ -222,7 +223,8 @@ async function wholeCall(
       call.utterances(),
     );
     expect(answers.join('\n').split(TOTAL_WORDS)).toHaveLength(3);
-    expect(read.at(-1)).toContain(TOTAL_WORDS);
+    expect(read.at(-2)).toContain(TOTAL_WORDS);
+    expect(read.at(-1), 'and once how to hear less').toBe(HOW_TO_CHANGE);
     expect(said).not.toContain(CODE_PROMPT);
   }
 

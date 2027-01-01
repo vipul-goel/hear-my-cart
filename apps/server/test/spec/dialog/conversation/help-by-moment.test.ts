@@ -36,10 +36,10 @@ const HELP_LINE = /To hear the keys, say, which keys\.$/;
 
 const HELP: Readonly<Record<Mode | 'requestOpen', string>> = {
   staffed:
-    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.',
   solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
   requestOpen:
-    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.',
 };
 
 /** Help is ready to be said, and these keys come in the same instant, before it goes out. */
@@ -73,6 +73,13 @@ const FROM_THE_MODEL: Asked = {
 };
 const WAYS = [FROM_THE_LIST, FROM_THE_MODEL].map((way) => [way.title, way] as const);
 
+/**
+ * With a tracker that never says that a line has finished, a solo demo goes by the longer time that
+ * its lines are estimated to take. So long after the bill was heard, the reading is over by that time
+ * too, and the simulated cashier, asked for the next item, has answered that none is left.
+ */
+const ALL_SCANNED_MS = 60_000;
+
 const MODES = (['staffed', 'solo'] as const).flatMap((mode) =>
   (['event', 'scripted', 'fail-closed'] as const).map((tracker) => [mode, tracker] as const),
 );
@@ -83,6 +90,7 @@ describe.each(MODES)(
     async function onCall(): Promise<QuestionCall> {
       const call = new QuestionCall({ kind: 'draft', mode, tracker });
       await call.linked();
+      if (mode === 'solo' && tracker === 'fail-closed') await call.pass(ALL_SCANNED_MS);
       call.heard();
       return call;
     }

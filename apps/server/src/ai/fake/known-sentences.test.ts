@@ -54,6 +54,41 @@ const answerTo = (utterance: string, earlier: readonly string[] = []): string =>
     ),
   );
 
+describe('the built-in rules: how much is read', () => {
+  const level = (to: string): string => JSON.stringify({ kind: 'reading', level: to });
+
+  it.each([
+    ['Can you read every item?', 'items'],
+    ['Keep reading.', 'items'],
+    ['Read all items as they are scanned.', 'items'],
+    ['Could you read only the totals, please?', 'totals'],
+    ['Just the total.', 'totals'],
+    ['Totals only.', 'totals'],
+    ['Can you stop reading?', 'nothing'],
+    ["Please don't read the items.", 'nothing'],
+    ['Be quiet.', 'nothing'],
+  ])('[F03] "%s" sets it', (utterance, to) => {
+    expect(answerTo(utterance)).toBe(level(to));
+  });
+
+  it.each([
+    'Read the whole bill.',
+    'What is the total now?',
+    'Only the rice.',
+    'Read the rice.',
+    'Is that the total?',
+    "Don't stop reading.",
+    'Stop reading the rice.',
+    'Stop.',
+    'Stop listening.',
+    'How many of each item do I have?',
+    'Remove the tea.',
+    'Tell me the size of every item.',
+  ])('[F03] "%s" does not', (utterance) => {
+    expect(answerTo(utterance)).not.toContain('reading');
+  });
+});
+
 describe('the built-in rules: sentences of whole calls', () => {
   it.each([
     ['What is the total?', 'total'],

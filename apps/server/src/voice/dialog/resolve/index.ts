@@ -938,6 +938,8 @@ function decide(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefined, tu
       return ending(turn, { kind: 'stopWatch' });
     case 'alerts':
       return ending(turn, alertsOf(intent));
+    case 'reading':
+      return ending(turn, { kind: 'reading', level: intent.level });
     case 'finish':
       return ending(turn, FINISH);
     case 'unsupported':
@@ -982,6 +984,8 @@ function withoutFacts(reply: Reply, keyFor: (ref: IntentRef) => ItemId | undefin
       return { kind: intent.kind };
     case 'alerts':
       return alertsOf(intent);
+    case 'reading':
+      return { kind: 'reading', level: intent.level };
     case 'finish':
       return FINISH;
     case 'unsupported':

@@ -12,6 +12,7 @@ import {
   type OpenAsk,
   type OpenQuestion,
   type QueryField,
+  type ReadingLevel,
 } from '@hear-my-cart/contracts';
 import { z } from 'zod';
 
@@ -53,8 +54,24 @@ export const PLAIN_REPLIES = [
   'unsupported',
 ] as const;
 
+/** The replies that set how much of the bill is read aloud. They too carry nothing but their name. */
+export const READING_REPLIES = ['readItems', 'readTotals', 'readNothing'] as const;
+type ReadingReply = (typeof READING_REPLIES)[number];
+
+const LEVEL_OF: Readonly<Record<ReadingReply, ReadingLevel>> = {
+  readItems: 'items',
+  readTotals: 'totals',
+  readNothing: 'nothing',
+};
+
 /** Every word that can stand at `kind`. */
-export const REPLY_KINDS = ['asks', 'watch', 'alerts', ...PLAIN_REPLIES] as const;
+export const REPLY_KINDS = [
+  'asks',
+  'watch',
+  'alerts',
+  ...PLAIN_REPLIES,
+  ...READING_REPLIES,
+] as const;
 
 /*
  * Each list below is made anew. A schema used twice would be sent as a definition with references
@@ -86,7 +103,7 @@ export const IntentReplySchema = z.strictObject({
     }),
     z.strictObject({ kind: z.literal('watch'), items: items() }),
     z.strictObject({ kind: z.literal('alerts'), turnOn: settings(), turnOff: settings() }),
-    z.strictObject({ kind: z.enum(PLAIN_REPLIES) }),
+    z.strictObject({ kind: z.enum([...PLAIN_REPLIES, ...READING_REPLIES]) }),
   ]),
 });
 export type IntentReply = z.infer<typeof IntentReplySchema>;
@@ -251,6 +268,10 @@ function mapped({ intent }: IntentReply): Intent {
     }
     case 'alerts':
       return alertsOf(intent);
+    case 'readItems':
+    case 'readTotals':
+    case 'readNothing':
+      return { kind: 'reading', level: LEVEL_OF[intent.kind] };
     default:
       return { kind: intent.kind };
   }

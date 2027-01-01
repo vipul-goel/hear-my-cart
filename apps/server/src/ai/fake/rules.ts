@@ -17,6 +17,7 @@ import {
 } from './clauses.js';
 import { read } from './items.js';
 import { questionIn } from './questions.js';
+import { readingIn } from './readings.js';
 import { requestsIn } from './requests.js';
 
 /*
@@ -97,6 +98,8 @@ function tasksOf(clauses: readonly Clause[]): Reply {
 function replyTo(utterance: string, context: IntentContext): Reply {
   if (HELP.test(utterance)) return { kind: 'help' };
   if (REPEAT.test(utterance)) return { kind: 'repeat' };
+  const reading = readingIn(utterance, context);
+  if (reading !== undefined) return reading;
   const reply = tasksOf(clausesOf(utterance, context));
   if (reply.kind !== 'unsupported') return reply;
   return saysFinished(utterance, context) ? { kind: 'finish' } : reply;

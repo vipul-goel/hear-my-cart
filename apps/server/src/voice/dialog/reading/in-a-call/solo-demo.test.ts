@@ -10,7 +10,11 @@ import {
   prompt,
 } from '../../../session/playback/test-support.js';
 import { estimatedSpeakingMs } from '../../../session/speaking-time.js';
-import { NOTHING_SCANNED, READ_EVERY_ITEM } from '../../../templates/reading/index.js';
+import {
+  HOW_TO_CHANGE,
+  NOTHING_SCANNED,
+  READ_EVERY_ITEM,
+} from '../../../templates/reading/index.js';
 import {
   BREAD,
   COFFEE,
@@ -114,9 +118,11 @@ describe('[T02][F06] the caller does something while the bill is scanned', () =>
     expect(call.fresh()).toEqual([total, total]);
     await h.settle(2 * estimatedSpeakingMs(total));
     expect(onTheBill(call)).toHaveLength(2);
-    // The scans have paused for so long that the total is due, with the offer not told yet.
+    // The scans have paused for so long that the total is due, with the offer not told yet. It is the
+    // first total of the reading, so how to hear less follows it.
     expect(await until(call, COFFEE_AGAIN)).toEqual([
       expect.stringMatching(/^Your current total is six hundred forty rupees\. Rice has an offer/u),
+      HOW_TO_CHANGE,
       COFFEE_AGAIN,
     ]);
   });
@@ -244,7 +250,8 @@ describe('[T02][F06] a caller who only asks and finishes', () => {
     await call.h.settle(120_000);
     const sent = call.timed();
     expect(sent.map(([, text]) => text).slice(0, 2)).toEqual([SOLO_STARTED, NOTHING_SCANNED]);
-    const [at, total] = sent.at(-1) ?? [0, ''];
+    expect(sent.at(-1)?.[1]).toBe(HOW_TO_CHANGE);
+    const [at, total] = sent.at(-2) ?? [0, ''];
     expect(total).toMatch(/^Your current total is one thousand one hundred forty rupees\./u);
     const took = at + estimatedSpeakingMs(total);
     expect(took).toBeGreaterThan(30_000);

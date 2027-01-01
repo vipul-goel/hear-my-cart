@@ -10,6 +10,7 @@ import {
   prompt,
 } from '../../../session/playback/test-support.js';
 import { estimatedSpeakingMs } from '../../../session/speaking-time.js';
+import { HOW_TO_CHANGE } from '../../../templates/reading/index.js';
 import {
   COFFEE,
   RICE,
@@ -141,7 +142,7 @@ describe('[F03] a repeat that cuts off the total with an offer of the store', ()
         'Rice now has a discount of forty rupees. It costs three hundred sixty rupees now.',
       ]);
       register.setDiscount(RICE, 0);
-      expect((await call.heardOut()).at(-1)).toBe(WITH_OFFER);
+      expect((await call.heardOut()).slice(-2)).toEqual([WITH_OFFER, HOW_TO_CHANGE]);
     },
   );
 });

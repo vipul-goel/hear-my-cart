@@ -89,20 +89,22 @@ const BILL_READ_MS = 90_000;
 
 /**
  * The bill is read by itself (F03) until its total was said, or that nothing is on it, and every line
- * is heard to its end as it comes. Gives what was read since it was last asked for.
+ * is heard to its end as it comes, also what follows the total. Gives what was read since it was
+ * last asked for.
  */
 export async function hearBillOut(world: World, { cashier, caller }: Party): Promise<string[]> {
   const { lines, totalPaise } = cashier.bill();
   const last = lines.length === 0 ? NOTHING_SCANNED : totalLine(totalPaise);
   const until = world.now() + BILL_READ_MS;
   const read = caller.read();
-  while (read.at(-1)?.startsWith(last) !== true) {
+  while (!read.some((line) => line.startsWith(last))) {
     if (world.now() > until) throw new Error('The bill was not read out.');
     if (caller.playing().length > 0) await caller.hearOut();
     else await world.pass(250);
     read.push(...caller.read());
   }
   await caller.hearEverythingOut();
+  read.push(...caller.read());
   return read;
 }
 

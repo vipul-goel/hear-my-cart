@@ -19,6 +19,7 @@ export type { RefusedRequest } from './refused-request.js';
 export {
   IntentReplySchema,
   PLAIN_REPLIES,
+  READING_REPLIES,
   REPLY_KINDS,
   REPLY_REQUESTS,
   REPLY_SETTINGS,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { alertsStatus } from '../../templates/alerts/index.js';
+import { HEARD_ANYWAY } from '../../templates/reading/index.js';
 import { READING_LEVELS, type ReadingLevel } from '../reading/index.js';
 import { lineChangeKey, type AlertsDialog } from '../types.js';
 import { createAlertsDialog } from './index.js';
@@ -93,17 +95,20 @@ describe('[F03] alerts beside the reading of the bill', () => {
   });
 
   it.each(READING_LEVELS)(
-    '[F03] with %s read, every reply about alerts and the watch is the same',
+    '[F03] with %s read, every reply about alerts and the watch is the same, but that with every item read one about alerts says that each change is read anyway',
     (level) => {
       const { h, alerts } = callThatReads(level);
+      const anyway = level === 'items' ? ` ${HEARD_ANYWAY}` : '';
       alerts.set({ repeats: false }, h.session);
       alerts.set({ repeats: true }, h.session);
+      alerts.set({}, h.session);
       alerts.stopWatch(h.session);
       alerts.watch(h.line('TEA').lineId, h.session);
       h.settle();
       expect(h.fresh()).toEqual([
-        'Repeat alerts are off.',
-        'Repeat alerts are on. Two packets of instant coffee are on the register.',
+        `Repeat alerts are off.${anyway}`,
+        `Repeat alerts are on. Two packets of instant coffee are on the register.${anyway}`,
+        `${alertsStatus({ repeats: true, discounts: true })}${anyway}`,
         expect.stringContaining('instant coffee'),
         expect.stringContaining('tea'),
       ]);

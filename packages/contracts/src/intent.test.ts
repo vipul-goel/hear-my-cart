@@ -12,6 +12,7 @@ import {
   OpenQuestionSchema,
   QUERY_FIELDS,
   QUESTION_SCOPES,
+  READING_LEVELS,
   type OpenAsk,
 } from './intent.js';
 
@@ -21,6 +22,7 @@ const VALID: Record<string, Record<string, unknown>> = {
   query: { kind: 'query', field: 'quantity', ref: 'r1' },
   watch: { kind: 'watch', ref: 'r1' },
   alerts: { kind: 'alerts', repeats: true, discounts: false },
+  reading: { kind: 'reading', level: 'totals' },
   quantityDraft: { kind: 'quantityDraft', ref: 'r1', absoluteQuantity: 1 },
   relativeQuantityDraft: { kind: 'relativeQuantityDraft', ref: 'r1', delta: -1 },
   removeDraft: { kind: 'removeDraft', ref: 'r2' },
@@ -47,6 +49,7 @@ const REQUIRED: Record<string, string[]> = {
   query: ['field'],
   watch: ['ref'],
   alerts: [],
+  reading: ['level'],
   quantityDraft: ['ref', 'absoluteQuantity'],
   relativeQuantityDraft: ['ref', 'delta'],
   removeDraft: ['ref'],
@@ -125,6 +128,15 @@ describe('intent schema', () => {
     expect(accepts({ kind: 'alerts', repeats: false })).toBe(true);
     expect(accepts({ kind: 'alerts', discounts: true })).toBe(true);
     expect(accepts({ kind: 'alerts', repeats: 'on' })).toBe(false);
+  });
+
+  it('[F03][T12] how much is read is one of three words, and nothing beside it', () => {
+    expect([...READING_LEVELS]).toEqual(['items', 'totals', 'nothing']);
+    for (const level of READING_LEVELS) expect(accepts({ kind: 'reading', level })).toBe(true);
+    for (const level of ['Items', 'all', '', null, true, ['items']]) {
+      expect(accepts({ kind: 'reading', level })).toBe(false);
+    }
+    expect(accepts({ kind: 'reading', level: 'items', ref: 'r1' })).toBe(false);
   });
 
   it('[T12] rejects an absolute quantity outside 0 to 99 or not a whole number', () => {

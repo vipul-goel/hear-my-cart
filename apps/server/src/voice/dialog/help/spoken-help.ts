@@ -1,3 +1,5 @@
+import type { ReadingLevel } from '@hear-my-cart/contracts';
+
 import type { BasketView, SpokenItem } from '../../../services/facade.js';
 import type { CallMode } from '../types.js';
 
@@ -12,6 +14,13 @@ import type { CallMode } from '../types.js';
  * now is offered: no change while a request is open, no example with an item that is not on the bill
  * now, no amount the store's data does not back, and nothing about the bill while it cannot be checked.
  * No entry names a key, and none asks something that a yes could be said to.
+ *
+ * On a call that reads its bill aloud, help also says how to hear less of it, or every item again
+ * (`READING`), and in a solo demo how the demo is ended (`FINISHED`, `FINISHED_LATER`). Three sentences
+ * do not always hold both. While the simulated cashier still has items to scan, the reading comes
+ * first: whoever does not want it has to be able to stop it at once. Once its list is done, the end
+ * comes first, since a caller who never asks for a change may hear of it nowhere else. Once the basket
+ * is marked ready, nothing more is scanned, so the reading is left out.
  */
 
 /** Ends every help asked for in speech. It names no key. */
@@ -23,6 +32,10 @@ export interface HelpState {
   readonly mode: CallMode | null;
   /** True while a request of the call is open: no other can be made then. */
   readonly requestOpen: boolean;
+  /** How much of the bill the call reads aloud by itself; null or left out when it never does. */
+  readonly reads?: ReadingLevel | null;
+  /** True while the simulated cashier of a solo demo still has items to scan. */
+  readonly moreToScan?: boolean;
 }
 
 /** One thing that help can say. */
@@ -108,10 +121,33 @@ const STATUS: HelpEntry = {
   words: () => 'You can also ask how your request stands.',
 };
 
-/** How a solo demo is ended. It cannot be while a request is open. */
+/** How to hear less of the bill, or every item again, while there is more to be scanned. */
+const READING: HelpEntry = {
+  possible: (state) =>
+    (state.reads ?? null) !== null &&
+    checkoutOpen(state) &&
+    !(state.view.available && state.view.state === 'READY'),
+  words: ({ reads }) =>
+    reads === 'items'
+      ? 'To hear less, say, only totals, or, stop reading.'
+      : 'To hear every item again, say, read every item.',
+};
+
+/** A solo demo can be ended. It cannot be while a request is open. */
+const canFinish = (state: HelpState): boolean =>
+  state.mode === 'solo' && checkoutOpen(state) && !state.requestOpen;
+const TO_FINISH = "When you are done, say, I'm finished.";
+
+/** How a solo demo is ended, once nothing more is scanned: before the reading. */
 const FINISHED: HelpEntry = {
-  possible: (state) => state.mode === 'solo' && checkoutOpen(state) && !state.requestOpen,
-  words: () => "When you are done, say, I'm finished.",
+  possible: (state) => canFinish(state) && state.moreToScan !== true,
+  words: () => TO_FINISH,
+};
+
+/** The same while more is to be scanned: after the reading, so only where there is room. */
+const FINISHED_LATER: HelpEntry = {
+  possible: (state) => canFinish(state) && state.moreToScan === true,
+  words: () => TO_FINISH,
 };
 
 /** What help says, in this order. */
@@ -122,6 +158,8 @@ export const HELP_ENTRIES: readonly HelpEntry[] = Object.freeze([
   CHANGE,
   STATUS,
   FINISHED,
+  READING,
+  FINISHED_LATER,
 ]);
 
 const sentencesIn = (words: string): number => words.match(/[.?!](?=\s|$)/gu)?.length ?? 0;

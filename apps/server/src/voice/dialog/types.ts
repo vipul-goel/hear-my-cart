@@ -1,4 +1,11 @@
-import type { BasketMode, IntentFailure, LineId, Request, Version } from '@hear-my-cart/contracts';
+import type {
+  BasketMode,
+  IntentFailure,
+  LineId,
+  ReadingLevel,
+  Request,
+  Version,
+} from '@hear-my-cart/contracts';
 import type { Result } from '@hear-my-cart/domain/kernel';
 import type { Proposal } from '@hear-my-cart/domain/requests';
 
@@ -322,6 +329,8 @@ export type Resolution =
   | { readonly kind: 'stopWatch' }
   /** Alerts on or off. When a request names neither kind, the alerts dialog decides. */
   | { readonly kind: 'alerts'; readonly repeats?: boolean; readonly discounts?: boolean }
+  /** How much of the bill is read aloud from now on. */
+  | { readonly kind: 'reading'; readonly level: ReadingLevel }
   | { readonly kind: 'help' }
   | { readonly kind: 'repeat' }
   /** The caller is done with the call's questions. It never means payment. */

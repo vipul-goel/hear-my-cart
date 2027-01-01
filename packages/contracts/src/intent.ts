@@ -130,6 +130,20 @@ export const AlertsIntentSchema = z.strictObject({
   discounts: z.boolean().optional(),
 });
 
+/**
+ * How much of the bill the call reads aloud by itself: every item and change with the total, the
+ * total alone, or nothing until the shopper asks.
+ */
+export const READING_LEVELS = ['items', 'totals', 'nothing'] as const;
+export const ReadingLevelSchema = z.enum(READING_LEVELS);
+export type ReadingLevel = z.infer<typeof ReadingLevelSchema>;
+
+/** The shopper sets how much is read from now on. What is on the bill now is a question instead. */
+export const ReadingIntentSchema = z.strictObject({
+  kind: z.literal('reading'),
+  level: ReadingLevelSchema,
+});
+
 export const QuantityDraftIntentSchema = z.strictObject({
   kind: z.literal('quantityDraft'),
   ref: IntentRefSchema,
@@ -256,6 +270,7 @@ export const IntentSchema = z.discriminatedUnion('kind', [
   QueryIntentSchema,
   WatchIntentSchema,
   AlertsIntentSchema,
+  ReadingIntentSchema,
   QuantityDraftIntentSchema,
   RelativeQuantityDraftIntentSchema,
   RemoveDraftIntentSchema,
@@ -276,6 +291,7 @@ export const INTENT_KINDS = [
   'query',
   'watch',
   'alerts',
+  'reading',
   'quantityDraft',
   'relativeQuantityDraft',
   'removeDraft',

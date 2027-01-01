@@ -705,6 +705,7 @@ function describeNoAnswer(result) {
 
 const VALUE_ORDER = [
   'field',
+  'level',
   'change',
   'ref',
   'absoluteQuantity',

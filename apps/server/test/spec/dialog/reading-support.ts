@@ -21,6 +21,7 @@ export const BILL_READ: readonly string[] = [
   'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
   'Tea, one box, one hundred sixty rupees.',
   'Your current total is one thousand one hundred forty rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+  'You can ask me anything about it, or say only totals, or stop reading.',
 ];
 
 /** By then a call has read it out, also one that has to go by the time that its lines take. */

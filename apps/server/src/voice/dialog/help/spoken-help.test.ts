@@ -1,3 +1,4 @@
+import { READING_LEVELS } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { BasketView, LineFacts } from '../../../services/facade.js';
@@ -59,6 +60,69 @@ describe('[F03] help says what can be asked and done now', () => {
 
   it('[F03] a solo demo: also how it is ended', () => {
     expect(spokenHelpText(state({ mode: 'solo' }))).toBe(helpOf(QUESTIONS, CHANGE, FINISHED));
+  });
+
+  it('[F03] a call that reads its bill: how to hear less of it, or every item again', () => {
+    const less = 'To hear less, say, only totals, or, stop reading.';
+    const again = 'To hear every item again, say, read every item.';
+    for (const [reads, words] of [
+      ['items', less],
+      ['totals', again],
+      ['nothing', again],
+    ] as const) {
+      expect(spokenHelpText(state({ reads }))).toBe(helpOf(QUESTIONS, CHANGE, words));
+      expect(spokenHelpText(state({ reads, requestOpen: true }))).toBe(
+        helpOf(QUESTIONS, STATUS, words),
+      );
+      expect(spokenHelpText(state({ reads, view: view() })), 'no items').toBe(
+        helpOf(
+          'No items are on your bill yet. Once one is scanned, you can ask about it or ask for a change.',
+          words,
+        ),
+      );
+    }
+  });
+
+  it('[F03][F06] a solo demo that reads its bill: how to hear less while more is to be scanned, and how it is ended once nothing is', () => {
+    const NO_ITEMS =
+      'No items are on your bill yet. Once one is scanned, you can ask about it or ask for a change.';
+    for (const [reads, words] of [
+      ['items', 'To hear less, say, only totals, or, stop reading.'],
+      ['totals', 'To hear every item again, say, read every item.'],
+      ['nothing', 'To hear every item again, say, read every item.'],
+    ] as const) {
+      const solo = (parts: Partial<HelpState>): string =>
+        spokenHelpText(state({ mode: 'solo', reads, ...parts }));
+      expect(solo({ moreToScan: true })).toBe(helpOf(QUESTIONS, CHANGE, words));
+      expect(solo({ moreToScan: false })).toBe(helpOf(QUESTIONS, CHANGE, FINISHED));
+      expect(solo({}), 'when it is not known').toBe(helpOf(QUESTIONS, CHANGE, FINISHED));
+      // With nothing on the bill there is room for one of them only.
+      expect(solo({ moreToScan: true, view: view() })).toBe(helpOf(NO_ITEMS, words));
+      expect(solo({ moreToScan: false, view: view() })).toBe(helpOf(NO_ITEMS, FINISHED));
+      // No demo can be ended while a request is open, so the reading has the room.
+      for (const moreToScan of [true, false]) {
+        expect(solo({ moreToScan, requestOpen: true })).toBe(helpOf(QUESTIONS, STATUS, words));
+      }
+      // Marked ready before the list was done.
+      expect(solo({ moreToScan: true, view: sampleView({ state: 'READY' }) })).toBe(
+        helpOf(QUESTIONS, CHANGE, FINISHED),
+      );
+    }
+  });
+
+  it('[F03] nothing more is scanned, or the bill cannot be checked: no word of the reading, and a demo is told how it ends', () => {
+    const marked = sampleView({ state: 'READY' });
+    for (const reads of [null, 'items', 'totals', 'nothing'] as const) {
+      expect(spokenHelpText(state({ reads, view: marked }))).toBe(helpOf(QUESTIONS, CHANGE));
+      expect(spokenHelpText(state({ mode: 'solo', reads, view: marked }))).toBe(
+        helpOf(QUESTIONS, CHANGE, FINISHED),
+      );
+      for (const shown of [sampleView({ state: 'CLOSED' }), UNAVAILABLE.stale]) {
+        expect(spokenHelpText(state({ reads, view: shown }))).not.toMatch(
+          /To hear (?:less|every)/u,
+        );
+      }
+    }
   });
 
   it('[F03] no items: that there are none, and what can be done once one is scanned', () => {
@@ -214,7 +278,17 @@ describe('[F03] in every state', () => {
   ];
   const STATES: readonly HelpState[] = VIEWS.flatMap((shown) =>
     (['staffed', 'solo', null] as const).flatMap((mode) =>
-      [false, true].map((requestOpen) => ({ view: shown, mode, requestOpen })),
+      [false, true].flatMap((requestOpen) =>
+        [null, ...READING_LEVELS].flatMap((reads) =>
+          [true, false].map((moreToScan) => ({
+            view: shown,
+            mode,
+            requestOpen,
+            reads,
+            moreToScan,
+          })),
+        ),
+      ),
     ),
   );
 

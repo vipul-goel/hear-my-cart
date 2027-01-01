@@ -17,6 +17,7 @@ import {
   COFFEE,
   HELP_IN_OTHER_WORDS,
   HELP_ON_THE_BILL,
+  HELP_WHILE_READING,
   answerArrives,
   coalesceMs,
   draftRemoval,
@@ -433,7 +434,7 @@ describe('[T06][F03] the gate cannot be read as the help line is sent', () => {
       const said = await saidWithin(c.h, AFTER_MS);
       c.reads.failAsSent = false;
       expect(c.reads.failed, 'the gate could not be read as the line was sent').toBeGreaterThan(0);
-      expect(said).toEqual([HELP_ON_THE_BILL.staffed]);
+      expect(said).toEqual([HELP_WHILE_READING]);
       expect(c.h.callSession.ended, 'the call goes on').toBe(false);
     },
   );

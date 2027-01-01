@@ -49,7 +49,7 @@ export const GUARD_MS = 300;
  */
 export const SCANNED_BY_MS = 120_000;
 /** So long after the link a call has read the whole sample bill, when no terminal reports its lines. */
-export const BILL_READ_MS = 60_000;
+export const BILL_READ_MS = 90_000;
 
 /*
  * What the calls say
@@ -82,6 +82,7 @@ export const BILL_READ: readonly string[] = [
   'Instant coffee, two packets, four hundred eighty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
   'Tea, one box, one hundred sixty rupees.',
   TOTAL_READ,
+  'You can ask me anything about it, or say only totals, or stop reading.',
 ];
 
 /** What a solo demo reads by itself while nothing is typed: each item as it is scanned, and the total. */
@@ -93,6 +94,7 @@ export const DEMO_READ: readonly string[] = [
   'Bread, four hundred grams, one hundred rupees.',
   'Tea, two hundred fifty grams, one hundred sixty rupees.',
   TOTAL_READ,
+  'You can ask me anything about it, or say only totals, or stop reading.',
 ];
 
 /** A question the built-in rules of the development provider answer, and a request they read. */

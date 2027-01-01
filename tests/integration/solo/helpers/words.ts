@@ -5,12 +5,17 @@
  * documents describe without giving words, such as the start of a demo or the closing words, is
  * checked by what it must and must not say (steps.ts and quiet.ts).
  */
-import { NOTHING_SCANNED, SAMPLE_READ, TWO_PACKETS_SHOWN } from '../../staffed/helpers/words.js';
+import {
+  HOW_TO_CHANGE,
+  NOTHING_SCANNED,
+  SAMPLE_TOTAL_READ,
+  TWO_PACKETS_SHOWN,
+} from '../../staffed/helpers/words.js';
 
 /**
  * What a caller who stays quiet hears of the bill of a demo, all of it read by itself (F03): that it
  * is empty, every item as the simulated cashier scans it, and then the total with the store's one
- * offer. As built.
+ * offer and, once, how to hear less. As built.
  */
 export const DEMO_READ: readonly string[] = [
   NOTHING_SCANNED,
@@ -19,7 +24,8 @@ export const DEMO_READ: readonly string[] = [
   'Instant coffee again. Two packets now, four hundred eighty rupees.',
   'Bread, four hundred grams, one hundred rupees.',
   'Tea, two hundred fifty grams, one hundred sixty rupees.',
-  ...SAMPLE_READ.slice(-1),
+  SAMPLE_TOTAL_READ,
+  HOW_TO_CHANGE,
 ];
 
 /** The answer to a question about the coffee: the item, then how many the sample bill shows. */

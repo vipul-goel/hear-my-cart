@@ -41,6 +41,10 @@ const SAID: Readonly<Record<CallCommand, readonly string[]>> = {
     'How is my request?',
   ],
   cancel: ['cancel', 'cancel that', 'never mind', 'Forget it.'],
+  readItems: ['Read every item.', 'keep reading'],
+  readTotals: ['Only totals.', 'just the total'],
+  readNothing: ['Stop reading.', 'be quiet'],
+  whatIsLeft: ['What did I miss?', 'did I miss anything'],
 };
 
 describe('[F03][F08] commands to the call', () => {

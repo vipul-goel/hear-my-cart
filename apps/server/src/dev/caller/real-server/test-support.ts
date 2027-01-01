@@ -54,7 +54,11 @@ export const SCANS_READ: readonly string[] = [
 ];
 
 /** The same, and the total after a pause. */
-export const DEMO_READ: readonly string[] = [...SCANS_READ, ...TOTAL_READ];
+export const DEMO_READ: readonly string[] = [
+  ...SCANS_READ,
+  ...TOTAL_READ,
+  ...shownAs('You can ask me anything about it, or say only totals, or stop reading.'),
+];
 
 /** What a call reads of the sample bill by itself, once it is linked to a lane that has it. */
 export const BILL_READ: readonly string[] = [
@@ -65,6 +69,7 @@ export const BILL_READ: readonly string[] = [
   ),
   ...shownAs('Tea, one box, one hundred sixty rupees.'),
   ...TOTAL_READ,
+  ...shownAs('You can ask me anything about it, or say only totals, or stop reading.'),
 ];
 
 interface CountedScheduler {

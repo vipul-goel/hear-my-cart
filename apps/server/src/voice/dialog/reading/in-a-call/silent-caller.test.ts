@@ -2,7 +2,7 @@ import { SkuSchema } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { estimatedSpeakingMs } from '../../../session/speaking-time.js';
-import { NOTHING_SCANNED } from '../../../templates/reading/index.js';
+import { HOW_TO_CHANGE, NOTHING_SCANNED } from '../../../templates/reading/index.js';
 import { ALL_RIGHT, SHALL_I_GO_ON } from '../../controller/open-answers.js';
 import { CONNECTED_ALONE, SOLO_STARTED } from '../../controller/words.js';
 import { longCatalog, oneOfEach } from '../test-support.js';
@@ -48,7 +48,7 @@ function waits(call: CallThatReads): (readonly [afterMs: number, text: string])[
 }
 
 describe('[F03] the bill as the call reaches it', () => {
-  it('[F03] staffed: "Connected.", every item, and the total with the offer, one line right after the other', async () => {
+  it('[F03] staffed: "Connected.", every item, the total with the offer, and how to hear less, one line right after the other', async () => {
     const call = await callThatReads();
     await call.h.settle(60_000);
     expect(waits(call)).toEqual([
@@ -56,6 +56,7 @@ describe('[F03] the bill as the call reaches it', () => {
       [AFTER_CONNECTED, FIRST_THREE],
       [0, THE_TEA],
       [0, TOTAL_1140],
+      [0, HOW_TO_CHANGE],
     ]);
     expect(await call.heardOut(), 'and then it is quiet').toEqual([]);
     expect(call.h.scheduler.pendingCount()).toBe(0);
@@ -85,6 +86,7 @@ describe('[F03] the bill as the call reaches it', () => {
       ],
       [8_000, SALT_AND_HONEY],
       [0, `${TOTAL_1220} ${OFFER}`],
+      [0, HOW_TO_CHANGE],
     ]);
   });
 
@@ -96,6 +98,7 @@ describe('[F03] the bill as the call reaches it', () => {
     expect(await call.heardOut()).toEqual([
       `${SALT_AND_HONEY} ${TOTAL_1220}`,
       `${TOTAL_1220} ${OFFER}`,
+      HOW_TO_CHANGE,
     ]);
   });
 
@@ -104,7 +107,7 @@ describe('[F03] the bill as the call reaches it', () => {
     await call.h.settle(25_000);
     call.fresh();
     await call.h.utter('No.');
-    expect(await call.heardOut()).toEqual([ALL_RIGHT, `${TOTAL_1220} ${OFFER}`]);
+    expect(await call.heardOut()).toEqual([ALL_RIGHT, `${TOTAL_1220} ${OFFER}`, HOW_TO_CHANGE]);
   });
 });
 
@@ -120,6 +123,7 @@ describe('[F03] what comes onto the bill, and what changes on it', () => {
       expect.stringMatching(/^Instant coffee, .* grams, two hundred forty rupees\.$/u),
       'Rice, five kilos, four hundred rupees.',
       `Your current total is six hundred forty rupees. ${OFFER}`,
+      HOW_TO_CHANGE,
     ]);
   });
 
@@ -134,7 +138,7 @@ describe('[F03] what comes onto the bill, and what changes on it', () => {
     expect(second).toBe(
       'Instant coffee, two packets now, four hundred eighty rupees, and rice, four hundred rupees, and bread, one hundred rupees, and tea, one hundred sixty rupees.',
     );
-    expect(rest).toEqual([TOTAL_1140]);
+    expect(rest).toEqual([TOTAL_1140, HOW_TO_CHANGE]);
   });
 
   it('[F03] a changed quantity, a discount and a removal are read, each once', async () => {
@@ -179,11 +183,11 @@ describe('[F03] no reading uses the language model', () => {
     expect(call.h.intents.calls, 'requests to the language model').toBe(0);
   });
 
-  it('[F06] solo: every scan, and the total', async () => {
+  it('[F06] solo: every scan, the total, and how to hear less', async () => {
     const call = await callThatReads({ mode: 'solo', lines: [], toScan: SCANS });
     await call.heardOut();
     const read = call.lines.filter(({ priority }) => priority === 'reading');
-    expect(read.length, 'lines of the reading').toBe(7);
+    expect(read.length, 'lines of the reading').toBe(8);
     expect(call.h.intents.calls, 'requests to the language model').toBe(0);
   });
 });

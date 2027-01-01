@@ -8,6 +8,7 @@ import {
   CODE_PROMPT,
   COFFEE_READBACK,
   DISCUSS_LINE,
+  HOW_TO_CHANGE,
   NOTHING_HERE,
   NO_REQUEST_SENT,
   ON_SCREEN,
@@ -89,6 +90,7 @@ const ONE_COFFEE_READ: readonly string[] = [
   'Instant coffee, one packet, two hundred forty rupees. Rice, one bag, four hundred rupees. Bread, one loaf, one hundred rupees.',
   'Tea, one box, one hundred sixty rupees.',
   'Your current total is nine hundred rupees. Rice has an offer of forty rupees off, which is not on your bill yet. You can ask the cashier for it.',
+  HOW_TO_CHANGE,
 ];
 
 /** The next person on the lane hears the bill as it is, and nothing of the call before. */

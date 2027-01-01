@@ -1768,6 +1768,71 @@
       "utterance": "Turn on the alerts for repeated scans and for discounts.",
       "candidates": ["COF-I", "RIC", "BRD", "TEA"],
       "expected": { "kind": "alerts", "repeats": true, "discounts": true }
+    },
+    {
+      "id": "reading-items-goes-through",
+      "category": "watch-and-alerts",
+      "utterance": "From now on tell me about each thing as it goes through.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "items" }
+    },
+    {
+      "id": "reading-items-cashier-scans",
+      "category": "watch-and-alerts",
+      "utterance": "Go back to telling me every item the cashier scans.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "items" }
+    },
+    {
+      "id": "reading-items-while-scanned",
+      "category": "watch-and-alerts",
+      "utterance": "I want to hear all the items again while they are being scanned.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "items" },
+      "note": "This asks for the reading from now on, not for the items that are on the bill already."
+    },
+    {
+      "id": "reading-totals-from-now-on",
+      "category": "watch-and-alerts",
+      "utterance": "From now on I only want to hear the total.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "totals" },
+      "note": "This sets what is read from now on. It does not ask what the total is."
+    },
+    {
+      "id": "reading-totals-skip-items",
+      "category": "watch-and-alerts",
+      "utterance": "Skip the items and just let me know the total whenever it changes.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "totals" }
+    },
+    {
+      "id": "reading-totals-enough",
+      "category": "watch-and-alerts",
+      "utterance": "No need for each item, the running total is enough for me.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "totals" }
+    },
+    {
+      "id": "reading-nothing-when-wanted",
+      "category": "watch-and-alerts",
+      "utterance": "Please stop reading out the bill, I will ask when I want something.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "nothing" }
+    },
+    {
+      "id": "reading-nothing-stay-quiet",
+      "category": "watch-and-alerts",
+      "utterance": "I'd rather you stayed quiet while things are being scanned.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "nothing" }
+    },
+    {
+      "id": "reading-nothing-unless-asked",
+      "category": "watch-and-alerts",
+      "utterance": "Don't tell me anything unless I ask.",
+      "candidates": ["COF-I", "RIC", "BRD", "TEA"],
+      "expected": { "kind": "reading", "level": "nothing" }
     }
   ]
 }

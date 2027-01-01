@@ -25,6 +25,7 @@ import {
   type LineTells,
   type SettingChange,
 } from '../../templates/alerts/index.js';
+import { HEARD_ANYWAY } from '../../templates/reading/index.js';
 import { countInWords } from '../resolve/spoken.js';
 import {
   lineChangeKey,
@@ -39,7 +40,9 @@ import {
  * What the call says, and when:
  * - Nothing of its own while the call reads every item and every change of the bill by itself
  *   (`dialog/reading`), as it does unless the shopper has turned that down: each change is told once,
- *   there. What this dialog says then is its replies alone. It follows the changes and the watch all
+ *   there. What this dialog says then is its replies alone, and those about the alerts end by saying
+ *   that every change is read anyway (`HEARD_ANYWAY`), so that "on" promises nothing more and "off"
+ *   nothing less than the shopper hears. It follows the changes and the watch all
  *   the same, so that it goes on from the bill as it is when the shopper wants only totals, or
  *   nothing read. An announcement that waits as every item is read again is taken back.
  * - Nothing about a routine change unless the shopper opted in. Repeat and discount alerts start
@@ -241,6 +244,9 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
 
   /** True while the call reads every change of the bill by itself. */
   const readAloud = (): boolean => reading?.readsItems() === true;
+
+  /** A reply about the alerts, with what is heard all the same as the reply is said. */
+  const withReading = (words: string): string => (readAloud() ? `${words} ${HEARD_ANYWAY}` : words);
 
   let repeats = false;
   let discounts = false;
@@ -460,7 +466,7 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
       const wantDiscounts = typeof change.discounts === 'boolean' ? change.discounts : undefined;
       if (wantRepeats === undefined && wantDiscounts === undefined) {
         const now = { repeats, discounts };
-        answer(session, () => alertsStatus(now));
+        answer(session, () => withReading(alertsStatus(now)));
         return;
       }
       const told: { repeats?: SettingChange; discounts?: SettingChange } = {};
@@ -481,7 +487,7 @@ export const createAlertsDialog: CreateAlertsDialog = (deps, reading) => {
         session,
         () => {
           present = optedIn ? repeatsPresent(facades.query.view()) : null;
-          return alertsChanged(told, present);
+          return withReading(alertsChanged(told, present));
         },
         () => (present === null ? [] : [REPEATS]),
       );

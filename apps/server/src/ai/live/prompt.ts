@@ -33,6 +33,8 @@ export const SYSTEM_PROMPT = [
   '- watch: tell the shopper when an item changes. stopWatch: stop doing that.',
   '- alerts: turn alerts about repeated scans (repeats) or discounts (discounts) on, listed in',
   '  turnOn, or off, listed in turnOff.',
+  '- readItems, readTotals, readNothing: from now on the call should read aloud every item as it is',
+  '  scanned, only the totals, or nothing. To be told the items or the total once, now, is asks.',
   '- help: what the shopper can say, ask or do here. repeat: say the last thing again.',
   '- finish: the shopper says that they are done with the call or have nothing more to ask. It never',
   '  means paying: a wish to pay is unsupported, also in a sentence that says they are done. A',

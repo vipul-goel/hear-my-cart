@@ -19,6 +19,7 @@ import {
 import { estimatedSpeakingMs } from '../../../../session/speaking-time.js';
 import { offerOn } from '../../../../templates/query/offers.js';
 import { moneyInWords, unitsOf } from '../../../../templates/query/words.js';
+import { HOW_TO_CHANGE, NOTHING_NEW } from '../../../../templates/reading/index.js';
 import { wordsResolver, type WordsResolver } from '../../../controller/key-lines-support.js';
 import type { ReadingCall, ReadingLevel, ReadingLine, ReadingPlace } from '../../index.js';
 import { longCatalog } from '../../test-support.js';
@@ -227,6 +228,8 @@ const withItem = (before: Picture, sku: Sku, known: Known): Picture => ({
 
 const TOTAL = /\bcurrent total is\b/u;
 const NOTHING_YET = /^Nothing is scanned yet\./u;
+/** Goes before the total of an empty bill. */
+const NO_ITEMS = /^No items are on the bill\.$/u;
 const OFFER = /\bhas an offer of\b/u;
 const OFF = /\btaken off your bill\.$/u;
 const ASKS_THE_CASHIER = /\bAsk the cashier to\b/u;
@@ -242,13 +245,27 @@ const withOffers = (before: Picture, words: string): Picture => ({
   offers: new Set([...before.offers, ...offersIn(words)]),
 });
 
+/**
+ * A line of the reading in two: what it says of items, and the total with the offers. Only what the
+ * shopper asked to hear that they were not told yet has both.
+ */
+function partsOf(words: string): { readonly ofItems: string; readonly ofTotal: string } {
+  if (NOTHING_YET.test(words)) return { ofItems: '', ofTotal: words };
+  const sentences = sentencesOf(words);
+  const from = sentences.findIndex((sentence) => TOTAL.test(sentence) || NO_ITEMS.test(sentence));
+  if (from === -1) return { ofItems: words, ofTotal: '' };
+  return { ofItems: sentences.slice(0, from).join(' '), ofTotal: sentences.slice(from).join(' ') };
+}
+
 /** What a line of the reading tells of the bill as it is now, by its words alone. */
 function toldByReading(words: string, bill: BasketFacts): Tells {
-  if (TOTAL.test(words) || NOTHING_YET.test(words)) {
-    return (before) => ({ ...withOffers(before, words), totalPaise: bill.totalPaise });
-  }
-  const named = namedIn(words);
-  return (before) => named.reduce((now, sku) => withItem(now, sku, knownNow(bill, sku)), before);
+  if (words === HOW_TO_CHANGE) return (before) => before;
+  const { ofItems, ofTotal } = partsOf(words);
+  const named = namedIn(ofItems);
+  return (start) => {
+    const now = named.reduce((so, sku) => withItem(so, sku, knownNow(bill, sku)), start);
+    return ofTotal === '' ? now : { ...withOffers(now, ofTotal), totalPaise: bill.totalPaise };
+  };
 }
 
 /**
@@ -341,9 +358,10 @@ export interface Shopper {
   knows(): Picture;
   /**
    * What the shopper may know now, for all that the call can tell: from every line that was not cut
-   * off, and then from one of the others beside them, as it may have been heard all the same.
+   * off, and then from one of the others beside them, as it may have been heard all the same. `heard`:
+   * without what the shopper is taken to know because they declined to hear it.
    */
-  mayKnow(): MayKnow;
+  mayKnow(heard: boolean): MayKnow;
 }
 
 type MayKnow = readonly [surely: Picture, ...perhaps: Picture[]];
@@ -382,12 +400,15 @@ function createShopper(): Shopper {
       said.push({ line: null, tells, overBy: now, heard: true, missed: false });
     },
     knows: () => pictureOf(({ heard }) => heard),
-    mayKnow: () => [
-      pictureOf(({ missed }) => !missed),
-      ...said
-        .filter(({ missed }) => missed)
-        .map((one) => pictureOf((other) => other === one || !other.missed)),
-    ],
+    mayKnow(heard) {
+      const counts = ({ line, missed }: Said): boolean => !missed && !(heard && line === null);
+      return [
+        pictureOf(counts),
+        ...said
+          .filter(({ missed }) => missed)
+          .map((one) => pictureOf((other) => other === one || counts(other))),
+      ];
+    },
   };
 }
 
@@ -398,9 +419,33 @@ const isSame = (one: Known | undefined, other: Known): boolean =>
 
 /**
  * What is wrong with the words of a line of the reading, by the bill and by what the shopper may know.
- * Whatever is told again has to be news in at least one of those cases.
+ * Whatever is told again has to be news in at least one of those cases, but for the total that ends
+ * what the shopper `askedFor`.
  */
-function faultsIn(words: string, bill: BasketFacts, mayKnow: MayKnow): string[] {
+function faultsIn(words: string, bill: BasketFacts, mayKnow: MayKnow, askedFor: boolean): string[] {
+  const [surely] = mayKnow;
+  if (words === HOW_TO_CHANGE) {
+    return [
+      ...(bill.lines.some(({ quantity }) => quantity > 0) ? [] : ['there is nothing to ask about']),
+      ...(bill.state === 'READY' ? ['nothing more is scanned'] : []),
+      ...(surely.totalPaise === null ? ['no total was told before it'] : []),
+    ];
+  }
+  const { ofItems, ofTotal } = partsOf(words);
+  return [
+    ...(ofTotal === '' ? [] : faultsInTotal(ofTotal, bill, mayKnow, askedFor)),
+    ...(ofItems === '' || (askedFor && ofItems === NOTHING_NEW)
+      ? []
+      : faultsInItems(ofItems, bill, mayKnow)),
+  ];
+}
+
+function faultsInTotal(
+  words: string,
+  bill: BasketFacts,
+  mayKnow: MayKnow,
+  askedFor: boolean,
+): string[] {
   const spoken = words.toLowerCase();
   const offers = offersIn(words);
   const [surely] = mayKnow;
@@ -410,15 +455,18 @@ function faultsIn(words: string, bill: BasketFacts, mayKnow: MayKnow): string[] 
   if (NOTHING_YET.test(words)) {
     return bill.lines.length === 0 && surely.totalPaise === null ? [] : ['something was scanned'];
   }
-  if (TOTAL.test(words)) {
-    const amount = moneyInWords(bill.totalPaise) ?? 'no amount';
-    const again = mayKnow.every(({ totalPaise }) => totalPaise === bill.totalPaise);
-    return [
-      ...offersAgain,
-      ...(spoken.includes(`total is ${amount}.`) ? [] : ['not the total of the bill']),
-      ...(again && offers.length === 0 ? ['the total was told'] : []),
-    ];
-  }
+  const amount = moneyInWords(bill.totalPaise) ?? 'no amount';
+  const again = !askedFor && mayKnow.every(({ totalPaise }) => totalPaise === bill.totalPaise);
+  return [
+    ...offersAgain,
+    ...(spoken.includes(`total is ${amount}.`) ? [] : ['not the total of the bill']),
+    ...(again && offers.length === 0 ? ['the total was told'] : []),
+  ];
+}
+
+function faultsInItems(words: string, bill: BasketFacts, mayKnow: MayKnow): string[] {
+  const spoken = words.toLowerCase();
+  const offersAgain = offersIn(words).map((sku) => `the offer for ${sku} without the total`);
   const named = namedIn(words);
   const ofItems = named.flatMap((sku): string[] => {
     const again = mayKnow.every(({ items }) => isSame(items.get(sku), knownNow(bill, sku)));
@@ -492,6 +540,9 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
   let reader: ReadingCall | null = null;
   let level: ReadingLevel = 'items';
   let callerAt: number | null = null;
+  /** The shopper asked for what they were not told yet, and the total that ends it was not sent. */
+  let askedFor = false;
+  let toldHow = 0;
   let fails = false;
   let failed = 0;
   /** The line that was rendered last, until the socket takes it, with what stands for it then. */
@@ -510,10 +561,20 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
     ...((phone?.waiting() ?? 0) > 0 ? ['something else is being said'] : []),
     ...(reader?.menuOpen() === true ? ['the keypad menu is open'] : []),
     ...(callerAt !== null && line.at < callerAt + quietMs ? ['the caller was heard just now'] : []),
-    ...(level === 'nothing' || (level === 'totals' && !TOTAL.test(line.text))
+    ...(!askedFor && (level === 'nothing' || (level === 'totals' && !TOTAL.test(line.text)))
       ? [`the shopper wants ${level}`]
       : []),
+    ...(line.text === HOW_TO_CHANGE && toldHow > 0 ? ['how to hear less was told'] : []),
   ];
+
+  /** Whether this line is the last one of what the shopper asked for. */
+  const endsIt = ({ priority, text }: SentLine, bill: BasketView): boolean => {
+    if (!bill.available) return priority === 'answer';
+    if (priority === 'reading') return TOTAL.test(text);
+    const { ofItems, ofTotal } = partsOf(text);
+    const own = ofItems !== '' || offersIn(ofTotal).length > 0 || bill.lines.length === 0;
+    return priority === 'answer' && ofTotal !== '' && own;
+  };
 
   const call = await callThatReads({
     ...rest,
@@ -543,8 +604,14 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
           },
           setLevel(next, session) {
             level = next;
+            askedFor = false;
             note(`level ${next}`);
             reading.setLevel(next, session);
+          },
+          sayWhatIsLeft(session) {
+            askedFor = true;
+            note('asks what was not told');
+            return reading.sayWhatIsLeft(session);
           },
           said(line) {
             rendered = line;
@@ -565,7 +632,10 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
           },
           restDeclined() {
             const bill = billNow();
-            if (bill.available) shopper.declines(bill, clockNow());
+            if (bill.available) {
+              shopper.declines(bill, clockNow());
+              askedFor = false;
+            }
             note('the shopper wants no more of it');
             reading.restDeclined();
           },
@@ -582,13 +652,15 @@ export async function walkedCall(options: WalkedCallOptions): Promise<WalkedCall
       if (line.priority === 'reading') {
         const wrong = [
           ...heldBy(line, bill),
-          ...(bill.available ? faultsIn(line.text, bill, shopper.mayKnow()) : []),
+          ...(bill.available ? faultsIn(line.text, bill, shopper.mayKnow(askedFor), askedFor) : []),
         ];
+        if (line.text === HOW_TO_CHANGE) toldHow += 1;
         for (const fault of wrong) {
           faults.push(`${fault}: ${line.text}`);
           note(`WRONG: ${fault}`);
         }
       }
+      if (askedFor && endsIt(line, bill)) askedFor = false;
       shopper.isTold(line, bill, stated);
       if (phone === null) early.push(line);
       else phone.sent(line);

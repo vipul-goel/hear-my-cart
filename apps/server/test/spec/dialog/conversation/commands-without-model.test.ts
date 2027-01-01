@@ -27,10 +27,10 @@ const PLACES = (['staffed', 'solo'] as const).flatMap((mode) =>
 /** What "help" gets, word for word. */
 const HELP = {
   staffed:
-    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.',
   solo: "You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask the cashier for a change, for example, remove the bread. When you are done, say, I'm finished. To hear the keys, say, which keys.",
   requestOpen:
-    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear the keys, say, which keys.',
+    'You can ask about any item, for example, how much is the rice, or say, read the whole bill. You can also ask how your request stands. To hear less, say, only totals, or, stop reading. To hear the keys, say, which keys.',
   questionWaits:
     'You can say yes or no, or ask about your bill. To hear the keys, say, which keys.',
 } as const;
@@ -49,10 +49,18 @@ const SAID_FOR_STATUS = [
   'How is my request?',
 ] as const;
 
+/**
+ * With a tracker that never says that a line has finished, a solo demo goes by the longer time that
+ * its lines are estimated to take. So long after the bill was heard, the reading is over by that time
+ * too, and the simulated cashier, asked for the next item, has answered that none is left.
+ */
+const ALL_SCANNED_MS = 60_000;
+
 /** A linked call on which every question to the model fails. Everything so far was heard. */
 async function onCall(mode: Mode, tracker: Tracker): Promise<QuestionCall> {
   const call = new QuestionCall({ kind: 'draft', mode, tracker });
   await call.linked();
+  if (mode === 'solo' && tracker === 'fail-closed') await call.pass(ALL_SCANNED_MS);
   call.heard();
   return call;
 }

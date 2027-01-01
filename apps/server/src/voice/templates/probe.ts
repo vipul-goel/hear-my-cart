@@ -7,6 +7,7 @@ const UNDERSTOOD_PHRASES: Readonly<Record<IntentKind, string>> = {
   query: 'a question about the bill',
   watch: 'a request to follow an item',
   alerts: 'a change to alerts',
+  reading: 'a change to how much of the bill is read aloud',
   quantityDraft: 'a request to change a quantity',
   relativeQuantityDraft: 'a request to change a quantity',
   removeDraft: 'a request to remove an item',

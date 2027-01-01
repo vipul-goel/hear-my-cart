@@ -1,4 +1,11 @@
 import { NO_WORDS, YES_WORDS, phraseOf, phrases, readTranscript } from './heard.js';
+import {
+  READ_ITEMS_PHRASES,
+  READ_NOTHING_PHRASES,
+  READ_TOTALS_PHRASES,
+  WHAT_IS_LEFT_PHRASES,
+  type Phrases,
+} from './readings.js';
 import type { CallCommand, ReadCallCommand } from './types.js';
 
 /*
@@ -104,18 +111,29 @@ const CANCEL_PHRASES: ReadonlySet<string> = new Set([
 ]);
 
 /** Commands that only tell the caller something: asked as a question they mean the same. */
-const TELLING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [
+const TELLING: readonly (readonly [CallCommand, Phrases])[] = [
   ['repeat', REPEAT_PHRASES],
   ['help', HELP_PHRASES],
   ['keys', KEY_PHRASES],
   ['status', STATUS_PHRASES],
+  ['whatIsLeft', WHAT_IS_LEFT_PHRASES],
 ];
 /** Commands that change the call: neither a question nor an unfinished sentence is one. */
-const CHANGING: readonly (readonly [CallCommand, ReadonlySet<string>])[] = [
+const CHANGING: readonly (readonly [CallCommand, Phrases])[] = [
   ['finished', FINISHED_PHRASES],
   ['stopListening', STOP_LISTENING_PHRASES],
   ['cancel', CANCEL_PHRASES],
 ];
+/**
+ * How much is read aloud. They change the call too, but for a wish with a question mark, as
+ * "can you stop reading?" is written down: that is one. "Stop reading?" is not.
+ */
+const READING: readonly (readonly [CallCommand, Phrases])[] = [
+  ['readItems', READ_ITEMS_PHRASES],
+  ['readTotals', READ_TOTALS_PHRASES],
+  ['readNothing', READ_NOTHING_PHRASES],
+];
+const WISH = /^(?:can|could|will|would) you /u;
 
 /** Praise, though "well" is a filler elsewhere. */
 const PRAISE = 'well done';
@@ -124,6 +142,11 @@ export const callCommand: ReadCallCommand = (transcript) => {
   const heard = readTranscript(transcript);
   if (heard === null || heard.words.join(' ').includes(PRAISE)) return null;
   const phrase = phraseOf(heard.words);
-  const lists = heard.question || heard.unfinished ? TELLING : [...TELLING, ...CHANGING];
+  const { question, unfinished } = heard;
+  const lists = [
+    ...TELLING,
+    ...(question || unfinished ? [] : CHANGING),
+    ...(unfinished || (question && !WISH.test(phrase)) ? [] : READING),
+  ];
   return lists.find(([, list]) => list.has(phrase))?.[0] ?? null;
 };

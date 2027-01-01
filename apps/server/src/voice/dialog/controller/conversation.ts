@@ -63,7 +63,7 @@ import type {
 } from '../outcomes/types.js';
 import { createPairingDialog } from '../pairing/index.js';
 import type { PairingDialog, PairingKeyAction, PairingStep } from '../pairing/types.js';
-import type { ReadingDialog, ReadingPlace } from '../reading/index.js';
+import type { ReadingDialog, ReadingLevel, ReadingPlace } from '../reading/index.js';
 import { statedByRefusal } from '../resolve/index.js';
 import { createSoloDialog, type SoloDialog } from '../solo/index.js';
 import { recoveryText, refusalText, resolutionText, type FailureForm } from '../resolve/spoken.js';
@@ -72,6 +72,8 @@ import {
   codeReply,
   goOnReply,
   laneReply,
+  readsItemsAlone,
+  saysStop,
   showsListening,
   welcomeChoice,
   type CallCommand,
@@ -119,6 +121,7 @@ import {
   type ListPlace,
   type OpenAnswerLine,
 } from './open-answers.js';
+import type { SoloScans } from './solo-scans.js';
 import { confirmationPending, nothingPending, startWaitingLine } from './waiting-line.js';
 import {
   watchSessions,
@@ -297,7 +300,8 @@ import {
  *   with a confirmation that comes to wait, and with the end of the link or of the call. A repeat of
  *   the line words it anew, and what is kept is then that line's.
  * - The caller's next words are read from a closed list (`goOnReply`), and only with nothing waiting: a
- *   clear yes gets the next part, and a clear no gets "All right.". After a no to the whole bill, the
+ *   clear yes gets the next part, and a clear no gets "All right.". Of the whole bill, "read every
+ *   item" and "keep reading" are a yes too, and set nothing then. After a no to the whole bill, the
  *   reading leaves out what it had still to read of it. Anything else, and everything when
  *   the caller's voice surely cut off the line before any of it was heard, goes the way of any other
  *   words. The gate is never offered these words, and nothing is drafted, sent or withdrawn for them.
@@ -327,8 +331,25 @@ import {
  *   the resolver reads does; help, a repeat and the keys leave a question back waiting.
  * - "Stop listening": what star does where it pauses speech, a waiting confirmation included.
  * - "I'm finished": see "A caller who is finished". "Cancel" is left to the resolver.
+ * - "Read every item", "only the totals", "stop reading": how much of the bill is read aloud from
+ *   then on (`setReading`), also when it was so already. The same wish read by the resolver comes to
+ *   the same. It ends the resolver's task, as a setting of the alerts does, and a question that
+ *   waited is read again after the line: it sends, withdraws and cancels nothing.
+ *   A caller who has every item read already, and says "read every item" with an item on the bill,
+ *   wants the bill (`wantsBillNow`): it is read out, as to "read the whole bill", and nothing is set.
+ *   Words about what is to come, such as "from now on" or "keep reading", are the setting still.
+ * - "What did I miss": what the caller was not told yet, from the reading's own account
+ *   (`ReadingDialog.sayWhatIsLeft`), at every setting. Otherwise as for a setting.
  * While the gate cannot be read, each is left to the resolver. With nothing waiting, each sets the
  * call's failures in a row back to none.
+ *
+ * "Stop" alone (`saysStop`, `stopSaid`). The caller's voice has ended the line that was being said,
+ * and that is all that is wanted: nothing is said, and nothing is set. When that line was one of the
+ * reading, it is not read again, and after a line with items nor are the others that are left by then
+ * (`ReadingDialog.stopped`); the total, and what is scanned after that, is read as ever. To a
+ * confirmation that waits "stop" is a no, which the gate takes before the words come here; to "Shall I
+ * go on?" it is a no (`wentOn`); and after a question back it is left to the resolver, as the answer
+ * to that question.
  *
  * When a line names a key. A line names a key when it says "press" with a key, "star", "the hash
  * key" or a digit as a key. What a line is about is fixed as it is queued: the key or the words
@@ -992,6 +1013,11 @@ export interface ConversationParts {
    */
   readonly solo?: SoloDialog;
   /**
+   * Whether the simulated cashier of a solo demo still has items to scan (`solo-scans.ts`), for help.
+   * Without it, help goes by nothing more coming.
+   */
+  readonly soloScans?: Pick<SoloScans, 'moreToCome'>;
+  /**
    * The reading of the bill (see "The reading of the bill"). Without it the call reads nothing by
    * itself: "Connected." goes on with what to ask, and a checkout marked ready is told with its total
    * alone.
@@ -1029,6 +1055,20 @@ const UNSUPPORTED: Resolution = Object.freeze({
   reason: 'unsupported',
   item: null,
 });
+
+/** The commands that only a call which reads its bill by itself can take. */
+const ABOUT_READING: ReadonlySet<CallCommand> = new Set<CallCommand>([
+  'readItems',
+  'readTotals',
+  'readNothing',
+  'whatIsLeft',
+]);
+/** How much is read after each of the commands that set it. */
+const LEVEL_OF = Object.freeze({
+  readItems: 'items',
+  readTotals: 'totals',
+  readNothing: 'nothing',
+} as const);
 
 /** The request states a withdrawal is offered in: before the cashier approved. */
 const UNAPPROVED: ReadonlySet<RequestStatus> = new Set<RequestStatus>([
@@ -3145,6 +3185,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
     view: checkableIn(view) ? view : NO_VIEW,
     mode,
     requestOpen: openRequest() !== null,
+    reads: reading?.level() ?? null,
+    moreToScan: mode === 'solo' && parts.soloScans?.moreToCome() === true,
   });
 
   /**
@@ -3165,7 +3207,8 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    *   that waits, if the context names one, and else the lines below.
    * - With nothing waiting: a line that follows the state of the bill, with examples of items that
    *   are on it now (`spokenHelpText`). While a request is open it offers the status in place of a
-   *   change, and with none open a solo demo also hears how to end it.
+   *   change. A call that reads its bill hears how to have less of it read, and a solo demo with no
+   *   request open, once its items are scanned, how to end it.
    * While speech is paused as the line is sent, nothing said would be taken up: the line is then
    * the keys of the context, as 0 gives them. The bill is read before the gate, since reading it
    * can end the request (`billCheckable`): help then says what can be said without it.
@@ -3693,6 +3736,32 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
   };
 
   /**
+   * Sets how much of the bill is read aloud from now on, which the call says as an answer. False on a
+   * call that reads nothing by itself: then nothing was done.
+   */
+  const setReading = (target: FlowSession, level: ReadingLevel): boolean => {
+    reading?.setLevel(level, target);
+    return reading !== undefined;
+  };
+
+  /** The answers to open questions, with the place where the last of their lists goes on. */
+  const answerOpen = (target: FlowSession, asked: Pick<Beside, 'questions' | 'more'>): void => {
+    sayOpenAnswers(target, asksStatus(asked.questions), (view, request, asks, mayAsk) =>
+      openAnswers(view, request, asked, asks, mayAsk),
+    );
+  };
+
+  /**
+   * True when "read every item" asks for the bill and not for a setting: every item is read already,
+   * the words speak of nothing still to come, and there is an item to read.
+   */
+  const wantsBillNow = (words: string): boolean => {
+    if (reading?.level() !== 'items' || !readsItemsAlone(words)) return false;
+    const view = viewNow();
+    return view.available && view.lines.some(({ quantity }) => quantity > 0);
+  };
+
+  /**
    * One resolution to one module. Gives back what it came to (`CameTo`), for the report of its turn.
    * An answer that nobody heard is said again here, ahead of the line for words that ask for nothing
    * new, while no confirmation is pending; any other resolution but an abandoned one leaves it behind
@@ -3746,6 +3815,9 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         });
         return null;
       }
+      case 'reading':
+        if (!setReading(target, resolution.level)) sayResolution(target, UNSUPPORTED);
+        return null;
       case 'help':
         spokenHelp(target);
         return null;
@@ -3764,9 +3836,7 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       case 'clarify':
         return askBack(target, resolution) ? 'askedBack' : null;
       case 'questions':
-        sayOpenAnswers(target, asksStatus(resolution.questions), (view, request, asks, mayAsk) =>
-          openAnswers(view, request, resolution, asks, mayAsk),
-        );
+        answerOpen(target, resolution);
         return null;
       case 'refuse':
       case 'recover':
@@ -3993,17 +4063,23 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
    *   The question that waited is read again after it, unless a new offer was opened.
    * - `stopListening`: what star does, which ends a confirmation that waits.
    * - `finished`: with nothing waiting, what 8 does in a solo demo (`callerFinished`).
+   * - `readItems`, `readTotals`, `readNothing`: how much is read from now on (`setReading`), or the
+   *   whole bill, when that is what "read every item" means then (`wantsBillNow`);
+   *   `whatIsLeft`: what the caller was not told yet. Each ends the resolver's task, and then the
+   *   question that waits is read again. On a call that reads nothing by itself they are left to the
+   *   resolver.
    * With nothing waiting, each makes the next failure of the call a first one again.
    */
   const settleCommand = (
     target: FlowSession,
-    turn: Turn,
-    command: CallCommand | null,
+    { turn, text: words }: SpeechTurn,
   ): 'reported' | 'answered' | null => {
+    const command = callCommand(words);
     if (command === null || command === 'cancel') return null;
     const waits = confirmationPending(target);
     if (!waits && !nothingPending(target)) return null;
     if (command === 'finished' && waits) return null;
+    if (ABOUT_READING.has(command) && reading === undefined) return null;
     takeUnheard(target);
     if (!waits) noFailure();
     switch (command) {
@@ -4040,7 +4116,33 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
         });
         callerFinished(target);
         return 'answered';
+      case 'readItems':
+      case 'readTotals':
+      case 'readNothing':
+      case 'whatIsLeft':
+        guard('resolver', () => {
+          resolver.endTask?.();
+        });
+        if (command === 'whatIsLeft') {
+          if (reading?.sayWhatIsLeft(target) !== true) answer(target, TOTAL);
+        } else if (command === 'readItems' && wantsBillNow(words)) {
+          answerOpen(target, { questions: [WHOLE_BILL], more: false });
+        } else {
+          setReading(target, LEVEL_OF[command]);
+        }
+        if (waits) askAgain(target, turn, 'answered');
+        return waits ? 'reported' : 'answered';
     }
+  };
+
+  /**
+   * "Stop" and nothing else, with nothing waiting (see "'Stop' alone"): the line that it was said to
+   * is over, and the call is silent. An answer that nobody heard is left behind: it is not wanted.
+   */
+  const stopSaid = (target: FlowSession): void => {
+    noFailure();
+    takeUnheard(target);
+    reading?.stopped(watched.lastSaid(target));
   };
 
   /**
@@ -4096,14 +4198,16 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
 
   /**
    * The caller's words after "Shall I go on?" (see "Shall I go on"): a clear yes gets the next part of
-   * the list, worded as it is sent, and a clear no "All right.". After a no to the whole bill the call
-   * does not read the rest of it by itself either. True when they were one of the two.
+   * the list, worded as it is sent, and a clear no "All right.". To an offer of the whole bill "read
+   * every item" is a yes, and not a setting. After a no to the whole bill the call does not read the
+   * rest of it by itself either. True when they were one of the two.
    * False leaves them to go the way of any other words: when they are anything else, when a
    * confirmation waits by now or that cannot be told, and when the caller's voice surely cut off the
    * line that asked before any of it was heard, since they are then no answer to it.
    */
   const wentOn = (target: FlowSession, list: ListPlace, words: string): boolean => {
-    const reply = goOnReply(words);
+    const readsOn = isWholeBill(list) && callCommand(words) === 'readItems';
+    const reply = readsOn ? 'more' : goOnReply(words);
     if (reply === null || !nothingPending(target)) return false;
     const last = watched.lastAnswer(target);
     if (last !== null && unheardStill(target, last.id)) return false;
@@ -4193,7 +4297,13 @@ export function createConversationFlow(deps: DialogDeps, parts: ConversationPart
       return false;
     }
     if (list !== null && wentOn(target, list, turn.text)) return false;
-    const settled = settleCommand(target, turn.turn, callCommand(turn.text));
+    // With a list, the last line asked whether to go on, and the caller cut it off before that.
+    const toQuestion = list === null && askedBackLast(target);
+    if (saysStop(turn.text) && nothingPending(target) && !toQuestion) {
+      stopSaid(target);
+      return false;
+    }
+    const settled = settleCommand(target, turn);
     if (settled !== null) return settled === 'reported';
     if (askForYesOrNo(target, turn)) return true;
     return resolveTurn(target, turn, arrival);

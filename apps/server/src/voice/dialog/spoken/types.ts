@@ -64,6 +64,10 @@ export const CALL_COMMANDS = [
   'keys',
   'status',
   'cancel',
+  'readItems',
+  'readTotals',
+  'readNothing',
+  'whatIsLeft',
 ] as const;
 /**
  * A short whole sentence that steers the call itself.
@@ -74,6 +78,9 @@ export const CALL_COMMANDS = [
  * - `keys`: which keys there are.
  * - `status`: how the caller's request stands, as the key 6 tells it.
  * - `cancel`: drop what is being asked.
+ * - `readItems`, `readTotals`, `readNothing`: how much of the bill the call reads aloud from now on:
+ *   every item, only the totals, or nothing.
+ * - `whatIsLeft`: what of the bill the caller was not told yet.
  */
 export type CallCommand = (typeof CALL_COMMANDS)[number];
 

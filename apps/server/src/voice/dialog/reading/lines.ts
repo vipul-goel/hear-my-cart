@@ -2,6 +2,7 @@ import type { BasketFacts, LineFacts } from '../../../services/facade.js';
 import { linesOnBill } from '../../templates/query/bill.js';
 import { sameItem } from '../../templates/query/offers.js';
 import {
+  NOTHING_NEW,
   NOTHING_SCANNED,
   openingLine,
   readingTotal,
@@ -14,6 +15,7 @@ import {
   itemsOnBill,
   keyOf,
   leftToTell,
+  offersLeft,
   tellingItems,
   tellingTotal,
   type Telling,
@@ -38,6 +40,17 @@ export type Job =
   | { readonly kind: 'items'; readonly changes: readonly ReadingChange[] }
   /** The total, and the offers for these lines. */
   | { readonly kind: 'total'; readonly offers: readonly LineFacts[] }
+  /**
+   * What the caller asked to hear that was not told yet: these changes, and after the last of them the
+   * total with the offers for these lines. `more`: other changes follow in a line after this one, and
+   * the total after those.
+   */
+  | {
+      readonly kind: 'left';
+      readonly changes: readonly ReadingChange[];
+      readonly offers: readonly LineFacts[];
+      readonly more: boolean;
+    }
   /** What is said once after a total (`ReadingOptions.afterFirstTotal`). */
   | { readonly kind: 'afterTotal' };
 
@@ -51,6 +64,21 @@ export interface WordingOptions {
   readonly mayOffer: boolean;
   /** The words of `afterTotal`. */
   readonly afterTotal: string;
+}
+
+/** The line for what was not told yet by `so`, at most `atOnce` items of it. */
+export function leftJob(
+  view: BasketFacts,
+  so: Told,
+  atOnce: number,
+): Extract<Job, { kind: 'left' }> {
+  const left = leftToTell(view, so);
+  return {
+    kind: 'left',
+    changes: left.slice(0, atOnce),
+    offers: offersLeft(view, so),
+    more: left.length > atOnce,
+  };
 }
 
 /** The words of a line from this bill, without the question that an opening line may end with. */
@@ -74,6 +102,19 @@ export function wordsOf(view: BasketFacts, job: Job, options: WordingOptions): W
       );
       return { ...words, telling: tellingTotal(view, said) };
     }
+    case 'left': {
+      const { changes, offers, more } = job;
+      const items = wordsOf(view, { kind: 'items', changes }, options);
+      if (more) return items;
+      const total = wordsOf(view, { kind: 'total', offers }, options);
+      // Of an empty bill the total says that there are no items.
+      const nothing = changes.length + offers.length === 0 && itemsOnBill(view).length > 0;
+      return {
+        text: [nothing ? NOTHING_NEW : items.text, total.text].filter(Boolean).join(' '),
+        states: [...items.states, ...total.states],
+        telling: (so) => total.telling(items.telling(so)),
+      };
+    }
     case 'afterTotal':
       return { text: options.afterTotal, states: [], telling: TELLS_NOTHING };
   }
@@ -89,7 +130,8 @@ const asNow = (view: BasketFacts, { item, told }: ReadingChange): ReadingChange 
 /**
  * The line to say when this one is asked for again: about the same items, or the total, from the bill
  * as it is now. After "Nothing is scanned yet." it is what is left to tell (`left`), at most
- * `atOnce` items of it, or the total, once something is on the bill.
+ * `atOnce` items of it, or the total, once something is on the bill. So it is after "Nothing is new on
+ * your bill.", once something is new.
  */
 export function jobAgain(view: BasketFacts, job: Job, so: Told, atOnce: number): Job {
   switch (job.kind) {
@@ -105,6 +147,13 @@ export function jobAgain(view: BasketFacts, job: Job, so: Told, atOnce: number):
       if (itemsOnBill(view).length === 0) return job;
       const changes = leftToTell(view, so).slice(0, atOnce);
       return changes.length > 0 ? { kind: 'items', changes } : { kind: 'total', offers: [] };
+    }
+    case 'left': {
+      if (job.changes.length > 0) {
+        return { ...job, changes: job.changes.map((change) => asNow(view, change)) };
+      }
+      const left = leftJob(view, so, atOnce);
+      return left.changes.length > 0 ? left : job;
     }
     default:
       return job;

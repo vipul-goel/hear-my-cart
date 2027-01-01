@@ -433,6 +433,44 @@ describe('[F03] what follows the first total', () => {
     expect(h.reading.over()).toBe(true);
   });
 
+  it('[F03] not once the shopper has set how much is read, and not while the basket is marked ready', () => {
+    for (const level of READING_LEVELS) {
+      const h = readingHarness({ lines: SAMPLE_LINES, ...options });
+      h.start();
+      h.reading.setLevel(level, h.session);
+      expect(h.heardOut(), level).not.toContain(HINT);
+    }
+    const h = readingHarness({ lines: SAMPLE_LINES, ...options });
+    h.facades.register.setState('READY');
+    h.start();
+    expect(h.heardOut()).not.toContain(HINT);
+    h.facades.register.setState('SCANNING');
+    h.facades.register.scan(TEA);
+    expect(h.heardOut().at(-1)).toBe(HINT);
+  });
+
+  it('[F03] an item scanned while that total is said goes first, and it follows the next total', () => {
+    const h = readingHarness({ lines: SAMPLE_LINES, ...options });
+    h.start();
+    while (!(h.lines().at(-1)?.text ?? '').startsWith('Your current total')) h.advance(100);
+    h.fresh();
+    h.facades.register.scan(TEA);
+    expect(h.heardOut()).toEqual([
+      'Tea again. Two boxes now, three hundred twenty rupees.',
+      'Your current total is one thousand three hundred rupees.',
+      HINT,
+    ]);
+  });
+
+  it('[F03] a repeat asked for after it gets the total again, and not this line', () => {
+    const h = readingUnderWay({ lines: SAMPLE_LINES, ...options });
+    expect(h.lines().at(-1)?.text).toBe(HINT);
+    expect(h.reading.again(h.lastSaid(), h.session)).toBe(true);
+    expect(h.heardOut()).toEqual([
+      expect.stringMatching(/^Your current total is one thousand one hundred forty rupees\. Rice/u),
+    ]);
+  });
+
   it('[F03] left out, or empty, nothing follows', () => {
     for (const reading of [{}, { afterFirstTotal: '' }]) {
       const h = readingHarness({ lines: SAMPLE_LINES, reading });

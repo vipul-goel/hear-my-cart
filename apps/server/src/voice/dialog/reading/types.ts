@@ -1,3 +1,5 @@
+import type { ReadingLevel } from '@hear-my-cart/contracts';
+
 import type { BasketNotice, Question } from '../../../services/facade.js';
 import type { FlowSession, LinesCutBy, SpeechPriority } from '../../session/types.js';
 import type { DialogDeps } from '../types.js';
@@ -13,9 +15,8 @@ import type { DialogDeps } from '../types.js';
  * the bill, and queues lines at the `reading` priority through the session it is given.
  */
 
-export const READING_LEVELS = ['items', 'totals', 'nothing'] as const;
 /**
- * How much the call reads by itself:
+ * How much the call reads by itself, as the shopper sets it in words:
  * - `items`: every item, every change and the total, with the store's offers. The default. The alerts
  *   that the shopper turned on add nothing of their own then;
  * - `totals`: the total alone, each time it has changed and scanning pauses. The alerts work;
@@ -23,7 +24,7 @@ export const READING_LEVELS = ['items', 'totals', 'nothing'] as const;
  * What the shopper has been told is followed in every one of them, so a shopper who goes back to
  * `items` is told what differs, and nothing twice.
  */
-export type ReadingLevel = (typeof READING_LEVELS)[number];
+export { READING_LEVELS, type ReadingLevel } from '@hear-my-cart/contracts';
 
 /** What the reading asks the call it reads to, from `start` until `stop`. */
 export interface ReadingCall {
@@ -82,6 +83,14 @@ export interface ReadingDialog {
   /** Calls the listener after each `setLevel`, before its answer is queued. */
   onLevel(listener: (level: ReadingLevel) => void): void;
   /**
+   * Answers what the shopper has not been told yet, at every level: what differs on the bill now from
+   * what they heard, and the total; or that nothing is new, and the total. What does not go into one
+   * line follows as lines of the reading, also when nothing else is read. It counts as told. A rest
+   * that the shopper declined (`restDeclined`, `stopped`) was not told, so it is part of the answer.
+   * False when the call has no bill: then nothing was done.
+   */
+  sayWhatIsLeft(session: FlowSession): boolean;
+  /**
    * True when nothing is left to say now and no line of the reading waits or is being said. While
    * the pause before a total still runs, that total is not left to say yet: an item scanned meanwhile
    * comes first. Once the pause is over it is, until it has been said. True before `start` and after
@@ -110,8 +119,16 @@ export interface ReadingDialog {
   cut(places: readonly ReadingPlace[], by: LinesCutBy): void;
   /** The caller spoke or pressed something. */
   caller(sign: CallerSign): void;
-  /** The shopper wants no more of the bill read out: the rest counts as told. */
+  /** The shopper wants no more of the bill read out now: the rest is not read by itself any more. */
   restDeclined(): void;
+  /**
+   * The shopper said "stop" and nothing else. When `last`, the render function of the last line the
+   * call has said, is a line of the reading that was being said or had just ended, that line is not
+   * said again. After a line with items, the other items that are left by now are not read by itself
+   * either, and the total still is; after the total, the items scanned since still are. What comes on
+   * the bill later is read as ever. Any other line, and nothing is done.
+   */
+  stopped(last: (() => string) | null): void;
   /** Something else of the call changed that may hold the reading, or no longer does. */
   changed(): void;
   /** The basket went or the call is over: nothing more is said, and no timer is left. */
@@ -120,7 +137,10 @@ export interface ReadingDialog {
 
 /** What the reading may say beside the bill. */
 export interface ReadingOptions {
-  /** Said once in a call, as a line of its own right after the first total. */
+  /**
+   * Said once in a call, as a line of its own right after the first total of a bill with items, and
+   * not at all once the shopper has set how much is read.
+   */
   readonly afterFirstTotal?: string;
 }
 
