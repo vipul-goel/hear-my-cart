@@ -1,5 +1,5 @@
 import {
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   TERMINAL_REQUEST_STATUSES,
   type RequestCard,
   type RequestStatus,
@@ -26,7 +26,7 @@ import { requestCardOf } from './test-support.js';
 const request = (id: number, status: RequestStatus): RequestCard =>
   requestCardOf({
     requestId: `req-${id}`,
-    kind: REQUEST_KINDS[id % REQUEST_KINDS.length] ?? 'setQuantity',
+    kind: LINE_REQUEST_KINDS[id % LINE_REQUEST_KINDS.length] ?? 'setQuantity',
     status,
   });
 
@@ -118,7 +118,7 @@ describe('Earlier requests', () => {
   });
 
   it('[F09] words every way a request can end as its card did, and sets the item in bold', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of TERMINAL_REQUEST_STATUSES) {
         const where = `${kind} ${status}`;
         const card = requestCardOf({ requestId: 'req-old', kind, status });

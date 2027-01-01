@@ -1,8 +1,8 @@
 import {
   OPEN_REQUEST_STATUSES,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   TERMINAL_REQUEST_STATUSES,
-  type RequestCard,
+  type LineRequestCard,
 } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
 
@@ -89,7 +89,7 @@ const ASKS = {
 } as const;
 
 /** The plain rows, with the line of this card's item marked. */
-const rowsAsked = (card: RequestCard) =>
+const rowsAsked = (card: LineRequestCard) =>
   PLAIN_ROWS.map((row) => {
     const { item, words } = ASKS[card.kind];
     if (row.header !== item) return row;
@@ -101,7 +101,7 @@ describe('BasketPanel: the line a request is about', () => {
     expect(rowsOf(liveView())).toEqual(PLAIN_ROWS);
   });
 
-  it.each(REQUEST_KINDS)(
+  it.each(LINE_REQUEST_KINDS)(
     '[F09] %s: only its line is marked; the row header keeps the name of the item, and the words follow the size',
     (kind) => {
       const card = requestCardOf({ kind });

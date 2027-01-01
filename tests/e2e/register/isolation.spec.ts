@@ -1,10 +1,11 @@
-import type {
-  Basket,
-  CommandResult,
-  LaneLabel,
-  Line,
-  REGISTER_CLOSE_CODES,
-  RequestId,
+import {
+  isLineBound,
+  type Basket,
+  type CommandResult,
+  type LaneLabel,
+  type Line,
+  type REGISTER_CLOSE_CODES,
+  type RequestId,
 } from '@hear-my-cart/contracts';
 import type { Locator } from '@playwright/test';
 
@@ -208,7 +209,7 @@ function tracesOf(reg: RegisterPage, label: LaneLabel, more: readonly string[] =
       case 'Card':
       case 'CardUpdate':
         ids.add(event.card.requestId);
-        ids.add(event.card.lineId);
+        if (isLineBound(event.card)) ids.add(event.card.lineId);
         break;
       case 'PairingOffer':
         ids.add(event.offerId);

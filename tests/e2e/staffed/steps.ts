@@ -1,4 +1,4 @@
-import type { RequestCard } from '@hear-my-cart/contracts';
+import { isPlainTopic, type RequestCard } from '@hear-my-cart/contracts';
 import type { Locator } from '@playwright/test';
 
 import {
@@ -152,7 +152,7 @@ export function cardSent({ reg }: Checkout, item: DemoItem): RequestCard {
   const cards = reg.frames
     .events()
     .flatMap((event) => (event.type === 'Card' || event.type === 'CardUpdate' ? [event.card] : []))
-    .filter(({ itemName }) => itemName === item.name);
+    .filter((card) => !isPlainTopic(card) && card.itemName === item.name);
   const last = cards.at(-1);
   if (last === undefined) throw new Error(`The page was sent no card for ${item.label}.`);
   return last;

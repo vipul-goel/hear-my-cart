@@ -1,6 +1,6 @@
 import {
   LANE_PAIRING_STATUSES,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   REQUEST_STATUSES,
   type RequestCard,
 } from '@hear-my-cart/contracts';
@@ -22,7 +22,12 @@ import { nextStep, type NextStep } from './next-step.js';
 import { issueButton } from './pairing/pairing.js';
 import { offerOf, pairingOf } from './pairing/test-support.js';
 import { cardControls, controlName } from './requests/cards.js';
-import { requestCardOf } from './requests/test-support.js';
+import {
+  additionCardOf,
+  lineTopicCardOf,
+  plainTopicCardOf,
+  requestCardOf,
+} from './requests/test-support.js';
 
 /*
  * The solid button on the whole register screen: which buttons carry its class, in every section at
@@ -187,7 +192,10 @@ describe('the solid button on the screen', () => {
     });
     const cardSets: readonly (readonly RequestCard[])[] = [
       [],
-      ...REQUEST_KINDS.map((kind) => [requestCardOf({ kind })]),
+      ...LINE_REQUEST_KINDS.map((kind) => [requestCardOf({ kind })]),
+      [additionCardOf()],
+      [lineTopicCardOf('itemQuestion')],
+      [plainTopicCardOf('bag')],
       ...REQUEST_STATUSES.map((status) => [requestCardOf({ status })]),
       [earlier, requestCardOf()],
       [requestCardOf({ requestId: 'request-older' }), requestCardOf({ kind: 'remove' })],

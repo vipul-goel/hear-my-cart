@@ -21,8 +21,8 @@
    new one also says "New request", and a verified one says "Verified" in words as well as in
    green, so colour is never the only signal. The edge of a card has the colour of its ground: with
    forced colours, where the ground is not drawn, an open card shows a thick solid edge and a
-   closed one a thin dashed edge. The two large numbers of a quantity card repeat what its Request
-   line says, so they are hidden from screen readers. Blocks wrap, and a long word breaks, so the
+   closed one a thin dashed edge. The two large numbers of a quantity card, and of an addition,
+   repeat what its Request line says, so they are hidden from screen readers. Blocks wrap, and a long word breaks, so the
    page never scrolls sideways (WCAG 1.4.10).
 
    A press on a card changes the page, and a second press at the same place must not meet another
@@ -136,8 +136,8 @@
    opens, room at the foot keeps the checkout below the place of the button that was pressed. The
    card that closed last is the last of the list, and how it closed says which button that was:
    --room-closed    any of its buttons, down to the lowest;
-   --room-verified  a quantity or a removal that is verified: the first button, the highest, so
-                    less room is enough;
+   --room-verified  a quantity, a removal or an addition that is verified: the first button, the
+                    highest, so less room is enough;
    --room-applied   a review that is verified: the first button too, with no large numbers above it,
                     so less again.
    Each is a fixed room, and more on a page of less than about 19, 16 and 14rem, as on a phone with
@@ -212,7 +212,8 @@
   font-weight: 650;
 }
 
-/* "2, arrow, 1": the quantity the request was made against, then the one asked for.
+/* "2, arrow, 1": the quantity the request was made against, 0 for an addition, then the one asked
+   for.
    The figures are 5.75rem high (--figure), 5rem in a low window, wherever a card has room for
    "2, arrow, 1" in a row. That row is 1.81 times as wide as the figures are high, so the figures are
    never higher than the card's room divided by 1.84. A card is only that narrow where it fills the

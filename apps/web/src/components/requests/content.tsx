@@ -1,4 +1,10 @@
-import type { CardAction, RequestCard } from '@hear-my-cart/contracts';
+import {
+  isAddition,
+  isLineTopic,
+  isTopic,
+  type CardAction,
+  type RequestCard,
+} from '@hear-my-cart/contracts';
 
 import type { Panel, RegisterActions, SessionPhase } from '../../state/view.js';
 import '../controls/register-controls.css';
@@ -7,6 +13,7 @@ import { formatRupees } from '../total/money.js';
 import {
   cardControls,
   cardLabel,
+  cardTitle,
   closedWhileDisconnectedText,
   divideCards,
   isNewRequest,
@@ -40,25 +47,29 @@ interface RequestCardItemProps {
 
 /**
  * The classes of a card's list item: open or closed; and for a closed one whether it closed as
- * verified, and whether it asked for a quantity or a removal. In one column the stylesheet needs the
- * last to know how much room to keep below: such a card was higher while it was open than a review,
- * because it showed the change as large numbers.
+ * verified, and whether it asked for a quantity, a removal or an addition. In one column the
+ * stylesheet needs the last to know how much room to keep below: such a card was higher while it was
+ * open than a review or a topic, because it showed the change as large numbers.
  */
 function cardClass(card: RequestCard): string {
   if (isOpen(card)) return 'request-card request-card-open';
   const classes = ['request-card'];
   if (card.status === 'VERIFIED') classes.push('request-card-verified');
-  if (card.kind === 'setQuantity' || card.kind === 'remove') classes.push('request-card-quantity');
+  if (card.kind === 'setQuantity' || card.kind === 'remove' || isAddition(card)) {
+    classes.push('request-card-quantity');
+  }
   return classes.join(' ');
 }
 
 /**
  * The quantity an open card asks to change, as a pair of numbers for the eye: from the quantity the
- * request was made against to the one asked for, or to 0 for a removal. A review has none, and
- * neither has a card that names no quantity. The request's own words say the same below.
+ * request was made against to the one asked for, or to 0 for a removal. An addition starts from 0,
+ * because its item is not on the bill. A review and a topic have none, and neither has a card that
+ * names no quantity. The request's own words say the same below.
  */
 function changeOf(card: RequestCard): { readonly from: number; readonly to: number } | null {
   if (!isOpen(card)) return null;
+  if (isAddition(card)) return { from: 0, to: card.requestedQuantity };
   if (card.kind === 'remove') return { from: card.existingQuantity, to: 0 };
   if (card.kind === 'setQuantity' && card.requestedQuantity !== null) {
     return { from: card.existingQuantity, to: card.requestedQuantity };
@@ -102,12 +113,40 @@ function StatusValue({ card }: { readonly card: RequestCard }) {
   );
 }
 
-/** One persistent card: item and size, unit price, the request, its status and its controls. */
+/**
+ * What a card says between its title and its status: the unit price and the request, or the item of
+ * a topic about one. A topic alone has its title and nothing more.
+ */
+function CardFacts({ card }: { readonly card: RequestCard }) {
+  if (isTopic(card)) {
+    if (!isLineTopic(card)) return null;
+    return (
+      <div>
+        <dt>Item</dt>
+        <dd>{cardLabel(card)}</dd>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div>
+        <dt>Unit price</dt>
+        <dd>{formatRupees(card.unitPricePaise)}</dd>
+      </div>
+      <div>
+        <dt>Request</dt>
+        <dd>{requestText(card)}</dd>
+      </div>
+    </>
+  );
+}
+
+/** One persistent card: its title, its facts, its status and its controls. */
 function RequestCardItem({ card, phase, actions, nextAction }: RequestCardItemProps) {
   const change = changeOf(card);
   return (
     <li className={cardClass(card)}>
-      <h3 className="request-title">{cardLabel(card)}</h3>
+      <h3 className="request-title">{cardTitle(card)}</h3>
       {isNewRequest(card) && <p className="request-new">New request</p>}
       {change !== null && (
         // The two numbers are drawn by the stylesheet from these attributes, around the arrow.
@@ -123,14 +162,7 @@ function RequestCardItem({ card, phase, actions, nextAction }: RequestCardItemPr
         </span>
       )}
       <dl className="request-facts">
-        <div>
-          <dt>Unit price</dt>
-          <dd>{formatRupees(card.unitPricePaise)}</dd>
-        </div>
-        <div>
-          <dt>Request</dt>
-          <dd>{requestText(card)}</dd>
-        </div>
+        <CardFacts card={card} />
         <div className="request-status">
           <dt>Status</dt>
           <StatusValue card={card} />

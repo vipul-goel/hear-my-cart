@@ -1,6 +1,6 @@
 import {
   OPEN_REQUEST_STATUSES,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   REQUEST_STATUSES,
   TERMINAL_REQUEST_STATUSES,
   VERIFIED_ORIGINS,
@@ -41,7 +41,7 @@ const linesWhere = (test: (lineId: typeof COFFEE) => boolean) =>
 
 describe('askText', () => {
   it('[F09] says what the shopper asks of the line, for each kind of request', () => {
-    expect(REQUEST_KINDS.map((kind) => [kind, askText(requestCardOf({ kind }))])).toEqual(
+    expect(LINE_REQUEST_KINDS.map((kind) => [kind, askText(requestCardOf({ kind }))])).toEqual(
       expect.arrayContaining([
         ['setQuantity', 'Shopper asks for 1'],
         ['remove', 'Shopper asks to remove this'],
@@ -49,7 +49,7 @@ describe('askText', () => {
         ['discountReview', 'Shopper asks for a discount review'],
       ]),
     );
-    expect(REQUEST_KINDS).toHaveLength(4);
+    expect(LINE_REQUEST_KINDS).toHaveLength(4);
   });
 
   it('[F09] gives the requested quantity, not the one on the bill', () => {
@@ -69,14 +69,17 @@ describe('askText', () => {
 });
 
 describe('askOfLine', () => {
-  it.each(REQUEST_KINDS)('[F09] an open %s request marks its own line and no other', (kind) => {
-    const card = requestCardOf({ kind });
-    const view = liveView({ cards: [card] });
-    expect(askOfLine(view, LINE_OF_KIND[kind].lineId)).toBe(card);
-    expect(linesWhere((lineId) => askOfLine(view, lineId) !== null)).toEqual([
-      LINE_OF_KIND[kind].lineId,
-    ]);
-  });
+  it.each(LINE_REQUEST_KINDS)(
+    '[F09] an open %s request marks its own line and no other',
+    (kind) => {
+      const card = requestCardOf({ kind });
+      const view = liveView({ cards: [card] });
+      expect(askOfLine(view, LINE_OF_KIND[kind].lineId)).toBe(card);
+      expect(linesWhere((lineId) => askOfLine(view, lineId) !== null)).toEqual([
+        LINE_OF_KIND[kind].lineId,
+      ]);
+    },
+  );
 
   it.each(OPEN_REQUEST_STATUSES)('[F09] a %s request marks its line', (status) => {
     const card = requestCardOf({ status });

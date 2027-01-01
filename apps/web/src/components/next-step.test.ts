@@ -1,9 +1,10 @@
 import {
   LANE_PAIRING_STATUSES,
   OPEN_REQUEST_STATUSES,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   REQUEST_STATUSES,
   TERMINAL_REQUEST_STATUSES,
+  TOPIC_REQUEST_STATUSES,
   type RequestCard,
 } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
@@ -22,7 +23,13 @@ import { nextStep, type NextStep } from './next-step.js';
 import { acceptPairCommand, issueCodeCommand } from './pairing/pairing.js';
 import { offerOf, pairingOf } from './pairing/test-support.js';
 import { cardControls, isOpen } from './requests/cards.js';
-import { requestCardOf } from './requests/test-support.js';
+import {
+  ADDITION_STATUSES,
+  additionCardOf,
+  lineTopicCardOf,
+  plainTopicCardOf,
+  requestCardOf,
+} from './requests/test-support.js';
 
 const PHASES: readonly SessionPhase[] = ['live', ...PHASES_NOT_LIVE];
 
@@ -108,8 +115,14 @@ describe('nextStep: each control', () => {
     const offered = liveView({ ...PENDING_CALLER, basket: CLOSED });
     expect(acceptPairCommand(offered), 'Accept caller is on').not.toBeNull();
     expect(nextStep(offered)).toBeNull();
-    for (const kind of REQUEST_KINDS) {
-      const card = requestCardOf({ kind });
+    const cards: readonly RequestCard[] = [
+      ...LINE_REQUEST_KINDS.map((kind) => requestCardOf({ kind })),
+      additionCardOf(),
+      lineTopicCardOf('itemQuestion'),
+      plainTopicCardOf('bag'),
+    ];
+    for (const card of cards) {
+      const { kind } = card;
       const view = liveView({ basket: CLOSED, pairing: pairingOf('linked'), cards: [card] });
       expect(cardControls(card, view.phase)[0]?.command, `${kind} is on`).not.toBeNull();
       expect(nextStep(view), kind).toBeNull();
@@ -286,11 +299,19 @@ function* variedViews(): Generator<RegisterView> {
   const pairings = [null, ...LANE_PAIRING_STATUSES.map((status) => pairingOf(status))];
   const cardSets: (readonly RequestCard[])[] = [
     [],
-    ...REQUEST_KINDS.flatMap((kind) =>
+    ...LINE_REQUEST_KINDS.flatMap((kind) =>
       REQUEST_STATUSES.map((status) => [requestCardOf({ kind, status })]),
     ),
+    ...ADDITION_STATUSES.map((status) => [additionCardOf({ status })]),
+    ...TOPIC_REQUEST_STATUSES.flatMap((status) => [
+      [lineTopicCardOf('itemQuestion', { status })],
+      [plainTopicCardOf('bag', { status })],
+    ]),
     [requestCardOf({ kind: 'discountReview', actions: ['Decline'] })],
     [requestCardOf({ actions: [] })],
+    [additionCardOf({ actions: ['Decline'] })],
+    [lineTopicCardOf('itemQuestion', { actions: ['Decline'] })],
+    [plainTopicCardOf('bag', { actions: ['Decline'] })],
     ...OPEN_REQUEST_STATUSES.flatMap((status) => {
       const earlier = requestCardOf({
         requestId: 'request-earlier',

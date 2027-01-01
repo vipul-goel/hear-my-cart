@@ -2,12 +2,12 @@ import {
   EXPIRED_REASONS,
   FAILED_REASONS,
   OPEN_REQUEST_STATUSES,
-  REQUEST_KINDS,
+  LINE_REQUEST_KINDS,
   REQUEST_STATUSES,
   TERMINAL_REQUEST_STATUSES,
   VERIFIED_ORIGINS,
   type RequestCard,
-  type RequestKind,
+  type LineRequestKind,
   type RequestStatus,
 } from '@hear-my-cart/contracts';
 import { describe, expect, it } from 'vitest';
@@ -124,7 +124,7 @@ function currentIn(tree: ReturnType<typeof treeOf>): Rendered {
 }
 
 /** A closed card of each terminal status, with every reason and origin. */
-function closedCards(kind: RequestKind): RequestCard[] {
+function closedCards(kind: LineRequestKind): RequestCard[] {
   return [
     ...EXPIRED_REASONS.map((expiredReason) =>
       requestCardOf({ kind, status: 'EXPIRED', expiredReason }),
@@ -408,7 +408,7 @@ describe('RequestPanel', () => {
 
   it("[T11][T16] turns a control on only while its command is among the card's actions and the lane is live", () => {
     const phases: SessionPhase[] = ['live', ...PHASES_NOT_LIVE];
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of REQUEST_STATUSES) {
         const card = requestCardOf({ kind, status });
         for (const phase of phases) {
@@ -435,7 +435,7 @@ describe('RequestPanel', () => {
   });
 
   it('[T11][T16] keeps every control of an expired, stale, declined, verified or other closed card, disabled, and a click sends nothing', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       const open = onlyCard(liveView({ cards: [requestCardOf({ kind, status: 'DELIVERED' })] }));
       const names = controlsIn([open]).map((control) => control.name);
       expect(names.length, kind).toBe(ACTIONS_BY_KIND[kind].length);
@@ -471,7 +471,7 @@ describe('RequestPanel', () => {
 
   it('[T11][T16] turns every card control off unless the lane is live, and says so', () => {
     for (const phase of PHASES_NOT_LIVE) {
-      const cards = REQUEST_KINDS.map((kind) =>
+      const cards = LINE_REQUEST_KINDS.map((kind) =>
         requestCardOf({ kind, status: 'DELIVERED', requestId: `request-${kind}` }),
       );
       const view = liveView({ phase, cards });
@@ -553,7 +553,7 @@ describe('RequestPanel', () => {
   };
 
   it('[T16] keeps room in the marker for the words after or before Check with shopper, hidden and not as text', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of OPEN_REQUEST_STATUSES) {
         const where = `${kind} ${status}`;
         const card = requestCardOf({ kind, status });
@@ -580,7 +580,7 @@ describe('RequestPanel', () => {
   });
 
   it('[F09] marks the line of a change that is not confirmed, and no other, to be set narrower', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of OPEN_REQUEST_STATUSES) {
         const lines = elementsIn(treeOf(liveView({ cards: [requestCardOf({ kind, status })] })))
           .filter((element) => element.type === 'div')
@@ -594,7 +594,7 @@ describe('RequestPanel', () => {
   });
 
   it('[T16] keeps room in the status of a card for the same words, and its text stays the status alone', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of REQUEST_STATUSES) {
         const where = `${kind} ${status}`;
         const card = requestCardOf({ kind, status });
@@ -610,7 +610,7 @@ describe('RequestPanel', () => {
   });
 
   it('[T16] marks a closed quantity or removal card for the room below it, and no review and no open card', () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of REQUEST_STATUSES) {
         const item = onlyCard(liveView({ cards: [requestCardOf({ kind, status })] }));
         const open = (OPEN_REQUEST_STATUSES as readonly RequestStatus[]).includes(status);
@@ -637,7 +637,7 @@ describe('RequestPanel', () => {
   });
 
   it("[T15][T16] renders nothing but the card's own fields and fixed words: no transcript, note or free text", () => {
-    for (const kind of REQUEST_KINDS) {
+    for (const kind of LINE_REQUEST_KINDS) {
       for (const status of REQUEST_STATUSES) {
         const card = requestCardOf({ kind, status });
         const item = onlyCard(liveView({ cards: [card] }));

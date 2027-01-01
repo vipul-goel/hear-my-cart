@@ -1,4 +1,10 @@
-import type { Basket, CommandRejectReason, RegisterCatalogItem } from '@hear-my-cart/contracts';
+import {
+  isAddition,
+  isTopic,
+  type Basket,
+  type CommandRejectReason,
+  type RegisterCatalogItem,
+} from '@hear-my-cart/contracts';
 
 import { refusalKindOf } from '../../state/refusals.js';
 import type { CommandRefusal, RefusalKind } from '../../state/view.js';
@@ -80,6 +86,20 @@ function saidReason(
 }
 
 /**
+ * The reason in words. A card command refused as stale says what can have changed: the request or
+ * its line, or the bill for an addition, whose item has no line. A topic does not follow the bill,
+ * so for a topic only the request can have changed.
+ */
+function reasonWords({ command, card }: CommandRefusal, reason: CommandRejectReason): string {
+  const kind = refusalKindOf(command);
+  if (kind === 'card' && reason === 'staleVersion' && card !== null) {
+    if (isAddition(card)) return 'the request or the bill changed before the register received it';
+    if (isTopic(card)) return 'the request changed before the register received it';
+  }
+  return (kind === null ? LINE_REASON_WORDS : REASON_WORDS_OF[kind])[reason];
+}
+
+/**
  * A refusal in words, for example "Scan Tea, 250 g was refused: the session has expired." `basket`
  * is the one the page holds.
  */
@@ -88,7 +108,6 @@ export function commandRefusalText(
   refusal: CommandRefusal,
   basket: Basket | null,
 ): string {
-  const kind = refusalKindOf(refusal.command);
-  const reasons = kind === null ? LINE_REASON_WORDS : REASON_WORDS_OF[kind];
-  return `${commandWords(catalog, refusal)} was refused: ${reasons[saidReason(refusal, basket)]}.`;
+  const reason = reasonWords(refusal, saidReason(refusal, basket));
+  return `${commandWords(catalog, refusal)} was refused: ${reason}.`;
 }
