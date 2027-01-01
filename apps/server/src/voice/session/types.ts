@@ -1263,10 +1263,17 @@ export interface InputModes {
    * platform's event about the caller's speech last said (`clientSpeaking` with `on`), with no other
    * such event and no final prompt since. A partial prompt changes nothing here, and pause mode does
    * not either. An event that the platform never sends leaves it true, so whoever waits for the
-   * caller to be done waits for a limited time only.
+   * caller to be done waits for a limited time only (`SPEAKING_AT_MOST_MS`).
    */
   callerSpeaking?(): boolean;
 }
+
+/**
+ * How long the caller is taken to go on speaking after the last sign of it, in milliseconds, while the
+ * platform reports that they speak: its report that they have stopped can be lost. The reading of the
+ * bill waits for no longer than this, and neither does the speech queue with an outcome that was cut off.
+ */
+export const SPEAKING_AT_MOST_MS = 10_000;
 
 /* ------------------------------------------------------------------------------------------ *
  * The call session and the call flow

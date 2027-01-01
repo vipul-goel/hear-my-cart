@@ -157,7 +157,8 @@ import { createUnheardSpeech } from './unheard.js';
  * A flow can ask whether an utterance was cut off by the caller's voice before any of it was heard
  * (`FlowSpeechQueue.cutUnheard`, unheard.ts), and whether the caller is speaking now, by the
  * platform's events (`InputModes.callerSpeaking`, playback/caller-speech.ts). Each answer is a report
- * only, like the ones above.
+ * only, like the ones above. The speech queue asks the second one too, unless speech is paused, and is
+ * told of those events, so that an outcome that was cut off is not said again over the caller.
  *
  * It invents no wording: everything it says is an utterance's `render` or one of the flow's
  * session prompts. Its log lines carry the call's handle (bound into the logger it is given) and
@@ -414,6 +415,8 @@ export const createCallSession: CreateCallSession = (deps) => {
     quietMs: deps.timing.alertQuietMs,
     // Asked only as something is about to be sent, when the gate below has long been built.
     confirmationWaits: () => consentUnanswered !== null || gate.pending() !== null,
+    // While speech is paused, voices are no sign of the caller.
+    callerSpeaks: () => !paused && callerSpeech.speaking(),
     refused: (id) => {
       reportCut('refused', (sent) => sent === id);
     },
@@ -989,6 +992,7 @@ export const createCallSession: CreateCallSession = (deps) => {
         const callerSpeaking = callerSpeakingOf(message);
         if (callerSpeaking !== null) {
           openSpeech.sign(callerSpeaking.reportsStart);
+          if (!paused) queue.callerSounded();
           silence?.caller('sound');
           reportCallerActive();
         }

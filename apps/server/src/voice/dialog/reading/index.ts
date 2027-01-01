@@ -2,7 +2,13 @@ import type { TimerHandle } from '@hear-my-cart/domain/kernel';
 
 import type { BasketFacts, BasketNotice, BasketView, Question } from '../../../services/facade.js';
 import { estimatedSpeakingMs } from '../../session/speaking-time.js';
-import type { FlowSession, LinesCutBy, SpeechPriority, UtteranceId } from '../../session/types.js';
+import {
+  SPEAKING_AT_MOST_MS,
+  type FlowSession,
+  type LinesCutBy,
+  type SpeechPriority,
+  type UtteranceId,
+} from '../../session/types.js';
 import { NO_ITEMS } from '../../templates/query/bill.js';
 import { BILL_UNAVAILABLE } from '../../templates/query/index.js';
 import { LISTED_AT_ONCE } from '../../templates/query/words.js';
@@ -37,6 +43,7 @@ import type {
   ReadingPlace,
 } from './types.js';
 
+export { SPEAKING_AT_MOST_MS };
 export {
   READING_LEVELS,
   type CallerSign,
@@ -137,8 +144,6 @@ export const TOLD_AT_ONCE = 4;
 export const BEFORE_ASKING = LISTED_AT_ONCE;
 /** How long after its end a question to the caller holds the reading, in milliseconds. */
 export const QUESTION_WAIT_MS = 8_000;
-/** How long the caller is taken to go on speaking after the last sign of it, in milliseconds. */
-export const SPEAKING_AT_MOST_MS = 10_000;
 /** After this many lines in a row that were cut off without a word, the reading slows down. */
 export const CUTS_IN_A_ROW = 3;
 /** The quiet that is waited for then before each try, in milliseconds. */

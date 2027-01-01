@@ -43,7 +43,12 @@ import {
   type UtteranceId,
 } from '../../session/index.js';
 import { countSpokenWords } from '../../session/call/certainly-after.js';
-import { CALLER_OFF, CALLER_ON } from '../../session/playback/test-support.js';
+import {
+  CALLER_OFF,
+  CALLER_ON,
+  playedOut,
+  type Wire,
+} from '../../session/playback/test-support.js';
 import { welcome, welcomeChoices } from '../../templates/welcome.js';
 import { relayMessages } from '../../twilio/messages/index.js';
 import type { OutboundRelayMessage, RelaySocketPort } from '../../twilio/types.js';
@@ -774,6 +779,40 @@ export async function sendRemovalOfFirstItem(h: ConversationHarness): Promise<vo
   await h.armReadback();
   h.press('1');
   await h.settle();
+}
+
+/**
+ * The same with a yes, in a whole call whose playback tracker goes by the events of the platform: each
+ * line is reported as played to its end before the next key, and the yes counts since its question was
+ * heard. With a tracker that reports nothing no yes counts, so there is no such request. `lines` are
+ * those sent so far: the first is the welcome, which a key cut off.
+ */
+export async function requestSentByVoice({
+  h,
+  lines,
+  hear,
+}: {
+  readonly h: ConversationHarness;
+  readonly lines: readonly { readonly text: string }[];
+  readonly hear: (...wires: readonly Wire[]) => void;
+}): Promise<void> {
+  let reported = 1;
+  const heard = (): void => {
+    const texts = lines.slice(reported).map(({ text }) => text);
+    reported = lines.length;
+    if (texts.length > 0) hear(...playedOut(...texts));
+  };
+  heard();
+  for (const key of ['#', '1', '2']) {
+    h.press(key);
+    await h.settle();
+    heard();
+  }
+  await h.settle(GUARD_MS);
+  await h.utter('Yes.');
+  await h.settle();
+  expect(h.fakes.request.open(), 'the request is sent').not.toBeNull();
+  heard();
 }
 
 /* ------------------------------------------------------------------------------------------ *

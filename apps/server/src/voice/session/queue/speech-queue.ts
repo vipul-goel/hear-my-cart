@@ -9,6 +9,7 @@ import type {
 } from '../../twilio/types.js';
 import { createIdSequence } from '../ids.js';
 import {
+  SPEAKING_AT_MOST_MS,
   SPEECH_PRIORITIES,
   type PlaybackAnswer,
   type PlaybackTracker,
@@ -40,6 +41,13 @@ import {
  *   few seconds at most, what it led to while that is still to come
  *   (`SpeechQueueDeps.confirmationWaits`);
  * - the call not having started yet.
+ *
+ * An outcome that was cut off is kept, and is queued again at the next pause in the conversation. While
+ * the platform reports that the caller speaks there is none (`SpeechQueueDeps.callerSpeaks`): it waits
+ * until they have stopped and for the quiet window after that, and no longer than `SPEAKING_AT_MOST_MS`
+ * after the last sign of them, since the report that they have stopped can be lost. That is so for the
+ * saying again alone. An outcome that is said for the first time, and everything else, goes by the rules
+ * above, where the quiet window is that after words or an interruption.
  *
  * The hold for a confirmation is what keeps those lines out of the time between a question and its
  * yes, so it rests on nothing that the flow does but the mark on the line. The gate is asked as the
@@ -124,6 +132,12 @@ export interface SpeechQueueDeps {
    */
   readonly confirmationWaits?: () => boolean;
   /**
+   * Whether the caller is speaking now, as far as the platform reports it, so that this is no pause in
+   * which an outcome that was cut off is said again. Nothing else is asked of it. One that throws, or is
+   * left out, reports nothing.
+   */
+  readonly callerSpeaks?: () => boolean;
+  /**
    * Told of the utterance that the platform refused, as far as that is known: the one that was sent
    * last, asides and the gate's own lines left out, unless the tracker knows that it finished or was
    * cut off. It is told whether or not the queue says the utterance again (`platformError`). A report
@@ -196,6 +210,12 @@ export interface CallSpeechQueue extends SpeechQueue {
    * interrupted by a later interruption.
    */
   callerSpoke(final: boolean): void;
+  /**
+   * The platform reported that the caller began or stopped to speak. It is a sign of the caller for an
+   * outcome that waits to be said again, and for nothing else: an alert and a line of the reading wait
+   * after the caller's words and interruptions alone.
+   */
+  callerSounded(): void;
   /**
    * Runs `work`, the handling of a final prompt by the flow or the gate, and gives what it gives. An
    * answer or an outcome queued meanwhile, the gate's included, counts as said in answer to the
@@ -393,7 +413,10 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   let finishing = false;
   let endSent = false;
   let closed = false;
+  /** The last words or interruption of the caller. */
   let lastCallerSpeechAt: number | null = null;
+  /** The last sign of the caller: one of those, or the platform's report that they began or stopped. */
+  let lastSignAt: number | null = null;
   /** The final prompt being answered now (`inAnswerTo`). */
   let answering: FinalPrompt | null = null;
 
@@ -429,6 +452,23 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
 
   const quietFrom = (): number =>
     lastCallerSpeechAt === null ? Number.NEGATIVE_INFINITY : lastCallerSpeechAt + deps.quietMs;
+
+  const callerSpeaks = (): boolean => {
+    try {
+      return deps.callerSpeaks?.() ?? false;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * The next pause in the conversation, for an outcome that was cut off: the quiet window after the last
+   * sign of the caller is over, or a caller who is reported to speak is taken to have stopped.
+   */
+  const pauseFrom = (): number => {
+    if (lastSignAt === null) return Number.NEGATIVE_INFINITY;
+    return lastSignAt + (callerSpeaks() ? SPEAKING_AT_MOST_MS : deps.quietMs);
+  };
 
   const insert = (entry: Entry): void => {
     let index = entries.length;
@@ -741,7 +781,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       if (at === null || at <= now) return;
       wake = wake === null ? at : Math.min(wake, at);
     };
-    if (kept.length > 0) consider(quietFrom());
+    if (kept.length > 0) consider(pauseFrom());
     const head = nextUp(passed);
     if (head !== undefined) consider(eligibleAt(head));
     if (passed.size > 0 && gateUnread) consider(now + GATE_UNREAD_MS);
@@ -768,7 +808,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
   function flush(): void {
     if (!canSend()) return;
     const now = clock.now();
-    if (kept.length > 0 && (finishing || now >= quietFrom())) releaseKept();
+    if (kept.length > 0 && (finishing || now >= pauseFrom())) releaseKept();
     if (finishing) entries = entries.filter((entry) => !isOptional(entry));
 
     /** What a confirmation holds back: it stays in the queue, and everything else goes past it. */
@@ -902,8 +942,15 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       if (closed) return;
       const now = clock.now();
       lastCallerSpeechAt = now;
+      lastSignAt = now;
       if (final) outcomesThisTurn = new Set();
       requestFlush(now + deps.quietMs);
+    },
+
+    callerSounded(): void {
+      if (closed) return;
+      lastSignAt = clock.now();
+      if (kept.length > 0) requestFlush(pauseFrom());
     },
 
     inAnswerTo<Given>(prompt: FinalPrompt | null, work: () => Given): Given {
@@ -920,6 +967,7 @@ export function createSpeechQueue(deps: SpeechQueueDeps): CallSpeechQueue {
       if (closed) return;
       const now = clock.now();
       lastCallerSpeechAt = now;
+      lastSignAt = now;
       const untouched = new Set<UtteranceId>();
       for (const id of [...outcomesThisTurn]) {
         if (!cutOff(id)) {

@@ -559,6 +559,9 @@ describe.each(TRACKERS)('[T06] call session with $name: a key that cuts the spee
     // The caller's voice cuts both off: now the answer to the key is said again as well.
     later(h, [0, SPEECH_ON], [300, CALLER_ON], [1, SPEECH_OFF], [0, piece('Your')], [0, INTERRUPT]);
     h.scheduler.advanceBy(QUIET_MS);
+    expect(h.fresh()).toEqual([]);
+    h.hear(CALLER_OFF);
+    h.scheduler.advanceBy(QUIET_MS);
     expect(h.fresh().sort()).toEqual(['The price was corrected.', 'Your request was sent.']);
   });
 
